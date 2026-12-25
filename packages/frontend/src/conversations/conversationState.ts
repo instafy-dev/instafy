@@ -32,12 +32,19 @@ export interface ConversationState {
   controllerId: string | null;
   hasRemoteMessages?: boolean;
   /**
-   * True for a chat rebuilt here from partial data (a message that arrived for
-   * a chat this tab had not loaded, or a restored draft) until the controller's
-   * chat list confirms it. Until then its title and history are unknown: the
-   * default title may hide a real one, so nothing titles it automatically.
+   * True for a chat made here from partial data (its ID in the page's address,
+   * a message that arrived for a chat this tab had not loaded, or a restored
+   * draft) until the controller's chat list confirms it. Until then its title
+   * and history are unknown: the default title may hide a real one, so nothing
+   * titles it automatically.
    */
   remoteSummaryPending?: boolean;
+  /**
+   * The controller chat this one was until the controller said it is gone or
+   * not this person's to read. An address still naming it must not link this
+   * chat to it again.
+   */
+  unavailableControllerId?: string;
   parentConversationId: string | null;
   threadKind: string | null;
   ownerAgent: ConversationOwnerAgent | null;
@@ -263,14 +270,46 @@ export function createInitialConversation(prefilled?: {
 
 export function createInitialState(projectKey = "default"): ConversationsState {
   const params = resolveInitialConversationParamsFromQuery(projectKey);
-  // A controller-only link needs a stable tab id for the next bare launch.
-  const conversation = createInitialConversation({ ...params, localId: params.localId ?? params.controllerId });
+  const conversation: ConversationState = {
+    // A controller-only link needs a stable tab id for the next bare launch.
+    ...createInitialConversation({ ...params, localId: params.localId ?? params.controllerId }),
+    ...(params.controllerId ? { remoteSummaryPending: true } : {}),
+  };
   return {
     projectKey,
     conversations: [conversation],
     activeId: conversation.localId,
     sequence: 2,
     runMap: {},
+  };
+}
+
+/**
+ * A chat whose controller chat is gone, or no longer this person's to read,
+ * becomes a new one in its place: nothing of the other chat stays in it, while
+ * what the person was writing does, and whom it was meant to be shown to.
+ */
+function withoutControllerConversation(state: ConversationsState, localId: string): ConversationsState {
+  if (!state.conversations.some((conversation) => conversation.localId === localId && conversation.controllerId)) {
+    return state;
+  }
+  return {
+    ...state,
+    conversations: state.conversations.map((conversation) =>
+      conversation.localId === localId && conversation.controllerId
+        ? {
+            ...createInitialConversation({ localId }),
+            unavailableControllerId: conversation.controllerId,
+            visibility: conversation.visibility,
+            draft: conversation.draft,
+            draftEditorState: conversation.draftEditorState,
+            nextDraft: conversation.nextDraft,
+            assistantEnabled: conversation.assistantEnabled,
+            extraAgentHandles: conversation.extraAgentHandles,
+          }
+        : conversation,
+    ),
+    runMap: Object.fromEntries(Object.entries(state.runMap).filter(([, id]) => id !== localId)),
   };
 }
 
@@ -754,11 +793,14 @@ export function conversationsReducer(
       };
     }
     case "SET_CONTROLLER": {
+      if (action.controllerId === null) {
+        return withoutControllerConversation(state, action.id);
+      }
       return {
         ...state,
         conversations: state.conversations.map((conversation) =>
           conversation.localId === action.id
-            ? { ...conversation, controllerId: action.controllerId }
+            ? { ...conversation, controllerId: action.controllerId, unavailableControllerId: undefined }
             : conversation,
         ),
       };

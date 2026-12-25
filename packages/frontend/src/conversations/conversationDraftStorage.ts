@@ -51,12 +51,14 @@ export function restoreConversationDrafts(userId: string, state: ConversationsSt
         (controllerId && c.controllerId === controllerId));
       const existing = index >= 0 ? conversations[index] : null;
       if (existing?.draft.trim() || existing?.nextDraft) continue;
+      // Of a chat it opened by its address this page knows no more than the ID.
+      const known = existing?.controllerId && !existing.remoteSummaryPending ? existing : null;
       const conversation: ConversationState = {
         ...(existing ?? createInitialConversation({ localId: entry.localId, controllerId })),
         controllerId: existing?.controllerId ?? controllerId,
-        title: existing?.controllerId ? existing.title : typeof entry.title === "string" ? entry.title : "New chat",
-        visibility: existing?.controllerId ? existing.visibility : entry.visibility === "private" ? "private" : "public",
-        lifecycleStatus: existing?.controllerId ? existing.lifecycleStatus
+        title: known ? known.title : typeof entry.title === "string" ? entry.title : "New chat",
+        visibility: known ? known.visibility : entry.visibility === "private" ? "private" : "public",
+        lifecycleStatus: known ? known.lifecycleStatus
           : entry.lifecycleStatus === "hidden" || entry.lifecycleStatus === "archived" ? entry.lifecycleStatus : "active",
         createdAt: existing?.createdAt ?? (Number.isFinite(entry.createdAt) ? entry.createdAt : Date.now()),
         draft: entry.draft,

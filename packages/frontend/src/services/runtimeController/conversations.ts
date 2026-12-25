@@ -227,6 +227,8 @@ export interface FetchProjectConversationsParams {
   parentConversationId?: string | null;
   rootConversationId?: string | null;
   threadKind?: string | null;
+  /** Conversations to return also when `limit` leaves them out, at most 20. An older controller ignores them. */
+  includeIds?: readonly string[];
   accessToken?: string | null;
   signal?: AbortSignal;
 }
@@ -1172,6 +1174,9 @@ export async function fetchProjectConversationsFromController(
     }
     if (params.threadKind) {
       search.set("threadKind", params.threadKind);
+    }
+    if (params.includeIds?.length) {
+      search.set("includeIds", params.includeIds.join(","));
     }
 
     const response = await budget.wait(() => fetch(

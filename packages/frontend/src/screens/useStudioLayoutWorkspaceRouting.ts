@@ -33,6 +33,20 @@ export function workspaceRouteScopeReady({
     (!activeProjectId || conversationsProjectKey === activeProjectId);
 }
 
+/**
+ * An address names a chat by its local and its controller ID, which this page
+ * may not know yet to be one chat. It cannot give a chat that is linked to
+ * another controller chat this one instead, nor one back that turned out to be
+ * gone or not this person's to read: its history would unlink it right away,
+ * and the two would go on for good.
+ */
+function canLinkChat(
+  chat: Pick<ConversationState, "controllerId" | "unavailableControllerId">,
+  controllerId: string,
+): boolean {
+  return chat.controllerId === null && chat.unavailableControllerId !== controllerId;
+}
+
 interface PendingUrlSearchSyncResolution {
   nextPendingSearch: string | null;
   shouldDeferHydration: boolean;
@@ -539,7 +553,7 @@ export function useStudioLayoutWorkspaceRouting({
         const existingConversation = conversations.find((conversation) => conversation.localId === conversationParam);
         if (existingConversation) {
           resolvedConversationLocalId = existingConversation.localId;
-          if (existingConversation.controllerId !== conversationControllerParam) {
+          if (canLinkChat(existingConversation, conversationControllerParam)) {
             setConversationControllerId(existingConversation.localId, conversationControllerParam);
           }
           if (existingConversation.localId !== activeConversationId) {
@@ -812,7 +826,7 @@ export function useStudioLayoutWorkspaceRouting({
     if (!localMatch) {
       return;
     }
-    if (localMatch.controllerId !== pendingConversationControllerId) {
+    if (canLinkChat(localMatch, pendingConversationControllerId)) {
       setConversationControllerId(localMatch.localId, pendingConversationControllerId);
     }
     pendingConversationIdRef.current = null;
@@ -838,7 +852,7 @@ export function useStudioLayoutWorkspaceRouting({
       return;
     }
     const pendingConversationControllerId = pendingConversationControllerIdRef.current;
-    if (pendingConversationControllerId && match.controllerId !== pendingConversationControllerId) {
+    if (pendingConversationControllerId && canLinkChat(match, pendingConversationControllerId)) {
       setConversationControllerId(match.localId, pendingConversationControllerId);
     }
     applyingQueryParamsRef.current = true;

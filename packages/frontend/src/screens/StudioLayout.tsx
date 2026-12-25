@@ -22,6 +22,7 @@ import { resolveSettingsRoute } from "./studio/settingsRoute";
 import { getStudioVisitKey } from "../navigation/studioVisit";
 import { useStudioHistory } from "../navigation/useStudioHistory";
 import { useHomeReturn } from "../navigation/useHomeReturn";
+import { useRequestedChatLookup } from "./useRequestedChatLookup";
 import { useRouteOwnedWorkspaceDrawer } from "./useRouteOwnedWorkspaceDrawer";
 import { ChatLines, Clock, Coins, Cpu, Cube, GitBranch, Globe, Group, Lock, Page, Puzzle, Search, SidebarCollapse, SidebarExpand, User, Xmark } from "iconoir-react";
 import { fetchCreditPolicy } from "../credits/creditService";
@@ -166,7 +167,7 @@ import { writePendingProjectSwitch } from "./pendingProjectSwitch";
 import { controllerBaseUrl } from "../services/runtimeController/core";
 import { useAutoDesktopSpeechTunnel } from "../desktop/voiceTunnel/useAutoDesktopSpeechTunnel";
 import { useStudioLayoutChromeState } from "./useStudioLayoutChromeState";
-import { useStudioLayoutWorkspaceRouting } from "./useStudioLayoutWorkspaceRouting";
+import { useStudioLayoutWorkspaceRouting, workspaceRouteScopeReady } from "./useStudioLayoutWorkspaceRouting";
 import { useWorkspaceVersioningBadge } from "./useWorkspaceVersioningBadge";
 import { sourceControlTitle as resolveSourceControlTitle, useActiveWorkspaceVersioning } from "../workspace/useActiveWorkspaceVersioning";
 import { canRememberTeamWorkspace, resolveActiveTeamName, resolveSpaceIndependentPanel, resolveStudioSearchContext, resolveTeamNavigationScope, usesGlobalNavigationContext } from "./studio/teamNavigation";
@@ -369,8 +370,10 @@ function StudioLayoutInner() {
     projectKey: conversationsProjectKey,
     conversations,
     activeConversationId,
+    remoteConversationHistoryResolved,
     remoteConversationHistoryError,
     retryRemoteConversationHistory,
+    findConversation,
     createConversation,
     selectConversation,
     setConversationControllerId
@@ -699,6 +702,20 @@ function StudioLayoutInner() {
     }),
   }, options), [activeProjectId, conversations, conversationsProjectKey, navigateToDestination, openConversationTab,
     requestHistoryPush, runStudioNavigation]);
+  useRequestedChatLookup({
+    search: location.search,
+    ready: remoteConversationHistoryResolved && workspaceRouteScopeReady({
+      search: location.search, projectReady: projectReadyForWorkspace, activeProjectId, conversationsProjectKey }),
+    conversations,
+    findConversation,
+    onUnavailable: () => {
+      showStatus("That chat isn't available. It may have been deleted, or you may not have access to it.", "warning", 10_000);
+      if (!activeProjectId || !activeConversation) return;
+      // The chat on screen stayed there: the address names it again.
+      navigateToDestination({ kind: "conversation", projectId: activeProjectId, conversationId: activeConversation.localId,
+        conversationControllerId: activeConversation.controllerId }, { replace: true });
+    },
+  });
   // The chats where a prompt of the person's browser turn waits, off screen
   // (WaitingBrowserPrompts): their tabs say Approve.
   const [chatsAwaitingOk, setChatsAwaitingOk] = useState<ReadonlySet<string>>(() => new Set());

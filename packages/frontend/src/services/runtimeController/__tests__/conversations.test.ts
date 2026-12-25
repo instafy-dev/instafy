@@ -88,6 +88,14 @@ describe("bounded project conversation discovery", () => {
     expect(fetchMock.mock.calls[0][0]).toBe("http://controller.test/projects/project-1/conversations?limit=200&internalOnly=true&rootsOnly=true");
   });
 
+  it("names the chats the list is to hold whatever their age", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => new Response("[]"));
+    vi.stubGlobal("fetch", fetchMock);
+    await fetchProjectConversationsFromController({ projectId: "project-1", limit: 50, includeIds: ["chat-1", "chat-2"] });
+    await fetchProjectConversationsFromController({ projectId: "project-1", limit: 50, includeIds: [] });
+    expect(fetchMock.mock.calls.map(([url]) => new URL(url).search)).toEqual(["?limit=50&includeIds=chat-1%2Cchat-2", "?limit=50"]);
+  });
+
   it.each(["credentials", "headers", "body"])("bounds stalled %s to ten seconds", async (stage) => {
     if (stage === "credentials") resolveControllerAccessTokenMock.mockReturnValue(new Promise(() => undefined));
     const fetchMock = vi.fn().mockImplementation(() => stage === "headers"
