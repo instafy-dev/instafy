@@ -444,8 +444,14 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
   }, []);
 
   const recoverDraft = useCallback((id: string, recover: RecoveredDraft) => {
-    dispatch({ type: "RECOVER_DRAFT", id, recover });
-  }, []);
+    const action = { type: "RECOVER_DRAFT" as const, id, recover };
+    const holdsChat = (space: ConversationsState) => space.conversations.some(chat => chat.localId === id);
+    // The person may be in another space by now. The one they left waits here.
+    const left = holdsChat(latestStateRef.current) ? undefined : Object.values(projectStatesRef.current).find(holdsChat);
+    if (!left) return dispatch(action);
+    const recovered = projectStatesRef.current[left.projectKey] = conversationsReducer(left, action);
+    if (currentUserId) saveConversationDrafts(currentUserId, recovered);
+  }, [currentUserId]);
 
   const removeUnsentMessage = useCallback((conversationId: string, clientMessageId: string, recover?: RecoveredDraft) => {
     dispatch({ type: "REMOVE_UNSENT_MESSAGE", id: conversationId, clientMessageId, recover });
