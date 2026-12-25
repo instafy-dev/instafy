@@ -3779,6 +3779,78 @@ async fn a_message_for_people_goes_out_while_its_senders_agent_is_busy() -> anyh
     .await
 }
 
+/// A phone that loses its connection, or an app closed right after the send,
+/// ends the request there and then. Everyone reads the message by that time,
+/// and its sender's agent is still asked about it, once.
+#[tokio::test]
+async fn an_agent_is_asked_about_a_message_whose_sender_hung_up() -> anyhow::Result<()> {
+    with_lane(
+        "lane-for-people-hung-up",
+        |_, _| {},
+        |lane| async move {
+            let chat = lane.chat().await?;
+            let turn = lane
+                .admitted(chat, &octo_send(lane.space().runtime))
+                .await?;
+            let before = lane.written().await?;
+            let words = "Dana, can you check the header too?";
+            let send = send_for_people("octo", words);
+            let owner = lane.owner();
+            let read_by_everyone = async {
+                while sql_one::<i64>(
+                    lane.pool(),
+                    "select count(*) from conversation_messages
+                      where conversation_id = $1 and content = $2",
+                    &[&chat, &words],
+                )
+                .await?
+                    == 0
+                {}
+                Ok::<_, anyhow::Error>(())
+            };
+            tokio::select! {
+                biased;
+                read = read_by_everyone => read?,
+                sent = lane.send(&owner, chat, &send) => {
+                    sent?;
+                }
+            }
+            let asked_once = Written {
+                messages: before.messages + 1,
+                queued: before.queued + 1,
+                ..before
+            };
+            assert_eq!(lane.written().await?, asked_once, "hung up");
+
+            // Sent again, it is still one message, and one question.
+            let (status, response) = lane.send(&owner, chat, &send).await?;
+            anyhow::ensure!(status == StatusCode::OK, "{response}");
+            assert_eq!(response["status"], json!("recorded"), "{response}");
+            assert_eq!(lane.written().await?, asked_once, "sent again");
+
+            // Nor does a question the queue can't keep hold back its message.
+            let mut unkept = send_for_people("octo", "Or the footer?");
+            unkept["metadata"]["clientMessageId"] = json!("x".repeat(201));
+            let (status, response) = lane.send(&owner, chat, &unkept).await?;
+            anyhow::ensure!(status == StatusCode::OK, "{response}");
+            assert_eq!(
+                lane.written().await?,
+                Written {
+                    messages: asked_once.messages + 1,
+                    ..asked_once
+                },
+                "a long id"
+            );
+
+            lane.end_job(turn).await?;
+            let (_, _, asks) = turn_about(&lane, chat, words).await?;
+            assert!(asks, "more than a question");
+            Ok(())
+        },
+    )
+    .await
+}
+
 /// While a turn waits for its person's computer, which is away, they go on
 /// writing to their teammates from their phone. Their Claude Code agent sits
 /// those messages out, as it does with no turn waiting (11.7): once the

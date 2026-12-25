@@ -77,6 +77,7 @@ Chat must never fail to deliver. Recording the human message never blocks on AI 
 A busy agent holds no message back either. A message addressed to no agent, sent while all of its sender's agents there have work in the chat, is recorded and shown to everyone at once, and the send answers `recorded`. What waits is asking those agents whether to join in (or, after a wrong answer to a sum, having Octo correct it):
 
 - It waits in the sender's send queue until one of them is free, in the order the messages were sent, and then attaches its run to the message already in the chat. No client is shown the entry, and one that fails says nothing.
+- The controller stores it together with the message. So a sender whose app closes or loses its connection right after the send, or a controller that restarts then, never leaves a message in the chat that those agents are not asked about.
 - A message sent to an agent goes ahead of it, in the queue and once the agent is free: the sender cannot see or reorder what waits, so it must never hold up what they asked for.
 - The agent reads the message in its own place in the chat. A teammate's later message is not what it answers, so `5` after `How many of us come on Friday?` is no wrong answer to a `What is 2+2?` written since.
 - A Claude Code agent whose own turn waits for a computer that is away sits the message out, as it does with no turn waiting (`docs/Local-Engine-Turns.md` 11.7). Otherwise a day's chat would run on its person's Claude plan, one turn a message, once they open that computer.

@@ -1093,7 +1093,7 @@ async fn execute_automation_once(
         runtime_display_name: None,
         prefer_runtime: runtime_id.is_some(),
         expected_lane_idle: record.mode == MODE_SPACE_REVIEW || record.support_claim.is_some(),
-        goes_out_while_agents_work: false,
+        ask_agents_later: None,
         support_claim: record.support_claim,
         dispatch_queue_entry_id: None,
         goal_wakeup: None,
