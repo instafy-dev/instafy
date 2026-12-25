@@ -456,9 +456,12 @@ export function useChatComposerLayoutState({
       const bar = overlay.firstElementChild;
       scrollContainer.style.scrollPaddingBottom = bar instanceof HTMLElement && bar.classList.contains("chat-latest-bar")
         ? `${overlapPx + bar.offsetHeight}px` : "";
-      // iOS can resolve the safe area just before paint. Commit changed
+      // iOS can resolve the safe area just before paint. Commit larger
       // padding and the bottom pin together, without waiting another frame.
-      if (beforePaint && overlapPx !== committedOverlapRef.current) {
+      // Smaller padding covers nothing, so it can wait: as the keyboard
+      // closes, a commit here resizes the observed panes again (a
+      // ResizeObserver loop).
+      if (beforePaint && overlapPx > committedOverlapRef.current) {
         flushSync(() => setComposerScrollOverlapPaddingPx(overlapPx));
       } else {
         setComposerScrollOverlapPaddingPx(overlapPx);
