@@ -615,6 +615,35 @@ describe("useConversationControllerDispatch marks a send on its way", () => {
     expect(appendMessagesMock).toHaveBeenCalledOnce();
   });
 
+  // A message that starts no agent, as one for teammates can, is kept without a
+  // run. Its lost answer read "Couldn’t confirm delivery" under a message
+  // everyone had.
+  it.each(["history", "live event"])("confirms a message the chat holds without a run (%s)", async (source) => {
+    const kept = { ...echo, runId: null };
+    if (source === "history") listMessagesMock.mockResolvedValueOnce({ messages: [kept] });
+    else listMessagesMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    sendMessageMock.mockImplementationOnce(async () => {
+      if (source === "live event") observeConversationDelivery(kept);
+      throw new TypeError("Failed to fetch");
+    });
+    expect(await api!.sendPromptToController("conversation-local", "hello", { clientMessageId: "mine" }))
+      .toEqual({ ok: true, runIds: [], jobIds: [] });
+    expect(sendMessageMock).toHaveBeenCalledOnce();
+    expect(appendMessagesMock).not.toHaveBeenCalled();
+  });
+
+  // Studio can record a message before it asks the agent, with the client's
+  // metadata as it is: that row says nothing of the send that followed.
+  it("does not take a row recorded before the send, nor one without a run for a send that needs it", async () => {
+    const send = (requirements?: { requireRun: boolean }) => api!.sendPromptToController(
+      "conversation-local", "hello", { clientMessageId: "mine" }, undefined, undefined, undefined, false, requirements);
+    sendMessageMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    listMessagesMock.mockResolvedValueOnce({ messages: [{ ...echo, runId: null, metadata: { clientMessageId: "mine" } }] });
+    expect(await send()).toEqual({ ok: false, errorMessage: expect.stringContaining("confirm delivery") });
+    listMessagesMock.mockResolvedValueOnce({ messages: [{ ...echo, runId: null }] });
+    expect(await send({ requireRun: true })).toEqual({ ok: false, errorMessage: "Failed to fetch" });
+  });
+
   it.each(["same", "other message", "other author", "other text"])("checks a stalled send against history (%s)", async (match) => {
     vi.useFakeTimers();
     try {

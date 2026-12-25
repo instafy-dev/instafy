@@ -463,8 +463,9 @@ export function useConversationControllerDispatch({
           expectedLaneIdle,
         })).catch(async (error: unknown): ReturnType<typeof sendControllerConversationMessage> => {
           if (!delivery || (error instanceof ControllerApiError && error.status < 500)) throw error;
-          const runId = await delivery.check();
-          if (runId) return { runId, status: "queued" };
+          const sent = await delivery.check();
+          if (sent?.runId) return { runId: sent.runId, status: "queued" };
+          if (sent && !requirements?.requireRun) return { status: "recorded" };
           throw requirements?.requireRun ? error : new Error(unconfirmed);
         }).finally(() => delivery?.dispose());
         if (!response) {
