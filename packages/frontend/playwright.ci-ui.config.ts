@@ -40,6 +40,7 @@ const REQUIRED_BROWSER_UI_SPECS = [
   "browser-keyboard-status.spec.ts",
   "chat-file-change-pending-width.spec.ts",
   "choice-question.spec.ts",
+  "code-editor.spec.ts",
   "conversation-notification-read.spec.ts",
   "conversation-surfaces.spec.ts",
   "composer-panels.spec.ts",

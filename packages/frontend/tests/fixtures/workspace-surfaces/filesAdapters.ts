@@ -10,6 +10,12 @@ const contents: Record<string, string> = {
   "src/App.tsx": "export function App() {\n  return <main>Hello, workspace.</main>;\n}\n",
   "src/styles/theme.css": ":root {\n  color-scheme: light dark;\n}\n",
 };
+if (new URLSearchParams(window.location.search).get("filesList") === "languages") {
+  contents["src/format.ts"] = "export const shout = (text: string) => text.toUpperCase();\n";
+  contents["src/page.css"] = "main {\n  color: teal;\n}\n";
+  contents["src/page.html"] = "<main>\n  <h1>Hello, workspace.</h1>\n</main>\n";
+  contents["src/settings.json"] = "{\n  \"greeting\": \"Hello, workspace.\"\n}\n";
+}
 if (new URLSearchParams(window.location.search).get("filesList") === "long") {
   for (let index = 1; index <= 30; index += 1) {
     contents[`docs/note-${String(index).padStart(2, "0")}.md`] = `# Note ${index}\n\nA local note for checking file-list scroll restoration.\n`;

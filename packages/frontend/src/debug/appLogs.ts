@@ -48,6 +48,13 @@ function formatConsoleArgs(args: unknown[]): string {
   return truncate(args.map(stringifyUnknown).join(" "));
 }
 
+/**
+ * When a file closes, the code editor drops its unfinished work by rejecting
+ * promises that nobody waits for. That is no fault. The second of these is a
+ * suggestion that was still on its way.
+ */
+const DROPPED_EDITOR_WORK = ["Canceled: Canceled", "Error: InstantiationService has been disposed"];
+
 function resolveUrlFromFetchArgs(args: Parameters<typeof fetch>): string | null {
   const first = args[0] as unknown;
   if (typeof first === "string") {
@@ -239,6 +246,10 @@ export function installAppLogCapture(): void {
   );
 
   window.addEventListener("unhandledrejection", (event) => {
+    if (event.reason instanceof Error && DROPPED_EDITOR_WORK.includes(String(event.reason))) {
+      event.preventDefault();
+      return;
+    }
     try {
       addLog("error", `Unhandled rejection: ${stringifyUnknown(event.reason)}`);
     } catch {

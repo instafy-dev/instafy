@@ -70,8 +70,7 @@ overrides:
   # dompurify advisories (20 alerts, then #308, #323, #336-#338, then the
   # SAFE_FOR_TEMPLATES bypasses GHSA-qm7q-q8h9-jg8q and GHSA-hrxw-jjj6-2g2j).
   # Alert hygiene only: monaco-editor vendors its own copy of DOMPurify and never
-  # imports this one, and the studio loads Monaco from the jsDelivr CDN, not from
-  # this package.
+  # imports this one. Studio ships that copy, which changes only with monaco-editor.
   'monaco-editor>dompurify': '^3.5.0'
   # uuid buffer bounds check in v3/v5/v6 (#302) — xcode 3.0.1 pins uuid 7 and is
   # the only thing in the tree that pulls uuid at all (via @capacitor/cli). It

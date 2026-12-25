@@ -27,7 +27,7 @@ const mocks = vi.hoisted(() => {
     theme: { resolvedTheme: "light" },
   };
 });
-vi.mock("@monaco-editor/react", () => ({ default: () => null }));
+vi.mock("../CodeEditor", () => ({ CodeEditor: () => null }));
 vi.mock("../editorInlineCompletions", () => ({ registerProxyInlineCompletionProviders: () => undefined }));
 vi.mock("../../../../sdk/instafy", () => ({
   controllerClient: {

@@ -17,7 +17,7 @@ export const REQUIRED_BROWSER_LANES = Object.freeze({
     ],
   },
   "browser-ui": {
-    minimumTests: 64,
+    minimumTests: 68,
     // CI runs this lane as two Playwright shards, one job each. Each part
     // proves only its own tests; the required job checks this contract on
     // both parts' receipts together (combineRequiredBrowserParts).
@@ -38,6 +38,7 @@ export const REQUIRED_BROWSER_LANES = Object.freeze({
       "browser-keyboard-status.spec.ts",
       "chat-file-change-pending-width.spec.ts",
       "choice-question.spec.ts",
+      "code-editor.spec.ts",
       "conversation-notification-read.spec.ts",
       "conversation-surfaces.spec.ts",
       "suggestion-browser-menus.spec.ts",
@@ -131,6 +132,10 @@ export const REQUIRED_BROWSER_LANES = Object.freeze({
       "the sign-in pause shows Let Octo continue and the press continues the turn at 1024×768",
       "the answers sit in one row, and the keyboard reads, reaches and presses them",
       "the answers are full-width targets under each other, and a tap opens no keyboard",
+      "files open with colours, language checks and saving while every other host is out of reach",
+      "a read-only file opens in the editor and takes no typing",
+      "closing a file while the editor still works on it leaves no error in Studio's log",
+      "a failed download of the editor stays in the file view, and Reload app opens the file",
     ],
   },
   "shared-studio": {

@@ -92,7 +92,7 @@ vi.mock("../../../../ar/ARWorkspace", () => ({
   ),
 }));
 
-vi.mock("@monaco-editor/react", async () => {
+vi.mock("../CodeEditor", async () => {
   const React = await import("react");
   function EditorMock(props: { value?: string; onMount?: (editor: unknown, monaco: unknown) => void }) {
     const ref = React.useRef<HTMLDivElement | null>(null);
@@ -117,7 +117,7 @@ vi.mock("@monaco-editor/react", async () => {
     }, [onMount]);
     return React.createElement("div", { ref, "data-testid": "monaco-mock" });
   }
-  return { default: EditorMock };
+  return { CodeEditor: EditorMock };
 });
 vi.mock("../editorInlineCompletions", () => ({ registerProxyInlineCompletionProviders: () => undefined }));
 vi.mock("../../../../sdk/instafy", () => ({
