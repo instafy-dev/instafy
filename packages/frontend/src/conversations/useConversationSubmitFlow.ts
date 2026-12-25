@@ -19,6 +19,7 @@ import { createConversationTaskQueue } from "./conversationTaskQueue";
 import {
   buildGroupParticipationMetadata,
   buildUnavailableGroupParticipationMetadata,
+  isSentAgainByHand,
   readGroupParticipationDecision,
   readGroupParticipationPreflightStatus,
   resolveGroupParticipationReplyTargets,
@@ -241,7 +242,7 @@ export function useConversationSubmitFlow({
         hasBrowserTask: input.hasBrowserTask,
         hasExplicitAssistantOverride: aiOverride,
         replyToOcto,
-        isAmbientTurn: true,
+        isAmbientTurn: !isSentAgainByHand(input.metadata),
       });
       if (!shouldResolve) {
         return unchanged();
@@ -445,6 +446,7 @@ export function useConversationSubmitFlow({
           configuredAgentHandles,
           stickyMentionedAgent,
           answersAgentHandle,
+          targetAgentHandles: options?.targetAgentHandles,
         });
         const ownerAgentHandle =
           sourceConversation.threadKind === "agent"
@@ -819,7 +821,7 @@ export function useConversationSubmitFlow({
           hasBrowserTask: requiredBrowserDispatch,
           hasExplicitAssistantOverride: aiOverride,
           replyToOcto,
-          isAmbientTurn: !learnCommand,
+          isAmbientTurn: !learnCommand && !isSentAgainByHand(promptMetadata),
         });
 
         if (shouldResolveParticipation) {

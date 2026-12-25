@@ -23,6 +23,7 @@ export type ChatSubmitDispatchPayload = {
   imageFiles: File[];
   metadata?: Record<string, unknown> | null;
   runtimeOverride?: SubmitConversationOptions["runtimeOverride"];
+  targetAgentHandles?: SubmitConversationOptions["targetAgentHandles"];
   recoverDraft?: boolean;
   /** Preflight already cleared and focused the editor. Even identical text is now a new draft. */
   composerReleased?: boolean;
@@ -196,6 +197,7 @@ export function useChatSubmitDispatch({
                 ? () => removeSentImageAttachments(carriedImages) : undefined,
             editorState: payload.editorState,
             agentHandles: mentionableAgentHandles,
+            targetAgentHandles: payload.targetAgentHandles,
             goalAgentHandle,
             metadata: payload.metadata ?? null,
             runtimeOverride: payload.runtimeOverride ?? null,

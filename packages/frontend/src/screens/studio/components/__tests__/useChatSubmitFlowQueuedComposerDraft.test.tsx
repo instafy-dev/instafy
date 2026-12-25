@@ -776,6 +776,26 @@ describe("useChatSubmitFlow and the images in the tray", () => {
     },
   );
 
+  it.each([
+    { what: "a retried turn", metadata: { continuedStopMessageId: "stop" }, named: ["octo"], keeps: true },
+    { what: "a restored stash", metadata: null, named: [], keeps: true },
+    { what: "a restored stash whose words name someone now", metadata: null, named: ["octo"], keeps: false },
+  ])("keeps whom $what is for: $keeps", async ({ metadata, named, keeps }) => {
+    const options = createOptions({
+      isAssistantTyping: false,
+      resolvePromptAgentTargets: () => ({ ...OCTO_SELECTION, explicitMentionedHandles: named, mentionedHandles: named }),
+    });
+    const resultRef = await mount(options);
+    await act(async () => {
+      await resultRef.current!.submitMessage(
+        { message: "And which candles?", editorState: null, targetAgentHandles: ["claude"], metadata },
+        metadata ? { automatic: true } : FROM_COMPOSER,
+      );
+    });
+    const [sent] = vi.mocked(options.performSubmit).mock.calls[0];
+    expect(sent.targetAgentHandles).toEqual(keeps ? ["claude"] : undefined);
+  });
+
   it("only requests text recovery for the composer, never for a local queue drain", async () => {
     const options = createOptions({ isAssistantTyping: false });
     const resultRef = await mount(options);

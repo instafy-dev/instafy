@@ -158,6 +158,15 @@ select notification_test_assert((select count(*)=0 from notification_events wher
 update runs set status='failed' where id='00000000-0000-0000-0000-000000000070';
 update runs set status='failed' where id='00000000-0000-0000-0000-000000000070';
 select notification_test_assert((select count(*)=1 from notification_events where event_name='run.failed'),'one terminal run failure');
+-- A chat is told once that an agent nobody asked can't work. The controller
+-- marks the run of its next failure there after it ended that run.
+insert into runs(id,project_id,conversation_id,run_type) values
+  ('00000000-0000-0000-0000-000000000077','00000000-0000-0000-0000-000000000020','00000000-0000-0000-0000-000000000030','prompt');
+begin;
+update runs set status='failed' where id='00000000-0000-0000-0000-000000000077';
+update runs set metadata='{"groupParticipation":{"decision":"silent","reason":"agent_failed","enforcedBy":"runtime-controller"}}' where id='00000000-0000-0000-0000-000000000077';
+commit;
+select notification_test_assert((select count(*)=1 from notification_events where event_name='run.failed'),'a failure kept out of its chat notifies nobody');
 
 -- Automation completion joins the actual automation record, never user metadata.
 insert into conversations(id,project_id,created_by,visibility,thread_kind) values

@@ -344,6 +344,10 @@ Home shows an automation in one row, so reading one outcome reads the earlier
 ones of that automation too, and so does reading the notice that a run could not
 start.
 
+A failure that is kept out of its chat notifies nobody: an agent nobody asked
+says once that it can't work, and its next failures there stay out of sight
+([Group conversation participation](Group-Conversation-Participation.md)).
+
 Canonical targets contain UUIDs only. Support targets use
 `/studio?supportReportId=<report-id>`; conversations use
 `/studio?projectId=<project-id>&conversationControllerId=<conversation-id>`.

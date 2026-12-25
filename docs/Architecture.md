@@ -530,8 +530,9 @@ The controller is authoritative for explicit composer delivery intent:
   (`browser_turn_steer_forbidden` for anyone else); see
   [Shared-Browser-Authorization.md](Shared-Browser-Authorization.md#steering-an-active-browser-turn).
 - A **stash** is owner-private draft state. It is not conversation history and cannot enter the
-  job or send-queue state machines. Per-owner/conversation row and serialized-byte quotas bound
-  both storage and list responses.
+  job or send-queue state machines. It keeps whom it was written to, and goes to them unless its
+  words name someone by the time it is sent. Per-owner/conversation row and serialized-byte quotas
+  bound both storage and list responses.
 
 Client-generated send and stash IDs make retries idempotent. Target lane identity, active-job
 checks, queue ownership, and stash ownership are controller decisions; browser-supplied handles

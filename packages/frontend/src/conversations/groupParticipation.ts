@@ -1,7 +1,9 @@
 import type { ControllerConversationParticipationResult } from "../services/runtimeController/conversations";
 import type { ChatMessage } from "../screens/studio/types";
 import type { RunRecord } from "../types";
+import { readContinuedStop } from "../screens/studio/components/controllerConversationNotice";
 import { isTimelineMessage } from "./conversationMessageUtils";
+import { RUN_FAILURE_RETRY_AUTOMATIC_METADATA_KEY, readRunFailureRetryOf } from "./runFailurePresentation";
 import type { ResolvedPromptAgentSelection } from "./assistantMentions";
 import type { ConversationState } from "./conversationState";
 
@@ -94,6 +96,17 @@ export function shouldResolveAmbientGroupParticipation(
   );
 }
 
+/**
+ * Whether a person's press on an agent's own turn sent these words again: Try
+ * again where it failed, Continue or Retry where someone stopped it. The press
+ * asks that agent, as naming it would. Instafy's own retry asks nobody.
+ */
+export function isSentAgainByHand(metadata: Record<string, unknown> | null | undefined): boolean {
+  const prompt = { role: "user" as const, metadata: metadata ?? null };
+  return readContinuedStop(prompt) !== null ||
+    (readRunFailureRetryOf(prompt) !== null && metadata?.[RUN_FAILURE_RETRY_AUTOMATIC_METADATA_KEY] !== true);
+}
+
 function readRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -142,6 +155,9 @@ export function readGroupParticipationDecision(
 export const SKILL_MODE_AMBIENT_PARTICIPATION_REASON = "skill_mode_ambient";
 
 export const AGENT_DECLINED_GROUP_PARTICIPATION_REASON = "agent_declined";
+
+/** Why an agent nobody asked stayed out that can't work, as its chat had been told before. */
+const AGENT_FAILED_GROUP_PARTICIPATION_REASON = "agent_failed";
 
 /**
  * Completed skill-mode ambient runs where the agent itself read the turn and
@@ -314,6 +330,14 @@ export function shouldSuppressAgentEvaluationRunPresence(params: {
   return !hasVisibleAssistantMessageForRun(params.messages, params.runId);
 }
 
+/** Whether the run's agent was let decide and stayed out: it declined, or can't work, as its chat had been told. */
+function readGroupParticipationAgentStayedOut(metadata: Record<string, unknown> | null | undefined): boolean {
+  const participation = readRecord(metadata?.groupParticipation);
+  return participation?.decision === "silent" &&
+    (participation.reason === AGENT_DECLINED_GROUP_PARTICIPATION_REASON ||
+      participation.reason === AGENT_FAILED_GROUP_PARTICIPATION_REASON);
+}
+
 /** How a run ends once its agent has said something: an answer, or why there is none. */
 const ENDED_WITH_WORDS: ReadonlySet<RunRecord["status"]> = new Set(["success", "failed", "merged"]);
 
@@ -327,12 +351,12 @@ export function isSilentRun(
   run: Pick<RunRecord, "id" | "status" | "metadata">,
   messages: readonly ChatMessage[],
 ): boolean {
-  const declined = readGroupParticipationAgentDeclined(run.metadata);
+  const stayedOut = readGroupParticipationAgentStayedOut(run.metadata);
   const evaluation = readGroupParticipationAgentEvaluation(run.metadata);
-  const nobodyAsked = declined
+  const nobodyAsked = stayedOut
     ? !hadNothingToReport(run.metadata)
     : evaluation !== null && evaluation.reason !== AUTOMATION_NOTHING_TO_REPORT_REASON;
-  if (!nobodyAsked || (!declined && ENDED_WITH_WORDS.has(run.status))) {
+  if (!nobodyAsked || (!stayedOut && ENDED_WITH_WORDS.has(run.status))) {
     return false;
   }
   return !hasVisibleAssistantMessageForRun(messages, run.id);

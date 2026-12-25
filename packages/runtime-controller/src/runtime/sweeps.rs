@@ -980,10 +980,12 @@ pub(super) struct SettledExpiredJobs {
 /// `rows` must carry `id, project_id, run_id, conversation_id, payload,
 /// error_message, lease_attempts, grant_ids` from the failing
 /// `update ... returning`, and
-/// this must run in that update's transaction. `kind` only labels errors.
+/// this must run in that update's transaction. Home lists no failure for the
+/// jobs in `out_of_sight`. `kind` only labels errors.
 pub(super) async fn settle_expired_queued_jobs(
     transaction: &mut tokio_postgres::Transaction<'_>,
     rows: &[tokio_postgres::Row],
+    out_of_sight: &std::collections::BTreeSet<Uuid>,
     kind: &str,
 ) -> AnyResult<SettledExpiredJobs> {
     let mut job_input_state_updates = Vec::new();
@@ -1026,17 +1028,28 @@ pub(super) async fn settle_expired_queued_jobs(
                 )
                 .await
                 .with_context(|| format!("failed to fail run for expired {kind} job"))?;
-            crate::activity::record_run_completed(
-                &*transaction,
-                &project_id,
-                &run_id,
-                conversation_id,
-                None,
-                &payload,
-                false,
-                None,
-            )
-            .await;
+            if out_of_sight.contains(&job_id) {
+                crate::activity::record_run_ended_quietly(
+                    &*transaction,
+                    &project_id,
+                    &run_id,
+                    conversation_id,
+                    &payload,
+                )
+                .await;
+            } else {
+                crate::activity::record_run_completed(
+                    &*transaction,
+                    &project_id,
+                    &run_id,
+                    conversation_id,
+                    None,
+                    &payload,
+                    false,
+                    None,
+                )
+                .await;
+            }
         }
 
         // No runtime picked the job up again, so the turn ends in a failure.
@@ -1112,7 +1125,9 @@ pub(super) struct FailedQueuedJobs {
 /// a local-engine turn: its message also carries `aiAccessMode:
 /// "claude-code"`, the Claude Code login its lease took, and `kind` as its
 /// `claudeCodeFailure`, which its author's Studio words
-/// (crate::claude_code_lane::stamp_failure). Publish the result with
+/// (crate::claude_code_lane::stamp_failure). A turn nobody asked for writes
+/// none where its chat was told before that its agent can't work
+/// (`before_speaking::fails_out_of_sight`). Publish the result with
 /// [`publish_failed_queued_jobs`] once the transaction commits.
 pub(super) async fn settle_failed_queued_jobs_with_message(
     transaction: &mut tokio_postgres::Transaction<'_>,
@@ -1122,7 +1137,23 @@ pub(super) async fn settle_failed_queued_jobs_with_message(
     outcome: &str,
     message: &str,
 ) -> AnyResult<FailedQueuedJobs> {
-    let settled = settle_expired_queued_jobs(transaction, rows, settle_kind).await?;
+    // The turn of an agent nobody asked leaves neither where the chat already
+    // knows that this agent can't work.
+    let failed = |error| api_error_to_anyhow("failed to keep a failure out of its chat", error);
+    let mut out_of_sight = std::collections::BTreeSet::new();
+    for row in rows {
+        let job_id: Uuid = row.get("id");
+        let payload = row
+            .get::<_, tokio_postgres::types::Json<serde_json::Value>>("payload")
+            .0;
+        if crate::agent::before_speaking::fails_out_of_sight(transaction, &job_id, &payload)
+            .await
+            .map_err(failed)?
+        {
+            out_of_sight.insert(job_id);
+        }
+    }
+    let settled = settle_expired_queued_jobs(transaction, rows, &out_of_sight, settle_kind).await?;
 
     let mut conversation_messages = Vec::new();
     let mut jobs = Vec::new();
@@ -1138,6 +1169,19 @@ pub(super) async fn settle_failed_queued_jobs_with_message(
         let payload = row
             .get::<_, tokio_postgres::types::Json<serde_json::Value>>("payload")
             .0;
+        if out_of_sight.contains(&job_id) {
+            crate::agent::record_agent_stayed_out(
+                transaction,
+                &project_id,
+                &job_id,
+                run_id,
+                &payload,
+                crate::group_participation::AGENT_FAILED_REASON,
+            )
+            .await
+            .map_err(failed)?;
+            continue;
+        }
         let mut metadata = json!({
             "source": "controller",
             "kind": kind,
@@ -2404,7 +2448,13 @@ pub(crate) async fn settle_plan_agents_out_of_team_time(
             .context("failed to close an empty team time budget sweep")?;
         return Ok(());
     }
-    let settled = settle_expired_queued_jobs(&mut transaction, &rows, "team time budget").await?;
+    let settled = settle_expired_queued_jobs(
+        &mut transaction,
+        &rows,
+        &Default::default(),
+        "team time budget",
+    )
+    .await?;
     let failed = FailedQueuedJobs {
         settled,
         conversation_messages: Vec::new(),

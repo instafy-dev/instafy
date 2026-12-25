@@ -41,7 +41,7 @@ describe("useChatSubmitDispatch", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  it("forwards an explicit Personal Browser runtime override, and who has the goal", async () => {
+  it("forwards an explicit Personal Browser runtime override, whom the send is for and who has the goal", async () => {
     const onSubmit = vi.fn(async () => undefined);
     const options: HookOptions = {
       activeConversationId: "conversation-1",
@@ -68,6 +68,7 @@ describe("useChatSubmitDispatch", () => {
         editorState: null,
         imageFiles: [],
         metadata: { browserTransport: "desktop-personal" },
+        targetAgentHandles: ["claude"],
         runtimeOverride: {
           runtimeId: "desktop-personal-project-1",
           runtimeDisplayName: "Personal Browser on this device",
@@ -81,6 +82,7 @@ describe("useChatSubmitDispatch", () => {
       "Use this browser",
       expect.objectContaining({
         goalAgentHandle: "claude",
+        targetAgentHandles: ["claude"],
         metadata: { browserTransport: "desktop-personal" },
         runtimeOverride: {
           runtimeId: "desktop-personal-project-1",

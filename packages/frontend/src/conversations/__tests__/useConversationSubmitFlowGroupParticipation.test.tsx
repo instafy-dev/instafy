@@ -635,6 +635,46 @@ describe("useConversationSubmitFlow", () => {
     expect(queueAutoTitleConversationMock).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { press: "Try again on a failure", metadata: { retryOfMessageId: "failure" }, asksTheAgent: true },
+    { press: "Continue after a Stop", metadata: { continuedStopMessageId: "stop" }, asksTheAgent: true },
+    { press: "Instafy's own retry", metadata: { retryOfMessageId: "failure", retryAutomatic: true }, asksTheAgent: false },
+  ])("$press asks the agent whose turn it is: $asksTheAgent", async ({ metadata, asksTheAgent }) => {
+    resolveParticipationMock.mockResolvedValue("unsupported");
+    await flow!.resolveGroupParticipationBeforeSubmit({
+      conversationId: "conversation-local",
+      displayPrompt: "Shall we bring candles?",
+      dispatchPrompt: "Shall we bring candles?",
+      metadata,
+      agentSelection: {
+        activeHandles: ["octo"], explicitMentionedHandles: [], mentionedHandles: [], targetHandles: ["octo"],
+        nextStickyMentionedAgent: null, usesDefaultAssistantOnly: true,
+      },
+      hasTerminalCommand: false,
+      hasBrowserTask: false,
+    });
+    await act(async () => {
+      await flow!.handleSubmit("conversation-local", "Shall we bring candles?", { metadata });
+    });
+
+    // Whether an agent wants to join in is asked for words that name nobody.
+    expect(resolveParticipationMock).toHaveBeenCalledTimes(asksTheAgent ? 0 : 2);
+    expect(sendPromptToControllerMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends a turn again to the agents it was for, though its words now go elsewhere", async () => {
+    await act(async () => {
+      await flow!.handleSubmit("conversation-local", "And which candles?", {
+        agentHandles: ["octo", "claude"],
+        targetAgentHandles: ["claude"],
+        metadata: { continuedStopMessageId: "stop" },
+      });
+    });
+    expect(sendPromptToControllerMock.mock.calls[0][2]).toMatchObject({
+      agentSelection: { active: ["octo"], mentions: ["claude"] },
+    });
+  });
+
   it("sends a press on a question's button to the agent that asked, and starts nothing on this device", async () => {
     resolveLocalCapabilityHandleMock.mockReturnValue("octo");
     flow!.stickyMentionedAgentByConversationRef.current.set("conversation-local", "maria");
