@@ -861,7 +861,11 @@ picked in Machines.
 
 Automations is a primary space navigation item. Each row separates its schedule state, next run,
 last launch attempt and launch error from the latest attributable turn. **View thread** opens
-and activates the result chat, updating browser history so Back returns to Automations.
+and activates the result chat, updating browser history so Back returns to Automations. It does so
+for an automation made a moment ago too, before the chat list has its thread.
+
+The thread is a chat of its own. It never takes the place of a chat you have open and haven't sent
+anything in yet, such as a new space's first one, and it isn't the chat a space opens on by itself.
 
 The panel loads one shared page of up to 100 recent runs per account and space. Live updates
 only enrich runs returned by that authorized query. If access is denied, history is unavailable,

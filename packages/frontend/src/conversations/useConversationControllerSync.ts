@@ -25,6 +25,7 @@ import {
   extractConversationOwnerAgentFromMetadata,
   extractConversationTitleFromMetadata,
   hasRecommendationOrigin,
+  isOrdinaryRootChat,
   parseTimestamp,
   resolveConversationVisibility,
   toolSourceOf,
@@ -513,7 +514,9 @@ export function useConversationControllerSync({
           if (candidate) {
             return candidate;
           }
-          if (localIdFromMetadata) {
+          // The rest guesses which blank chat here this one is. An automation's
+          // thread took a new space's only chat over, with the draft in it.
+          if (localIdFromMetadata || !isOrdinaryRootChat(remote)) {
             return null;
           }
           if (
@@ -632,12 +635,13 @@ export function useConversationControllerSync({
             localId: controllerToLocal.get(remote.id),
             controllerId: remote.id,
             createdAt: parseTimestamp(remote.createdAt),
+            ordinary: isOrdinaryRootChat(remote),
           }));
         const restored = savedId
           ? candidates.find((chat) => chat.localId === savedId || chat.controllerId === savedId)
           : undefined;
         const candidateLocalId = restored?.localId ?? (latestState.conversations.length === 1
-          ? candidates.sort((a, b) => b.createdAt - a.createdAt)[0]?.localId : null);
+          ? candidates.filter((chat) => chat.ordinary).sort((a, b) => b.createdAt - a.createdAt)[0]?.localId : null);
         if (
           activeLocalConversation &&
           candidateLocalId &&

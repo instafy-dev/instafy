@@ -719,6 +719,77 @@ describe("conversation routing during controller attachment", () => {
     expect(dispatch).not.toHaveBeenCalledWith({ type: "SELECT", id: toolThreadId });
   });
 
+  // A new space, live, Dec 25: a draft typed into its first chat, then an
+  // automation made. 30 s later the chat was the automation's private thread.
+  it.each<[string, Pick<ControllerProjectConversation, "threadKind" | "parentConversationId">, Record<string, unknown>]>([
+    ["an automation's thread", { threadKind: "automation" }, { title: "Weekly digest", automationId: "a" }],
+    ["an agent's thread", { threadKind: "delegated", parentConversationId: "77777777-6666-4555-8444-333333333333" }, { title: "Check the links" }],
+    ["a tool's own thread", {}, { title: "Site work: orders", source: "example-tool" }],
+  ])("keeps the blank chat, and the draft in it, when the list brings %s", async (_name, thread, metadata) => {
+    const initial = buildState();
+    initial.conversations[0].draft = "Plan the launch page";
+    let state = initial;
+    const updateMetadata = vi.fn();
+    const dispatch = (action: ConversationsAction) => { state = conversationsReducer(state, action); };
+    await act(async () => root.render(<ControllerSyncHarness state={initial} dispatch={dispatch} updateMetadata={updateMetadata}
+      fetchProjectConversations={async () => [{ ...buildRemoteConversation(metadata), ...thread }]} />));
+
+    expect(state.activeId).toBe(LOCAL_ID);
+    expect(state.conversations.map(({ localId, controllerId, title, draft, threadKind }) => ({ localId, controllerId, title, draft, threadKind }))).toEqual([
+      { localId: LOCAL_ID, controllerId: null, title: "New chat", draft: "Plan the launch page", threadKind: null },
+      { localId: CONTROLLER_ID, controllerId: CONTROLLER_ID, title: metadata.title, draft: "", threadKind: thread.threadKind ?? null },
+    ]);
+    // Nor is the thread told that it goes by the blank chat's ID.
+    expect(updateMetadata).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the person's newest chat, not a newer automation's thread", true],
+    ["the blank chat when the space has only an automation's thread", false],
+  ])("lands in %s", async (_name, hasChat) => {
+    const threadId = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+    let state = buildState();
+    const initial = state;
+    const dispatch = (action: ConversationsAction) => { state = conversationsReducer(state, action); };
+    await act(async () => root.render(<ControllerSyncHarness state={initial} dispatch={dispatch}
+      fetchProjectConversations={async () => [
+        { ...buildRemoteConversation({ title: "Weekly digest", automationId: "a" }), id: threadId, threadKind: "automation",
+          createdAt: "2026-07-14T20:00:00.000Z" },
+        ...(hasChat ? [buildRemoteConversation({ localId: "launch", title: "Launch page" })] : []),
+      ]} />));
+    expect(state.activeId).toBe(hasChat ? "launch" : LOCAL_ID);
+    expect(state.conversations.map((chat) => chat.title)).toEqual(hasChat ? ["Weekly digest", "Launch page"] : ["New chat", "Weekly digest"]);
+  });
+
+  // Run now on an automation made seconds ago: the first the page hears of its
+  // thread is the message that the run sends there.
+  it("gives an automation's first run a chat of its own, named and marked at once", async () => {
+    const initial = buildState();
+    let state = initial;
+    const dispatch = (action: ConversationsAction) => { state = conversationsReducer(state, action); };
+    await act(async () => root.render(<PendingCreationHarness state={initial} dispatch={dispatch} messages={[{
+      id: "77777777-6666-4555-8444-333333333333", conversationId: CONTROLLER_ID, projectId: PROJECT_ID, sessionId: null,
+      createdBy: USER_ID, promptId: null, runId: null, role: "user", content: "Write one line about the week.",
+      metadata: { conversation_metadata: { title: "Weekly digest", visibility: "private", automationId: "a" } },
+      createdAt: "2026-07-13T20:00:00.000Z",
+    }]} />));
+
+    expect(state.activeId).toBe(LOCAL_ID);
+    expect(state.conversations).toHaveLength(2);
+    expect(state.conversations[0]).toMatchObject({ localId: LOCAL_ID, controllerId: null, title: "New chat", messages: [] });
+    expect(state.conversations[1]).toMatchObject({ controllerId: CONTROLLER_ID, title: "Weekly digest", visibility: "private",
+      threadKind: "automation", remoteSummaryPending: true, messages: [expect.objectContaining({ content: "Write one line about the week." })] });
+  });
+
+  it("keeps the blank chat when a tool of the person's own starts a thread live", async () => {
+    const dispatch = vi.fn<(action: ConversationsAction) => void>();
+    await act(async () => root.render(<PendingCreationHarness state={buildState()} dispatch={dispatch}
+      creation={buildConversationCreated({ title: "Site work: orders", source: "example-tool" })} />));
+    expect(dispatch.mock.calls.map(([action]) => action.type)).not.toContain("SET_CONTROLLER");
+    expect(dispatch).toHaveBeenCalledWith({ type: "CREATE", select: false,
+      conversation: expect.objectContaining({ controllerId: CONTROLLER_ID, toolSource: "example-tool" }) });
+  });
+
   it("marks a tool's work thread created live", async () => {
     const dispatch = vi.fn<(action: ConversationsAction) => void>();
     await act(async () => {

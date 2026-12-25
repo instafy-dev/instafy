@@ -18,6 +18,7 @@ import {
   type ConversationRoutingPreferences,
 } from "./conversationRoutingMetadata";
 import {
+  extractAutomationThreadFromMessageMetadata,
   extractConversationDelegatedByAgentIdFromMetadata,
   extractConversationLifecycleFromMetadata,
   extractConversationLocalIdFromMessageMetadata,
@@ -26,6 +27,7 @@ import {
   extractConversationOwnerAgentFromMetadata,
   extractConversationTitleFromMetadata,
   hasRecommendationOrigin,
+  isOrdinaryRootChat,
   parseTimestamp,
   resolveConversationVisibility,
   resolveConversationVisibilityCandidate,
@@ -242,7 +244,7 @@ export function usePendingConversationEffects({
           }
         }
 
-        const candidate =
+        const candidate = !isOrdinaryRootChat(creation) ? null :
           (activeConversation && !activeConversation.controllerId ? activeConversation : null) ??
           (titleFromMetadata
             ? state.conversations.find(
@@ -543,8 +545,12 @@ export function usePendingConversationEffects({
       }
       observeConversationDelivery(message);
       const recommendationDelivery = hasRecommendationOrigin(message.metadata);
+      const automationThread = extractAutomationThreadFromMessageMetadata(message.metadata);
+      // Neither is ever a chat of this page's own that the controller has yet
+      // to name: a new automation's first run took the person's blank chat.
+      const madeElsewhere = recommendationDelivery || automationThread !== null;
       let conversationId = controllerToLocal.get(controllerId) ?? null;
-      if (!conversationId && !recommendationDelivery) {
+      if (!conversationId && !madeElsewhere) {
         const metadataLocalId = extractConversationLocalIdFromMessageMetadata(message.metadata);
         if (metadataLocalId) {
           const conversationMatch =
@@ -567,7 +573,7 @@ export function usePendingConversationEffects({
           }
         }
       }
-      if (!conversationId && !recommendationDelivery && message.role === "user") {
+      if (!conversationId && !madeElsewhere && message.role === "user") {
         const normalizedContent = message.content.trim();
         if (activeConversation && !activeConversation.controllerId) {
           const activeMatch = extractLastUserMessageContent(activeConversation);
@@ -601,7 +607,7 @@ export function usePendingConversationEffects({
       }
       // A chat this tab has not loaded: its title and history arrive with the
       // next chat list, so mark it until then (see remoteSummaryPending).
-      if (!conversationId && !recommendationDelivery && placeholderId) {
+      if (!conversationId && !madeElsewhere && placeholderId) {
         dispatch({ type: "SET_CONTROLLER", id: placeholderId, controllerId });
         dispatch({ type: "SET_REMOTE_SUMMARY_PENDING", id: placeholderId, pending: true });
         conversationId = placeholderId;
@@ -611,13 +617,13 @@ export function usePendingConversationEffects({
       if (!conversationId) {
         const conversation: ConversationState = {
           localId: makeConversationId(),
-          title: NEW_CHAT_TITLE,
-          visibility: recommendationDelivery ? "private" : "public",
+          title: automationThread?.title ?? NEW_CHAT_TITLE,
+          visibility: recommendationDelivery ? "private" : automationThread?.visibility ?? "public",
           lifecycleStatus: "active",
           controllerId,
           remoteSummaryPending: true,
           parentConversationId: null,
-          threadKind: null,
+          threadKind: automationThread ? "automation" : null,
           ownerAgent: null,
           activeGoal: null,
           originMessageId: null,
