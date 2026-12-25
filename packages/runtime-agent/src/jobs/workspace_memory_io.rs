@@ -29,13 +29,29 @@ pub(super) fn read_prefix(
     path: &Path,
     max_bytes: usize,
 ) -> io::Result<(Vec<u8>, bool)> {
-    let file = open_file(workspace_dir, path)?;
+    file_prefix(open_file(workspace_dir, path)?, max_bytes)
+}
+
+pub(super) fn file_prefix(file: File, max_bytes: usize) -> io::Result<(Vec<u8>, bool)> {
     let mut bytes = Vec::new();
     file.take(max_bytes.saturating_add(1) as u64)
         .read_to_end(&mut bytes)?;
     let truncated = bytes.len() > max_bytes;
     bytes.truncate(max_bytes);
     Ok((bytes, truncated))
+}
+
+/// A conflicted folder with both guides is disabled for automatic discovery until resolved.
+pub(super) fn enabled_skill(workspace_dir: &Path, id: &str) -> Option<WorkspaceDir> {
+    let dir = WorkspaceDir::open(workspace_dir)
+        .ok()?
+        .open_dir(&format!("{}/{id}", super::learn::SKILLS_ROOT_RELATIVE_PATH))
+        .ok()?;
+    match dir.entry_kind(super::skills::DISABLED_SKILL_FILENAME) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        _ => return None,
+    }
+    (dir.entry_kind("SKILL.md").ok()? == WorkspaceEntryKind::File).then_some(dir)
 }
 
 pub(super) fn child_directories(workspace_dir: &Path, relative: &str) -> Vec<PathBuf> {

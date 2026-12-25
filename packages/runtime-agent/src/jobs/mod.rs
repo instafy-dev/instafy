@@ -1785,12 +1785,16 @@ fn parse_skill_header_kv(raw: &str) -> SkillMetadata {
     out
 }
 
+const SKILL_HEADER_BYTES: usize = 4096;
+
 fn read_skill_metadata(workspace_dir: &Path, path: &Path) -> Option<SkillMetadata> {
-    // Front matter is always at the top; avoid reading large files.
-    const MAX_BYTES: usize = 4096;
-    let (data, _) = workspace_memory_io::read_prefix(workspace_dir, path, MAX_BYTES).ok()?;
-    let slice = data.as_slice();
-    let decoded = String::from_utf8_lossy(slice);
+    let (data, _) =
+        workspace_memory_io::read_prefix(workspace_dir, path, SKILL_HEADER_BYTES).ok()?;
+    Some(skill_metadata(path, &data))
+}
+
+fn skill_metadata(path: &Path, data: &[u8]) -> SkillMetadata {
+    let decoded = String::from_utf8_lossy(&data[..data.len().min(SKILL_HEADER_BYTES)]);
     let dir_name = path
         .parent()
         .and_then(|value| value.file_name())
@@ -1811,12 +1815,12 @@ fn read_skill_metadata(workspace_dir: &Path, path: &Path) -> Option<SkillMetadat
     {
         let mut merged = front_matter;
         merged.merge_defaults(defaults);
-        return Some(merged);
+        return merged;
     }
 
     let mut header = parse_skill_header_kv(&decoded);
     header.merge_defaults(defaults);
-    Some(header)
+    header
 }
 
 #[derive(Debug, Clone)]
@@ -1965,17 +1969,12 @@ fn exact_routing_score_delta(prompt: &ExactRoutingCues, candidate: &ExactRouting
 /// description, and a window of the body read after the frontmatter (a long frontmatter no longer
 /// pushes the body out of the window). Exact cues (quoted literals, `/routes`) come from the same
 /// text.
-fn read_skill_routing(
-    workspace_dir: &Path,
+fn skill_routing_from_guide(
     id: &str,
-    path: &Path,
+    raw: &str,
     metadata: &SkillMetadata,
 ) -> (SkillRoutingProfile, ExactRoutingCues) {
-    let raw =
-        read_text_file_lossy_truncated(workspace_dir, path, skill_routing::MAX_ROUTING_FILE_BYTES)
-            .map(|(text, _)| text)
-            .unwrap_or_default();
-    let (_front_matter, body) = skill_routing::split_front_matter(&raw);
+    let (_front_matter, body) = skill_routing::split_front_matter(raw);
     let window = skill_routing::body_window(body);
     let profile = SkillRoutingProfile::build(
         id,
@@ -2068,15 +2067,22 @@ fn build_top_level_context_nodes(workspace_dir: &Path) -> Vec<ContextNode> {
         workspace_memory_io::child_directories(workspace_dir, learn::SKILLS_ROOT_RELATIVE_PATH)
     {
         let skill_md = path.join("SKILL.md");
-        let id = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("skill")
-            .to_string();
-        let Some(metadata) = read_skill_metadata(workspace_dir, &skill_md) else {
+        let Some(id) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
-        let (routing, exact_cues) = read_skill_routing(workspace_dir, &id, &skill_md, &metadata);
+        let Some(dir) = workspace_memory_io::enabled_skill(workspace_dir, id) else {
+            continue;
+        };
+        // One bounded read supplies both metadata and routing, even if a guide changes mid-turn.
+        let Ok((data, _)) = dir.open_file("SKILL.md").and_then(|file| {
+            workspace_memory_io::file_prefix(file, skill_routing::MAX_ROUTING_FILE_BYTES)
+        }) else {
+            continue;
+        };
+        let metadata = skill_metadata(&skill_md, &data);
+        let (routing, exact_cues) =
+            skill_routing_from_guide(id, &String::from_utf8_lossy(&data), &metadata);
+        let id = id.to_string();
         contexts.push(ContextNode {
             id,
             metadata,
@@ -2376,10 +2382,16 @@ fn select_learned_block_candidates(
             continue;
         }
         let skill_md = path.join("SKILL.md");
-        let Some(metadata) = read_skill_metadata(workspace_dir, &skill_md) else {
+        let Ok((data, _)) = workspace_memory_io::read_prefix(
+            workspace_dir,
+            &skill_md,
+            skill_routing::MAX_ROUTING_FILE_BYTES,
+        ) else {
             continue;
         };
-        let (routing, exact_cues) = read_skill_routing(workspace_dir, &name, &skill_md, &metadata);
+        let metadata = skill_metadata(&skill_md, &data);
+        let (routing, exact_cues) =
+            skill_routing_from_guide(&name, &String::from_utf8_lossy(&data), &metadata);
         if !routing.is_empty() {
             candidates.push((name, skill_md, metadata, routing, exact_cues));
         }
