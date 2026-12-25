@@ -1,5 +1,7 @@
 # Multi-stage build for the tunnel broker service.
-FROM rust:1.88@sha256:af306cfa71d987911a781c37b59d7d67d934f49684058f96cf72079c3626bfe0 AS builder
+# sqlx 0.9 needs Rust 1.94. Keep a Bookworm builder: the runtime stage is
+# Bookworm, and a binary linked against a newer glibc would not start there.
+FROM rust:1.95-bookworm@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1 AS builder
 WORKDIR /app
 
 # Pre-copy manifests for incremental rebuilds.
