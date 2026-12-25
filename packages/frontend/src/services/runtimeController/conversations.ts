@@ -349,6 +349,13 @@ function buildBlankConversationRequestKey(params: {
   return JSON.stringify([projectId, localId, [...(params.initialParticipantUserIds ?? [])].sort()]);
 }
 
+/** The controller refuses this chat: whoever asks for one in its place gets another. */
+function forgetBlankConversation(conversationId: string) {
+  for (const [key, made] of cachedBlankConversations) {
+    if (made.conversationId === conversationId) cachedBlankConversations.delete(key);
+  }
+}
+
 export async function updateControllerConversationMetadata(params: {
   conversationId: string;
   metadata: Record<string, unknown> | null;
@@ -1085,10 +1092,12 @@ export async function fetchConversationMessagesFromController(
     budget.signal.throwIfAborted();
 
     if (response.status === 404) {
+      forgetBlankConversation(params.conversationId);
       return "not_found";
     }
 
     if (response.status === 403) {
+      forgetBlankConversation(params.conversationId);
       // Revoked permission is terminal. A 401 still uses the auth-recovery
       // path below, which can discard an expired override and retry the live session.
       // Do not wait for an error body to clear cached, now-inaccessible history.

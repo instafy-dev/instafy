@@ -215,6 +215,38 @@ describe("a chat older than the ones the list holds", () => {
     expect(updateMetadata).not.toHaveBeenCalled();
   });
 
+  // Made with the command line tool, say: nothing tells which local chat it is.
+  it.each([
+    ["on screen", {}, "tab", DRAFTED],
+    ["on screen, and of the same name", { title: "New chat" }, "tab", DRAFTED],
+    ["the only blank one", { title: "Spring menu" }, "drafted", DRAFTED],
+    ["on screen, beside another one not sent yet", {}, "tab", null],
+  ])("leaves what the person was writing to no other chat of theirs once it is gone: %s", async (_case, metadata, activeId, controllerId) => {
+    const open = [
+      { ...createInitialConversation({ localId: "drafted", controllerId }), draft: "For later" },
+      { ...createInitialConversation({ localId: "tab", controllerId: OLD }), draft: "Between us", visibility: "private" as const },
+    ];
+    const gone = conversationsReducer({ ...stateWith(...open), activeId }, { type: "SET_CONTROLLER", id: "tab", controllerId: null });
+    expect(gone.conversations[1]).toMatchObject({ controllerId: null, unavailableControllerId: OLD, draft: "Between us", visibility: "private" });
+    await render(gone, async () => [{ ...remote(NEWEST, ""), metadata }]);
+
+    expect(latest.state.conversations.slice(0, 2)).toEqual(gone.conversations);
+    expect(latest.state.conversations.slice(2)).toEqual([expect.objectContaining({ localId: NEWEST, controllerId: NEWEST, draft: "" })]);
+    expect(updateMetadata).not.toHaveBeenCalled();
+  });
+
+  // The page asked for it and never heard back, say: the list is the first to name it.
+  it("leaves its place to the chat that was started from there", async () => {
+    const gone = conversationsReducer(
+      stateWith({ ...createInitialConversation({ localId: "tab", controllerId: OLD }), draft: "Between us" }),
+      { type: "SET_CONTROLLER", id: "tab", controllerId: null },
+    );
+    await render(gone, async () => [{ ...remote(NEWEST, ""), metadata: { title: "New chat", localId: "tab" } }]);
+    expect(latest.state.conversations).toEqual([
+      expect.objectContaining({ localId: "tab", controllerId: NEWEST, unavailableControllerId: undefined, draft: "Between us" }),
+    ]);
+  });
+
   it("gets a place of its own once it can be read, next to the new chat its link had left", async () => {
     // The link named only the chat, so the new chat in its place has that ID.
     window.history.replaceState(null, "", `/studio?projectId=${PROJECT_ID}&conversationId=${OLD}`);

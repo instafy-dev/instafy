@@ -624,6 +624,7 @@ export function useConversationControllerDispatch({
         );
         const canUseRouteControllerId = Boolean(
           routeControllerId &&
+            !conversation?.unavailableControllerId &&
             (!conversation?.controllerId || conversation.controllerId === routeControllerId),
         );
         const shouldAttachValidatedRoute = Boolean(

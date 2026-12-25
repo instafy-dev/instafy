@@ -13,6 +13,7 @@ import {
   conversationsReducer,
   createInitialConversation,
   createInitialState,
+  type ConversationState,
   type ConversationsAction,
   type ConversationsState,
 } from "../conversationState";
@@ -779,6 +780,81 @@ describe("conversation routing during controller attachment", () => {
     expect(state.conversations[0]).toMatchObject({ localId: LOCAL_ID, controllerId: null, title: "New chat", messages: [] });
     expect(state.conversations[1]).toMatchObject({ controllerId: CONTROLLER_ID, title: "Weekly digest", visibility: "private",
       threadKind: "automation", remoteSummaryPending: true, messages: [expect.objectContaining({ content: "Write one line about the week." })] });
+  });
+
+  /** A chat of theirs, and the one left in place of a private chat that the controller said is gone, or not theirs to read. */
+  const leftByARefusal = (left: Partial<ConversationState>, active: boolean, otherControllerId: string | null = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff") => {
+    const mine = createInitialConversation({ localId: LOCAL_ID, controllerId: "cccccccc-dddd-4eee-8fff-aaaaaaaaaaaa" });
+    const state = conversationsReducer(
+      { ...buildState(), activeId: active ? LOCAL_ID : "other", conversations: [{ ...mine, visibility: "private" },
+        { ...createInitialConversation({ localId: "other", controllerId: otherControllerId }), draft: "For later" }] },
+      { type: "SET_CONTROLLER", id: LOCAL_ID, controllerId: null },
+    );
+    return { ...state, conversations: [{ ...state.conversations[0], ...left }, state.conversations[1]] };
+  };
+
+  it.each([
+    ["on screen", true, undefined],
+    ["on screen, beside another one not sent yet", true, null],
+    ["in the background", false, undefined],
+  ])("keeps what the person wrote in a chat they lost out of one they start elsewhere (%s)", async (_where, active, other) => {
+    const initial = leftByARefusal({ draft: "Between us" }, active, other);
+    let state: ConversationsState = initial;
+    const dispatch = (action: ConversationsAction) => { state = conversationsReducer(state, action); };
+    await act(async () => root.render(<PendingCreationHarness state={initial} dispatch={dispatch}
+      creation={buildConversationCreated({ title: "New chat", localId: "made-on-the-phone" })} />));
+
+    expect(state.conversations.slice(0, 2)).toEqual(initial.conversations);
+    expect(state.conversations.slice(2)).toEqual([expect.objectContaining(
+      { localId: "made-on-the-phone", controllerId: CONTROLLER_ID, visibility: "public", draft: "" })]);
+  });
+
+  const sent: ConversationState["messages"][number] = { id: "sent-just-now", role: "user", authorId: USER_ID, content: "Thanks!",
+    timestamp: 1, files: null, messageType: "user", metadata: null };
+  it.each<[string, Partial<ConversationState>, boolean, Partial<ControllerConversationMessage>]>([
+    ["any message, while it is empty", {}, true, { role: "assistant", content: "The menu is set." }],
+    ["the same words, while its own are on their way", { messages: [sent] }, true, { content: "Thanks!" }],
+    ["the same words, in the background", { messages: [sent] }, false, { content: "Thanks!" }],
+    ["one that names the local ID it kept", { draft: "Between us" }, true, { metadata: { conversation_metadata: { localId: LOCAL_ID } } }],
+  ])("gives the chat left in place of a lost one no message of another chat: %s", async (_case, left, active, message) => {
+    const initial = leftByARefusal(left, active);
+    let state: ConversationsState = initial;
+    const dispatch = (action: ConversationsAction) => { state = conversationsReducer(state, action); };
+    await act(async () => root.render(<PendingCreationHarness state={initial} dispatch={dispatch} messages={[{
+      id: "77777777-6666-4555-8444-333333333333", conversationId: CONTROLLER_ID, projectId: PROJECT_ID, sessionId: null,
+      createdBy: "someone-else", promptId: null, runId: null, role: "user", content: "The menu is set.", metadata: null,
+      createdAt: "2026-07-13T20:00:00.000Z", ...message,
+    }]} />));
+
+    expect(state.conversations.slice(0, 2)).toEqual(initial.conversations);
+    expect(state.conversations.slice(2)).toEqual([expect.objectContaining({ controllerId: CONTROLLER_ID, remoteSummaryPending: true,
+      messages: [expect.objectContaining({ content: message.content ?? "The menu is set." })] })]);
+  });
+
+  it("links the chat left in place of a lost one to the chat that is made for its first message", async () => {
+    const initial = leftByARefusal({ messages: [sent] }, true);
+    let state: ConversationsState = initial;
+    const dispatch = (action: ConversationsAction) => { state = conversationsReducer(state, action); };
+    await act(async () => root.render(<PendingCreationHarness state={initial} dispatch={dispatch}
+      creation={buildConversationCreated({ title: "New chat", localId: LOCAL_ID })} />));
+
+    expect(state.conversations).toEqual([expect.objectContaining(
+      { localId: LOCAL_ID, controllerId: CONTROLLER_ID, unavailableControllerId: undefined, messages: [sent] }), initial.conversations[1]]);
+  });
+
+  it("shows a lost chat in its place again when a message of it arrives and nothing was written there", async () => {
+    const initial = leftByARefusal({}, true);
+    const conversationId = initial.conversations[0].unavailableControllerId!;
+    let state: ConversationsState = initial;
+    const dispatch = (action: ConversationsAction) => { state = conversationsReducer(state, action); };
+    await act(async () => root.render(<PendingCreationHarness state={initial} dispatch={dispatch} messages={[{
+      id: "77777777-6666-4555-8444-333333333333", conversationId, projectId: PROJECT_ID, sessionId: null,
+      createdBy: "someone-else", promptId: null, runId: null, role: "user", content: "The menu is set.", metadata: null,
+      createdAt: "2026-07-13T20:00:00.000Z",
+    }]} />));
+
+    expect(state.conversations).toEqual([expect.objectContaining({ localId: LOCAL_ID, controllerId: conversationId,
+      unavailableControllerId: undefined, messages: [expect.objectContaining({ content: "The menu is set." })] }), initial.conversations[1]]);
   });
 
   it("keeps the blank chat when a tool of the person's own starts a thread live", async () => {

@@ -18,7 +18,8 @@ export function saveConversationDrafts(userId: string, state: ConversationsState
     const key = keyFor(userId, state.projectKey);
     const storage = draftStorage();
     const drafts = state.conversations.filter(c => (c.draft.trim() || c.nextDraft) && c.lifecycleStatus !== "deleted").slice(-MAX_DRAFTS).map(c => ({
-      localId: c.localId, controllerId: c.controllerId, title: c.title,
+      localId: c.localId, controllerId: c.controllerId,
+      unavailableControllerId: c.unavailableControllerId, title: c.title,
       visibility: c.visibility, draft: c.draft, draftEditorState: c.draftEditorState,
       nextDraft: c.nextDraft, reviewDraft: readAgentReview(c.reviewDraft),
       createdAt: c.createdAt, lifecycleStatus: c.lifecycleStatus,
@@ -51,11 +52,14 @@ export function restoreConversationDrafts(userId: string, state: ConversationsSt
         (controllerId && c.controllerId === controllerId));
       const existing = index >= 0 ? conversations[index] : null;
       if (existing?.draft.trim() || existing?.nextDraft) continue;
+      const linkedId = existing?.controllerId ?? controllerId;
       // Of a chat it opened by its address this page knows no more than the ID.
       const known = existing?.controllerId && !existing.remoteSummaryPending ? existing : null;
       const conversation: ConversationState = {
         ...(existing ?? createInitialConversation({ localId: entry.localId, controllerId })),
-        controllerId: existing?.controllerId ?? controllerId,
+        controllerId: linkedId,
+        unavailableControllerId: linkedId ? undefined
+          : isUuid(entry.unavailableControllerId) ? entry.unavailableControllerId : existing?.unavailableControllerId,
         title: known ? known.title : typeof entry.title === "string" ? entry.title : "New chat",
         visibility: known ? known.visibility : entry.visibility === "private" ? "private" : "public",
         lifecycleStatus: known ? known.lifecycleStatus

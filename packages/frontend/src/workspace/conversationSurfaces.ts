@@ -151,10 +151,10 @@ type ChatHistory = {
   userId: string;
   projectId: string;
   historyResolved?: boolean;
-  conversations: readonly (Pick<ConversationState, "localId" | "controllerId" | "lifecycleStatus" | "remoteSummaryPending">
-    & Partial<Pick<ConversationState, "createdAt">>)[];
+  conversations: readonly Pick<ConversationState,
+    "localId" | "controllerId" | "unavailableControllerId" | "lifecycleStatus" | "remoteSummaryPending">[];
 };
-type Binding = { key: string; createdAt?: number; revoked?: boolean };
+type Binding = { key: string; revoked?: boolean };
 
 /** The layout follows the controller conversation even when a later login
  * assigns a new local chat id. Draft-only chats stay in the current window. */
@@ -179,19 +179,14 @@ export function useConversationSurfacesOwner(history?: ChatHistory | null) {
         const key = remote && "controller:" + remote;
         const closed = chat.lifecycleStatus === "deleted" || chat.lifecycleStatus === "hidden";
         if (!key || closed) {
-          // History explicitly detaches a chat on denial. A placeholder
-          // with the same local id, or a gap in the list, proves nothing.
+          // A placeholder with the same local id, or a gap in the list,
+          // proves nothing.
           if (!historyResolved) continue;
           if (key) removed.add(key);
-          else if (previous) {
-            const sameChat = chat.createdAt !== undefined && previous.createdAt !== undefined
-              ? chat.createdAt === previous.createdAt : closed;
-            if (sameChat) removed.add(previous.key);
-          }
+          else if (closed && previous) removed.add(previous.key);
           continue;
         }
-        saved.set(local, previous?.key === key && previous.createdAt === chat.createdAt
-          ? previous : { key, createdAt: chat.createdAt });
+        saved.set(local, previous?.key === key ? previous : { key });
       }
     }
     return { bindings: saved, removed };
@@ -205,6 +200,33 @@ export function useConversationSurfacesOwner(history?: ChatHistory | null) {
     purged.current = removed;
     return () => { committed.current = null; };
   }, [bindings, historyResolved, removed]);
+  // The controller chat each one here was when this page last saw it.
+  const lastIds = useRef(new Map<string, string>());
+  useLayoutEffect(() => {
+    if (!userId || !projectId || !conversations) return;
+    const refused = new Set<string>();
+    for (const { localId, controllerId, unavailableControllerId: lost } of conversations) {
+      const local = conversationSurfaceScope(userId, projectId, localId);
+      if (!local) continue;
+      if (controllerId) lastIds.current.set(local, controllerId);
+      // The controller refused it while this page had it. The ID that a stored
+      // draft kept of an earlier refusal proves nothing: that chat can be back.
+      else if (lost && lastIds.current.get(local) === lost) {
+        lastIds.current.delete(local);
+        // Views opened beside a hidden chat, or one the list had not confirmed
+        // yet, have only this key, and the new chat in its place reads it too.
+        refused.add("draft:" + local);
+        // The list can have it after all, when it was refused by mistake.
+        if (!conversations.some(chat => chat.controllerId === lost)) {
+          refused.add("controller:" + conversationSurfaceScope(userId, projectId, lost));
+        }
+      }
+    }
+    if (!refused.size) return;
+    for (const key of refused) states.current.delete(key);
+    forgetConversationLayouts(refused);
+    setRevision(value => value + 1);
+  }, [userId, projectId, conversations]);
 
   const savedScope = useCallback((scope: string | null) => {
     const binding = scope && historyResolved ? bindings.get(scope) : null;

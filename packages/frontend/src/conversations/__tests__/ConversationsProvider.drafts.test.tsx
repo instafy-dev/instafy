@@ -114,6 +114,17 @@ it("keeps words that came back to a space that was left through a reload", async
   expect(current.conversations.map(c => c.draft)).toContain("Lunch at noon?");
 });
 
+// Otherwise the reply to a first message goes to a second chat with the same words in it.
+it("links a chat to the one made for its first message in a space that was left meanwhile", async () => {
+  await render();
+  const chat = current.activeConversationId!;
+  session.projectId = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee"; await render();
+  await act(async () => current.setConversationControllerId(chat, "cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee"));
+  expect(current.conversations.every(c => !c.controllerId)).toBe(true);
+  session.projectId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"; await render();
+  expect(current.conversations.find(c => c.localId === chat)).toMatchObject({ controllerId: "cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee" });
+});
+
 it("projects a local goal edit without racing the command's awaited controller write", async () => {
   await render();
   const id = current.activeConversationId!;
