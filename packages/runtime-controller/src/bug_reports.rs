@@ -56,7 +56,7 @@ const DEFAULT_LIST_LIMIT: i64 = 25;
 const MAX_LIST_LIMIT: i64 = 100;
 const BUG_REPORT_COOLDOWN: Duration = Duration::from_secs(10);
 
-fn retry_after_seconds(duration: Duration) -> u64 {
+pub(crate) fn retry_after_seconds(duration: Duration) -> u64 {
     duration
         .as_secs()
         .saturating_add(u64::from(duration.subsec_nanos() > 0))

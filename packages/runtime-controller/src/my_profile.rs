@@ -9,6 +9,8 @@
 //! Both serve the person's own session only (`require_user_session`), never
 //! the service role or a scoped token, and reach only that person's row.
 
+use std::time::Duration;
+
 use axum::body::to_bytes;
 use axum::extract::{Request, State};
 use axum::http::header::CACHE_CONTROL;
@@ -22,7 +24,11 @@ use tokio_postgres::GenericClient;
 use uuid::Uuid;
 
 use crate::auth::{authenticate_request, require_user_session};
-use crate::errors::{bad_request, database_unavailable, internal_error, unauthorized, ApiError};
+use crate::bug_reports::retry_after_seconds;
+use crate::errors::{
+    bad_request, database_unavailable, describe_db_error, internal_error, too_many_requests,
+    unauthorized, ApiError,
+};
 use crate::projects::{human_profile_metadata_defaults, HumanProfileResponse};
 use crate::state::AppState;
 
@@ -35,6 +41,9 @@ type Refusal = (StatusCode, Json<ApiError>);
 /// Room for a photo: Studio keeps a person's picture in the profile itself, as
 /// a data URL.
 const MAX_PROFILE_BYTES: usize = 20 * 1024 * 1024;
+
+/// Each press of Save profile sends one save, so a person editing by hand stays far below this.
+const PROFILE_SAVES_PER_MINUTE: usize = 10;
 
 /// What the table's `profiles_bio_length` check allows.
 const MAX_BIO_CHARACTERS: usize = 500;
@@ -76,7 +85,7 @@ async fn load_profile(
             &[&user_id],
         )
         .await
-        .map_err(|error| internal_error(format!("failed to load a person's profile: {error}")))?;
+        .map_err(|error| database_error("failed to load a person's profile", &error))?;
     Ok(row.map(|row| HumanProfileResponse {
         user_id,
         display_name: row.get("full_name"),
@@ -94,13 +103,13 @@ async fn make_first_profile(client: &impl GenericClient, user_id: Uuid) -> Resul
             &[&user_id],
         )
         .await
-        .map_err(|error| internal_error(format!("failed to load a person's sign-in: {error}")))?
+        .map_err(|error| database_error("failed to load a person's sign-in", &error))?
         .ok_or_else(account_is_gone)?;
     // Data that can't be read are an error, not a person without a name: the
     // profile that is made here stays.
     let metadata: Option<serde_json::Value> = sign_in
         .try_get(0)
-        .map_err(|error| internal_error(format!("failed to read a person's sign-in: {error}")))?;
+        .map_err(|error| database_error("failed to read a person's sign-in", &error))?;
     let (name, picture) = human_profile_metadata_defaults(&metadata.unwrap_or_default());
     client
         .execute(
@@ -134,10 +143,26 @@ async fn put_my_profile(
     State(state): State<AppState>,
     request: Request,
 ) -> Result<StatusCode, Refusal> {
-    // The person first, so that nobody without a sign-in makes the server read
-    // a large body.
+    // The person and their limit first, so that nobody without a sign-in makes
+    // the server read a large body, and nobody with one makes it read many.
     let context = authenticate_request(&state.config, request.headers()).await?;
     let user_id = require_user_session(&context)?;
+    if !state.config.dev_mode {
+        state
+            .rate_limiter
+            .enforce(
+                format!("profile:user:{user_id}"),
+                PROFILE_SAVES_PER_MINUTE,
+                Duration::from_secs(60),
+            )
+            .await
+            .map_err(|limit| {
+                too_many_requests(format!(
+                    "Too many profile saves. Try again in {}s.",
+                    retry_after_seconds(limit.retry_after)
+                ))
+            })?;
+    }
     let body = to_bytes(request.into_body(), MAX_PROFILE_BYTES)
         .await
         .map_err(|_| {
@@ -186,8 +211,13 @@ fn not_saved(error: tokio_postgres::Error) -> Refusal {
         Some(&SqlState::CHARACTER_NOT_IN_REPERTOIRE) => {
             bad_request("A profile can't hold a NUL character.")
         }
-        _ => internal_error(format!("failed to save a person's profile: {error}")),
+        _ => database_error("failed to save a person's profile", &error),
     }
+}
+
+/// A failure with the reason that a database error's own text leaves out.
+fn database_error(context: &str, error: &tokio_postgres::Error) -> Refusal {
+    internal_error(format!("{context}: {}", describe_db_error(error)))
 }
 
 /// A sign-in outlives its account until it expires.
