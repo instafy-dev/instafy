@@ -294,7 +294,7 @@ test.describe("long scope names", () => {
     const picker = page.getByTestId("sidebar-space-button");
     await expect(picker).toBeVisible();
     expect(await picker.locator(".truncate").evaluate(element => getComputedStyle(element).whiteSpace)).toBe("nowrap");
-    for (const button of [page.getByRole("button", { name: "Search all orgs", exact: true }), page.getByRole("button", { name: /^Search within / }), page.getByRole("button", { name: "Close search", exact: true })]) {
+    for (const button of [page.getByRole("button", { name: "Search all teams", exact: true }), page.getByRole("button", { name: /^Search within / }), page.getByRole("button", { name: "Close search", exact: true })]) {
       await insideViewport(page, button);
       const rect = (await button.boundingBox())!;
       expect(rect.width).toBeGreaterThanOrEqual(44);

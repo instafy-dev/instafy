@@ -111,10 +111,12 @@ export function useStudioSearchRecords({
     };
     const load = async () => {
       // Cached project metadata is useful for known file paths, but never grants access.
-      const result = await controllerClient.projects.listResult({
-        ...(scope !== "all" && orgId && orgId !== "personal" ? { orgId } : {}),
-        signal: abort.signal,
-      });
+      // The team's own list is closed to someone who is only in the space.
+      let result = await controllerClient.projects.listResult({ signal: abort.signal });
+      if (result.status === "unsupported" && scope !== "all" && orgId && orgId !== "personal") {
+        // An older controller has no other.
+        result = await controllerClient.projects.listResult({ orgId, signal: abort.signal });
+      }
       if (abort.signal.aborted) return;
       if (result.status !== "success") {
         update({ loading: false, error: "Unable to load accessible spaces. Retry search." });

@@ -263,6 +263,8 @@ export function SettingsPanel({ activeTab: fallbackTab, organizationId, onOrgani
   const selectedOrgOption = orgSelectOptions.find((org) => org.id === activeOrgId) ?? null;
   const orgRole = orgScope.role;
   const orgRoleChecked = orgScope.checked;
+  // Someone who is only in a space of this team, say.
+  const outsideOrg = Boolean(activeOrgId) && orgRoleChecked && !orgRole;
 
   const handleRequestMicrophonePermission = useCallback(async () => {
     const permission = await requestMicrophonePermission();
@@ -895,7 +897,7 @@ export function SettingsPanel({ activeTab: fallbackTab, organizationId, onOrgani
       ? "Your settings"
       : activeTab === "project"
         ? "Space settings"
-        : activeOrgIsPersonal
+        : activeOrgIsPersonal && !outsideOrg
           ? "Personal settings"
           : "Team settings";
 
@@ -1710,7 +1712,11 @@ export function SettingsPanel({ activeTab: fallbackTab, organizationId, onOrgani
                   <Button variant="text" tone="danger" size="sm" onPress={orgScope.refresh}>Retry</Button>
                 }>{orgScope.error}</InlineNotice>
               ) : null}
-              {orgCategory === "profile" ? (
+              {outsideOrg && orgCategory !== "ai" ? (
+                <SettingsSurface><Text variant="body" tone="secondary">
+                  You're not a member of this team. To see its settings, ask an owner or admin to invite you by email.
+                </Text></SettingsSurface>
+              ) : orgCategory === "profile" ? (
                 !runtimeControllerEnabled ? (
                   <SettingsSurface><Text variant="body" tone="secondary">Connect the runtime controller to manage your team profile.</Text></SettingsSurface>
                 ) : orgScope.organization ? (
@@ -1831,15 +1837,6 @@ export function SettingsPanel({ activeTab: fallbackTab, organizationId, onOrgani
 
               {runtimeControllerEnabled && activeOrgId && !orgRoleChecked && !orgScope.error ? (
                 <LoadingStatus>Loading access…</LoadingStatus>
-              ) : null}
-
-              {runtimeControllerEnabled && activeOrgId && orgRoleChecked && !orgRole ? (
-                <SettingsSurface>
-                  <Text variant="body" tone="secondary">
-                    You have access to this space as a guest. Ask an owner or admin to invite
-                    you by email to view people with access.
-                  </Text>
-                </SettingsSurface>
               ) : null}
 
               {membersError && canLoadOrgSettings ? (

@@ -706,9 +706,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   latestProjectAccessRef.current = { projectReadOnly, projectWriteDisabled };
   // Written further down, once useChatOrgMembers has resolved this user's org
   // role. Only an org member reaches a useful Team settings -> Members list; a
-  // project guest lands on the "you have access as a guest" notice there, so a
-  // guest gets copy naming someone they can actually reach instead of a button
-  // into a dead end.
+  // project guest only reads there that they are not in the team, so a guest
+  // gets copy naming someone they can actually reach instead of a button into
+  // a dead end.
   const latestOrgMembershipRef = useRef(false);
   const ensureProjectWriteAccess = useCallback(() => {
     const latestAccess = latestProjectAccessRef.current;

@@ -59,6 +59,9 @@ the field or reopening the keyboard. The mobile Chats page has no drawer Close
 button; use navigation Back, the bottom destinations or a chat row. Desktop keeps
 the persistent filter field and drawer Close button.
 
+Accessible spaces are those a person owns, those of their teams, and those shared
+with them alone: someone who is in a space but not in its team searches it too,
+and with the team's scope finds the spaces of that team they are in.
 Chat-title discovery reads up to 200 recent titles per space, initially covering
 40 accessible spaces. **Search more spaces** reads the next group of spaces;
 already loaded spaces are retained until scope, account or access changes.
