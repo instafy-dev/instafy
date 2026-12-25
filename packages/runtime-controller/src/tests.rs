@@ -103,6 +103,8 @@ mod quiet_automation_tests;
 mod research_budget_tests;
 #[path = "self_hosted_platform_lane_tests.rs"]
 mod self_hosted_platform_lane_tests;
+#[path = "unasked_agent_tests.rs"]
+mod unasked_agent_tests;
 
 #[path = "human_profile_http_tests.rs"]
 mod human_profile_http_tests;

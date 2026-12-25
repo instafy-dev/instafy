@@ -6,24 +6,25 @@ use super::*;
 
 const PROMPT: &str = "Check whether dependency versions changed and report the changes.";
 
-struct QuietRun {
-    pool: PgPool,
-    state: AppState,
-    token: String,
-    conversation_id: Uuid,
-    job_id: Uuid,
-    run_id: Uuid,
+/// A leased run whose agent may end it with nothing to say.
+pub(super) struct QuietRun {
+    pub(super) pool: PgPool,
+    pub(super) state: AppState,
+    pub(super) token: String,
+    pub(super) conversation_id: Uuid,
+    pub(super) job_id: Uuid,
+    pub(super) run_id: Uuid,
 }
 
 impl QuietRun {
-    async fn post(&self, path: &str, body: serde_json::Value) -> anyhow::Result<()> {
+    pub(super) async fn post(&self, path: &str, body: serde_json::Value) -> anyhow::Result<()> {
         let status = post_agent_endpoint(&self.state, &self.token, path, body).await?;
         anyhow::ensure!(status == StatusCode::OK, "{path} answered {status}");
         Ok(())
     }
 
     /// Words of the agent's as both engines post them, with their phase.
-    async fn says(&self, words: &str, phase: &str) -> anyhow::Result<()> {
+    pub(super) async fn says(&self, words: &str, phase: &str) -> anyhow::Result<()> {
         self.post(
             "/agent/message",
             json!({
@@ -37,7 +38,7 @@ impl QuietRun {
         .await
     }
 
-    async fn takes_a_step(&self, message_type: &str) -> anyhow::Result<()> {
+    pub(super) async fn takes_a_step(&self, message_type: &str) -> anyhow::Result<()> {
         for status in ["in_progress", "completed"] {
             self.post(
                 "/agent/message",
@@ -52,7 +53,7 @@ impl QuietRun {
         Ok(())
     }
 
-    async fn ends_with(&self, summary: &str) -> anyhow::Result<()> {
+    pub(super) async fn ends_with(&self, summary: &str) -> anyhow::Result<()> {
         self.post(
             "/agent/complete",
             json!({ "job_id": self.job_id, "outcome": "succeeded", "summary": summary }),
@@ -61,7 +62,7 @@ impl QuietRun {
     }
 
     /// Octo's rows in the thread, oldest first.
-    async fn assistant_rows(&self) -> anyhow::Result<Vec<(String, serde_json::Value)>> {
+    pub(super) async fn assistant_rows(&self) -> anyhow::Result<Vec<(String, serde_json::Value)>> {
         Ok(self
             .pool
             .get()
@@ -84,7 +85,7 @@ impl QuietRun {
             .collect())
     }
 
-    async fn chat_preview(&self) -> anyhow::Result<Option<String>> {
+    pub(super) async fn chat_preview(&self) -> anyhow::Result<Option<String>> {
         Ok(self
             .pool
             .get()
@@ -97,8 +98,30 @@ impl QuietRun {
             .get(0))
     }
 
+    /// Home shows the run at work, as it does once a runtime has taken it.
+    async fn shows_on_home(&self) -> anyhow::Result<()> {
+        let mut connection = self.pool.get().await?;
+        let transaction = connection.transaction().await?;
+        let project_id: Uuid = transaction
+            .query_one("select project_id from runs where id = $1", &[&self.run_id])
+            .await?
+            .get(0);
+        crate::activity::record_run_started(
+            &transaction,
+            &project_id,
+            &self.run_id,
+            Some(self.conversation_id),
+            None,
+            &json!({}),
+        )
+        .await
+        .expect("a started row");
+        transaction.commit().await?;
+        Ok(())
+    }
+
     /// What Home's feed says of the run once it has started, oldest first.
-    async fn home_rows(&self) -> anyhow::Result<Vec<(String, Option<String>)>> {
+    pub(super) async fn home_rows(&self) -> anyhow::Result<Vec<(String, Option<String>)>> {
         Ok(self
             .pool
             .get()
@@ -259,6 +282,7 @@ async fn a_quiet_run_stays_quiet_after_words_and_steps() -> anyhow::Result<()> {
         ],
         |run, variant| async move {
             let step = variant.split(',').next().unwrap();
+            run.shows_on_home().await?;
             let before = conversation_notification_rows(&run.pool, &run.conversation_id).await?;
             let preview = run.chat_preview().await?;
             let mut did = Vec::new();
@@ -341,7 +365,12 @@ async fn a_quiet_run_stays_quiet_after_words_and_steps() -> anyhow::Result<()> {
                 before,
                 "{variant}"
             );
-            assert_eq!(run.home_rows().await?, [], "{variant}");
+            // A Home that showed it at work hears only that it is over.
+            assert_eq!(
+                run.home_rows().await?,
+                [("run.quiet".to_string(), None)],
+                "{variant}"
+            );
             assert_eq!(run.chat_preview().await?, preview, "{variant}");
 
             // The records say what happened, the run in words a person reads.

@@ -3,6 +3,7 @@ import type { ChatMessage } from "../screens/studio/types";
 import type { RunRecord } from "../types";
 import { isTimelineMessage } from "./conversationMessageUtils";
 import type { ResolvedPromptAgentSelection } from "./assistantMentions";
+import type { ConversationState } from "./conversationState";
 
 export const GROUP_PARTICIPATION_POLICY_SKILL_PATH =
   ".agents/skills/instafy-group-participation/SKILL.md";
@@ -189,7 +190,8 @@ export function readRunLastMessage(run: Pick<RunRecord, "lastMessage" | "metadat
   if (hadNothingToReport(run.metadata)) {
     return NOTHING_TO_REPORT;
   }
-  return readGroupParticipationAgentDeclined(run.metadata) ? "" : (run.lastMessage?.trim() ?? "");
+  const words = run.lastMessage?.trim() ?? "";
+  return readGroupParticipationAgentDeclined(run.metadata) && words === "NO_RESPONSE" ? "" : words;
 }
 
 export type GroupParticipationAgentEvaluation = {
@@ -310,6 +312,55 @@ export function shouldSuppressAgentEvaluationRunPresence(params: {
     return false;
   }
   return !hasVisibleAssistantMessageForRun(params.messages, params.runId);
+}
+
+/** How a run ends once its agent has said something: an answer, or why there is none. */
+const ENDED_WITH_WORDS: ReadonlySet<RunRecord["status"]> = new Set(["success", "failed", "merged"]);
+
+/**
+ * Whether the run is of an agent nobody asked that has said nothing, because
+ * it is deciding, stayed out or was stopped before: no screen shows such a run
+ * (docs/Group-Conversation-Participation.md). `messages` are its chat's, as
+ * far as the page has them.
+ */
+export function isSilentRun(
+  run: Pick<RunRecord, "id" | "status" | "metadata">,
+  messages: readonly ChatMessage[],
+): boolean {
+  const declined = readGroupParticipationAgentDeclined(run.metadata);
+  const evaluation = readGroupParticipationAgentEvaluation(run.metadata);
+  const nobodyAsked = declined
+    ? !hadNothingToReport(run.metadata)
+    : evaluation !== null && evaluation.reason !== AUTOMATION_NOTHING_TO_REPORT_REASON;
+  if (!nobodyAsked || (!declined && ENDED_WITH_WORDS.has(run.status))) {
+    return false;
+  }
+  return !hasVisibleAssistantMessageForRun(messages, run.id);
+}
+
+/**
+ * The chats without their silent runs. A page counts the turns its own sends
+ * start as running or waiting, those that only ask an agent whether to join
+ * in too, and a list of chats goes by that count. The same list when there is
+ * none.
+ */
+export function withoutSilentRuns<
+  T extends Pick<ConversationState, "messages" | "pendingRunIds" | "awaitingLeaseRunIds">,
+>(chats: T[], runs: Readonly<Record<string, RunRecord>> | null | undefined): T[] {
+  const shown = chats.map((chat) => {
+    const isShown = (runId: string) => {
+      const run = runs?.[runId];
+      return !run || !isSilentRun(run, chat.messages);
+    };
+    return chat.pendingRunIds.every(isShown) && chat.awaitingLeaseRunIds.every(isShown)
+      ? chat
+      : {
+          ...chat,
+          pendingRunIds: chat.pendingRunIds.filter(isShown),
+          awaitingLeaseRunIds: chat.awaitingLeaseRunIds.filter(isShown),
+        };
+  });
+  return shown.every((chat, index) => chat === chats[index]) ? chats : shown;
 }
 
 const MAX_TRACKED_AGENT_EVALUATION_RUN_IDS = 200;

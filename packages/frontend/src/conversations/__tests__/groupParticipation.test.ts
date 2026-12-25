@@ -1,16 +1,20 @@
 import { describe, expect, it } from "vitest";
+import type { RunRecord, RunStatus } from "../../types";
 import { mapControllerMessageToChat } from "../conversationMessageUtils";
 import {
   buildGroupParticipationMetadata,
   buildUnavailableGroupParticipationMetadata,
   hasVisibleAssistantMessageForRun,
+  isSilentRun,
   isSkillModeAmbientDispatchMetadata,
   markPendingAgentEvaluationRun,
   readGroupParticipationAgentDeclined,
   readGroupParticipationAgentEvaluation,
+  readRunLastMessage,
   resolveGroupParticipationReplyTargets,
   shouldResolveAmbientGroupParticipation,
   shouldSuppressAgentEvaluationRunPresence,
+  withoutSilentRuns,
   type AmbientGroupParticipationEligibility,
 } from "../groupParticipation";
 
@@ -512,5 +516,67 @@ describe("readGroupParticipationAgentDeclined", () => {
     expect(readGroupParticipationAgentDeclined({})).toBe(false);
     expect(readGroupParticipationAgentDeclined(null)).toBe(false);
     expect(readGroupParticipationAgentDeclined(undefined)).toBe(false);
+  });
+});
+
+describe("isSilentRun", () => {
+  const evaluation = (reason: string) => ({
+    groupParticipation: { decision: "agent_evaluation", reason, enforcedBy: "runtime-controller" },
+  });
+  const unasked = evaluation("skill_mode_ambient");
+  const declined = (evaluationReason: string) => ({
+    groupParticipation: { decision: "silent", reason: "agent_declined", evaluationReason },
+  });
+  const awayFromComputer = { ...unasked, claudeCodeSkipped: { reason: "computer_away" } };
+  const words = {
+    id: "words", role: "assistant" as const, content: "I'll check the versions first.", timestamp: 1,
+    metadata: { runId: "run-1" },
+  };
+  const step = { ...words, id: "step", messageType: "command_execution" };
+
+  it.each<[RunStatus, Record<string, unknown> | null, boolean]>([
+    ["queued", unasked, true],
+    ["in_progress", unasked, true],
+    ["success", declined("skill_mode_ambient"), true],
+    // Stopped before it said anything, or never started.
+    ["canceled", unasked, true],
+    ["canceled", awayFromComputer, true],
+    // It answered, or said why it could not, also in a chat whose messages the page has not read.
+    ["success", unasked, false],
+    ["failed", unasked, false],
+    ["in_progress", null, false],
+    ["success", null, false],
+    // An automation's run has a thread of its own.
+    ["in_progress", evaluation("automation_nothing_to_report"), false],
+    ["success", declined("automation_nothing_to_report"), false],
+  ])("a %s run with %j: %s, until it speaks", (status, metadata, silent) => {
+    const run = { id: "run-1", status, metadata };
+    expect(isSilentRun(run, [])).toBe(silent);
+    expect(isSilentRun(run, [step])).toBe(silent);
+    expect(isSilentRun(run, [step, words])).toBe(false);
+  });
+
+  it("leaves such runs out of what a chat counts as running or waiting", () => {
+    const run = (id: string, metadata: Record<string, unknown> | null): RunRecord => ({
+      id, projectId: null, sessionId: null, conversationId: "chat", promptId: null, runType: "prompt",
+      status: "in_progress", progress: 0, progressStage: null, previewUrl: null, lastMessage: null,
+      metadata, createdAt: null, updatedAt: null,
+    });
+    const runs = { asked: run("asked", null), unasked: run("unasked", unasked) };
+    const chat = { messages: [], pendingRunIds: ["unasked", "asked"], awaitingLeaseRunIds: ["unasked", "unknown"] };
+    const other = { messages: [], pendingRunIds: ["asked"], awaitingLeaseRunIds: [] };
+    const shown = withoutSilentRuns([chat, other], runs);
+    expect(shown[0]).toEqual({ ...chat, pendingRunIds: ["asked"], awaitingLeaseRunIds: ["unknown"] });
+    expect(shown[1]).toBe(other);
+
+    const spoken = [{ ...chat, messages: [{ ...words, metadata: { runId: "unasked" } }] }];
+    expect(withoutSilentRuns(spoken, runs)).toBe(spoken);
+    expect(withoutSilentRuns(spoken, undefined)).toBe(spoken);
+  });
+
+  it("never quotes the word an agent declined with, and does quote the line a seen turn ended with", () => {
+    const metadata = declined("skill_mode_ambient");
+    expect(readRunLastMessage({ lastMessage: "NO_RESPONSE", metadata })).toBe("");
+    expect(readRunLastMessage({ lastMessage: "Nothing to add.", metadata })).toBe("Nothing to add.");
   });
 });

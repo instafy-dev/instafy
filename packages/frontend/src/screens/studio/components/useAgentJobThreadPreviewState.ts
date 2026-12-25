@@ -430,6 +430,7 @@ export function useAgentJobThreadPreviewState({
       pendingRunSubmittedAt,
       runs,
       conversationControllerId: owningConversation?.controllerId ?? null,
+      messages: owningConversation?.messages ?? [],
       matchesRunToJobId: runMatchesThreadJobId,
     });
   }, [
@@ -437,6 +438,7 @@ export function useAgentJobThreadPreviewState({
     jobId,
     owningConversation?.awaitingLeaseRunIds,
     owningConversation?.controllerId,
+    owningConversation?.messages,
     owningConversation?.pendingRunIds,
     owningConversation?.pendingRunSubmittedAt,
     pendingHandBackRunId,

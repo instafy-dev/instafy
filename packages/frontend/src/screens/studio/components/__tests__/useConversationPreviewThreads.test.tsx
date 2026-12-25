@@ -7,8 +7,9 @@ import { createInitialConversation, type ConversationState } from "../../../../c
 import { useConversationPreviewThreads } from "../useConversationPreviewThreads";
 
 let threads: readonly ConversationState[];
+let runs: Parameters<typeof useConversationPreviewThreads>[2];
 function Probe({ conversations, parentId }: { conversations: ConversationState[]; parentId: string | null }) {
-  threads = useConversationPreviewThreads(conversations, parentId);
+  threads = useConversationPreviewThreads(conversations, parentId, runs);
   return null;
 }
 
@@ -28,6 +29,7 @@ describe("useConversationPreviewThreads", () => {
   }
 
   beforeEach(() => {
+    runs = undefined;
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -89,6 +91,23 @@ describe("useConversationPreviewThreads", () => {
     expect(threads).toEqual([anotherParent]);
     await render([parent, earlier, child, anotherParent], null);
     expect(threads).toEqual([]);
+  });
+
+  it("does not show a thread at work while an agent nobody asked has said nothing", async () => {
+    runs = { "run-1": {
+      id: "run-1", projectId: null, sessionId: null, conversationId: "child-controller", promptId: null,
+      runType: "prompt", status: "in_progress", progress: 0, progressStage: null, previewUrl: null,
+      lastMessage: null, createdAt: null, updatedAt: null,
+      metadata: { groupParticipation: { decision: "agent_evaluation", reason: "skill_mode_ambient" } },
+    } };
+    const deciding = { ...child, pendingRunIds: ["run-1"], awaitingLeaseRunIds: ["run-1"] };
+    await render([deciding]);
+    expect(threads).toEqual([child]);
+    const speaking: ConversationState = { ...deciding, messages: [
+      { id: "words", role: "assistant", content: "I'll look.", timestamp: 200, metadata: { runId: "run-1" } },
+    ] };
+    await render([speaking]);
+    expect(threads).toEqual([speaking]);
   });
 
   it("observes run order and owner changes without treating equal copies as updates", async () => {

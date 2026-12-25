@@ -32,6 +32,8 @@ pub(crate) const KIND_RUN_STARTED: &str = "run.started";
 pub(crate) const KIND_RUN_FINISHED: &str = "run.finished";
 pub(crate) const KIND_RUN_FAILED: &str = "run.failed";
 pub(crate) const KIND_RUN_STOPPED: &str = "run.stopped";
+/// A run's end that Home does not list ([`record_run_ended_quietly`]).
+pub(crate) const KIND_RUN_QUIET: &str = "run.quiet";
 
 const VISIBILITY_PROJECT: &str = "project";
 const VISIBILITY_CONVERSATION: &str = "conversation";
@@ -653,6 +655,56 @@ pub(crate) async fn record_run_stopped(
             title: None,
             preview: None,
             data: json!({ "outcome": "stopped" }),
+        },
+    )
+    .await
+}
+
+/// A run ended with nothing to tell: its agent declined. Home has no row for
+/// that. But a page keeps a started row it once read until another row ends
+/// the run, so this one does, and is listed nowhere itself. A run Home never
+/// showed at work (`crate::agent::before_speaking`) has nothing to end.
+pub(crate) async fn record_run_ended_quietly(
+    client: &impl GenericClient,
+    project_id: &Uuid,
+    run_id: &Uuid,
+    conversation_id: Option<Uuid>,
+    job_payload: &JsonValue,
+) -> Option<i64> {
+    let conversation_id = conversation_id?;
+    let shown = client
+        .query_one(
+            "select exists (
+                 select 1 from activity_events
+                 where conversation_id = $1 and run_id = $2 and kind = $3
+             )",
+            &[&conversation_id, run_id, &KIND_RUN_STARTED],
+        )
+        .await;
+    match shown {
+        Ok(row) if row.get::<_, bool>(0) => {}
+        Ok(_) => return None,
+        Err(error) => {
+            tracing::warn!(%run_id, %error, "activity: failed to look up a quiet run's start");
+            return None;
+        }
+    }
+    append(
+        client,
+        &ActivityRow {
+            kind: KIND_RUN_QUIET,
+            org_id: None,
+            project_id: Some(*project_id),
+            conversation_id: Some(conversation_id),
+            run_id: Some(*run_id),
+            prompt_id: None,
+            visibility: VISIBILITY_CONVERSATION,
+            actor: run_actor(job_payload),
+            owner_user_id: None,
+            target_user_id: run_trigger_user(job_payload),
+            title: None,
+            preview: None,
+            data: json!({ "outcome": "quiet" }),
         },
     )
     .await

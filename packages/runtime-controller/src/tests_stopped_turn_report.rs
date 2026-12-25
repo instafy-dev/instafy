@@ -1035,3 +1035,53 @@ async fn the_next_turn_records_the_unsaved_change_it_put_back() -> anyhow::Resul
     })
     .await
 }
+
+/// What an agent nobody asked did before it said anything is held back from
+/// its chat (docs/Group-Conversation-Participation.md). When its turn is
+/// stopped after it changed a file, the report is the first the chat hears of
+/// it, and its steps come out with it: the report counts them as shown.
+#[tokio::test]
+async fn a_stopped_unasked_turn_shows_its_steps_with_its_report() -> anyhow::Result<()> {
+    on_a_space("stopped-turn-unasked", |pool, state, space| async move {
+        let turn = space.running_turn(&pool, &space.runtime_id).await?;
+        pool.get()
+            .await?
+            .execute(
+                "update agent_jobs set payload = jsonb_set(
+                     payload, '{metadata,groupParticipation}', $2::jsonb)
+                  where id = $1",
+                &[
+                    &turn.job_id,
+                    &PgJson(json!({
+                        "decision": "agent_evaluation",
+                        "reason": crate::group_participation::SKILL_MODE_AMBIENT_REASON,
+                        "enforcedBy": "runtime-controller",
+                    })),
+                ],
+            )
+            .await?;
+        let status = space
+            .streamed_edit(&state, &space.runtime_id, &turn.job_id, "edit-1", &[PAGE])
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+        let steps = job_steps(&pool, &turn.conversation_id, &turn.job_id).await?;
+        assert_eq!(steps.len(), 1, "{steps:?}");
+        assert_eq!(steps[0].1["heldBack"], json!(true), "{steps:?}");
+
+        space.stop(&state, &turn).await?;
+        let status = space
+            .report_with(&state, &space.runtime_id, &turn.job_id, &[PAGE, ROUTE], &[])
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+        let steps = job_steps(&pool, &turn.conversation_id, &turn.job_id).await?;
+        assert_eq!(steps.len(), 2, "{steps:?}");
+        for (_, metadata, _) in &steps {
+            assert_eq!(metadata.get("heldBack"), None, "{metadata}");
+            assert_eq!(metadata.get("presentation"), None, "{metadata}");
+        }
+        assert_eq!(steps[0].1["details"]["itemId"], json!("edit-1"));
+        assert_eq!(steps[1].1["details"]["paths"], json!([ROUTE]), "{steps:?}");
+        Ok(())
+    })
+    .await
+}

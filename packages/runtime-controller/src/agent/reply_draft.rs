@@ -104,7 +104,8 @@ pub(crate) async fn agent_reply_draft(
     // before a terminal event, even if the user stops concurrently.
     let row = transaction
         .query_opt(
-            "select run_id, session_id, conversation_id, payload, lease_attempts, lease_expires_at
+            "select run_id, session_id, conversation_id, payload, lease_attempts, lease_expires_at,
+                created_at
          from agent_jobs where id = $1 and project_id = $2 and status = 'leased'
            and lease_attempts = $4
            and leased_by_runtime_id = $3
@@ -162,7 +163,13 @@ pub(crate) async fn agent_reply_draft(
     if (crate::group_participation::job_payload_marks_agent_evaluation(&job_payload)
         || crate::group_participation::job_payload_marks_agent_declined(&job_payload))
         && (crate::group_participation::may_become_decline_sentinel(&text)
-            || !run_has_visible_assistant_message(&transaction, &claims.project_id, run_id).await?)
+            || !before_speaking::has_spoken(
+                &transaction,
+                &conversation_id,
+                run_id,
+                row.get("created_at"),
+            )
+            .await?)
     {
         return Ok(Json(AgentMessageResponseBody { ok: true }));
     }

@@ -857,7 +857,11 @@ pub(crate) const DECLINE_SENTINEL: &str = "NO_RESPONSE";
 /// What a quiet automation run says of itself wherever Studio shows its end,
 /// in place of the decline word (docs/Automations.md).
 pub(crate) const NOTHING_TO_REPORT: &str = "Nothing to report.";
-/// `details.kind` of the hidden line that ends such a run in its thread.
+/// What ends the turn of an agent nobody asked that let itself be seen, with a
+/// word or a changed file, and then declined after all
+/// (docs/Group-Conversation-Participation.md).
+pub(crate) const NOTHING_TO_ADD: &str = "Nothing to add.";
+/// `details.kind` of the hidden line that ends either in the conversation.
 pub(crate) const NOTHING_TO_REPORT_KIND: &str = "nothing_to_report";
 
 pub(crate) fn agent_evaluation_marker() -> JsonValue {

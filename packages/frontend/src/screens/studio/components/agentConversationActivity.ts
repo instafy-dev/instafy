@@ -1,4 +1,5 @@
 import type { ConversationState } from "../../../conversations/conversationState";
+import { isSilentRun } from "../../../conversations/groupParticipation";
 import { isRunActivelyProgressing } from "../../../conversations/runLiveness";
 import type { RunRecord } from "../../../types";
 import { extractAgentIdentityFromMetadata } from "./chatAssistantIdentity";
@@ -18,7 +19,8 @@ import { extractAgentIdentityFromMetadata } from "./chatAssistantIdentity";
  * default assistant's `assistantEnabled` toggle is deliberately NOT a signal:
  * it defaults to true on every conversation, so it asserts availability, not
  * interaction — the runs feed already lists everywhere the assistant actually
- * spoke.
+ * spoke. Nor is a run in which it only read an ordinary message and said
+ * nothing (`isSilentRun`).
  */
 
 export interface AgentConversationActivityEntry {
@@ -78,6 +80,8 @@ export function deriveAgentConversationActivity({
     if (!run.conversationId) continue;
     const identity = extractAgentIdentityFromMetadata(run.metadata);
     if (id ? identity?.id !== id : identity?.handle !== handle) continue;
+    const chat = conversations.find((entry) => entry.controllerId === run.conversationId);
+    if (isSilentRun(run, chat?.messages ?? [])) continue;
     const lastAt =
       parseTimestamp(run.updatedAt) || parseTimestamp(run.createdAt);
     const active = isRunActivelyProgressing(run, now, runs);

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ConversationState } from "../../../../conversations/ConversationsProvider";
 import type { NotificationInboxItem } from "../../../../sdk/instafy";
+import type { RunRecord } from "../../../../types";
 import type { ChatMessage } from "../../types";
 import {
   buildHomeAttentionEntries,
@@ -135,6 +136,33 @@ describe("homeAttention", () => {
     expect(entries[3]?.meta).toBe("5m ago");
     expect(entries[2]?.testId).toBe("home-attention-conversation-controller-unread");
     expect(entries[3]?.testId).toBe("home-attention-conversation-controller-inbox");
+  });
+
+  // Dec 25, found by reading: a message to a teammate put its chat on its
+  // sender's Home as "run in progress" while the chat's agent only decided
+  // whether to join in.
+  it("does not list a chat as running while nobody asked its agent and it has said nothing", () => {
+    const run: RunRecord = {
+      id: "run-1", projectId: "project-1", sessionId: null, conversationId: "controller-1", promptId: null,
+      runType: "prompt", status: "in_progress", progress: 0, progressStage: null, previewUrl: null,
+      lastMessage: null, createdAt: null, updatedAt: null,
+      metadata: { groupParticipation: { decision: "agent_evaluation", reason: "skill_mode_ambient" } },
+    };
+    const kinds = (overrides: Partial<ConversationState>) =>
+      buildHomeAttentionEntries({
+        currentSpaceName: "Alpha Space",
+        inboxItems: [],
+        runs: { "run-1": run },
+        conversations: [createConversation("local-1", { controllerId: "controller-1", ...overrides })],
+      }).map((entry) => entry.kind);
+
+    expect(kinds({ pendingRunIds: ["run-1"] })).toEqual([]);
+    expect(kinds({ awaitingLeaseRunIds: ["run-1"] })).toEqual([]);
+    expect(kinds({ pendingRunIds: ["run-1"], unreadCount: 1 })).toEqual(["reply"]);
+    expect(kinds({
+      pendingRunIds: ["run-1"],
+      messages: [{ ...createMessage("words", "I'll look.", 1), metadata: { runId: "run-1" } }],
+    })).toEqual(["running"]);
   });
 
   // A local test, Nov 3: Home listed a chat with the line an Undo leaves in its

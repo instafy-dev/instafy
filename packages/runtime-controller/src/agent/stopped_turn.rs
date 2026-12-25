@@ -350,6 +350,19 @@ pub(crate) async fn agent_stopped(
         })?;
         return Ok(Json(AgentStoppedResponseBody { ok: true }));
     };
+    // The files an agent nobody asked changed before it was stopped are the
+    // first its chat hears of it: the steps held back until now come out too.
+    let brought_out = if before_speaking::nobody_asked(&job_payload) {
+        before_speaking::bring_out(
+            &transaction,
+            &conversation_id,
+            &job_id,
+            row.get("created_at"),
+        )
+        .await?
+    } else {
+        Vec::new()
+    };
     let shown = shown_edits(&transaction, &claims.project_id, &conversation_id, &job_id).await?;
     let (content, details) = step_to_record(details, shown)?;
     let content = sanitize_postgres_text(content.trim());
@@ -403,6 +416,9 @@ pub(crate) async fn agent_stopped(
     transaction.commit().await.map_err(|error| {
         internal_error(format!("failed to commit a stopped turn's report: {error}"))
     })?;
+    for step in &brought_out {
+        publish_conversation_message_event(&state.events, step);
+    }
     publish_conversation_message_event(&state.events, &message);
     Ok(Json(AgentStoppedResponseBody { ok: true }))
 }

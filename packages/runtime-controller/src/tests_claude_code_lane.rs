@@ -4380,7 +4380,8 @@ async fn an_ambient_evaluation_sits_out_while_no_computer_of_its_persons_is_read
             )
             .await?;
             let chat = lane.chat().await?;
-            let job = lane.job(lane.admitted(chat, &ambient()).await?).await?;
+            let job_id = lane.admitted(chat, &ambient()).await?;
+            let job = lane.job(job_id).await?;
             assert_lane_job(&job, space.owner, lane.owner_claude, "the evaluation");
             assert!(
                 crate::group_participation::job_payload_marks_agent_evaluation(&job.payload),
@@ -4399,6 +4400,38 @@ async fn an_ambient_evaluation_sits_out_while_no_computer_of_its_persons_is_read
             )
             .await?;
             assert_eq!(content, WORDS, "the message keeps its own words");
+
+            // It declines, and the chat keeps nothing of it, nor of what it
+            // used.
+            lane.lease_one(lane.desktop, job_id).await?;
+            lane.harness
+                .complete(
+                    lane.desktop,
+                    job_id,
+                    json!({
+                        "outcome": "succeeded",
+                        "summary": "NO_RESPONSE",
+                        "artifacts": [{
+                            "kind": "claude-code/usage", "model": "claude-test-model",
+                            "usage": { "input_tokens": 120, "output_tokens": 4 },
+                        }],
+                    }),
+                )
+                .await?;
+            let replies: Vec<String> = lane
+                .pool()
+                .get()
+                .await?
+                .query(
+                    "select content from conversation_messages
+                      where conversation_id = $1 and role = 'assistant'",
+                    &[&chat],
+                )
+                .await?
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
+            assert_eq!(replies, [""; 0]);
             Ok(())
         },
     )
@@ -8432,8 +8465,9 @@ fn project_of(user: Uuid) -> crate::ProjectRecord {
 /// The builders of a lane job's payload and of its reply: the reply is
 /// stamped as a lane turn's, naming the login its lease took
 /// (docs/Local-Engine-Turns.md 11.19), and an evaluation's payload carries
-/// its participation instruction in front of the message for Claude Code,
-/// the same as for any engine (11.10), keeps its marker, and names no login.
+/// its participation instruction in front of the message, which for Claude
+/// Code names no skill of the space's (11.10), keeps its marker, and names no
+/// login.
 #[test]
 fn the_payload_and_reply_builders_keep_a_lane_turn_its_own() {
     let reply = json!({ "source": "agent", "outcome": "completed" });
@@ -8482,13 +8516,12 @@ fn the_payload_and_reply_builders_keep_a_lane_turn_its_own() {
     let lane_evaluation =
         crate::agent::build_agent_job_payload(&project, &context, &request, &run, &prompt, None)
             .expect("a lane evaluation payload");
-    assert_eq!(
-        lane_evaluation["prompt_text"], evaluation["prompt_text"],
-        "the same instruction in front of the same words"
-    );
-    assert!(lane_evaluation["prompt_text"]
-        .as_str()
-        .is_some_and(|text| text.ends_with(WORDS)));
+    for (payload, names_the_skill) in [(&evaluation, true), (&lane_evaluation, false)] {
+        let text = payload["prompt_text"].as_str().unwrap_or_default();
+        assert!(text.starts_with("[Ambient group turn"), "{text}");
+        assert!(text.ends_with(&format!("]\n\n{WORDS}")), "{text}");
+        assert_eq!(text.contains("skill"), names_the_skill, "{text}");
+    }
     assert!(crate::group_participation::job_payload_marks_agent_evaluation(&lane_evaluation));
     assert_lane_stamps(&lane_evaluation["metadata"], None, "a lane evaluation");
 }

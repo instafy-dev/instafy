@@ -262,6 +262,23 @@ describe("deriveAgentConversationActivity", () => {
     expect(activity.overflowCount).toBe(2);
   });
 
+  it("leaves out a chat the agent only read, until it says something there", () => {
+    const run = makeRun({
+      conversationId: "conv-1",
+      metadata: {
+        agent: { handle: "scout" },
+        groupParticipation: { decision: "agent_evaluation", reason: "skill_mode_ambient" },
+      },
+    });
+    const chat = makeConversation({ localId: "read", controllerId: "conv-1" });
+    expect(derive([chat], [run]).entries).toEqual([]);
+    const spokenIn = {
+      ...chat,
+      messages: [{ id: "words", role: "assistant" as const, content: "I'll look.", timestamp: 1, metadata: { runId: "run-1" } }],
+    };
+    expect(derive([spokenIn], [run]).entries.map((entry) => entry.workingNow)).toEqual([true]);
+  });
+
   it("lists delegated threads when the agent id matches", () => {
     const conversations = [
       makeConversation({ localId: "delegated", delegatedByAgentId: "agent-1" }),

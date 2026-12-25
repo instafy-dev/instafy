@@ -3383,7 +3383,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   }, [messages]);
 
   const collapsedConversationMessages = useMemo(() => collapseLifecycleMessages(messages), [messages]);
-  const previewThreads = useConversationPreviewThreads(conversations, activeConversation?.controllerId ?? null);
+  const previewThreads = useConversationPreviewThreads(conversations, activeConversation?.controllerId ?? null, runs);
   // What reads whether a prompt went out is worked out again when a send
   // fails, not only when a message arrives: a failure may add none (its error
   // repeats the chat's last one), and a browser card whose continuation did

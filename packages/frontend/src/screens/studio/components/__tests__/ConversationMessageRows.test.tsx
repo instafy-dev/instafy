@@ -376,6 +376,7 @@ describe("ConversationMessageRows", () => {
       title: "Whitespace fix",
       messages,
       pendingRunIds: [],
+      awaitingLeaseRunIds: [],
     });
     const threadCard = () =>
       createMessage({
