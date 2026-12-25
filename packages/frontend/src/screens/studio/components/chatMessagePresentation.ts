@@ -6,7 +6,13 @@ import { isUUID } from "../../../utils/uuid";
 import { isRecoverableRuntimeStartAlert as runtimeStartAlertIsRecoverable } from "./runtimeAlertPresentation";
 import { normalizeAssistantStatusText } from "./assistantStatusHeuristics";
 import { isEmptyCommandExecution } from "./chatContentHelpers";
-import { extractMessageDetails, getMessageType, isHiddenByPresentation, isTurnReplyNote } from "./chatMessageMetadata";
+import {
+  extractMessageDetails,
+  getMessageType,
+  isHiddenByPresentation,
+  isNothingToReportLine,
+  isTurnReplyNote,
+} from "./chatMessageMetadata";
 import { continuePromptIds, getControllerConversationNoticeKind, readChatRunStopNotice } from "./controllerConversationNotice";
 import { isGenericProgressLabel, THREAD_ACTION_CARD_TYPES } from "./threadPreviewHelpers";
 import { readEarlierAttempts, readPendingRetry, resolveAutomaticRetryFold } from "./automaticRetryFold";
@@ -216,6 +222,9 @@ export function shouldRenderLocalCapabilityStatusAsTimeline(message: ChatMessage
 export function shouldDisplayChatMessage(message: ChatMessage): boolean {
   const rawMessageType = getMessageType(message);
   const messageType = rawMessageType?.trim().toLowerCase() ?? null;
+  if (isNothingToReportLine(message)) {
+    return true;
+  }
   if (shouldHideByPresentationMetadata(message)) {
     return false;
   }
@@ -483,7 +492,9 @@ export function synthesizeAgentJobThreadMessages(
     }
     const hasFileChanges = Array.isArray(message.files) && message.files.length > 0;
     const showsReplyNotes = message.role === "assistant" && replyNoteJobIds.has(jobId);
-    if (hasFileChanges || threadTriggerTypes.has(messageType) || showsReplyNotes) {
+    // An automation's run with nothing to report is a row also when it took no
+    // step: its line is a status, which only a row shows.
+    if (hasFileChanges || threadTriggerTypes.has(messageType) || showsReplyNotes || isNothingToReportLine(message)) {
       threadStartMessageIdByJobId.set(jobId, message.id);
     }
   });

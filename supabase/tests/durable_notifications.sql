@@ -251,6 +251,25 @@ insert into agent_jobs(id,project_id,run_id,status,outcome,summary,payload) valu
    '{"metadata":{"groupParticipation":{"decision":"agent_evaluation","enforcedBy":"runtime-controller"}}}');
 commit;
 select notification_test_assert((select count(*)=2 from notification_events where event_name='automation.completed'),'visible output followed by decline summary still notifies');
+-- What an agent says and does on its way to the decline is no output: words
+-- marked as commentary, a to-do list, and the hidden line that ends the run.
+insert into runs(id,project_id,conversation_id,run_type) values
+  ('00000000-0000-0000-0000-000000000075','00000000-0000-0000-0000-000000000020','00000000-0000-0000-0000-000000000031','prompt');
+begin;
+insert into conversation_messages(id,conversation_id,project_id,run_id,role,content,metadata) values
+  ('00000000-0000-0000-0000-0000000000a5','00000000-0000-0000-0000-000000000031','00000000-0000-0000-0000-000000000020','00000000-0000-0000-0000-000000000075','assistant','private words along the way',
+   '{"kind":"update","messageType":"status","details":{"kind":"agent_message","event":{"item":{"phase":"commentary"}}}}'),
+  ('00000000-0000-0000-0000-0000000000a6','00000000-0000-0000-0000-000000000031','00000000-0000-0000-0000-000000000020','00000000-0000-0000-0000-000000000075','assistant','private plan',
+   '{"kind":"update","messageType":"todo_list"}'),
+  ('00000000-0000-0000-0000-0000000000a7','00000000-0000-0000-0000-000000000031','00000000-0000-0000-0000-000000000020','00000000-0000-0000-0000-000000000075','assistant','private hidden line',
+   '{"outcome":"succeeded","presentation":{"hidden":true}}');
+update runs set status='success' where id='00000000-0000-0000-0000-000000000075';
+insert into agent_jobs(id,project_id,run_id,status,outcome,summary,payload) values
+  ('00000000-0000-0000-0000-000000000092','00000000-0000-0000-0000-000000000020','00000000-0000-0000-0000-000000000075','completed','succeeded','NO_RESPONSE',
+   '{"metadata":{"groupParticipation":{"decision":"silent","reason":"agent_declined","enforcedBy":"runtime-controller"}}}');
+commit;
+select notification_test_assert((select count(*)=2 from notification_events where event_name='automation.completed'),'words, a plan and a hidden line before a decline stay quiet');
+select notification_test_assert((select count(*)=0 from notification_events where conversation_id='00000000-0000-0000-0000-000000000031' and event_name='conversation.reply'),'a quiet run raises no reply either');
 
 -- A failed run's final assistant result must not produce a second alert; a human
 -- follow-up tied to that same run still notifies the other participants.

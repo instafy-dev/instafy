@@ -14,7 +14,7 @@ import {
 import {
   extractControllerConversationNoticeStatus,
 } from "./controllerConversationNotice";
-import { extractMessageDetails, getMessageType } from "./chatMessageMetadata";
+import { extractMessageDetails, getMessageType, isNothingToReportLine } from "./chatMessageMetadata";
 import type { ThreadCompactUpdateKind } from "./threadPreviewState";
 import type { ChatMessage } from "../types";
 import { isNonRecoverableRunErrorMessage } from "../../../conversations/conversationGoals";
@@ -298,6 +298,7 @@ const THREAD_JOB_REPLY_MESSAGE_TYPES: ReadonlySet<string> = new Set(["", "error"
 /**
  * The agent's own reply to its job, with a terminal outcome. It is the job's
  * last word: the controller takes no progress for a job once it completes.
+ * So is the hidden line that ends an automation's run with nothing to report.
  * A controller-written outcome is not one, since a resumed job can follow it.
  */
 function isThreadJobReply(message: ChatMessage): boolean {
@@ -313,7 +314,10 @@ function isThreadJobReply(message: ChatMessage): boolean {
   if (source !== "agent") {
     return false;
   }
-  if (!THREAD_JOB_REPLY_MESSAGE_TYPES.has((getMessageType(message) ?? "").trim().toLowerCase())) {
+  if (
+    !THREAD_JOB_REPLY_MESSAGE_TYPES.has((getMessageType(message) ?? "").trim().toLowerCase())
+    && !isNothingToReportLine(message)
+  ) {
     return false;
   }
   const status = extractThreadRunStatus(message);

@@ -1,4 +1,5 @@
 import { mergeAndSortMessages } from "../../../conversations/conversationMessageUtils";
+import { readRunLastMessage } from "../../../conversations/groupParticipation";
 import { isAwaitingLeaseRunStale, isRunActivelyProgressing } from "../../../conversations/runLiveness";
 import type { RunRecord } from "../../../types";
 import { extractControllerConversationNoticeStatus } from "./controllerConversationNotice";
@@ -95,7 +96,7 @@ export function isSynthesizedTerminalThreadMessage(message: ChatMessage): boolea
 
 function synthesizeTerminalThreadMessage(run: RunRecord, jobId: string): ChatMessage {
   const normalizedStatus = run.status.trim().toLowerCase();
-  const content = run.lastMessage?.trim() || resolveTerminalRunFallbackText(run.status);
+  const content = readRunLastMessage(run) || resolveTerminalRunFallbackText(run.status);
   return {
     id: `${SYNTHESIZED_TERMINAL_MESSAGE_ID_PREFIX}${run.id}`,
     ...(run.promptId ? { promptId: run.promptId } : {}),
@@ -166,7 +167,7 @@ export function resolveThreadPreviewMessages(params: {
     return params.threadMessages;
   }
 
-  const terminalLastMessage = latestRun.lastMessage?.trim() ?? "";
+  const terminalLastMessage = readRunLastMessage(latestRun);
   if (
     terminalLastMessage &&
     params.threadMessages.some(

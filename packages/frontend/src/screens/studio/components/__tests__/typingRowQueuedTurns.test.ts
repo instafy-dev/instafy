@@ -192,6 +192,26 @@ function typingRow(
   };
 }
 
+describe("the typing row in the thread of an automation that reports findings only", () => {
+  const evaluation = (reason: string) =>
+    claudeCodeTurn("run-claudy", "claudy", {
+      metadata: { groupParticipation: { decision: "agent_evaluation", reason, enforcedBy: "runtime-controller" } },
+    });
+
+  // A due run is skipped while one still waits: said nowhere, such an
+  // automation had stopped for no reason a person could see.
+  it("says that a run waits for its person's computer, with the note that starts it", () => {
+    expect(typingRow([evaluation("automation_nothing_to_report")])).toMatchObject({
+      label: "Waiting for your computer…",
+      note: "run-claudy",
+    });
+  });
+
+  it("still says nothing of an agent in a chat that nobody asked", () => {
+    expect(typingRow([evaluation("skill_mode_ambient")])).toBeNull();
+  });
+});
+
 describe("the typing row with several agents' turns in the chat", () => {
   const claudy = claudeCodeTurn("run-claudy", "claudy");
   const codey = codexTurn("run-codey", "codey", { after: [["run-claudy", "claudy"]] });

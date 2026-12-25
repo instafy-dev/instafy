@@ -174,9 +174,13 @@ const AUTHORIZED_MATCHES: &str = r#"
 /// A message is found by what the chat shows for it (`shown.words`), on top of
 /// its text, which has the index: a `/goal` command by what the person typed,
 /// not by what its agent is told. A goal's next step, which nobody sent
-/// (Studio's `isAutomaticGoalStep`), is never found.
+/// (Studio's `isAutomaticGoalStep`), is never found, nor is a line kept out of
+/// the transcript (`activity::is_kept_out_of_transcript`), such as the one an
+/// Undo leaves for the agents.
 const SHOWN_MATCHES: &str = r#"
     and lower(shown.words) like lower($2) escape '\'
+    and m.metadata #> '{presentation,hidden}' is distinct from 'true'::jsonb
+    and m.metadata #> '{details,presentation,hidden}' is distinct from 'true'::jsonb
     and (m.role <> 'user'
       or jsonb_typeof(m.metadata #> '{prompt_metadata,goalContinuation}') is distinct from 'object'
       or m.metadata #>> '{prompt_metadata,goalContinuation,source}' = 'manual_resume')

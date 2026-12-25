@@ -159,6 +159,28 @@ describe("threadPreviewState", () => {
       ).toEqual({ phase: "running", status: "in_progress" });
     });
 
+    it("may be the line that ends an automation's run with nothing to report", () => {
+      const line = {
+        ...reply("line-1", "job-1", 2),
+        content: "Nothing to report.",
+        messageType: "status",
+        metadata: {
+          source: "agent", kind: "result", outcome: "succeeded", messageType: "status", jobId: "job-1",
+          presentation: { hidden: true }, details: { kind: "nothing_to_report" },
+        },
+      };
+      expect(
+        resolveThreadRunStatusFromMessages([progress("status-1", "job-1", 1), line, progress("status-2", "job-1", 3)]),
+      ).toEqual({ phase: "completed", status: "succeeded" });
+      // Any other status leaves what follows it running.
+      expect(
+        resolveThreadRunStatusFromMessages([
+          { ...line, metadata: { ...line.metadata, details: { kind: "agent_note" } } },
+          progress("status-2", "job-1", 3),
+        ]),
+      ).toEqual({ phase: "running", status: "in_progress" });
+    });
+
     it("is never a streamed copy of the answer", () => {
       // The answer is streamed as a progress update before the job completes.
       expect(

@@ -942,16 +942,29 @@ instafy automations create \
   --silent-when-nothing-to-report
 ```
 
-When the option is enabled, a run is silent only when it succeeds and the agent explicitly emits
-exactly `NO_RESPONSE` as its decline signal. The controller does not persist that sentinel, so the
+When the option is enabled, a run is silent only when it succeeds and the agent answers with
+exactly `NO_RESPONSE`, its decline signal. The controller does not persist that sentinel, so the
 conversation receives no completion result message and no result push notification is sent for
 it. The scheduled prompt and any execution telemetry remain observable. The sentinel contract is
 shared with [group conversation participation](Group-Conversation-Participation.md), but silence
 remains scoped to the opted-in automation.
 
+An agent works before it answers. What it says on the way ("I'll check the versions first.", which
+both engines mark with the phase `commentary`), its steps and its to-do list are no result: they
+notify nobody, add no reply to Home and leave the thread's place and preview in the lists as they
+were.
+
+The run's own thread shows it like any other automation's: at work, or waiting for its person's
+computer, with **Stop** or **Start**. It ends there with "Nothing to report." in place of an
+answer, also when the agent declined at once. That line is a status message with
+`presentation.hidden` and `details.kind: "nothing_to_report"`. Whatever counts, previews or
+searches messages leaves it out, so it is never unread, and the next run's agent does not read it
+as an answer it gave. Studio shows it only as the end of its turn.
+
 Silence never applies to these cases:
 
-- The agent produces a real summary or other visible output.
+- The agent answers with a real summary or other text, even when `NO_RESPONSE` follows it. A model
+  that does not mark what it says on the way has answered with the first text it writes.
 - The run fails or returns an error.
 - The agent produces empty or absent output without the explicit sentinel; the controller keeps
   the normal completion placeholder so unexpected breakage remains visible.
@@ -961,6 +974,8 @@ Silence never applies to these cases:
 
 Quiet affects conversation delivery, not execution records. The automation still records its last
 attempt and error state, and the associated run and job still reach their normal terminal status.
-The explicit decline bookkeeping is also retained. Operators can therefore distinguish a
+The explicit decline bookkeeping is also retained: the job and the run are marked as declined and
+the job's summary keeps the sentinel, while the Automations page reads "Nothing to report." as the
+run's latest update. Operators can therefore distinguish a
 successful run with nothing to report from a run that failed, even though the successful decline
 created no completion chat message.
