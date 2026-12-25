@@ -64,9 +64,10 @@ describe("isUnreadEligibleConversationMessage", () => {
   });
 
   it.each([
+    ["a scheduled run's prompt", { automation: { id: "1", name: "Morning news" } }],
     ["the turn that continues a browser card", { browserRequestOf: "job:1", browserAutoStarted: true }],
     ["the turn that hands back what it found", { browserHandBack: { browserJobId: "1" } }],
-  ])("leaves out what Studio sent for Octo's browser: %s", (_what, prompt) => {
+  ])("leaves out what else nobody wrote: %s", (_what, prompt) => {
     const message = createMessage({ role: "user", authorId: "teammate", content: "Octo went on", metadata: { prompt_metadata: prompt } });
     expect(isUnreadEligibleConversationMessage(message, "current-user")).toBe(false);
   });

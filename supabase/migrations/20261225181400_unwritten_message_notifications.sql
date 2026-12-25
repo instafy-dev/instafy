@@ -1,13 +1,13 @@
 set local lock_timeout = '5s';
 
--- A message nobody wrote notifies nobody. Two kinds are stored in a person's
--- name although the controller or Studio sent them, and the conversation shows
--- one quiet line in their place, or nothing:
--- - a goal's next step (Studio's isAutomaticGoalStep), up to a hundred for one
---   goal. A goal its person goes on with by hand (goalContinuation.source =
---   manual_resume) is their own message and still notifies;
--- - what Studio sends for Octo's browser (isBrowserNoticePrompt): the turn that
---   continues a browser card, and the one that hands back what it found.
+-- A message nobody wrote notifies nobody. These are stored in a person's name
+-- although the controller or Studio sent them (Studio's isPromptNobodyWrote):
+-- - a goal's next step, up to a hundred for one goal. A goal its person goes on
+--   with by hand (goalContinuation.source = manual_resume) is their own message
+--   and still notifies;
+-- - the prompt of an automation's run;
+-- - what Studio sends for Octo's browser: the turn that continues a browser
+--   card, and the one that hands back what it found.
 -- What the agent answers still notifies.
 -- Everything else is unchanged from 20261028120002_hidden_reply_notifications.sql.
 create or replace function public.notification_conversation_reply()
@@ -37,6 +37,7 @@ begin
     prompt := new.metadata->'prompt_metadata';
     if (jsonb_typeof(prompt->'goalContinuation')='object'
         and prompt#>>'{goalContinuation,source}' is distinct from 'manual_resume')
+      or jsonb_typeof(prompt->'automation')='object'
       or btrim(prompt->>'browserRequestOf')<>''
       or jsonb_typeof(prompt->'browserHandBack')='object' then return new; end if;
     recipients := public.notification_message_recipients(new.conversation_id,new.created_by,new.metadata);

@@ -547,10 +547,11 @@ async fn conversation_notification_http_rows_kept_out_of_the_transcript_never_no
     // What the Studio never shows never notifies: a hidden presentation hint
     // at either path, whoever wrote the row, and a plan helper's own message.
     // Nor does what nobody wrote, though it is stored in a person's name: a
-    // goal's next step, and what Studio sends for Octo's browser. A helper's
-    // question to a person (an id the Studio's isUUID accepts), the lead's
-    // reply, a hint that is not JSON true, a goal its person goes on with by
-    // hand and words sent while a goal is active still notify.
+    // goal's next step, a scheduled run's prompt, and what Studio sends for
+    // Octo's browser. A helper's question to a person (an id the Studio's
+    // isUUID accepts), the lead's reply, a hint that is not JSON true, a goal
+    // its person goes on with by hand and words sent while a goal is active
+    // still notify.
     let f = ConversationNotificationFixture::new().await?;
     let conversation = f.create(true, &[f.users[1]]).await?;
     let question = |id: String| {
@@ -579,6 +580,11 @@ async fn conversation_notification_http_rows_kept_out_of_the_transcript_never_no
             "user",
             json!({"prompt_metadata":{"goal":{"id":"goal-1","status":"active"}}}),
             true,
+        ),
+        (
+            "user",
+            json!({"prompt_metadata":{"automation":{"id":"1","name":"Morning news"}}}),
+            false,
         ),
         (
             "user",

@@ -3,11 +3,23 @@ import { isBrowserNoticePrompt } from "../screens/studio/components/browserHandB
 import { isHiddenByPresentation } from "../screens/studio/components/chatMessageMetadata";
 import { isAutomaticGoalStep } from "./conversationGoals";
 import { isTimelineMessage } from "./conversationMessageUtils";
+import { promptMetadataRecords } from "./runFailurePresentation";
+import { isRecord } from "../utils/isRecord";
 
 // A line kept out of the transcript (`presentation.hidden`, such as the one an
 // Undo leaves in the chat's history) is no reply anyone can read: never unread.
 export function isUnreadEligibleAssistantMessage(message: ChatMessage): boolean {
   return message.role === "assistant" && !isTimelineMessage(message) && !isHiddenByPresentation(message);
+}
+
+/**
+ * Whether nobody wrote a message that is stored in a person's name: a goal's
+ * next step, a scheduled run's prompt, or what Studio sends for Octo's browser.
+ * The controller's notifications leave out the same ones (docs/Notifications.md).
+ */
+function isPromptNobodyWrote(message: ChatMessage): boolean {
+  return isAutomaticGoalStep(message) || isBrowserNoticePrompt(message) ||
+    promptMetadataRecords(message.metadata).some((record) => isRecord(record.automation));
 }
 
 export function isUnreadEligibleConversationMessage(
@@ -17,10 +29,7 @@ export function isUnreadEligibleConversationMessage(
   if (isUnreadEligibleAssistantMessage(message)) {
     return true;
   }
-  // A goal's next step, and what Studio sends for Octo's browser, are stored in
-  // a person's name, but nobody wrote them: the chat shows one quiet line in
-  // their place, or nothing. The controller's notifications leave them out too.
-  if (message.role !== "user" || isHiddenByPresentation(message) || isAutomaticGoalStep(message) || isBrowserNoticePrompt(message)) {
+  if (message.role !== "user" || isHiddenByPresentation(message) || isPromptNobodyWrote(message)) {
     return false;
   }
 
