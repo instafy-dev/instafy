@@ -258,6 +258,22 @@ When a preview restarts, the runtime prepares the same project cache for its sit
 The folder may be empty on a new machine. Keep manifests and lockfiles in the space so
 the skill can rebuild its dependencies.
 
+## Returning to a skill's page
+
+When a chat can edit files, its page list identifies the folder and the chat that created
+each page. Another chat's page stays read-only even if the person turns off the skill.
+When several pages match, check which one the person means before changing anything.
+
+The list can point directly to the enabled guide for a page. For a bundled command, its
+name must belong to one pack and the guide must match that pack's current managed copy.
+For an imported skill, start the preview in its own folder and invoke a script directly
+from the skill folder. For example, from `sites/demo` the recorded server can start with
+`node ../../.agents/skills/my-builder/view.mjs`. Both files must exist. A disabled or
+conflicting guide is omitted.
+
+The saved record only identifies the program and first argument. Check the current
+preview before starting another. Use the actual preview's permissions for edits.
+
 ## Activity labels
 
 A pack may give its commands plain words for a chat turn's activity line
