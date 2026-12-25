@@ -115,6 +115,7 @@ export function ChatTypingRows({
   identityLayout = "participants",
   peerTypingLabel,
   sendingMessage = false,
+  keepStatusWhileSending = false,
   isAssistantTyping,
   isAssistantTypingCoveredByJobThreadPreview,
   typingAgents,
@@ -137,6 +138,8 @@ export function ChatTypingRows({
   identityLayout?: "solo" | "participants";
   peerTypingLabel: string | null;
   sendingMessage?: boolean;
+  /** The status is of a turn that waits, not of the message on its way, so both show. */
+  keepStatusWhileSending?: boolean;
   isAssistantTyping: boolean;
   isAssistantTypingCoveredByJobThreadPreview: boolean;
   typingAgents: AssistantTypingAgent[];
@@ -174,7 +177,9 @@ export function ChatTypingRows({
   // face with no words under that row.
   const coveredByNewestRow = isAssistantTyping && isAssistantTypingCoveredByJobThreadPreview;
   const canShowStatus = !coveredByNewestRow && !suppressAssistantStatus;
-  const showAssistantStatus = canShowStatus && isAssistantTyping && !sendingMessage;
+  // That row speaks for a turn, never for a message on its way.
+  const showSending = sendingMessage && !suppressAssistantStatus;
+  const showAssistantStatus = canShowStatus && isAssistantTyping && (!sendingMessage || keepStatusWhileSending);
   const usesCanonicalOcto = usesCanonicalOctoAvatar({
     handle: typingAgentHandle,
     avatarSeed: typingAgentAvatarSeed,
@@ -348,11 +353,7 @@ export function ChatTypingRows({
           />
         </ChatBubbleRow>
       ) : null}
-      {canShowStatus && sendingMessage ? (
-        <div role="status" data-testid="chat-message-sending" className="flex min-h-8 items-center px-1 text-xs text-slate-500 dark:text-slate-400">
-          Sending…
-        </div>
-      ) : assistantStatusToRender ? (
+      {assistantStatusToRender && (showAssistantStatus || !showSending) ? (
         <ChatBubbleRow
           align="left"
           collapseAvatarOnNarrow
@@ -433,6 +434,11 @@ export function ChatTypingRows({
             </div>
           ) : null}
         </ChatBubbleRow>
+      ) : null}
+      {showSending ? (
+        <div role="status" data-testid="chat-message-sending" className="flex min-h-8 items-center px-1 text-xs text-slate-500 dark:text-slate-400">
+          Sending…
+        </div>
       ) : null}
     </>
   );
