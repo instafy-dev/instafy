@@ -1,13 +1,15 @@
 /** @vitest-environment jsdom */
 
-import { act, type MutableRefObject } from "react";
+import { act, useRef, useState, type MutableRefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedPromptAgentSelection } from "../../../../conversations/assistantMentions";
 import { clearManualStop, markManualStop } from "../../../../runtime/idlePauseRegistry";
+import { useAmbientCredentialGatePresentation } from "../useAmbientCredentialGatePresentation";
 import { useChatSubmitDispatch } from "../useChatSubmitDispatch";
 import { useChatSubmitFlow } from "../useChatSubmitFlow";
 import { preferredReviewers } from "../reviewerPreference";
+import { queuedMentionComposer } from "./fixtures/queuedMentionComposer";
 
 type HookOptions = Parameters<typeof useChatSubmitFlow>[0];
 type HookResult = ReturnType<typeof useChatSubmitFlow>;
@@ -568,6 +570,182 @@ describe("useChatSubmitFlow group participation ordering", () => {
     expect(options.focusInput).toHaveBeenCalledOnce();
     expect(latestInputValueRef.current).toBe(options.inputValue);
     expect(options.localTypingStateRef.current.isTyping).toBe(true);
+  });
+
+  // Someone with no AI wrote "hi", Enter, "how are you": the box still held "hi"
+  // while the check ran, and then read "hihow are you".
+  describe("a message for teammates leaves the box at Enter", () => {
+    const senders = [
+      { sender: "someone without an AI connection", busy: false, credentialsReady: false, outOfCredits: false },
+      { sender: "someone out of credits", busy: false, credentialsReady: true, outOfCredits: true },
+      { sender: "someone writing while an agent works", busy: true, credentialsReady: true, outOfCredits: false },
+      { sender: "someone without AI while an agent works", busy: true, credentialsReady: false, outOfCredits: false },
+    ];
+
+    /** A box that renders its draft as ChatPanel does, with the gate that goes by it. */
+    async function write(
+      { busy, credentialsReady, outOfCredits }: (typeof senders)[number],
+      reason: "skill_mode_ambient" | "explicit_octo" = "skill_mode_ambient",
+      overrides: Partial<HookOptions> = {},
+      { onSubmit = vi.fn(async () => {}), ...sendOptions }: Parameters<HookResult["submitMessage"]>[1] & {
+        onSubmit?: () => Promise<void>;
+      } = {},
+    ) {
+      let finish!: (mode?: "dispatch" | "record_only") => void;
+      let flow!: HookResult;
+      let setBox!: (update: (box: { draft: string; next?: string }) => { draft: string; next?: string }) => void;
+      const seen = { box: { draft: "hi" } as { draft: string; next?: string }, gate: false };
+      const pin = vi.fn();
+      const showStatus = vi.fn();
+      const openPanelTab = vi.fn();
+      function Composer() {
+        const [box, update] = useState(seen.box);
+        setBox = update;
+        const latestInputValueRef = useRef(box.draft);
+        latestInputValueRef.current = box.draft;
+        const gate = useAmbientCredentialGatePresentation({
+          activeConversationId: "conversation-local", inputValue: box.draft, pinCredentialGateToBottom: pin, pressNeedsAi: false,
+          credentialGateState: "missing", credentialGateStateForBubble: "missing",
+          inputCanRunAmbientParticipationPreflight: box.draft.trim() !== "",
+        });
+        Object.assign(seen, { box, gate: box.draft.trim() !== "" && gate.credentialGateStateForBubble !== null });
+        const options = createOptions({
+          isAssistantTyping: busy, credentialsReady, outOfCredits, showStatus, openPanelTab,
+          inputValue: box.draft,
+          draftMayBeForTeammates: gate.deferAiGatesForAmbientParticipation,
+          revealAiGatesForCurrentDraft: gate.revealAiGatesForCurrentDraft,
+          showCredentialsGate: gate.showCredentialsGate,
+          resolveGroupParticipationBeforeSubmit: ({ metadata }) => new Promise(resolve => {
+            finish = (mode = "dispatch") =>
+              resolve({ mode, metadata: { ...metadata, groupParticipation: { decision: "respond", reason } } });
+          }),
+          recoverDraft: (_chat, { draft }) => update(now => now.draft.trim() ? { ...now, next: draft } : { draft }),
+          ...overrides,
+        });
+        flow = useChatSubmitFlow({ ...options, ...useChatSubmitDispatch({
+          ...options, latestInputValueRef, clearInputEditor: vi.fn(), onSubmit,
+          onInputChange: (_chat, draft) => update(now => ({ ...now, draft })),
+          mentionableAgentHandles: [], removeSentImageAttachments: vi.fn(),
+          setSendingAttachment: vi.fn(), isChatInputFocused: () => true,
+        }) });
+        return null;
+      }
+      const render = (next: Partial<HookOptions> = {}) => act(async () => {
+        Object.assign(overrides, next);
+        root.render(<Composer />);
+      });
+      await render();
+      let send!: Promise<boolean>;
+      await act(async () => { send = flow.submitMessage(undefined, sendOptions); });
+      return {
+        render, finish: (mode?: "record_only") => act(async () => finish(mode)),
+        seen, pin, onSubmit, showStatus, openPanelTab, flow: () => flow,
+        type: (text: string) => act(async () => setBox(box => ({ ...box, draft: box.draft + text }))),
+        settle: () => act(async () => { finish(); await send; }),
+      };
+    }
+
+    it.each(senders)("for $sender", async (sender) => {
+      const { seen, flow, onSubmit, showStatus, type, settle } = await write(sender);
+      expect(seen.box.draft).toBe("");
+      // The chat says "Sending…", or the box does while an agent works.
+      expect([flow().sendingMessage, flow().sendingIntent]).toEqual(sender.busy ? [false, "send"] : [true, undefined]);
+      await type("how are you");
+      await settle();
+      expect(onSubmit).toHaveBeenCalledWith("conversation-local", "hi", expect.anything());
+      expect(seen).toEqual({ box: { draft: "how are you" }, gate: false });
+      expect(showStatus).not.toHaveBeenCalled();
+    });
+
+    it("comes back with the AI gate when the check finds it is for an agent, and stays put from then on", async () => {
+      const { seen, pin, flow, onSubmit, settle } = await write(senders[0]!, "explicit_octo");
+      expect(seen.box.draft).toBe("");
+      await settle();
+      expect(seen).toEqual({ box: { draft: "hi" }, gate: true });
+      expect(pin).toHaveBeenCalledOnce();
+      // Enter once more: the gate and the words it speaks of stay.
+      let again!: Promise<boolean>;
+      await act(async () => { again = flow().submitMessage(); });
+      expect(seen).toEqual({ box: { draft: "hi" }, gate: true });
+      await settle();
+      await again;
+      expect(onSubmit).not.toHaveBeenCalled();
+    });
+
+    it("comes back before the credits tab opens", async () => {
+      const { seen, openPanelTab, settle } = await write(senders[1]!, "explicit_octo");
+      await settle();
+      expect(seen.box.draft).toBe("hi");
+      expect(openPanelTab).toHaveBeenCalledWith("credits", { activate: true });
+    });
+
+    it("waits beside a draft begun meanwhile when it needs an AI, and says so", async () => {
+      const { seen, onSubmit, showStatus, type, settle } = await write(senders[0]!, "explicit_octo");
+      await type("how are you");
+      await settle();
+      expect(seen).toEqual({ box: { draft: "how are you", next: "hi" }, gate: false });
+      expect(showStatus).toHaveBeenCalledWith(expect.stringContaining("needs AI"), "warning", expect.any(Number));
+      expect(onSubmit).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { left: "the chat for Files", go: "close" as const, comesBack: 1 },
+      { left: "the space", go: { activeProjectId: "another" }, comesBack: 1 },
+      { left: "the account", go: { currentUserId: "someone else" }, comesBack: 0 },
+    ])("goes back to its chat when the person left $left meanwhile ($comesBack)", async ({ go, comesBack }) => {
+      const recoverDraft = vi.fn();
+      const { render, settle, showStatus } = await write(senders[0]!, "explicit_octo", { recoverDraft });
+      if (go === "close") await act(async () => root.render(null));
+      else await render(go);
+      await settle();
+      expect(recoverDraft.mock.calls).toEqual(
+        Array(comesBack).fill(["conversation-local", { draft: "hi", draftEditorState: null }]),
+      );
+      expect(showStatus).toHaveBeenCalledTimes(comesBack);
+    });
+
+    // The local queue is of whichever chat is open: the words went out in that one.
+    it.each([
+      { from: "its own chat", go: {}, queued: 1 },
+      { from: "another chat", go: { activeConversationId: "another" }, queued: 0 },
+      { from: "a closed panel", go: "close" as const, queued: 0 },
+    ])("waits in the local queue only from its own chat, when the server's fails ($from)", async ({ go, queued }) => {
+      const recoverDraft = vi.fn();
+      const enqueueChatSendQueueItem = vi.fn();
+      const { render, settle } = await write(senders[2]!, "explicit_octo", {
+        recoverDraft, enqueueChatSendQueueItem, enqueueServerSendQueueItem: vi.fn(async () => false), runtimeReady: true,
+      });
+      if (go === "close") await act(async () => root.render(null));
+      else await render(go);
+      await settle();
+      expect(enqueueChatSendQueueItem).toHaveBeenCalledTimes(queued);
+      expect(recoverDraft).toHaveBeenCalledTimes(1 - queued);
+    });
+
+    it("stops saying that it goes to the running reply once it turns out to be for people", async () => {
+      let sent!: () => void;
+      const { seen, flow, finish } = await write(senders[3]!, "skill_mode_ambient", {}, {
+        intent: "steer", expectedActiveJobId: "job", onSubmit: () => new Promise(resolve => { sent = resolve; }),
+      });
+      expect(seen.box.draft).toBe("");
+      expect(flow().sendingIntent).toBe("steer");
+      await finish("record_only");
+      expect(flow().sendingIntent).toBe("send");
+      await act(async () => sent());
+      expect(flow().sendingIntent).toBeUndefined();
+    });
+
+    it.each([
+      { chat: "a chat of the whole space", visibility: "public" as const, box: "" },
+      { chat: "a private chat, which can ask to invite them", visibility: "private" as const, box: "hi" },
+    ])("with a teammate picked in it, in $chat", async ({ visibility, box }) => {
+      const { seen, settle } = await write(senders[0]!, "skill_mode_ambient", {
+        activeConversationEntry: { controllerId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", visibility },
+        inputEditorState: queuedMentionComposer().editorState,
+      });
+      expect(seen.box.draft).toBe(box);
+      await settle();
+    });
   });
 
   it("coalesces repeated sends while ambient participation is resolving", async () => {

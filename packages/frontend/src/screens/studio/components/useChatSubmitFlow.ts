@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
+import { flushSync } from "react-dom";
 import type { RecoveredDraft } from "../../../conversations/conversationState";
 import type { ResolvedPromptAgentSelection } from "../../../conversations/assistantMentions";
 import { agentSteps } from "../../../conversations/agentHandoff";
@@ -219,6 +220,7 @@ export function useChatSubmitFlow({
   humanPeerContext,
   imageFiles,
   isAssistantTyping,
+  draftMayBeForTeammates = false,
   inputEditorState,
   inputValue,
   interruptConversationRuns,
@@ -318,6 +320,11 @@ export function useChatSubmitFlow({
   humanPeerContext: ConversationHumanPeerPresence | null;
   imageFiles: File[];
   isAssistantTyping: boolean;
+  /**
+   * The draft names no agent in a chat with other people, and no AI gate shows
+   * for it yet: a check decides whether it is for them.
+   */
+  draftMayBeForTeammates?: boolean;
   inputEditorState: string | null;
   inputValue: string;
   interruptConversationRuns: (input: {
@@ -443,9 +450,12 @@ export function useChatSubmitFlow({
   const inFlight = useRef<Submission | null>(null);
   const recoveryScope = useRef(0);
   useLayoutEffect(() => () => { recoveryScope.current += 1; }, [activeProjectId, currentUserId]);
+  const latest = useRef({ currentUserId, activeConversationId });
+  latest.current = { currentUserId, activeConversationId };
   const [pendingSubmission, setPendingSubmission] = useState<{
     sendingIn?: string | null;
-    intent?: "queue" | "steer";
+    /** What is said over the box while an agent works. The chat itself says that an idle chat's message is on its way. */
+    intent?: "queue" | "steer" | "send";
     steer?: { submission: Submission; jobId: string; draft: string };
   } | null>(null);
   const pendingSteer = pendingSubmission?.sendingIn === activeConversationId ? pendingSubmission.steer : undefined;
@@ -470,8 +480,9 @@ export function useChatSubmitFlow({
     const fromComposer = !override || options?.fromComposer;
     // Participation and runtime checks can take time before a send reaches
     // the transcript. A new chat may still have a null local ID here.
-    const idleComposerSend = fromComposer && !automatic && requestedIntent === "send" &&
-      !isAssistantTyping && !sendingAttachment && !inputValue.trimStart().startsWith("/");
+    const composerSend = fromComposer && !automatic && requestedIntent === "send" &&
+      !sendingAttachment && !inputValue.trimStart().startsWith("/");
+    const idleComposerSend = composerSend && !isAssistantTyping;
     const draft = fromComposer ? reviewDraft : undefined;
     const review = fromComposer ? guardedReview(draft) : readPromptAgentReview(override.metadata);
     // A retry can carry the exact text of an unsent draft with different permissions.
@@ -647,12 +658,18 @@ export function useChatSubmitFlow({
     const messageNeedsAiAccess = messageRequiresAi &&
       !targetsRunOnTurnEngines?.(agentSelection.targetHandles);
     // Release ordinary text before participation checks or a wait for the
-    // first input poll. Leave drafts that may need a gate or prompt in place.
+    // first input poll. Leave drafts that may need a gate or prompt in place,
+    // but not one for teammates: it needs no AI and waits for no agent. Should
+    // the check find that it is for an agent, it comes back with the gate.
+    const mayBeForTeammates = draftMayBeForTeammates && !override && !!recoverDraft;
+    // Picking a teammate can ask whether to invite them, to a private chat only.
+    const mayAskToInvite = Boolean(baseSubmitMetadata.mentionedUserIds) && activeConversationEntry?.visibility === "private";
     const steer = requestedIntent === "steer" && !!options?.expectedActiveJobId && !!controllerId &&
       !!recoverDraft && !automatic && !sendingAttachment && !trimmed.startsWith("/");
-    const composerReleased = (idleComposerSend || steer) && !override && !review && !carriedImages.length &&
-      !hasBrowserTask && !baseSubmitMetadata.mentionedUserIds && !options?.requireAgentTurn &&
-      (!messageNeedsAiAccess || (credentialsReady && !outOfCredits)) && !!activeConversationId;
+    const composerReleased = (idleComposerSend || steer || (composerSend && mayBeForTeammates)) &&
+      !override && !review && !carriedImages.length &&
+      !hasBrowserTask && !mayAskToInvite && !options?.requireAgentTurn &&
+      (!messageNeedsAiAccess || (credentialsReady && !outOfCredits) || mayBeForTeammates) && !!activeConversationId;
     if (previous && !composerReleased) return false;
     inFlight.current = submission;
     // What the person sends shows at the chat's end, and so does what holds it
@@ -662,11 +679,24 @@ export function useChatSubmitFlow({
     const jobId = composerReleased && steer ? options.expectedActiveJobId : null;
     setPendingSubmission(jobId
       ? { sendingIn: activeConversationId, intent: "steer", steer: { submission, jobId, draft: trimmed } }
-      : idleComposerSend ? { sendingIn: activeConversationId } : {});
+      : idleComposerSend ? { sendingIn: activeConversationId }
+      : composerReleased ? { sendingIn: activeConversationId, intent: "send" } : {});
+    // Words that come back go to the chat they left, by its ID, wherever the
+    // person is by then. Never to another account.
     const restore = () => {
-      if (composerReleased && activeConversationId && scopeAtSend === recoveryScope.current) {
-        recoverDraft?.(activeConversationId, { draft: messageToSend, draftEditorState: submittedEditorState });
+      if (!composerReleased || !activeConversationId || latest.current.currentUserId !== currentUserId) return false;
+      recoverDraft?.(activeConversationId, { draft: messageToSend, draftEditorState: submittedEditorState });
+      return true;
+    };
+    // The AI gates show for the draft in the box, so the words go back first.
+    // With another draft there, or the person elsewhere, a notice says it all.
+    const gateShowsForDraft = (needs: string) => {
+      const cameBack = composerReleased && flushSync(restore);
+      const shows = revealAiGatesForCurrentDraft();
+      if (!shows && cameBack) {
+        showStatus(`Your message needs ${needs}, so it wasn’t sent. It’s kept as a draft.`, "warning", 6000);
       }
+      return shows;
     };
     if (composerReleased) {
       stopTyping();
@@ -868,6 +898,9 @@ export function useChatSubmitFlow({
       : participationRecordOnly || effectiveTargetAgentHandles.length === 0 ||
           (asksWhetherToJoinIn && (carriedImages.length > 0 || workspaceMetadata)) ? "send"
       : learnCommand || artifact?.kind === "browser" || workspaceMetadata ? "queue" : "steer";
+    if (jobId && effectiveIntent === "send") {
+      setPendingSubmission((pending) => pending && { ...pending, intent: "send" });
+    }
 
     if (effectiveIntent === "queue" || effectiveIntent === "steer") {
       if (carriedImages.length > 0) {
@@ -982,6 +1015,12 @@ export function useChatSubmitFlow({
     };
 
     const queueCurrentMessage = (editorState: string | null) => {
+      // This queue is of the open chat. From anywhere else the words go back to their own.
+      if (composerReleased && (scopeAtSend !== recoveryScope.current ||
+          latest.current.activeConversationId !== activeConversationId)) {
+        restore();
+        return;
+      }
       enqueueChatSendQueueItem({
         message: messageToSend,
         editorState,
@@ -1077,7 +1116,7 @@ export function useChatSubmitFlow({
           return false;
         }
         logAppWarn("Blocked assistant send because credits are exhausted.");
-        if (!fromComposer || revealAiGatesForCurrentDraft()) {
+        if (!fromComposer || gateShowsForDraft("credits")) {
           openPanelTab("credits", { activate: true });
         }
         return true;
@@ -1110,7 +1149,7 @@ export function useChatSubmitFlow({
       showCredentialsGate: () => {
         options?.onNeedsAi?.();
         // A button's message says so itself, whatever draft is in the box.
-        if (fromComposer) {
+        if (fromComposer && (!composerReleased || gateShowsForDraft("AI"))) {
           showCredentialsGate();
         }
       },
@@ -1239,6 +1278,7 @@ export function useChatSubmitFlow({
     humanPeerContext,
     imageFiles,
     isAssistantTyping,
+    draftMayBeForTeammates,
     inputEditorState,
     inputValue,
     invitePrompt,

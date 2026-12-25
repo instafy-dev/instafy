@@ -33,6 +33,7 @@ import {
   isEmptyConversationPlaceholder,
   makeConversationId,
   NEW_CHAT_TITLE,
+  type ConversationsAction,
   type ConversationState,
   type ConversationsState,
   type CreateConversationOptions,
@@ -443,13 +444,28 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
     dispatch({ type: "REPLACE", id: conversationId, messages });
   }, []);
 
+  // A send can fail once its sender is in another space. The one they left
+  // waits in projectStatesRef, and its chat takes the words back there.
+  const updateLeftSpace = useCallback((id: string, ...actions: ConversationsAction[]): boolean => {
+    const holdsChat = (space: ConversationsState) => space.conversations.some(chat => chat.localId === id);
+    const left = holdsChat(latestStateRef.current) ? undefined : Object.values(projectStatesRef.current).find(holdsChat);
+    if (!left) return false;
+    const updated = projectStatesRef.current[left.projectKey] = actions.reduce(conversationsReducer, left);
+    if (currentUserId) saveConversationDrafts(currentUserId, updated);
+    return true;
+  }, [currentUserId]);
+
   const recoverDraft = useCallback((id: string, recover: RecoveredDraft) => {
-    dispatch({ type: "RECOVER_DRAFT", id, recover });
-  }, []);
+    const action = { type: "RECOVER_DRAFT" as const, id, recover };
+    if (!updateLeftSpace(id, action)) dispatch(action);
+  }, [updateLeftSpace]);
 
   const removeUnsentMessage = useCallback((conversationId: string, clientMessageId: string, recover?: RecoveredDraft) => {
-    dispatch({ type: "REMOVE_UNSENT_MESSAGE", id: conversationId, clientMessageId, recover });
-  }, []);
+    const remove = { type: "REMOVE_UNSENT_MESSAGE" as const, id: conversationId, clientMessageId };
+    // The space can have been left before the message showed in it, so its words come back either way.
+    if (updateLeftSpace(conversationId, remove, ...(recover ? [{ type: "RECOVER_DRAFT" as const, id: conversationId, recover }] : []))) return;
+    dispatch({ ...remove, recover });
+  }, [updateLeftSpace]);
 
   const updateMessage = useCallback(
     (conversationId: string, messageId: string, updater: (message: ChatMessage) => ChatMessage) => {

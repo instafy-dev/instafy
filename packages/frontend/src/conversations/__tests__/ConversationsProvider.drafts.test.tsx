@@ -83,6 +83,37 @@ it("isolates drafts through space changes and an A to B to A account switch", as
   expect(current.conversations.map(c => c.draft)).not.toContain("Space B, account B");
 });
 
+// A check can find that a message needs an AI once its sender is in another space.
+// Or the send can fail by then, whether its message had shown in the chat or not.
+it.each([
+  ["it needs an AI", false, () => current.recoverDraft],
+  ["it failed before it showed", false, () => null],
+  ["it failed after it showed", true, () => null],
+])("puts words that come back into the chat they left, in a space that was left too: %s", async (_why, shown, recoverDraft) => {
+  await render();
+  const chat = current.activeConversationId!;
+  const recover = { draft: "Lunch at noon?", draftEditorState: null };
+  if (shown) await act(async () => current.appendMessages(chat, [{
+    id: "sent", role: "user", authorId: session.userId, content: recover.draft, timestamp: 1,
+    files: null, messageType: null, metadata: { clientMessageId: "client-1" },
+  }]));
+  session.projectId = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee"; await render();
+  await act(async () => { (recoverDraft() ?? ((id: string) => current.removeUnsentMessage(id, "client-1", recover)))(chat, recover); });
+  expect(current.conversations.every(c => !c.draft)).toBe(true);
+  session.projectId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"; await render();
+  expect(current.conversations.find(c => c.localId === chat)).toMatchObject({ draft: "Lunch at noon?", messages: [] });
+});
+
+it("keeps words that came back to a space that was left through a reload", async () => {
+  await render();
+  const chat = current.activeConversationId!;
+  session.projectId = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee"; await render();
+  await act(async () => current.recoverDraft(chat, { draft: "Lunch at noon?", draftEditorState: null }));
+  await act(async () => root.unmount()); root = createRoot(container);
+  session.projectId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"; await render();
+  expect(current.conversations.map(c => c.draft)).toContain("Lunch at noon?");
+});
+
 it("projects a local goal edit without racing the command's awaited controller write", async () => {
   await render();
   const id = current.activeConversationId!;

@@ -650,6 +650,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     stickyMentionedAgentByConversationRef,
   } = useConversation();
   const latestInputValueRef = useRef(inputValue);
+  const openConversationIdRef = useRef(activeConversationId);
+  openConversationIdRef.current = activeConversationId;
   const recentMessageSelectionRef = useRef<{
     messageId: string;
     selectedText: string;
@@ -5309,6 +5311,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     })();
   }, [currentRuntime?.isLikelyLocal, ensureDesktopRuntime, ensureHostedRuntime]);
 
+  // Words that come back into the open, empty box leave the caret behind them.
+  const recoverDraftInBox = useCallback<typeof recoverDraft>((conversationId, recover) => {
+    if (conversationId === openConversationIdRef.current && !latestInputValueRef.current.trim() && isChatInputFocused()) {
+      chatInputRef.current?.focusAfterValueSync();
+    }
+    recoverDraft(conversationId, recover);
+  }, [isChatInputFocused, recoverDraft]);
   const { submissionPending, followUpJobId, sendingMessage, sendingIntent, submitMessage } = useChatSubmitFlow({
     composerArtifact,
     composerAwareness,
@@ -5326,7 +5335,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     browserSessionOpen,
     clearComposerAfterQueue,
     clearComposerIfUnchanged,
-    recoverDraft,
+    recoverDraft: recoverDraftInBox,
     clearPendingBrowserLaunchMode,
     createConversation,
     createOrgInvitation: createControllerOrgInvitationStrict,
@@ -5341,6 +5350,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     humanPeerContext: conversationHumanPeerContext,
     imageFiles: imageAttachments.map((attachment) => attachment.file),
     isAssistantTyping,
+    draftMayBeForTeammates: deferAiGatesForAmbientParticipation,
     inputEditorState,
     inputValue,
     interruptConversationRuns: interruptControllerConversationRuns,
@@ -7810,7 +7820,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         replyContext={<>
           {sendingIntent && (
             <div role="status" className="px-2 text-xs text-slate-600 dark:text-slate-300">
-              {sendingIntent === "queue" ? "Queuing message…" : "Sending to the current reply…"}
+              {sendingIntent === "queue" ? "Queuing message…" : sendingIntent === "steer" ? "Sending to the current reply…" : "Sending…"}
             </div>
           )}
           {!chatVisible && credentialGateState && isManagedAiAllowanceUsedUp(credentialRequirements.managedAi) && (
