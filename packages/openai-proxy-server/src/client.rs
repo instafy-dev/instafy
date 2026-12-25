@@ -782,7 +782,7 @@ impl CodexClient {
             .post(request_url)
             .headers(headers.clone())
             .bearer_auth(self.credentials.bearer())
-            .json(payload);
+            .json(&upstream_body(payload));
 
         if let Some(account_id) = self.credentials.chatgpt_account_id() {
             request = request.header("ChatGPT-Account-Id", account_id);
@@ -838,6 +838,24 @@ fn debug_http_request(endpoint: &str, headers: &HeaderMap, payload: &Value) {
             serde_json::to_string_pretty(payload).unwrap_or_default()
         );
     }
+}
+
+/// The body as it goes upstream: keys sorted, so equal requests are equal bytes, and a reply's
+/// words first. The provider writes a structured answer in its schema's order, so sorted keys
+/// put a reply's `actions`, `code` and `files` before its `summary`, the only part shown while
+/// it is written. The other schemas, the routing step's too, stay in sorted order.
+fn upstream_body(payload: &Value) -> Value {
+    let mut body = payload.clone();
+    body.sort_all_objects();
+    if let Some(fields) = body
+        .pointer_mut("/text/format/schema/properties")
+        .and_then(Value::as_object_mut)
+        .filter(|fields| fields.contains_key("actions"))
+        && let Some(words) = fields.shift_remove("summary")
+    {
+        fields.shift_insert(0, "summary".to_string(), words);
+    }
+    body
 }
 
 fn build_openai_payload(
@@ -2896,8 +2914,42 @@ mod tests {
         StreamedOutputItem, UpstreamWireApi, backfill_chatgpt_completed_output,
         build_chatgpt_payload, build_gemini_code_assist_payload, build_openai_payload,
         detect_upstream_wire_api, gemini_code_assist_request_url, gemini_code_assist_to_responses,
-        parse_completion, read_chatgpt_stream_text,
+        parse_completion, read_chatgpt_stream_text, upstream_body,
     };
+
+    /// The structured-answer request the runtime sends, its keys in the runtime's own order.
+    fn structured_request(properties: &str) -> Value {
+        serde_json::from_str(&format!(
+            r#"{{"model":"gpt-5.5","input":[{{"type":"message","role":"user"}}],
+                "text":{{"format":{{"type":"json_schema","schema":{{"type":"object","properties":{properties}}}}}}}}}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_replys_words_go_first_in_its_schema_and_every_other_key_stays_sorted() {
+        let reply = structured_request(
+            r#"{"summary":{"type":"string"},"files":{"type":"null"},"actions":{"type":"object","properties":{"type":{},"name":{}}}}"#,
+        );
+        assert_eq!(
+            upstream_body(&reply).to_string(),
+            r#"{"input":[{"role":"user","type":"message"}],"model":"gpt-5.5","text":{"format":{"schema":{"properties":{"summary":{"type":"string"},"actions":{"properties":{"name":{},"type":{}},"type":"object"},"files":{"type":"null"}},"type":"object"},"type":"json_schema"}}}"#
+        );
+    }
+
+    #[test]
+    fn a_routing_answers_schema_keeps_its_sorted_order() {
+        let routing = structured_request(
+            r#"{"summary":{"type":"string"},"route":{"type":"string"},"reason":{"type":"string"}}"#,
+        );
+        let mut sorted = routing.clone();
+        sorted.sort_all_objects();
+        let body = upstream_body(&routing).to_string();
+        assert_eq!(body, sorted.to_string());
+        assert!(body.contains(
+            r#""properties":{"reason":{"type":"string"},"route":{"type":"string"},"summary":{"type":"string"}}"#
+        ));
+    }
 
     #[test]
     fn chatgpt_payload_uses_requested_reasoning_effort_without_output_budget() {
