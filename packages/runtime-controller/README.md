@@ -69,10 +69,11 @@ This document explains how the Instafy runtime controller is structured and how 
 
 Refer to `src/main.rs` for the complete list, including agent callbacks and admin endpoints (`/runtime/stop`).
 
-Project Secrets requests initialize missing controller-owned secret and grant tables
-after checking project access, in the same database transaction as the request.
-Fresh installations do not need an initial failed request followed by Retry.
-Concurrent initialization is serialized; existing tables and secret values are preserved.
+The migrations make all of the controller's own tables, so on a migrated database it
+changes no schema, and its database role needs no right to change one. For one release, a
+controller that starts before `20261225153200` to `20261225153208` ran still makes a missing
+table for signing keys, sign-in events or project secrets itself, and logs a warning that
+names the migration. Apply them before the next release, whose controller no longer does this.
 
 Conversation Stop acknowledges committed controller cancellation, not executor shutdown.
 Runtimes observe lease loss on heartbeat or rejected output, then request local shutdown;
@@ -568,7 +569,7 @@ cargo test --locked --manifest-path packages/runtime-controller/Cargo.toml --tes
 
 ### Running the controller
 
-1. Ensure Postgres + Supabase stack are running locally with the expected schema (see `packages/runtime-controller/migrations/`).
+1. Ensure Postgres + Supabase stack are running locally with the expected schema (see `supabase/migrations/`).
 2. Set the required env vars (at minimum `DATABASE_URL`, `SUPABASE_PROJECT_URL`, `CONTROLLER_INTERNAL_TOKEN`, `WORKSPACE_ROOT`, and an Ed25519 keypair via `RUNTIME_SIGNING_PRIVATE_KEY` / `RUNTIME_SIGNING_PUBLIC_KEY`). Outside `DEV_MODE`, also set `USER_TOKEN_SECRET` and `CREDENTIAL_ENCRYPTION_KEY`; a bare `cargo run` for local work needs both values, or `DEV_MODE=1` on a machine nobody else can reach, because `DEV_MODE` signs sessions with the published development value.
 3. Use the provided scripts: `pnpm controller:up` to boot Supabase + the controller, and the matching `*:down` command when finished. It generates a per-checkout `USER_TOKEN_SECRET` (`tmp/user-token-secret`) and `CREDENTIAL_ENCRYPTION_KEY` (`tmp/credential-encryption-key.b64`) unless you export your own. Avoid backgrounding the controller manually; orphaned listeners block Playwright.
 4. Run `cargo test` inside `packages/runtime-controller` for unit coverage.

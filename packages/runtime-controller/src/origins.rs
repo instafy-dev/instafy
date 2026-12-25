@@ -8869,7 +8869,12 @@ async fn load_runtime_signing_keys(pool: &PgPool) -> anyhow::Result<Vec<(String,
     Ok(Vec::new())
 }
 
-async fn ensure_runtime_signing_keys_table(client: &impl GenericClient) -> anyhow::Result<()> {
+/// The migration 20261225153200 makes the table. For one release a controller
+/// that starts before it ran still makes it itself.
+pub(crate) async fn ensure_runtime_signing_keys_table(
+    client: &impl GenericClient,
+) -> anyhow::Result<()> {
+    warn!("runtime_signing_keys is not migrated yet (20261225153200): making it");
     client
         .batch_execute(
             "

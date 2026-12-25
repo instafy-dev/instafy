@@ -137,15 +137,20 @@ const BOTH_ORDER_TABLES = [
   "project_provider_requests",
   "agent_device_grants",
 ];
-// Controllers before RUN_TIME_TABLES.before made project_provider_requests and
-// project_provider_devices at run time, so production has them before the
-// migrations that bring them to the new shape. The test makes them so first,
-// with the DDL those controllers ran, so that its probe counts the locks the
-// migrations take on them.
-const RUN_TIME_TABLES = {
-  before: 20261028140000n,
-  source: path.join(MODULE_DIR, "fixtures", "provider-tables-made-at-run-time.sql"),
-};
+// Controllers before each of these migrations made some tables at run time, so
+// production has them before the migrations that take them over. The test makes
+// them so first, with the DDL those controllers ran, so that its probe counts
+// the locks the migrations take on them.
+const RUN_TIME_TABLES = [
+  {
+    before: 20261028140000n,
+    source: path.join(MODULE_DIR, "fixtures", "provider-tables-made-at-run-time.sql"),
+  },
+  {
+    before: 20261225153200n,
+    source: path.join(MODULE_DIR, "fixtures", "controller-tables-made-at-run-time.sql"),
+  },
+];
 // The tables of BOTH_ORDER_TABLES that a migration after the lane boundary
 // created, by the version of that migration, or, for one RUN_TIME_TABLES
 // makes, of the migration before it. Every other table of the list existed by
@@ -751,7 +756,8 @@ function runEmptyDatabaseMigrationTest({
           `${migration.track}:${migration.fileName} is larger than the ${MAX_COMMAND_BYTES} bytes one psql --command can carry; split it`,
         );
       }
-      if (version === RUN_TIME_TABLES.before) {
+      const runTimeTables = RUN_TIME_TABLES.find(({ before }) => before === version);
+      if (runTimeTables) {
         commandResult(
           dockerCommand,
           [
@@ -759,7 +765,7 @@ function runEmptyDatabaseMigrationTest({
             "ON_ERROR_STOP=1", "--single-transaction", "--username", "postgres",
             "--dbname", "postgres",
           ],
-          { input: readFileSync(RUN_TIME_TABLES.source) },
+          { input: readFileSync(runTimeTables.source) },
         );
       }
       // With --single-transaction, psql runs its commands in order inside one
