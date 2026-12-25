@@ -84,14 +84,16 @@ describe("runtime controller run request contexts", () => {
     window.removeEventListener(core.CONTROLLER_AUTH_ERROR_EVENT, handleAuthError);
   });
 
-  it("does not let a stale ambient-token 401 invalidate a refreshed session", async () => {
+  it.each([
+    ["a refreshed one", async () => ({ data: { session: { access_token: "refreshed-session-token" } } })],
+    ["nobody's", async () => ({ data: { session: null } })],
+    ["not readable", async () => Promise.reject(new Error("storage is closed"))],
+  ])("does not let a stale ambient-token 401 sign anyone out when the session is now %s", async (_now, readAgain) => {
     getSessionMock
       .mockResolvedValueOnce({
         data: { session: { access_token: "stale-session-token" } },
       })
-      .mockResolvedValueOnce({
-        data: { session: { access_token: "refreshed-session-token" } },
-      });
+      .mockImplementationOnce(readAgain);
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ message: "stale token" }), { status: 401 }),
     );

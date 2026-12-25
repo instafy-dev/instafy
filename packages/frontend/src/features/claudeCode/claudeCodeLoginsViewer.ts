@@ -1,7 +1,6 @@
-import { hasSupabaseConfig, supabase } from "../../lib/supabaseClient";
+import { onSignedInPersonChange } from "../../auth/session";
 
 let watching = false;
-let lastUserId: string | null | undefined;
 
 /**
  * Calls `onViewerChange` once the person signed in to Studio changes, so the
@@ -10,19 +9,9 @@ let lastUserId: string | null | undefined;
  * first asked for.
  */
 export function watchClaudeCodeLoginsViewer(onViewerChange: () => void): void {
-  if (watching || !hasSupabaseConfig) {
+  if (watching) {
     return;
   }
   watching = true;
-  try {
-    supabase.auth.onAuthStateChange((_event, session) => {
-      const userId = session?.user?.id ?? null;
-      if (lastUserId !== undefined && userId !== lastUserId) {
-        onViewerChange();
-      }
-      lastUserId = userId;
-    });
-  } catch {
-    // A client without auth keeps no per-person list to protect.
-  }
+  onSignedInPersonChange(onViewerChange);
 }
