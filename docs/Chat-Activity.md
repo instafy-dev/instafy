@@ -113,7 +113,15 @@ only the display. They never shorten what you send.
 **Explain more** and **Summarize selection**, in the menu of selected text, ask the agent whose
 words you selected. If you can't use that agent, they ask the one you are talking to, or Octo when
 you are talking to none. For a person's words they ask the agent you are talking to. In a chat with
-teammates the message names the agent, so that it answers.
+teammates the message names the agent, so that it answers. **Reply to selection** puts the quote in
+the message box for you to go on. Where your reply wouldn't reach the agent whose words you quote,
+and it alone, that agent's name stands after the quote. Take the name out to write to the chat
+instead.
+
+The agent you are talking to is the one your last message in the chat named, or went on with. In a
+chat of your own that holds after a reload and on your other devices too, unless the chat's agents
+have changed meanwhile. In a chat with teammates a message that names nobody is for everyone again
+after a reload.
 
 Open an inline chat link to see that conversation. On a narrow chat, a count such as
 **+2** reveals the remaining links in a group. Use **View changes** next to code, or **More change actions → View technical changes**

@@ -250,6 +250,18 @@ describe("useConversationSubmitFlow", () => {
       expect(sentTo()).toEqual({ active: ["octo"], mentions: ["claude"] });
     });
 
+    // Forgetting it would ask the chat again, whose earlier message named claude.
+    it("remembers that the person turned back to the chat's own agent", async () => {
+      resolveParticipationMock.mockResolvedValue("unsupported");
+      await act(async () => { await flow!.handleSubmit("conversation-local", "@claude Which wine?", AGENTS); });
+      expect(talkingTo().get("conversation-local")).toBe("claude");
+      await act(async () => { await flow!.handleSubmit("conversation-local", "@octo Thanks", AGENTS); });
+      expect(talkingTo().get("conversation-local")).toBe("");
+      await act(async () => { await flow!.handleSubmit("conversation-local", "And the bread?", AGENTS); });
+      expect(sentTo()).toEqual({ active: ["octo"], mentions: [] });
+      expect(talkingTo().get("conversation-local")).toBe("");
+    });
+
     it("goes to the agent it names, who is then the one the chat is with", async () => {
       await act(async () => {
         await flow!.handleSubmit("conversation-local", "/goal @spare-key check the pages", AGENTS);

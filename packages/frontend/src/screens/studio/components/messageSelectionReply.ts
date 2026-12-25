@@ -1,3 +1,4 @@
+import { getDefaultAssistantHandle } from "../../../assistants/localBuiltInAssistantCatalog";
 import type { ChatMessage } from "../types";
 import { agentToAsk, type AskableAgents } from "./agentToAsk";
 import { extractAgentIdentityFromMetadata } from "./chatAssistantIdentity";
@@ -178,6 +179,30 @@ export function askAboutSelection({
   if (personsWords && agents.currentAgents.length !== 1) return request;
   const author = personsWords ? null : extractAgentIdentityFromMetadata(quoted.metadata)?.handle;
   return `${agentToAsk(author, agents).mention}${request}`;
+}
+
+/**
+ * The name a typed reply to an agent's words starts with, after the quote, so
+ * that it goes to that agent. The person sees in the message box who is asked,
+ * and can take the name out. Empty where the reply gets there by itself, and
+ * where it isn't clear that it should: a person's words, an agent this person
+ * can't use, or a draft that already says whom it is for.
+ */
+export function replyAddress({
+  quoted,
+  draftNamesAgent,
+  ...agents
+}: {
+  /** The message the words are in (`quotedMessage`). */
+  quoted: ChatMessage;
+  draftNamesAgent: boolean;
+} & AskableAgents): string {
+  const author = quoted.role === "assistant" ? extractAgentIdentityFromMetadata(quoted.metadata)?.handle : null;
+  if (!author || draftNamesAgent || !agents.nameableAgents.includes(author)) return "";
+  // Beside teammates, a reply to Octo's words is Octo's by the quote alone
+  // (resolveGroupParticipationReplyTargets). Any other agent has to be named.
+  const hasTeammates = agents.hasTeammates && author !== getDefaultAssistantHandle();
+  return agentToAsk(author, { ...agents, hasTeammates }).mention;
 }
 
 export function buildMessageSelectionReplyContext({

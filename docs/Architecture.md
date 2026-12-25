@@ -218,7 +218,9 @@ the agent is told. Every other command changes only what is saved, so it needs
 none of these.
 
 A goal goes to whom an ordinary message would reach: the agents the command
-names, else the one the person is talking to, else the chat's own. The turn names
+names, else the one the person is talking to, else the chat's own. The page
+remembers whom they are talking to. When it is new to a chat of their own it reads
+that from their latest message or run there (`agentTalkedTo`). The turn names
 them (`agentSelection`), and the goal's next steps stay with the agent that
 finished it. A plain `/goal resume`, which the goal bar sends, goes to the agent
 of the goal's latest turn (`latestGoalAgentHandle`). What a blocked or canceled

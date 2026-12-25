@@ -102,7 +102,7 @@ function shouldRouteAtMention(input: string, mentionIndex: number): boolean {
   return true;
 }
 
-function normalizeAgentHandles(handles: Iterable<string>): string[] {
+export function normalizeAgentHandles(handles: Iterable<string>): string[] {
   const normalizedHandles: string[] = [];
   const seen = new Set<string>();
   for (const rawHandle of handles) {
@@ -124,6 +124,11 @@ export type ResolvedPromptAgentSelection = {
   explicitMentionedHandles: string[];
   mentionedHandles: string[];
   targetHandles: string[];
+  /**
+   * Whom the person is talking to from here on: an agent they named, or empty
+   * for the chat's own agents, once they named Octo. Null when they named
+   * nobody and it wasn't known before.
+   */
   nextStickyMentionedAgent: string | null;
   usesDefaultAssistantOnly: boolean;
 };
@@ -187,7 +192,7 @@ export function resolvePromptAgentSelection(input: {
   if (explicitCustomMentions.length > 0) {
     nextStickyMentionedAgent = explicitCustomMentions[explicitCustomMentions.length - 1] ?? null;
   } else if (explicitAssistantMention) {
-    nextStickyMentionedAgent = null;
+    nextStickyMentionedAgent = "";
   }
   if (explicitMentionedHandles.length === 0 && nextStickyMentionedAgent) {
     mentionedHandles = [nextStickyMentionedAgent];

@@ -82,7 +82,8 @@ describe("assistantMentions", () => {
 
     expect(selection.explicitMentionedHandles).toEqual(["octo"]);
     expect(selection.targetHandles).toEqual(["octo"]);
-    expect(selection.nextStickyMentionedAgent).toBeNull();
+    // The chat's own agent from here on, which is not the same as not knowing.
+    expect(selection.nextStickyMentionedAgent).toBe("");
   });
 
   it("maps built-in aliases to the canonical assistant handle", () => {

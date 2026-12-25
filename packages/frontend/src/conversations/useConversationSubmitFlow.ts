@@ -150,6 +150,8 @@ export function useConversationSubmitFlow({
   endConversationDispatch,
 }: UseConversationSubmitFlowArgs) {
   const chatClientSessionId = useMemo(() => getChatClientSessionId(), []);
+  // Whom the person is talking to in each chat, as they said on this page:
+  // empty for the chat's own agents.
   const stickyMentionedAgentByConversationRef = useRef<Map<string, string>>(new Map());
   const localCapabilityFlowQueueRef = useRef(createConversationTaskQueue());
 
@@ -452,13 +454,11 @@ export function useConversationSubmitFlow({
               sourceConversation.extraAgentHandles[0] ??
               null
             : null;
-        if (agentSelection.nextStickyMentionedAgent) {
+        if (agentSelection.nextStickyMentionedAgent !== null) {
           stickyMentionedAgentByConversationRef.current.set(
             sourceConversationId,
             agentSelection.nextStickyMentionedAgent,
           );
-        } else {
-          stickyMentionedAgentByConversationRef.current.delete(sourceConversationId);
         }
         return {
           agentSelection,
@@ -1081,8 +1081,8 @@ export function useConversationSubmitFlow({
     handleSubmit,
     sendPromptToController,
     // Single source of truth for sticky @agent routing. UI surfaces (e.g.
-    // "Chat without AI") must clear this exact map or handleSubmit keeps
-    // dispatching to the stale sticky agent.
+    // "Chat without AI") must empty the chat's entry in this exact map, or
+    // handleSubmit keeps dispatching to the stale sticky agent.
     stickyMentionedAgentByConversationRef,
     // Submitter-local marks for skill-mode ambient dispatches; presence
     // (typing / workspace-activity rows) stays hidden for these runs until a
