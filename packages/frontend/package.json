@@ -101,6 +101,7 @@
     "html-to-image": "^1.11.13",
     "iconoir-react": "^7.11.0",
     "lexical": "^0.39.0",
+    "monaco-editor": "^0.54.0",
     "react": "^19.1.1",
     "react-aria-components": "^1.14.0",
     "react-dom": "^19.1.1",

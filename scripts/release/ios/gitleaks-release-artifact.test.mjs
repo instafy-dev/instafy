@@ -142,6 +142,20 @@ test("release scanner allowlists only Supabase publishable-key values", () => {
   assert.equal(pattern.test(keyBody), false);
 });
 
+test("release scanner allows property assignments in minified code, not random values", () => {
+  const config = releaseArtifactScannerConfig(BASE_CONFIG);
+  const source = config.match(
+    /^description = "Property assignments in minified code are not keys"\ntargetRules = \["generic-api-key"\]\nregexes = \['''([^']+)'''\]$/mu,
+  )?.[1];
+  assert.ok(source, "release config must allow them for the generic rule only");
+  const pattern = new RegExp(source, "u");
+  assert.equal(pattern.test("k=y.parent.kind"), true);
+  const random = randomBytes(24).toString("hex");
+  for (const value of [random, `k=${random}`, `k=y.parent.${random}`, "k=y.parent.kind2", "k=parent", "longer=y.parent.kind"]) {
+    assert.equal(pattern.test(value), false, value);
+  }
+});
+
 test("release scanner suppresses personal paths only in exact Xcode symbol maps", () => {
   const config = releaseArtifactScannerConfig(BASE_CONFIG);
   const allowlist = config.match(
@@ -197,7 +211,7 @@ test("release scanner replaces the bare GitHub token prefix with the full-token 
   const split = (text) => text.split(/(?=^\[\[)/mu);
   const baseBlocks = split(base);
   const releaseBlocks = split(config);
-  assert.equal(releaseBlocks.length, baseBlocks.length + 2, "only the two release allowlist blocks are appended");
+  assert.equal(releaseBlocks.length, baseBlocks.length + 3, "only the three release allowlist blocks are appended");
   let replaced = 0;
   baseBlocks.forEach((block, index) => {
     if (/^id = "instafy-github-token-prefix"$/mu.test(block)) {

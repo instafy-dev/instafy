@@ -156,7 +156,8 @@ self.addEventListener("fetch", (event) => {
           const response = await fetch(request);
           if (response.ok && (await isAppShell(response.clone()))) {
             const cache = await caches.open(STATIC_CACHE_NAME);
-            await cache.put(APP_SHELL_URL, response.clone());
+            // Without room for the copy, the page itself is still good.
+            await cache.put(APP_SHELL_URL, response.clone()).catch(() => undefined);
           }
           return response;
         } catch {
@@ -196,7 +197,7 @@ self.addEventListener("fetch", (event) => {
       try {
         const response = await fetch(request);
         if (response.ok) {
-          await cache.put(request, response.clone());
+          await cache.put(request, response.clone()).catch(() => undefined);
         }
         return response;
       } catch {

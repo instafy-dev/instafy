@@ -230,6 +230,9 @@ importers:
       lexical:
         specifier: ^0.39.0
         version: 0.39.0
+      monaco-editor:
+        specifier: ^0.54.0
+        version: 0.54.0
       react:
         specifier: ^19.1.1
         version: 19.2.0

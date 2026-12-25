@@ -4,7 +4,6 @@ import { createPortal } from "react-dom";
 import { MenuTrigger } from "react-aria-components";
 import { StudioMenu, StudioMenuItem } from "../../../components/aria/StudioMenu";
 import { StudioPopover } from "../../../components/aria/StudioPopover";
-import Editor from "@monaco-editor/react";
 import type { Monaco, OnMount } from "@monaco-editor/react";
 import { HistoryControls } from "../../../components/HistoryControls";
 import { Badge } from "../../../components/Badge";
@@ -57,6 +56,7 @@ import {
 } from "iconoir-react";
 import { useRuntime } from "../../../runtime/useRuntime";
 import { useTheme } from "../../../theme/ThemeProvider";
+import { CodeEditor } from "./CodeEditor";
 import { registerProxyInlineCompletionProviders } from "./editorInlineCompletions";
 import { ensureStudioMonacoThemes, STUDIO_MONACO_DARK_THEME, STUDIO_MONACO_LIGHT_THEME } from "./monacoThemes";
 import {
@@ -2611,7 +2611,7 @@ export function FilesPanel({
     }
     const editorKey = activeFile.path ?? "files-editor";
     return (
-      <Editor
+      <CodeEditor
         key={editorKey}
         loading={
           <div className="flex h-full items-center justify-center">
@@ -2630,7 +2630,8 @@ export function FilesPanel({
           fontFamily: "'JetBrains Mono', ui-monospace, SFMono-Regular",
           fontSize: 14,
           lineNumbers: shouldShowEditorLineNumbers(activeFile.path) ? "on" : "off",
-          inlineSuggest: { enabled: true },
+          // In syntax colours, a suggestion would look like text that is already in the file.
+          inlineSuggest: { enabled: true, syntaxHighlightingEnabled: false },
           quickSuggestions: { other: true, comments: true, strings: true },
           suggestOnTriggerCharacters: true,
           wordBasedSuggestions: "off",
@@ -2648,7 +2649,11 @@ export function FilesPanel({
           },
           automaticLayout: true,
           smoothScrolling: true,
-          scrollBeyondLastLine: false
+          scrollBeyondLastLine: false,
+          // Not every #123 is a colour. Style sheets still mark theirs.
+          defaultColorDecorators: "never",
+          // Studio recognises a focused text field by its textarea, for the phone keyboard among others.
+          editContext: false
         }}
         beforeMount={handleEditorWillMount}
         onMount={handleEditorDidMount}
