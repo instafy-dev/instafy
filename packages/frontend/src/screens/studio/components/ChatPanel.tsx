@@ -4633,7 +4633,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     refreshCredentialGate,
     refreshCredentials,
   } = useChatCredentialGate({
-    turnEngineOwnerOf: runFailureRetryContextValue.turnEngineOwnerOf,
     activeProjectId,
     aiConnectWizardStorageKey,
     currentUserId,
@@ -4641,7 +4640,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     // A press that found no AI leaves the message box as it is, and the person
     // still has to read why nothing was sent.
     inputRequiresAi: inputNeedsAiAccess || answerNeedsAi || pressNeedsAi,
-    messages,
     pinAiOnboardingToBottom,
     refreshAvailableAgents,
     runtimeControllerEnabled,
