@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { usesTurnEngine, type TurnEngineTurnOwner } from "../../../conversations/runFailurePresentation";
 import { useManagedAiAllowanceRefresh } from "../../../conversations/managedAiAllowanceRefresh";
 import { setViewerConnections, setViewerConnectionsOwner } from "../../../conversations/aiSignIns";
 import type { ControllerCredentialListItem } from "../../../sdk/instafy";
 import { controllerClient } from "../../../sdk/instafy";
 import type { StatusIntent } from "../../../status/useStatus";
-import type { ChatMessage } from "../types";
 import type { AiCredentialsGateState } from "./AiCredentialsStatusBubble";
 import { isManagedAiAllowanceUsedUp } from "./managedAiAllowance";
 import { AI_CONFIG_CHANGED_EVENT } from "./aiConfigEvents";
@@ -15,21 +13,8 @@ import {
   writeAiConnectWizardState,
   type AiConnectWizardMode,
 } from "./aiConnectWizardStorage";
-import { shouldDisplayChatMessage } from "./chatMessagePresentation";
 import { resolveAiCredentialGateState } from "./credentialGateState";
-import { isExpiredCredentialProxyError } from "./proxyError";
 import { canRestorePersistedAiOnboarding } from "./gettingStartedAiChoices";
-
-/** True when the message is a run's final message that says it ran on Instafy AI. */
-function ranOnInstafyAi(message: ChatMessage): boolean {
-  const metadata = message.metadata;
-  return (
-    typeof metadata === "object" &&
-    metadata !== null &&
-    !Array.isArray(metadata) &&
-    (metadata as Record<string, unknown>)["aiAccessMode"] === "managed"
-  );
-}
 
 const {
   getRequirements: getCredentialRequirements,
@@ -80,7 +65,6 @@ type UseChatCredentialGateOptions = {
   activeProjectId: string | null;
   aiConnectWizardStorageKey: string | null;
   currentUserId: string | null;
-  turnEngineOwnerOf?: (message: ChatMessage) => TurnEngineTurnOwner | null;
   hasUser: boolean;
   /**
    * What the person is sending starts an AI turn that needs their AI
@@ -88,7 +72,6 @@ type UseChatCredentialGateOptions = {
    * Claude Code, which needs none (chatInputAiIntent messageRunsOnTurnEngines).
    */
   inputRequiresAi: boolean;
-  messages: ChatMessage[];
   pinAiOnboardingToBottom: () => void;
   refreshAvailableAgents: RefreshAvailableAgents;
   runtimeControllerEnabled: boolean;
@@ -211,10 +194,8 @@ export function useChatCredentialGate({
   activeProjectId,
   aiConnectWizardStorageKey,
   currentUserId,
-  turnEngineOwnerOf,
   hasUser,
   inputRequiresAi,
-  messages,
   pinAiOnboardingToBottom,
   refreshAvailableAgents,
   runtimeControllerEnabled,
@@ -265,7 +246,6 @@ export function useChatCredentialGate({
     defaultCredentialId: string | null;
   } | null>(null);
   const previousAiConnectWizardStorageKeyRef = useRef(aiConnectWizardStorageKey);
-  const lastExpiredCredentialMessageIdRef = useRef<string | null>(null);
 
   const activeAiCredentials = useMemo(
     () =>
@@ -394,47 +374,6 @@ export function useChatCredentialGate({
       completeAiOnboarding();
     }
   }, [activeAiCredentials.length, aiOnboardingOpen, completeAiOnboarding, defaultAiCredential?.id]);
-
-  useEffect(() => {
-    let latestExpiredAssistantMessage: ChatMessage | null = null;
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      const candidate = messages[index];
-      if (candidate.role !== "assistant" || !shouldDisplayChatMessage(candidate)) {
-        continue;
-      }
-      if (!isExpiredCredentialProxyError(candidate.content)) {
-        continue;
-      }
-      // A turn-engine turn ran on its person's own engine, not on an AI
-      // connection of theirs, so its failure is not one to reconnect
-      // (docs/Local-Engine-Turns.md 5.6).
-      if (usesTurnEngine(candidate.metadata)) {
-        continue;
-      }
-      // Instafy AI's own sign-in is not the person's to fix, so the newest
-      // such failure on it opens nothing, not even for an older one.
-      if (ranOnInstafyAi(candidate) || !turnEngineOwnerOf?.(candidate)?.isViewer) {
-        break;
-      }
-      latestExpiredAssistantMessage = candidate;
-      break;
-    }
-
-    if (!latestExpiredAssistantMessage) {
-      return;
-    }
-    if (lastExpiredCredentialMessageIdRef.current === latestExpiredAssistantMessage.id) {
-      return;
-    }
-    lastExpiredCredentialMessageIdRef.current = latestExpiredAssistantMessage.id;
-
-    const messageAgeMs = Date.now() - latestExpiredAssistantMessage.timestamp;
-    if (Number.isFinite(messageAgeMs) && messageAgeMs > 10 * 60_000) {
-      return;
-    }
-
-    openAiOnboarding();
-  }, [messages, openAiOnboarding, turnEngineOwnerOf]);
 
   const requirementsRequest = useRef(0);
   const credentialsRequest = useRef(0);

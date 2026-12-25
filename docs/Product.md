@@ -846,8 +846,9 @@ no draft to keep, so there the sentence is "Connect AI to send your answer, then
 without that caption ([A question with buttons](Chat-Activity.md#a-question-with-buttons)). Any
 other button that sends something for the person (Retry, Undo, Resume on the goal bar) shows
 "Connect AI to do this, then try again." the same way (`usePressNeedsAi`).
-Switching the assistant on with no AI connected, or an expired connection, shows the same hand-off
-in the chat: no provider list is drawn there, **Connect AI** opens the modal. An Octo that uses
+Switching the assistant on with no AI connected shows the same hand-off in the chat: no provider
+list is drawn there, **Connect AI** opens the modal. A connection that needs signing in again is
+named where a turn failed on it, with **Manage AI**, and nothing else opens for it. An Octo that uses
 Claude Code needs no connection, so it switches on at once
 ([Local-engine turns](Local-Engine-Turns.md)).
 

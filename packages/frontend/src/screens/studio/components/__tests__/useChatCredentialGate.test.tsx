@@ -38,10 +38,8 @@ function baseOptions(overrides: Partial<HookOptions> = {}): HookOptions {
     activeProjectId: "project-a",
     aiConnectWizardStorageKey: null,
     currentUserId: "user-1",
-    turnEngineOwnerOf: () => ({ isViewer: true, name: null }),
     hasUser: true,
     inputRequiresAi: false,
-    messages: [],
     pinAiOnboardingToBottom: () => undefined,
     refreshAvailableAgents: () => undefined,
     runtimeControllerEnabled: true,
@@ -102,76 +100,6 @@ describe("useChatCredentialGate cache seeding across spaces", () => {
     root = createRoot(container);
     await act(async () => root.render(<Harness options={options} />));
   }
-
-  it.each([
-    [401, "upstream_authentication_error", "assistant", true],
-    [424, "upstream_credential_refresh_failed", "assistant", true],
-    [424, "upstream_configuration_error", "assistant", false],
-    [401, "upstream_authentication_error", "user", false],
-  ] as const)("opens credential setup only for assistant credential failures: %s %s %s", async (status, code, role, opens) => {
-    resolvedRequirements();
-    const diagnostic = `unexpected status ${status}: ${JSON.stringify({
-      error: { type: "upstream_error", code, message: "Safe proxy failure." },
-    })}`;
-    const options = baseOptions({
-      messages: [{ id: "safe-proxy-error", role, content: diagnostic, timestamp: Date.now() }],
-    });
-    await act(async () => root.render(<Harness options={options} />));
-    expect(captured?.aiOnboardingOpen).toBe(opens);
-  });
-
-  it.each([
-    ["byoc", true],
-    [null, true],
-    ["managed", false],
-  ] as const)(
-    "opens credential setup for the proxy's plain 424 sentence only off Instafy AI: %s",
-    async (aiAccessMode, opens) => {
-      resolvedRequirements();
-      const options = baseOptions({
-        messages: [
-          {
-            id: "refresh-424",
-            role: "assistant",
-            content:
-              "unexpected status 424 Failed Dependency: Upstream credentials could not be refreshed., url: http://proxy:8789/v1/responses",
-            timestamp: Date.now(),
-            metadata: { source: "agent", outcome: "failed", ...(aiAccessMode ? { aiAccessMode } : {}) },
-          },
-        ],
-      });
-      await act(async () => root.render(<Harness options={options} />));
-      expect(captured?.aiOnboardingOpen).toBe(opens);
-    },
-  );
-
-  it.each([null, { isViewer: false, name: "Ada" }])("does not reconnect the viewer for a turn owned by %j", async (owner) => {
-    resolvedRequirements();
-    const options = baseOptions({
-      turnEngineOwnerOf: () => owner,
-      messages: [{
-        id: "another-user", role: "assistant", timestamp: Date.now(),
-        content: "unexpected status 424 Failed Dependency: Upstream credentials could not be refreshed.",
-        metadata: { aiAccessMode: "byoc" },
-      }],
-    });
-    await act(async () => root.render(<Harness options={options} />));
-    expect(captured?.aiOnboardingOpen).toBe(false);
-  });
-
-  it("leaves the wizard closed when the newest sign-in failure ran on Instafy AI", async () => {
-    resolvedRequirements();
-    const refused =
-      "unexpected status 424 Failed Dependency: Upstream credentials could not be refreshed., url: http://proxy:8789/v1/responses";
-    const options = baseOptions({
-      messages: [
-        { id: "own-ai", role: "assistant", content: refused, timestamp: Date.now() - 60_000, metadata: { aiAccessMode: "byoc" } },
-        { id: "instafy-ai", role: "assistant", content: refused, timestamp: Date.now(), metadata: { aiAccessMode: "managed" } },
-      ],
-    });
-    await act(async () => root.render(<Harness options={options} />));
-    expect(captured?.aiOnboardingOpen).toBe(false);
-  });
 
   it("keeps the first-login capability from the current controller for chat setup", async () => {
     resolvedRequirements();
