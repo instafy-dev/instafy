@@ -125,13 +125,18 @@ it("shows no activity for an agent that may stay silent until it speaks", async 
   expect(result.tabs[0].running).toBe(true);
 });
 
-it("stops showing a turn as active once it has waited behind another for five minutes", async () => {
+it("shows a turn behind another through that one, and for itself once that one ended", async () => {
   const earlier = new Date(Date.now() - 6 * 60_000).toISOString();
-  props.runs = {
-    first: { ...run, id: "first", status: "queued", createdAt: earlier, updatedAt: earlier },
-    job: { ...run, status: "queued", createdAt: earlier, updatedAt: earlier,
-      metadata: { takesTurns: { version: 1, after: [{ runId: "first", agent: "claudy" }] } } },
-  };
+  const first = { ...run, id: "first", status: "queued", createdAt: earlier, updatedAt: earlier } as const;
+  const behind = { ...run, status: "queued", createdAt: earlier, updatedAt: earlier,
+    metadata: { takesTurns: { version: 1, after: [{ runId: "first", agent: "claudy" }] } } } as const;
+  // Both have waited past the limit, as when a computer is off: nobody is replying.
+  props.runs = { first, job: behind };
   await render();
   expect(result.tabs[0].running).toBe(false);
+  for (const status of ["in_progress", "success"] as const) {
+    props.runs = { first: { ...first, status, updatedAt: new Date().toISOString() }, job: behind };
+    await render();
+    expect(result.tabs[0].running).toBe(true);
+  }
 });

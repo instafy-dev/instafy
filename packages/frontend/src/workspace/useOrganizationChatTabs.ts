@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ConversationState } from "../conversations/conversationState";
 import { hasVisibleAssistantMessageForRun, readGroupParticipationAgentEvaluation } from "../conversations/groupParticipation";
+import { waitsForEarlierTurn } from "../conversations/messageTurns";
 import { isRunActivelyProgressing } from "../conversations/runLiveness";
 import type { RunRecord } from "../types";
 import type { ProjectListItem } from "../projects/useProjects";
@@ -104,8 +105,10 @@ export function useOrganizationChatTabs({ userId, orgKey, projects, projectId, r
     const space = projects.find(item => item.id === projectId && (item.orgId ?? "personal") === orgKey);
     if (!space || !projectId) return [];
     const now = Date.now();
+    // A turn behind another is shown by that one, and counts for itself once that one ended.
     const live = Object.values(runs ?? {}).filter(run => (!run.projectId || run.projectId === projectId) &&
-      run.runType === "prompt" && run.status !== "awaiting_approval" && isRunActivelyProgressing(run, now));
+      run.runType === "prompt" && run.status !== "awaiting_approval" &&
+      !waitsForEarlierTurn(run, runs) && isRunActivelyProgressing(run, now, runs));
     // As in the chat itself, an agent that may stay silent shows no sign until it speaks, nor
     // does a run whose metadata, which would say so, has not arrived.
     const replying = (chat: ConversationState) => live.some(run => run.conversationId === chat.controllerId &&
