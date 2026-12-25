@@ -15,6 +15,7 @@ import {
   getCurrentSelectedTextForMessage,
   normalizeSelectedMessageText,
   quotedMessage,
+  replyAddress,
   shouldAttachPendingReplyContext,
   shouldStageSelectionReplyDraft,
 } from "../messageSelectionReply";
@@ -176,6 +177,49 @@ describe("messageSelectionReply", () => {
     it("name nobody for a person's words where no agent is on, or several are", () => {
       expect(ask({ quoted: teammate, currentAgents: [], hasTeammates: true })).toBe("Explain more");
       expect(ask({ quoted: teammate, currentAgents: ["octo", "claude"], hasTeammates: true })).toBe("Explain more");
+    });
+  });
+
+  // A reply to @claude's words went to whom the chat was with, or in a chat
+  // with teammates to them, unless the person thought of naming @claude.
+  describe("a typed reply", () => {
+    const by = (handle: string): ChatMessage => ({
+      id: "quoted", role: "assistant", content: "It is live.", timestamp: 1_000, metadata: { agent: { handle } },
+    });
+    const address = (input: Partial<Parameters<typeof replyAddress>[0]>) =>
+      replyAddress({
+        quoted: by("claude"), draftNamesAgent: false, currentAgents: ["octo"],
+        nameableAgents: ["octo", "claude"], hasTeammates: false, ...input,
+      });
+
+    it.each([
+      ["another one would get it", {}, "@claude "],
+      ["another one would get Octo's", { quoted: by("octo"), currentAgents: ["claude"] }, "@octo "],
+      ["others would get it too", { currentAgents: ["octo", "claude"] }, "@claude "],
+      ["no agent is on", { quoted: by("octo"), currentAgents: [] }, "@octo "],
+      ["it would be for the teammates", { currentAgents: ["claude"], hasTeammates: true }, "@claude "],
+    ] as const)("starts with the name of the agent it quotes where %s", (_when, input, expected) => {
+      expect(address(input as Partial<Parameters<typeof replyAddress>[0]>)).toBe(expected);
+    });
+
+    it.each([
+      ["to the agent the chat is with", { currentAgents: ["claude"] }],
+      ["to Octo beside teammates, whom the quote tells", { quoted: by("octo"), hasTeammates: true }],
+      ["to a person's words", { quoted: { ...message("Is it live?"), role: "user" as const } }],
+      ["to a notice of Instafy's", { quoted: message("Machine stopped.") }],
+      ["to an agent the person can't use", { quoted: by("reviewer") }],
+      ["in a draft that names an agent itself", { draftNamesAgent: true }],
+    ])("names nobody %s", (_what, input) => {
+      expect(address(input as Partial<Parameters<typeof replyAddress>[0]>)).toBe("");
+    });
+
+    it("stays a reply to the message it quotes", () => {
+      const context = buildMessageSelectionReplyContext({
+        action: "reply", conversationId: "chat-a", message: by("claude"), selectedText: "It is live.",
+      })!;
+      const draft = formatSelectionReplyComposerText({ context }) + address({});
+      expect(draft).toBe("> It is live.\n\n@claude ");
+      expect(shouldAttachPendingReplyContext(context, `${draft}Since when?`)).toBe(true);
     });
   });
 

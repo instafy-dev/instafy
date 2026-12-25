@@ -67,6 +67,7 @@ import { parseInviteCommandRequest } from "../../../conversations/inviteCommand"
 import { parseTerminalCommandRequest } from "../../../conversations/terminalCommand";
 import { parseLearnCommand } from "../../../conversations/learnCommand";
 import { resolveGroupParticipationReplyTargets } from "../../../conversations/groupParticipation";
+import { agentTalkedTo } from "../../../conversations/talkingTo";
 import { getChatClientSessionId } from "../../../conversations/chatClientIdentity";
 import { generateUUID } from "../../../utils/uuid";
 import { useSharedBrowserResume, useSharedBrowserResumeSearchReplacement } from "./useSharedBrowserResume";
@@ -369,6 +370,7 @@ import {
   getCurrentMessageSelection,
   getCurrentSelectedTextForMessage,
   quotedMessage,
+  replyAddress,
   shouldAttachPendingReplyContext,
   shouldStageSelectionReplyDraft,
   type MessageSelectionReplyAction,
@@ -1906,6 +1908,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     () => latestGoalAgentHandle(activeConversationEntry?.activeGoal, Object.values(runs ?? {})),
     [activeConversationEntry?.activeGoal, runs],
   );
+  // Whom the chat says the person talks to, while they haven't on this page.
+  // With teammates there, a message that names nobody is for everyone again.
+  const talkedTo = useMemo(
+    () => activeConversationEntry && conversationHumanPeerContext.resolved && !conversationHumanPeerContext.hasHumanPeer
+      ? agentTalkedTo(activeConversationEntry, runs, currentUserId)
+      : null,
+    [activeConversationEntry, conversationHumanPeerContext, currentUserId, runs],
+  );
   const resolvePromptAgentTargets = useCallback(
     (
       prompt: string,
@@ -1918,7 +1928,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       const conversationKey = activeConversationId ?? "";
       const stickyMentionedAgent =
         options?.useSticky !== false && conversationKey
-          ? (stickyMentionedAgentByConversationRef.current.get(conversationKey) ?? null)
+          ? (stickyMentionedAgentByConversationRef.current.get(conversationKey) ?? talkedTo)
           : null;
       const selection = resolvePromptAgentSelection({
         prompt,
@@ -1928,12 +1938,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         stickyMentionedAgent,
         answersAgentHandle: options?.answersAgentHandle ?? (isPlainGoalResume(prompt) ? goalAgentHandle : null),
       });
-      if (options?.updateSticky && conversationKey) {
-        if (selection.nextStickyMentionedAgent) {
-          stickyMentionedAgentByConversationRef.current.set(conversationKey, selection.nextStickyMentionedAgent);
-        } else {
-          stickyMentionedAgentByConversationRef.current.delete(conversationKey);
-        }
+      if (options?.updateSticky && conversationKey && selection.nextStickyMentionedAgent !== null) {
+        stickyMentionedAgentByConversationRef.current.set(conversationKey, selection.nextStickyMentionedAgent);
       }
       return selection;
     },
@@ -1944,6 +1950,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       goalAgentHandle,
       mentionableAgentHandles,
       stickyMentionedAgentByConversationRef,
+      talkedTo,
     ],
   );
 
@@ -3559,7 +3566,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     return handles;
   }, [steeringActiveConversationRuns]);
   // The sticky recipient also changes on send, without a change of roster.
-  const stickyRecipient = stickyMentionedAgentByConversationRef.current.get(activeConversationId ?? "");
+  const stickyRecipient = stickyMentionedAgentByConversationRef.current.get(activeConversationId ?? "") ?? talkedTo;
   const composerSelection = useMemo(() => resolvePromptAgentTargets(inputValue, {
     useSticky: Boolean(stickyRecipient),
   }), [inputValue, resolvePromptAgentTargets, stickyRecipient]);
@@ -4450,11 +4457,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         return;
       }
 
-      const instruction = action === "reply" ? null : askAboutSelection({
-        action,
-        quoted: quotedMessage(selectedMessage, messageMenu.selectedText),
-        ...askableAgents(),
-      });
+      const quoted = quotedMessage(selectedMessage, messageMenu.selectedText);
+      const instruction = action === "reply" ? null : askAboutSelection({ action, quoted, ...askableAgents() });
       const nextValue = formatSelectionReplyComposerText({ context, instruction });
       closeMessageMenu();
 
@@ -4465,7 +4469,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           return;
         }
         pendingReplyContextRef.current = context;
-        chatInputRef.current?.prependQuote(nextValue);
+        chatInputRef.current?.prependQuote(nextValue + replyAddress({
+          quoted,
+          draftNamesAgent: resolvePromptAgentTargets(latestInputValueRef.current).explicitMentionedHandles.length > 0,
+          ...askableAgents(),
+        }));
         focusInput({ force: true });
         return;
       }
@@ -4487,6 +4495,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       invokeSubmitMessage,
       messageMenu?.selectedText,
       pendingReplyContextRef,
+      resolvePromptAgentTargets,
       reviewInProgress,
       editingQueuedItem,
       restoredMessageStash,
@@ -6832,9 +6841,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     }
     // Also drop any sticky mentioned agent for this conversation; otherwise it
     // keeps inputRequiresAi true and the gate would never self-dismiss. This is
-    // the submit flow's own map, so clearing it also stops handleSubmit from
+    // the submit flow's own map, so emptying it also stops handleSubmit from
     // dispatching follow-ups to the stale sticky agent.
-    stickyMentionedAgentByConversationRef.current.delete(activeConversationId);
+    stickyMentionedAgentByConversationRef.current.set(activeConversationId, "");
     onAssistantEnabledChange(activeConversationId, false);
   }, [
     activeConversationId,
