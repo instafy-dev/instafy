@@ -508,7 +508,10 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
   turn is doing: its own line, a routed card's `Thinking…`, or the card the
   routing step posted while that run's record catches up. It leaves nothing under that row, not
   even its blank space. So a turn shows one Octo row, and that word never comes back under its
-  line.
+  line. A row whose turn is over, stopped too, stands for that turn alone: under it the typing row
+  shows for whatever goes on, such as the turn **Retry** started, one that waits for a computer,
+  or another agent's, also when that one has its row higher up. A thread's row, always the last,
+  still hides it unless the thread has its answer.
 - The running line is the turn's one polite live region; it announces a new label at most every
   5 seconds. Reduced motion turns the sweep off. On coarse pointers the line and the rows are at
   least 44 px tall.

@@ -1436,6 +1436,78 @@ describe("the typing row after a job thread's reply", () => {
     expect(resolveJobThreadTypingCoverage(pending, [run("run-2", "job-retry")], [])).toBe("live");
   });
 
+  // What the controller writes when someone presses Stop: each turn it ended.
+  const stopOf = (...ended: Array<[runId: string, jobId: string]>): ChatMessage => ({
+    id: "stop-1",
+    role: "assistant",
+    content: "Stopped @octo.",
+    timestamp: 4,
+    messageType: "run_cancellation",
+    metadata: {
+      source: "controller",
+      kind: "run_cancellation",
+      messageType: "run_cancellation",
+      runId: ended[0][0],
+      details: { stopRequested: true, runIds: ended.map(([runId]) => runId), jobIds: ended.map(([, jobId]) => jobId) },
+    },
+  });
+  const withMetadata = (row: ChatMessage, metadata: Record<string, unknown>): ChatMessage => ({
+    ...row,
+    metadata: { ...(row.metadata as Record<string, unknown>), ...metadata },
+  });
+
+  it("lets a stopped turn cover its own run alone, never what goes on beside it", () => {
+    // A Stop leaves the turn without a last word. Its row read as at work from
+    // then on, and hid the line of a turn that waited for a computer.
+    const own = run("run-1", JOB_ID);
+    const waiting: RunRecord = {
+      ...run("run-2", "job-claudy"),
+      status: "queued",
+      metadata: { jobId: "job-claudy", aiAccessMode: "claude-code", claudeCode: { version: 1 } },
+    };
+    const stop = stopOf(["run-1", JOB_ID]);
+    const stopped = withMetadata(threadRow([reasoning]), { stopNotice: stop });
+    // Stopped before it had shown anything, its notice is the newest row.
+    for (const row of [stopped, stop]) {
+      expect(resolveJobThreadTypingCoverage(row, [waiting], [])).toBe("none");
+      expect(resolveJobThreadTypingCoverage(row, [own, waiting], [])).toBe("none");
+      // Its own run's record has not caught up with the Stop yet.
+      expect(resolveJobThreadTypingCoverage(row, [own], [])).toBe("answered");
+      // The turn Retry started, before its run's record is here.
+      expect(resolveJobThreadTypingCoverage(row, [], [])).toBe("none");
+    }
+    expect(isTranscriptTailActiveTurnOutcome(stopped, [own], [])).toBe(true);
+    expect(isTranscriptTailActiveTurnOutcome(stopped, [waiting], [])).toBe(false);
+  });
+
+  it("ends a resend, or a hand-back, that was stopped before it showed anything", () => {
+    const stop = stopOf(["run-9", "job-9"], ["run-2", "job-next"]);
+    const other = [run("run-3", "job-other")];
+    const resent = withMetadata(threadRow([reasoning]), { autoRetryPending: true, autoRetryRunId: "run-2" });
+    const handedBack = withMetadata(threadRow([reasoning]), { handBackPending: true, handBackRunId: "run-2" });
+    for (const row of [resent, handedBack]) {
+      expect(resolveJobThreadTypingCoverage(row, other, [])).toBe("live");
+      expect(resolveJobThreadTypingCoverage(withMetadata(row, { stopNotice: stop }), other, [])).toBe("none");
+    }
+    // Continue sent the stopped build again: the row is at work once more.
+    const continued = withMetadata(handedBack, { stopNotice: stop, handBackRunId: "run-4" });
+    expect(resolveJobThreadTypingCoverage(continued, other, [])).toBe("live");
+  });
+
+  it("lets a turn that ended without a last word hide nobody else's", () => {
+    // Its row reads "Status unavailable": the machine went silent, say.
+    const quiet = threadRow([{ ...reasoning, metadata: { ...(reasoning.metadata as object), runId: "run-1" } }]);
+    expect(resolveJobThreadTypingCoverage(quiet, [run("run-2", "job-next")], [])).toBe("none");
+    // At work, by its job or by the run its messages name, or before any
+    // run's record is here, it still covers them.
+    expect(resolveJobThreadTypingCoverage(quiet, [run("run-1", JOB_ID), run("run-2", "job-next")], [])).toBe("live");
+    expect(resolveJobThreadTypingCoverage(quiet, [{ ...run("run-1", ""), metadata: {} }], [])).toBe("live");
+    expect(resolveJobThreadTypingCoverage(quiet, [], [])).toBe("live");
+    // A thread's row is always the last, whichever turn of the chat is newer.
+    expect(resolveJobThreadTypingCoverage(withMetadata(quiet, { threadLocalId: "thread-1" }), [run("run-2", "job-next")], []))
+      .toBe("live");
+  });
+
   it("lets a plain reply cover its own run when the turn posted no job thread", () => {
     // A turn with no tool use posts its reply as a plain row. While the run
     // record caught up, the typing row said "Thinking…" under that answer and

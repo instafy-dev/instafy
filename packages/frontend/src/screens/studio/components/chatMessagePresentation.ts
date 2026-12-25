@@ -812,6 +812,16 @@ export function rowWentOnFromStop(message: ChatMessage): boolean {
 }
 
 /**
+ * The turns a row says were stopped, or null: a turn's row that reads
+ * "Stopped", or the notice's own, for turns that had shown nothing.
+ */
+export function readRowStop(row: ChatMessage): ReturnType<typeof readChatRunStopNotice> | null {
+  const notice = getControllerConversationNoticeKind(row) === "run_cancellation" ? row
+    : rowWentOnFromStop(row) ? null : readRowStopNotice(row);
+  return notice && readChatRunStopNotice(notice);
+}
+
+/**
  * Metadata on a turn's row (`agent_job_thread`) that shows more than one turn:
  * a browser turn and the hand-back that went on from it, oldest first. The
  * row's `jobId` is the newest of them.

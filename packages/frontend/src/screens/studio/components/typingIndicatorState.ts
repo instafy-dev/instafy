@@ -21,6 +21,7 @@ import {
   extractAgentJobId,
   newestTurnMessages,
   readPendingHandBack,
+  readRowStop,
   readTurnJobIds,
   runMatchesThreadJobId,
 } from "./chatMessagePresentation";
@@ -345,12 +346,16 @@ function isRoutedBrowserCard(message: ChatMessage): boolean {
 }
 
 /**
- * The job and run ids of the reply that ended a turn, when the newest row is
- * one: a job thread that already holds its reply, a plain reply (a turn with
- * no tool use posts no thread), or a routed card, the whole of its routing
- * turn. Null for anything else.
+ * The job and run ids of the turn that is over, when the newest row is its
+ * end: a job thread that already holds its reply, a plain reply (a turn with
+ * no tool use posts no thread), a routed card, the whole of its routing
+ * turn, or a Stop, with every turn it ended. Null for anything else.
  */
 function resolveTurnOutcomeIds(latestDisplayedMessage: ChatMessage): string[] | null {
+  const stop = readRowStop(latestDisplayedMessage);
+  if (stop) {
+    return [...stop.jobIds, ...stop.runIds];
+  }
   if (isJobThreadRow(latestDisplayedMessage)) {
     const threadMessages = readJobThreadMessages(latestDisplayedMessage);
     if (threadMessages.length === 0 || readJobThreadRunPhase(latestDisplayedMessage, threadMessages) !== "completed") {
@@ -368,6 +373,25 @@ function resolveTurnOutcomeIds(latestDisplayedMessage: ChatMessage): string[] | 
 
 function outcomeNamesRun(outcomeIds: readonly string[], run: RunRecord): boolean {
   return outcomeIds.some((id) => runMatchesThreadJobId(run, id));
+}
+
+/**
+ * Whether a turn's row with no last word shows one of the turns the typing row
+ * speaks for, or there is none to tell by yet. Its turn may be over without a
+ * word ("Status unavailable"), or have run for so long that the chat no longer
+ * counts it (runLiveness), and then says nothing of theirs.
+ */
+function rowShowsTypingRun(row: ChatMessage, threadMessages: ChatMessage[], typingRuns: readonly RunRecord[]): boolean {
+  // A thread's row is always the chat's last. The turn of the chat itself may
+  // have its row above it, and would get a second line under the thread's.
+  if (typingRuns.length === 0 || typeof row.metadata?.threadLocalId === "string") {
+    return true;
+  }
+  const ids = [
+    extractAgentJobId(row),
+    ...newestTurnMessages(threadMessages, readTurnJobIds(row)).map((message) => extractRunIdFromMetadata(message.metadata)),
+  ].filter((id): id is string => Boolean(id));
+  return typingRuns.some((run) => outcomeNamesRun(ids, run));
 }
 
 /**
@@ -394,10 +418,13 @@ function isRoutedCardStandingIn(card: ChatMessage, messages: readonly ChatMessag
  *   the turn shows something, or until the building turn it handed the
  *   message to does (routedBrowserFold.ts), and covers the typing row as that
  *   turn's own row then does, whatever else runs; a "Starting…" under it was
- *   a second Octo for the same turn.
+ *   a second Octo for the same turn. A turn that was stopped, or went quiet
+ *   without a last word, runs no more: what goes on beside it, or what Retry
+ *   started, has only the typing row to say so.
  * - `answered`: the row is the turn's reply (inside its job thread, a plain
- *   reply when the turn used no tools, or a routed card), and every run still
- *   marked active is that turn's own run, whose record has not caught up yet.
+ *   reply when the turn used no tools, or a routed card) or its Stop, and
+ *   every run still marked active is that turn's own run, whose record has not
+ *   caught up yet.
  *   A typing row here would say "Thinking…" (or the turn's last reasoning
  *   title) under the finished answer, and then drop out seconds later.
  * - `none`: anything else, including a different run starting after the reply.
@@ -415,7 +442,8 @@ export function resolveJobThreadTypingCoverage(
   if (!latestDisplayedMessage) {
     return "none";
   }
-  if (isJobThreadRow(latestDisplayedMessage)) {
+  const typingRuns = resolveTypingRuns(activeRuns, messages);
+  if (isJobThreadRow(latestDisplayedMessage) && !readRowStop(latestDisplayedMessage)) {
     if (isAutomaticRetryPending(latestDisplayedMessage) || readPendingHandBack(latestDisplayedMessage)) {
       return "live";
     }
@@ -424,21 +452,20 @@ export function resolveJobThreadTypingCoverage(
       return "none";
     }
     if (readJobThreadRunPhase(latestDisplayedMessage, threadMessages) !== "completed") {
-      return "live";
+      return rowShowsTypingRun(latestDisplayedMessage, threadMessages, typingRuns) ? "live" : "none";
     }
   }
   if (isRoutedCardStandingIn(latestDisplayedMessage, messages)) {
     return "live";
   }
   const outcomeIds = resolveTurnOutcomeIds(latestDisplayedMessage);
-  const typingRuns = resolveTypingRuns(activeRuns, messages);
   return outcomeIds && typingRuns.length > 0 && typingRuns.every((run) => outcomeNamesRun(outcomeIds, run))
     ? "answered"
     : "none";
 }
 
 /**
- * Whether the newest row is the reply of a run the typing row speaks for. The
+ * Whether the newest row is the end of a run the typing row speaks for. The
  * typing row's hidden spacer holds the place of a reply still on its way; when
  * the row it is anchored to is that reply already, the spacer only shifts the
  * chat twice (in, then out after twelve seconds) under a finished answer.
