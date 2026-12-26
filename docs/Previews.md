@@ -306,7 +306,11 @@ preview on purpose (`instafy preview close`, the close route) keeps the command:
 restarts it", and pressing it starts the site again for someone who may change the space.
 
 When a member presses the card of a stopped, restartable site, including one that stopped answering (or **Start
-again** in its pane), Studio calls `POST /projects/:id/previews/:pid/wake`, then opens the site once it answers:
+again** in its pane), Studio calls `POST /projects/:id/previews/:pid/wake`, then opens the site once it answers.
+The card and pane share one pending start per project and preview in the same Studio window. Both show progress
+and respect a refusal. Closing the pane or switching away while it starts leaves the newer selection in place.
+The 150-second limit includes time waiting for the start response and each health check. On timeout Studio stops
+waiting and offers a manual retry. It does not repeat the start request on its own.
 
 - If the machine is up and the site answers, the answer is `200 {state: "live"}` and nothing else happens.
 - Otherwise the controller records one wake (one open wake per preview; asking again joins it) and answers

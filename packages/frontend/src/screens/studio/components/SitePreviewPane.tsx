@@ -36,6 +36,7 @@ import { FollowRing, FollowRipples, SitePreviewFollowControls } from "./previewH
 import { PreviewFeedbackLane } from "./previewHost/PreviewFeedback";
 import type { SiteAskHost } from "./previewHost/useSiteAsks";
 import { PreviewWakeError, START_NEEDS_BUILDER_TEXT, wakeUntilLive } from "./sitePreviewWake";
+import { useSitePreviewWake } from "./useSitePreviewWake";
 import { useSessionCardRequest } from "./PreviewSessionInvitations";
 import { holdSitePreviewPage, registerSitePreviewPaneCheck, shareSitePreviewPageShown, shareSitePreviewRecord } from "./SitePreviewCard";
 
@@ -184,9 +185,7 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
   const [restartable, setRestartable] = useState<boolean | null>(null);
   /** False when the person may not start the stopped machine (the controller says so up front). */
   const [canStart, setCanStart] = useState<boolean | null>(null);
-  const [waking, setWaking] = useState(false);
-  /** The wake under way, aborted when the pane closes or shows another preview. */
-  const wakeRequest = useRef<AbortController | null>(null);
+  const { waking: startPending, pending, begin, finish } = useSitePreviewWake(projectId, previewId);
   const live = useRef<string | null>(null);
   const reminted = useRef(false);
   const mounted = useRef(true);
@@ -306,7 +305,7 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
       setPage(current => !folder ? null : current?.projectId === projectId && current.previewId === previewId &&
         current.folder === folder && current.runtimeId === runtimeId ? current : { projectId, previewId, folder, runtimeId });
       // The cards of this preview read it too, instead of asking themselves.
-      shareSitePreviewRecord(previewId, preview);
+      shareSitePreviewRecord(previewId, { preview });
       setRecord(current => current && current.title === preview.title && current.port === preview.port && current.path === preview.path
         ? current : { title: preview.title, port: preview.port, path: preview.path });
       setRestartable(preview.restartable === true);
@@ -329,55 +328,57 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
   // A session refused because the site stopped keeps asking too: the site may
   // come back (Octo restarted it, someone woke it), and then the pane opens it.
   const sessionWaits = session === "ready" || session === "stopped";
+  // A start elsewhere must not tear down a loaded page in a hidden tab.
+  const waking = startPending && sessionWaits && !healthSettled
+    && (session === "stopped" || health === "stopped" || health === "not_responding");
   useEffect(() => {
     if (!visible || !sessionWaits || healthSettled) return;
     const controller = new AbortController();
-    const tick = () => { if (!wakeRequest.current && document.visibilityState !== "hidden") void checkHealth(controller.signal); };
+    const tick = () => { if (!pending() && document.visibilityState !== "hidden") void checkHealth(controller.signal); };
     tick();
     const timer = window.setInterval(tick, SITE_PREVIEW_HEALTH_POLL_MS);
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [checkHealth, healthSettled, sessionWaits, visible]);
-  // While on screen, the cards of this preview have the pane check the site (a turn ended, a card started it), so
-  // the two never read it two ways.
-  useEffect(() => {
-    if (!visible || !sessionWaits || healthSettled) return;
-    return registerSitePreviewPaneCheck(previewId, () => { if (!wakeRequest.current) void checkHealth(undefined, true); });
-  }, [checkHealth, healthSettled, previewId, sessionWaits, visible]);
+  }, [checkHealth, healthSettled, pending, sessionWaits, visible]);
 
   // The site answers again while this pane's session was refused as stopped:
   // open a new session, once each time the record turns live.
   const recovered = useRef(false);
   useEffect(() => {
     if (session !== "stopped" || health !== "live" || !visible) { recovered.current = false; return; }
-    if (recovered.current || waking) return;
+    if (recovered.current || startPending) return;
     recovered.current = true;
     reminted.current = false;
     replaceSession();
-  }, [health, replaceSession, session, visible, waking]);
+  }, [health, replaceSession, session, startPending, visible]);
 
-  // Closing the pane, or showing another preview in it, ends a wake it follows: no more polls for it.
-  useEffect(() => () => {
-    wakeRequest.current?.abort();
-    wakeRequest.current = null;
-  }, [previewId, projectId]);
+  const wakeFailed = useCallback((error: PreviewWakeError) => {
+    if (error.problem) {
+      setHealth(error.problem);
+      setPage(null);
+    } else if (error.message === START_NEEDS_BUILDER_TEXT) {
+      setCanStart(false);
+    } else {
+      setFeedback(error);
+    }
+  }, []);
 
   /** "Start again": the model-free wake the card uses, then a fresh session. */
   const wakeSite = useCallback(async () => {
-    if (waking || wakeRequest.current) return;
-    const controller = new AbortController();
-    wakeRequest.current = controller;
+    if (canStart === false || restartable === false) return;
+    const controller = begin();
+    if (!controller) return;
     // The wake owns fresh checks until it ends. An older health read must
     // never reopen the pane over a later refusal.
     healthRequest.current += 1;
-    setWaking(true);
     setFeedback(null);
     try {
-      await wakeUntilLive({
+      const opening = await wakeUntilLive({
         signal: controller.signal,
         wake: signal => wakeSitePreview(projectId, previewId, signal),
         get: signal => getSitePreview(projectId, previewId, signal, { fresh: true }),
       });
       if (!mounted.current || controller.signal.aborted) return;
+      shareSitePreviewRecord(previewId, { opening });
       reminted.current = false;
       setHealth("checking");
       replaceSession();
@@ -385,20 +386,20 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
     } catch (cause) {
       if (mounted.current && !controller.signal.aborted) {
         const error = cause instanceof PreviewWakeError ? cause : new PreviewWakeError("Couldn't start it.");
-        if (error.problem) {
-          setHealth(error.problem);
-          setPage(null);
-        } else if (error.message === START_NEEDS_BUILDER_TEXT) {
-          setCanStart(false);
-        } else {
-          setFeedback(error);
-        }
+        shareSitePreviewRecord(previewId, { wakeError: error });
+        wakeFailed(error);
       }
     } finally {
-      if (wakeRequest.current === controller) wakeRequest.current = null;
-      if (mounted.current) setWaking(false);
+      finish(controller);
     }
-  }, [checkHealth, previewId, projectId, replaceSession, waking]);
+  }, [begin, canStart, checkHealth, finish, previewId, projectId, replaceSession, restartable, wakeFailed]);
+
+  // A card beside its open pane uses the same checks and Start again action.
+  useEffect(() => {
+    if (!visible || !sessionWaits || healthSettled) return;
+    const check = () => { if (!pending()) void checkHealth(undefined, true); };
+    return registerSitePreviewPaneCheck(previewId, check, { projectId, wake: wakeSite, failed: wakeFailed });
+  }, [checkHealth, healthSettled, pending, previewId, projectId, sessionWaits, visible, wakeFailed, wakeSite]);
 
   // Shown again after being hidden: the session may have idled out meanwhile,
   // so check it at once, and allow one more re-mint.
