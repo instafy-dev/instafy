@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { GitBranch, NavArrowRight, Refresh, Xmark } from "iconoir-react";
 import { Badge } from "../../../components/Badge";
 import { Button, IconButton } from "../../../components/Button";
@@ -12,6 +12,8 @@ import { DARK_DIVIDER_BORDER_CLASS } from "../../../theme/darkSurfaces";
 import { useConversations } from "../../../conversations/ConversationsProvider";
 import { useProject } from "../../../projects/useProject";
 import { useAuth } from "../../../providers/AuthProvider";
+import { useOptionalRuntimeState } from "../../../runtime/RuntimeStateProvider";
+import { runtimeEntryIsDispatchable } from "../../../runtime/utils/runtimeEntry";
 import { controllerClient, type WorkspaceGitHistoryEntry } from "../../../sdk/instafy";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
 import type { WorkspaceGitReviewSource } from "../../../workspace/gitReviewTypes";
@@ -19,6 +21,8 @@ import { useWorkspaceAvailability } from "../../../workspace/WorkspaceAvailabili
 import { refreshUnsavedWork } from "../../../workspace/unsavedWorkStore";
 import type { ActiveWorkspaceVersioning } from "../../../workspace/useActiveWorkspaceVersioning";
 import { DesktopChangesLine } from "./DesktopChangesLine";
+import { OBJECT_ID } from "./fileVersionHistory";
+import { followSavedRevision } from "./followSavedRevision";
 import { StudioConfirmDialog } from "../../../components/aria/StudioConfirmDialog";
 import { UnsavedWorkSection } from "./UnsavedWorkSection";
 import { PROGRAMMATIC_FOCUS_CLASS, restoreLostFocus } from "./historyFocus";
@@ -109,7 +113,7 @@ export function HistoryDrawer({
   /** The mode probe made when the drawer opened got no answer. */
   probeFailed?: boolean;
 }) {
-  const { projectCapabilitiesResolved, canWriteProject } = useProject();
+  const { activeProjectId, projectCapabilitiesResolved, canWriteProject } = useProject();
   const { user } = useAuth();
   const { issue: workspaceIssue, recoveryVersion, reportFailure } = useWorkspaceAvailability();
   const workspaceIssueRef = useRef(workspaceIssue);
@@ -125,6 +129,26 @@ export function HistoryDrawer({
   const savedVersionsLabelId = useId();
   const statusTextId = useId();
   const drawerTitleId = useId();
+
+  // History has no turn to identify a machine. Only follow the saved
+  // revision when the space has one unambiguous serving folder.
+  const statuses = useOptionalRuntimeState()?.runtimeStatuses;
+  const serving = statuses?.filter(entry =>
+    !entry.isLocal && !entry.stopRequestedAt && runtimeEntryIsDispatchable(entry) &&
+    entry.origin?.status === "online" && entry.origin.originId?.trim(),
+  );
+  const machine = serving?.length === 1 ? serving[0] : null;
+  const runtimeId = machine?.runtimeId;
+  const folderId = machine?.origin?.originId?.trim();
+  // Keep the same target across health polls, but invalidate pending
+  // refreshes on a space, account, permission or machine lease change.
+  const liveFolder = useRef<{ runtimeId: string; originId: string } | null>(null);
+  useLayoutEffect(() => {
+    if (!ready || !canWrite || !user?.id || activeProjectId !== projectId || versioning.mode !== "stateless" ||
+        !runtimeId || !folderId || folderId === originId) return;
+    liveFolder.current = { runtimeId, originId: folderId };
+    return () => { liveFolder.current = null; };
+  }, [ready, canWrite, user?.id, activeProjectId, projectId, versioning.mode, runtimeId, folderId, originId, machine?.origin?.leaseId]);
 
   const [history, setHistory] = useState<HistoryListState>(EMPTY_HISTORY);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -239,7 +263,7 @@ export function HistoryDrawer({
   const loadHistoryRef = useRef(loadHistory);
   loadHistoryRef.current = loadHistory;
 
-  // Opening (or a new project or origin): one load, no timer.
+  // Opening (or a new account, project or origin): one load, no timer.
   useEffect(() => {
     historyScopeRef.current += 1;
     historySeqRef.current += 1;
@@ -252,7 +276,7 @@ export function HistoryDrawer({
     }
     // The Desktop line checks its own count when it mounts.
     void loadHistoryRef.current();
-  }, [cancelBusyRetry, originId, projectId, ready, setNotice]);
+  }, [cancelBusyRetry, originId, projectId, ready, setNotice, user?.id]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -525,6 +549,7 @@ export function HistoryDrawer({
         return;
       }
       const scope = historyScopeRef.current;
+      const folder = liveFolder.current;
       setRevertingCommit(entry.commit);
       setActionBusy(true);
       try {
@@ -536,6 +561,9 @@ export function HistoryDrawer({
           routing: "default",
           leaseConflictRetryDelayMs: LEASE_RETRY_DELAY_MS,
         });
+        // The original space still gets its commit event if the drawer changed.
+        if (result?.ok && result.committed !== false) handleCommitted(result.rev ?? null);
+        if (!mountedRef.current || scope !== historyScopeRef.current) return;
         if (result?.ok) {
           // Desktop: publishing the revert can leave files in the folder
           // only (they changed in the space, or the space refuses them).
@@ -549,15 +577,24 @@ export function HistoryDrawer({
             tone: leftOnComputer.length > 0 ? "warning" : result.committed === false ? "info" : "success",
             text: [revertSuccessCopy(result.committed), ...leftOnComputer].join(" "),
           });
-          if (result.committed !== false) {
-            handleCommitted(result.rev ?? null);
+          // The gateway saved the undo. A separate checkout may still serve
+          // the old version. Refresh it without delaying or retrying the undo.
+          if (folder && folder === liveFolder.current && result.committed && result.originId === originId &&
+              result.rev && OBJECT_ID.test(result.rev)) {
+            const noticeId = noticeSeqRef.current;
+            void followSavedRevision({ projectId, ...folder, saved: result.rev }).then(outcome => {
+              if (outcome === "current" || folder !== liveFolder.current || noticeSeqRef.current !== noticeId) return;
+              const detail = outcome === "blocked"
+                ? "The machine couldn’t update its files. Check for unsaved changes."
+                : "Couldn’t confirm the update on the running machine.";
+              setNotice({ tone: "warning", text: revertSuccessCopy(true) + " " + detail });
+            });
           }
           return;
         }
         if (result?.code === "write_unconfirmed") {
           // The undo may have landed. Refresh the list without announcing a
           // commit or repeating the write, even if a read raced the undo.
-          if (!mountedRef.current || scope !== historyScopeRef.current) return;
           void loadHistoryRef.current({ silent: true });
         }
         const copy = revertFailureCopy(result, originKind);
