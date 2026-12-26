@@ -7686,7 +7686,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         </div>
       ) : null}
     {surfaces.files.length > 0 ? (
-      <div id={conversationWorkspace ? "conversation-workspace-file" : `${chatPanelId}-file`} role="tabpanel" aria-label={selectedFile?.path ?? "File"} hidden={!selectedFile} className={selectedFile ? "h-full min-h-0" : "hidden"} style={!splitSurfaces ? { paddingBottom: composerOverlayHeight } : undefined}>
+      <div id={conversationWorkspace ? "conversation-workspace-file" : `${chatPanelId}-file`} role="tabpanel" aria-label={selectedFile?.path ?? "File"}
+        data-model-pane={(touchLikeInput && !chatVisible && selectedFile && modelFormat(selectedFile.path) === "glb") || undefined}
+        hidden={!selectedFile} className={selectedFile ? "h-full min-h-0" : "hidden"} style={!splitSurfaces ? { paddingBottom: composerOverlayHeight } : undefined}>
         <ModelConversation.Provider value={selectedFile ? activeConversationControllerId : null}>
           <FilesPanel key={surfaceScope} onArtifactDetails={onArtifactDetails} onViewProtectionChange={setProtectedViewer}
             modelTabs={layoutReady && activeConversationControllerId && !previewHistoryOpen ? {

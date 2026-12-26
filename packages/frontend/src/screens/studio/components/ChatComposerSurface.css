@@ -18,6 +18,42 @@
   max-block-size: calc(var(--studio-vh) - var(--instafy-safe-area-inset-top, 0px));
 }
 
+/* While typing about the active model, fit the canvas between the safe
+   inset and the composer. The part name and navigation remain in the
+   composer. Restore all viewer controls as soon as editing ends. */
+[data-typing-compact]:has([data-model-pane] .saved-model-stage):has(.chat-composer-form:focus-within) {
+  padding-block-start: var(--instafy-safe-area-inset-top, 0px);
+
+  > header,
+  [data-model-pane] [data-testid="files-viewer-header"],
+  [data-model-pane] .model-options,
+  [data-model-pane] .saved-model-stage > :not(canvas, [role="alert"]) {
+    display: none;
+  }
+
+  [data-model-pane] .saved-model-stage { min-block-size: 0; }
+}
+
+/* On short landscape phones there can be less height than the composer
+   itself. Use two columns even after dismissal so the tools are reachable.
+   Leave the expanded draft full screen. */
+@media (min-width: 520px) and (max-width: 899px) and (max-height: 480px) {
+  .studio-context-workspace:has([data-model-pane] .saved-model-stage) {
+    --model-width: 46%;
+    &[data-typing-compact]:has(.chat-composer-form:focus-within) { --model-width: 28%; }
+
+    [data-model-pane] {
+      width: var(--model-width);
+      /* The normal inline inset reserves room for the overlaid composer. */
+      padding-bottom: 0 !important;
+    }
+
+    /* The viewer can still scroll to reach the last tools and dimensions. */
+    &:not([data-typing-compact]) .saved-model-stage { min-block-size: 11rem; }
+    .chat-composer-reading-area:not([data-expanded]) { inset-inline-start: var(--model-width); }
+  }
+}
+
 /* In an expanded draft, scroll the controls with the text instead of
    letting the two control rows squeeze the editor down to zero height. */
 [data-short-keyboard] .chat-composer-reading-area[data-expanded] {

@@ -128,7 +128,7 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPic
   }, [percent, yaw, scene, calibrate]);
 
   return <>
-    <div className={`relative overflow-hidden bg-slate-100 ${savedModel ? "min-h-64 flex-1" : "h-[min(42dvh,26rem)] min-h-64 rounded-xl"}`}>
+    <div className={`relative overflow-hidden bg-slate-100 ${savedModel ? "saved-model-stage min-h-64 flex-1" : "h-[min(42dvh,26rem)] min-h-64 rounded-xl"}`}>
       <canvas className="absolute inset-0 block h-full w-full touch-none cursor-grab active:cursor-grabbing"
         aria-label="3D model" aria-describedby={hintId} ref={canvas} />
       {failed ? <p className="absolute inset-x-4 top-1/2 mr-14 text-slate-700" role="alert">3D preview requires WebGL 2.</p> :
@@ -180,7 +180,7 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPic
         : <>{pickable && !failed && pickHint}Drag to orbit. Pinch or scroll to zoom.</>}
     </div>
     {updateStatus && <div className="px-3 py-2 text-xs">{updateStatus}</div>}
-    <div id={optionsId} hidden={!optionsOpen}>
+    <div id={optionsId} className="model-options" hidden={!optionsOpen}>
       <div className={`mx-auto flex max-w-xl flex-col gap-3 ${savedModel ? "p-4" : ""}`}>
         <Input size="sm" aria-label="Model note" placeholder="Add a note to this copy" value={edit.note}
           maxLength={240} disabled={busy} onChange={event => onEdit({ ...edit, note: event.target.value })} />

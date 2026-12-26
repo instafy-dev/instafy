@@ -22,6 +22,12 @@ On a supported phone, tap **View in AR** beside the filename. Reading a reply on
 
 The phone handles permission prompts. Chat cannot confirm placement, see the camera feed or position the cube in the room by itself.
 
+On a phone, select a part and type your change in chat. When space is tight,
+the viewer folds its controls away while you type. In landscape the model
+can sit beside your message. Dismiss the keyboard to use the tools again.
+If Safari covers the entire page with the keyboard, turn the phone upright
+to keep writing with the same selection and draft.
+
 ## Make a model fit a gap
 
 1. In a writable chat, choose **+ → Measure a space**. Type the width in millimetres or, on a supported phone, choose **Measure with camera**. Place the two points directly across the opening at the same height and depth. A diagonal overestimates the available width.
