@@ -9,7 +9,7 @@ import type { UseFileVersion } from "../FileHistory";
 import { NO_MOUNTED_SITE_PREVIEWS, SITE_PREVIEW_HEALTH_POLL_MS, SITE_PREVIEW_HEARTBEAT_MS, SitePreviewPane, nextMountedSitePreviews } from "../SitePreviewPane";
 import { withHostQuery } from "../previewHost/hostMessages";
 import { SITE_LAYOUT_ANSWER_WAIT_MS } from "../previewHost/useSiteHost";
-import { waitForSitePreviewPage } from "../SitePreviewCard";
+import { holdBrowserOnlyPreview, holdSitePreviewPage, waitForSitePreviewPage } from "../SitePreviewCard";
 import { resetFollowStoreForTests, setFollowPresence } from "../previewHost/followStore";
 
 const PREVIEW_ID = "11111111-1111-4111-8111-111111111111";
@@ -706,6 +706,115 @@ describe("SitePreviewPane", () => {
     expect(closed).toHaveBeenCalledOnce();
     stopClosed();
     root = createRoot(container);
+  });
+
+  it.each([
+    ["show its page", holdSitePreviewPage],
+    ["say that it only opens in a browser", holdBrowserOnlyPreview],
+  ])("leaves a card nothing to wait for until the last of two panes that %s is gone", (_name, hold) => {
+    const waits = () => {
+      const shown = vi.fn();
+      waitForSitePreviewPage(PREVIEW_ID, shown)();
+      return shown.mock.calls.length === 0;
+    };
+    const [first, second] = [hold(PREVIEW_ID), hold(PREVIEW_ID)];
+    expect(waits()).toBe(false);
+    first();
+    expect(waits()).toBe(false);
+    second();
+    expect(waits()).toBe(true);
+  });
+
+  // Dec 26, the iPhone app in the simulator: the browser refused to show a page from Instafy's page server in the
+  // frame, and the pane stayed empty with nothing said, but for "Live" to screen readers. The controller now says with
+  // the viewer session whether the page lists the address Studio is open at.
+  describe("where the browser would refuse to show the site in a frame", () => {
+    /** What the controller says of the address from the next session on; undefined: nothing (an older one, or a site without a list). */
+    function listed(studioOriginListed: boolean | undefined) {
+      const mint = mocks.createSitePreviewViewer.getMockImplementation()!;
+      mocks.createSitePreviewViewer.mockImplementation(async (...args: unknown[]) => ({ ...await mint(...args), studioOriginListed }));
+    }
+    const line = () => container.querySelector("[data-testid=site-preview-problem] [role=status]")?.textContent ?? null;
+    const buttons = () => [...container.querySelectorAll("[data-testid=site-preview-problem] button")].map(button => button.textContent);
+    const pill = () => container.querySelector("[data-testid=site-preview-status]");
+
+    it("says so in one line with one button: no frame, no Live, no heartbeat", async () => {
+      listed(false);
+      await render();
+      expect(pane().dataset.state).toBe("browser_only");
+      expect(line()).toBe("This site can't be shown in this app.");
+      expect(buttons()).toEqual(["Open in browser"]);
+      expect(frame()).toBeNull();
+      expect(pill()).toBeNull();
+      expect(container.querySelector("[data-testid=site-preview-progress]")).toBeNull();
+      await advance(SITE_PREVIEW_HEARTBEAT_MS * 2);
+      expect(mocks.heartbeatSitePreviewViewer).not.toHaveBeenCalled();
+      expect(line()).toBe("This site can't be shown in this app.");
+    });
+
+    it("opens the site in the browser during the press, with a session of its own", async () => {
+      const order: string[] = [];
+      mocks.reserveExternalWindow.mockImplementation(() => { order.push("reserve"); return { blocked: false, open: mocks.openReserved, cancel: mocks.cancelReserved }; });
+      listed(false);
+      await render();
+      mocks.createSitePreviewViewer.mockClear();
+      await click("[data-testid=site-preview-open-browser]");
+      expect(order).toEqual(["reserve"]);
+      expect(mocks.createSitePreviewViewer).toHaveBeenCalledExactlyOnceWith("project-1", PREVIEW_ID, { tab: true });
+      expect(mocks.openReserved).toHaveBeenCalledExactlyOnceWith(TAB);
+      expect(line()).toBe("This site can't be shown in this app.");
+      expect(frame()).toBeNull();
+    });
+
+    it("still says a stopped site is stopped, and the line again once it runs", async () => {
+      listed(false);
+      mocks.getSitePreview.mockResolvedValue(record({ status: "revoked", restartable: true }));
+      await render();
+      expect(pane().dataset.state).toBe("stopped");
+      expect(line()).toBe("This site is stopped.");
+      expect(buttons()).toEqual(["Start again"]);
+      mocks.getSitePreview.mockResolvedValue(record({ restartable: true }));
+      await advance(SITE_PREVIEW_HEALTH_POLL_MS);
+      expect(line()).toBe("This site can't be shown in this app.");
+      expect(frame()).toBeNull();
+    });
+
+    it("leaves a card that started the site nothing to wait for, until the site can be shown", async () => {
+      const before = vi.fn();
+      const stopBefore = waitForSitePreviewPage(PREVIEW_ID, before);
+      listed(false);
+      await render();
+      expect(before).toHaveBeenCalledOnce();
+      stopBefore();
+      const meanwhile = vi.fn();
+      waitForSitePreviewPage(PREVIEW_ID, meanwhile)();
+      expect(meanwhile).toHaveBeenCalledOnce();
+      // The address was added to the site's list: Reload asks the controller again, with a new session.
+      listed(true);
+      await click("[data-testid=site-preview-reload]");
+      expect(mocks.revokeSitePreviewViewer).toHaveBeenCalledExactlyOnceWith("project-1", PREVIEW_ID, FIRST);
+      expect(frame()?.getAttribute("src")).toBe(withHostQuery(SECOND));
+      const shown = vi.fn();
+      const stopShown = waitForSitePreviewPage(PREVIEW_ID, shown);
+      expect(shown).not.toHaveBeenCalled();
+      await act(async () => frame()!.dispatchEvent(new Event("load")));
+      expect(shown).toHaveBeenCalledOnce();
+      stopShown();
+    });
+
+    it.each([
+      ["the address is on the site's list", true],
+      ["the controller says nothing: an older one, or a site without a list", undefined],
+    ])("shows the site as ever when %s", async (_name, studioOriginListed) => {
+      listed(studioOriginListed);
+      await render();
+      expect(pane().dataset.state).toBe("live");
+      expect(frame()?.getAttribute("src")).toBe(withHostQuery(FIRST));
+      expect(pill()?.getAttribute("aria-label")).toBe("Ready: Live");
+      expect(line()).toBeNull();
+      await advance(SITE_PREVIEW_HEARTBEAT_MS);
+      expect(mocks.heartbeatSitePreviewViewer).toHaveBeenCalledOnce();
+    });
   });
 
   it("reads only the broker's status message, only from its own frame and origin", async () => {

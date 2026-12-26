@@ -79,6 +79,11 @@ export type SitePreviewViewer = {
   viewerUrl: string;
   /** Which open this viewer belongs to. Older controllers omit it and cannot host group sessions. */
   previewGeneration?: string;
+  /**
+   * Whether the address Studio is open at is one the site may show in a frame at. The controller says it only of a
+   * page from Instafy's page server, which browsers refuse at any other; older controllers never say it.
+   */
+  studioOriginListed?: boolean;
   idleTimeoutSeconds: number | null;
   expiresAt: string | null;
 };
@@ -362,6 +367,7 @@ export async function createSitePreviewViewer(projectId: string, previewId: stri
   return {
     viewerUrl: parsed.toString(),
     ...(isRecord(value) && isPreviewGeneration(value.previewGeneration) ? { previewGeneration: value.previewGeneration } : {}),
+    ...(isRecord(value) && typeof value.studioOriginListed === "boolean" ? { studioOriginListed: value.studioOriginListed } : {}),
     idleTimeoutSeconds: isRecord(value) ? readNumber(value.idleTimeoutSeconds) : null,
     expiresAt: isRecord(value) ? readString(value.expiresAt) : null,
   };

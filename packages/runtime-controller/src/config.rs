@@ -911,6 +911,12 @@ pub struct AppConfig {
     /// as invitation emails. This is validated at startup so invitation tokens
     /// are never accidentally placed in an unsupported or insecure URL.
     pub public_app_url: String,
+    /// `PUBLIC_APP_URL_ALIASES`: the other origins this same Studio is opened
+    /// at, such as a second domain or the desktop app's start page. A site
+    /// from `instafy bind serve` lets only Studio, and the `parentOrigins` it
+    /// names itself, frame it, so a Studio at an origin that is not listed
+    /// cannot show it. Links never use one.
+    pub public_app_url_aliases: Vec<String>,
     /// Private site previews. Off (every preview route answers 503) unless
     /// a preview domain is set.
     pub previews: PreviewSettings,
@@ -1033,6 +1039,15 @@ pub(crate) fn normalize_domain_setting(raw: &str) -> Option<String> {
     valid.then_some(domain)
 }
 
+pub(crate) fn is_loopback_host(host: &str) -> bool {
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host
+            .trim_matches(|ch| ch == '[' || ch == ']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 /// The local tunnel broker's default domain. `.test` never resolves on the
 /// public internet, so it is recognised without any setting.
 const LOCAL_TUNNEL_DOMAIN: &str = "rt.test";
@@ -1047,6 +1062,14 @@ fn host_is_within(host: &str, domain: &str) -> bool {
 }
 
 impl AppConfig {
+    /// Every origin Studio is opened at, `public_app_url` first.
+    pub fn studio_origins(&self) -> Vec<String> {
+        std::iter::once(&self.public_app_url)
+            .chain(&self.public_app_url_aliases)
+            .cloned()
+            .collect()
+    }
+
     /// Whether `host` is a tunnel host: `TUNNEL_DOMAIN` or a name under it,
     /// or the local broker's `rt.test`. With `TUNNEL_DOMAIN` unset only local
     /// tunnels count, and a value that is unreadable or a public suffix (see
@@ -1141,36 +1164,99 @@ impl PreviewSettings {
     }
 }
 
+/// The Studio dev server, and the name the desktop app opens it by. A browser
+/// counts them as two origins.
+const DEV_PUBLIC_APP_URL: &str = "http://localhost:5173";
+const DEV_PUBLIC_APP_URL_ALIAS: &str = "http://127.0.0.1:5173";
+
 fn normalize_public_app_url(configured: Option<&str>, dev_mode: bool) -> anyhow::Result<String> {
     let default = if dev_mode {
-        "http://localhost:5173"
+        DEV_PUBLIC_APP_URL
     } else {
         "https://instafy.dev"
     };
-    let raw = configured.unwrap_or(default).trim();
-    let parsed = reqwest::Url::parse(raw)
-        .map_err(|error| anyhow::anyhow!("PUBLIC_APP_URL must be an absolute URL: {error}"))?;
+    let parsed = parse_app_origin("PUBLIC_APP_URL", configured.unwrap_or(default), dev_mode)?;
+    Ok(parsed.as_str().trim_end_matches('/').to_string())
+}
+
+/// An origin Studio is opened at; `setting` is what the error names.
+fn parse_app_origin(setting: &str, raw: &str, dev_mode: bool) -> anyhow::Result<reqwest::Url> {
+    let parsed = reqwest::Url::parse(raw.trim())
+        .map_err(|error| anyhow::anyhow!("{setting} must be an absolute URL: {error}"))?;
 
     if !matches!(parsed.scheme(), "http" | "https") {
-        anyhow::bail!("PUBLIC_APP_URL must use http or https");
+        anyhow::bail!("{setting} must use http or https");
     }
     if parsed.host_str().is_none() {
-        anyhow::bail!("PUBLIC_APP_URL must include a host");
+        anyhow::bail!("{setting} must include a host");
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        anyhow::bail!("PUBLIC_APP_URL must not include credentials");
+        anyhow::bail!("{setting} must not include credentials");
     }
     if parsed.query().is_some() || parsed.fragment().is_some() {
-        anyhow::bail!("PUBLIC_APP_URL must not include a query or fragment");
+        anyhow::bail!("{setting} must not include a query or fragment");
     }
     if parsed.path() != "/" && !parsed.path().is_empty() {
-        anyhow::bail!("PUBLIC_APP_URL must be an origin without a path");
+        anyhow::bail!("{setting} must be an origin without a path");
     }
     if parsed.scheme() == "http" && !dev_mode {
-        anyhow::bail!("PUBLIC_APP_URL must use https outside development mode");
+        anyhow::bail!("{setting} must use https outside development mode");
     }
+    Ok(parsed)
+}
 
-    Ok(parsed.as_str().trim_end_matches('/').to_string())
+/// `PUBLIC_APP_URL_ALIASES`: origins separated by commas or spaces. Each keeps
+/// the rules of `PUBLIC_APP_URL` and two more, because all an alias does is let
+/// a Studio frame the sites people make:
+/// - its host is one exact name. A `*` would reach the site's
+///   `frame-ancestors` header and let in every subdomain, users' own sites
+///   under a tunnel domain among them;
+/// - a loopback host has a port other than the default. `https://localhost`
+///   is no address of Studio's: any app built on a web view can have it.
+fn normalize_public_app_url_aliases(
+    configured: Option<&str>,
+    public_app_url: &str,
+    dev_mode: bool,
+) -> anyhow::Result<Vec<String>> {
+    let default = if dev_mode && public_app_url == DEV_PUBLIC_APP_URL {
+        DEV_PUBLIC_APP_URL_ALIAS
+    } else {
+        ""
+    };
+    let mut aliases = Vec::new();
+    for (index, raw) in configured
+        .unwrap_or(default)
+        .split(|ch: char| ch == ',' || ch.is_whitespace())
+        .filter(|raw| !raw.is_empty())
+        .enumerate()
+    {
+        // Named by its place, so credentials in one never reach the log.
+        let setting = format!("PUBLIC_APP_URL_ALIASES entry {}", index + 1);
+        let parsed = parse_app_origin(&setting, raw, dev_mode)?;
+        let host = parsed.host_str().unwrap_or_default();
+        let exact = host.split('.').all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        });
+        if !exact {
+            anyhow::bail!(
+                "{setting} must name one exact host (letters, digits, hyphens and dots; no wildcard)"
+            );
+        }
+        if is_loopback_host(host) && parsed.port().is_none() {
+            anyhow::bail!(
+                "{setting} must include a port other than the default on a loopback host: without \
+                 one, any app on the device can have that address"
+            );
+        }
+        let alias = parsed.as_str().trim_end_matches('/').to_string();
+        if alias != public_app_url && !aliases.contains(&alias) {
+            aliases.push(alias);
+        }
+    }
+    Ok(aliases)
 }
 
 /// `WORKING_STATE_SAVES` and `CHAT_CHOICE_BUTTONS`: on unless set to `off` (or `0`, `false`,
@@ -1788,6 +1874,11 @@ impl AppConfig {
         let configured_public_app_url = read_first_env(&["PUBLIC_APP_URL", "VITE_PUBLIC_APP_URL"]);
         let public_app_url =
             normalize_public_app_url(configured_public_app_url.as_deref(), dev_mode)?;
+        let public_app_url_aliases = normalize_public_app_url_aliases(
+            read_first_env(&["PUBLIC_APP_URL_ALIASES"]).as_deref(),
+            &public_app_url,
+            dev_mode,
+        )?;
         let managed_ai_startup_check = std::env::var("MANAGED_AI_STARTUP_CHECK")
             .ok()
             .map(|value| value.to_lowercase())
@@ -2022,6 +2113,7 @@ impl AppConfig {
             git_event_hook_secret,
             _controller_external_url: std::env::var("CONTROLLER_EXTERNAL_URL").ok(),
             public_app_url,
+            public_app_url_aliases,
             previews: PreviewSettings::from_values(
                 std::env::var("PREVIEW_BASE_URL").ok().as_deref(),
                 std::env::var("PREVIEW_DOMAIN").ok().as_deref(),
@@ -2184,9 +2276,10 @@ mod tests {
         created_admin_user_id, database_pool_size_from_values, find_admin_user_by_email,
         jwks_on_demand_interval_seconds, managed_ai_chat_reasoning_effort,
         managed_ai_decline_waiver_units, managed_ai_native_web_search, match_admin_users_page,
-        normalize_public_app_url, normalized_admin_user_email, on_unless_switched_off,
-        parse_browser_profile_persist_project_ids, published_development_key_warning,
-        resolve_credential_encryption_key, resolve_credential_key_ring, resolve_user_token_secret,
+        normalize_public_app_url, normalize_public_app_url_aliases, normalized_admin_user_email,
+        on_unless_switched_off, parse_browser_profile_persist_project_ids,
+        published_development_key_warning, resolve_credential_encryption_key,
+        resolve_credential_key_ring, resolve_user_token_secret,
         self_hosted_origin_private_networks, AdminUserLookup, AdminUsersPage, ClaudeCodeLaneUsers,
         CredentialEncryptionKey, DeviceGrantUsers, HostedBrowserHostPolicy, DEV_USER_TOKEN_SECRET,
         MANAGED_AI_NATIVE_WEB_SEARCH_ENV, SELF_HOSTED_ORIGIN_NETWORKS_ENV,
@@ -2860,6 +2953,86 @@ mod tests {
                 normalize_public_app_url(Some(value), false).is_err(),
                 "expected {value:?} to be rejected"
             );
+        }
+    }
+
+    #[test]
+    fn public_app_url_aliases_are_the_other_origins_of_the_same_studio() {
+        let aliases = |configured, public_app_url, dev_mode| {
+            normalize_public_app_url_aliases(configured, public_app_url, dev_mode)
+                .expect("valid aliases")
+        };
+        let studio = "https://studio.example.com";
+        assert!(aliases(None, studio, false).is_empty());
+        // Commas, spaces or lines; as a browser writes them, once each, and
+        // never the main origin again.
+        assert_eq!(
+            aliases(
+                Some(
+                    " https://Desktop.example.com/, https://studio.example.com\n\
+                     https://studio.example.net:8443 https://desktop.example.com,"
+                ),
+                studio,
+                false,
+            ),
+            [
+                "https://desktop.example.com",
+                "https://studio.example.net:8443"
+            ]
+        );
+        // The desktop app opens the dev server by its other name.
+        let dev = "http://localhost:5173";
+        assert_eq!(aliases(None, dev, true), ["http://127.0.0.1:5173"]);
+        assert!(aliases(None, "http://localhost:4000", true).is_empty());
+        assert_eq!(
+            aliases(Some("http://studio.localhost:4000"), dev, true),
+            ["http://studio.localhost:4000"]
+        );
+    }
+
+    #[test]
+    fn a_public_app_url_alias_that_is_not_one_studio_origin_stops_startup() {
+        for (value, reason) in [
+            // The origins every app built on a web view shares, however they
+            // are written.
+            ("https://localhost", "other than the default"),
+            ("https://LOCALHOST:443/", "other than the default"),
+            ("http://localhost:80", "other than the default"),
+            ("https://127.0.0.1", "other than the default"),
+            ("https://studio.localhost", "other than the default"),
+            ("capacitor://localhost", "http or https"),
+            // More than one host, or more than an origin.
+            ("https://*.example.com", "exact host"),
+            ("https://example.com;script-src", "exact host"),
+            ("https://studio.example.com.", "exact host"),
+            ("https://[::1]:8443", "exact host"),
+            ("*", "absolute URL"),
+            ("studio.example.com", "absolute URL"),
+            ("https://studio.example.com/base", "path"),
+            ("https://studio.example.com?x=1", "query"),
+            ("https://user:secret@studio.example.com", "credentials"),
+        ] {
+            for dev_mode in [false, true] {
+                let listed = format!("https://studio.example.net, {value}");
+                let error = normalize_public_app_url_aliases(
+                    Some(&listed),
+                    "https://studio.example.com",
+                    dev_mode,
+                )
+                .expect_err(value)
+                .to_string();
+                assert!(
+                    error.starts_with("PUBLIC_APP_URL_ALIASES entry 2 must"),
+                    "{value}: {error}"
+                );
+                let reason = if value.starts_with("http:") && !dev_mode {
+                    "https outside development mode"
+                } else {
+                    reason
+                };
+                assert!(error.contains(reason), "{value}: {error}");
+                assert!(!error.contains("secret"), "{value}: {error}");
+            }
         }
     }
 

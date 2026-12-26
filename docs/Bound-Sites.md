@@ -3,7 +3,7 @@
 > **Status.** Package `packages/instafy-bind` (zero dependencies, Node 18+, no build), CLI `instafy-bind` and
 > `instafy bind` (the binder is bundled into the CLI's `dist/bind`), skill `instafy-bound-sites`, page starters and
 > example sites (`hello`, `shoes`, `follow-table`, `group-order`). The origin server keeps `.bind/` private
-> (§4), the controller names Studio's origin when a preview opens (§4, Frames) and checks where an ask came from
+> (§4), the controller names Studio's origins when a preview opens (§4, Frames) and checks where an ask came from
 > (§2a), the runtime seeds the skill and shows Octo an ask's site intent (§2a), and Studio is the page's host frame.
 >
 > **In Studio.** Studio's preview pane frames the page with `?instafy_host=studio` and sends `layout` (theme,
@@ -477,10 +477,16 @@ site (an `index.html` and no `bound.json`) gets the client added to its pages.
   `source: "instafy-bind"`, which is why the executor is off by default and owner-local only.
 - **Asks** go only to the host frame's origin (never `*`); the client counts `ask-status` answers only from that
   origin, for ids it sent.
-- **Frames.** Who may host a page: `bound.json` `parentOrigins`, plus, on a preview capability host, the Studio origin
-  `instafy preview open` recorded for that preview (the controller's `studioOrigin`, its `PUBLIC_APP_URL`, kept in
+- **Frames.** Who may host a page: `bound.json` `parentOrigins`, plus, on a preview capability host, the Studio origins
+  `instafy preview open` recorded for that preview (the controller's `studioOrigins`: its `PUBLIC_APP_URL`, then its
+  `PUBLIC_APP_URL_ALIASES`; an older controller names only the first, as `studioOrigin`; both are kept in
   `~/.instafy/cli-preview-state.json`). HTML responses carry `Content-Security-Policy: frame-ancestors 'self'
-  <those origins>`, and `health` and `hello` give the client the same list. The client takes host messages (layout,
+  <those origins>`, so anywhere else the browser refuses the page and its frame stays empty. Studio is told before it
+  makes a frame: with the viewer session the controller answers `studioOriginListed`, whether the origin that Studio is
+  open at (the request's `Origin`) is one of the controller's. If not, the pane says "This site can't be shown in this
+  app." with **Open in browser**, also for a page that names that origin only in its own `parentOrigins`, which the
+  controller does not know. An older controller says nothing, and the pane tries the frame.
+  `health` and `hello` give the client the same list. The client takes host messages (layout,
   asks, location, follow) only from a direct parent at one of them, and where the browser names the parent
   (`ancestorOrigins`) it must be the sender. The preview label is a bearer that also leaks in Origin headers, so
   without this any page that framed the preview URL would become the page's host. A preview with no recorded Studio
@@ -495,9 +501,9 @@ site (an `index.html` and no `bound.json`) gets the client added to its pages.
   controller process's memory.
 - A trusted intent list in Studio: Studio takes an ask's label, `say` and `confirm` from the page (Octo checks
   `confirm` against `bound.json`).
-- One Studio origin per controller: a Studio served from any origin other than the controller's `PUBLIC_APP_URL`
-  (for example the desktop app's default start page, if it differs) frames previews whose pages take no host
-  messages from it.
+- The phone apps: a page does not show in them. The app opens Studio at an address that every app of its kind can have
+  (`https://localhost` on Android, `capacitor://localhost` on iOS), so the controller cannot list it. The pane says so,
+  and **Open in browser** shows the page in the phone's browser, without asks, host location or follow.
 - The owner executor has run against a mock that mirrors `runtime-controller` (blank thread creation, `recorded`
   dispatches, run statuses, newest-first messages, job cancel), not against a live turn. It has no controller-enforced
   tool profile and no structured result channel; it reads Octo's answer out of chat text.

@@ -638,9 +638,10 @@ pub(super) struct PreviewRestartItem {
     path: String,
     serve: PreviewServe,
     /// A replacement worker may have no CLI state. Supply the same public
-    /// host suffix and framing origin as a new preview, never a viewer URL.
+    /// host suffix and framing origins as a new preview, never a viewer URL.
     viewer_host_suffix: String,
     studio_origin: String,
+    studio_origins: Vec<String>,
     /// The tunnel client credentials for this lease (server, token, service).
     credentials: Option<JsonValue>,
 }
@@ -789,6 +790,7 @@ async fn prepare_restart(
         serve,
         viewer_host_suffix: origin.host_suffix(),
         studio_origin: state.config.public_app_url.clone(),
+        studio_origins: state.config.studio_origins(),
         credentials: reopened.credentials,
     })
 }
