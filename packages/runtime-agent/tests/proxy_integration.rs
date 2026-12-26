@@ -52,6 +52,8 @@ mod codex_never_starts_claude;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "proxy_integration/evidence_retry.rs"]
 mod evidence_retry;
+#[path = "support/fixture_git.rs"]
+mod fixture_git;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "proxy_integration/granted_turns.rs"]
 mod granted_turns;
@@ -923,7 +925,7 @@ const PARKED_FILE_CONTENT: &str = "# Parked\n";
 
 /// Runs git in `dir` without the operator's own git configuration.
 fn git_in(dir: &Path, args: &[&str]) -> Result<()> {
-    let status = runtime_agent::git_env::git_command()
+    let status = fixture_git::git_command()
         .args(args)
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")

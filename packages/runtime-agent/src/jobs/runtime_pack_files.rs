@@ -22,7 +22,6 @@
 //!   takes its unchanged files with it.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -210,31 +209,45 @@ fn space_files(
 
 /// A git folder the workspace is checked out from, and how to address it.
 struct GitLink {
-    /// Arguments that put git on this repository with the workspace as the work tree.
-    args: Vec<OsString>,
+    /// The repository's git folder and its work tree, which holds the workspace.
+    git_dir: PathBuf,
+    work_tree: PathBuf,
     /// The `info/exclude` file.
     exclude: PathBuf,
     /// The workspace's path inside the work tree (`""` at its top, else ending in `/`).
     prefix: String,
 }
 
-fn git(workspace_dir: &Path, link_args: &[OsString], args: &[&str]) -> Option<Vec<u8>> {
-    let output = crate::git_env::git_command()
-        .current_dir(workspace_dir)
-        .args(link_args)
+/// What `git rev-parse <args>` says in the workspace about the repository plain git finds from
+/// it. It asks where that repository is and reads none of its files, so it runs on the
+/// repository as it is, with its hooks and file monitor off ([`crate::git_env::pinned`]).
+fn where_git_is(workspace_dir: &Path, args: &[&str]) -> Option<String> {
+    let settings = tempfile::NamedTempFile::new().ok()?;
+    let output = ask_where_git_is(workspace_dir, settings.path())
+        .ok()?
         .args(args)
         .output()
         .ok()?;
-    output.status.success().then_some(output.stdout)
+    output.status.success().then(|| {
+        String::from_utf8_lossy(&output.stdout)
+            .trim_end_matches('\n')
+            .to_string()
+    })
 }
 
-fn git_text(workspace_dir: &Path, link_args: &[OsString], args: &[&str]) -> Option<String> {
-    let stdout = git(workspace_dir, link_args, args)?;
-    Some(
-        String::from_utf8_lossy(&stdout)
-            .trim_end_matches('\n')
-            .to_string(),
-    )
+/// `git rev-parse` for [`where_git_is`]. git finds a repository that belongs to another user only
+/// where the person's own settings say that it may, and those are not read. So `settings`, a file
+/// this fills, says it of every folder: git takes this from no command line before 2.38.
+fn ask_where_git_is(
+    workspace_dir: &Path,
+    settings: &Path,
+) -> std::io::Result<std::process::Command> {
+    std::fs::write(settings, "[safe]\n\tdirectory = *\n")?;
+    let mut ask = crate::git_env::pinned();
+    ask.current_dir(workspace_dir)
+        .env("GIT_CONFIG_GLOBAL", settings)
+        .arg("rev-parse");
+    Ok(ask)
 }
 
 /// The git folders whose status would list the workspace's files: a hosted checkout's
@@ -244,32 +257,17 @@ fn git_links(workspace_dir: &Path) -> Vec<GitLink> {
     let canonical = workspace_dir.join(".instafy").join(".git");
     if canonical.is_dir() {
         links.push(GitLink {
-            args: vec![
-                "--git-dir".into(),
-                canonical.clone().into_os_string(),
-                "--work-tree".into(),
-                workspace_dir.as_os_str().to_os_string(),
-            ],
             exclude: canonical.join("info").join("exclude"),
+            git_dir: canonical,
+            work_tree: workspace_dir.to_path_buf(),
             prefix: String::new(),
         });
     }
-    let plain: Vec<OsString> = Vec::new();
-    let inside = git_text(
-        workspace_dir,
-        &plain,
-        &["rev-parse", "--is-inside-work-tree"],
-    );
+    let inside = where_git_is(workspace_dir, &["--is-inside-work-tree"]);
     if inside.as_deref() == Some("true")
-        && let Some(exclude) = git_text(
+        && let Some(exclude) = where_git_is(
             workspace_dir,
-            &plain,
-            &[
-                "rev-parse",
-                "--path-format=absolute",
-                "--git-path",
-                "info/exclude",
-            ],
+            &["--path-format=absolute", "--git-path", "info/exclude"],
         )
     {
         let exclude = PathBuf::from(exclude);
@@ -278,11 +276,17 @@ fn git_links(workspace_dir: &Path) -> Vec<GitLink> {
         } else {
             workspace_dir.join(exclude)
         };
-        let prefix =
-            git_text(workspace_dir, &plain, &["rev-parse", "--show-prefix"]).unwrap_or_default();
-        if !links.iter().any(|link| same_file(&link.exclude, &exclude)) {
+        let prefix = where_git_is(workspace_dir, &["--show-prefix"]).unwrap_or_default();
+        if !links.iter().any(|link| same_file(&link.exclude, &exclude))
+            // Its git folder on one line and the top of its work tree on the next.
+            && let Some(found) =
+                where_git_is(workspace_dir, &["--absolute-git-dir", "--show-toplevel"])
+            && let Some((git_dir, work_tree)) = found.split_once('\n')
+            && !work_tree.contains('\n')
+        {
             links.push(GitLink {
-                args: plain,
+                git_dir: PathBuf::from(git_dir),
+                work_tree: PathBuf::from(work_tree),
                 exclude,
                 prefix,
             });
@@ -308,9 +312,22 @@ fn tracked(workspace_dir: &Path, links: &[GitLink], paths: &[&str]) -> BTreeSet<
         return found;
     }
     for link in links {
-        let mut args = vec!["ls-files", "-z", "--"];
-        args.extend(paths.iter().copied());
-        let Some(stdout) = git(workspace_dir, &link.args, &args) else {
+        // The index is read by a git that reads none of the repository's settings that could
+        // name a program ([`crate::git_env::isolated`]), from the workspace, so the paths it is
+        // given and the paths it lists are the workspace's.
+        let listed = crate::git_env::isolated(&link.git_dir, &link.work_tree)
+            .ok()
+            .and_then(|repository| {
+                repository
+                    .command()
+                    .current_dir(workspace_dir)
+                    .args(["ls-files", "-z", "--"])
+                    .args(paths)
+                    .output()
+                    .ok()
+            })
+            .filter(|output| output.status.success());
+        let Some(stdout) = listed.map(|output| output.stdout) else {
             continue;
         };
         for record in stdout
@@ -752,6 +769,60 @@ mod tests {
         run_git(dir, &["init", "-q"]);
     }
 
+    /// Keeping the pack files current asks the space's repositories which of them they track, by
+    /// a git that runs no program the repository's settings name: a file monitor a turn planted
+    /// there does not run, in a space whose repository is its `.instafy/.git` or its own `.git`.
+    /// The answer is plain git's: a file the space tracks stays the space's, and the one it does
+    /// not track is written. The same listing, run as before, ran the file monitor.
+    #[test]
+    fn asking_what_a_space_tracks_runs_nothing_its_repository_names() {
+        use crate::git_env::test_support::{
+            Planted, fixture_git, instafy_space, own_repository, plain_instafy_git, printed,
+        };
+        let packs_root = tempfile::tempdir().unwrap();
+        let demo = pack(packs_root.path(), "demo", true);
+        let skill = ".agents/skills/demo/SKILL.md";
+        for instafy in [true, false] {
+            let temp = tempfile::tempdir().unwrap();
+            let planted = Planted::new(&temp.path().join("planted"));
+            let space = temp.path().join("space");
+            let files = [(skill, "the space's own skill\n")];
+            let git_dir = if instafy {
+                instafy_space(&space, &files);
+                space.join(".instafy").join(".git")
+            } else {
+                own_repository(&space, &files);
+                space.join(".git")
+            };
+            planted.define_in(&git_dir);
+            let mut as_before = if instafy {
+                plain_instafy_git(&space)
+            } else {
+                fixture_git(&space)
+            };
+            let tracked = printed(as_before.args(["ls-files", "-z", "--", skill]));
+            assert_eq!(tracked, format!("{skill}\0"));
+            assert!(
+                planted.ran().contains(&"fsmonitor".to_string()),
+                "instafy: {instafy}: run as before, the listing runs the file monitor: {:?}",
+                planted.ran()
+            );
+            planted.forget();
+
+            keep_current(&space, std::slice::from_ref(&demo), NODE);
+            assert_eq!(planted.ran(), Vec::<String>::new(), "instafy: {instafy}");
+            assert_eq!(
+                fs::read_to_string(space.join(skill)).unwrap(),
+                "the space's own skill\n",
+                "instafy: {instafy}"
+            );
+            assert!(
+                space.join(".agents/skills/demo/scripts/run.mjs").is_file(),
+                "instafy: {instafy}"
+            );
+        }
+    }
+
     #[test]
     fn runtime_pack_files_are_written_and_kept_current() {
         let packs_root = tempfile::tempdir().unwrap();
@@ -1109,6 +1180,81 @@ mod tests {
         let exclude =
             fs::read_to_string(workspace.join(".instafy/.git/info/exclude")).unwrap_or_default();
         assert!(!exclude.contains("/.agents/skills/demo/SKILL.md"));
+    }
+
+    /// A file the repository tracks is the space's, also when it is an unchanged older copy of
+    /// the runtime's own, which would be replaced where nothing tracks it: in a hosted space, in
+    /// a folder with a repository of its own and in a folder inside a larger repository.
+    #[test]
+    fn a_tracked_copy_of_the_runtimes_own_file_is_left_alone() {
+        use crate::git_env::test_support::{git, instafy_git, instafy_space, own_repository};
+        let packs_root = tempfile::tempdir().unwrap();
+        let path = ".agents/skills/demo/SKILL.md";
+        for layout in ["hosted", "own", "inside"] {
+            let demo = pack(packs_root.path(), "demo", false);
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path().canonicalize().unwrap();
+            if layout == "hosted" {
+                instafy_space(&root, &[]);
+            } else {
+                own_repository(&root, &[]);
+            }
+            let workspace = if layout == "inside" {
+                root.join("app")
+            } else {
+                root.clone()
+            };
+            fs::create_dir_all(&workspace).unwrap();
+            keep_current(&workspace, std::slice::from_ref(&demo), NODE);
+            let written = fs::read_to_string(workspace.join(path)).unwrap();
+            assert!(has_intact_skill_marker(written.as_bytes()), "{layout}");
+            // The same file untracked is brought up to date, so what keeps it is the listing.
+            let next = |version: &str| {
+                fs::write(
+                    demo.dir.join("SKILL.md"),
+                    format!("---\nname: demo\n---\n\n# demo {version}\n"),
+                )
+                .unwrap();
+                keep_current(&workspace, std::slice::from_ref(&demo), NODE);
+                fs::read_to_string(workspace.join(path)).unwrap()
+            };
+            let second = next("v2");
+            assert!(second.contains("# demo v2"), "{layout}: {second}");
+
+            let add = ["add", "-f", "--", path];
+            if layout == "hosted" {
+                instafy_git(&workspace, &add);
+            } else {
+                git(&workspace, &add);
+            }
+            assert_eq!(next("v3"), second, "{layout}");
+        }
+    }
+
+    /// A repository that belongs to another user is found, whatever the person's settings say of
+    /// it, so the runtime's own files are left out of its status too. The switch of git's own
+    /// tests stands in for the other user, and a git that does not know it finds both.
+    #[test]
+    fn a_repository_of_another_user_is_found() {
+        let workspace = tempfile::tempdir().unwrap();
+        let folder = workspace.path().canonicalize().unwrap();
+        crate::git_env::test_support::own_repository(&folder, &[]);
+        let as_another = |ask: &mut std::process::Command| {
+            ask.args(["--show-toplevel"])
+                .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+                .output()
+                .unwrap()
+        };
+        let mut without = crate::git_env::pinned();
+        let without = as_another(without.current_dir(&folder).arg("rev-parse"));
+        let settings = tempfile::NamedTempFile::new().unwrap();
+        let found = as_another(&mut ask_where_git_is(&folder, settings.path()).unwrap());
+        let found = String::from_utf8(found.stdout).unwrap();
+        assert_eq!(Path::new(found.trim_end()), folder);
+        if !without.status.success() {
+            let refusal = String::from_utf8_lossy(&without.stderr).to_string();
+            assert!(refusal.contains("safe.directory"), "{refusal}");
+        }
     }
 
     #[test]

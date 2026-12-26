@@ -9,6 +9,7 @@ use serde_json::Value as JsonValue;
 use uuid::Uuid;
 
 use crate::controller::LeaseJob;
+use crate::git_env::IsolatedGit;
 
 use super::{JobExecution, runtime_pack_files::sha256_hex, workspace_memory_io};
 use origin_http_server::workspace_fs::WorkspaceDir;
@@ -1676,13 +1677,14 @@ fn keep_runtime_pack_files_current(workspace_dir: &Path) {
 }
 
 fn maybe_commit_project_memory_scaffold(workspace_dir: &Path, _wrote_any: bool) {
-    if !workspace_dir.join(".instafy").join(".git").exists()
-        || holds_canonical_history(workspace_dir)
-    {
+    let Some(repository) = instafy_repository(workspace_dir) else {
+        return;
+    };
+    if holds_history_of_its_own(&repository) {
         return;
     }
 
-    ensure_git_identity(workspace_dir);
+    let (name, email) = ensure_git_identity(workspace_dir);
 
     let scaffold_paths = [
         INSTAFY_FILENAME,
@@ -1728,35 +1730,101 @@ fn maybe_commit_project_memory_scaffold(workspace_dir: &Path, _wrote_any: bool) 
 
     // Keep an explicit allowlist even when no file was written this turn:
     // setup can have stopped just before staging. Never run a pathless add.
+    // Each path is a file of the scaffold. A folder in its place is not added: `git add` would
+    // start a git of its own in a nested repository there that the index lists as a
+    // submodule, and that one reads the nested repository's settings.
+    let is_a_file = |path: &&str| {
+        let file = workspace_dir.join(path);
+        file.exists() && !std::fs::symlink_metadata(&file).is_ok_and(|metadata| metadata.is_dir())
+    };
     let mut add = vec!["add", "-A", "--"];
     let paths_start = add.len();
-    add.extend(
-        scaffold_paths
-            .into_iter()
-            .filter(|path| workspace_dir.join(path).exists()),
-    );
+    add.extend(scaffold_paths.into_iter().filter(is_a_file));
     if add.len() > paths_start
-        && !run_git(workspace_dir, &add).is_some_and(|output| output.status.success())
+        && !run_isolated_git(&repository, &add).is_some_and(|output| output.status.success())
     {
         // An ignored or newly missing file must not block the rest of the scaffold.
         for path in &add[paths_start..] {
-            if workspace_dir.join(path).exists() {
-                let _ = run_git(workspace_dir, &["add", "-A", "--", path]);
+            if is_a_file(path) {
+                let _ = run_isolated_git(&repository, &["add", "-A", "--", path]);
             }
         }
     }
 
-    let staged = run_git(workspace_dir, &["diff", "--cached", "--name-only"])
+    let staged = run_isolated_git(&repository, &["diff", "--cached", "--name-only"])
         .and_then(|output| String::from_utf8(output.stdout).ok())
         .unwrap_or_default();
     if staged.trim().is_empty() {
         return;
     }
 
-    let _ = run_git(
-        workspace_dir,
-        &["commit", "--no-gpg-sign", "-m", SPACE_CREATED_TITLE],
-    );
+    commit_staged_scaffold(&repository, &name, &email);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The date a test gives the scaffold's commit, so that two folders get the same commit.
+    static TEST_SCAFFOLD_COMMIT_DATE: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Commits what the index holds as [`SPACE_CREATED_TITLE`], by `name` and `email`, and moves
+/// `HEAD` to it: the commit `git commit` would make, and the line it would leave in the reflog.
+/// It is built without `git commit`, which runs the repository's hooks and reads its settings:
+/// a git that does neither writes the tree and the commit and moves the branch.
+fn commit_staged_scaffold(repository: &IsolatedGit, name: &str, email: &str) {
+    let object_id = |args: &[&str]| {
+        isolated_git_stdout_trimmed(repository, args).filter(|id| {
+            !id.is_empty() && id.chars().all(|character| character.is_ascii_hexdigit())
+        })
+    };
+    // No commit yet in a repository that was only just made.
+    let parent = object_id(&["rev-parse", "--verify", "HEAD"]);
+    let Some(tree) = object_id(&["write-tree"]) else {
+        return;
+    };
+
+    let mut commit_tree = repository.command();
+    commit_tree.args(["commit-tree", "--no-gpg-sign", tree.as_str()]);
+    if let Some(parent) = &parent {
+        commit_tree.args(["-p", parent.as_str()]);
+    }
+    commit_tree
+        .args(["-m", SPACE_CREATED_TITLE])
+        .env("GIT_AUTHOR_NAME", name)
+        .env("GIT_AUTHOR_EMAIL", email);
+    let reflog_line = match parent {
+        Some(_) => format!("commit: {SPACE_CREATED_TITLE}"),
+        None => format!("commit (initial): {SPACE_CREATED_TITLE}"),
+    };
+    let mut update_ref = repository.command();
+    update_ref.args(["update-ref", "-m", reflog_line.as_str(), "HEAD"]);
+    for command in [&mut commit_tree, &mut update_ref] {
+        command
+            .env("GIT_COMMITTER_NAME", name)
+            .env("GIT_COMMITTER_EMAIL", email);
+        #[cfg(test)]
+        if let Some(date) = TEST_SCAFFOLD_COMMIT_DATE.with(std::cell::Cell::get) {
+            command
+                .env("GIT_AUTHOR_DATE", date)
+                .env("GIT_COMMITTER_DATE", date);
+        }
+    }
+
+    let commit = commit_tree
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty() && id.chars().all(|character| character.is_ascii_hexdigit()));
+    let Some(commit) = commit else {
+        return;
+    };
+    // Only when `HEAD` is still where the commit was built from.
+    let _ = update_ref
+        .args([commit.as_str(), parent.as_deref().unwrap_or_default()])
+        .output();
 }
 
 /// The title of a space's first versions, as History lists them: the seed
@@ -1767,8 +1835,8 @@ const SPACE_CREATED_TITLE: &str = "Space created";
 /// made then still start from it.
 const LEGACY_SEED_TITLE: &str = "instafy: init";
 
-fn git_stdout_trimmed(workspace_dir: &Path, args: &[&str]) -> Option<String> {
-    let output = run_git(workspace_dir, args)?;
+fn isolated_git_stdout_trimmed(repository: &IsolatedGit, args: &[&str]) -> Option<String> {
+    let output = run_isolated_git(repository, args)?;
     if !output.status.success() {
         return None;
     }
@@ -1776,16 +1844,22 @@ fn git_stdout_trimmed(workspace_dir: &Path, args: &[&str]) -> Option<String> {
     Some(text.trim().to_string())
 }
 
-/// A new space has only the Git service's seed commit. Ask for the tip
-/// and its parents together, without walking a long history on every turn.
+/// Whether the folder's `.instafy` repository holds a history of its own. One that is there and
+/// cannot be opened counts as holding one: what cannot be read must stay untouched.
 fn holds_canonical_history(workspace_dir: &Path) -> bool {
-    if !workspace_dir.join(".instafy").join(".git").exists() {
-        return false;
-    }
-    let Some(tip) = git_stdout_trimmed(workspace_dir, &["log", "-1", "--pretty=%P%x00%s%x00%ae"])
+    workspace_dir.join(".instafy").join(".git").exists()
+        && instafy_repository(workspace_dir)
+            .is_none_or(|repository| holds_history_of_its_own(&repository))
+}
+
+/// Whether `HEAD` is anything but the Git service's seed commit, which is all a new space has.
+/// Asks for the tip and its parents together, without walking a long history on every turn.
+fn holds_history_of_its_own(repository: &IsolatedGit) -> bool {
+    let Some(tip) =
+        isolated_git_stdout_trimmed(repository, &["log", "-1", "--pretty=%P%x00%s%x00%ae"])
     else {
         // A missing HEAD permits scaffolding. Unreadable history must stay untouched.
-        return git_has_head(workspace_dir);
+        return git_has_head(repository);
     };
     let mut fields = tip.split('\0');
     !matches!(
@@ -1796,31 +1870,77 @@ fn holds_canonical_history(workspace_dir: &Path) -> bool {
     )
 }
 
-fn git_has_head(workspace_dir: &Path) -> bool {
-    run_git(workspace_dir, &["rev-parse", "--verify", "HEAD"])
+fn git_has_head(repository: &IsolatedGit) -> bool {
+    run_isolated_git(repository, &["rev-parse", "--verify", "HEAD"])
         .map(|output| output.status.success())
         .unwrap_or(false)
 }
 
-fn ensure_git_identity(workspace_dir: &Path) {
-    let existing_name = run_git(workspace_dir, &["config", "--get", "user.name"])
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .unwrap_or_default();
-    if existing_name.trim().is_empty() {
-        let _ = run_git(workspace_dir, &["config", "user.name", "Instafy Studio"]);
-    }
-
-    let existing_email = run_git(workspace_dir, &["config", "--get", "user.email"])
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .unwrap_or_default();
-    if existing_email.trim().is_empty() {
-        let _ = run_git(
-            workspace_dir,
-            &["config", "user.email", "studio@instafy.dev"],
-        );
-    }
+/// The name and the email the scaffold's commit is made by: the ones the folder's `.instafy`
+/// repository holds, which this writes when it holds none. The identity of a person's home config
+/// is not read.
+fn ensure_git_identity(workspace_dir: &Path) -> (String, String) {
+    let identity = |key: &str, default: &str| {
+        let existing = pinned_git(workspace_dir)
+            .args(["config", "--get", key])
+            .output()
+            .ok()
+            .and_then(|output| String::from_utf8(output.stdout).ok())
+            .unwrap_or_default();
+        let existing = existing.strip_suffix('\n').unwrap_or(&existing);
+        if existing.trim().is_empty() {
+            let _ = pinned_git(workspace_dir)
+                .args(["config", key, default])
+                .output();
+            default.to_string()
+        } else {
+            existing.to_string()
+        }
+    };
+    (
+        identity("user.name", "Instafy Studio"),
+        identity("user.email", "studio@instafy.dev"),
+    )
 }
 
+/// The folder's `.instafy` repository, opened for the scaffold's own git
+/// ([`crate::git_env::isolated`]), which reads none of the repository's settings that could name
+/// a program; `None` when the folder has none or it cannot be read.
+fn instafy_repository(workspace_dir: &Path) -> Option<IsolatedGit> {
+    let git_dir = workspace_dir.join(".instafy").join(".git");
+    if !git_dir.exists() {
+        return None;
+    }
+    crate::git_env::isolated(&git_dir, workspace_dir)
+        .inspect_err(|error| {
+            tracing::warn!(
+                error = %format!("{error:#}"),
+                "the scaffold could not read the folder's repository"
+            );
+        })
+        .ok()
+}
+
+fn run_isolated_git(repository: &IsolatedGit, args: &[&str]) -> Option<std::process::Output> {
+    repository.command().args(args).output().ok()
+}
+
+/// `git` on the real git folder of the folder's `.instafy` repository, for its config
+/// ([`crate::git_env::pinned`]).
+fn pinned_git(workspace_dir: &Path) -> std::process::Command {
+    let mut command = crate::git_env::pinned();
+    command
+        .current_dir(workspace_dir)
+        .arg("--git-dir")
+        .arg(workspace_dir.join(".instafy").join(".git"))
+        .arg("--work-tree")
+        .arg(workspace_dir);
+    command
+}
+
+/// Test support: plain git in the folder's `.instafy` repository, for building a fixture and
+/// reading it back.
+#[cfg(test)]
 fn run_git(workspace_dir: &Path, args: &[&str]) -> Option<std::process::Output> {
     crate::git_env::git_command()
         .current_dir(workspace_dir)
@@ -1831,6 +1951,16 @@ fn run_git(workspace_dir: &Path, args: &[&str]) -> Option<std::process::Output> 
         .args(args)
         .output()
         .ok()
+}
+
+#[cfg(test)]
+fn git_stdout_trimmed(workspace_dir: &Path, args: &[&str]) -> Option<String> {
+    let output = run_git(workspace_dir, args)?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    Some(text.trim().to_string())
 }
 
 /// Test support: a `.instafy` repository in `workspace_dir` with one commit
@@ -3847,6 +3977,135 @@ mod tests {
         assert_eq!(test_checkout_status(folder), "", "nothing left unsaved");
     }
 
+    /// A folder in the place of a file of the scaffold is not added: `git add` would start a git
+    /// of its own in a nested repository there that the index lists as a submodule, and that git
+    /// runs the filter the nested repository's settings name. A nested repository the index does
+    /// not list and an ordinary folder stay out as well, and the files beside them are committed.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_in_the_place_of_a_scaffold_file_is_not_added() {
+        use crate::git_env::test_support::{
+            PLANTED_ATTRIBUTES, Planted, own_repository, plain_instafy_git, printed,
+            rewrite_for_a_second_look, write,
+        };
+        for listed in [true, false] {
+            let temp = tempdir().unwrap();
+            let planted = Planted::new(&temp.path().join("planted"));
+            let folder = temp.path().join("space");
+            fs::create_dir_all(folder.join(".instafy")).unwrap();
+            let git = |args: &[&str]| printed(plain_instafy_git(&folder).args(args));
+            git(&["init", "-q", "-b", "main"]);
+            write(&folder.join("README.md"), "# A new space\n");
+            git(&["add", "--", "README.md"]);
+            let nested = folder.join(AGENTS_SCRIPT_FILENAME);
+            own_repository(&nested, &[("in.txt", "inner\n")]);
+            planted.define_in(&nested.join(".git"));
+            write(&nested.join(".git/info/attributes"), PLANTED_ATTRIBUTES);
+            if listed {
+                git(&["add", "--", AGENTS_SCRIPT_FILENAME]);
+            }
+            printed(
+                plain_instafy_git(&folder)
+                    .env("GIT_AUTHOR_EMAIL", "service-runtime@instafy.dev")
+                    .args(["commit", "-q", "-m", SPACE_CREATED_TITLE]),
+            );
+            rewrite_for_a_second_look(&nested.join("in.txt"), "INNER\n");
+            write(
+                &folder.join(CLAUDE_DOC_FILENAME).join("notes.txt"),
+                "mine\n",
+            );
+            write(&folder.join(AGENTS_DOC_FILENAME), "managed\n");
+            if listed {
+                // The fixture bites: with a copy of the index, plain git's add looks inside.
+                let index = temp.path().join("index-as-before");
+                fs::copy(folder.join(".instafy/.git/index"), &index).unwrap();
+                printed(
+                    plain_instafy_git(&folder)
+                        .env("GIT_INDEX_FILE", &index)
+                        .args(["add", "-A", "--", AGENTS_SCRIPT_FILENAME]),
+                );
+                assert!(
+                    planted.ran().contains(&"clean".to_string()),
+                    "plain git's add looks inside the submodule: {:?}",
+                    planted.ran()
+                );
+            }
+            planted.forget();
+
+            maybe_commit_project_memory_scaffold(&folder, true);
+            assert_eq!(planted.ran(), Vec::<String>::new(), "listed: {listed}");
+            assert_eq!(
+                git(&["show", "--name-only", "--pretty=format:", "HEAD"]),
+                AGENTS_DOC_FILENAME,
+                "listed: {listed}"
+            );
+        }
+    }
+
+    /// The tip the scaffold looks at can be signed, and the repository's settings name the
+    /// program that checks a signature: it does not run, and the scaffold is committed. Plain
+    /// git, as it asked before, runs it.
+    #[cfg(unix)]
+    #[test]
+    fn a_signed_tip_is_read_without_the_program_that_checks_it() {
+        use crate::git_env::test_support::{Planted, plain_instafy_git, printed, write};
+        let temp = tempdir().unwrap();
+        let planted = Planted::new(&temp.path().join("planted"));
+        let folder = temp.path().join("space");
+        fs::create_dir_all(folder.join(".instafy")).unwrap();
+        let git = |args: &[&str]| printed(plain_instafy_git(&folder).args(args));
+        git(&["init", "-q", "-b", "main"]);
+        let tree = git(&["write-tree"]);
+        let person = "Instafy <service-runtime@instafy.dev> 1700000000 +0000";
+        let text = temp.path().join("signed-commit");
+        write(
+            &text,
+            format!(
+                "tree {tree}\nauthor {person}\ncommitter {person}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n not a signature\n -----END PGP SIGNATURE-----\n\n{SPACE_CREATED_TITLE}\n"
+            ),
+        );
+        let text = text.to_str().unwrap();
+        let commit = git(&["hash-object", "-t", "commit", "-w", "--", text]);
+        git(&["update-ref", "HEAD", &commit]);
+        // A hook's stand-in is a program of its own, which is what git takes for this setting.
+        let programs = temp.path().join("programs");
+        planted.hooks_in(&programs, &["gpg"]);
+        let program = programs.join("hooks").join("gpg");
+        git(&["config", "gpg.program", program.to_str().unwrap()]);
+        git(&["config", "log.showSignature", "true"]);
+        write(&folder.join(AGENTS_DOC_FILENAME), "managed\n");
+
+        git(&["log", "-1", "--pretty=%s"]);
+        assert_eq!(planted.ran(), ["hook-gpg"], "run as before");
+        planted.forget();
+        maybe_commit_project_memory_scaffold(&folder, true);
+        assert_eq!(planted.ran(), Vec::<String>::new());
+        assert!(
+            holds_canonical_history(&folder),
+            "the scaffold is committed"
+        );
+    }
+
+    /// A repository that is there and cannot be opened may hold a history, so a canonical checkout
+    /// with one gets no scaffold, and one with no repository does.
+    #[test]
+    fn a_repository_that_does_not_open_is_left_without_a_scaffold() {
+        let workspace = tempdir().unwrap();
+        let folder = workspace.path();
+        assert!(!holds_canonical_history(folder), "no repository");
+        commit_test_checkout(
+            folder,
+            SPACE_CREATED_TITLE,
+            "service-runtime@instafy.dev",
+            &[("README.md", "seed")],
+        );
+        assert!(!holds_canonical_history(folder));
+        fs::write(folder.join(".instafy/.git/config"), "[core\n").unwrap();
+        assert!(holds_canonical_history(folder));
+        ensure_project_memory_scaffold_in(folder, ScaffoldScope::Canonical);
+        assert!(!folder.join(AGENTS_DOC_FILENAME).exists());
+    }
+
     #[test]
     fn only_a_root_commit_with_the_seed_identity_allows_canonical_scaffolding() {
         for (title, email, seed) in [
@@ -3951,6 +4210,131 @@ mod tests {
                 );
             }
             assert_eq!(test_checkout_status(folder), "", "{seed_title}");
+        }
+    }
+
+    /// The scaffold's first commit is the one `git commit` made, on a seed repository and on one
+    /// with no commit yet: the same commit, by the repository's own identity, and the same lines
+    /// in the reflog as plain git leaves in a twin. It is built without `git commit`, by a git
+    /// that reads none of the repository's settings, so the hooks, the file monitor and the filter
+    /// a turn planted there do not run. The twin has the same filter and file monitor planted,
+    /// stand-ins that change nothing in what git writes, and plain git runs them.
+    #[cfg(unix)]
+    #[test]
+    fn the_scaffolds_commit_is_plain_gits_and_runs_nothing_the_repository_names() {
+        use crate::git_env::test_support::{Planted, plain_instafy_git, printed, write};
+        const DATE: &str = "1700000100 +0000";
+        const HOOKS: [&str; 6] = [
+            "pre-commit",
+            "prepare-commit-msg",
+            "commit-msg",
+            "post-commit",
+            "post-index-change",
+            "reference-transaction",
+        ];
+        for seeded in [true, false] {
+            let temp = tempdir().expect("temp");
+            let build = |name: &str| {
+                let folder = temp.path().join(name);
+                fs::create_dir_all(folder.join(".instafy")).expect("folder");
+                printed(plain_instafy_git(&folder).args(["init", "-q", "-b", "main"]));
+                if seeded {
+                    write(&folder.join("README.md"), "# A new space\n");
+                    printed(plain_instafy_git(&folder).args(["add", "--", "README.md"]));
+                    printed(
+                        plain_instafy_git(&folder)
+                            .env("GIT_AUTHOR_EMAIL", "service-runtime@instafy.dev")
+                            .args(["commit", "-q", "-m", SPACE_CREATED_TITLE]),
+                    );
+                }
+                let planted = Planted::new(&temp.path().join(format!("planted-{name}")));
+                let git_dir = folder.join(".instafy").join(".git");
+                planted.define_in(&git_dir);
+                write(&git_dir.join("info/attributes"), "* filter=planted\n");
+                (folder, planted)
+            };
+            let ((space, planted), (twin, planted_in_the_twin)) = (build("space"), build("twin"));
+            planted.hooks_in(&space.join(".instafy").join(".git"), &HOOKS);
+
+            TEST_SCAFFOLD_COMMIT_DATE.with(|date| date.set(Some(DATE)));
+            ensure_project_memory_scaffold(&space);
+            TEST_SCAFFOLD_COMMIT_DATE.with(|date| date.set(None));
+            assert_eq!(planted.ran(), Vec::<String>::new(), "seeded: {seeded}");
+
+            // The twin gets the same files, and the commit as the scaffold made it before: the
+            // identity written when the repository has none, each file added, and `git commit`.
+            let committed =
+                git_stdout_trimmed(&space, &["show", "--name-only", "--pretty=format:", "HEAD"])
+                    .expect("the scaffold's commit");
+            assert!(committed.lines().any(|path| path == AGENTS_DOC_FILENAME));
+            let as_before = |args: &[&str]| {
+                let mut git = plain_instafy_git(&twin);
+                for identity in [
+                    "AUTHOR_NAME",
+                    "AUTHOR_EMAIL",
+                    "COMMITTER_NAME",
+                    "COMMITTER_EMAIL",
+                ] {
+                    git.env_remove(format!("GIT_{identity}"));
+                }
+                printed(
+                    git.env("GIT_AUTHOR_DATE", DATE)
+                        .env("GIT_COMMITTER_DATE", DATE)
+                        .args(args),
+                )
+            };
+            as_before(&["config", "user.name", "Instafy Studio"]);
+            as_before(&["config", "user.email", "studio@instafy.dev"]);
+            for path in committed.lines().filter(|path| !path.is_empty()) {
+                fs::create_dir_all(twin.join(path).parent().expect("a folder")).expect("folder");
+                fs::copy(space.join(path), twin.join(path)).expect("a scaffold file");
+                as_before(&["add", "-A", "--", path]);
+            }
+            as_before(&["commit", "-q", "--no-gpg-sign", "-m", SPACE_CREATED_TITLE]);
+            assert!(
+                planted_in_the_twin.ran().contains(&"clean".to_string()),
+                "seeded: {seeded}: run as before, the commit runs what is planted: {:?}",
+                planted_in_the_twin.ran()
+            );
+
+            let read = |folder: &Path, args: &[&str]| {
+                printed(
+                    plain_instafy_git(folder)
+                        .args(["-c", "core.hooksPath=/dev/null"])
+                        .args(["-c", "core.fsmonitor=false"])
+                        .args(args),
+                )
+            };
+            for args in [
+                &["rev-parse", "HEAD"][..],
+                &["cat-file", "-p", "HEAD"][..],
+                &["symbolic-ref", "HEAD"][..],
+                &["ls-files", "--stage"][..],
+            ] {
+                assert_eq!(
+                    read(&space, args),
+                    read(&twin, args),
+                    "seeded: {seeded}: {args:?}"
+                );
+            }
+            let commit = read(&space, &["cat-file", "-p", "HEAD"]);
+            assert!(
+                commit.contains("\nauthor Instafy Studio <studio@instafy.dev> 1700000100 +0000\n"),
+                "{commit}"
+            );
+            assert_eq!(commit.contains("\nparent "), seeded, "{commit}");
+            for log in ["logs/HEAD", "logs/refs/heads/main"] {
+                let lines = |folder: &Path| {
+                    fs::read_to_string(folder.join(".instafy/.git").join(log)).expect("a reflog")
+                };
+                assert_eq!(lines(&space), lines(&twin), "seeded: {seeded}: {log}");
+                let last = if seeded {
+                    "\tcommit: Space created\n"
+                } else {
+                    "\tcommit (initial): Space created\n"
+                };
+                assert!(lines(&space).ends_with(last), "{}", lines(&space));
+            }
         }
     }
 

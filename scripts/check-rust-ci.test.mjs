@@ -352,6 +352,7 @@ test('all seven check and thirty-one test commands, their scheduling and working
 // filter, so a new module or top-level test runs in CI or is named here.
 const proxyIntegrationNotRunInCi = {
   code_mode_host_support: 'shared with proxy_retry_budget, whose whole run in CI covers its one test',
+  fixture_git: 'plain git for the fixtures, shared with proxy_retry_budget and run_instructions: it holds no test',
   codex_proxy_live_creates_file: 'a live probe: it needs RUN_LIVE_PROXY_TEST=1 and the Codex login of the machine',
   codex_proxy_live_browser_prompt_simulation: 'a live probe: it needs RUN_LIVE_BROWSER_SIM_TEST=1 and the Codex login of the machine',
   codex_proxy_live_browser_prompt_direct_codex_client_probe: 'a live probe: it needs RUN_LIVE_BROWSER_DIRECT_PROBE_TEST=1 and the Codex login of the machine',

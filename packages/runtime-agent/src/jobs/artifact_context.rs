@@ -666,7 +666,7 @@ mod tests {
             .unwrap();
         let (options, _) = lookup.split_once(" <one-path>`").unwrap();
         let git = |args: &[&str]| {
-            let result = std::process::Command::new("git")
+            let result = crate::git_env::git_command()
                 .current_dir(dir)
                 .args([
                     "-c",

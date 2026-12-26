@@ -67,6 +67,9 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+#[path = "support/fixture_git.rs"]
+mod fixture_git;
+
 const TEST_NAME: &str = "every_turn_reads_its_own_run_instructions";
 const CHILD: &str = "INSTAFY_RUN_INSTRUCTIONS_TEST_CHILD";
 /// Set to `1` to run every chain on the API-key transport.
@@ -1081,7 +1084,7 @@ async fn run_chains() -> Result<()> {
     fs::create_dir_all(&workspace)?;
     // Give the workspace its own repository so Codex's project-doc search stops there, as it
     // does in a real space.
-    let init = runtime_agent::git_env::git_command()
+    let init = fixture_git::git_command()
         .args(["init", "-q"])
         .current_dir(&workspace)
         .output()?;
