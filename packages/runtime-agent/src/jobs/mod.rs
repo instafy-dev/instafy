@@ -70,6 +70,7 @@ mod known_safe_command;
 pub(crate) mod research;
 pub mod routing_check;
 mod routing_evidence;
+mod routing_pre_observation;
 mod routing_recovery;
 mod save_report;
 mod scoped_worker_planning;
@@ -6312,7 +6313,8 @@ fn routing_pre_observation_command_for_workspace(
     workspace_dir: &Path,
     command: &str,
 ) -> Option<RoutingPreObservationCommand> {
-    let normalized = normalize_routing_pre_observation_command(command)?;
+    let normalized = normalize_routing_pre_observation_command(command)
+        .filter(|command| routing_pre_observation::fits_workspace(workspace_dir, command))?;
     if let Some(find_args) = routing_pre_observation_find_count_args(&normalized) {
         return Some(RoutingPreObservationCommand {
             display: normalized,
@@ -6382,9 +6384,8 @@ fn routing_pre_observation_direct_command_is_safe(command: &str) -> bool {
     };
 
     match (*command_name, rest) {
-        ("git", [subcommand, ..]) => routing_pre_observation_git_subcommand_is_safe(subcommand),
-        ("instafy", ["git", subcommand, ..]) => {
-            routing_pre_observation_git_subcommand_is_safe(subcommand)
+        ("git" | "ls", _) | ("instafy", ["git", ..]) => {
+            routing_pre_observation::accepted_words(&tokens).is_some()
         }
         ("instafy", ["automations", subcommand, rest @ ..]) => {
             routing_pre_observation_instafy_automations_subcommand_is_safe(subcommand, rest)
@@ -6396,7 +6397,7 @@ fn routing_pre_observation_direct_command_is_safe(command: &str) -> bool {
         ("instafy", ["agents", "status", group_id, "--json"]) => {
             Uuid::parse_str(group_id.trim()).is_ok()
         }
-        ("pwd", []) | ("ls", _) => true,
+        ("pwd", []) => true,
         _ => false,
     }
 }
@@ -6559,13 +6560,6 @@ fn unwrap_routing_pre_observation_shell_wrapper(command: &str) -> Option<&str> {
     None
 }
 
-fn routing_pre_observation_git_subcommand_is_safe(subcommand: &str) -> bool {
-    matches!(
-        subcommand,
-        "status" | "remote" | "branch" | "log" | "show" | "diff" | "rev-parse" | "ls-files"
-    )
-}
-
 fn routing_pre_observation_instafy_automations_subcommand_is_safe(
     subcommand: &str,
     args: &[&str],
@@ -6607,23 +6601,26 @@ async fn run_agent_routing_pre_observation(
     workspace_dir: &Path,
     job: &LeaseJob,
 ) -> Option<RoutingPreObservation> {
-    let mut observations = Vec::new();
+    let mut accepted = Vec::new();
     for raw_command in agent_routing_observation_commands(job) {
         let commands = routing_pre_observation_commands_for_workspace(workspace_dir, &raw_command);
         if commands.is_empty() {
             warn!(
                 job_id = %job.id,
                 command = %raw_command,
-                "skipping unsafe routing pre-observation command"
+                "skipping routing pre-observation: unsafe command"
             );
-            continue;
+            // The output of the others would count as all that was to be observed, so the main
+            // agent gets the whole list instead.
+            return None;
         }
+        accepted.extend(commands);
+    }
 
-        for command in commands {
-            observations.push(
-                run_single_agent_routing_pre_observation_command(workspace_dir, command).await,
-            );
-        }
+    let mut observations = Vec::new();
+    for command in accepted {
+        observations
+            .push(run_single_agent_routing_pre_observation_command(workspace_dir, command).await);
     }
 
     combine_routing_pre_observations(observations)
@@ -6638,7 +6635,9 @@ fn routing_pre_observation_commands_for_workspace(
     }
 
     split_safe_routing_pre_observation_chain(command)
-        .filter(|segments| segments.len() > 1)
+        .filter(|segments| {
+            (2..=routing_pre_observation::MAX_CHAINED_COMMANDS).contains(&segments.len())
+        })
         .map(|segments| {
             segments
                 .into_iter()
@@ -6673,6 +6672,16 @@ async fn run_single_agent_routing_pre_observation_command(
     workspace_dir: &Path,
     command: RoutingPreObservationCommand,
 ) -> RoutingPreObservation {
+    // The commands before it had time to run, and the folder may have changed since the check.
+    if !routing_pre_observation::fits_workspace(workspace_dir, &command.display) {
+        return RoutingPreObservation {
+            command: command.display,
+            exit_code: None,
+            timed_out: false,
+            output: "not run: the command no longer stays in the folder".to_string(),
+        };
+    }
+
     let mut process = Command::new(command.program.as_str());
     // An observation reads the workspace's own repository, never the one an inherited GIT_DIR or
     // GIT_INDEX_FILE names (crate::git_env).
@@ -6685,9 +6694,10 @@ async fn run_single_agent_routing_pre_observation_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let output_result = tokio::time::timeout(
+    let output_result = routing_pre_observation::output_within(
+        &mut process,
+        workspace_dir,
         std::time::Duration::from_secs(ROUTING_PRE_OBSERVATION_TIMEOUT_SECS),
-        process.output(),
     )
     .await;
 
