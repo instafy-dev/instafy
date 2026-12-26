@@ -73,6 +73,19 @@ describe("ChatTypingRows", () => {
     renderAssistantAvatar: () => <span data-testid="assistant-avatar" />,
   };
 
+  it("uses the freed draft space only until the sent message arrives", async () => {
+    const render = (padding: string, sendingMessage: boolean, id = "previous") => act(async () => {
+      root.render(<ChatTypingRows {...soloStatusProps} isAssistantTyping={false} sendingMessage={sendingMessage}
+        composerPadding={padding} latestDisplayedMessageId={id} />);
+    });
+    const sending = () => container.querySelector<HTMLElement>('[data-testid="chat-message-sending"]')!;
+    await render("186px", false);
+    await render("78px", true);
+    expect(sending().style.height).toBe("calc(108px - 0.625rem)");
+    await render("78px", true, "sent");
+    expect(sending().style.height).toBe("");
+  });
+
   it("shows a single send status until the assistant takes over", async () => {
     const sending = () => container.querySelector('[data-testid="chat-message-sending"]');
     const typing = () => container.querySelector('[data-testid="assistant-typing-indicator"]');

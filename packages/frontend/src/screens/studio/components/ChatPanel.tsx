@@ -6404,6 +6404,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     voiceInputListening,
   });
 
+  // A cleared desktop draft can shrink without changing the controls.
+  // Include its new height in the pin that reveals the sent message.
+  useLayoutEffect(() => {
+    if (showingSend) syncComposerOverlap();
+  }, [showingSend, syncComposerOverlap, transcriptTailKey]);
+
   const gettingStartedTopAnchoredRef = useRef(false);
   const gettingStartedTopAnchorActive =
     shouldShowGettingStarted && !gettingStartedCollapsed && (compactBrowserViewport || touchLikeInput);
@@ -7498,6 +7504,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               renderAssistantAvatar={renderAssistantAvatar}
             />
             <ChatTypingRows
+              composerPadding={chatScrollPaddingBottom}
               identityLayout={chatTranscriptIdentityLayout}
               peerTypingLabel={peerTypingLabel}
               sendingMessage={showingSend && !uploadingImages &&
