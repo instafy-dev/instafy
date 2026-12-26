@@ -35,6 +35,19 @@ impl GitStatusEntry {
         }
     }
 
+    // Only for inferred dependency receipts. The full status, including
+    // mtime, still matters to restoration and write guards.
+    pub(super) fn same_dependency_contents(&self, before: &Self) -> bool {
+        fn full_key(entry: &GitStatusEntry) -> Option<&str> {
+            // file:<mtime>:<length>:<hash>. Large files use a partial sample.
+            let file = entry.fingerprint.as_deref()?.strip_prefix("file:")?;
+            let (_, key) = file.split_once(':')?;
+            let (len, _) = key.split_once(':')?;
+            (len.parse::<u64>().ok()? <= FULL_FINGERPRINT_MAX_BYTES).then_some(key)
+        }
+        self.code == before.code && full_key(self).is_some_and(|key| full_key(before) == Some(key))
+    }
+
     // A changed sampling budget, including on resume, is not evidence that
     // this turn edited the file. Compare the detail common to both samples.
     // Keep exact equality for operations such as restoring read-only pages.
@@ -353,6 +366,26 @@ mod tests {
         run_git(repo, &["config", "user.name", "Instafy Test"])?;
         run_git(repo, &["config", "user.email", "test@instafy.dev"])?;
         Ok(())
+    }
+
+    #[test]
+    fn only_a_full_dependency_fingerprint_can_ignore_a_new_timestamp() {
+        let entry = |key| GitStatusEntry::new("??", Some(String::from(key)));
+        let file = entry("file:100:42:aa");
+        assert!(file.same_dependency_contents(&entry("file:101:42:aa")));
+        for other in [
+            entry("file:100:42:bb"),
+            entry("file:101:43:aa"),
+            entry("file-meta:101:42"),
+            entry("link:101:42:aa"),
+            GitStatusEntry::new("??", None),
+            GitStatusEntry::new(" M", Some("file:101:42:aa".into())),
+        ] {
+            assert!(!file.same_dependency_contents(&other));
+        }
+        assert!(
+            !entry("file:100:1048577:aa").same_dependency_contents(&entry("file:101:1048577:aa"))
+        );
     }
 
     #[test]
