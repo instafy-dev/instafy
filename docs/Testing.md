@@ -1130,9 +1130,10 @@ reason. The rules:
   `paths` lists the exact files Trivy reports the finding in, without
   wildcards, so the same package anywhere else in an image still fails the
   scan. `expired_at` is a date. `statement` gives the reason and the tracking
-  issue. The file holds the `vulnerabilities` list and nothing else. Trivy
-  ignores a key it does not know, so a misspelt `paths` would cover every file
-  and a misspelt `expired_at` would never expire.
+  issue. That is an issue of its own, not "Nightly image scan failing", which the
+  nightly scan closes as soon as it passes. The file holds the `vulnerabilities`
+  list and nothing else. Trivy ignores a key it does not know, so a misspelt
+  `paths` would cover every file and a misspelt `expired_at` would never expire.
 - **Expiry.** Trivy itself stops honouring an entry when its `expired_at` date
   begins (00:00 UTC). From then on the nightly scan and the publishers fail on
   the finding again, until it is fixed or a new pull request decides again.
