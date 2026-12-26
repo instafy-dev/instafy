@@ -2,10 +2,6 @@ packages:
   - packages/*
 
 allowBuilds:
-  # Its install script only downloads the native binary that pnpm has already
-  # installed, and needs the npm package "tar" for it (see the tar overrides).
-  # Tailwind 4.1.15 dropped the script: delete this line and its override then.
-  '@tailwindcss/oxide': false
   electron: true
   esbuild: true
   protobufjs: true
@@ -35,13 +31,12 @@ overrides:
   #   tar 8 kept. Drop these two at @capacitor/cli 8.7.1 and electron-builder 27.
   # - node-gyp 12 pipes a stream into tar; 13.2 is written for tar 8. Drop it once
   #   @electron/rebuild asks for node-gyp 13 itself (4.2.1 does not).
-  # - supabase and @tailwindcss/oxide pipe a stream into tar in their install
-  #   scripts. The first is patched, the second does not run (see the top).
+  # - supabase pipes a stream into tar in its install script, and is patched
+  #   to use the system's tar instead (see the top).
   '@capacitor/cli>tar': '^8.1.10'
   'app-builder-lib>tar': '^8.1.10'
   '@electron/rebuild>node-gyp': '^13.2.0'
   'supabase>tar': '-'
-  '@tailwindcss/oxide>tar': '-'
   # js-yaml merge-key DoS (#162, #244, #247, #273, #298) — reaches the desktop
   # main process through electron-updater, which parses our own latest-mac.yml.
   'js-yaml@>=4.0.0 <4.3.2': '^4.3.2'

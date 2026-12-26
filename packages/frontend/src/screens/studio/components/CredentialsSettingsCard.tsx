@@ -254,7 +254,7 @@ function resolveCredentialProviderId(
 
 const AI_MODE_ERROR_MAX_CHARS = 150;
 const AI_MANAGER_ROW_CLASS_NAME =
-  "rounded-none border-0 px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-900/45";
+  "!rounded-none border-0 px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-900/45";
 const AI_MANAGER_ICON_CLASS_NAME =
   "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-600 dark:bg-slate-900 dark:text-slate-300";
 // A page's name inside a sentence, pressed like a link, as on Secrets. It keeps

@@ -44,6 +44,7 @@ const REQUIRED_BROWSER_UI_SPECS = [
   "conversation-notification-read.spec.ts",
   "conversation-surfaces.spec.ts",
   "composer-panels.spec.ts",
+  "corner-radius.spec.ts",
   "suggestion-browser-menus.spec.ts",
   "queue-composer.spec.ts",
   "login-keyboard.spec.ts",
