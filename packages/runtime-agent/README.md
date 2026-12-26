@@ -237,7 +237,9 @@ folded words each. Keep declarations in the first 4 KiB.
 
 A GitHub folder import requires the whole bundle. Only an explicit `SKILL.md` link may fall
 back to the file alone. Disabled imports stay off even if a runtime pack shares their name.
-Turn a skill back on to keep the local copy. Explicit `--overwrite` replaces its folder.
+Turn a skill back on to keep the local copy. `/skills update` and `--overwrite` replace its folder
+and keep the old one in `.instafy/replaced-skills`, at most until the next time. A runtime from
+before `/skills update` deletes the old folder on `--overwrite` and refuses the new command.
 
 The optional offline tests check imports and skill hints on direct writes and restored chats.
 Set `INSTAFY_SKILL_PACKS_DIR` to an installed pack directory containing `interactive-map/`

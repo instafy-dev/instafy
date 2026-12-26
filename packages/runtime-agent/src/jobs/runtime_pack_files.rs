@@ -13,8 +13,8 @@
 //! - The runtime writes a path only while it owns it: the file is missing, or its content's
 //!   sha256 is the one the block recorded when the runtime last wrote it, or it is a `SKILL.md`
 //!   whose [`SKILL_MARKER_PREFIX`] line still names the sha256 of the rest of the file (so an
-//!   unchanged copy is upgraded in a folder without git too), or it is a launcher that still
-//!   carries [`LAUNCHER_MARKER`] on its second line. A file someone edited, a full copy
+//!   unchanged copy is upgraded in a folder without git too), or it is an intact launcher
+//!   (see [`has_intact_launcher`]). A file someone edited, a full copy
 //!   of the pack imported with `/skills import`, or a path the repository tracks is left alone
 //!   (and drops out of the block, so its changes are saved like any other work).
 //! - Writes never follow a symlink ([`WorkspaceDir`]).
@@ -39,8 +39,8 @@ const LAUNCHER_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/assets/skill-pack-space/launcher.mjs"
 ));
-/// The second line of every launcher the runtime writes.
-pub(crate) const LAUNCHER_MARKER: &str = "// instafy:managed-launcher";
+const LEGACY_LAUNCHER_MARKER: &str = "// instafy:managed-launcher";
+const LAUNCHER_PREFIX: &str = "// instafy:managed-launcher sha256:";
 /// The line the runtime writes after the space note of every pack `SKILL.md`, followed by the
 /// sha256 of the file without this line and [`SKILL_MARKER_SUFFIX`]: a copy nobody changed proves
 /// itself, with or without git.
@@ -128,15 +128,19 @@ pub(crate) fn space_skill_with_commands(
 /// Whether `bytes` is a pack `SKILL.md` the runtime wrote and nobody changed since: its marker
 /// line names the sha256 of the file without that line.
 fn has_intact_skill_marker(bytes: &[u8]) -> bool {
+    has_intact_marker(bytes, SKILL_MARKER_PREFIX, SKILL_MARKER_SUFFIX)
+}
+
+fn has_intact_marker(bytes: &[u8], prefix: &str, suffix: &str) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
     };
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
-        if let Some(rest) = line.strip_prefix(SKILL_MARKER_PREFIX) {
+        if let Some(rest) = line.strip_prefix(prefix) {
             let Some(hash) = rest
                 .strip_suffix('\n')
-                .and_then(|rest| rest.strip_suffix(SKILL_MARKER_SUFFIX))
+                .and_then(|rest| rest.strip_suffix(suffix))
             else {
                 return false;
             };
@@ -163,6 +167,13 @@ fn frontmatter_end(text: &str) -> Option<usize> {
 
 /// The launcher for a pack command, its values written as JSON strings.
 pub(crate) fn launcher(name: &str, entry: &str) -> String {
+    let template = launcher_template(name, entry);
+    let unmarked = template.replacen(&format!("{LEGACY_LAUNCHER_MARKER}\n"), "", 1);
+    let marker = format!("{LAUNCHER_PREFIX}{}", sha256_hex(unmarked.as_bytes()));
+    template.replacen(LEGACY_LAUNCHER_MARKER, &marker, 1)
+}
+
+fn launcher_template(name: &str, entry: &str) -> String {
     let quote = |value: &str| serde_json::to_string(value).expect("a string serializes");
     LAUNCHER_TEMPLATE
         .replace("{{name}}", &quote(name))
@@ -467,8 +478,21 @@ fn current(workspace: &WorkspaceDir, path: &str) -> Current {
     }
 }
 
-fn has_launcher_marker(bytes: &[u8]) -> bool {
-    String::from_utf8_lossy(bytes).lines().nth(1) == Some(LAUNCHER_MARKER)
+fn has_intact_launcher(path: &str, bytes: &[u8]) -> bool {
+    if has_intact_marker(bytes, LAUNCHER_PREFIX, "") {
+        return true;
+    }
+    // Older launchers had only a comment. Without a recorded hash we can
+    // reconstruct the default launcher from its path. Never trust constants
+    // read back from the script itself, since the user may have edited them.
+    let Some((name, entry)) = path
+        .strip_prefix(SKILLS_ROOT)
+        .and_then(|path| path.strip_prefix('/'))
+        .and_then(|path| path.split_once('/'))
+    else {
+        return false;
+    };
+    launcher_template(name, entry).as_bytes() == bytes
 }
 
 /// Brings the space's copies of the runtime's skill packs up to date (see the module docs).
@@ -511,7 +535,7 @@ pub(crate) fn keep_current(
             Current::File(bytes) => {
                 bytes == file.content
                     || recorded.get(&file.path) == Some(&sha256_hex(&bytes))
-                    || (file.launcher && has_launcher_marker(&bytes))
+                    || (file.launcher && has_intact_launcher(&file.path, &bytes))
                     || (!file.launcher && has_intact_skill_marker(&bytes))
             }
             Current::Other => false,
@@ -595,7 +619,11 @@ pub(crate) fn is_runtime_provided_skill_dir(workspace_dir: &Path, skill_dir: &st
     let Ok(workspace) = WorkspaceDir::open(workspace_dir) else {
         return false;
     };
-    let recorded = git_links(workspace_dir)
+    let links = git_links(workspace_dir);
+    if !tracked(workspace_dir, &links, &[skill_dir]).is_empty() {
+        return false;
+    }
+    let recorded = links
         .into_iter()
         .next()
         .map(|link| {
@@ -613,7 +641,7 @@ pub(crate) fn is_runtime_provided_skill_dir(workspace_dir: &Path, skill_dir: &st
         matches!(current(&workspace, path), Current::File(bytes)
             if recorded.get(path) == Some(&sha256_hex(&bytes))
                 || has_intact_skill_marker(&bytes)
-                || has_launcher_marker(&bytes))
+                || has_intact_launcher(path, &bytes))
     })
 }
 
@@ -766,7 +794,17 @@ mod tests {
         assert!(skill.contains("its launcher `scripts/run.mjs`"));
         let launcher_path = workspace.path().join(".agents/skills/demo/scripts/run.mjs");
         let launcher = fs::read_to_string(&launcher_path).unwrap();
-        assert_eq!(launcher.lines().nth(1), Some(LAUNCHER_MARKER));
+        assert!(
+            launcher
+                .lines()
+                .nth(1)
+                .unwrap()
+                .starts_with(LAUNCHER_PREFIX)
+        );
+        assert!(has_intact_launcher(
+            ".agents/skills/demo/scripts/run.mjs",
+            launcher.as_bytes()
+        ));
         assert!(launcher.contains("const PACK = \"demo\";"));
         assert!(launcher.contains("const ENTRY = \"scripts/run.mjs\";"));
         #[cfg(unix)]
@@ -959,6 +997,85 @@ mod tests {
             &["status", "--porcelain", "--untracked-files=all"],
         );
         assert!(status.contains(".agents/skills/docs/SKILL.md"), "{status}");
+    }
+
+    #[test]
+    fn unrecorded_launchers_must_match_their_checksum_or_the_original_template() {
+        let path = ".agents/skills/demo/scripts/run.mjs";
+        let old = launcher_template("demo", "scripts/run.mjs");
+        let current = launcher("demo", "scripts/run.mjs");
+        for text in [old, current] {
+            assert!(has_intact_launcher(path, text.as_bytes()));
+            for edited in [
+                format!("{text}// edited\n"),
+                text.replace("scripts/run.mjs", "scripts/local.mjs"),
+                text.replace("demo", "other"),
+            ] {
+                assert!(!has_intact_launcher(path, edited.as_bytes()));
+            }
+        }
+        // A checksummed launcher can move to a new entry as the pack upgrades.
+        let previous = launcher("demo", "scripts/old.mjs");
+        assert!(has_intact_launcher(path, previous.as_bytes()));
+    }
+
+    #[test]
+    fn tracked_runtime_copies_are_not_replaceable_by_an_import() {
+        let packs_root = tempfile::tempdir().unwrap();
+        let demo = pack(packs_root.path(), "demo", true);
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        let link = canonical_checkout(&root);
+        keep_current(&root, &[demo], NODE);
+        let folder = ".agents/skills/demo";
+        assert!(is_runtime_provided_skill_dir(&root, folder));
+        git_with(
+            &root,
+            &link,
+            &["add", "-f", ".agents/skills/demo/scripts/run.mjs"],
+        );
+        assert!(!is_runtime_provided_skill_dir(&root, folder));
+    }
+
+    #[test]
+    fn launcher_edits_survive_refresh_and_require_explicit_replacement() {
+        let packs_root = tempfile::tempdir().unwrap();
+        let demo = pack(packs_root.path(), "demo", true);
+        let folder = ".agents/skills/demo";
+        for git in [false, true] {
+            let workspace = tempfile::tempdir().unwrap();
+            let root = workspace.path().canonicalize().unwrap();
+            let link = git.then(|| canonical_checkout(&root));
+            let refresh = || keep_current(&root, std::slice::from_ref(&demo), NODE);
+            refresh();
+            assert!(is_runtime_provided_skill_dir(&root, folder));
+            let path = root.join(folder).join("scripts/run.mjs");
+            let edited = format!(
+                "{}\n// keep my change\n",
+                fs::read_to_string(&path).unwrap()
+            );
+            fs::write(&path, &edited).unwrap();
+
+            let replaceable = is_runtime_provided_skill_dir(&root, folder);
+            refresh();
+            assert!(
+                !replaceable,
+                "a full import would discard the edited launcher"
+            );
+            assert!(fs::read_to_string(&path).unwrap() == edited);
+            assert!(!is_runtime_provided_skill_dir(&root, folder));
+            if let Some(link) = link {
+                let status = git_with(
+                    &root,
+                    &link,
+                    &["status", "--porcelain", "--untracked-files=all"],
+                );
+                assert!(
+                    status.contains(".agents/skills/demo/scripts/run.mjs"),
+                    "{status}"
+                );
+            }
+        }
     }
 
     #[test]
