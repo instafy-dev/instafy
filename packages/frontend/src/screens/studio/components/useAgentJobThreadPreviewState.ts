@@ -43,10 +43,12 @@ import { isAutomaticRetryPending, readEarlierAttempts, readPendingRetry } from "
 import type { EarlierAttemptDetails } from "./AgentJobThreadPreviewLayout";
 import {
   hasFailedRunMetadata,
+  resolveLinkedRunPrompt,
   resolveRunFailurePresentation,
   resolveRunFailureRetrySource,
   turnEngineStartingLine,
 } from "../../../conversations/runFailurePresentation";
+import { wasRunStartedByPromptSentFromThisPage } from "../../../conversations/sentPromptRegistry";
 import { isInProgressRunStale, isQueuedRunStale } from "../../../conversations/runLiveness";
 import { earlierTurnWaitingLine } from "../../../conversations/messageTurns";
 import { readTurnReplyDraft } from "../../../conversations/replyDrafts";
@@ -374,6 +376,10 @@ export function useAgentJobThreadPreviewState({
       if (candidate.id === message.id) {
         return false;
       }
+      // Details can collapse several updates into one step. Earlier messages
+      // from the same job still belong to this row and leave its sweep running.
+      const candidateJobId = candidate.role === "assistant" ? extractAgentJobId(candidate) : null;
+      if (candidateJobId && turnJobIds.includes(candidateJobId)) return false;
       return shouldDisplayChatMessage(candidate);
     };
 
@@ -400,7 +406,7 @@ export function useAgentJobThreadPreviewState({
           : Number.NEGATIVE_INFINITY;
       return candidateTimestamp > messageTimestamp;
     });
-  }, [activeConversation?.messages, message.id, message.timestamp]);
+  }, [activeConversation?.messages, message.id, message.timestamp, turnJobIds]);
 
   const runStatus = useMemo(
     () =>
@@ -689,7 +695,7 @@ export function useAgentJobThreadPreviewState({
   // while a turn of theirs waits, as the typing row reads them (ChatPanel), so
   // the turn's line and that row say the same word.
   const { workspaceStarting, waitingTurnSignIns } = useContext(ChatRuntimeActivityContext);
-  const owningConversationMessages = owningConversation?.messages;
+  const owningConversationMessages = turnStarting ? owningConversation?.messages : undefined;
   const turnEngineOwnerOf = useRunFailureRetry()?.turnEngineOwnerOf;
   const turnRun = useMemo(
     () =>
@@ -759,7 +765,17 @@ export function useAgentJobThreadPreviewState({
     const loaded = summarizeTurnActivity(threadMessages, options);
     // Keep the setup visible between steps once the turn takes over from the typing row.
     if (loaded.live === THINKING_LINE) {
-      const setupLabel = skillSetupProgress(runMessages);
+      // Set up again has no import receipt. Only the prompt that started this
+      // run can stand in for it, even when another message arrived nearby.
+      const first = runMessages[0];
+      const prompt = first && owningConversationMessages?.length
+        ? resolveLinkedRunPrompt(
+            owningConversationMessages,
+            { ...first, promptId: first.promptId ?? turnRun?.promptId },
+            wasRunStartedByPromptSentFromThisPage,
+          )
+        : null;
+      const setupLabel = skillSetupProgress(prompt ? [prompt, ...runMessages] : runMessages);
       if (setupLabel) return { ...loaded, live: setupLabel };
     }
     if (!recordedSteps || (activityPhase !== "completed" && activityPhase !== "cancelled")) {
@@ -776,12 +792,14 @@ export function useAgentJobThreadPreviewState({
     detailUpdates,
     handBackPending,
     jobId,
+    owningConversationMessages,
     recordedSteps,
     runMessages,
     startingLine,
     startsAgain,
     threadMessages,
     turnJobIds,
+    turnRun?.promptId,
     workspaceStarting,
   ]);
   // A browser step that ended the run on its approval lane (the person said
