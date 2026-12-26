@@ -1,6 +1,12 @@
-use axum::http::StatusCode;
+use std::convert::Infallible;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{header::AUTHORIZATION, Request, StatusCode};
 use axum::Router;
 use serde_json::{json, Value as JsonValue};
+use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::config::{AppConfig, PgPool};
@@ -125,6 +131,8 @@ async fn a_sign_in_that_cannot_be_read_makes_no_profile() -> anyhow::Result<()> 
         .await
         .expect_err("a profile without the name");
     assert!(refused.to_string().starts_with("500"), "{refused}");
+    // The error's own text says only which column it was.
+    assert!(refused.to_string().contains("recursion limit"), "{refused}");
 
     // The person can still save one.
     let chosen = json!({"displayName": "Alex", "avatarUrl": null, "bio": null});
@@ -280,5 +288,36 @@ async fn a_profile_that_is_too_large_is_refused_as_such() -> anyhow::Result<()> 
     let path = "/me/profile".to_string();
     let (status, body) = call_router(&app, Some(&token), "PUT", path, Some(profile)).await?;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_person_who_keeps_saving_is_refused_before_the_body_is_read() -> anyhow::Result<()> {
+    let config = config();
+    let person = sign_in(&config, &Uuid::new_v4())?;
+    let teammate = sign_in(&config, &Uuid::new_v4())?;
+    let app = app_without_a_database(config);
+    // The answer to a save, and whether the server read its body. The body is
+    // no profile, so that a save that is let through needs no database.
+    let save = |token: String| {
+        let app = app.clone();
+        async move {
+            let read = Arc::new(AtomicBool::new(false));
+            let reading = read.clone();
+            let body = Body::from_stream(futures_util::stream::once(async move {
+                reading.store(true, Ordering::SeqCst);
+                Ok::<_, Infallible>("not a profile")
+            }));
+            let request = Request::put("/me/profile").header(AUTHORIZATION, token);
+            let response = app.oneshot(request.body(body)?).await?;
+            anyhow::Ok((response.status(), read.load(Ordering::SeqCst)))
+        }
+    };
+    for _ in 0..super::PROFILE_SAVES_PER_MINUTE {
+        assert_eq!(save(person.clone()).await?, (StatusCode::BAD_REQUEST, true));
+    }
+    assert_eq!(save(person).await?, (StatusCode::TOO_MANY_REQUESTS, false));
+    // The limit is each person's own.
+    assert_eq!(save(teammate).await?, (StatusCode::BAD_REQUEST, true));
     Ok(())
 }
