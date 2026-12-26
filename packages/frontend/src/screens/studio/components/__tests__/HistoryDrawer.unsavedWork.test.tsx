@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   fetchHistory: vi.fn(),
   fetchStatus: vi.fn(),
   revertCommit: vi.fn(),
+  revertPaths: vi.fn(),
+  runtime: vi.fn(),
   syncToRemote: vi.fn(),
   fetchRecovery: vi.fn(),
   restoreRecovery: vi.fn(),
@@ -30,6 +32,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../../../projects/useProject", () => ({
   useProject: () => mocks.project,
 }));
+vi.mock("../../../../runtime/RuntimeStateProvider", () => ({ useOptionalRuntimeState: mocks.runtime }));
 vi.mock("../../../../providers/AuthProvider", () => ({
   useAuth: () => ({ user: { id: "user-1" } }),
 }));
@@ -55,6 +58,7 @@ vi.mock("../../../../sdk/instafy", () => ({
         fetchHistory: mocks.fetchHistory,
         fetchStatus: mocks.fetchStatus,
         revertCommit: mocks.revertCommit,
+        revertPaths: mocks.revertPaths,
         syncToRemote: mocks.syncToRemote,
         fetchRecovery: mocks.fetchRecovery,
         restoreRecovery: mocks.restoreRecovery,
@@ -79,6 +83,18 @@ import { NO_UNSAVED_WORK_COPY } from "../versioningCopy";
 
 const HEAD = "e".repeat(40);
 const NEW_HEAD = "f".repeat(40);
+const folder = {
+  runtimeId: "worker", status: "ready", health: "online", isLocal: false,
+  origin: { originId: "folder", status: "online", leaseId: "lease-1" },
+};
+const follow = (saved: string) => ({
+  projectId: "project-1", originId: "folder", runtimeId: "worker", paths: [], saved,
+  routing: "default", leaseConflictRetryDelayMs: 1500,
+});
+const restored = {
+  ok: true, rev: NEW_HEAD, baseRev: HEAD, committed: true, notRestored: [], refDeleted: true,
+  originId: "origin-1", originMode: "hosted",
+};
 const RECOVERY = "refs/instafy/recovery/11111111-2222-3333-4444-555555555555/run-1";
 const CONFLICT = "refs/instafy/recovery/11111111-2222-3333-4444-555555555555/run-2";
 /** Unsaved edits a restore keeps: part of them can never be saved here. */
@@ -182,6 +198,7 @@ describe("HistoryDrawer: Unsaved work", () => {
     mocks.fetchHistory.mockResolvedValue(historyPage());
     mocks.fetchStatus.mockResolvedValue({ supported: true, dirtyCount: 0, dirtyPaths: [], pathGroups: [] });
     mocks.fetchRecovery.mockResolvedValue(list([recoveryEntry(RECOVERY)]));
+    mocks.revertPaths.mockResolvedValue(null);
     mocks.probe.mockResolvedValue(null);
     resetUnsavedWorkStoreForTests();
     window.localStorage.clear();
@@ -379,17 +396,13 @@ describe("HistoryDrawer: Unsaved work", () => {
     });
   });
 
-  it("restores on top of the newest saved version and drops the entry", async () => {
-    mocks.restoreRecovery.mockResolvedValue({
-      ok: true,
-      rev: NEW_HEAD,
-      baseRev: HEAD,
-      committed: true,
-      notRestored: [".env"],
-      refDeleted: true,
-      originId: "origin-1",
-      originMode: "hosted",
-    });
+  it("restores and drops the entry before a blocked folder refresh adds its warning", async () => {
+    mocks.runtime.mockReturnValue({ runtimeStatuses: [folder] });
+    mocks.restoreRecovery.mockResolvedValue({ ...restored, notRestored: [".env"] });
+    let finish!: () => void;
+    mocks.revertPaths.mockReturnValue(new Promise(resolve => {
+      finish = () => resolve({ ok: true, originId: "folder", moved: false });
+    }));
     mocks.fetchRecovery.mockResolvedValueOnce(list([recoveryEntry(RECOVERY)])).mockResolvedValue(list([]));
     await render();
     await press(row(container, RECOVERY), "unsaved-work-restore");
@@ -402,11 +415,53 @@ describe("HistoryDrawer: Unsaved work", () => {
       keep: null,
       leaseConflictRetryDelayMs: 1500,
     });
-    expect(q(container, "history-status")?.textContent).toBe(
-      "Restored as a new version. Not restored: .env. Secret and ignored files stay out of the space.",
-    );
+    const notice = "Restored as a new version. Not restored: .env. Secret and ignored files stay out of the space.";
+    expect(q(container, "history-status")?.textContent).toBe(notice);
     expect(container.querySelector('[data-testid="unsaved-work-entry"]')).toBeNull();
+    expect(mocks.revertPaths).toHaveBeenCalledExactlyOnceWith(follow(NEW_HEAD));
+    await act(async () => finish());
+    expect(q(container, "history-status")?.textContent).toBe(
+      notice + " The machine couldn’t update its files. Check for unsaved changes.",
+    );
+    expect(mocks.restoreRecovery).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    ["no eligible machine", [], restored],
+    ["no change", [folder], { ...restored, committed: false }],
+    ["unknown commit", [folder], { ...restored, committed: null }],
+    ["different origin", [folder], { ...restored, originId: "other" }],
+  ] as const)("does not refresh the folder after Restore with %s", async (_, runtimeStatuses, result) => {
+    mocks.runtime.mockReturnValue({ runtimeStatuses });
+    mocks.restoreRecovery.mockResolvedValue(result);
+    await render();
+    await press(row(container, RECOVERY), "unsaved-work-restore");
+    expect(mocks.restoreRecovery).toHaveBeenCalledOnce();
+    expect(mocks.revertPaths).not.toHaveBeenCalled();
+  });
+
+  it.each(["worker", "lease", "lease before head_moved retry"])(
+    "does not redirect a pending restore to a new %s", async change => {
+      mocks.runtime.mockReturnValue({ runtimeStatuses: [folder] });
+      const retry = change === "lease before head_moved retry";
+      const moved = { ok: false, error: originError(409, "head_moved", { head: "8".repeat(40) }) };
+      let finish!: () => void;
+      mocks.restoreRecovery.mockReturnValueOnce(new Promise(resolve => {
+        finish = () => resolve(retry ? moved : restored);
+      })).mockResolvedValueOnce(restored);
+      await render();
+      await press(row(container, RECOVERY), "unsaved-work-restore");
+      expect(mocks.restoreRecovery).toHaveBeenCalledOnce();
+      const next = change === "worker" ? { ...folder, runtimeId: "next" }
+        : { ...folder, origin: { ...folder.origin, leaseId: "lease-2" } };
+      mocks.runtime.mockReturnValue({ runtimeStatuses: [next] });
+      await render();
+      await act(async () => finish());
+      expect(mocks.restoreRecovery).toHaveBeenCalledTimes(retry ? 2 : 1);
+      expect(q(container, "history-status")?.textContent).toBe("Restored as a new version.");
+      expect(mocks.revertPaths).not.toHaveBeenCalled();
+    },
+  );
 
   it("keeps a restored entry whose ref stays with a Restored badge", async () => {
     mocks.fetchRecovery.mockResolvedValue(list([recoveryEntry(KEPT, { kind: "unsaved" })]));
@@ -605,6 +660,8 @@ describe("HistoryDrawer: Unsaved work", () => {
   });
 
   it("asks per file after a restore conflict and restores the rest with a keep list", async () => {
+    mocks.runtime.mockReturnValue({ runtimeStatuses: [folder] });
+    mocks.revertPaths.mockResolvedValue({ ok: true, originId: "folder", moved: true });
     mocks.restoreRecovery
       .mockResolvedValueOnce({
         ok: false,
@@ -635,8 +692,8 @@ describe("HistoryDrawer: Unsaved work", () => {
       originMode: "hosted",
     });
     mocks.saveChanges
-      .mockResolvedValueOnce({ ok: true, rev: "1".repeat(40), committed: true, conflicted: [], rejected: [], saved: ["src/a.ts"] })
-      .mockResolvedValueOnce({ ok: true, rev: "d".repeat(40), committed: true, conflicted: [], rejected: [], saved: ["src/gone.ts"] });
+      .mockResolvedValueOnce({ ok: true, originId: "origin-1", rev: "1".repeat(40), committed: true, conflicted: [], rejected: [], saved: ["src/a.ts"] })
+      .mockResolvedValueOnce({ ok: true, originId: "origin-1", rev: "d".repeat(40), committed: true, conflicted: [], rejected: [], saved: ["src/gone.ts"] });
 
     await render();
     await press(row(container, RECOVERY), "unsaved-work-restore");
@@ -671,6 +728,7 @@ describe("HistoryDrawer: Unsaved work", () => {
     // Keep current writes nothing.
     await press(paths[1]!, "unsaved-work-path-keep");
     expect(mocks.saveChanges).toHaveBeenCalledTimes(1);
+    expect(mocks.revertPaths).toHaveBeenCalledExactlyOnceWith(follow("1".repeat(40)));
 
     // The ref deletes this one: it becomes a delete on top of the previous save.
     await press(paths[2]!, "unsaved-work-path-use");
@@ -692,6 +750,7 @@ describe("HistoryDrawer: Unsaved work", () => {
     expect(q(container, "history-status")?.textContent).toBe(
       "Restored as a new version. Kept the current version of src/b.ts.",
     );
+    expect(mocks.revertPaths.mock.calls).toEqual(["1", "d", "c"].map(digit => [follow(digit.repeat(40))]));
   });
 
   it("names only the kept files when the entry held nothing else", async () => {

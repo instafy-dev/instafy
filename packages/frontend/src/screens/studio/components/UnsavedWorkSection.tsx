@@ -78,6 +78,12 @@ function unsavedWorkMetaLine(entry: WorkspaceRecoveryEntry): string {
     .join(" · ");
 }
 
+/** Complete a History action with the origin's result and its specific feedback. */
+export type FinishHistorySave = (
+  result: { originId?: string | null; rev?: string | null; committed?: boolean | null },
+  message: HistoryNotice,
+) => void;
+
 /**
  * Unsaved work kept on recovery refs. Hidden while empty or
  * when the server has no recovery route; an error row (never hidden) when
@@ -93,7 +99,7 @@ export function UnsavedWorkSection({
   headRev,
   onBusyChange,
   onNotice,
-  onCommitted,
+  beginSave,
   onAskAgent,
   onOpenReview,
   onReloadHistory,
@@ -112,7 +118,7 @@ export function UnsavedWorkSection({
   headRev: string | null;
   onBusyChange: (busy: boolean) => void;
   onNotice: (notice: HistoryNotice) => void;
-  onCommitted: (rev: string | null) => void;
+  beginSave: () => FinishHistorySave;
   onAskAgent: (prompt: string, title: string) => void;
   onOpenReview: (review: WorkspaceGitReviewSource) => void;
   /** Reload saved versions; resolves to the new `main`. */
@@ -256,6 +262,7 @@ export function UnsavedWorkSection({
     async (
       entry: WorkspaceRecoveryEntry,
       options: { keep?: string[]; head?: string | null; retried?: boolean } = {},
+      finishSave = beginSave(),
     ): Promise<void> => {
       const baseRev = options.head ?? headRev ?? null;
       const result = await controllerClient.workspace.git.restoreRecovery({
@@ -273,7 +280,7 @@ export function UnsavedWorkSection({
       }
       if (result.ok) {
         requestRowFocus(entry.ref);
-        onNotice({
+        const message: HistoryNotice = {
           tone: result.committed === false ? "info" : "success",
           text: restoreSuccessCopy({
             committed: result.committed,
@@ -283,7 +290,7 @@ export function UnsavedWorkSection({
             // A conflict entry lists only its conflicted paths, not all it holds.
             entryPaths: entry.kind === "conflict" ? null : entry.paths,
           }),
-        });
+        };
         clearConflict(entry.ref);
         // A kept ref counts as restored only through the restore commit the server
         // finds on `main`; a restore that made no version leaves the entry pending,
@@ -297,9 +304,7 @@ export function UnsavedWorkSection({
             entries.map((item) => (item.ref === entry.ref ? { ...item, restoredRev: result.rev ?? item.rev } : item)),
           );
         }
-        if (result.committed !== false) {
-          onCommitted(result.rev);
-        }
+        finishSave(result, message);
         void refresh({ force: true });
         return;
       }
@@ -332,7 +337,7 @@ export function UnsavedWorkSection({
             return;
           }
           const head = error.head ?? (await onReloadHistory());
-          await restore(entry, { ...options, head, retried: true });
+          await restore(entry, { ...options, head, retried: true }, finishSave);
           return;
         }
         case "dirty_paths":
@@ -343,9 +348,9 @@ export function UnsavedWorkSection({
       }
     },
     [
+      beginSave,
       clearConflict,
       headRev,
-      onCommitted,
       onNotice,
       onReloadHistory,
       originId,
@@ -416,6 +421,7 @@ export function UnsavedWorkSection({
    */
   const applyPathVersion = useCallback(
     async (entry: WorkspaceRecoveryEntry, path: string) => {
+      const finishSave = beginSave();
       const conflict = conflicts[entry.ref];
       const head = conflict?.head ?? headRev ?? null;
       const read = await controllerClient.workspace.files.readAt({
@@ -544,16 +550,13 @@ export function UnsavedWorkSection({
       }
       requestFocus({ kind: "path", ref: entry.ref, path });
       resolvePath(entry.ref, path, "use", saved.rev ?? head);
-      onNotice({ tone: "success", text: savedPathVersionCopy(path) });
-      if (saved.committed !== false) {
-        onCommitted(saved.rev);
-      }
+      finishSave(saved, { tone: "success", text: savedPathVersionCopy(path) });
     },
     [
+      beginSave,
       clearConflict,
       conflicts,
       headRev,
-      onCommitted,
       onNotice,
       originId,
       originKind,
