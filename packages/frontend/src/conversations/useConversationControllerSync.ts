@@ -593,9 +593,10 @@ export function useConversationControllerSync({
           ? [...attachableByLocalId.values()].find((chat) => chat.unavailableControllerId === controllerId)
           : undefined;
         const match = createdByIsSelf ? findAttachableMatch() : null;
-        // Never by a guess the chat left in place of one this person lost: what
-        // they write there is meant for no other.
-        const misguessed = match?.unavailableControllerId && match.localId !== desiredLocalId;
+        // A replacement created from here names both its local ID and who
+        // can read it. An unrelated public chat can reuse the same local ID.
+        const misguessed = match?.unavailableControllerId &&
+          (match.localId !== localIdFromMetadata || match.visibility !== visibility);
         const existingAttachable = foundAgain ?? (misguessed ? null : match);
         if (existingAttachable && !existingAttachable.controllerId) {
           // Dispatch updates React after this batch. Consume the snapshot's

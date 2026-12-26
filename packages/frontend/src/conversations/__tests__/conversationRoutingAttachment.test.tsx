@@ -831,15 +831,27 @@ describe("conversation routing during controller attachment", () => {
       messages: [expect.objectContaining({ content: message.content ?? "The menu is set." })] })]);
   });
 
+  it.each([true, false])("keeps both drafts when a public chat reuses a private chat's local ID (active: %s)", async (active) => {
+    const initial = leftByARefusal({ draft: "Between us" }, active, null);
+    let state: ConversationsState = initial;
+    const dispatch = (action: ConversationsAction) => { state = conversationsReducer(state, action); };
+    await act(async () => root.render(<PendingCreationHarness state={initial} dispatch={dispatch}
+      creation={buildConversationCreated({ title: "New chat", localId: LOCAL_ID, visibility: "public" })} />));
+
+    expect(state.conversations.slice(0, 2)).toEqual(initial.conversations);
+    expect(state.conversations[2]).toMatchObject({ controllerId: CONTROLLER_ID, visibility: "public", draft: "" });
+    expect(state.conversations[2].localId).not.toBe(LOCAL_ID);
+  });
+
   it("links the chat left in place of a lost one to the chat that is made for its first message", async () => {
     const initial = leftByARefusal({ messages: [sent] }, true);
     let state: ConversationsState = initial;
     const dispatch = (action: ConversationsAction) => { state = conversationsReducer(state, action); };
     await act(async () => root.render(<PendingCreationHarness state={initial} dispatch={dispatch}
-      creation={buildConversationCreated({ title: "New chat", localId: LOCAL_ID })} />));
+      creation={buildConversationCreated({ title: "New chat", localId: LOCAL_ID, visibility: "private" })} />));
 
     expect(state.conversations).toEqual([expect.objectContaining(
-      { localId: LOCAL_ID, controllerId: CONTROLLER_ID, unavailableControllerId: undefined, messages: [sent] }), initial.conversations[1]]);
+      { localId: LOCAL_ID, controllerId: CONTROLLER_ID, visibility: "private", unavailableControllerId: undefined, messages: [sent] }), initial.conversations[1]]);
   });
 
   it("shows a lost chat in its place again when a message of it arrives and nothing was written there", async () => {

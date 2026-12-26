@@ -140,6 +140,26 @@ describe("conversation draft reloads", () => {
     expect(restored.unavailableControllerId).toBeUndefined();
   });
 
+  it.each([true, false])("keeps a private draft separate when a link reuses its local ID (lost: %s)", (lost) => {
+    const original = state();
+    const id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    Object.assign(original.conversations[0], { controllerId: id, visibility: "private", draft: "Between us" });
+    saveConversationDrafts("user-a", lost
+      ? conversationsReducer(original, { type: "SET_CONTROLLER", id: original.conversations[0].localId, controllerId: null })
+      : original);
+
+    const opened = state();
+    const other = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+    Object.assign(opened.conversations[0], { controllerId: other, remoteSummaryPending: true });
+    const restored = restoreConversationDrafts("user-a", opened);
+    expect(restored.conversations[0]).toEqual(opened.conversations[0]);
+    expect(restored.conversations[1]).toMatchObject({
+      draft: "Between us", visibility: "private", controllerId: lost ? null : id,
+    });
+    expect(restored.conversations[1].localId).not.toBe(opened.activeId);
+    if (lost) expect(restored.conversations[1].unavailableControllerId).toBe(id);
+  });
+
   it("isolates accounts and spaces, and removes a sent or cleared draft", () => {
     const original = state(); original.conversations[0].draft = "Private draft";
     saveConversationDrafts("user-a", original);

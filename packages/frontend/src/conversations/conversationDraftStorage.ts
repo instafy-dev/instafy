@@ -48,18 +48,24 @@ export function restoreConversationDrafts(userId: string, state: ConversationsSt
       const nextDraft = typeof entry.nextDraft === "string" && entry.nextDraft.trim() ? entry.nextDraft : undefined;
       if (!entry.draft.trim() && !nextDraft) continue;
       const controllerId = isUuid(entry.controllerId) ? entry.controllerId : null;
-      const index = conversations.findIndex(c => c.localId === entry.localId ||
-        (controllerId && c.controllerId === controllerId));
-      const existing = index >= 0 ? conversations[index] : null;
+      const lost = isUuid(entry.unavailableControllerId) ? entry.unavailableControllerId : undefined;
+      // Back or a link can reuse the local ID for a different controller chat.
+      // Keep that chat open and give the saved draft a separate local ID.
+      const linked = controllerId ? conversations.findIndex(c => c.controllerId === controllerId) : -1;
+      const match = linked >= 0 ? linked : conversations.findIndex(c => c.localId === entry.localId);
+      const storedId = controllerId ?? lost;
+      const currentId = conversations[match]?.controllerId ?? conversations[match]?.unavailableControllerId;
+      const conflict = storedId && currentId && storedId !== currentId;
+      const index = conflict ? -1 : match;
+      const existing = conversations[index];
       if (existing?.draft.trim() || existing?.nextDraft) continue;
       const linkedId = existing?.controllerId ?? controllerId;
       // Of a chat it opened by its address this page knows no more than the ID.
       const known = existing?.controllerId && !existing.remoteSummaryPending ? existing : null;
       const conversation: ConversationState = {
-        ...(existing ?? createInitialConversation({ localId: entry.localId, controllerId })),
+        ...(existing ?? createInitialConversation({ localId: conflict ? undefined : entry.localId, controllerId })),
         controllerId: linkedId,
-        unavailableControllerId: linkedId ? undefined
-          : isUuid(entry.unavailableControllerId) ? entry.unavailableControllerId : existing?.unavailableControllerId,
+        unavailableControllerId: linkedId ? undefined : lost ?? existing?.unavailableControllerId,
         title: known ? known.title : typeof entry.title === "string" ? entry.title : "New chat",
         visibility: known ? known.visibility : entry.visibility === "private" ? "private" : "public",
         lifecycleStatus: known ? known.lifecycleStatus

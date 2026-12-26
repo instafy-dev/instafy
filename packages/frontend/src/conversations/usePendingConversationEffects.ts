@@ -178,10 +178,8 @@ export function usePendingConversationEffects({
             state.conversations.find(
               (conversation) => conversation.localId === localIdFromMetadata,
             ) ?? null;
-          if (explicit) {
-            if (!explicit.controllerId) {
-              dispatch({ type: "SET_CONTROLLER", id: explicit.localId, controllerId });
-            }
+          if (explicit && !explicit.controllerId && (!explicit.unavailableControllerId || explicit.visibility === visibility)) {
+            dispatch({ type: "SET_CONTROLLER", id: explicit.localId, controllerId });
             if (titleFromMetadata && explicit.title !== titleFromMetadata) {
               dispatch({ type: "SET_TITLE", id: explicit.localId, title: titleFromMetadata });
             }
@@ -244,7 +242,7 @@ export function usePendingConversationEffects({
           }
         }
 
-        const candidate = !isOrdinaryRootChat(creation) ? null :
+        const candidate = localIdFromMetadata || !isOrdinaryRootChat(creation) ? null :
           (activeConversation && !activeConversation.controllerId ? activeConversation : null) ??
           (titleFromMetadata
             ? state.conversations.find(

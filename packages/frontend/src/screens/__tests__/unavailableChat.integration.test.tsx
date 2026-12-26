@@ -226,6 +226,18 @@ describe("a chat that is gone, or not this person's to read", () => {
     expect(address()).toEqual({ projectId: SPACE, conversationId: "dinner", conversationControllerId: OTHER });
   });
 
+  it("does not give a new link the private draft left in place of a lost chat", async () => {
+    await open(`&conversationControllerId=${OTHER}&conversationId=dinner`, () => ({
+      projectKey: SPACE, activeId: "dinner", sequence: 2, runMap: {},
+      conversations: [{ ...createInitialConversation({ localId: "dinner" }),
+        unavailableControllerId: GONE, draft: "Between us", visibility: "private" }],
+    }));
+    expect(chat("dinner")).toMatchObject({
+      controllerId: null, unavailableControllerId: GONE, draft: "Between us", visibility: "private",
+    });
+    expect(listMessages).not.toHaveBeenCalled();
+  });
+
   it("still links a chat known only by its local ID to the one the address names", async () => {
     listMessages.mockResolvedValue(historyPage("Here you go."));
     await open(`&conversationControllerId=${OTHER}&conversationId=dinner`, () => ({

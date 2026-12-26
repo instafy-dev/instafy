@@ -218,6 +218,7 @@ describe("a chat older than the ones the list holds", () => {
   // Made with the command line tool, say: nothing tells which local chat it is.
   it.each([
     ["on screen", {}, "tab", DRAFTED],
+    ["on screen, with a public chat reusing its local ID", { localId: "tab", visibility: "public" }, "tab", DRAFTED],
     ["on screen, and of the same name", { title: "New chat" }, "tab", DRAFTED],
     ["the only blank one", { title: "Spring menu" }, "drafted", DRAFTED],
     ["on screen, beside another one not sent yet", {}, "tab", null],
