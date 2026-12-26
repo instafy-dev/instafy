@@ -108,11 +108,20 @@ test("previewTunnelReader returns the previews the CLI opened for one port and f
       { previewId: "not-a-uuid", localPort: 4180, hostSuffix: SUFFIX },
       { previewId: "11111111111111111111111111111111", localPort: 4180 }, // an older CLI: no domain recorded
       { previewId: "22222222222222222222222222222222", localPort: 4180, hostSuffix: "bad/suffix" },
+      {
+        previewId: TUNNEL, localPort: 4182, hostSuffix: SUFFIX, studioOrigin: "https://studio.example",
+        studioOrigins: ["https://studio.example", "https://Desktop.example/", "https://studio.example/app", "app://localhost", 7],
+      },
+      { previewId: OTHER_TUNNEL, localPort: 4182, hostSuffix: SUFFIX, studioOrigin: "https://studio.example", studioOrigins: "https://desktop.example" },
       null,
     ]);
     const flat = (m) => [...m].map(([id, s]) => [id, [...s].map(([suffix, studios]) => [suffix, [...studios]])]);
     assert.deepEqual(flat(read(4180)), [[TUNNEL, [[SUFFIX, ["http://localhost:5174"]]]]]);
     assert.deepEqual(flat(read(4181)), [[OTHER_TUNNEL, [["preview.instafy.dev", []]]]], "a Studio origin with a path is no origin");
+    assert.deepEqual(flat(read(4182)), [
+      [TUNNEL, [[SUFFIX, ["https://studio.example", "https://desktop.example"]]]],
+      [OTHER_TUNNEL, [[SUFFIX, ["https://studio.example"]]]],
+    ], "every origin a list names, and only origins from a list");
     fs.writeFileSync(file, "{ broken");
     assert.deepEqual([...read(4180)], [], "an unreadable file trusts nothing");
   } finally {
@@ -171,7 +180,7 @@ test("--preview: no token; localhost and this port's preview capability host are
   }
 });
 
-test("--preview: on the capability host only the Studio that opened the preview may frame and talk to the page", async () => {
+test("--preview: on the capability host only Studio, at the origins recorded for it, may frame and talk to the page", async () => {
   const dir = site();
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "bind-preview-state-"));
   const stateFile = path.join(stateDir, "cli-preview-state.json");
@@ -200,6 +209,14 @@ test("--preview: on the capability host only the Studio that opened the preview 
     // a loopback name of the same binder is not the preview: no Studio origin there
     const local = JSON.parse((await raw(port, { path: "/__bind/health", headers: { host: `127.0.0.1:${port}` } })).text);
     assert.deepEqual(local.parentOrigins, []);
+
+    // The same Studio is opened at a second origin too, as the desktop app does: both may, and still nobody else.
+    const studioOrigins = ["http://localhost:5174", "http://127.0.0.1:5174"];
+    writeState(stateFile, [{ previewId: TUNNEL, localPort: port, hostSuffix: SUFFIX, studioOrigin: studioOrigins[0], studioOrigins }]);
+    const both = await raw(port, { headers: { host: capHost() } });
+    assert.equal(both.headers["content-security-policy"], "frame-ancestors 'self' http://localhost:5174 http://127.0.0.1:5174");
+    const listed = JSON.parse((await raw(port, { path: "/__bind/health", headers: { host: capHost() } })).text);
+    assert.deepEqual(listed.parentOrigins, studioOrigins);
   } finally {
     await binder.close();
     cleanup(dir);

@@ -511,7 +511,7 @@ export function createBinder(options) {
 
   /**
    * Who may host this page in a frame and talk to it (Ask Octo, location, follow mode): bound.json parentOrigins, plus
-   * on a preview capability host the Studio origin recorded for that preview. The bind client takes host messages
+   * on a preview capability host the Studio origins recorded for that preview. The bind client takes host messages
    * from these origins only (and its own), so with none listed a framing page gets nothing.
    */
   function parentOriginsFor(site, req) {
@@ -782,7 +782,7 @@ export function createBinder(options) {
 
   /**
    * frame-ancestors for HTML: the site itself plus bound.json parentOrigins. On a preview capability host, the Studio
-   * origin `instafy preview open` recorded for it as well. A preview with no recorded Studio origin (an older
+   * origins `instafy preview open` recorded for it as well. A preview with no recorded Studio origin (an older
    * controller or CLI) gets no header, so Studio can still show it, but its page then takes no host messages
    * (parentOriginsFor): no asks, no location from the host and no follow mode.
    */

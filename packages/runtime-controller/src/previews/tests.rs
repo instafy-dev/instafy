@@ -272,6 +272,15 @@ fn a_preview_domain_must_not_share_a_cookie_scope_with_studio_the_api_or_tunnels
         let error = check_preview_domain(&config(settings, api)).expect_err("overlap refused");
         assert!(error.to_string().contains("cookie scope"), "{error}");
     }
+    // Every origin Studio is opened at counts, not only the main one.
+    let mut elsewhere = config(domain("preview.example.net", None), None);
+    assert!(check_preview_domain(&elsewhere).is_ok());
+    elsewhere.public_app_url_aliases = vec!["https://desktop.example.net".to_string()];
+    let error = check_preview_domain(&elsewhere).expect_err("next to an alias refused");
+    assert!(
+        error.to_string().contains("PUBLIC_APP_URL_ALIASES"),
+        "{error}"
+    );
     // A value that is set but unusable is an error, not silently off.
     let error = check_preview_domain(&config(
         PreviewSettings {
@@ -804,6 +813,7 @@ impl Fixture {
             "previews-http",
         );
         config.tunnel_broker_hook_secret = Some(HOOK_SECRET.to_string());
+        config.public_app_url_aliases = vec!["https://desktop.example.test".to_string()];
         config.previews = preview_settings();
         let mut tokens = std::array::from_fn(|_| String::new());
         for (index, user) in users.iter().enumerate() {
@@ -1293,6 +1303,13 @@ async fn preview_create_binds_the_job_and_refuses_other_runtimes_ports_and_reade
             assert_eq!(
                 created["studioOrigin"],
                 json!(f.state.config.public_app_url)
+            );
+            assert_eq!(
+                created["studioOrigins"],
+                json!([
+                    f.state.config.public_app_url,
+                    "https://desktop.example.test"
+                ])
             );
 
             let metadata = f.grant_metadata(preview_id).await?;

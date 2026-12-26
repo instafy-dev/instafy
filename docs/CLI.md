@@ -886,10 +886,10 @@ proxy and stream sender, the loopback MCP proxy and the origin, at their default
 `instafy preview open --title "<title>" --serve-cmd "instafy bind serve . --port {port} --preview" --start`, run from
 the site's folder, serves a bound site and shows it in the card: a static page plus `bound.json` whose script buttons run small handlers and stream checked
 records back to every open viewer. `--preview` drops the viewer token and answers only localhost and the capability
-host of the preview opened for that port, on exactly the domain `preview open` recorded; the page takes frame
-messages only from the Studio origin `preview open` recorded with it. "Ask Octo" buttons are asks the page hands to
-Studio as the clicker's own message. The binder reads no Instafy login. The preview host advertises supported
-features such as asks, location and follow mode.
+host of the preview opened for that port, on exactly the domain `preview open` recorded. Only Studio, at the origins
+recorded with it, and the origins the site's `bound.json` names in `parentOrigins` can show the page in a frame and
+send it messages. "Ask Octo" buttons are asks the page hands to Studio as the clicker's own message. The binder reads
+no Instafy login. The preview host advertises supported features such as asks, location and follow mode.
 
 Use `instafy bind actions <dir>` to inspect a site's action schemas and confirmation flags as JSON.
 Use `instafy bind try <dir> <name> '<params>'` for a local script that requires no confirmation.

@@ -94,7 +94,7 @@ The client reads the token once from the URL hash (`#k=...`), trades it for an `
 polling and the page's own `fetch` calls then carry the cookie. It dedupes events by intent id and record key, and
 falls back to polling `data/version.json` while SSE is down. It accepts `postMessage` from `window.parent` with
 `source: "instafy-host"` only from the origins the binder lists in `health.parentOrigins` (`bound.json`
-`parentOrigins`, plus on a preview capability host the Studio origin recorded for that preview; see Security) or its
+`parentOrigins`, plus on a preview capability host the Studio origins recorded for that preview; see Security) or its
 own origin, and where the browser names the parent (`ancestorOrigins`) it must be the sender. It posts only to that
 host, and clears a click no host answered after 5 s. It fires every event as a window `CustomEvent` named
 `bind:<type>`. `location()` asks the host when its layout says `caps.location: "host"`, with `{source:
@@ -392,9 +392,11 @@ All relative to the site root, under `__bind/`:
   which has no forwardAuth) cannot reach the tokenless binder, and a DNS-rebinding page cannot pose as a preview host
   because it cannot serve a page from the preview domain. The tunnel id alone is not a secret (every viewer's frame
   address carries it), so an entry without a `hostSuffix` is never accepted. Intents still need `Origin` == `Host` and a JSON body. HTML on the capability host
-  carries `frame-ancestors 'self' <studio origin>`, the origin the controller named when the preview was opened
-  (`studioOrigin`, recorded next to `hostSuffix`), and the client takes host messages from that origin only: the
-  label leaks in Origin headers, so any page could otherwise frame the preview and act as its host. Without a
+  carries `frame-ancestors 'self' <studio origins>`, the origins the controller named when the preview was opened
+  (`studioOrigins`, or the one `studioOrigin` from an older controller, recorded next to `hostSuffix`) and the site's
+  own `parentOrigins`, and the client takes host messages from those only: the
+  label leaks in Origin headers, so any page could otherwise frame the preview and act as its host. In a Studio at
+  any other origin the frame stays empty. Without a
   recorded Studio origin the page is still shown but takes no host messages. A `--public-url` name needs the viewer
   token even in preview mode. Do not put a tunnel that rewrites `Host` to `localhost` in front of it.
 - **Pages without the bind client** (which talk to `__bind/` with plain `fetch` and `EventSource`) get
@@ -427,7 +429,7 @@ All relative to the site root, under `__bind/`:
   code from the site's author, running as the owner; the kit's checks protect against mistakes, not against a
   hostile handler.
 - **Frames.** HTML responses carry `Content-Security-Policy: frame-ancestors 'self' <parentOrigins>` (on a preview
-  capability host, plus the recorded Studio origin; see preview mode).
+  capability host, plus the recorded Studio origins; see preview mode).
 - **Owner executor.** `--agent-executor` treats a loopback click as the owner's, which only holds on a machine one
   person uses, so it is refused in an Instafy runtime (`RUNTIME_ID` or `CONTROLLER_BASE_URL` set).
 

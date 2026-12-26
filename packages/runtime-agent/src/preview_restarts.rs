@@ -77,6 +77,8 @@ pub struct PreviewRestart {
     // from the original open, so the claim is its only source of these pins.
     pub viewer_host_suffix: Option<String>,
     pub studio_origin: Option<String>,
+    /// Every origin Studio is opened at, `studio_origin` included.
+    pub studio_origins: Option<Vec<String>>,
     #[serde(default)]
     pub credentials: Option<JsonValue>,
 }
@@ -966,6 +968,15 @@ fn start_tunnel_client(
         if let Some(value) = origin.and_then(studio_origin) {
             record.insert("studioOrigin".into(), json!(value));
         }
+        let origins: Vec<String> = restart
+            .studio_origins
+            .iter()
+            .flatten()
+            .filter_map(|value| studio_origin(value))
+            .collect();
+        if !origins.is_empty() {
+            record.insert("studioOrigins".into(), json!(origins));
+        }
         // Keep the command, folder and thumbnail settings from the original open.
         let earlier = |key: &str| current.and_then(|entry| entry.get(key)).cloned();
         for key in ["start", "siteDir", "pictureAt", "noThumbnail"] {
@@ -1227,6 +1238,7 @@ mod tests {
             "port": port,
             "viewerHostSuffix": "Preview.Test:8083",
             "studioOrigin": "https://Studio.Test/",
+            "studioOrigins": ["https://studio.test", "https://Desktop.Test/", "app://localhost"],
             "serve": {"argv": [serve, port.to_string()], "cwd": "./site"},
             "credentials": credentials("p1"),
         }))?;
@@ -1274,6 +1286,11 @@ mod tests {
         assert_eq!(entry["localPort"], json!(port));
         assert_eq!(entry["hostSuffix"], "preview.test:8083");
         assert_eq!(entry["studioOrigin"], "https://studio.test");
+        // Studio opens at both, so a restarted page shows in both.
+        assert_eq!(
+            entry["studioOrigins"],
+            json!(["https://studio.test", "https://desktop.test"])
+        );
         // The folder the site runs from, for a turn that changes it later.
         assert_eq!(entry["siteDir"], json!("./site"));
         assert!(entry.get("pictureAt").is_none());
@@ -1349,6 +1366,7 @@ mod tests {
             },
             viewer_host_suffix: None,
             studio_origin: None,
+            studio_origins: None,
             credentials: Some(credentials("already")),
         };
         // `open --start` started this site earlier and recorded it.
@@ -1472,6 +1490,7 @@ mod tests {
                 },
                 viewer_host_suffix: None,
                 studio_origin: None,
+                studio_origins: None,
                 credentials: Some(credentials(id)),
             };
             outcomes.push(run_preview_restart(&sandbox.environment(), &restart).await);
@@ -1508,6 +1527,7 @@ mod tests {
             },
             viewer_host_suffix: None,
             studio_origin: None,
+            studio_origins: None,
             credentials: Some(credentials("exits")),
         };
         let error = run_preview_restart(&sandbox.environment(), &restart)
@@ -1684,6 +1704,7 @@ mod tests {
             },
             viewer_host_suffix: None,
             studio_origin: None,
+            studio_origins: None,
             credentials: Some(credentials("reused")),
         };
         let outcome = run_preview_restart(&sandbox.environment(), &restart).await;
@@ -1724,6 +1745,7 @@ mod tests {
             },
             viewer_host_suffix: None,
             studio_origin: None,
+            studio_origins: None,
             credentials: Some(credentials(id)),
         };
         // A live `instafy preview` command holds it: the restart gives up and writes nothing.

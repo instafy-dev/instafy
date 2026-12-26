@@ -169,9 +169,12 @@ type PreviewStateEntry = {
   // The controller's viewerHostSuffix for this preview. A tokenless local site (`instafy bind serve --preview`)
   // accepts the capability host only on exactly this domain: the preview id alone is not a secret.
   hostSuffix?: string;
-  // The origin Studio frames this preview from (the controller's studioOrigin). A bound site in the preview accepts
-  // frame messages (Ask Octo, location, follow mode) from this origin only, and none when it is missing.
+  // The origin Studio frames this preview from (the controller's studioOrigin). A bound site in the preview may be
+  // framed, and accepts frame messages (Ask Octo, location, follow mode), only from this origin, the ones in
+  // studioOrigins and the parentOrigins of its own bound.json.
   studioOrigin?: string;
+  // Every origin that Studio is opened at (the controller's studioOrigins); an older controller names studioOrigin alone.
+  studioOrigins?: string[];
   // How `--start` starts this site: `--serve-cmd` as given (its `{port}` left in) and the directory it runs from. A later
   // `--start` of the same command from the same directory is the same site, and gets this preview's port again.
   start?: PreviewServe;
@@ -293,6 +296,11 @@ export function parseStudioOrigin(raw: unknown): string | undefined {
   if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
   if (url.username || url.password || url.search || url.hash || (url.pathname !== "/" && url.pathname !== "")) return undefined;
   return url.origin;
+}
+
+/** The controller's studioOrigins, each as parseStudioOrigin reads it. Empty from an older controller. */
+export function parseStudioOrigins(raw: unknown): string[] {
+  return Array.isArray(raw) ? raw.flatMap((origin) => parseStudioOrigin(origin) ?? []) : [];
 }
 
 // C0 and C1 control characters, the ones the server refuses in a title (Rust's char::is_control).
@@ -1598,6 +1606,7 @@ async function createAndStartClient(params: {
   const configPath = configPathFor(workdir);
   const hostSuffix = parseViewerHostSuffix(grant["viewerHostSuffix"]);
   const studioOrigin = parseStudioOrigin(grant["studioOrigin"]);
+  const studioOrigins = parseStudioOrigins(grant["studioOrigins"]);
   const state = readStateFile();
   const current = state.previews.find((preview) => preview.previewId === previewId) ?? null;
   // Read before an older entry on this port is forgotten below: the site's record moves to this preview.
@@ -1675,6 +1684,7 @@ async function createAndStartClient(params: {
     ...(binary ? { binary } : {}),
     ...(hostSuffix ? { hostSuffix } : {}),
     ...(studioOrigin ? { studioOrigin } : {}),
+    ...(studioOrigins.length ? { studioOrigins } : {}),
     ...siteRecord,
     ...(serve ? { siteDir: serve.cwd } : {}),
     // The same preview opened again keeps its picture until a new one is uploaded, and the card it had.

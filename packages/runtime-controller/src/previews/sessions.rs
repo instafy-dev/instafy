@@ -36,7 +36,7 @@ use super::{
     ApiResult, PreviewGrant, PreviewPath,
 };
 use crate::auth::authenticate_request;
-use crate::config::{PgPool, PreviewSettings};
+use crate::config::{is_loopback_host, PgPool, PreviewSettings};
 use crate::tunnels::{
     authorize_hook, ensure_private_runtime_access, ensure_project_authorized,
     resolve_canonical_tunnel_runtime_id,
@@ -186,6 +186,9 @@ pub(crate) fn check_preview_domain(config: &crate::config::AppConfig) -> anyhow:
     if let Some(host) = url_host(&config.public_app_url) {
         others.push(("PUBLIC_APP_URL", host));
     }
+    for alias in &config.public_app_url_aliases {
+        others.extend(url_host(alias).map(|host| ("PUBLIC_APP_URL_ALIASES", host)));
+    }
     if let Some(host) = config
         ._controller_external_url
         .as_deref()
@@ -254,15 +257,6 @@ pub(super) fn preview_cookie_scope_warning(
          List the domain on the Public Suffix List before serving sites you do \
          not trust."
     ))
-}
-
-fn is_loopback_host(host: &str) -> bool {
-    host == "localhost"
-        || host.ends_with(".localhost")
-        || host
-            .trim_matches(|ch| ch == '[' || ch == ']')
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Whether two hosts share a cookie scope: equal, one under the other on a
