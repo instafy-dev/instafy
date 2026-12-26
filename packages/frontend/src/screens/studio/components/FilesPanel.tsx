@@ -1209,6 +1209,8 @@ export function FilesPanel({
   const embeddedOpenRef = useRef({ openFileFromEvent, onMissingFile });
   embeddedOpenRef.current = { openFileFromEvent, onMissingFile: originReady ? onMissingFile : undefined };
   const retryEmbedded = useRef<(() => void) | null>(null);
+  const recheckPart = useRef<(() => void) | null>(null);
+  const recheckingLink = useRef<OpenWorkspaceFileEventDetail | null>(null);
   useEffect(() => {
     if (!embeddedOpenRequest) return;
     const abort = new AbortController();
@@ -1218,8 +1220,15 @@ export function FilesPanel({
         current.onMissingFile);
     };
     retryEmbedded.current = open;
-    open();
-    return () => { abort.abort(); retryEmbedded.current = null; };
+    if (recheckPart.current) {
+      recheckingLink.current = embeddedOpenRequest;
+      recheckPart.current();
+    } else open();
+    return () => {
+      abort.abort();
+      retryEmbedded.current = null;
+      recheckingLink.current = null;
+    };
   }, [embeddedOpenRequest, effectiveRuntimeId, workspaceOwnerKey]);
   // A probe can switch the listing route mid-open. Retry an inconclusive
   // lookup, without remounting an already loaded editor and losing edits.
@@ -1884,6 +1893,18 @@ export function FilesPanel({
   useLayoutEffect(() => {
     if (activePick && !selectedPart) changePart?.(activePick.path, "invalidate");
   }, [activePick, changePart, selectedPart]);
+  // Following a link back to a picked GLB must not tear down the canvas
+  // before we know whether the file changed. Recheck the rendered bytes
+  // against the working and saved file through the normal selection check.
+  useLayoutEffect(() => {
+    recheckPart.current = selectedPart && activePick && changePart
+      ? () => changePart(activePick.path, activePick) : null;
+  }, [selectedPart, activePick, changePart]);
+  useLayoutEffect(() => {
+    if (!recheckingLink.current || recheckingLink.current !== embeddedOpenRequest || partFocus?.prompt === "checking") return;
+    recheckingLink.current = null;
+    if (partFocus?.prompt === "reselect" && readyBlob) retryEmbedded.current?.();
+  }, [embeddedOpenRequest, partFocus?.prompt, readyBlob]);
   const pickPart = useCallback<NonNullable<ARWorkspaceProps["onPickPart"]>>((part, blob) => {
     if (!partPath || !partOrigin || !changePart) return;
     if (part === null) changePart(partPath, null);
