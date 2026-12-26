@@ -300,6 +300,11 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
   const canRestoreSavedTabs = remoteConversationHistoryResolved
     || savedConversationIds.every((id) => conversations.some((conversation) => conversation.localId === id));
 
+  // Typing in the temporary chat would make it replace the saved selection.
+  // A restored draft remains editable even if the user clears it.
+  const awaitingSavedSelection = conversationHistoryPending && !canRestoreSavedTabs &&
+    !savedConversationIds.some((id) => id === activeConversationId);
+
   useEffect(() => {
     seenConversationIdsRef.current = new Set();
     conversationAutoOpenStartRef.current = Date.now();
@@ -978,6 +983,7 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
   // for it, under the same id, so its area mounts once.
   const activeTab = useMemo(() => {
     const selected = activeTabId ? visibleTabs.find((tab) => tab.id === activeTabId) ?? null : null;
+    if (selected?.kind === "conversation" && awaitingSavedSelection) return null;
     if (!activeConversationId || activePanel !== "chat" || selected?.kind !== "conversation" ||
         selected.conversationId === activeConversationId) {
       return selected;
@@ -988,7 +994,7 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
     return conversation && conversation.lifecycleStatus !== "deleted"
       ? prepareConversationTabOpen(visibleTabs, conversation, conversations, true).tab
       : selected;
-  }, [activeConversationId, activePanel, conversations, visibleTabs, activeTabId]);
+  }, [activeConversationId, activePanel, conversations, visibleTabs, activeTabId, awaitingSavedSelection]);
 
   useEffect(() => {
     if (locationSearch === undefined || activeTab?.kind !== "panel") return;
