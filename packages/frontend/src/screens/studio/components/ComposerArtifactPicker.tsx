@@ -38,7 +38,9 @@ export function ComposerArtifactPicker({ choices, selected, awareness, onChoose,
         <span className={compact ? "hidden max-w-32 truncate pe-1 text-xs @min-[34rem]/chat-composer:block" : "min-w-0 truncate"}>
           {selected && "path" in selected.target ? <FileViewLabel label={label} siblings={fileLabels} /> : label}
         </span>
-        {selected?.detail && <span className={feature ? "max-w-[46%] shrink-0 truncate text-xs" : "shrink-0 text-xs tabular-nums"}>
+        {/* Let short filenames share spare space with the part or map feature.
+            Reserve room for the name and icons as longer labels truncate. */}
+        {selected?.detail && <span className={feature ? "max-w-[max(46%,100%-6rem)] shrink-0 truncate text-xs" : "shrink-0 text-xs tabular-nums"}>
           {feature && <span aria-hidden="true">· </span>}{selected.detail}
         </span>}
         {!compact && <NavArrowDown className="size-3 shrink-0" aria-hidden="true" />}
