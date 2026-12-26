@@ -104,6 +104,11 @@ a mesh-bearing node. Repeated names are distinguished by node number.
 Selecting a part leaves the exported model unchanged. Choose **Whole model**
 before asking to change the whole object or add a new part.
 
+When you return to Chat and follow a link to the same open model, Studio
+checks the file again. If it is unchanged, the same part stays selected
+and the camera stays in place. If the file changed or Studio cannot verify
+the selection, choose the part again before sending your edit.
+
 For a model created by [Instafy Blender](Skill-Packs.md#make-an-editable-3d-model),
 select an existing part to change its dimensions, shape or color. For example,
 select a radio dial and ask “Make this a rounded square.” Open the new GLB to

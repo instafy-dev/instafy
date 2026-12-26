@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CodeFile } from "../../../../types";
 import { FilesPanel } from "../FilesPanel";
+import { useModelPartFocus } from "../useModelPartFocus";
 import * as fileHistory from "../fileVersionHistory";
 import * as modelHistory from "../modelVersionHistory";
 import { ConversationFileContext } from "../../../../workspace/ConversationFileContext";
@@ -460,6 +461,72 @@ describe("FilesPanel one Save", () => {
     await show(false);
     expect(report).toHaveBeenLastCalledWith(null);
     expect(JSON.stringify(report.mock.calls)).not.toContain("private");
+  });
+
+  it.each(["changed", "denied", "late"])("rechecks same-model chat links in place and handles a %s response", async result => {
+    const path = "table.glb";
+    let blobOid = BLOB_A;
+    const link = () => ({ path, projectId: "space-a" });
+    mocks.getRawUrl.mockResolvedValue("https://origin.test/raw/table.glb");
+    mocks.listAt.mockImplementation(async () => ({
+      ok: true, entries: [{ path, name: path, kind: "file", blobOid, size: 2048 }],
+      rev: REV_1, originId: "origin-1", originMode: "hosted",
+    }));
+    function Chat({ request }: { request: ReturnType<typeof link> }) {
+      const focus = useModelPartFocus("space-a", "chat", path, new Set());
+      return <TestCodeProvider initial={{ files: [], activeFileId: null }}>
+        <FilesPanel previewOwnerId="chat" embeddedOpenRequest={request} modelPartViewer={focus.viewer} />
+        <output data-testid="target">{focus.target?.details.selection.state}</output>
+      </TestCodeProvider>;
+    }
+    const reopen = async () => {
+      await act(async () => root.render(<Chat request={link()} />));
+      await settle();
+    };
+    await reopen();
+    await act(async () => query("model-loaded")!.click());
+    await act(async () => query("model-part")!.click());
+    const viewer = query("model-viewer");
+    expect(query("target")?.textContent).toBe("verified");
+    mocks.listAt.mockClear();
+    await reopen();
+    expect(query("model-viewer")).toBe(viewer);
+    expect(query("model-part")?.textContent).toBe("Foot");
+    expect(query("target")?.textContent).toBe("verified");
+    expect(mocks.listAt).toHaveBeenCalledWith(expect.objectContaining({ path, syncMode: "blocking" }));
+    expect(mocks.getRawUrl).toHaveBeenCalledTimes(1);
+
+    const pending = deferred<unknown>();
+    mocks.listAt.mockReturnValueOnce(pending.promise);
+    await reopen();
+    expect(query("target")?.textContent).toBe("reselect");
+    expect(query("model-part")?.getAttribute("data-prompt")).toBe("checking");
+    if (result === "late") {
+      // A newer tap wins even if the previous check eventually fails.
+      await act(async () => query("model-part")!.click());
+      await act(async () => pending.resolve(null));
+      await settle();
+      expect(query("target")?.textContent).toBe("verified");
+      expect(query("model-viewer")).toBe(viewer);
+      expect(mocks.getRawUrl).toHaveBeenCalledTimes(1);
+      return;
+    }
+    blobOid = "b".repeat(40);
+    if (result === "denied") mocks.listAt.mockResolvedValue(null);
+    await act(async () => pending.resolve(result === "denied" ? null : {
+      ok: true, entries: [{ path, name: path, kind: "file", blobOid, size: 2048 }],
+      rev: REV_2, originId: "origin-1", originMode: "hosted",
+    }));
+    await settle();
+    expect(query("target")?.textContent).toBe("reselect");
+    if (result === "denied") {
+      expect(query("model-viewer")).toBeNull();
+      expect(container.textContent).toContain("Unable to check this file");
+      expect(mocks.getRawUrl).toHaveBeenCalledTimes(1);
+      return;
+    }
+    expect(query("model-part")?.textContent).toBe("");
+    expect(mocks.getRawUrl).toHaveBeenCalledTimes(2);
   });
 
   it.each(["model-dirty", "model-replaced"])("uses only the active clean GLB and clears the highlight on %s", async event => {
