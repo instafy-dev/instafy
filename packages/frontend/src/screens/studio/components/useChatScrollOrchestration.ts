@@ -224,8 +224,8 @@ export function useChatScrollController({
     ? desktopChatPosition(userId, projectId, activeConversationId, activeConversationControllerId)
     : null, [userId, projectId, activeConversationId, activeConversationControllerId]);
   const [abandoned, setAbandoned] = useState<typeof desktop>(null);
-  const position = desktop && !hasLiveActivity &&
-    !(anchorSnapshotKey && conversationScrollSnapshots.has(anchorSnapshotKey)) ? desktop.initial : undefined;
+  // A reply already running at launch can grow below a saved reading position.
+  const position = anchorSnapshotKey && conversationScrollSnapshots.has(anchorSnapshotKey) ? undefined : desktop?.initial;
   const oldest = messages[0];
   // If the step that grouped a reply is unavailable, stop fetching but
   // still restore the reply itself when its page is already here.
