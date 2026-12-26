@@ -79,6 +79,20 @@ describe("bounded project conversation discovery", () => {
     await expect(createBlankControllerConversation(params)).resolves.toEqual({ conversationId: "created" });
   });
 
+  it.each([404, 403])("makes another chat for the same place once the one it made answers %i", async (status) => {
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ conversationId: "lost" })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ messages: [], hasMore: false })))
+      .mockResolvedValueOnce(new Response(null, { status }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ conversationId: "next" }))));
+    const params = { projectId: "project-1", metadata: { localId: `lost-with-${status}` } };
+    await expect(createBlankControllerConversation(params)).resolves.toEqual({ conversationId: "lost" });
+    await fetchConversationMessagesFromController({ conversationId: "lost" });
+    await expect(createBlankControllerConversation(params)).resolves.toEqual({ conversationId: "lost" });
+    await fetchConversationMessagesFromController({ conversationId: "lost" });
+    await expect(createBlankControllerConversation(params)).resolves.toEqual({ conversationId: "next" });
+  });
+
   it("requests internal roots separately and preserves the controller-derived purpose", async () => {
     const record = { id: "anchor", internalPurpose: "space_review", metadata: {} };
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify([record])));

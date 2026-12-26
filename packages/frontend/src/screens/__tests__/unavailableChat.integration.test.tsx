@@ -68,10 +68,12 @@ describe("a chat that is gone, or not this person's to read", () => {
   let page: Page;
   let onUnavailable: ReturnType<typeof vi.fn<() => void>>;
   let findConversation: ReturnType<typeof vi.fn<(controllerId: string) => Promise<boolean>>>;
+  let openFileTab: ReturnType<typeof useWorkspaceTabs>["openFileTab"];
 
   function Workspace() {
     const { state, dispatch, panel } = usePage();
     const tabs = useWorkspaceTabs(), location = useLocation(), navigate = useNavigate();
+    openFileTab = tabs.openFileTab;
     const [drawer, setDrawer] = useState<LeftDrawerPanel | null>(null);
     const active = state.conversations.find((chat) => chat.localId === state.activeId) ?? null;
     const setConversationControllerId = useCallback((id: string, controllerId: string | null) =>
@@ -124,7 +126,7 @@ describe("a chat that is gone, or not this person's to read", () => {
     const initial = state();
     await act(async () => root.render(
       <QueryClientProvider client={queryClient}>
-        <BrowserRouter><Fixture initial={initial}><WorkspaceTabsProvider><Workspace /></WorkspaceTabsProvider></Fixture></BrowserRouter>
+        <BrowserRouter><Fixture initial={initial}><WorkspaceTabsProvider conversationWorkspaceUserId="me"><Workspace /></WorkspaceTabsProvider></Fixture></BrowserRouter>
       </QueryClientProvider>,
     ));
     await wait(200);
@@ -173,6 +175,8 @@ describe("a chat that is gone, or not this person's to read", () => {
   });
 
   it("closes under someone who has it open, and keeps what they were writing", async () => {
+    const stored = () => JSON.stringify({ ...localStorage, ...sessionStorage });
+    const reviewDraft = { sourceMessageId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", mode: "review" as const };
     listMessages.mockResolvedValueOnce(historyPage("The menu is set."));
     await open(`&conversationControllerId=${GONE}&conversationId=dinner`, () => ({
       projectKey: SPACE, activeId: "dinner", sequence: 3, runMap: { "run-1": "dinner", "run-2": "other" },
@@ -180,12 +184,14 @@ describe("a chat that is gone, or not this person's to read", () => {
         { ...createInitialConversation({ localId: "other", controllerId: OTHER }), title: "Other" },
         {
           ...createInitialConversation({ localId: "dinner", controllerId: GONE }), title: "Spring dinner",
-          visibility: "private", draft: "Soup, I would say", startedByOther: true, threadKind: "automation",
+          visibility: "private", draft: "Soup, I would say", reviewDraft, startedByOther: true, threadKind: "automation",
           pendingRunIds: ["run-1"], hasRemoteMessages: true,
         },
       ],
     }));
     expect(container.textContent).toBe("The menu is set.");
+    act(() => openFileTab({ id: "file:guests.md", path: "guests.md", label: "guests.md" }));
+    expect(stored()).toContain("guests.md");
 
     listMessages.mockResolvedValue("access_denied");
     await wait(30_000);
@@ -197,7 +203,11 @@ describe("a chat that is gone, or not this person's to read", () => {
     expect(chat("dinner")).toMatchObject({
       title: "New chat", controllerId: null, visibility: "private", draft: "Soup, I would say", messages: [],
       threadKind: null, pendingRunIds: [], hasRemoteMessages: false,
+      // What they chose for that message goes with it: it must not turn into one that may edit files.
+      reviewDraft,
     });
+    // The names of the files they had open beside it go.
+    expect(stored()).not.toContain("guests.md");
     expect(chat("dinner")?.startedByOther).toBeUndefined();
     expect(page.state.runMap).toEqual({ "run-2": "other" });
     expect(chat("other")).toMatchObject({ title: "Other", controllerId: OTHER });
@@ -214,6 +224,18 @@ describe("a chat that is gone, or not this person's to read", () => {
     expect(findConversation).toHaveBeenCalledExactlyOnceWith(GONE);
     expect(onUnavailable).toHaveBeenCalledOnce();
     expect(address()).toEqual({ projectId: SPACE, conversationId: "dinner", conversationControllerId: OTHER });
+  });
+
+  it("does not give a new link the private draft left in place of a lost chat", async () => {
+    await open(`&conversationControllerId=${OTHER}&conversationId=dinner`, () => ({
+      projectKey: SPACE, activeId: "dinner", sequence: 2, runMap: {},
+      conversations: [{ ...createInitialConversation({ localId: "dinner" }),
+        unavailableControllerId: GONE, draft: "Between us", visibility: "private" }],
+    }));
+    expect(chat("dinner")).toMatchObject({
+      controllerId: null, unavailableControllerId: GONE, draft: "Between us", visibility: "private",
+    });
+    expect(listMessages).not.toHaveBeenCalled();
   });
 
   it("still links a chat known only by its local ID to the one the address names", async () => {

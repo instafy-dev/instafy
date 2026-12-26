@@ -178,10 +178,8 @@ export function usePendingConversationEffects({
             state.conversations.find(
               (conversation) => conversation.localId === localIdFromMetadata,
             ) ?? null;
-          if (explicit) {
-            if (!explicit.controllerId) {
-              dispatch({ type: "SET_CONTROLLER", id: explicit.localId, controllerId });
-            }
+          if (explicit && !explicit.controllerId && (!explicit.unavailableControllerId || explicit.visibility === visibility)) {
+            dispatch({ type: "SET_CONTROLLER", id: explicit.localId, controllerId });
             if (titleFromMetadata && explicit.title !== titleFromMetadata) {
               dispatch({ type: "SET_TITLE", id: explicit.localId, title: titleFromMetadata });
             }
@@ -244,7 +242,7 @@ export function usePendingConversationEffects({
           }
         }
 
-        const candidate = !isOrdinaryRootChat(creation) ? null :
+        const candidate = localIdFromMetadata || !isOrdinaryRootChat(creation) ? null :
           (activeConversation && !activeConversation.controllerId ? activeConversation : null) ??
           (titleFromMetadata
             ? state.conversations.find(
@@ -254,7 +252,8 @@ export function usePendingConversationEffects({
             : null) ??
           (state.conversations.find((conversation) => !conversation.controllerId) ?? null);
 
-        if (candidate) {
+        // Never the chat left in place of one this person lost.
+        if (candidate && !candidate.unavailableControllerId) {
           dispatch({ type: "SET_CONTROLLER", id: candidate.localId, controllerId });
           if (titleFromMetadata && candidate.title !== titleFromMetadata) {
             dispatch({ type: "SET_TITLE", id: candidate.localId, title: titleFromMetadata });
@@ -523,16 +522,16 @@ export function usePendingConversationEffects({
         controllerToLocal.set(conversation.controllerId, conversation.localId);
       }
     });
-    const activeConversation =
-      state.conversations.find((conversation) => conversation.localId === state.activeId) ??
-      null;
+    // No words and no local ID lead to the chat left in place of one this person
+    // lost: it has a controller chat of its own before anything is sent from it,
+    // and the others in the lost chat still use the local ID it kept.
+    const candidates = state.conversations.filter((conversation) => !conversation.unavailableControllerId);
+    const shown = state.conversations.find((conversation) => conversation.localId === state.activeId) ?? null;
+    const activeConversation = shown?.unavailableControllerId ? null : shown;
     createdRecommendationIdsRef.current.forEach((localId, controllerId) => {
       controllerToLocal.set(controllerId, localId);
     });
-    let placeholderId =
-      activeConversation && isEmptyConversationPlaceholder(activeConversation)
-        ? activeConversation.localId
-        : null;
+    let placeholder = shown && isEmptyConversationPlaceholder(shown) ? shown : null;
     const ackIds: string[] = [];
     pendingConversationMessages.forEach((message) => {
       if (message.projectId !== state.projectKey) {
@@ -554,7 +553,7 @@ export function usePendingConversationEffects({
         const metadataLocalId = extractConversationLocalIdFromMessageMetadata(message.metadata);
         if (metadataLocalId) {
           const conversationMatch =
-            state.conversations.find(
+            candidates.find(
               (conversation) => conversation.localId === metadataLocalId,
             ) ?? null;
           if (
@@ -590,7 +589,7 @@ export function usePendingConversationEffects({
         if (!conversationId) {
           const match =
             normalizedContent.length > 0
-              ? state.conversations.find((conversation) => {
+              ? candidates.find((conversation) => {
                   if (conversation.controllerId) {
                     return false;
                   }
@@ -606,13 +605,15 @@ export function usePendingConversationEffects({
         }
       }
       // A chat this tab has not loaded: its title and history arrive with the
-      // next chat list, so mark it until then (see remoteSummaryPending).
-      if (!conversationId && !madeElsewhere && placeholderId) {
-        dispatch({ type: "SET_CONTROLLER", id: placeholderId, controllerId });
-        dispatch({ type: "SET_REMOTE_SUMMARY_PENDING", id: placeholderId, pending: true });
-        conversationId = placeholderId;
+      // next chat list, so mark it until then (see remoteSummaryPending). The
+      // chat left in place of a lost one takes only that one, readable again.
+      if (!conversationId && !madeElsewhere && placeholder &&
+          (placeholder.unavailableControllerId ?? controllerId) === controllerId) {
+        dispatch({ type: "SET_CONTROLLER", id: placeholder.localId, controllerId });
+        dispatch({ type: "SET_REMOTE_SUMMARY_PENDING", id: placeholder.localId, pending: true });
+        conversationId = placeholder.localId;
         controllerToLocal.set(controllerId, conversationId);
-        placeholderId = null;
+        placeholder = null;
       }
       if (!conversationId) {
         const conversation: ConversationState = {

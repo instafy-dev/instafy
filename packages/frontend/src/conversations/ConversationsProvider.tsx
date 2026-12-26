@@ -526,8 +526,10 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
   );
 
   const setConversationControllerId = useCallback((conversationId: string, controllerId: string | null) => {
-    dispatch({ type: "SET_CONTROLLER", id: conversationId, controllerId });
-  }, []);
+    // The space can have been left while the controller was making the chat.
+    const action = { type: "SET_CONTROLLER" as const, id: conversationId, controllerId };
+    if (!updateLeftSpace(conversationId, action)) dispatch(action);
+  }, [updateLeftSpace]);
 
   const setConversationTitle = useCallback((conversationId: string, title: string) => {
     dispatch({ type: "SET_TITLE", id: conversationId, title });

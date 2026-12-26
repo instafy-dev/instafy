@@ -41,8 +41,9 @@ export interface ConversationState {
   remoteSummaryPending?: boolean;
   /**
    * The controller chat this one was until the controller said it is gone or
-   * not this person's to read. An address still naming it must not link this
-   * chat to it again.
+   * not this person's to read. Until a reload asks the controller again, no
+   * address still naming it may link this chat to it, and no guess may ever take
+   * this chat for another of theirs: what they write here is meant for neither.
    */
   unavailableControllerId?: string;
   parentConversationId: string | null;
@@ -289,7 +290,8 @@ export function createInitialState(projectKey = "default"): ConversationsState {
 /**
  * A chat whose controller chat is gone, or no longer this person's to read,
  * becomes a new one in its place: nothing of the other chat stays in it, while
- * what the person was writing does, and whom it was meant to be shown to.
+ * what the person was writing does, with what they chose for that message (that
+ * its turn may only read, say) and whom it was meant to be shown to.
  */
 function withoutControllerConversation(state: ConversationsState, localId: string): ConversationsState {
   if (!state.conversations.some((conversation) => conversation.localId === localId && conversation.controllerId)) {
@@ -305,6 +307,7 @@ function withoutControllerConversation(state: ConversationsState, localId: strin
             visibility: conversation.visibility,
             draft: conversation.draft,
             draftEditorState: conversation.draftEditorState,
+            reviewDraft: conversation.reviewDraft,
             nextDraft: conversation.nextDraft,
             assistantEnabled: conversation.assistantEnabled,
             extraAgentHandles: conversation.extraAgentHandles,

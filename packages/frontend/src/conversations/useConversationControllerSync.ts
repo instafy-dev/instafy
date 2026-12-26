@@ -592,7 +592,12 @@ export function useConversationControllerSync({
         const foundAgain = lookedUp
           ? [...attachableByLocalId.values()].find((chat) => chat.unavailableControllerId === controllerId)
           : undefined;
-        const existingAttachable = foundAgain ?? (createdByIsSelf ? findAttachableMatch() : null);
+        const match = createdByIsSelf ? findAttachableMatch() : null;
+        // A replacement created from here names both its local ID and who
+        // can read it. An unrelated public chat can reuse the same local ID.
+        const misguessed = match?.unavailableControllerId &&
+          (match.localId !== localIdFromMetadata || match.visibility !== visibility);
+        const existingAttachable = foundAgain ?? (misguessed ? null : match);
         if (existingAttachable && !existingAttachable.controllerId) {
           // Dispatch updates React after this batch. Consume the snapshot's
           // placeholder now so another remote row cannot bind to it as well.

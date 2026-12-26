@@ -34,17 +34,11 @@ export function workspaceRouteScopeReady({
 }
 
 /**
- * An address names a chat by its local and its controller ID, which this page
- * may not know yet to be one chat. It cannot give a chat that is linked to
- * another controller chat this one instead, nor one back that turned out to be
- * gone or not this person's to read: its history would unlink it right away,
- * and the two would go on for good.
+ * Only an unbound chat can be linked by its local ID. An address alone
+ * cannot claim a draft left in place of a chat that was refused.
  */
-function canLinkChat(
-  chat: Pick<ConversationState, "controllerId" | "unavailableControllerId">,
-  controllerId: string,
-): boolean {
-  return chat.controllerId === null && chat.unavailableControllerId !== controllerId;
+function canLinkChat(chat: Pick<ConversationState, "controllerId" | "unavailableControllerId">): boolean {
+  return chat.controllerId === null && !chat.unavailableControllerId;
 }
 
 interface PendingUrlSearchSyncResolution {
@@ -553,7 +547,7 @@ export function useStudioLayoutWorkspaceRouting({
         const existingConversation = conversations.find((conversation) => conversation.localId === conversationParam);
         if (existingConversation) {
           resolvedConversationLocalId = existingConversation.localId;
-          if (canLinkChat(existingConversation, conversationControllerParam)) {
+          if (canLinkChat(existingConversation)) {
             setConversationControllerId(existingConversation.localId, conversationControllerParam);
           }
           if (existingConversation.localId !== activeConversationId) {
@@ -826,7 +820,7 @@ export function useStudioLayoutWorkspaceRouting({
     if (!localMatch) {
       return;
     }
-    if (canLinkChat(localMatch, pendingConversationControllerId)) {
+    if (canLinkChat(localMatch)) {
       setConversationControllerId(localMatch.localId, pendingConversationControllerId);
     }
     pendingConversationIdRef.current = null;
@@ -852,7 +846,7 @@ export function useStudioLayoutWorkspaceRouting({
       return;
     }
     const pendingConversationControllerId = pendingConversationControllerIdRef.current;
-    if (pendingConversationControllerId && canLinkChat(match, pendingConversationControllerId)) {
+    if (pendingConversationControllerId && canLinkChat(match)) {
       setConversationControllerId(match.localId, pendingConversationControllerId);
     }
     applyingQueryParamsRef.current = true;

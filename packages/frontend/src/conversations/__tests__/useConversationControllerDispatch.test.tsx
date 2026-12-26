@@ -371,6 +371,25 @@ describe("useConversationControllerDispatch write expectations", () => {
     expect(showStatusMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["the lost chat", CONTROLLER_CONVERSATION_ID],
+    ["another chat, still being looked up", "cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee"],
+  ])("starts a new chat for a message from the one left in place of a lost chat, while the address names %s", async (_name, named) => {
+    const left = { ...buildConversation(), controllerId: null, unavailableControllerId: CONTROLLER_CONVERSATION_ID };
+    const newId = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    createBlankMock.mockResolvedValue({ conversationId: newId });
+    window.history.replaceState({}, "", `/?projectId=${PROJECT_ID}&conversationControllerId=${named}`);
+    await act(async () => root.render(
+      <HookHarness activeConversation={left} conversations={[left]} onReady={(value) => (api = value)} />,
+    ));
+    await act(async () => { await api!.recordMessageToController(left.localId, "hello"); });
+
+    expect(createBlankMock).toHaveBeenCalledOnce();
+    expect(setConversationControllerIdMock.mock.calls).toEqual([[left.localId, newId]]);
+    expect(recordMessageMock).toHaveBeenCalledOnce();
+    expect(recordMessageMock).toHaveBeenCalledWith(expect.objectContaining({ conversationId: newId, content: "hello" }));
+  });
+
   it("does not poison local state when a route conversation fails project validation", async () => {
     const hydratingConversation = {
       ...buildConversation(),
