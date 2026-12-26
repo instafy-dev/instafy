@@ -1248,6 +1248,9 @@ export function useChatSubmitFlow({
       }
       openInvitePrompt({
         ...invitePromptRequest,
+        // A queue item has its own recovery path. Only a draft in the box
+        // belongs to this send, including the spaces around the message.
+        composerDraft: fromComposer && !notSent && !preserveComposer ? override?.message ?? inputValue : undefined,
         runtimeRecovery,
         onInviteSent: options?.onInviteSent,
         targetAgentHandles,

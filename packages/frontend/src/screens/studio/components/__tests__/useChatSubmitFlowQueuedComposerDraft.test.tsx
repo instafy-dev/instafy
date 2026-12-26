@@ -1205,6 +1205,21 @@ describe("useChatSubmitFlow and the images in the tray", () => {
     expect(options.requestRuntimeRecovery).not.toHaveBeenCalled();
   });
 
+  it("keeps the typed draft through the private invitation decision", async () => {
+    const mention = queuedMentionComposer(" please check this  ");
+    const options = createOptions({
+      activeConversationEntry: { controllerId: "chat", visibility: "private" },
+      inputEditorState: mention.editorState, inputValue: mention.message,
+      imageFiles: [IMAGE], isAssistantTyping: false,
+    });
+    const result = await mount(options);
+    await act(async () => { await result.current!.submitMessage(); });
+    expect(options.openInvitePrompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      composerDraft: mention.message, editorState: mention.editorState, imageFiles: [IMAGE],
+    }));
+    expect(options.performSubmit).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["the tray's image for a restored stash", FROM_COMPOSER, [IMAGE]],
     ["no image for a programmatic send", undefined, []],
@@ -1247,6 +1262,7 @@ describe("useChatSubmitFlow and the images in the tray", () => {
       const prompt = vi.mocked(options.openInvitePrompt).mock.calls[0][0];
       expect(prompt.missingUsers.map((user) => user.userId)).toEqual([QUEUED_MENTION_USER_ID]);
       expect(prompt.imageFiles).toEqual(carried);
+      expect(prompt.composerDraft).toBe(sendOptions === FROM_COMPOSER ? mention.message : undefined);
       expect(prompt.workspaceMetadata).toEqual(workspaceMetadata);
       expect(prompt.clientMessageId).toBe("waited-1");
       expect(prompt.targetAgentHandles).toEqual(["octo"]);
