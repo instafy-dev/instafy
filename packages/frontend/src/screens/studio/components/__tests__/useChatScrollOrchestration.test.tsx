@@ -130,7 +130,7 @@ function ScrollHarness({
   );
 }
 
-type AnchorRow = { id: string; top: number; height: number;
+type AnchorRow = { id: string; top: number; height: number; replyInset?: number;
   /** The messages a turn's row shows, which have no row of their own. */ shows?: string };
 
 function AnchorHarness({
@@ -223,7 +223,16 @@ function AnchorHarness({
               const top = row.top - (controller.scrollContainerRef.current?.scrollTop ?? 0);
               return { top, bottom: top + row.height, height: row.height } as DOMRect;
             };
-          }}>{row.shows ? <div data-chat-message-ids={row.shows} /> : null}</div>
+          }}>
+            <div data-chat-message-ids={row.shows}>
+              {row.replyInset !== undefined && <div data-chat-reply-body ref={body => {
+                if (!body) return;
+                body.getBoundingClientRect = () => ({
+                  top: row.top + (row.replyInset ?? 0) - (controller.scrollContainerRef.current?.scrollTop ?? 0),
+                } as DOMRect);
+              }} />}
+            </div>
+          </div>
         ))}
       </div>
     </div>
@@ -444,6 +453,26 @@ describe("useChatScrollController", () => {
       });
       expect(insert).toHaveBeenCalledOnce();
     } finally { vi.useRealTimers(); }
+  });
+
+  it("holds the reply text when an older step absorbs its standalone row", async () => {
+    let controller: ReturnType<typeof useChatScrollController>;
+    const render = async (rows: AnchorRow[], height: number) => {
+      await act(async () => root.render(<AnchorHarness conversationId="prepend-step"
+        rows={rows} scrollHeight={height} hasMoreHistory onController={value => { controller = value; }} />));
+    };
+    await render([{ id: "answer", top: 0, height: 900, replyInset: 4 }], 900);
+    const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    node.scrollTop = 200;
+    await act(async () => controller.requestOlderMessages());
+    // The new activity header adds 50px above the reply. Its footer also
+    // changes height, so the total height delta cannot locate the text.
+    await render([
+      { id: "older", top: 0, height: 350 },
+      { id: "agent-job-thread:job", shows: "answer", top: 350, height: 962, replyInset: 54 },
+    ], 1312);
+    expect(node.scrollTop).toBe(600);
+    expect(controller!.lastComposerScrollTopRef.current).toBe(600);
   });
 
   it.each([0, 400])("keeps the live reading position when the browser already compensated %i px of a prepend", async (browserShift) => {

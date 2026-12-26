@@ -338,7 +338,7 @@ describe("ConversationMessageRows", () => {
     expect(row.querySelector('[data-testid="agent-job-thread-preview"]')?.textContent).toBe(asEver);
     expect(container.querySelector('[data-testid="chat-matched-message-content"]')).toBeNull();
     // The scroll finds the answer by the messages its turn's row says it shows.
-    expect(row.querySelector('[data-chat-message-ids~="answer"]')).not.toBeNull();
+    expect(row.querySelector('[data-chat-message-ids~="answer"] [data-chat-reply-body]')?.textContent).toBe(answer.content);
   });
 
   it("keeps the search destination focusable after its temporary highlight clears", async () => {
