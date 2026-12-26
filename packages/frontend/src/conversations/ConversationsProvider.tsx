@@ -119,7 +119,8 @@ interface ConversationsContextValue {
     messageId: string,
     updater: (message: ChatMessage) => ChatMessage
   ) => void;
-  setConversationControllerId: (conversationId: string, controllerId: string | null) => void;
+  /** Without a controller ID the chat is lost: a new one takes its place, with the words it never got (`unsent`). */
+  setConversationControllerId: (conversationId: string, controllerId: string | null, unsent?: RecoveredDraft[]) => void;
   setConversationTitle: (conversationId: string, title: string) => void;
   setConversationGoal: (conversationId: string, goal: ConversationGoal | null, expectedGoal?: ConversationGoal | null) => void;
   markConversationRead: (conversationId: string) => void;
@@ -525,9 +526,9 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
     []
   );
 
-  const setConversationControllerId = useCallback((conversationId: string, controllerId: string | null) => {
+  const setConversationControllerId = useCallback((conversationId: string, controllerId: string | null, unsent?: RecoveredDraft[]) => {
     // The space can have been left while the controller was making the chat.
-    const action = { type: "SET_CONTROLLER" as const, id: conversationId, controllerId };
+    const action = { type: "SET_CONTROLLER" as const, id: conversationId, controllerId, unsent };
     if (!updateLeftSpace(conversationId, action)) dispatch(action);
   }, [updateLeftSpace]);
 

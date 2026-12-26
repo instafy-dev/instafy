@@ -6,7 +6,11 @@ import { BrowserRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   conversationsReducer, createInitialConversation, createInitialState, type ConversationsAction, type ConversationsState,
+  type ConversationState, type RecoveredDraft,
 } from "../../conversations/conversationState";
+import {
+  chatSendQueueKeys, readChatSendQueue, writeChatSendQueue, type QueuedChatSendItem,
+} from "../studio/components/chatSendQueueStorage";
 import type { ChatMessage, StudioPanel } from "../studio/types";
 import type { LeftDrawerPanel } from "../useStudioLayoutChromeState";
 
@@ -51,11 +55,11 @@ import { WorkspaceTabsProvider, useWorkspaceTabs } from "../../workspace/Workspa
 import { useRequestedChatLookup } from "../useRequestedChatLookup";
 import { useStudioLayoutWorkspaceRouting } from "../useStudioLayoutWorkspaceRouting";
 
-function historyPage(content: string) {
+function historyPage(content: string, message: object = {}) {
   return {
     messages: [{
       id: "message-1", conversationId: GONE, projectId: SPACE, sessionId: null, promptId: null, runId: null,
-      role: "assistant", content, metadata: null, createdAt: "2026-12-25T12:00:00.000Z",
+      role: "assistant", content, metadata: null, createdAt: "2026-12-25T12:00:00.000Z", ...message,
     }],
     nextCursor: null, hasMore: false,
   };
@@ -69,6 +73,7 @@ describe("a chat that is gone, or not this person's to read", () => {
   let onUnavailable: ReturnType<typeof vi.fn<() => void>>;
   let findConversation: ReturnType<typeof vi.fn<(controllerId: string) => Promise<boolean>>>;
   let openFileTab: ReturnType<typeof useWorkspaceTabs>["openFileTab"];
+  let readers: string[];
 
   function Workspace() {
     const { state, dispatch, panel } = usePage();
@@ -76,14 +81,11 @@ describe("a chat that is gone, or not this person's to read", () => {
     openFileTab = tabs.openFileTab;
     const [drawer, setDrawer] = useState<LeftDrawerPanel | null>(null);
     const active = state.conversations.find((chat) => chat.localId === state.activeId) ?? null;
-    const setConversationControllerId = useCallback((id: string, controllerId: string | null) =>
-      dispatch({ type: "SET_CONTROLLER", id, controllerId }), [dispatch]);
-    const replaceMessages = useCallback((id: string, messages: ChatMessage[]) =>
-      dispatch({ type: "REPLACE", id, messages }), [dispatch]);
+    const setConversationControllerId = useCallback((id: string, controllerId: string | null, unsent?: RecoveredDraft[]) =>
+      dispatch({ type: "SET_CONTROLLER", id, controllerId, unsent }), [dispatch]);
     const selectConversation = useCallback((id: string) => dispatch({ type: "SELECT", id }), [dispatch]);
-    const { messages } = useConversationHistoryState({
-      activeConversation: active, currentUserId: "me", runs: {}, setConversationControllerId, replaceMessages,
-    });
+    const chat = { activeConversation: active, projectId: SPACE, currentUserId: "me", runs: {}, setConversationControllerId };
+    const { messages } = useConversationHistoryState(chat);
     const tab = tabs.activeTab;
     useStudioLayoutWorkspaceRouting({
       activeConversationControllerId: active?.controllerId ?? null, activeConversationId: state.activeId,
@@ -110,7 +112,13 @@ describe("a chat that is gone, or not this person's to read", () => {
           active?.controllerId ? `&conversationControllerId=${active.controllerId}` : ""}`, { replace: true });
       },
     });
-    return <>{messages.map((message) => message.content).join("|")}</>;
+    return <>{messages.map((message) => message.content).join("|")}{readers.map((id) => <Reader key={id} {...chat} />)}</>;
+  }
+
+  /** Another part of the page that reads the open chat, and hears of its loss itself. */
+  function Reader(chat: Parameters<typeof useConversationHistoryState>[0]) {
+    useConversationHistoryState(chat);
+    return null;
   }
 
   function Fixture({ initial, children }: { initial: ConversationsState; children: ReactNode }) {
@@ -138,6 +146,7 @@ describe("a chat that is gone, or not this person's to read", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     vi.useFakeTimers();
     localStorage.clear();
+    readers = [];
     listMessages.mockReset();
     onUnavailable = vi.fn<() => void>();
     findConversation = vi.fn<(controllerId: string) => Promise<boolean>>().mockResolvedValue(false);
@@ -211,6 +220,99 @@ describe("a chat that is gone, or not this person's to read", () => {
     expect(chat("dinner")?.startedByOther).toBeUndefined();
     expect(page.state.runMap).toEqual({ "run-2": "other" });
     expect(chat("other")).toMatchObject({ title: "Other", controllerId: OTHER });
+  });
+
+  describe("gives back what its people never got", () => {
+    const written = (content: string, clientMessageId: string, more: Partial<ChatMessage> = {}): ChatMessage => ({
+      id: `user-${clientMessageId}`, role: "user", authorId: "me", content, timestamp: Date.parse("2026-12-25T12:01:00.000Z"),
+      files: null, messageType: "user", metadata: { clientMessageId, input: { kind: "person" } }, ...more,
+    });
+    const waiting = (message: string, more: Partial<QueuedChatSendItem> = {}): QueuedChatSendItem => ({
+      id: message, message, editorState: `"${message}" in the box`, createdAt: 1, targetAgentHandles: ["octo"],
+      browserPageTarget: null, browserLaunchMode: null, metadata: { input: { kind: "person" } }, ...more,
+    });
+    const places = chatSendQueueKeys(SPACE, "dinner", GONE, "me");
+    const lose = async (dinner: Partial<ConversationState>, page = historyPage("The menu is set.")) => {
+      listMessages.mockResolvedValueOnce(page).mockResolvedValue("not_found");
+      await open(`&conversationControllerId=${GONE}&conversationId=dinner`, () => ({
+        projectKey: SPACE, activeId: "dinner", sequence: 2, runMap: {},
+        conversations: [{ ...createInitialConversation({ localId: "dinner", controllerId: GONE }), ...dinner }],
+      }));
+      await wait(30_000);
+      expect(chat("dinner")).toMatchObject({ controllerId: null, unavailableControllerId: GONE, messages: [] });
+    };
+
+    it("puts a message on its way, and one that failed, in the box, once", async () => {
+      const stored = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+      await lose({
+        messages: [
+          written("Soup first?", "failed"),
+          written("Then the roast.", "on-its-way"),
+          // The server has this one. Its live copy never came.
+          written("Is it at eight?", "arrived"),
+          // A press on a question's button, whose words nobody wrote.
+          written("Yes, please", "pressed", { metadata: { clientMessageId: "pressed", choiceAnswer: { agentHandle: "octo" } } }),
+          written("I can bring wine", "theirs", { id: "ffffffff-ffff-4fff-8fff-ffffffffffff", authorId: "ada" }),
+          written("Couldn't confirm delivery.", "error", { role: "assistant", messageType: "error", metadata: null }),
+        ],
+      }, historyPage("Is it at eight?", { id: stored, role: "user", createdBy: "me", metadata: { clientMessageId: "arrived" } }));
+      expect(chat("dinner")).toMatchObject({ draft: "Soup first?\n\nThen the roast.", nextDraft: undefined });
+
+      // The send hears of the loss last, and gives its words back too.
+      act(() => page.dispatch({
+        type: "REMOVE_UNSENT_MESSAGE", id: "dinner", clientMessageId: "on-its-way",
+        recover: { draft: "Then the roast.", draftEditorState: null },
+      }));
+      expect(chat("dinner")).toMatchObject({ draft: "Soup first?\n\nThen the roast.", nextDraft: undefined });
+    });
+
+    it("gives them back once, however many parts of the page read the chat", async () => {
+      readers = ["skills", "a card"];
+      writeChatSendQueue(places[0], [waiting("Ask about nuts")]);
+      await lose({ messages: [written("Soup first?", "failed")] });
+      expect(chat("dinner")).toMatchObject({ draft: "Soup first?\n\nAsk about nuts", nextDraft: undefined });
+    });
+
+    it("keeps what is being written in the box, and the rest beside it", async () => {
+      await lose({ draft: "And for dessert", nextDraft: "Candles?", messages: [written("Soup first?", "failed")] });
+      expect(chat("dinner")).toMatchObject({ draft: "And for dessert", nextDraft: "Soup first?\n\nCandles?" });
+    });
+
+    it("keeps one copy of a message that is on its way and still in the box", async () => {
+      // One with a picture stays there until the server has it.
+      await lose({ draft: "Like this?\n", messages: [written("Soup first?", "failed"), written("Like this?", "on-its-way")] });
+      expect(chat("dinner")).toMatchObject({ draft: "Like this?\n", nextDraft: "Soup first?" });
+    });
+
+    it.each([
+      ["under its ID on the server", places[0]],
+      ["from before it was on the server", places[1]],
+      ["where older versions kept it", places[2]],
+    ])("puts what waits on this device to go out %s in the box, and sends it nowhere", async (_case, place) => {
+      writeChatSendQueue(place, [waiting("Ask about nuts")]);
+      await lose({});
+      expect(chat("dinner")).toMatchObject({ draft: "Ask about nuts", draftEditorState: '"Ask about nuts" in the box' });
+      expect(places.flatMap(readChatSendQueue)).toEqual([]);
+    });
+
+    it("puts them together in the order they were written, a waiting message on its way only once", async () => {
+      writeChatSendQueue(places[0], [waiting("Ask about nuts"), waiting("And the door code")]);
+      await lose({
+        messages: [written("Soup first?", "failed"), written("Ask about nuts", "Ask about nuts")],
+      });
+      expect(chat("dinner")).toMatchObject({
+        draft: "Soup first?\n\nAsk about nuts\n\nAnd the door code", draftEditorState: null, nextDraft: undefined,
+      });
+    });
+
+    it("leaves what waits in other chats where it is", async () => {
+      const other = chatSendQueueKeys(SPACE, "other", OTHER, "me")[0];
+      const theirs = chatSendQueueKeys(SPACE, "dinner", GONE, "someone else")[0];
+      for (const place of [other, theirs]) writeChatSendQueue(place, [waiting("Not for here")]);
+      await lose({});
+      expect(chat("dinner")).toMatchObject({ draft: "", nextDraft: undefined });
+      for (const place of [other, theirs]) expect(readChatSendQueue(place)).toHaveLength(1);
+    });
   });
 
   it("does not take over a chat that has another controller ID by now", async () => {

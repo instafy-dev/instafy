@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act } from "react";
+import { act, useEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { MutableRefObject } from "react";
 import { $createLineBreakNode, $createParagraphNode, $createTextNode, $getRoot, createEditor } from "lexical";
@@ -106,6 +106,7 @@ function createOptions(overrides: Partial<HookOptions> = {}): HookOptions {
     latestInputValueRef: { current: "" },
     onInputChange: vi.fn(),
     queuedTargetHandlesByItemId: new Map<string, string[]>(),
+    recoverDraft: vi.fn(),
     refreshServerSendQueue: vi.fn(async () => undefined),
     removeServerSendQueueEntry: vi.fn(async () => true),
     resolvePromptAgentTargets: vi.fn(() => ({ targetHandles: [] })),
@@ -990,6 +991,7 @@ describe("useChatSendQueueActions", () => {
     expect(options.removeServerSendQueueEntry).toHaveBeenCalledWith("entry-1");
     expect(options.setEditingQueuedItem).toHaveBeenCalledWith({
       item: serverItem,
+      controllerId: "controller-conversation-1",
       targetAgentHandles: ["octo"],
       originalQueueOrder: [serverItem.id],
     });
@@ -1045,5 +1047,106 @@ describe("useChatSendQueueActions", () => {
     }, "queued");
     expect(options.setChatSendQueue).not.toHaveBeenCalled();
     expect(options.setEditingQueuedItem).toHaveBeenCalledWith(null);
+  });
+
+  // A chat that is gone, or no longer this person's, becomes a new one under
+  // its local ID. Nothing can go back in the queue it had.
+  describe("in a chat that is lost", () => {
+    const lost = { activeConversationControllerId: null, chatSendQueue: [], serverSendQueueItems: [] };
+    let editing: EditingQueuedChatItem | null;
+    let queue: HookResult;
+
+    /** What ChatPanel does around the hook: it holds the edit, for as long as the chat is open. */
+    function Panel({ options }: { options: HookOptions }) {
+      const [editingQueuedItem, setEditingQueuedItem] = useState<EditingQueuedChatItem | null>(null);
+      useEffect(() => setEditingQueuedItem(null), [options.activeConversationId]);
+      editing = editingQueuedItem;
+      queue = useChatSendQueueActions({ ...options, editingQueuedItem, setEditingQueuedItem });
+      return null;
+    }
+    const show = (options: HookOptions) => act(async () => root.render(<Panel options={options} />));
+
+    it.each([
+      ["the server's queue", { serverSendQueueItems: [createServerItem({ id: "waiting" })] }],
+      ["this device's queue", { chatSendQueue: [createLocalItem({ id: "waiting" })], runtimeReady: false }],
+    ])("ends the edit of a message from %s, with its words in the box", async (_queue, waiting) => {
+      const options = createOptions(waiting);
+      await show(options);
+      await act(async () => queue.handleEditQueuedMessage("waiting"));
+      expect(editing).toMatchObject({ item: { id: "waiting" } });
+      expect(options.onInputChange).toHaveBeenCalledTimes(1);
+
+      options.latestInputValueRef.current = "Changed words";
+      await show({ ...options, ...lost, inputValue: "Changed words" });
+      expect(editing).toBeNull();
+      // Enter sends what is in the box, and nothing took it out or put a second copy beside it.
+      expect(queue.handleQueuedEditComposerSubmit()).toBeNull();
+      expect(options.onInputChange).toHaveBeenCalledTimes(1);
+      expect(options.recoverDraft).not.toHaveBeenCalled();
+
+      await show({ ...options, ...lost, activeConversationId: "other-conversation" });
+      await show({ ...options, ...lost, inputValue: "Changed words" });
+      expect(editing).toBeNull();
+    });
+
+    it("gives back a message that still had to go back in the queue", async () => {
+      const options = createOptions({ serverSendQueueItems: [createServerItem({ editorState: "in the box" })] });
+      await show(options);
+      await act(async () => queue.handleEditQueuedMessage("entry-1"));
+      await show({ ...options, serverSendQueueItems: [], activeConversationId: "other-conversation" });
+      await show({ ...options, serverSendQueueItems: [], inputValue: "Changed words" });
+      expect(editing).toMatchObject({ restoreOnly: true });
+      expect(options.recoverDraft).not.toHaveBeenCalled();
+
+      await show({ ...options, ...lost, inputValue: "Changed words" });
+      expect(editing).toBeNull();
+      expect(options.recoverDraft).toHaveBeenCalledExactlyOnceWith(
+        "conversation-local", { draft: "Queued for Octo", draftEditorState: "in the box" });
+    });
+
+    it.each([
+      ["in the box", ""],
+      ["beside what is in the box", "Other words"],
+    ])("puts a message that was just being taken out of the queue %s", async (_where, box) => {
+      let finishRemoval!: (removed: boolean) => void;
+      const options = createOptions({
+        serverSendQueueItems: [createServerItem()],
+        removeServerSendQueueEntry: vi.fn(() => new Promise<boolean>((resolve) => { finishRemoval = resolve; })),
+        restoreServerSendQueueItem: vi.fn(async () => false),
+      });
+      await show(options);
+      let edit!: Promise<void>;
+      await act(async () => { edit = queue.handleEditQueuedMessage("entry-1"); });
+      options.latestInputValueRef.current = box;
+      await show({ ...options, ...lost, inputValue: box });
+      await act(async () => { finishRemoval(true); await edit; });
+
+      expect(editing).toBeNull();
+      if (box) {
+        expect(options.onInputChange).not.toHaveBeenCalled();
+        expect(options.recoverDraft).toHaveBeenCalledExactlyOnceWith(
+          "conversation-local", { draft: "Queued for Octo", draftEditorState: null });
+      } else {
+        expect(options.onInputChange).toHaveBeenCalledExactlyOnceWith("conversation-local", "Queued for Octo", null);
+        expect(options.recoverDraft).not.toHaveBeenCalled();
+      }
+    });
+
+    it("goes on with an edit when a chat is only now on the server, or another one is opened", async () => {
+      const options = createOptions({
+        activeConversationControllerId: null, chatSendQueue: [createLocalItem()], runtimeReady: false,
+      });
+      await show(options);
+      await act(async () => queue.handleEditQueuedMessage("local-1"));
+      await show({ ...options, chatSendQueue: [], activeConversationControllerId: "controller-conversation-1" });
+      expect(editing).toMatchObject({ item: { id: "local-1" } });
+      expect(editing?.restoreOnly).toBeUndefined();
+
+      await show({ ...options, ...lost, activeConversationId: "a-new-chat" });
+      expect(editing).toBeNull();
+      expect(options.recoverDraft).not.toHaveBeenCalled();
+      await show({ ...options, chatSendQueue: [], activeConversationControllerId: "controller-conversation-1" });
+      expect(editing).toMatchObject({ item: { id: "local-1" }, restoreOnly: true });
+    });
   });
 });

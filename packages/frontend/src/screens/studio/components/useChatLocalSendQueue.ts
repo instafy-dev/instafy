@@ -38,6 +38,13 @@ function changeQueue(keys: readonly string[], change: SetStateAction<QueuedChatS
   for (const listener of [...listeners]) listener();
 }
 
+/** Empties the queue of a chat that is no more, and gives back what waited in it. */
+export function takeChatSendQueue(keys: readonly string[]): QueuedChatSendItem[] {
+  const items = readQueue(keys);
+  if (items.length) changeQueue(keys, []);
+  return items;
+}
+
 function subscribe(listener: () => void) {
   listeners.add(listener);
   // Another window sends from the same queue.

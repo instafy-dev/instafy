@@ -14,7 +14,6 @@ import { CONVERSATION_REPLY_NOTIFIED_EVENT } from "../../notifications/openConve
 const mocks = vi.hoisted(() => ({
   listMessages: vi.fn(),
   setConversationControllerId: vi.fn(),
-  replaceMessages: vi.fn(),
 }));
 
 vi.mock("../../sdk/instafy", () => ({
@@ -96,10 +95,10 @@ function Probe({
         ? [{ id: "local-message", role: "assistant", content: localContent, timestamp: 1 }]
         : [],
     },
+    projectId: "project-1",
     currentUserId,
     runs,
     setConversationControllerId: mocks.setConversationControllerId,
-    replaceMessages: mocks.replaceMessages,
   });
   const { messages, isInitialHistoryLoading, initialHistoryError } = latestHistoryState;
   return (
@@ -144,7 +143,6 @@ describe("useConversationHistoryState", () => {
     vi.useFakeTimers();
     mocks.listMessages.mockReset();
     mocks.setConversationControllerId.mockReset();
-    mocks.replaceMessages.mockReset();
     // Match the app's retry policy without shortening its default retry delay.
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } },
@@ -356,7 +354,7 @@ describe("useConversationHistoryState", () => {
     await advance(1_001);
 
     expect(mocks.listMessages).toHaveBeenCalledTimes(1);
-    expect(mocks.setConversationControllerId).toHaveBeenCalledWith("local-conversation-a", null);
+    expect(mocks.setConversationControllerId).toHaveBeenCalledExactlyOnceWith("local-conversation-a", null, []);
     expect(latestHistoryState.hasResolvedHistory).toBe(false);
     expect(latestHistoryState.latestArrivalMessages).toEqual([]);
     expect(container.firstElementChild?.getAttribute("data-loading")).toBe("false");
@@ -383,8 +381,8 @@ describe("useConversationHistoryState", () => {
     expect(latestHistoryState.hasResolvedHistory).toBe(false);
     expect(latestHistoryState.latestArrivalMessages).toEqual([]);
     expect(queryClient.getQueryData(["conversation-messages", "user-1", "conversation-a"])).toBeUndefined();
-    expect(mocks.replaceMessages).toHaveBeenCalledWith("local-conversation-a", []);
-    expect(mocks.setConversationControllerId).toHaveBeenCalledWith("local-conversation-a", null);
+    // Lost, with nothing of it handed on. The chat in its place starts empty.
+    expect(mocks.setConversationControllerId).toHaveBeenCalledExactlyOnceWith("local-conversation-a", null, []);
     expect(container.firstElementChild?.getAttribute("data-loading")).toBe("false");
     expect(latestHistoryState.initialHistoryError).toBeNull();
     await act(async () => { await latestHistoryState.retryInitialHistory(); });
@@ -551,7 +549,7 @@ describe("useConversationHistoryState", () => {
     await advance(10_001);
     expect(latestHistoryState.messages).toEqual([]);
     expect(latestHistoryState.latestArrivalMessages).toEqual([]);
-    expect(mocks.replaceMessages).toHaveBeenCalledWith("local-a", []);
+    expect(mocks.setConversationControllerId).toHaveBeenCalledExactlyOnceWith("local-a", null, []);
   });
 
   it("coalesces reconnect refreshes from multiple observers into one pending read", async () => {

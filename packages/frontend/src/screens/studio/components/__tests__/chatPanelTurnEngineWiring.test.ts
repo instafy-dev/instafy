@@ -173,11 +173,12 @@ describe("ChatPanel's turn-engine wiring", () => {
     expect(recovery.indexOf("isLikelyLocal")).toBeLessThan(recovery.indexOf("ensureHostedRuntime()"));
   });
 
-  // useChatSubmitFlowGroupParticipation.test.tsx covers what both do.
-  it("lets a message for teammates leave the box at Enter, and keeps the caret behind one that comes back", () => {
+  // useChatSubmitFlowGroupParticipation.test.tsx covers what both do, and
+  // ChatInput.test.tsx where the caret is once the words are back.
+  it("lets a message for teammates leave the box at Enter, and brings back one that did not go out", () => {
     const flow = callArguments(chatPanel, "useChatSubmitFlow");
     expect(flow).toContain("draftMayBeForTeammates: deferAiGatesForAmbientParticipation,");
-    expect(flow).toContain("recoverDraft: recoverDraftInBox,");
+    expect(flow).toContain("recoverDraft,");
   });
 
   // 11.4: the controller refuses the whole message once one of its agents

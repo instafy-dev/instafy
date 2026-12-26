@@ -305,9 +305,12 @@ name, agents and goal, from a search result, a link or a reload: the list reques
 long as that chat is on screen. When a chat is gone, or the person cannot read it, Studio says that
 it isn't available. Opened from inside its space, it leaves the chat on screen as it was. Opened by a
 link, or lost while on screen (deleted, or made private), it becomes a **New chat** in its place that
-keeps the unsent text with the options chosen for it, and stays private if it was. No other chat takes
-its place or the text in it, and this device forgets which files and previews were open beside the lost
-one. An address that still names the lost chat does not bring it back.
+keeps the unsent text with the options chosen for it, and stays private if it was. The words the lost
+chat never got come back too, and none of them goes out by itself: a message that was on its way or had
+failed, what waited on this device to go out there, and a queued message that was being edited return to
+the message box, or to **Next draft** beside other unsent text. No other chat takes its place or the text
+in it, and this device forgets which files and previews were open beside the lost one. An address that
+still names the lost chat does not bring it back.
 
 ## Scoped search
 

@@ -31,3 +31,11 @@ it("holds an automatic send until that history is in, and takes a message off on
     "onWaitingMessageSent: (sentAs) => setChatSendQueue((items) => withoutQueuedItemSentAs(sentAs, items)),",
   );
 });
+
+// unavailableChat.integration.test.tsx and useChatSendQueueActions.test.tsx cover what comes back.
+it("keeps what only this page has when the chat is refused, and gives the words of an edit back to the box", () => {
+  expect(chatPanel).toContain("replaceMessages(activeConversationId, recentMessagesRef.current.filter(isUnsentMessage));");
+  const start = chatPanel.indexOf("useChatSendQueueActions({");
+  expect(start).toBeGreaterThan(-1);
+  expect(chatPanel.slice(start, chatPanel.indexOf("});", start))).toContain("recoverDraft,");
+});

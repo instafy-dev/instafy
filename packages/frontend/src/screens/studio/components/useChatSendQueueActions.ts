@@ -9,6 +9,7 @@ import {
 } from "react";
 import type { StatusIntent } from "../../../status/useStatus";
 import { withoutChoiceAnswer } from "../../../conversations/choiceAnswer";
+import type { RecoveredDraft } from "../../../conversations/conversationState";
 import { withUserMentionMetadata } from "../../../conversations/userMentions";
 import { generateUUID } from "../../../utils/uuid";
 import { queuedComposerDispatchMessage, queuedComposerEditorStateMatches } from "./chatSendQueueComposer";
@@ -68,6 +69,7 @@ type UseChatSendQueueActionsOptions = {
   onInputChange: OnInputChange;
   clearAcceptedDraft: (id: string, text: string, editorState: string | null) => void;
   queuedTargetHandlesByItemId: Map<string, string[]>;
+  recoverDraft: (conversationId: string, recover: RecoveredDraft) => void;
   refreshServerSendQueue: () => Promise<void>;
   removeServerSendQueueEntry: (entryId: string) => Promise<boolean>;
   resolvePromptAgentTargets: ResolvePromptAgentTargets;
@@ -107,6 +109,7 @@ export function useChatSendQueueActions({
   latestInputValueRef,
   onInputChange,
   queuedTargetHandlesByItemId,
+  recoverDraft,
   refreshServerSendQueue,
   removeServerSendQueueEntry,
   resolvePromptAgentTargets,
@@ -130,6 +133,25 @@ export function useChatSendQueueActions({
   const interruptedEditsRef = useRef(new Map<string, EditingQueuedChatItem>());
   const currentComposerRef = useRef({ activeConversationId, imageAttachmentCount, sendingAttachment, inputEditorState });
   currentComposerRef.current = { activeConversationId, imageAttachmentCount, sendingAttachment, inputEditorState };
+
+  // A chat that is lost (gone, or no longer this person's) goes on as a new one
+  // under its local id, and nothing can go back in the queue it had. So the edit
+  // ends: its words stay in the box, and get there if they are not in it.
+  useEffect(() => {
+    if (!activeConversationId || activeConversationControllerId || queueEditPending) return;
+    const interrupted = interruptedEditsRef.current.get(activeConversationId);
+    if (!interrupted?.controllerId) return;
+    interruptedEditsRef.current.delete(activeConversationId);
+    const inBox = editingQueuedItem?.item === interrupted.item && !editingQueuedItem.restoreOnly &&
+      latestInputValueRef.current.trim();
+    if (!inBox) {
+      recoverDraft(activeConversationId, {
+        draft: interrupted.item.message, draftEditorState: interrupted.item.editorState,
+      });
+    }
+    setEditingQueuedItem(null);
+  }, [activeConversationControllerId, activeConversationId, editingQueuedItem, latestInputValueRef,
+    queueEditPending, recoverDraft, setEditingQueuedItem]);
 
   useEffect(() => {
     if (!activeConversationId) return;
@@ -277,8 +299,9 @@ export function useChatSendQueueActions({
         return;
       }
       const targetAgentHandles = queuedTargetHandlesByItemId.get(item.id) ?? resolveQueuedItemTargets(item);
-      const editing = {
+      const editing: EditingQueuedChatItem = {
         item,
+        controllerId: activeConversationControllerId,
         targetAgentHandles,
         originalQueueOrder: (serverItem ? serverSendQueueItems : chatSendQueue).map((entry) => entry.id),
       };
@@ -330,8 +353,8 @@ export function useChatSendQueueActions({
         setQueueEditPending(false);
       }
     },
-    [activeConversationId, chatSendQueue, editingQueuedItem, explainDraftBlock, focusInput, latestInputValueRef,
-      onInputChange, queuedTargetHandlesByItemId, refreshServerSendQueue, removeServerSendQueueEntry,
+    [activeConversationControllerId, activeConversationId, chatSendQueue, editingQueuedItem, explainDraftBlock,
+      focusInput, latestInputValueRef, onInputChange, queuedTargetHandlesByItemId, refreshServerSendQueue, removeServerSendQueueEntry,
       resolveQueuedItemTargets, restoreQueuedItem, serverSendQueueItems, setChatSendQueue,
       setChatSendQueueExpanded, setEditingQueuedItem, setPendingBrowserLaunchMode, showStatus],
   );
