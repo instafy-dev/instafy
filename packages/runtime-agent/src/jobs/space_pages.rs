@@ -84,8 +84,9 @@ const PAGES_RECORD_DIR: &str = ".instafy/pages";
 const PAGES_RECORD_IGNORE: &[u8] = b"*\n";
 /// At most this many pages are listed, the most recently opened first.
 const MAX_PAGES: usize = 12;
-/// At most this many pages are kept in the record.
-const MAX_RECORDED: usize = 100;
+/// Keep the controller's full lease (`previews/pages.rs`), as the CLI does. Even a page
+/// outside the short list in the prompt needs its owner for write checks.
+const MAX_RECORDED: usize = 200;
 /// The longest title the CLI records (its `MAX_TITLE_LENGTH`).
 const MAX_TITLE_CHARS: usize = 120;
 /// The job payload's key for the space's pages as the controller holds them (its
@@ -211,6 +212,38 @@ fn pack_page_guide(
     ))
 }
 
+/// The first entry for each folder still here, in the order the record gives them.
+fn present_pages<'a>(workspace_dir: &Path, pages: &'a [JsonValue]) -> Vec<(String, &'a JsonValue)> {
+    let mut seen = HashSet::new();
+    pages
+        .iter()
+        .filter_map(|page| {
+            let folder = entry_folder(page)?;
+            (seen.insert(folder.clone()) && workspace_dir.join(&folder).is_dir())
+                .then_some((folder, page))
+        })
+        .take(MAX_RECORDED)
+        .collect()
+}
+
+fn page_chat(page: &JsonValue) -> Option<Uuid> {
+    page.get("conversationId")
+        .and_then(JsonValue::as_str)
+        .and_then(|chat| Uuid::parse_str(chat.trim()).ok())
+}
+
+/// A wake or a restored row can displace the oldest page without a chat, never a current owner.
+fn make_room_for_page(pages: &mut Vec<JsonValue>) -> bool {
+    if pages.len() < MAX_RECORDED {
+        return true;
+    }
+    let Some(oldest) = pages.iter().rposition(|page| page_chat(page).is_none()) else {
+        return false;
+    };
+    pages.remove(oldest);
+    true
+}
+
 /// Writes down the page in `folder` (`serve.cwd`) a wake started again, when the record does not
 /// hold it: with its title and server and no chat, as a page from before the record. A page the
 /// record holds keeps the chat it records.
@@ -224,15 +257,23 @@ pub(crate) fn record_woken_page(
         return Ok(());
     };
     let record = read_record(workspace_dir).unwrap_or_else(|| json!({ "version": 1 }));
-    let mut pages = record
+    let entries = record
         .get("pages")
         .and_then(JsonValue::as_array)
-        .cloned()
+        .map(Vec::as_slice)
         .unwrap_or_default();
-    if pages
-        .iter()
-        .any(|page| entry_folder(page).as_deref() == Some(folder.as_str()))
+    if !workspace_dir.join(&folder).is_dir()
+        || entries
+            .iter()
+            .any(|page| entry_folder(page).as_ref() == Some(&folder))
     {
+        return Ok(());
+    }
+    let mut pages: Vec<_> = present_pages(workspace_dir, entries)
+        .into_iter()
+        .map(|(_, page)| page.clone())
+        .collect();
+    if !make_room_for_page(&mut pages) {
         return Ok(());
     }
     pages.insert(
@@ -244,7 +285,6 @@ pub(crate) fn record_woken_page(
             "openedAt": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
         }),
     );
-    pages.truncate(MAX_RECORDED);
     let workspace = WorkspaceDir::open(workspace_dir)?;
     let dir = workspace.create_dir_all(PAGES_RECORD_DIR)?;
     if dir.entry_kind(".gitignore").is_err() {
@@ -275,17 +315,22 @@ pub(crate) fn take_the_controllers_pages(workspace_dir: &Path, payload: &JsonVal
     else {
         return;
     };
-    let chat_of = |page: &JsonValue| {
-        page.get("conversationId")
-            .and_then(JsonValue::as_str)
-            .and_then(|chat| Uuid::parse_str(chat.trim()).ok())
-    };
-    let mut held: HashMap<String, &JsonValue> = HashMap::new();
-    for page in theirs {
-        if let Some(folder) = entry_folder(page) {
-            held.entry(folder).or_insert(page);
+    let server_of_page = |page: &JsonValue| {
+        let mut server = recorded_server(page);
+        server.truncate(2);
+        // A skill may serve with just its command. The CLI and Node both need
+        // a second word to identify the server.
+        match server.as_slice() {
+            [] | ["instafy" | "instafy-bind" | "instafy-bind.mjs" | "node"] => None,
+            words if words.iter().any(|word| word.trim().is_empty()) => None,
+            _ => Some(json!(server)),
         }
-    }
+    };
+    let leased = present_pages(workspace_dir, theirs);
+    let mut pending: HashMap<_, _> = leased.iter().cloned().collect();
+    // Reserve room for every leased folder. Keep the local order, including recent
+    // local-only pages where there is room, then append newly learned pages in lease order.
+    let mut local_slots = MAX_RECORDED - leased.len();
     let record = read_record(workspace_dir);
     let ours = record
         .as_ref()
@@ -294,48 +339,43 @@ pub(crate) fn take_the_controllers_pages(workspace_dir: &Path, payload: &JsonVal
         .cloned()
         .unwrap_or_default();
     let mut next = Vec::with_capacity(ours.len());
-    let mut written: HashSet<String> = HashSet::new();
-    for mut entry in ours.iter().cloned() {
-        if let Some(folder) = entry_folder(&entry) {
-            written.insert(folder.clone());
-            if let Some(entry) = entry.as_object_mut() {
-                match held.get(&folder).and_then(|page| chat_of(page)) {
-                    Some(chat) => {
-                        entry.insert("conversationId".to_string(), json!(chat.to_string()));
-                    }
-                    None => {
-                        entry.remove("conversationId");
-                    }
-                }
+    for (folder, local) in present_pages(workspace_dir, &ours) {
+        let page = pending.remove(&folder);
+        if page.is_none() {
+            if local_slots == 0 {
+                continue;
             }
+            local_slots -= 1;
+        }
+        let mut entry = local.clone();
+        entry["folder"] = json!(folder);
+        // A stale local server (e.g. npm run) can hide a Bind page from the write guard.
+        // An absent or malformed command must not erase a known server.
+        if let Some(server) = page.and_then(server_of_page) {
+            entry["server"] = server;
+        }
+        if let Some(chat) = page.and_then(page_chat) {
+            entry["conversationId"] = json!(chat.to_string());
+        } else if let Some(entry) = entry.as_object_mut() {
+            entry.remove("conversationId");
         }
         next.push(entry);
     }
-    for page in theirs {
-        let Some(folder) = entry_folder(page) else {
-            continue;
-        };
-        if written.contains(&folder) || !workspace_dir.join(&folder).is_dir() {
+    for (folder, page) in leased {
+        if !pending.contains_key(&folder) {
             continue;
         }
-        let server: Vec<&str> = page
-            .get("server")
-            .and_then(JsonValue::as_array)
-            .map(|words| words.iter().filter_map(JsonValue::as_str).take(2).collect())
-            .unwrap_or_default();
         let mut entry = json!({
             "folder": folder,
             "title": plain_title(page.get("title").and_then(JsonValue::as_str).unwrap_or_default()),
-            "server": server,
+            "server": server_of_page(page).unwrap_or_else(|| json!([])),
             "openedAt": page.get("openedAt").and_then(JsonValue::as_str).unwrap_or_default(),
         });
-        if let Some(chat) = chat_of(page) {
+        if let Some(chat) = page_chat(page) {
             entry["conversationId"] = json!(chat.to_string());
         }
-        written.insert(folder);
         next.push(entry);
     }
-    next.truncate(MAX_RECORDED);
     if next == ours {
         return;
     }
@@ -513,11 +553,24 @@ fn server_of(argv: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// A port inspection sees the Node child spawned by the CLI. Match the two
+/// locations in resolveBindBin, never just the script's basename.
+fn packaged_bind_bin(bin: &str) -> bool {
+    let Some(path) = bin.strip_prefix('/') else {
+        return false;
+    };
+    !path.split('/').any(|part| matches!(part, "" | "." | ".."))
+        && (bin.ends_with("/dist/bind/bin/instafy-bind.mjs")
+            || bin.ends_with("/packages/instafy-bind/bin/instafy-bind.mjs"))
+}
+
 /// A site Instafy's page server serves (`instafy bind serve`), or a command an installed skill
 /// provides: a page made for the person, not the person's own app.
 fn is_page_server(server: &[&str], page_commands: &[String]) -> bool {
     match server {
         ["instafy", "bind", ..] => true,
+        ["instafy-bind" | "instafy-bind.mjs", "serve"] => true,
+        ["node", bin] if packaged_bind_bin(bin) => true,
         [program, ..] => !program.is_empty() && page_commands.iter().any(|name| name == program),
         [] => false,
     }
@@ -629,10 +682,6 @@ fn recorded_pages(
         {
             continue;
         }
-        let chat = entry
-            .get("conversationId")
-            .and_then(JsonValue::as_str)
-            .and_then(|value| Uuid::parse_str(value.trim()).ok());
         let title = entry
             .get("title")
             .and_then(JsonValue::as_str)
@@ -641,7 +690,7 @@ fn recorded_pages(
         pages.push(RecordedPage {
             folder,
             title,
-            chat,
+            chat: page_chat(entry),
             index,
             entry: entry.clone(),
         });
@@ -1983,6 +2032,7 @@ impl HeldPages {
             .cloned()
             .unwrap_or_default();
         let mut changed = false;
+        let mut missing = Vec::new();
         for (page, _) in self.pages.iter().filter(|(_, held)| *held) {
             match entries
                 .iter()
@@ -1993,11 +2043,18 @@ impl HeldPages {
                     entries[at] = page.entry.clone();
                     changed = true;
                 }
-                None => {
-                    entries.insert(page.index.min(entries.len()), page.entry.clone());
-                    changed = true;
-                }
+                None => missing.push(page),
             }
+        }
+        // Restore changed owners first, so none looks unowned when making room. The CLI
+        // may have opened a new owned page at capacity. The turn still holds the old page
+        // in memory, but it must not push another owner out of the record.
+        for page in missing {
+            if !make_room_for_page(&mut entries) {
+                break;
+            }
+            entries.insert(page.index.min(entries.len()), page.entry.clone());
+            changed = true;
         }
         if !changed {
             return;
@@ -2870,6 +2927,141 @@ mod tests {
         assert_eq!(std::fs::read(ws.join(PAGES_RECORD)).unwrap(), before);
     }
 
+    #[test]
+    fn a_full_lease_keeps_every_page_even_outside_the_prompt() {
+        let workspace = tempfile::tempdir().unwrap();
+        let ws = workspace.path();
+        let (maker, other) = (Uuid::new_v4(), Uuid::new_v4());
+        // The controller leases up to 200 rows. A local entry or a duplicate must not
+        // cost the oldest leased page its protection, even on the first turn.
+        let pages: Vec<_> = (1..=200)
+            .map(|i| {
+                let folder = format!("sites/page-{i}");
+                std::fs::create_dir_all(ws.join(&folder)).unwrap();
+                page(&folder, "Page", Some(&maker), &PAGE_SERVER)
+            })
+            .collect();
+        let leased = leased_with(pages.clone());
+        std::fs::create_dir_all(ws.join("sites/local")).unwrap();
+        for local in [
+            vec![],
+            vec![
+                page("sites/gone", "Gone", None, &PAGE_SERVER),
+                page("sites/local", "Local", None, &PAGE_SERVER),
+                pages[0].clone(),
+                pages[0].clone(),
+            ],
+        ] {
+            write_record(ws, local);
+            take_the_controllers_pages(ws, &leased);
+            assert_eq!(read_record(ws).unwrap()["pages"], json!(pages));
+            let lines = space_pages_lines(ws, Some(&other), &[]);
+            assert_eq!(lines.lines().count(), 13);
+            assert!(!lines.contains("page-200"));
+            let held = HeldPages::of_turn_when(true, ws, Some(&other), &[], None);
+            assert!(held.holds("sites/page-200/index.html"));
+        }
+    }
+
+    #[test]
+    fn a_bind_listener_is_still_the_makers_page_after_a_wake() {
+        let workspace = tempfile::tempdir().unwrap();
+        let ws = workspace.path();
+        let (maker, other) = (Uuid::new_v4(), Uuid::new_v4());
+        std::fs::create_dir_all(ws.join("sites/brief")).unwrap();
+        // A port inspection sees the actual listener rather than its parent CLI.
+        for server in [
+            ["node", "/opt/instafy/dist/bind/bin/instafy-bind.mjs"],
+            ["node", "/repo/packages/instafy-bind/bin/instafy-bind.mjs"],
+            ["instafy-bind", "serve"],
+            ["instafy-bind.mjs", "serve"],
+        ] {
+            let leased = leased_with(vec![page("sites/brief", "Brief", Some(&maker), &server)]);
+            for local in [
+                vec![],
+                vec![page("sites/brief", "Brief", None, &PAGE_SERVER)],
+            ] {
+                write_record(ws, local);
+                take_the_controllers_pages(ws, &leased);
+                let held = HeldPages::of_turn_when(true, ws, Some(&other), &[], None);
+                assert!(held.holds("sites/brief/index.html"), "{server:?}");
+                let own = HeldPages::of_turn_when(true, ws, Some(&maker), &[], None);
+                assert!(!own.holds("sites/brief/index.html"));
+            }
+        }
+        for server in [
+            ["node", "./server.mjs"],
+            ["node", "/repo/bin/instafy-bind.mjs"],
+            ["node", "../dist/bind/bin/instafy-bind.mjs"],
+            ["node", "/app/../dist/bind/bin/instafy-bind.mjs"],
+            ["instafy-bind", "check"],
+            ["npm", "run"],
+        ] {
+            assert!(!is_page_server(&server, &[]), "{server:?}");
+        }
+    }
+
+    #[test]
+    fn the_leased_server_identifies_a_page_even_when_the_local_command_is_stale() {
+        let workspace = tempfile::tempdir().unwrap();
+        let ws = workspace.path();
+        let (maker, other) = (Uuid::new_v4(), Uuid::new_v4());
+        for folder in ["sites/room", "sites/board"] {
+            std::fs::create_dir_all(ws.join(folder)).unwrap();
+        }
+        for missing in [&[][..], &["instafy"], &["instafy", " "], &["node", ""]] {
+            write_record(
+                ws,
+                vec![
+                    page("sites/room", "Room", None, &["npm", "run"]),
+                    page("sites/board", "Board", Some(&maker), &PAGE_SERVER),
+                ],
+            );
+            let leased = leased_with(vec![
+                page("sites/room", "Room", Some(&maker), &PAGE_SERVER),
+                page("sites/board", "Board", Some(&maker), missing),
+            ]);
+            take_the_controllers_pages(ws, &leased);
+            let held = HeldPages::of_turn_when(true, ws, Some(&other), &[], None);
+            assert!(held.holds("sites/room/index.html"));
+            assert!(held.holds("sites/board/index.html"), "{missing:?}");
+        }
+    }
+
+    #[test]
+    fn a_wake_without_a_chat_cannot_evict_a_page_with_a_chat() {
+        let workspace = tempfile::tempdir().unwrap();
+        let ws = workspace.path();
+        let maker = Uuid::new_v4();
+        let mut pages: Vec<_> = (0..MAX_RECORDED)
+            .map(|i| {
+                let folder = format!("sites/page-{i}");
+                std::fs::create_dir_all(ws.join(&folder)).unwrap();
+                page(&folder, "Page", Some(&maker), &PAGE_SERVER)
+            })
+            .collect();
+        std::fs::create_dir_all(ws.join("sites/older")).unwrap();
+        let wake = || {
+            record_woken_page(
+                ws,
+                "sites/older",
+                "Older",
+                &["instafy".into(), "bind".into()],
+            )
+            .unwrap()
+        };
+        write_record(ws, pages.clone());
+        wake();
+        assert_eq!(read_record(ws).unwrap()["pages"], json!(pages));
+        pages[0].as_object_mut().unwrap().remove("conversationId");
+        write_record(ws, pages);
+        wake();
+        let folders = record_folders(ws);
+        assert_eq!(folders.len(), MAX_RECORDED);
+        assert_eq!(folders[0], ("sites/older".to_string(), None));
+        assert!(folders[1..].iter().all(|(_, chat)| chat.is_some()));
+    }
+
     /// The record names a chat that is gone for the person the turn runs for: it no longer
     /// exists, they moved it to Trash, or nobody asks in it. The controller leaves that chat out
     /// of the page it gives the turn, so the page reads with no chat and nothing holds it: it is
@@ -3488,6 +3680,45 @@ mod tests {
             super::super::git_status_delta_paths(&start, &now).is_empty(),
             "{now:?}"
         );
+    }
+
+    #[test]
+    fn restoring_held_rows_respects_a_full_record() {
+        let workspace = tempfile::tempdir().unwrap();
+        let ws = workspace.path();
+        let (maker, this) = (Uuid::new_v4(), Uuid::new_v4());
+        let pages: Vec<_> = (1..=MAX_RECORDED)
+            .map(|i| {
+                let folder = format!("sites/page-{i}");
+                std::fs::create_dir_all(ws.join(&folder)).unwrap();
+                page(&folder, "Page", Some(&maker), &PAGE_SERVER)
+            })
+            .collect();
+        take_the_controllers_pages(ws, &leased_with(pages.clone()));
+        let held = HeldPages::of_turn_when(true, ws, Some(&this), &[], None);
+        // The CLI opened a new page in this chat, dropping the oldest row.
+        std::fs::create_dir_all(ws.join("sites/new")).unwrap();
+        let mut opened = pages.clone();
+        opened.pop();
+        opened.insert(0, page("sites/new", "New", Some(&this), &PAGE_SERVER));
+        write_record(ws, opened.clone());
+        held.keep_rows(ws);
+        assert_eq!(read_record(ws).unwrap()["pages"], json!(opened));
+        assert!(held.holds("sites/page-200/index.html"));
+
+        // A missing held row can still replace an anonymous page. A changed held row
+        // whose chat was erased is restored in place, not mistaken for an anonymous one.
+        let mut altered = pages.clone();
+        altered[0] = page("sites/new", "New", None, &PAGE_SERVER);
+        altered
+            .last_mut()
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("conversationId");
+        write_record(ws, altered);
+        held.keep_rows(ws);
+        assert_eq!(read_record(ws).unwrap()["pages"], json!(pages));
     }
 
     /// A turn's card writes the space's record again without a page whose folder was gone at that

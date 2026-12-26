@@ -638,6 +638,13 @@ and page (the same command from the same folder, and the same `--path`), `open` 
 again. Another page of the same server is still refused. A site `--start` started for a preview the server refused is
 stopped again.
 
+For a page first opened with `--port`, the default `--start` recognizes the Node process that the bundled
+`instafy bind` starts. It can reuse a live listener in the same folder when the full command matches
+`instafy bind serve . --port <port> --preview`. It keeps the existing card title for the same path.
+If the recorded port still serves this folder with different arguments, reopen it with `--port` alone
+or give `--serve-cmd` to start a separate server. After a restart, the saved server name helps identify
+a Bind page. The default command still comes from the CLI.
+
 The server posts one card per preview in a turn. An open that gets back the card this machine already had for the
 preview posted none: it prints "Its card is already in the chat." and only what the site still needs (it doesn't
 answer, answers with an error, or Open can't start it again; with `--json`, the result's `"note"` says so), and exits
@@ -721,8 +728,9 @@ posted with the chat the card went to (a job's own chat, or `--conversation`). `
 space's own folder, `.instafy/pages/pages.json`, with the page's folder, its title and how it is served (the command's
 program and first argument). That file is this machine's copy. It is never saved, published or listed, so it does not
 outlast the folder it is in: a hosted space starts without it after a release, or once its idle checkout is cloned
-again, and the runtime fills it in again from the server's rows before each turn. Opening the same folder again from
-another chat keeps the chat that made it, and the workspace itself is not written down.
+again. The server sends up to 200 pages before each turn, most recently opened first. The runtime restores the
+entries whose folders still exist in the checkout. The local record holds up to 200 pages. Opening the same folder
+again from another chat keeps the chat that made it, and the workspace itself is not written down.
 
 A folder neither holds yet goes to the chat that opens its card only when that chat's turn made the folder. As a turn
 that may write files begins, the runtime writes down the folders that are in the workspace
@@ -733,7 +741,7 @@ the chat that made the page could no longer change it. Without that list (a card
 runtime) every folder reads as there before. A server from before it kept the rows answers nothing about the page, and
 `open` then keeps the chat its own file holds for the folder.
 
-Every Octo turn that may write files is told the space's pages from this record, each made in its own chat, or in
+Every Octo turn that may write files is told about up to 12 pages from this record, each made in its own chat, or in
 another and read-only there, or with no chat recorded; only a page Instafy's page server (`instafy bind serve`) or an
 installed skill's command serves is listed, never the person's own app. A step that would change a page another chat
 made fails at that step: an edit there is refused before it writes anything, and what a command changed there while it
