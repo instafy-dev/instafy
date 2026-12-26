@@ -278,9 +278,13 @@ export function useChatServerSendQueue({
       }
       void refreshServerSendQueue();
     };
+    // Those events are missed while the connection is cut.
+    const handleReconnected = () => void refreshServerSendQueue();
     window.addEventListener(CONVERSATION_SEND_QUEUE_EVENT, handler);
+    window.addEventListener("instafy:controller-stream-reconnected", handleReconnected);
     return () => {
       window.removeEventListener(CONVERSATION_SEND_QUEUE_EVENT, handler);
+      window.removeEventListener("instafy:controller-stream-reconnected", handleReconnected);
     };
   }, [conversationControllerId, refreshServerSendQueue, serverQueueEnabled]);
 
@@ -412,6 +416,11 @@ export function useChatServerSendQueue({
       const result = await dispatchSendQueueEntryNow({
         conversationId,
         entryId,
+      }).catch(async (error: unknown) => {
+        // The controller finishes a send whose answer is lost. If the entry
+        // stayed listed, the next press would stop the turn that answers it.
+        await refreshServerSendQueue();
+        throw error;
       });
       if (!result) {
         return false;

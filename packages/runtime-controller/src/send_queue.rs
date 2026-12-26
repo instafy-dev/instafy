@@ -1157,6 +1157,27 @@ pub(crate) async fn dispatch_send_queue_entry_now(
         authorize_conversation(&state, &headers, conversation_id_raw.as_str(), true).await?;
     let entry_id = Uuid::from_str(entry_id_raw.trim())
         .map_err(|_| bad_request("entryId must be a valid UUID"))?;
+    // In a task of its own, so a page that closes meanwhile cannot leave the
+    // message claimed and unsent: in neither the queue nor the chat, with its
+    // agents held from everyone there until the claim ends.
+    tokio::spawn(claim_and_dispatch_entry_now(
+        state,
+        context,
+        conversation_id,
+        access,
+        entry_id,
+    ))
+    .await
+    .unwrap_or_else(|error| Err(internal_error(format!("send now task failed: {error}"))))
+}
+
+async fn claim_and_dispatch_entry_now(
+    state: AppState,
+    context: RequestContext,
+    conversation_id: Uuid,
+    access: ConversationAccess,
+    entry_id: Uuid,
+) -> Result<Json<JsonValue>, (StatusCode, Json<ApiError>)> {
     let actor_user_id = require_user_session(&context)?;
 
     let connection = state
@@ -3728,6 +3749,114 @@ mod tests {
             .execute("delete from projects where id = $1", &[&project_id])
             .await?;
         Ok(())
+    }
+
+    /// Send now, on a page that closes while the message is on its way out.
+    #[tokio::test]
+    async fn send_now_goes_out_though_its_page_closes_on_the_way() -> anyhow::Result<()> {
+        let Some(pool) = crate::tests::setup_origin_test_pool().await? else {
+            eprintln!("skipping send now test: TEST_DATABASE_URL not set");
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let conversation_id = Uuid::new_v4();
+        let owner_user_id = Uuid::new_v4();
+        let entry_id = Uuid::new_v4();
+        insert_queue_test_user(&pool, owner_user_id).await?;
+        insert_service_queue_fixture(&pool, project_id, conversation_id).await?;
+        let connection = pool.get().await?;
+        connection
+            .execute(
+                "update projects set owner_user_id = $2 where id = $1",
+                &[&project_id, &owner_user_id],
+            )
+            .await?;
+        // A command needs no AI connection. This one failed before: no drain
+        // takes it, so only Send now can.
+        let mut message = prompt_with_metadata(json!({}));
+        message["intent"] = json!("terminal_command");
+        connection
+            .execute(
+                "insert into conversation_send_queue (
+                     id, project_id, conversation_id, user_id, status, request
+                 ) values ($1, $2, $3, $4, 'failed', $5)",
+                &[
+                    &entry_id,
+                    &project_id,
+                    &conversation_id,
+                    &owner_user_id,
+                    &PgJson(message),
+                ],
+            )
+            .await?;
+        let state = crate::tests::build_test_state(
+            pool.clone(),
+            crate::tests::build_app_config(
+                crate::tests::test_origin_private_key(),
+                crate::tests::test_origin_public_key(),
+                "queue-send-now-page-closes",
+            ),
+        );
+        let token = crate::auth::issue_controller_token(&state.config, &owner_user_id)
+            .map_err(|(_, error)| anyhow::anyhow!(error.0.message))?
+            .token;
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", format!("Bearer {token}").parse()?);
+        let entry = || async {
+            let row = pool
+                .get()
+                .await?
+                .query_one(
+                    "select status, dispatched_run_id from conversation_send_queue where id = $1",
+                    &[&entry_id],
+                )
+                .await?;
+            anyhow::Ok((row.get::<_, String>(0), row.get::<_, Option<Uuid>>(1)))
+        };
+
+        // Holds the lock that every dispatch of this chat takes, so that the
+        // page closes while this one is on its way.
+        let fence = format!("conversation-dispatch:{conversation_id}");
+        connection
+            .query_one(
+                "select pg_advisory_lock(hashtextextended($1, 0))",
+                &[&fence],
+            )
+            .await?;
+        let request = dispatch_send_queue_entry_now(
+            axum::extract::State(state),
+            headers,
+            AxumPath((conversation_id.to_string(), entry_id.to_string())),
+        );
+        // What axum does with a request whose client has gone: it drops it.
+        tokio::select! {
+            answer = request => panic!("answered before the page closed: {:?}",
+                answer.map(|Json(body)| body).map_err(|(status, Json(error))| (status, error.message))),
+            claimed = crate::tests::eventually("the message to be claimed", || async {
+                Ok((entry().await?.0 == "dispatched").then_some(()))
+            }) => claimed?,
+        }
+        connection
+            .query_one(
+                "select pg_advisory_unlock(hashtextextended($1, 0))",
+                &[&fence],
+            )
+            .await?;
+
+        let run_id =
+            crate::tests::eventually("the message to go out", || async { Ok(entry().await?.1) })
+                .await?;
+        let message_run_id: Option<Uuid> = connection
+            .query_one(
+                "select run_id from conversation_messages
+                 where conversation_id = $1 and role = 'user'",
+                &[&conversation_id],
+            )
+            .await?
+            .get(0);
+        assert_eq!(message_run_id, Some(run_id));
+        drop(connection);
+        cleanup_owned_queue_fixture(&pool, project_id, &[owner_user_id]).await
     }
 
     #[tokio::test]
