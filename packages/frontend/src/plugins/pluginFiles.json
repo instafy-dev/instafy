@@ -88,14 +88,14 @@
   },
   "instafy-spatial": {
     "files": {
-      ".instafy-pack.json": "1728fbe1f9d907d049d2c1084598ba516633f0d7",
-      "SKILL.md": "32cfcde3e052d8149f5921018abda187df668382",
+      ".instafy-pack.json": "1c2920a28ad524dbe02f5432e2b01ac9ed5ab0ca",
+      "SKILL.md": "da09212ce45ca6702fc41a9b437fba90c4ba5483",
       "package-lock.json": "aaf15126882bd454dd51f347a34ca9d59d2f397f",
       "package.json": "74618533267127bb8d27482e0af35061d54b0b7c",
-      "spatial.mjs": "7c8fa8c146692a3b311bf797058df3a87eaef910",
+      "spatial.mjs": "27d5b7da159f6c202571ccd19ebc43c633b0b790",
       "src/dependencies.mjs": "70780e37ddfc7386ea6302947e02e236956a70a0",
       "src/inspect.mjs": "5cbe6ca5922f0bcbf45858ae57924f951a246781",
-      "src/layout.mjs": "8a56e13b59798548244667b86b4c1d6f99eb881c",
+      "src/layout.mjs": "f18382a479421d083d1228a2a97aebc18d9b2012",
       "src/preview.mjs": "949347db3c044bf77b02fbc121889633dd315186",
       "src/template.mjs": "8941cb1a403daf6e3b2b2fdc7e3a92dee3ea68be",
       "viewer/client.js": "7b445b496056d4a301a03425f4d85a2313df6231",
@@ -105,6 +105,23 @@
       "viewer/viewer.js": "bc873bdd0c6cc46a0380a40a78614193bdeb6a5c"
     },
     "older": {
+      ".instafy-pack.json": [
+        "1728fbe1f9d907d049d2c1084598ba516633f0d7"
+      ],
+      "SKILL.md": [
+        "32cfcde3e052d8149f5921018abda187df668382",
+        "c09d3fceaee5dcd9122bff7cba47cca7bb4b3b55",
+        "a2646544d12470279514f69d8964a67b65cc2fe1"
+      ],
+      "spatial.mjs": [
+        "7c8fa8c146692a3b311bf797058df3a87eaef910",
+        "fbeab662994e749e808e7b98255f84189ed3ad47",
+        "b833d8d96e71b4475b9702ba53872782b601c0b2",
+        "c4e95beaac925e4176b0dced58e6395fc863c75d"
+      ],
+      "src/layout.mjs": [
+        "8a56e13b59798548244667b86b4c1d6f99eb881c"
+      ],
       "lib/dependencies.mjs": [
         "70780e37ddfc7386ea6302947e02e236956a70a0",
         "36b8548bc929542fe2af9de2ff50b80e88ffd243",
@@ -139,11 +156,6 @@
       "package.json": [
         "da2a8ec7d04a96417dffa1acfef8f5c5ac4d36eb"
       ],
-      "spatial.mjs": [
-        "fbeab662994e749e808e7b98255f84189ed3ad47",
-        "b833d8d96e71b4475b9702ba53872782b601c0b2",
-        "c4e95beaac925e4176b0dced58e6395fc863c75d"
-      ],
       "viewer/client.js": [
         "3533b233ea4e9d8b4f6757fc0618936613c14b16",
         "7c11d182594043e8ba6ad49cb730f8d717c86068"
@@ -162,10 +174,6 @@
       ],
       "viewer/index.html": [
         "31fd61f68765126f7eab3f3fbdd808aa9195db53"
-      ],
-      "SKILL.md": [
-        "c09d3fceaee5dcd9122bff7cba47cca7bb4b3b55",
-        "a2646544d12470279514f69d8964a67b65cc2fe1"
       ]
     }
   },
