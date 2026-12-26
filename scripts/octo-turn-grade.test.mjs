@@ -221,6 +221,85 @@ test("a skill counts as used when a command runs something from its folder; sear
   assert.equal(byId(result, `skill:${SKILL}`).ok, true, "used through its scripts even though the preflight did not select it");
 });
 
+test("guide reads and searches are separate from running a skill, even within a compound command", () => {
+  const guide = ".agents/skills/first/SKILL.md";
+  const build = "node ../../.agents/skills/second/scripts/build.mjs table";
+  const file = ".agents/skills/first/scripts/build.mjs";
+  const lookups = [
+    `cat "${guide}"`, `sed -n '1,80p' ${guide}`, "ls .agents/skills/first/", "rg files .agents/skills/first/",
+    `rg 'map|scene' ${file}`, `stat ${file}`, `/usr/bin/stat ${file}`,
+    `ls .agents/skills && test -f ${file}`, `[ -f ${file} ]`, `[[ -e ${file} ]]`,
+  ];
+  for (const read of lookups) {
+    assert.deepEqual([...skillsOfCommand(read)], []);
+    assert.deepEqual([...skillsOfCommand(`${read} && ${build}`)], ["second"]);
+    assert.deepEqual([...skillsOfCommand(`${build}\n${read}`)], ["second"]);
+  }
+  const result = gradeCase(SKILL_CASE, built({ commands: [command(`head -n 40 .agents/skills/${SKILL}/SKILL.md`)] }));
+  assert.equal(byId(result, `skill:${SKILL}`).ok, false);
+});
+
+function invoked(argv, exit = 0) {
+  return { type: "item.completed", item: { type: "command_execution", command_argv: argv, exit_code: exit } };
+}
+
+test("direct argv preserves the action, without treating literal arguments as shell commands", () => {
+  const direct = runLogOf([job({ commands: [
+    invoked(["/usr/bin/node", `.agents/skills/${SKILL}/scripts/build.mjs`, "sites/test"]),
+    invoked(["/usr/bin/curl", "--header", "X-Test: fixture-value", "https://example.org"]),
+    invoked(["instafy", "preview", "check", "--port", "4173"]),
+    invoked(["instafy", "preview", "open", "--port", "4173"], 1),
+    invoked(["printf", "%s", "instafy preview open && node .agents/skills/other/build.mjs"]),
+  ] })]);
+  assert.deepEqual(direct.skillsUsed, [SKILL]);
+  assert.equal(direct.previewOpenOk, false);
+  assert.equal(direct.previewCheckOk, true);
+  assert.equal(direct.researchCommands, 1);
+  assert.equal(direct.commandCount, 5);
+  assert.equal(direct.failedCommands, 1);
+  assert.doesNotMatch(JSON.stringify(direct.commands), /fixture-value/);
+});
+
+test("only an invoked script counts, including after an interpreter flag", () => {
+  const commands = [
+    invoked(["node", "--no-warnings", ".agents/skills/charts/build.mjs", "example"]),
+    invoked(["node", "-e", "fetch('https://example.org')"]),
+    invoked(["node", "--no-warnings", "-e", "console.log('node .agents/skills/other/build.mjs')"]),
+    invoked(["node", "--input-type=module", "--eval", "fetch('https://example.org')"]),
+    invoked(["/bin/bash", "--noprofile", "-lc", "node .agents/skills/extra/run.mjs", "argv0"]),
+    command("printf '%s' 'instafy preview open && curl https://example.org'"),
+    invoked(["node", "-e", "console.log('node .agents/skills/other/build.mjs')"]),
+    invoked(["printf", "%s", "fetch('https://example.org')"]),
+    invoked(["sed", "-n", "1,20p", ".agents/skills/other/SKILL.md"]),
+    invoked([".agents/skills/start/run.sh", "example"]),
+  ];
+  const log = runLogOf([job({ commands })]);
+  assert.deepEqual(log.skillsUsed, ["charts", "extra", "start"]);
+  assert.equal(log.researchCommands, 2);
+  assert.equal(log.previewOpenOk, false);
+  assert.doesNotMatch(JSON.stringify(log.commands.slice(0, 4)), /https:\/\/example/);
+});
+
+test("a successful direct preview open fails a chat-only case even if the UI missed the card", () => {
+  const result = gradeCase(CHAT_CASE, chatTurn("Here are both translations.", {
+    commands: [invoked(["/opt/bin/instafy", "preview", "open", "--port", "4173"])],
+  }));
+  assert.equal(byId(result, "no_site").ok, false);
+});
+
+test("shell arguments and the command display limit do not hide actions later in the script", () => {
+  const script = `# ${"x".repeat(450)}\nnode .agents/skills/${SKILL}/scripts/build.mjs x && instafy preview open --port 4173`;
+  const events = [
+    invoked(["/bin/zsh", "-lc", script, "positional"]),
+    { type: "item.completed", item: { type: "command_execution", command: "instafy preview check --port 4173", exit_code: 0 } },
+  ];
+  const log = runLogOf([job({ commands: events })]);
+  assert.deepEqual(log.skillsUsed, [SKILL]);
+  assert.equal(log.previewOpenOk, true);
+  assert.equal(log.previewCheckOk, true);
+  assert.equal(log.commands[0].command.length, 400);
+});
+
 test("skill checks apply only to skills the space has; an unknown skill list keeps the case's word", () => {
   const without = gradeCase(SKILL_CASE, { ...built(), spaceSkills: ["other-skill"] });
   assert.equal(byId(without, `skill:${SKILL}`).ok, null);
