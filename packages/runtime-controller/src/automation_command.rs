@@ -35,6 +35,14 @@ pub(super) async fn pool() -> anyhow::Result<PgPool> {
         .map_err(|_| invalid())
 }
 
+pub(crate) async fn check_destination() -> anyhow::Result<()> {
+    let destination = input()?;
+    let pool = pool().await?;
+    let current = super::assignment::destination::check(&pool, &destination).await;
+    println!("{}", serde_json::json!({"current":current}));
+    Ok(())
+}
+
 pub(crate) async fn check_assignment() -> anyhow::Result<()> {
     let assignment = input()?;
     let pool = pool().await?;

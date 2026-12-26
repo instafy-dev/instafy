@@ -26,6 +26,13 @@ pub(super) const PIN_MATCH: &str = "(
              where s.submission_id=e.id and a.metadata->'supportSubscription'=jsonb_build_object(
                'schemaVersion',1,'credentialId',login.id,'reporterId',r.reporter_id,
                'oneSubmissionSha256',encode(sha256(convert_to(s.steps,'UTF8')),'hex'))
+               -- Do not pick a winner among identical submissions, even if a
+               -- reply superseded the first one. Preserve an existing lease.
+               and (e.job_id is not null or not exists (
+                 select 1 from support_automation_events other
+                 join support_automation_reproductions other_steps on other_steps.submission_id=other.id
+                 where other.route_id=r.id and other.id<>e.id and other_steps.steps=s.steps
+               ))
         ))
     or (e.kind='submitted' and e.source_id=e.report_id
         and exists (
