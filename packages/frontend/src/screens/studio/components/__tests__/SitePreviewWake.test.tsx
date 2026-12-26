@@ -295,6 +295,123 @@ describe("the card wakes a stopped site on Open", () => {
 });
 
 describe("a card beside its open pane", () => {
+  const opener = { openPreview: vi.fn(), visiblePreviewId: PREVIEW_ID };
+  async function drawPair(visible: boolean | "hidden" = true) {
+    await act(async () => root.render(
+      <ConversationPreviewContext.Provider value={{ ...opener, visiblePreviewId: visible === true ? PREVIEW_ID : null }}>
+        <SitePreviewCard preview={{ previewId: PREVIEW_ID, title: "Site preview", port: 4173 }} projectId="project-1" />
+        {visible && <SitePreviewPane projectId="project-1" previewId={PREVIEW_ID} title="Site preview" visible={visible === true} />}
+      </ConversationPreviewContext.Provider>,
+    ));
+    await flush();
+  }
+
+  it.each(["site-preview-wake", "preview-ready-open"])("starts once from %s and shows progress in both places", async first => {
+    opener.openPreview.mockClear();
+    mocks.createSitePreviewViewer.mockRejectedValueOnce(apiError(409)).mockResolvedValue({ viewerUrl: VIEWER, idleTimeoutSeconds: 1800, expiresAt: null });
+    mocks.getSitePreview.mockResolvedValue(stopped());
+    mocks.wakeSitePreview.mockResolvedValue({ state: "waking" });
+    await drawPair();
+    await press('[data-testid="' + first + '"]');
+    await press("[data-testid=preview-ready-open]");
+    expect(mocks.wakeSitePreview).toHaveBeenCalledOnce();
+    expect(container.querySelector("[data-testid=site-preview-wake]")).toBeNull();
+    expect(text("[data-testid=site-preview-progress]")).toContain("Starting");
+    expect(text("[data-testid=preview-ready-status]")).toBe("Starting…");
+    mocks.getSitePreview.mockResolvedValue(record());
+    await advance(2_000);
+    expect(mocks.createSitePreviewViewer).toHaveBeenCalledTimes(2);
+    expect(container.querySelector("[data-testid=site-preview-frame]")).not.toBeNull();
+    expect(opener.openPreview).not.toHaveBeenCalled();
+  });
+
+  it.each(["start_needs_builder", "forbidden"])("shares a %s refusal with the other start control", async code => {
+    mocks.createSitePreviewViewer.mockRejectedValue(apiError(409));
+    mocks.getSitePreview.mockResolvedValue(stopped());
+    mocks.wakeSitePreview.mockRejectedValue(apiError(403, code));
+    await drawPair();
+    await press("[data-testid=preview-ready-open]");
+    expect(container.querySelector("[data-testid=site-preview-wake]")).toBeNull();
+    expect(container.querySelector("[data-testid=preview-ready-open]")?.getAttribute("aria-disabled")).toBe("true");
+    if (code === "forbidden") expect(text("[data-testid=preview-ready-status]")).toContain("You can't open this preview");
+    await press("[data-testid=preview-ready-open]");
+    expect(mocks.wakeSitePreview).toHaveBeenCalledOnce();
+  });
+
+  it("checks a pane opened during the card's start without selecting it again", async () => {
+    opener.openPreview.mockClear();
+    mocks.createSitePreviewViewer.mockRejectedValueOnce(apiError(409)).mockResolvedValue({ viewerUrl: VIEWER, idleTimeoutSeconds: 1800, expiresAt: null });
+    mocks.getSitePreview.mockResolvedValue(stopped());
+    mocks.wakeSitePreview.mockResolvedValue({ state: "waking" });
+    await drawPair(false);
+    await press("[data-testid=preview-ready-open]");
+    await drawPair();
+    mocks.getSitePreview.mockResolvedValue(record());
+    await advance(2_000);
+    expect(container.querySelector("[data-testid=site-preview-frame]")).not.toBeNull();
+    expect(mocks.createSitePreviewViewer).toHaveBeenCalledTimes(2);
+    expect(opener.openPreview).not.toHaveBeenCalled();
+  });
+
+  it("keeps the card busy while the new viewer and health check are pending", async () => {
+    const held = new Promise<never>(() => {});
+    mocks.createSitePreviewViewer.mockRejectedValueOnce(apiError(409)).mockReturnValue(held);
+    mocks.getSitePreview.mockResolvedValue(stopped());
+    mocks.wakeSitePreview.mockResolvedValue({ state: "live" });
+    await drawPair();
+    mocks.getSitePreview.mockReturnValue(held);
+    await press("[data-testid=site-preview-wake]");
+    await advance(5_000);
+    await press("[data-testid=preview-ready-open]");
+    expect(mocks.wakeSitePreview).toHaveBeenCalledOnce();
+    expect(text("[data-testid=preview-ready-status]")).toBe("Starting…");
+    await drawPair(false);
+    expect(text("[data-testid=preview-ready-status]")).not.toBe("Starting…");
+  });
+
+  it("shares a late refusal with a pane opened during the card's start", async () => {
+    mocks.createSitePreviewViewer.mockRejectedValue(apiError(409));
+    mocks.getSitePreview.mockResolvedValue(stopped());
+    mocks.wakeSitePreview.mockResolvedValue({ state: "waking" });
+    await drawPair(false);
+    await press("[data-testid=preview-ready-open]");
+    await drawPair();
+    mocks.getSitePreview.mockRejectedValue(apiError(403));
+    await advance(2_000);
+    expect(container.querySelector("[data-testid=site-preview-pane]")?.getAttribute("data-state")).toBe("no_access");
+    expect(container.querySelector("[data-testid=site-preview-wake]")).toBeNull();
+    expect(mocks.wakeSitePreview).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, "hidden"] as const)("respects leaving a pane opened independently while a card is starting (%s)", async visible => {
+    opener.openPreview.mockClear();
+    mocks.createSitePreviewViewer.mockRejectedValue(apiError(409));
+    mocks.getSitePreview.mockResolvedValue(stopped());
+    mocks.wakeSitePreview.mockResolvedValue({ state: "waking" });
+    await drawPair(false);
+    await press("[data-testid=preview-ready-open]");
+    await drawPair();
+    await drawPair(visible);
+    mocks.getSitePreview.mockResolvedValue(record());
+    await advance(2_000);
+    expect(opener.openPreview).not.toHaveBeenCalled();
+    expect(mocks.wakeSitePreview).toHaveBeenCalledOnce();
+  });
+
+  it("does not reopen a pane closed during a start from its card", async () => {
+    opener.openPreview.mockClear();
+    mocks.createSitePreviewViewer.mockRejectedValue(apiError(409));
+    mocks.getSitePreview.mockResolvedValue(stopped());
+    mocks.wakeSitePreview.mockResolvedValue({ state: "waking" });
+    await drawPair();
+    await press("[data-testid=preview-ready-open]");
+    await drawPair(false);
+    mocks.getSitePreview.mockResolvedValue(record());
+    await advance(2_000);
+    expect(opener.openPreview).not.toHaveBeenCalled();
+    expect(text("[data-testid=preview-ready-status]")).not.toBe("Starting…");
+  });
+
   // Live test, Oct 27: the card and the pane each asked the controller about
   // the same site every 15 s while the pane was on screen.
   it("reads the pane's checks of the site instead of asking the same thing again", async () => {

@@ -20,6 +20,7 @@ import { sitePreviewCardTitle, type SitePreviewRequest } from "./sitePreviewRequ
 import { requestFollow, setFollowPresence, useFollowAccount, useFollowEntry } from "./previewHost/followStore";
 import { getFollowState } from "../../../services/runtimeController/previewFollow";
 import { PreviewWakeError, START_FAILED_TEXT, START_NEEDS_BUILDER_TEXT, wakeUntilLive } from "./sitePreviewWake";
+import { useSitePreviewWake } from "./useSitePreviewWake";
 import { isAppForeground, subscribeForeground } from "../../../mobile/appForeground";
 import { PreviewSessionCardControls } from "./PreviewSessionInvitations";
 import { SitePreviewCardView, type SitePreviewCardAction, type SitePreviewCardStatus, type SitePreviewCardViewProps } from "./SitePreviewCardView";
@@ -81,7 +82,11 @@ export function sitePreviewState(input: {
 }
 
 /** A settled answer about a preview, which every card for it reads. */
-type SharedAnswer = { preview: ControllerSitePreview } | { gone: true };
+type SharedAnswer =
+  | { preview: ControllerSitePreview }
+  | { gone: true }
+  | { wakeError: PreviewWakeError }
+  | { opening: ControllerSitePreview | null };
 type CardMember = {
   read: (answer: SharedAnswer) => void;
   setLeads: (leads: boolean) => void;
@@ -142,19 +147,15 @@ function setWantsToFollow(previewId: string, member: CardMember, wants: boolean)
   if (cards?.members.has(member)) electFollower(cards);
 }
 
-function shareAnswer(previewId: string, from: CardMember, answer: SharedAnswer) {
+function shareAnswer(previewId: string, from: CardMember | null, answer: SharedAnswer) {
   for (const member of cardsByPreview.get(previewId)?.members ?? []) {
     if (member !== from) member.read(answer);
   }
 }
 
-/**
- * A record the preview's pane just read, for every card of that preview: the
- * pane checks its site every 15 s while it is on screen, so a card beside it
- * reads those answers instead of asking the controller the same thing.
- */
-export function shareSitePreviewRecord(previewId: string, preview: ControllerSitePreview) {
-  for (const member of cardsByPreview.get(previewId)?.members ?? []) member.read({ preview });
+/** A health check or wake result replaces the last answer on every card for this preview. */
+export function shareSitePreviewRecord(previewId: string, answer: SharedAnswer) {
+  shareAnswer(previewId, null, answer);
 }
 
 /** The cards that started a site and wait for its page to show in the pane, per preview. */
@@ -203,16 +204,18 @@ export function waitForSitePreviewPage(previewId: string, shown: () => void): ()
 }
 
 /** The pane on screen for each preview, as its own "check the site now". */
-const paneChecks = new Map<string, () => void>();
+type PaneStart = { projectId: string; wake: () => void; failed: (error: PreviewWakeError) => void };
+const paneChecks = new Map<string, { check: () => void; start?: PaneStart }>();
 
 /**
  * While a preview's pane is on screen, its cards ask the pane to check the site instead of asking themselves, so the
  * pane and the cards read the same answer. Returns the unregister.
  */
-export function registerSitePreviewPaneCheck(previewId: string, check: () => void): () => void {
-  paneChecks.set(previewId, check);
+export function registerSitePreviewPaneCheck(previewId: string, check: () => void, start?: PaneStart): () => void {
+  const pane = { check, start };
+  paneChecks.set(previewId, pane);
   return () => {
-    if (paneChecks.get(previewId) === check) paneChecks.delete(previewId);
+    if (paneChecks.get(previewId) === pane) paneChecks.delete(previewId);
   };
 }
 
@@ -338,11 +341,30 @@ export function SitePreviewCard({
   const [leads, setLeads] = useState(false);
   // Whether this is the latest card posted for its preview on the page (drawn in full).
   const [latest, setLatest] = useState(true);
+  // Keep Starting until the pane shows the page or the bounded wait ends.
+  const [awaitingPage, setAwaitingPage] = useState(false);
+  const [wakeError, setWakeError] = useState<string | null>(null);
   const member = useMemo<CardMember>(() => ({
     read: (answer) => {
+      if ("opening" in answer) {
+        request.current?.abort();
+        setWakeError(null);
+        setAwaitingPage(true);
+        if (!answer.opening) return;
+        answer = { preview: answer.opening };
+      }
+      if ("wakeError" in answer) {
+        request.current?.abort();
+        if (answer.wakeError.gone) setGone(true);
+        setWakeError(answer.wakeError.message);
+        return;
+      }
       if ("gone" in answer) {
         setGone(true);
         return;
+      }
+      if (answer.preview.canStart === true) {
+        setWakeError(current => current === START_NEEDS_BUILDER_TEXT ? null : current);
       }
       setServer(answer.preview);
       setGone(false);
@@ -397,19 +419,24 @@ export function SitePreviewCard({
   // Wake (a model-free restart): `instafy preview open` recorded how to start
   // this site, so Open on a stopped one starts it again without an Octo turn,
   // then opens it. Nothing here knows what the site is.
-  const [waking, setWaking] = useState(false);
-  // The site answered and its pane opened: the card keeps "Starting…" until
-  // the pane shows the page, or for at most SITE_PREVIEW_PAGE_WAIT_MS.
-  const [awaitingPage, setAwaitingPage] = useState(false);
-  const [wakeError, setWakeError] = useState<string | null>(null);
-  const wakeRequest = useRef<AbortController | null>(null);
-  useEffect(() => () => wakeRequest.current?.abort(), []);
+  const { waking, begin, finish } = useSitePreviewWake(projectId, preview.previewId);
+  // Choosing another tab while the start is in flight takes precedence
+  // over the original request to select this site when it answers.
+  const selectAfterWake = useRef(false);
+  useEffect(() => { selectAfterWake.current = false; }, [opener?.visiblePreviewId]);
   const wake = useCallback(async (then: () => void) => {
-    if (!projectId || wakeRequest.current) return;
-    const controller = new AbortController();
-    wakeRequest.current = controller;
-    setWaking(true);
+    if (!projectId) return;
+    // The pane is already selected. Let it own the start so closing it
+    // cancels the follow-up instead of selecting the same tab again later.
+    const start = paneChecks.get(preview.previewId)?.start;
+    if (start?.projectId === projectId) {
+      start.wake();
+      return;
+    }
+    const controller = begin();
+    if (!controller) return;
     setWakeError(null);
+    selectAfterWake.current = true;
     try {
       const live = await wakeUntilLive({
         signal: controller.signal,
@@ -418,25 +445,32 @@ export function SitePreviewCard({
         onPreview: (next) => { if (!controller.signal.aborted) member.read({ preview: next }); },
       });
       if (controller.signal.aborted) return;
-      if (live) {
-        member.read({ preview: live });
-        shareAnswer(preview.previewId, member, { preview: live });
-      } else renew();
-      // A pane already showing the stopped site opens it again now, not at its next check.
-      paneChecks.get(preview.previewId)?.();
-      setAwaitingPage(true);
-      then();
+      const pane = paneChecks.get(preview.previewId);
+      if (!pane && !selectAfterWake.current) {
+        if (live) shareSitePreviewRecord(preview.previewId, { preview: live });
+        else renew();
+        return;
+      }
+      shareSitePreviewRecord(preview.previewId, { opening: live });
+      // A pane opened during the start skipped its initial health check.
+      // Let it check now, after releasing the in-flight request.
+      if (pane) {
+        finish(controller);
+        pane.check();
+      } else {
+        if (!live) renew();
+        then();
+      }
     } catch (cause) {
       if (controller.signal.aborted) return;
-      if (cause instanceof PreviewWakeError && cause.gone) member.read({ gone: true });
-      setWakeError(cause instanceof PreviewWakeError ? cause.message : "Couldn't start it.");
+      const error = cause instanceof PreviewWakeError ? cause : new PreviewWakeError("Couldn't start it.");
+      shareSitePreviewRecord(preview.previewId, { wakeError: error });
+      const pane = paneChecks.get(preview.previewId)?.start;
+      if (pane?.projectId === projectId) pane.failed(error);
     } finally {
-      if (wakeRequest.current === controller) {
-        wakeRequest.current = null;
-        setWaking(false);
-      }
+      finish(controller);
     }
-  }, [member, preview.previewId, projectId, renew]);
+  }, [begin, finish, member, preview.previewId, projectId, renew]);
 
   // Until the pane it opened shows the page (or the wait runs out).
   useEffect(() => {
@@ -547,7 +581,7 @@ export function SitePreviewCard({
   // card reads the answer, so none still looks live after "stop the preview".
   useTurnEnded(signals.runs, () => {
     if (!latest) return;
-    const paneCheck = showing ? paneChecks.get(preview.previewId) : undefined;
+    const paneCheck = showing ? paneChecks.get(preview.previewId)?.check : undefined;
     if (paneCheck) paneCheck();
     else renew(true);
   });

@@ -493,7 +493,7 @@ describe("SitePreviewCard", () => {
     await render();
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect(mocks.getSitePreview).toHaveBeenCalledTimes(1);
-    await act(async () => shareSitePreviewRecord(PREVIEW_ID, server({ health: { listening: false, status: null } })));
+    await act(async () => shareSitePreviewRecord(PREVIEW_ID, { preview: server({ health: { listening: false, status: null } }) }));
     expect(status().textContent).toBe("Stopped · ask Octo to start it again");
   });
 
@@ -506,7 +506,7 @@ describe("SitePreviewCard", () => {
     expect(mocks.getSitePreview).toHaveBeenCalledTimes(3);
     await advanceMinutes(1);
     expect(mocks.getSitePreview).toHaveBeenCalledTimes(3);
-    await act(async () => shareSitePreviewRecord(PREVIEW_ID, server({ health: { listening: false, status: null } })));
+    await act(async () => shareSitePreviewRecord(PREVIEW_ID, { preview: server({ health: { listening: false, status: null } }) }));
     const states = [...container.querySelectorAll<HTMLElement>("[data-testid=preview-ready-status]")].map((element) => element.textContent);
     expect(states).toEqual(Array(3).fill("Stopped · ask Octo to start it again"));
   });
