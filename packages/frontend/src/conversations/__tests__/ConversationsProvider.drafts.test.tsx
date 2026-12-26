@@ -83,6 +83,96 @@ it("isolates drafts through space changes and an A to B to A account switch", as
   expect(current.conversations.map(c => c.draft)).not.toContain("Space B, account B");
 });
 
+it.each(["preflight", "dispatch"])("recovers a released draft when %s fails after the sender signed out", async stage => {
+  await render();
+  const chat = current.activeConversationId!;
+  const recover = { draft: "  Lunch at noon?\n", draftEditorState: "rich text" };
+  await draft(recover.draft);
+  const sender = current;
+  await draft("");
+  if (stage === "dispatch") await act(async () => sender.appendMessages(chat, [{
+    id: "local", role: "user", authorId: session.userId, content: "Optimistic copy", timestamp: 1,
+    files: null, messageType: null, metadata: { clientMessageId: "client-1" },
+  }]));
+  session.userId = "user-b"; await render();
+  await draft("B's own words");
+  await act(async () => {
+    if (stage === "dispatch") sender.removeUnsentMessage(chat, "client-1", recover);
+    else sender.recoverDraft(chat, recover);
+  });
+  expect(current.activeConversation).toMatchObject({ draft: "B's own words", messages: [] });
+  expect(current.activeConversation?.nextDraft).toBeUndefined();
+  expect(JSON.stringify(sessionStorage)).not.toContain("Optimistic copy");
+  session.userId = "user-a"; await render();
+  expect(current.activeConversation).toMatchObject({ ...recover, messages: [] });
+  session.userId = "user-b"; await render();
+  expect(current.activeConversation?.draft).toBe("B's own words");
+});
+
+it("merges a departed sender's recovery with newer saved drafts, including another chat", async () => {
+  await render();
+  const sender = current;
+  const chat = sender.activeConversationId!;
+  session.userId = "user-b"; await render();
+  session.userId = "user-a"; await render();
+  await act(async () => {
+    current.setConversationDraft(chat, "New words", "new editor state");
+    current.setNextDraft(chat, "Later idea");
+    current.createConversation({ localId: "other-chat", select: false });
+    current.setConversationDraft("other-chat", "Also new", "another editor state");
+  });
+  session.userId = "user-b"; await render();
+  await act(async () => sender.recoverDraft(chat, { draft: "Earlier words", draftEditorState: "older" }));
+  expect(current.conversations.every(c => !c.draft && !c.nextDraft)).toBe(true);
+  session.userId = "user-a"; await render();
+  expect(current.activeConversation).toMatchObject({
+    draft: "New words", draftEditorState: "new editor state", nextDraft: "Earlier words\n\nLater idea",
+  });
+  expect(current.conversations.find(c => c.localId === "other-chat")).toMatchObject({
+    draft: "Also new", draftEditorState: "another editor state",
+  });
+});
+
+it.each([false, true])("recovers into the live composer after A to B to A with explicit sign-out %s", async signOut => {
+  // RequireAuth removes the entire provider while signed out.
+  const leave = async () => {
+    if (signOut) await act(async () => root.render(null));
+  };
+  await render();
+  const sender = current;
+  const chat = sender.activeConversationId!;
+  await leave();
+  session.userId = "user-b"; await render();
+  await draft("B's own words");
+  await leave();
+  session.userId = "user-a"; await render();
+  await draft("A newer draft");
+  await act(async () => sender.removeUnsentMessage(chat, "client-1", {
+    draft: "Earlier words", draftEditorState: "older",
+  }));
+  expect(current.activeConversation).toMatchObject({ draft: "A newer draft", nextDraft: "Earlier words" });
+  await draft("A newer edit");
+  await leave();
+  session.userId = "user-b"; await render();
+  expect(current.activeConversation?.draft).toBe("B's own words");
+  expect(current.activeConversation?.nextDraft).toBeUndefined();
+  await leave();
+  session.userId = "user-a"; await render();
+  expect(current.activeConversation).toMatchObject({ draft: "A newer edit", nextDraft: "Earlier words" });
+});
+
+it("leaves a departed sender's saved drafts intact if a recovery would exceed storage limits", async () => {
+  await render();
+  const sender = current;
+  await draft("Keep this");
+  session.userId = "user-b"; await render();
+  await act(async () => sender.recoverDraft(sender.activeConversationId!, {
+    draft: "x".repeat(1_000_000), draftEditorState: null,
+  }));
+  session.userId = "user-a"; await render();
+  expect(current.activeConversation?.draft).toBe("Keep this");
+});
+
 // A check can find that a message needs an AI once its sender is in another space.
 // Or the send can fail by then, whether its message had shown in the chat or not.
 it.each([

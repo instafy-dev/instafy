@@ -50,7 +50,7 @@ import {
 import { ConversationMessageMetadataProvider } from "./ConversationMessageMetadata";
 import { studioPerformance } from "../telemetry/studioPerformance";
 import { savedChatForStartup } from "../workspace/workspaceTabPersistence";
-import { restoreConversationDrafts, saveConversationDrafts } from "./conversationDraftStorage";
+import { recoverSavedConversationDraft, restoreConversationDrafts, saveConversationDrafts } from "./conversationDraftStorage";
 
 const {
   listForProject: fetchProjectConversationsFromController,
@@ -143,6 +143,16 @@ declare global {
 
 const normalizeExtraAgentHandle = (handle: string) => normalizeCustomAgentHandle(handle);
 
+type DraftReceiver = {
+  userId: string | null;
+  recover: (projectKey: string, chat: ConversationState, draft: RecoveredDraft) => boolean;
+};
+
+// RequireAuth unmounts the entire Studio on sign-out. Keep only the live
+// receiver in this window. A late send checks its account before handing
+// back any text, including when its sender has already signed back in.
+let liveDraftReceiver: DraftReceiver | null = null;
+
 export const ConversationsProvider = ({ children }: PropsWithChildren) => {
   const { user } = useAuth();
   return <AccountConversationsProvider key={user?.id ?? "anonymous"}>{children}</AccountConversationsProvider>;
@@ -189,6 +199,31 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
   useLayoutEffect(() => {
     latestStateRef.current = state;
   }, [state]);
+
+  // The sender may already be back in a fresh provider. Merge into its live
+  // draft so its next edit also saves the words that came back.
+  const receiveDraft = useCallback<DraftReceiver["recover"]>((space, original, recover) => {
+    const active = latestStateRef.current;
+    if (active.projectKey !== space) return false;
+    const chat = active.conversations.find(c => c.localId === original.localId ||
+      (original.controllerId && c.controllerId === original.controllerId));
+    if (!chat) return false;
+    // A deleted or replaced chat must not be revived from storage either.
+    if (chat.lifecycleStatus === "deleted" ||
+        (chat.controllerId && original.controllerId && chat.controllerId !== original.controllerId)) return true;
+    dispatch({ type: "RECOVER_DRAFT", id: chat.localId, recover });
+    return true;
+  }, []);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    const receiver = { userId: currentUserId, recover: receiveDraft };
+    mounted.current = true;
+    liveDraftReceiver = receiver;
+    return () => {
+      mounted.current = false;
+      if (liveDraftReceiver === receiver) liveDraftReceiver = null;
+    };
+  }, [currentUserId, receiveDraft]);
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof document === "undefined") {
@@ -392,6 +427,19 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
   const updateLeftSpace = useCallback((id: string, ...actions: ConversationsAction[]): boolean => {
     const holdsChat = (space: ConversationsState) => space.conversations.some(chat => chat.localId === id);
     const left = holdsChat(latestStateRef.current) ? undefined : Object.values(projectStatesRef.current).find(holdsChat);
+    if (!mounted.current) {
+      const active = liveDraftReceiver;
+      // The keyed account closed. Its reducer no longer runs, and its snapshot
+      // can be stale. Only put back unsent words, never replay a clear or a row.
+      const recovery = actions.find(action => action.type === "RECOVER_DRAFT");
+      if (!currentUserId || !recovery) return true;
+      const space = left ?? latestStateRef.current;
+      const chat = space.conversations.find(c => c.localId === id);
+      if (!chat || chat.lifecycleStatus === "deleted") return true;
+      if (active?.userId === currentUserId && active.recover(space.projectKey, chat, recovery.recover)) return true;
+      recoverSavedConversationDraft(currentUserId, space, chat, recovery.recover);
+      return true;
+    }
     if (!left) return false;
     const updated = projectStatesRef.current[left.projectKey] = actions.reduce(conversationsReducer, left);
     if (currentUserId) saveConversationDrafts(currentUserId, updated);
