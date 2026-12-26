@@ -639,6 +639,15 @@ export function useStudioLayoutWorkspaceRouting({
       applied = true;
     }
 
+    // A chat that is gone took along what was open beside it (WorkspaceTabsProvider).
+    // An address that still names it opens none of that beside the one in its place.
+    const inItsPlace = conversationControllerParam && !viewConversation
+      ? conversations.find((conversation) => conversation.localId === conversationParam) : null;
+    if (inItsPlace && !canLinkChat(inItsPlace)) {
+      if (applied) clearApplyingQueryParamsSoon();
+      return;
+    }
+
     const reviewTabParam = params.get("reviewTab");
     const normalizedReviewTabId = typeof reviewTabParam === "string" ? reviewTabParam.trim() : "";
     if (normalizedReviewTabId) {

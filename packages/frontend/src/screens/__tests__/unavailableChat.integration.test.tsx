@@ -10,7 +10,7 @@ import {
 import type { ChatMessage, StudioPanel } from "../studio/types";
 import type { LeftDrawerPanel } from "../useStudioLayoutChromeState";
 
-const { listMessages } = vi.hoisted(() => ({ listMessages: vi.fn() }));
+const { listMessages, chatList } = vi.hoisted(() => ({ listMessages: vi.fn(), chatList: { isIn: true } }));
 vi.mock("../../sdk/instafy", () => ({ controllerClient: { core: { enabled: true }, conversations: { listMessages } } }));
 
 const SPACE = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -33,7 +33,7 @@ vi.mock("../../conversations/ConversationsProvider", () => ({
     return {
       conversations: state.conversations, activeConversationId: state.activeId, projectKey: state.projectKey,
       activeConversation: state.conversations.find((chat) => chat.localId === state.activeId) ?? null,
-      remoteConversationHistoryResolved: true,
+      remoteConversationHistoryResolved: chatList.isIn,
       selectConversation: (id: string) => dispatch({ type: "SELECT", id }),
       markConversationRead: (id: string) => dispatch({ type: "MARK_READ", id }),
       createConversation: () => { throw new Error("Nothing here makes a chat"); },
@@ -66,6 +66,9 @@ describe("a chat that is gone, or not this person's to read", () => {
   let container: HTMLDivElement;
   let queryClient: QueryClient;
   let page: Page;
+  let openTabs: ReturnType<typeof useWorkspaceTabs>;
+  let goTo: ReturnType<typeof useNavigate>;
+  let shown: Set<string | undefined>;
   let onUnavailable: ReturnType<typeof vi.fn<() => void>>;
   let findConversation: ReturnType<typeof vi.fn<(controllerId: string) => Promise<boolean>>>;
   let openFileTab: ReturnType<typeof useWorkspaceTabs>["openFileTab"];
@@ -73,6 +76,8 @@ describe("a chat that is gone, or not this person's to read", () => {
   function Workspace() {
     const { state, dispatch, panel } = usePage();
     const tabs = useWorkspaceTabs(), location = useLocation(), navigate = useNavigate();
+    openTabs = tabs;
+    goTo = navigate;
     openFileTab = tabs.openFileTab;
     const [drawer, setDrawer] = useState<LeftDrawerPanel | null>(null);
     const active = state.conversations.find((chat) => chat.localId === state.activeId) ?? null;
@@ -85,11 +90,14 @@ describe("a chat that is gone, or not this person's to read", () => {
       activeConversation: active, currentUserId: "me", runs: {}, setConversationControllerId, replaceMessages,
     });
     const tab = tabs.activeTab;
+    shown.add(tab?.id);
     useStudioLayoutWorkspaceRouting({
       activeConversationControllerId: active?.controllerId ?? null, activeConversationId: state.activeId,
       activePanel: panel, activeProjectId: SPACE,
-      activeWorkspaceGitReviewReturnTabId: null, activeWorkspaceReviewTabId: null,
-      activeWorkspaceTabConversationId: null, activeWorkspaceTabId: tab?.id ?? null, activeWorkspaceTabJobId: null,
+      activeWorkspaceGitReviewReturnTabId: tab?.kind === "gitReview" ? tab.returnTabId : null,
+      activeWorkspaceReviewTabId: tab?.kind === "gitReview" ? tab.id : null,
+      activeWorkspaceTabConversationId: tab?.kind === "jobThread" ? tab.conversationId : null,
+      activeWorkspaceTabId: tab?.id ?? null, activeWorkspaceTabJobId: tab?.kind === "jobThread" ? tab.jobId : null,
       activeWorkspaceTabKind: tab?.kind ?? null, activeWorkspaceTabPanel: tab?.kind === "panel" ? tab.panel : null,
       conversationTabsReady: tabs.conversationTabsReady, consumeUrlNavigation: tabs.consumeUrlNavigation,
       conversations: state.conversations, conversationsProjectKey: state.projectKey,
@@ -140,6 +148,7 @@ describe("a chat that is gone, or not this person's to read", () => {
     localStorage.clear();
     listMessages.mockReset();
     onUnavailable = vi.fn<() => void>();
+    shown = new Set();
     findConversation = vi.fn<(controllerId: string) => Promise<boolean>>().mockResolvedValue(false);
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } } });
     container = document.createElement("div");
@@ -150,6 +159,7 @@ describe("a chat that is gone, or not this person's to read", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     queryClient.clear();
+    chatList.isIn = true;
     vi.useRealTimers();
     container.remove();
     localStorage.clear();
@@ -247,5 +257,122 @@ describe("a chat that is gone, or not this person's to read", () => {
     expect(chat("dinner")?.controllerId).toBe(OTHER);
     expect(container.textContent).toBe("Here you go.");
     expect(onUnavailable).not.toHaveBeenCalled();
+  });
+
+  describe("takes what was open beside it with it", () => {
+    const beside = {
+      gitDiff: () => openTabs.openGitDiffTab({ path: "guests.md" }),
+      gitReview: () => openTabs.openGitReviewTab({
+        kind: "workingTree", title: "For Ada", entries: [{ path: "guests.md", code: "M", embeddedRepoRoot: null, diffPreview: "+ Eight" }],
+      }),
+      jobThread: () => openTabs.openJobThreadTab({ conversationId: "dinner", jobId: "job-1" }),
+    };
+    const dinner = `&conversationControllerId=${GONE}&conversationId=dinner`;
+    const twoChats = (): ConversationsState => ({
+      projectKey: SPACE, activeId: "other", sequence: 3, runMap: {},
+      conversations: [
+        { ...createInitialConversation({ localId: "other", controllerId: OTHER }), title: "Other" },
+        { ...createInitialConversation({ localId: "dinner", controllerId: GONE }), title: "Spring dinner" },
+      ],
+    });
+    // The address follows, as it does when they press a button or a tab.
+    const press = (open: () => void) => act(async () => {
+      openTabs.requestUrlPush();
+      open();
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    const views = () => openTabs.tabs.flatMap((tab) => tab.workspaceOwner ? `${tab.kind} of ${tab.workspaceOwner.conversationId}` : []);
+    const stored = () => JSON.stringify({ ...localStorage, ...sessionStorage });
+
+    beforeEach(() => {
+      listMessages.mockResolvedValue(historyPage("The menu is set."));
+      // The old address stays until the server has said that the chat is gone.
+      findConversation.mockImplementation(() => new Promise((answer) => setTimeout(() => answer(false), 1_000)));
+    });
+
+    it.each([
+      ["a file's changes", "gitDiff"], ["a review", "gitReview"], ["the steps of an answer", "jobThread"],
+    ] as const)("with %s in front", async (_name, inFront) => {
+      await open(`&conversationControllerId=${OTHER}&conversationId=other`, twoChats);
+      await press(beside.gitDiff);
+      await press(() => openTabs.openConversationTab("dinner"));
+      for (const view of Object.values(beside).filter((view) => view !== beside[inFront])) await press(view);
+      await press(beside[inFront]);
+      expect(openTabs.activeTab).toMatchObject({ kind: inFront, workspaceOwner: { conversationId: "dinner" } });
+      expect(address().chatView).toBe(openTabs.activeTab?.id);
+      expect(stored()).toContain("For Ada");
+      const before = window.location.search;
+
+      listMessages.mockResolvedValue("not_found");
+      await wait(30_000);
+      expect(onUnavailable).toHaveBeenCalledOnce();
+      expect(views()).toEqual(["gitDiff of other"]);
+      expect(openTabs.activeTab).toMatchObject({ kind: "conversation", conversationId: "dinner" });
+      expect(stored()).not.toMatch(/guests\.md|For Ada|Eight/);
+      expect(address()).toEqual({ projectId: SPACE, conversationId: "dinner" });
+
+      // Back, or an old link: the address of the view brings it back no more than the chat.
+      await act(async () => goTo(`/studio${before}`));
+      await wait(2_000);
+      expect(onUnavailable).toHaveBeenCalledTimes(2);
+      expect(views()).toEqual(["gitDiff of other"]);
+      expect(address()).toEqual({ projectId: SPACE, conversationId: "dinner" });
+
+      // What they open beside the new chat is that chat's own.
+      await press(beside.gitReview);
+      await wait(30_000);
+      expect(views()).toEqual(["gitDiff of other", "gitReview of dinner"]);
+      expect(openTabs.activeTab?.kind).toBe("gitReview");
+    });
+
+    it("leaves someone who looks at something else where they are", async () => {
+      await open(dinner, () => ({ ...twoChats(), activeId: "dinner" }));
+      await press(beside.gitReview);
+      await press(() => openTabs.openPanelTab("settings"));
+      shown.clear();
+      listMessages.mockResolvedValue("not_found");
+      await wait(30_000);
+      expect(chat("dinner")?.controllerId).toBeNull();
+      expect(views()).toEqual([]);
+      // Not even for a moment: a form there would lose what they typed.
+      expect([...shown]).toEqual([openTabs.tabs.find((tab) => tab.kind === "panel" && tab.panel === "settings")?.id]);
+    });
+
+    it("shows the new chat when only a view of the lost one was open", async () => {
+      await open(dinner, () => ({ ...twoChats(), activeId: "dinner" }));
+      await press(beside.gitReview);
+      act(() => openTabs.tabs.filter((tab) => tab.kind === "conversation").forEach((tab) => openTabs.closeTab(tab.id)));
+      expect(openTabs.tabs.map((tab) => tab.kind)).toEqual(["gitReview"]);
+      listMessages.mockResolvedValue("not_found");
+      await wait(30_000);
+      expect(openTabs.activeTab).toMatchObject({ kind: "conversation", conversationId: "dinner" });
+    });
+
+    it("also when it is refused before the chat list is in", async () => {
+      await open(dinner, () => ({ ...twoChats(), activeId: "dinner" }));
+      act(() => openFileTab({ id: "file:guests.md", path: "guests.md", label: "guests.md" }));
+      await press(beside.gitReview);
+      expect(stored()).toMatch(/guests\.md.*For Ada/);
+      await act(async () => root.unmount());
+      queryClient.clear();
+
+      chatList.isIn = false;
+      listMessages.mockResolvedValue("access_denied");
+      root = createRoot(container);
+      await open(window.location.search.replace(`?projectId=${SPACE}`, ""), () => ({
+        projectKey: SPACE, activeId: "dinner", sequence: 2, runMap: {},
+        conversations: [{ ...createInitialConversation({ localId: "dinner", controllerId: GONE }), remoteSummaryPending: true }],
+      }));
+      expect(chat("dinner")).toMatchObject({ controllerId: null, unavailableControllerId: GONE });
+      // They can close the window now, or open another space: nothing of it is left.
+      expect(views()).toEqual([]);
+      expect(stored()).not.toMatch(/guests\.md|For Ada|Eight/);
+
+      chatList.isIn = true;
+      act(() => page.dispatch({ type: "SELECT", id: "dinner" }));
+      await wait(200);
+      expect(openTabs.activeTab).toMatchObject({ kind: "conversation", conversationId: "dinner" });
+      expect(views()).toEqual([]);
+    });
   });
 });

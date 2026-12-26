@@ -677,7 +677,8 @@ function StudioLayoutInner() {
     setSidebarCollapsed,
     toggleSidebar: handleToggleSidebar,
     sidebarCollapsed,
-  } = useStudioLayoutChromeState({ isLargeScreen, conversationWorkspace, scopeKey: currentUserId ? `${currentUserId}:${activeProjectId ?? "no-project"}` : null });
+  } = useStudioLayoutChromeState({ isLargeScreen, conversationWorkspace, lostChatId: activeConversation?.unavailableControllerId,
+    scopeKey: currentUserId ? `${currentUserId}:${activeProjectId ?? "no-project"}` : null });
   useEffect(() => {
     if (mobileSidebarNavigation.error) showStatus(mobileSidebarNavigation.error, "error", 5000);
   }, [mobileSidebarNavigation.error, showStatus]);

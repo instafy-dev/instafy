@@ -157,8 +157,9 @@ type ChatHistory = {
 type Binding = { key: string; revoked?: boolean };
 
 /** The layout follows the controller conversation even when a later login
- * assigns a new local chat id. Draft-only chats stay in the current window. */
-export function useConversationSurfacesOwner(history?: ChatHistory | null) {
+ * assigns a new local chat id. Draft-only chats stay in the current window.
+ * `onLost` hears of each chat the controller refuses while this page has it. */
+export function useConversationSurfacesOwner(history?: ChatHistory | null, onLost?: (localId: string) => void) {
   const states = useRef(new Map<string, ConversationSurfaces>());
   const pendingViews = useRef(new Set<string>());
   const [revision, setRevision] = useState(0);
@@ -220,13 +221,14 @@ export function useConversationSurfacesOwner(history?: ChatHistory | null) {
         if (!conversations.some(chat => chat.controllerId === lost)) {
           refused.add("controller:" + conversationSurfaceScope(userId, projectId, lost));
         }
+        onLost?.(localId);
       }
     }
     if (!refused.size) return;
     for (const key of refused) states.current.delete(key);
     forgetConversationLayouts(refused);
     setRevision(value => value + 1);
-  }, [userId, projectId, conversations]);
+  }, [userId, projectId, conversations, onLost]);
 
   const savedScope = useCallback((scope: string | null) => {
     const binding = scope && historyResolved ? bindings.get(scope) : null;

@@ -509,6 +509,10 @@ Open reviews and runs are retained across chat and space switching for the lifet
 Studio session, scoped to the signed-in user and space. Closing an active review or run returns
 to a view in the same chat. After a reload, a review or run can reopen via its URL. The saved
 conversation layout excludes reviews and runs.
+They close with their chat when it is lost while on screen (deleted, or made private), and so do its
+diffs and the sheet in which compact screens show a review. If one of them was in front, the
+**New chat** in its place is shown; someone on another page stays there. Back, or an old link, does
+not open them again.
 
 The expanded desktop navigation is 224px wide so the team/space picker remains readable,
 with a resizable Chats/Files/Changes pane
