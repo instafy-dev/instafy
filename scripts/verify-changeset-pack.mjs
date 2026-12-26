@@ -79,6 +79,7 @@ const PACKAGE_POLICIES = new Map([
         "package/dist/bind/src/starters/timeline/data.json",
         "package/dist/bind/src/starters/timeline/index.html",
         "package/dist/bind/src/static.mjs",
+        "package/dist/bind/src/template.mjs",
         "package/dist/bind/src/tokens.mjs",
         "package/dist/bind/src/try.mjs",
         "package/dist/bind/src/web.mjs",

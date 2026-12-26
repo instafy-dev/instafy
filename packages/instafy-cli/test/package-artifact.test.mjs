@@ -94,6 +94,7 @@ test("npm artifact installs and runs without workspace dependencies", () => {
       "dist/bind/client/location.mjs", "dist/bind/client/presentation.mjs", "dist/bind/LICENSE",
       "dist/bind/src/starters/theme.css", "dist/bind/src/starters/site.js", "dist/bind/src/starters/compare/index.html",
       "dist/bind/src/starters/checklist/data.json", "dist/bind/src/starters/handlers/read_offer.mjs",
+      "dist/bind/src/template.mjs",
     ]) {
       assert.ok(packedFiles.includes(required), `${required} is packed`);
     }
