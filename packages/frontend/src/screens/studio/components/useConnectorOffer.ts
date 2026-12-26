@@ -37,7 +37,11 @@ export function useConnectorOffer({ draft, disabled, sheet, installed, included,
   const offer = (text: string) => {
     if (disabled || sending.current || !draft || draft.text !== text.trim()) return false;
     const target = suggestedConnector(text);
-    if (!target || includedHere(target.skillName) || installed.states.has(target.skillName)) return false;
+    if (!target || includedHere(target.skillName)) return false;
+    // The first lookup can fail while a space wakes up. Opening Connect
+    // refreshes the listing. Confirmation still requires a verified absence.
+    const state = installed.states.get(target.skillName);
+    if (state && state !== "unavailable") return false;
     sheet.openConfirm(target, draft);
     return true;
   };
