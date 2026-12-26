@@ -6,6 +6,7 @@ import {
 import { getRuntimeSizePreference } from "../runtime/runtimeSizePreference";
 import { runtimeEntryIsReady } from "../runtime/utils/runtimeEntry";
 import { getDefaultRuntimeMetadata } from "../runtime/utils/webdevRuntime";
+import { refusesSend } from "../services/runtimeController/conversations";
 import { ControllerApiError } from "../services/runtimeController/core";
 import { createControllerRequestBudget } from "../services/runtimeController/readBudget";
 import { generateUUID, isUUID } from "../utils/uuid";
@@ -48,6 +49,11 @@ export function readTurnEngineSendRefusal(error: unknown, text: string): TurnEng
   const refusal = describeTurnEngineSendRefusal({ code: error.code, details: error.details, text });
   return refusal ? { ...refusal, code: error.code } : null;
 }
+
+/** Whether the controller won't take a send as it is. Used-up credits come back, and Studio soon sees them gone. */
+const isRefusal = (error: unknown): boolean =>
+  error instanceof ControllerApiError && refusesSend(error.status) && !/^insufficient credits/.test(error.message);
+
 const {
   createBlank: createBlankControllerConversation,
   recordMessage: recordControllerConversationMessage,
@@ -526,7 +532,7 @@ export function useConversationControllerDispatch({
         // the message ever leaves. Only then is it safe to offer the draft again.
         if (requirements?.recoverManagedAiDraft && !messageAttempted && budget.signal.aborted) {
           const errorMessage = "Message not sent. Setup took too long. Try again.";
-          showStatus(errorMessage, "error", 5000);
+          if (!requirements.callerReportsErrors) showStatus(errorMessage, "error", 5000);
           return { ok: false, errorMessage, notSubmitted: true };
         }
         // A turn engine's refusal shows its engine's sentence, never the
@@ -586,7 +592,7 @@ export function useConversationControllerDispatch({
         }
         return turnEngineRefusal
           ? { ok: false, errorMessage: message, turnEngineRefusal }
-          : { ok: false, errorMessage: message };
+          : { ok: false, errorMessage: message, refused: isRefusal(error) || undefined };
       } finally {
         budget.dispose();
         if (dispatchToken) {
@@ -616,7 +622,7 @@ export function useConversationControllerDispatch({
       metadata: Record<string, unknown> | null = null,
       role: "assistant" | "user" = "user",
       conversationOverride?: ConversationState | null,
-      onSenderUnavailable?: () => void,
+      onNotStored?: (refusal?: string) => void,
     ) => {
       const projectId = resolveProjectId();
       if (!projectId) {
@@ -669,7 +675,7 @@ export function useConversationControllerDispatch({
             conversationId: controllerId,
             projectId,
             expectedUserId: currentUserId,
-            onSenderUnavailable,
+            onNotStored,
             content,
             metadata,
             role,
@@ -688,7 +694,8 @@ export function useConversationControllerDispatch({
         });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        showStatus(`Message error: ${message}`, "error", 4000);
+        // One that went out by itself still waits in its queue, which says so.
+        if (metadata?.input !== null) showStatus(`Message error: ${message}`, "error", 4000);
         return null;
       }
     },

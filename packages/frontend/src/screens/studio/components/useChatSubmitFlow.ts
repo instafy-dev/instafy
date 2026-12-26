@@ -54,6 +54,7 @@ import { buildServerSendQueuePromptBody } from "./useChatServerSendQueue";
 import type { PersonalBrowserAgentPhase } from "./usePersonalBrowserBridge";
 import type { PreparedEmailInvite } from "../../../sharing/preparedEmailInvite";
 import { withUserMentionMetadata } from "../../../conversations/userMentions";
+import { generateUUID } from "../../../utils/uuid";
 
 export type SubmitMessageFn = (
   override?: ChatSubmitOverride,
@@ -92,9 +93,12 @@ export type SubmitMessageFn = (
      * every message comes from there.
      */
     onNeedsAi?: () => void;
-    /** A waiting message needs an explicit retry after the allowance runs out. */
-    onAllowanceRefused?: () => void;
-    /** A queued edit can also finish after participant confirmation. */
+    /** As in ChatSubmitDispatchPayload, also when a check before the send held the message back. */
+    onNotSent?: ChatSubmitDispatchPayload["onNotSent"];
+    /**
+     * Only for a queued edit, which can also finish after participant
+     * confirmation. What stops it shows as a notice, not in the queue.
+     */
     onInviteSent?: () => void;
     /** Sending a saved message outside the editor must leave even a matching draft alone. */
     preserveComposer?: boolean;
@@ -313,6 +317,7 @@ export function useChatSubmitFlow({
   currentUserId: string | null;
   effectiveRuntimeId: string | null;
   enqueueChatSendQueueItem: (payload: {
+    id: string;
     message: string;
     editorState: string | null;
     targetAgentHandles: string[];
@@ -459,6 +464,7 @@ export function useChatSubmitFlow({
   const inFlight = useRef<Submission | null>(null);
   const recoveryScope = useRef(0);
   useLayoutEffect(() => () => { recoveryScope.current += 1; }, [activeProjectId, currentUserId]);
+  const showNotice = showStatus;
   const latestUserId = useRef(currentUserId);
   latestUserId.current = currentUserId;
   const [pendingSubmission, setPendingSubmission] = useState<{
@@ -474,6 +480,11 @@ export function useChatSubmitFlow({
   const submitMessageOnce = useCallback(async (
     submission: Submission, ...[override, options]: Parameters<SubmitMessageFn>
   ) => {
+    const notSent = options?.onNotSent;
+    // What stops a message in the queue is said beside it there, and waits for
+    // its sender. One they edit is in the message box, where a notice says it.
+    const hold = options?.onInviteSent ? undefined : notSent;
+    const showStatus: ShowStatus = hold ? (reason) => hold({ reason }) : showNotice;
     const previous = inFlight.current;
     if (previous && (previous !== pendingSteer?.submission || !followUpJobId ||
         options?.intent !== "steer" || options.expectedActiveJobId !== followUpJobId)) return false;
@@ -516,7 +527,8 @@ export function useChatSubmitFlow({
     const skipBrowser = detachedStash || retry || Boolean(savedWorkspace) ||
       (artifact != null && artifact.kind !== "browser");
     const transport = artifact?.kind === "browser" && browserSessionOpen ? composerBrowserTransport : null;
-    const browserAllowed = !skillSetupConversation && !skipBrowser;
+    // What waited in the queue goes out where it was written: in the chat, or in the browser it names.
+    const browserAllowed = !skillSetupConversation && !skipBrowser && !hold;
     const personalBrowserActive = browserAllowed && (transport ? transport === "personal" : personalBrowserShown);
     const sharedBrowserActive = browserAllowed && (transport ? transport === "shared" : sharedBrowserShown);
     if ((override?.metadata?.agentReview && !review) || (review && !review.targetAgentId)) {
@@ -1033,8 +1045,12 @@ export function useChatSubmitFlow({
       scrollToBottom();
     };
 
+    // The server's queue may take the message although its answer is lost. The
+    // one that then waits on this device goes out under the same id.
+    const waitsAs = generateUUID();
     const queueCurrentMessage = (editorState: string | null) => {
       enqueueChatSendQueueItem({
+        id: waitsAs,
         message: messageToSend,
         editorState,
         targetAgentHandles: effectiveTargetAgentHandles,
@@ -1055,7 +1071,7 @@ export function useChatSubmitFlow({
         browserPageTarget: shouldApplyBrowserPageTarget ? browserPageTarget : null,
         browserLaunchMode: shouldApplyNewBrowserLaunch ? browserLaunchMode : null,
         targetAgentHandles: effectiveTargetAgentHandles,
-        metadata: queuedSubmitMetadata,
+        metadata: { ...queuedSubmitMetadata, clientMessageId: waitsAs },
         runtimeOverride: submitRuntimeOverride,
         intent: terminalRequest ? "terminal_command" : null,
       });
@@ -1133,7 +1149,9 @@ export function useChatSubmitFlow({
           return false;
         }
         logAppWarn("Blocked assistant send because credits are exhausted.");
-        if (!fromComposer || gateShowsForDraft("credits")) {
+        if (notSent) {
+          notSent("credits");
+        } else if (!fromComposer || gateShowsForDraft("credits")) {
           openPanelTab("credits", { activate: true });
         }
         return true;
@@ -1168,7 +1186,7 @@ export function useChatSubmitFlow({
       sendingAttachment: bypassesBusySerialization ? false : sendingAttachment,
       showCredentialsGate: () => {
         options?.onNeedsAi?.();
-        if (managedAiAllowanceUsedUp) options?.onAllowanceRefused?.();
+        notSent?.(managedAiAllowanceUsedUp ? "allowance" : "ai");
         // A button's message says so itself, whatever draft is in the box.
         if (fromComposer && (!composerReleased || gateShowsForDraft("AI"))) {
           showCredentialsGate();
@@ -1233,10 +1251,12 @@ export function useChatSubmitFlow({
         runtimeRecovery,
         onInviteSent: options?.onInviteSent,
         targetAgentHandles,
-        onAllowanceRefused: options?.onAllowanceRefused,
+        onNotSent: notSent,
         preserveComposer,
         workspaceMetadata: workspaceMetadata ?? undefined,
       });
+      // From here on: once closed, the question comes back only with Send now.
+      hold?.({ reason: "It mentions someone who can’t see this chat yet." });
       consumeBrowserComposerTarget();
       return false;
     }
@@ -1256,7 +1276,7 @@ export function useChatSubmitFlow({
       // A local queue drain manages its own copy. Keep the untrimmed
       // composer text for recovery, including sends that carry images.
       ...(fromComposer ? { recoverDraft: true } : {}),
-      onAllowanceRefused: options?.onAllowanceRefused,
+      onNotSent: notSent,
       composerReleased,
       message: dispatchedMessage,
       composerMessage: fromComposer ? override?.message ?? inputValue : messageToSend,
@@ -1362,7 +1382,7 @@ export function useChatSubmitFlow({
     sharedBrowserBindingPage,
     sharedBrowserRuntimeId,
     showCredentialsGate,
-    showStatus,
+    showNotice,
     shouldAutoScrollRef,
     skillSetupConversation,
     submitSendIntent,

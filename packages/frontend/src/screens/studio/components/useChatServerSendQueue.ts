@@ -171,6 +171,7 @@ export function mapServerSendQueueEntryToQueuedItem(
     browserPageTarget: restored.composer?.browserPageTarget ?? null,
     browserLaunchMode: restored.composer?.browserLaunchMode ?? null,
     metadata: restored.metadata,
+    ...(typeof metadata?.clientMessageId === "string" ? { clientMessageId: metadata.clientMessageId } : {}),
     ...(runtimeOverride ? { runtimeOverride } : {}),
     source: "server",
     status: entry.status,
@@ -230,17 +231,18 @@ export function useChatServerSendQueue({
     };
   }, []);
 
-  const refreshServerSendQueue = useCallback(async () => {
+  /** Whether the controller answered, where there is a queue to ask it for. */
+  const refreshServerSendQueue = useCallback(async (): Promise<boolean> => {
     const conversationId = conversationControllerId;
     if (!runtimeControllerEnabled || !conversationId) {
       if (conversationControllerIdRef.current === conversationId) {
         setServerSendQueueEntries([]);
         setHydratedConversationId(null);
       }
-      return;
+      return true;
     }
     if (conversationControllerIdRef.current !== conversationId) {
-      return;
+      return true;
     }
     const generation = queueGenerationRef.current;
     const epoch = ++refreshEpochRef.current;
@@ -252,6 +254,7 @@ export function useChatServerSendQueue({
       setHydratedConversationId(conversationId);
       setServerSendQueueEntries(entries);
     }
+    return entries !== null;
   }, [conversationControllerId, runtimeControllerEnabled]);
 
   useEffect(() => {

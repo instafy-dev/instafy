@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ControllerSendQueueEntry } from "../../../../services/runtimeController/sendQueue";
 import { resolveChatComposerAffordances } from "../chatComposerAffordances";
 import { ChatSendQueueSurface } from "../ChatSendQueueSurface";
+import type { QueuedChatSendItem } from "../chatSendQueueStorage";
 import { useChatSendQueuePresentation } from "../useChatSendQueuePresentation";
 import { mapServerSendQueueEntryToQueuedItem, type ServerQueuedChatSendItem } from "../useChatServerSendQueue";
 
@@ -98,6 +99,51 @@ describe("ChatSendQueueSurface", () => {
     expect(summary?.getAttribute("title")).toBe("Queued messages (137)");
   });
 
+  it("offers to edit or remove a message only while none is on its way", async () => {
+    for (const sendingAttachment of [false, true]) {
+      await act(async () => root.render(<ChatSendQueueSurface {...buildProps({
+        chatSendQueueExpanded: true, chatSendQueueDisplay: [{ id: "a", message: "Move it", targetHandles: [] }], sendingAttachment,
+      })} />));
+      for (const control of ["steer", "remove"]) {
+        expect(container.querySelector<HTMLButtonElement>(`[data-testid="chat-send-queue-${control}"]`)?.disabled).toBe(sendingAttachment);
+      }
+    }
+  });
+
+  it("says why a message still waits, and calls for action only when there is something to do", async () => {
+    const soon = { at: Date.now() + 2_000, wait: 2_000 };
+    function Waiting({ item, ...gates }: { item: Partial<QueuedChatSendItem>; aiMissing?: boolean; outOfCredits?: boolean }) {
+      const presentation = useChatSendQueuePresentation({
+        activeConversationControllerId: "chat", activeConversationRun: null,
+        chatSendQueue: [{
+          id: "a", message: "Move it", editorState: null, targetAgentHandles: ["octo"],
+          browserPageTarget: null, browserLaunchMode: null, createdAt: 0, ...item,
+        }],
+        currentRuntime: null, hostedRuntimeEnsuring: false, isAssistantTyping: false,
+        resolvePromptAgentTargets: () => ({ targetHandles: [] }), runtimeControllerEnabled: true,
+        runtimeEnsureError: null, runtimeReady: true, sendingAttachment: false, waitingForPreferredRuntime: false,
+        heldMessageRetry: { waitReason: null }, aiMissing: false, outOfCredits: false, ...gates,
+      });
+      return <ChatSendQueueSurface {...buildProps({ ...presentation, chatSendQueueExpanded: true, queueCanSendNow: true })} />;
+    }
+    const trying = "Couldn’t send this yet. Trying again soon.";
+    for (const [props, line, action] of [
+      [{ item: {} }, null, false],
+      [{ item: { retry: soon } }, trying, false],
+      // It is on its way, or waits for the agent as any other.
+      [{ item: { retry: { ...soon, at: 0 } } }, null, false],
+      [{ item: { retry: { ...soon, lacks: "ai" } }, aiMissing: true }, "No AI is set up to send this.", true],
+      [{ item: { retry: { ...soon, lacks: "ai" } } }, trying, false],
+      [{ item: { retry: { ...soon, lacks: "credits" } }, outOfCredits: true }, "No credits left to send this.", true],
+      [{ item: { reason: "You can only read this space." } }, "You can only read this space.", true],
+    ] as const) {
+      await act(async () => root.render(<Waiting {...props} />));
+      const row = container.querySelector('[data-testid="chat-send-queue-item"]')!;
+      expect(row.textContent).toBe(`Queued 1 of 1Move it${line ?? ""}Edit`);
+      expect(container.querySelector('[data-testid="chat-send-queue-warning"]') !== null).toBe(action);
+    }
+  });
+
   it("offers a visible action for a held message only after renewal, leaving other rows alone", async () => {
     const send = vi.fn();
     const waiting = "No Instafy AI prompts left. More are available at noon.";
@@ -112,7 +158,7 @@ describe("ChatSendQueueSurface", () => {
         currentRuntime: null, hostedRuntimeEnsuring: false, isAssistantTyping: false,
         resolvePromptAgentTargets: () => ({ targetHandles: [] }), runtimeControllerEnabled: true,
         runtimeEnsureError: null, runtimeReady: true, sendingAttachment: false, waitingForPreferredRuntime: false,
-        heldMessageRetry: { waitReason: reason },
+        heldMessageRetry: { waitReason: reason }, aiMissing: false, outOfCredits: false,
       });
       return <ChatSendQueueSurface {...buildProps({
         ...presentation, chatSendQueueExpanded: true, queueCanSendNow: true, onSendQueuedMessageNow: send,
@@ -398,9 +444,11 @@ describe("a message queued behind a turn a person's Stop cut off", () => {
       heldMessageRetry: { waitReason: null },
       activeConversationRun: null,
       chatSendQueue,
+      aiMissing: false,
       currentRuntime: null,
       hostedRuntimeEnsuring: false,
       isAssistantTyping: false,
+      outOfCredits: false,
       resolvePromptAgentTargets: () => ({ targetHandles: [] }),
       runtimeControllerEnabled: true,
       runtimeEnsureError: null,

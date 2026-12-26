@@ -761,6 +761,7 @@ export function useChatCredentialGate({
     handleSetDefaultCredentialFromChat,
     openAiOnboarding,
     refreshCredentialGate,
+    refreshCredentialRequirements,
     refreshCredentials,
   };
 }

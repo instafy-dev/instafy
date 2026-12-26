@@ -18,7 +18,7 @@ export type PendingConversationInvitePrompt = {
   expectedLaneIdle: boolean;
   /** That of a message that waited to go out (chatSendQueueStorage.ts queuedItemSentAs). */
   clientMessageId?: string;
-  onAllowanceRefused?: ChatSubmitDispatchPayload["onAllowanceRefused"];
+  onNotSent?: ChatSubmitDispatchPayload["onNotSent"];
   runtimeRecovery?: ChatSubmitDispatchPayload["runtimeRecovery"];
   preserveComposer?: boolean;
   onInviteSent?: () => void;
@@ -60,15 +60,16 @@ export function useChatInvitePromptHandlers({
   }, []);
 
   const send = useCallback(async (prompt: PendingConversationInvitePrompt, message: string, editorState: string | null) => {
+    const { onNotSent } = prompt;
     const sent = await performSubmit({
       message: resolveInvitePromptDispatchMessage(prompt, message),
-      composerMessage: prompt.message,
+      composerMessage: onNotSent ? message : prompt.message,
       editorState,
       imageFiles: prompt.imageFiles,
       metadata: prompt.workspaceMetadata,
       expectedLaneIdle: prompt.expectedLaneIdle,
       clientMessageId: prompt.clientMessageId,
-      onAllowanceRefused: prompt.onAllowanceRefused,
+      onNotSent: onNotSent && ((why) => onNotSent(why, { message, editorState })),
       runtimeRecovery: prompt.runtimeRecovery,
       preserveComposer: prompt.preserveComposer,
       targetAgentHandles: prompt.targetAgentHandles,

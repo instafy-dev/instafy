@@ -6,7 +6,7 @@ import {
 } from "../../../conversations/sentPromptRegistry";
 import type { ChatMessage } from "../types";
 import { extractAgentIdentityFromMetadata } from "./chatAssistantIdentity";
-import type { QueuedChatSendItem } from "./chatSendQueueStorage";
+import { queuedItemHeld, type QueuedChatSendItem } from "./chatSendQueueStorage";
 import {
   readReplyChoiceQuestion,
   resolveChoiceQuestionStates,
@@ -50,7 +50,7 @@ export function useReplyChoiceQuestion(
 // A message that could not be sent stays in the queue until the person sends or
 // removes it, and nothing else sends it, so it is no answer on its way.
 const isOnItsWay = (item: QueuedChatSendItem) =>
-  !(isServerQueuedChatSendItem(item) && item.status === "failed");
+  !queuedItemHeld(item) && !(isServerQueuedChatSendItem(item) && item.status === "failed");
 
 /** ChatPanel's side: where the chat's questions stand, and what a press on an answer does. */
 export function useChoiceQuestionHost({

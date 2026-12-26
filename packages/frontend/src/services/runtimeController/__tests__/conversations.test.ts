@@ -515,23 +515,28 @@ describe("recordControllerConversationMessage", () => {
     expect(secondRequest.metadata).toEqual(firstRequest.metadata);
   });
 
-  it("does not retry non-transient failures", async () => {
+  // An expired sign-in passes, so it is no refusal.
+  it.each([400, 401])("does not retry non-transient failures (%i)", async (status) => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: false,
-      status: 400,
+      status,
       text: vi.fn().mockResolvedValue("bad request"),
     });
     vi.stubGlobal("fetch", fetchMock);
+    vi.mocked(readControllerError).mockResolvedValueOnce("You can only read this space.");
+    const onNotStored = vi.fn();
 
     await expect(
       recordControllerConversationMessage({
         conversationId: "22222222-2222-2222-2222-222222222222",
         projectId: "33333333-3333-3333-3333-333333333333",
         content: "hello",
+        onNotStored,
       }),
     ).resolves.toBeNull();
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(onNotStored.mock.calls).toEqual(status === 400 ? [["You can only read this space."]] : []);
   });
 });
 

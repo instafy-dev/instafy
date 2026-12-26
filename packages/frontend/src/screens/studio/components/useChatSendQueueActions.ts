@@ -15,7 +15,9 @@ import { generateUUID } from "../../../utils/uuid";
 import { queuedComposerDispatchMessage, queuedComposerEditorStateMatches } from "./chatSendQueueComposer";
 import type { ChatSubmitOverride } from "./chatSubmitPlanning";
 import {
-  queuedItemSentAs, restoreEditedQueueItem, withoutQueuedItemSentAs, type EditingQueuedChatItem, type QueuedChatSendItem,
+  FIRST_RETRY_MS, queuedItemDue, queuedItemNotSent, queuedItemRetriedSoon, queuedItemSentAs,
+  restoreEditedQueueItem, withoutQueuedItemSentAs,
+  type EditingQueuedChatItem, type QueuedChatSendItem, type WhyNotSent,
 } from "./chatSendQueueStorage";
 import { resolveComposerDraftReplaceBlock } from "./messageStashLifecycle";
 import {
@@ -24,6 +26,7 @@ import {
   type ServerQueuedChatSendItem,
 } from "./useChatServerSendQueue";
 import type { SubmitMessageFn } from "./useChatSubmitFlow";
+import { onWorkspaceReconnect } from "./workspaceReconnect";
 
 // A press on a question's button goes to the agent that asked, whatever its
 // words say. Once the person has changed them, they are the person's own.
@@ -48,6 +51,7 @@ type ResolvePromptAgentTargets = (
 type ShowStatus = (message: string, intent?: StatusIntent, durationMs?: number) => void;
 
 type UseChatSendQueueActionsOptions = {
+  activeProjectId: string | null;
   activeConversationControllerId: string | null;
   activeConversationId: string | null;
   /** The chat's messages from the controller are not here yet. */
@@ -68,9 +72,12 @@ type UseChatSendQueueActionsOptions = {
   latestInputValueRef: MutableRefObject<string>;
   onInputChange: OnInputChange;
   clearAcceptedDraft: (id: string, text: string, editorState: string | null) => void;
+  credentialsReady: boolean;
+  outOfCredits: boolean;
   queuedTargetHandlesByItemId: Map<string, string[]>;
   recoverDraft: (conversationId: string, recover: RecoveredDraft) => void;
-  refreshServerSendQueue: () => Promise<void>;
+  refreshCredentialRequirements: () => Promise<void>;
+  refreshServerSendQueue: () => Promise<boolean>;
   removeServerSendQueueEntry: (entryId: string) => Promise<boolean>;
   resolvePromptAgentTargets: ResolvePromptAgentTargets;
   resolveQueuedItemTargets: (item: QueuedChatSendItem) => string[];
@@ -83,18 +90,22 @@ type UseChatSendQueueActionsOptions = {
   setEditingQueuedItem: Dispatch<SetStateAction<EditingQueuedChatItem | null>>;
   setPendingBrowserLaunchMode: (mode: "new_page" | null) => void;
   showStatus: ShowStatus;
+  /** Another message is being sent. */
+  submissionPending: boolean;
   submitMessage: SubmitMessageFn;
   targetsOverlapActiveRuns: (targetAgentHandles: string[]) => boolean;
   waitingForPreferredRuntime: boolean;
 };
 
 export function useChatSendQueueActions({
+  activeProjectId,
   activeConversationControllerId,
   activeConversationId,
   chatHistoryLoading,
   heldMessageReady,
   chatSendQueue,
   clearAcceptedDraft,
+  credentialsReady,
   dispatchServerSendQueueEntryNow,
   editingQueuedItem,
   restoreServerSendQueueItem,
@@ -108,8 +119,10 @@ export function useChatSendQueueActions({
   isAssistantTyping,
   latestInputValueRef,
   onInputChange,
+  outOfCredits,
   queuedTargetHandlesByItemId,
   recoverDraft,
+  refreshCredentialRequirements,
   refreshServerSendQueue,
   removeServerSendQueueEntry,
   resolvePromptAgentTargets,
@@ -123,6 +136,7 @@ export function useChatSendQueueActions({
   setEditingQueuedItem,
   setPendingBrowserLaunchMode,
   showStatus,
+  submissionPending,
   submitMessage,
   targetsOverlapActiveRuns,
   waitingForPreferredRuntime,
@@ -196,12 +210,56 @@ export function useChatSendQueueActions({
     return false;
   }, [focusInput, latestInputValueRef, showStatus]);
 
-  // The setter still belongs to the original chat after navigation. A later
-  // edit has its own send id and must not inherit an older send's refusal.
-  const pauseWaitingMessage = useCallback((sentAs: string) => {
-    setChatSendQueue(items => items.map(item =>
-      queuedItemSentAs(item) === sentAs ? { ...item, needsManualSend: true } : item));
-  }, [setChatSendQueue]);
+  // One try to send a message that waits on this device. It leaves the queue
+  // only once it is out. The setter still belongs to the original chat after
+  // navigation. A later edit has its own send id and must not inherit an older
+  // send's refusal.
+  const sendWaitingMessage = useCallback(async (item: QueuedChatSendItem, byItself: boolean) => {
+    const sentAs = queuedItemSentAs(item);
+    const keep = (why: WhyNotSent, asked: boolean, words?: Partial<QueuedChatSendItem>) => setChatSendQueue(items =>
+      items.map(waiting => queuedItemSentAs(waiting) === sentAs ? queuedItemNotSent({ ...waiting, ...words }, why, asked) : waiting));
+    let why: WhyNotSent = "not-sent";
+    let sent = false;
+    let over = false;
+    chatSendQueueDrainRef.current = true;
+    try {
+      sent = await submitMessage(
+        {
+          message: item.message,
+          editorState: item.editorState,
+          browserPageTarget: item.browserPageTarget,
+          browserLaunchMode: item.browserLaunchMode,
+          // One that goes out by itself says nothing of how it was made
+          // (`input: null`): the controller cannot tell when it was queued, so
+          // it must not count as a message the person types now
+          // (useChatSubmitFlow.ts withPersonInput).
+          metadata: byItself ? { ...(item.metadata ?? {}), input: null } : item.metadata ?? null,
+          runtimeOverride: item.runtimeOverride ?? null,
+          clientMessageId: sentAs,
+          targetAgentHandles: item.targetAgentHandles.length ? item.targetAgentHandles : undefined,
+        },
+        {
+          allowWhileBusy: true,
+          preserveComposer: true,
+          onNotSent: (reason, words) => {
+            why = reason;
+            // Their answer to the invite question sends it later than this try.
+            if (over) keep(reason, true, words);
+          },
+        },
+      );
+    } catch (error) {
+      // It may have begun something on this device, such as a photo.
+      why = { reason: error instanceof Error ? error.message : String(error) };
+      throw error;
+    } finally {
+      over = true;
+      // Before the queue changes, which is what sends or times the next one.
+      chatSendQueueDrainRef.current = false;
+      if (sent) setChatSendQueue(items => withoutQueuedItemSentAs(sentAs, items));
+      else keep(why, !byItself);
+    }
+  }, [setChatSendQueue, submitMessage]);
 
   const handleSendQueuedMessageNow = useCallback(
     async (queuedId: string) => {
@@ -219,50 +277,34 @@ export function useChatSendQueueActions({
         return;
       }
 
-      chatSendQueueDrainRef.current = true;
       try {
-        if (targetsOverlapActiveRuns(itemTargetHandles)) {
-          const canceledRunIds =
-            (await interruptConversationRuns({
-              conversationId: activeConversationControllerId,
-              reason: "Interrupted by a new message",
-              accessToken: null,
-            })) ?? [];
-          if (canceledRunIds.length > 0) {
-            showStatus("Interrupting current reply. Your queued message will send next.", "info", 3500);
+        chatSendQueueDrainRef.current = true;
+        try {
+          // After a try without an answer, what runs may be this message's turn.
+          const mayRun = item.retry && !item.retry.lacks;
+          if (!mayRun && targetsOverlapActiveRuns(itemTargetHandles)) {
+            const canceledRunIds =
+              (await interruptConversationRuns({
+                conversationId: activeConversationControllerId,
+                reason: "Interrupted by a new message",
+                accessToken: null,
+              })) ?? [];
+            if (canceledRunIds.length > 0) {
+              showStatus("Interrupting current reply. Your queued message will send next.", "info", 3500);
+            }
           }
-        }
 
-        if (serverItem) {
-          await dispatchServerSendQueueEntryNow(serverItem.id);
-          return;
+          if (serverItem) {
+            await dispatchServerSendQueueEntryNow(serverItem.id);
+            return;
+          }
+        } finally {
+          chatSendQueueDrainRef.current = false;
         }
-
-        const ok = await submitMessage(
-          {
-            message: item.message,
-            editorState: item.editorState,
-            browserPageTarget: item.browserPageTarget,
-            browserLaunchMode: item.browserLaunchMode,
-            metadata: item.metadata ?? null,
-            runtimeOverride: item.runtimeOverride ?? null,
-            clientMessageId: queuedItemSentAs(item),
-            targetAgentHandles: item.targetAgentHandles.length ? item.targetAgentHandles : undefined,
-          },
-          {
-            allowWhileBusy: true,
-            preserveComposer: true,
-            onAllowanceRefused: () => pauseWaitingMessage(queuedItemSentAs(item)),
-          },
-        );
-        if (ok) {
-          setChatSendQueue((previous) => withoutQueuedItemSentAs(queuedItemSentAs(item), previous));
-        }
+        await sendWaitingMessage(item, false);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         showStatus(message, "error", 5000);
-      } finally {
-        chatSendQueueDrainRef.current = false;
       }
     },
     [
@@ -271,15 +313,13 @@ export function useChatSendQueueActions({
       chatSendQueue,
       dispatchServerSendQueueEntryNow,
       heldMessageReady,
-      pauseWaitingMessage,
       interruptConversationRuns,
       queuedTargetHandlesByItemId,
       resolveQueuedItemTargets,
+      sendWaitingMessage,
       sendingAttachment,
       serverSendQueueItems,
-      setChatSendQueue,
       showStatus,
-      submitMessage,
       targetsOverlapActiveRuns,
     ],
   );
@@ -396,6 +436,45 @@ export function useChatSendQueueActions({
   }, [activeConversationId, editingQueuedItem, latestInputValueRef, onInputChange,
     restoreQueuedItem, setEditingQueuedItem, setPendingBrowserLaunchMode, showStatus]);
 
+  /** The message being edited as the box has it now. Null if that can't be sent. */
+  const readEditedMessage = useCallback((editing: EditingQueuedChatItem): QueuedChatSendItem | null => {
+    const { item } = editing;
+    const trimmed = inputValue.trim();
+    if (!trimmed) {
+      focusInput({ force: true });
+      return null;
+    }
+    let metadata: Record<string, unknown>;
+    try {
+      metadata = withUserMentionMetadata(editedQueueMetadata(item, trimmed), inputEditorState);
+    } catch (error) {
+      showStatus(error instanceof Error ? error.message : String(error), "error", 4500);
+      return null;
+    }
+    const selection = resolvePromptAgentTargets(trimmed, {
+      useSticky: true,
+      updateSticky: false,
+    });
+    const unchanged = trimmed === item.message.trim();
+    return {
+      id: item.id,
+      ...(item.needsManualSend ? { needsManualSend: true } : {}),
+      message: trimmed,
+      editorState: inputEditorState ?? null,
+      createdAt: item.createdAt,
+      targetAgentHandles: unchanged && item.targetAgentHandles.length
+        ? item.targetAgentHandles
+        : selection.targetHandles.length ? selection.targetHandles : editing.targetAgentHandles,
+      browserPageTarget: item.browserPageTarget,
+      browserLaunchMode: item.browserLaunchMode,
+      metadata,
+      // Other words are another message, which the controller would refuse
+      // under the id of one it may have already.
+      clientMessageId: unchanged ? item.clientMessageId : generateUUID(),
+      ...(item.runtimeOverride ? { runtimeOverride: item.runtimeOverride } : {}),
+    };
+  }, [focusInput, inputEditorState, inputValue, resolvePromptAgentTargets, showStatus]);
+
   const handleRequeueEditedMessage = useCallback(async (): Promise<boolean> => {
     if (!editingQueuedItem || editingQueuedItem.restoreOnly || !activeConversationId || queuedEditMutationRef.current) {
       return false;
@@ -404,43 +483,8 @@ export function useChatSendQueueActions({
       showStatus("Remove the images before saving this queued text message.", "warning", 4500);
       return false;
     }
-    const trimmed = inputValue.trim();
-    if (!trimmed) {
-      focusInput({ force: true });
-      return false;
-    }
-    let metadata: Record<string, unknown>;
-    try {
-      metadata = withUserMentionMetadata(editedQueueMetadata(editingQueuedItem.item, trimmed), inputEditorState);
-    } catch (error) {
-      showStatus(error instanceof Error ? error.message : String(error), "error", 4500);
-      return false;
-    }
-    const selection = resolvePromptAgentTargets(trimmed, {
-      useSticky: true,
-      updateSticky: false,
-    });
-    const unchanged = trimmed === editingQueuedItem.item.message.trim();
-    const targetAgentHandles = unchanged && editingQueuedItem.item.targetAgentHandles.length
-      ? editingQueuedItem.item.targetAgentHandles
-      : selection.targetHandles.length ? selection.targetHandles : editingQueuedItem.targetAgentHandles;
-    const updatedItem: QueuedChatSendItem = {
-      id: editingQueuedItem.item.id,
-      ...(editingQueuedItem.item.needsManualSend ? { needsManualSend: true } : {}),
-      message: trimmed,
-      editorState: inputEditorState ?? null,
-      createdAt: editingQueuedItem.item.createdAt,
-      targetAgentHandles,
-      browserPageTarget: editingQueuedItem.item.browserPageTarget,
-      browserLaunchMode: editingQueuedItem.item.browserLaunchMode,
-      metadata,
-      // Other words are another message, which the controller would refuse
-      // under the id of one it may have already.
-      clientMessageId: unchanged ? editingQueuedItem.item.clientMessageId : generateUUID(),
-      ...(editingQueuedItem.item.runtimeOverride
-        ? { runtimeOverride: editingQueuedItem.item.runtimeOverride }
-        : {}),
-    };
+    const updatedItem = readEditedMessage(editingQueuedItem);
+    if (!updatedItem) return false;
     queuedEditMutationRef.current = true;
     setQueueEditPending(true);
     try {
@@ -453,7 +497,7 @@ export function useChatSendQueueActions({
         return true;
       }
       // Preserve new text typed while the save was in flight.
-      if (latestInputValueRef.current.trim() === trimmed && currentComposerRef.current.inputEditorState === inputEditorState) {
+      if (latestInputValueRef.current.trim() === updatedItem.message && currentComposerRef.current.inputEditorState === inputEditorState) {
         latestInputValueRef.current = "";
         onInputChange(activeConversationId, "", null);
         setPendingBrowserLaunchMode(null);
@@ -465,9 +509,9 @@ export function useChatSendQueueActions({
       queuedEditMutationRef.current = false;
       setQueueEditPending(false);
     }
-  }, [activeConversationId, editingQueuedItem, focusInput, inputEditorState, inputValue,
-    latestInputValueRef, onInputChange, resolvePromptAgentTargets, restoreQueuedItem,
-    setChatSendQueueExpanded, setEditingQueuedItem, setPendingBrowserLaunchMode, showStatus]);
+  }, [activeConversationId, editingQueuedItem, inputEditorState, latestInputValueRef, onInputChange,
+    readEditedMessage, restoreQueuedItem, setChatSendQueueExpanded, setEditingQueuedItem,
+    setPendingBrowserLaunchMode, showStatus]);
 
   const handleQueuedEditComposerSubmit = useCallback((override?: ChatSubmitOverride): Promise<boolean> | null => {
     if (!editingQueuedItem || editingQueuedItem.restoreOnly || override) return null;
@@ -483,23 +527,13 @@ export function useChatSendQueueActions({
       showStatus("Remove the images before sending this queued text message.", "warning", 4500);
       return;
     }
-    const trimmed = inputValue.trim();
-    if (!trimmed) {
-      focusInput({ force: true });
-      return;
-    }
-    let metadata: Record<string, unknown>;
-    try {
-      metadata = withUserMentionMetadata(editedQueueMetadata(editingQueuedItem.item, trimmed), inputEditorState);
-    } catch (error) {
-      showStatus(error instanceof Error ? error.message : String(error), "error", 4500);
-      return;
-    }
+    const edited = readEditedMessage(editingQueuedItem);
+    if (!edited) return;
     queuedEditMutationRef.current = true;
     setQueueEditPending(true);
     try {
       const { item } = editingQueuedItem;
-      const unchanged = trimmed === item.message.trim();
+      const unchanged = edited.message === item.message.trim();
       const finishEdit = () => {
         if (!activeConversationId) return;
         const pending = interruptedEditsRef.current.get(activeConversationId);
@@ -515,23 +549,36 @@ export function useChatSendQueueActions({
       };
       const ok = await submitMessage(
         {
-          message: trimmed,
-          editorState: inputEditorState ?? null,
-          browserPageTarget: editingQueuedItem.item.browserPageTarget,
-          browserLaunchMode: editingQueuedItem.item.browserLaunchMode,
-          metadata,
-          runtimeOverride: editingQueuedItem.item.runtimeOverride ?? null,
-          clientMessageId: unchanged ? queuedItemSentAs(item) : undefined,
+          message: edited.message,
+          editorState: edited.editorState,
+          browserPageTarget: edited.browserPageTarget,
+          browserLaunchMode: edited.browserLaunchMode,
+          metadata: edited.metadata,
+          runtimeOverride: edited.runtimeOverride ?? null,
+          clientMessageId: queuedItemSentAs(edited),
           targetAgentHandles: unchanged && item.targetAgentHandles.length ? item.targetAgentHandles : undefined,
         },
         {
           allowWhileBusy: true,
           preserveComposer: true,
           onInviteSent: finishEdit,
-          onAllowanceRefused: () => {
+          onNotSent: (why, words) => {
+            if (typeof why === "object") {
+              // The edit is still open, and nothing sends it by itself.
+              showStatus(why.reason, "warning", 6000);
+              return;
+            }
+            if (why !== "allowance") {
+              // The controller may have it, so it goes on waiting as it was
+              // sent: with these words, and under the same id.
+              setChatSendQueue(items =>
+                restoreEditedQueueItem(items, queuedItemNotSent({ ...edited, ...words }, why, true), editingQueuedItem.originalQueueOrder));
+              finishEdit();
+              return;
+            }
             // Reopening the chat wraps the same item in a restore-only edit.
             // A newer edit in the same slot has a different item.
-            const held = { ...item, needsManualSend: true };
+            const held = queuedItemNotSent(item, why);
             if (activeConversationId && interruptedEditsRef.current.get(activeConversationId)?.item === item) {
               interruptedEditsRef.current.set(activeConversationId, { ...editingQueuedItem, item: held });
             }
@@ -548,11 +595,12 @@ export function useChatSendQueueActions({
     activeConversationId,
     clearAcceptedDraft,
     editingQueuedItem,
-    focusInput,
     heldMessageReady,
     inputEditorState,
     inputValue,
     latestInputValueRef,
+    readEditedMessage,
+    setChatSendQueue,
     setEditingQueuedItem,
     setPendingBrowserLaunchMode,
     showStatus,
@@ -561,10 +609,9 @@ export function useChatSendQueueActions({
 
   // Client auto-drain only covers the localStorage fallback queue. Entries in
   // the controller send queue are dispatched server-side when the target agents
-  // go idle, so draining them here would double-send. A drained entry says
-  // nothing of how it was made (`input: null`): the controller cannot tell when
-  // it was queued, so it must not count as a message the person types now
-  // (useChatSubmitFlow.ts withPersonInput).
+  // go idle, so draining them here would double-send. As there, one that waits
+  // for its sender for a reason of its own holds up nothing behind it.
+  const next = chatSendQueue.find((item) => !item.reason);
   useEffect(() => {
     if (chatSendQueueDrainRef.current || queuedEditMutationRef.current || queueEditPending || editingQueuedItem || !activeConversationId) {
       return;
@@ -573,14 +620,13 @@ export function useChatSendQueueActions({
     if (!serverQueueHydrated || serverSendQueueItems.length > 0 || chatHistoryLoading) {
       return;
     }
-    if (invitePromptOpen || sendingAttachment) {
+    if (invitePromptOpen || sendingAttachment || submissionPending) {
       return;
     }
     if (waitingForPreferredRuntime || hostedRuntimeEnsuring || !runtimeReady || isAssistantTyping) {
       return;
     }
-    const next = chatSendQueue[0];
-    if (!next || next.needsManualSend) {
+    if (!next || next.needsManualSend || next.retry?.at) {
       return;
     }
     const draftTrimmed = inputValue.trim();
@@ -591,53 +637,55 @@ export function useChatSendQueueActions({
       return;
     }
 
-    chatSendQueueDrainRef.current = true;
-    void (async () => {
-      try {
-        const ok = await submitMessage(
-          {
-            message: next.message,
-            editorState: next.editorState,
-            browserPageTarget: next.browserPageTarget,
-            browserLaunchMode: next.browserLaunchMode,
-            metadata: { ...(next.metadata ?? {}), input: null },
-            runtimeOverride: next.runtimeOverride ?? null,
-            clientMessageId: queuedItemSentAs(next),
-            targetAgentHandles: next.targetAgentHandles.length ? next.targetAgentHandles : undefined,
-          },
-          {
-            allowWhileBusy: true,
-            preserveComposer: true,
-            onAllowanceRefused: () => pauseWaitingMessage(queuedItemSentAs(next)),
-          },
-        );
-        if (ok) {
-          setChatSendQueue((previous) => withoutQueuedItemSentAs(queuedItemSentAs(next), previous));
-        }
-      } finally {
-        chatSendQueueDrainRef.current = false;
-      }
-    })();
+    void sendWaitingMessage(next, true);
   }, [
     activeConversationId,
     chatHistoryLoading,
-    chatSendQueue,
     editingQueuedItem,
     hostedRuntimeEnsuring,
     imageAttachmentCount,
     inputValue,
     invitePromptOpen,
     isAssistantTyping,
-    pauseWaitingMessage,
+    next,
     queueEditPending,
     runtimeReady,
+    sendWaitingMessage,
     sendingAttachment,
     serverQueueHydrated,
     serverSendQueueItems.length,
-    setChatSendQueue,
-    submitMessage,
+    submissionPending,
     waitingForPreferredRuntime,
   ]);
+
+  // A message that could not be sent waits for its next try. When that is due,
+  // the server's queue is asked for first, and whether an AI is connected if
+  // that was missing: an outage can hide both. While no answer comes there is
+  // no try, and none can be made before that queue was read once.
+  useEffect(() => {
+    if (!next || next.needsManualSend || (serverQueueHydrated && !next.retry?.at)) return;
+    const timer = window.setTimeout(async () => {
+      const [answered] = await Promise.all([
+        refreshServerSendQueue(), next.retry?.lacks === "ai" ? refreshCredentialRequirements() : null,
+      ]);
+      setChatSendQueue((items) => items.map((item) => item !== next ? item
+        : answered ? queuedItemDue(item) : queuedItemNotSent(item, "not-sent")));
+    }, next.retry?.at ? Math.min(next.retry.at - Date.now(), next.retry.wait) : FIRST_RETRY_MS);
+    return () => window.clearTimeout(timer);
+  }, [next, refreshCredentialRequirements, refreshServerSendQueue, serverQueueHydrated, setChatSendQueue]);
+
+  // What held a message up may be over once the chat is opened again, an AI is
+  // connected, credits are there or the connection is back. The first, short
+  // wait starts over: a page that was cut off learns meanwhile who is at work.
+  const waitingRef = useRef(chatSendQueue);
+  waitingRef.current = chatSendQueue;
+  useEffect(() => {
+    const retrySoon = () => {
+      if (waitingRef.current.some((item) => item.retry)) setChatSendQueue((items) => items.map(queuedItemRetriedSoon));
+    };
+    retrySoon();
+    return onWorkspaceReconnect(activeProjectId, retrySoon);
+  }, [activeProjectId, credentialsReady, outOfCredits, setChatSendQueue]);
 
   return {
     queueEditPending,

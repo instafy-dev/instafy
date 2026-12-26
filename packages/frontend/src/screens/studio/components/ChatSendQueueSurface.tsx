@@ -189,7 +189,7 @@ export function ChatSendQueuePanel({
           onSendNow={queueCanSendNow ? onSendQueuedMessageNow : undefined}
           editDisabled={sendingAttachment || mutationDisabled}
           sendNowDisabled={!queueCanSendNow || mutationDisabled}
-          removeDisabled={mutationDisabled}
+          removeDisabled={sendingAttachment || mutationDisabled}
           reorderDisabled={mutationDisabled || reorderDisabled}
           onDraggingChange={onDraggingChange}
         />

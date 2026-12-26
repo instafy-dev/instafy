@@ -348,6 +348,24 @@ describe("useConversationControllerDispatch write expectations", () => {
     },
   );
 
+  it("leaves it to the queue to say that a waiting message's machine took too long", async () => {
+    await pickStoppedMachine();
+    vi.useFakeTimers();
+    try {
+      const pending = api!.sendPromptToController(
+        "conversation-local", "hello", null, undefined, undefined, undefined, false, {
+          recoverManagedAiDraft: true, callerReportsErrors: true,
+          runtimeRecovery: { projectId: PROJECT_ID, userId: "user-1", requested: new Promise(() => {}) },
+        },
+      );
+      await vi.advanceTimersByTimeAsync(STALE_DISPATCHING_SEND_TIMEOUT_MS);
+      expect(await pending).toMatchObject({ ok: false, notSubmitted: true });
+      expect(showStatusMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reports the runs and jobs the controller started for the prompt", async () => {
     sendMessageMock.mockResolvedValue({
       runId: "run-1",
@@ -545,6 +563,12 @@ describe("useConversationControllerDispatch write expectations", () => {
       "error",
       4000,
     );
+
+    // A waiting message that goes out by itself stays in its queue, which says so.
+    showStatusMock.mockClear();
+    recordMessageMock.mockResolvedValueOnce(null);
+    await act(async () => { await api!.recordMessageToController("hydrating-local", "hello", { input: null }); });
+    expect(showStatusMock).not.toHaveBeenCalled();
   });
 
   it("visibly fails when a record-only turn cannot be matched to a conversation", async () => {

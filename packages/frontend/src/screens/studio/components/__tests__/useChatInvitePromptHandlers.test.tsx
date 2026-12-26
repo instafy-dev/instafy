@@ -37,7 +37,7 @@ describe("useChatInvitePromptHandlers", () => {
   ] as const)("keeps the original artifact reference and the message's own ID through %s, and says when it is out (%s)", async (answer, sent) => {
     const performSubmit = vi.fn().mockResolvedValue(sent);
     const onWaitingMessageSent = vi.fn();
-    const onAllowanceRefused = vi.fn();
+    const onNotSent = vi.fn();
     const onInviteSent = vi.fn();
     const mention = queuedMentionComposer(" look");
     const workspaceMetadata = {
@@ -49,7 +49,7 @@ describe("useChatInvitePromptHandlers", () => {
     ));
     await act(async () => {
       handlers!.openInvitePrompt({
-        conversationId: "local-1", controllerId: "conversation-1", clientMessageId: "waited-1", onAllowanceRefused, preserveComposer: true,
+        conversationId: "local-1", controllerId: "conversation-1", clientMessageId: "waited-1", onNotSent, preserveComposer: true,
         targetAgentHandles: ["octo"], onInviteSent,
         editorState: mention.editorState, message: mention.message,
         missingUsers: [{ userId: QUEUED_MENTION_USER_ID, handle: "sam", displayName: "Sam" }], imageFiles: [], browserPageTarget: null,
@@ -58,7 +58,13 @@ describe("useChatInvitePromptHandlers", () => {
     });
     await act(async () => { await handlers![answer](); });
     expect(performSubmit).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ metadata: workspaceMetadata, clientMessageId: "waited-1", onAllowanceRefused, preserveComposer: true, targetAgentHandles: ["octo"] }));
+      expect.objectContaining({ metadata: workspaceMetadata, clientMessageId: "waited-1", preserveComposer: true, targetAgentHandles: ["octo"] }));
+    // Should it not get out, each later try sends the words chosen here, in the chat too.
+    const { message, composerMessage, editorState, onNotSent: tell } = performSubmit.mock.calls[0][0];
+    expect(composerMessage).toBe(message);
+    expect(message === mention.message).toBe(answer === "handleInvitePromptInviteAndSend");
+    tell("not-sent");
+    expect(onNotSent).toHaveBeenCalledExactlyOnceWith("not-sent", { message, editorState });
     expect(onInviteSent).toHaveBeenCalledTimes(sent ? 1 : 0);
     expect(onWaitingMessageSent.mock.calls).toEqual(sent ? [["waited-1"]] : []);
   });

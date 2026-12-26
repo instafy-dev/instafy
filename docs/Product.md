@@ -1058,9 +1058,14 @@ Each queued send has its own ID so repeating a prompt counts as a separate reque
 when Studio has to check whether the controller saved it.
 A message the controller could not queue waits on this device instead, for the person who wrote
 it and in its own chat, wherever they go meanwhile. It goes out when that chat is open, no agent is
-at work there and its message box is empty. If Instafy AI refuses that message because the
-prompt allowance ran out, the message stays queued until you choose **Send now**. The queue
-shows when more prompts are due. If the time or availability is unknown, **Check again**
+at work there and its message box is empty. It leaves the queue only once the controller has it.
+While the controller is away, no AI is connected or no credits are left, Studio tries again by
+itself, at most 30 seconds apart, and soon after that has changed. A message waits for
+**Send now** if the controller refused it, Studio can't send it as it is, or its question about
+inviting someone was closed. The reason shows beside it, and it holds up no other message.
+If Instafy AI refuses a message because the prompt allowance ran out, it and those behind it
+stay queued until you choose **Send now**. The queue shows when more prompts are due. If the
+time or availability is unknown, **Check again**
 refreshes the status without sending anything. Once the controller confirms availability,
 **Send now** appears. Returning to chat and saving an edit both leave the message queued.
 Stashed drafts remain a separate, private collection.
@@ -1070,7 +1075,8 @@ already moved elsewhere, for example into the composer to keep typing.
 Editing a queued message requires an empty composer without image attachments; an existing
 draft must be stashed or cleared first. Save and Cancel restore the message's original place
 among the remaining queue entries. While editing, the main composer action and desktop Enter
-save the queue edit; only the explicit **Send now** action dispatches it immediately.
+save the queue edit; only the explicit **Send now** action dispatches it immediately. If it
+can't go out yet, the message returns to its place in the queue with its new words.
 The controller restores server entries atomically using
 their original ID and position, so an edited message cannot briefly dispatch from the tail.
 If restoration fails, the edit remains available for retry rather than creating a second entry.

@@ -715,7 +715,12 @@ export function useConversationSubmitFlow({
       // Only the page that sent a prompt may resend it automatically after a
       // failed run, and only for a run it started (useRunFailureAutoRetry).
       rememberPromptSentFromThisPage(userMessage);
-      appendMessages(sourceConversationId, [userMessage]);
+      // One that waited on this device would come and go with each try.
+      const waited = options?.onWaitingMessageNotSent;
+      const showWaitedMessage = () => {
+        if (waited) appendMessages(sourceConversationId, [{ ...userMessage, metadata: promptMetadata }]);
+      };
+      if (!waited) appendMessages(sourceConversationId, [userMessage]);
       if (attachmentFiles.length > 0) {
         options?.onAttachmentsStored?.();
       }
@@ -791,10 +796,10 @@ export function useConversationSubmitFlow({
 
       // Never reclaim an upload after an ambiguous failure. If there was
       // no POST or the controller refused the turn, the sender still owns it.
-      const recoverSend = (reason: "allowance" | "not-sent" | "unknown") => {
-        if (reason !== "unknown" && options?.onWaitingMessageRefused) {
+      const recoverSend = (reason: "allowance" | "not-sent" | "unknown", refusal?: string) => {
+        if (waited) {
           removeUnsentMessage(sourceConversationId, clientMessageId);
-          options.onWaitingMessageRefused(reason);
+          waited(refusal ? { reason: refusal } : reason === "allowance" ? reason : "not-sent");
         } else if (options?.onDispatchFailed && (!uploadedPaths.length || reason !== "unknown")) {
           if (uploadedPaths.length) {
             // Images and text stayed together in the composer. Never put a
@@ -809,13 +814,20 @@ export function useConversationSubmitFlow({
           options.onDispatchFailed();
         }
       };
-      const recoverable = options?.onWaitingMessageRefused || options?.onDispatchFailed;
+      const recoverable = waited || options?.onDispatchFailed;
       const recordPrompt = async () => {
+        let recovered = false;
         const recorded = await recordMessageToController(
           sourceConversationId, trimmed, promptMetadata, "user", sourceConversation,
-          ...(recoverable ? [() => recoverSend("not-sent")] as const : []),
+          ...(recoverable ? [(refusal?: string) => {
+            if (refusal && !waited) return;
+            recovered = true;
+            recoverSend("not-sent", refusal);
+          }] as const : []),
         );
-        if (!recorded) recordSendFailedForPromptSentFromThisPage({ metadata: promptMetadata });
+        if (recorded) return showWaitedMessage();
+        recordSendFailedForPromptSentFromThisPage({ metadata: promptMetadata });
+        if (waited && !recovered) recoverSend("unknown");
       };
 
       const aiOverride = startsWithAssistantMention(trimmed);
@@ -957,6 +969,7 @@ export function useConversationSubmitFlow({
           })
         : null;
       if (localBuiltInCapabilityHandle) {
+        showWaitedMessage();
         const localCapabilityQueueKey =
           (await ensureControllerConversationId(projectId, sourceConversation)) ?? sourceConversationId;
         const localCapabilityResult = await localCapabilityFlowQueueRef.current.enqueue(
@@ -1009,7 +1022,11 @@ export function useConversationSubmitFlow({
           terminalRequest ? "terminal_command" : undefined,
           options?.expectedLaneIdle ?? false,
           recoverable || options?.runtimeRecovery
-            ? { recoverManagedAiDraft: Boolean(recoverable), runtimeRecovery: options?.runtimeRecovery }
+            ? {
+                recoverManagedAiDraft: Boolean(recoverable),
+                callerReportsErrors: Boolean(waited),
+                runtimeRecovery: options?.runtimeRecovery,
+              }
             : undefined,
         );
         if (!dispatched.ok && submittedMetadata.agentReview) {
@@ -1019,7 +1036,7 @@ export function useConversationSubmitFlow({
           if (submittedMetadata.retryOfMessageId) showStatus(message, "warning", 6000);
           throw new ReviewRefused(message);
         }
-        if (dispatched.turnEngineRefusal) {
+        if (dispatched.turnEngineRefusal && !waited) {
           // The controller refused it before it recorded anything, because a
           // turn it would start runs on a turn engine that cannot take it
           // (docs/Local-Engine-Turns.md 11.6): the message never went out, so
@@ -1028,8 +1045,13 @@ export function useConversationSubmitFlow({
           removeUnsentMessage(sourceConversationId, clientMessageId);
           throw new TurnEngineSendRefusedError(dispatched.turnEngineRefusal);
         }
-        if (!dispatched.ok) {
-          recoverSend(dispatched.managedAiRefused ? "allowance" : dispatched.notSubmitted ? "not-sent" : "unknown");
+        if (dispatched.ok) {
+          showWaitedMessage();
+        } else {
+          recoverSend(
+            dispatched.managedAiRefused ? "allowance" : dispatched.notSubmitted ? "not-sent" : "unknown",
+            dispatched.refused || dispatched.turnEngineRefusal ? dispatched.errorMessage : undefined,
+          );
         }
       } else {
         await recordPrompt();

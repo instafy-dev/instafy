@@ -203,6 +203,7 @@ describe("a send refused because a turn it would start runs on a turn engine", (
     expect(await send(TO_AGENT)).toEqual({
       ok: false,
       errorMessage: "Octo is busy in this chat (409)",
+      refused: true,
     });
     // A send that failed without a refusal code keeps its own text.
     sendMessageMock.mockRejectedValueOnce(new Error("Controller unavailable. Try again shortly."));
