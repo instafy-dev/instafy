@@ -606,7 +606,8 @@ there.
   computer that is asleep, or that only controls its Personal Browser, takes none. The notice's
   `runsOn` (`{"kind": "computer", "ownerUserId": "..."}` or `{"kind": "machine"}`), which the run's
   `runtimeAlert` and the `runtime.unavailable` event carry too, lets the Studio tell the sender in the
-  chat that it is their own computer.
+  chat that it is their own computer. Studio shows this handoff as a short note asking the sender
+  to keep their computer on. The warning and Machines button remain when work still needs a machine.
 - The Studio goes by the machine that does the space's work (`resolveEffectiveRuntimeSelection`): the
   Shared Browser's while it is up or starting, else the picked one while that is, else another one
   that is up, a hosted one first, and the Shared Browser's or the picked one again when none is. A
