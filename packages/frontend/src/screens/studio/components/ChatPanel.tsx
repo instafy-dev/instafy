@@ -7990,7 +7990,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         goalDetailsCollapseToken={goalDetailsCollapseToken}
         nativeKeyboardOpen={nativeKeyboardOpen}
         onboardingInputLocked={onboardingInputLocked}
-        ownComputerOnly={targetsRunOnTurnEngines(composerTargetAgentHandles)}
         onDragOver={handleComposerDragOver}
         onDrop={handleComposerDrop}
         chatInputRef={chatInputRef}

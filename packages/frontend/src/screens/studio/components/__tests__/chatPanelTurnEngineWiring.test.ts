@@ -162,13 +162,9 @@ describe("ChatPanel's turn-engine wiring", () => {
     );
   });
 
-  // 5.3: such a message waits for its person's own computer, so neither
-  // writing it nor sending it starts the space's hosted machine
-  // (useComposerIntentWake.test.tsx, useChatSubmitFlowTurnEngine.test.tsx).
+  // 5.3: a turn engine waits for its person's own computer
+  // (useChatSubmitFlowTurnEngine.test.tsx).
   it("starts no hosted machine for a message whose agents all run on a turn engine", () => {
-    expect(chatPanel).toContain(
-      "ownComputerOnly={targetsRunOnTurnEngines(composerTargetAgentHandles)}",
-    );
     const recovery = between(chatPanel, "const requestRuntimeRecovery = useCallback(", "useChatSubmitFlow({");
     // One of the person's own machines is still asked to reconnect.
     expect(recovery).toContain(

@@ -4,7 +4,6 @@ import { forwardRef, useState, type ComponentProps } from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { OWN_COMPUTER_COMPOSER_SELECTOR } from "../../../../runtime/hooks/useComposerIntentWake";
 import { ChatComposerSurface } from "../ChatComposerSurface";
 import { ChatNewMessagesButton } from "../ChatNewMessagesButton";
 import type { ChatRunStopController } from "../useChatRunStop";
@@ -475,14 +474,6 @@ describe("ChatComposerSurface", () => {
     expect(retry.getAttribute("aria-describedby")).toBe(feedback.id);
     await act(async () => retry.click());
     expect(controller.retry).toHaveBeenCalledOnce();
-  });
-
-  it("marks the composer while its message runs only on the person's own computer, for the wake on typing", async () => {
-    const input = () => container.querySelector('[data-testid="chat-input"]')!;
-    await act(async () => root.render(<ChatComposerSurface {...createProps({ ownComputerOnly: true })} />));
-    expect(input().closest(OWN_COMPUTER_COMPOSER_SELECTOR)).not.toBeNull();
-    await act(async () => root.render(<ChatComposerSurface {...createProps()} />));
-    expect(input().closest(OWN_COMPUTER_COMPOSER_SELECTOR)).toBeNull();
   });
 
   it("keeps view navigation reachable above the input without submitting or replacing the composer", async () => {

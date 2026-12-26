@@ -26,7 +26,6 @@ import { useRequestedChatLookup } from "./useRequestedChatLookup";
 import { useRouteOwnedWorkspaceDrawer } from "./useRouteOwnedWorkspaceDrawer";
 import { ChatLines, Clock, Coins, Cpu, Cube, GitBranch, Globe, Group, Lock, Page, Puzzle, Search, SidebarCollapse, SidebarExpand, User, Xmark } from "iconoir-react";
 import { fetchCreditPolicy } from "../credits/creditService";
-import { useComposerIntentWake } from "../runtime/hooks/useComposerIntentWake";
 import { useRuntimeStopNotice } from "../runtime/hooks/useRuntimeStopNotice";
 import { isHostedRuntime, runtimeEntryIsReady } from "../runtime/utils/runtimeEntry";
 import { Button, IconButton } from "../components/Button";
@@ -884,12 +883,6 @@ function StudioLayoutInner() {
     showStatus,
     openPanelTab,
   });
-
-  // Clicking into or typing in the composer is what starts a held or paused
-  // machine. Clicks in the navigation (choosing another space, the Machines
-  // rail, the team menu) do not count, or leaving would start the machine
-  // being left.
-  useComposerIntentWake(activeProjectId);
 
   // T-30 runway warning: while a hosted machine is online, warn once when the
   // remaining balance covers less than ~30 minutes of runtime, so the pause

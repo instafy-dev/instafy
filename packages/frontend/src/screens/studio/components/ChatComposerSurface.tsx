@@ -120,11 +120,6 @@ type ChatComposerSurfaceProps = {
   goalDetailsCollapseToken: number;
   nativeKeyboardOpen: boolean;
   onboardingInputLocked: boolean;
-  /**
-   * The message goes only to agents whose turns run on the person's own
-   * computer, so writing it starts no hosted machine (useComposerIntentWake).
-   */
-  ownComputerOnly?: boolean;
   onDragOver: DragEventHandler<HTMLDivElement>;
   onDrop: DragEventHandler<HTMLDivElement>;
   chatInputRef: RefObject<ChatInputHandle | null>;
@@ -338,7 +333,6 @@ export function ChatComposerSurface({
   goalDetailsCollapseToken,
   nativeKeyboardOpen,
   onboardingInputLocked,
-  ownComputerOnly = false,
   onDragOver,
   onDrop,
   chatInputRef,
@@ -1202,7 +1196,6 @@ export function ChatComposerSurface({
         } ${draftExpanded ? "top-0 pt-2" : ""}`}
         data-testid="chat-composer-overlay"
         data-expanded={draftExpanded || undefined}
-        data-own-computer-only={ownComputerOnly || undefined}
         data-browser-session-safe-zone="true"
         style={{ width: overlayWidth }}
       >

@@ -166,6 +166,22 @@ describe("useChatSubmitFlow queued composer draft", () => {
     resolvePromptAgentTargets: () => ({ ...OCTO_SELECTION, explicitMentionedHandles: ["octo"], mentionedHandles: ["octo"] }),
   };
 
+  it("requests a sleeping machine on the first permitted send, without needing a prior composer wake", async () => {
+    const options = createOptions({ ...direct, runtimeReady: false, credentialsReady: false });
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    await act(async () => { await resultRef.current?.submitMessage(); });
+    expect(options.requestRuntimeRecovery).not.toHaveBeenCalled();
+    expect(options.performSubmit).not.toHaveBeenCalled();
+
+    await act(async () => root.render(<Harness options={{ ...options, credentialsReady: true }} resultRef={resultRef} />));
+    expect(options.requestRuntimeRecovery).not.toHaveBeenCalled();
+    await act(async () => { await resultRef.current?.submitMessage(); });
+    expect(options.requestRuntimeRecovery).toHaveBeenCalledExactlyOnceWith({ hostedMachine: true });
+    expect(options.performSubmit).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(options.performSubmit).mock.calls[0]?.[0].message).toBe(direct.inputValue);
+  });
+
   it("offers help on this direct human send without changing the prompt or a follow-up", async () => {
     const options = createOptions(direct);
     const resultRef: MutableRefObject<HookResult | null> = { current: null };

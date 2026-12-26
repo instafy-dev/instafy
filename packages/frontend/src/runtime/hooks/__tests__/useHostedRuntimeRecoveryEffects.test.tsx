@@ -537,7 +537,7 @@ describe("useHostedRuntimeRecoveryEffects after a stop", () => {
       expect(isIdlePaused(PROJECT_ID)).toBe(true);
       expect(isManualStopHeld(PROJECT_ID)).toBe(false);
 
-      // Writing in the chat there lifts the pause and the machine starts.
+      // A request for the machine lifts the pause and the machine starts.
       await act(async () => {
         clearIdlePaused(PROJECT_ID);
       });
@@ -598,7 +598,7 @@ describe("useHostedRuntimeRecoveryEffects after a stop", () => {
         expect(ensureHostedRuntime).toHaveBeenCalledTimes(stop - 1);
         expect(isIdlePaused(PROJECT_ID)).toBe(true);
 
-        // Writing in the chat lifts the pause and the machine starts again.
+        // A request for the machine lifts the pause and the machine starts again.
         await act(async () => {
           clearIdlePaused(PROJECT_ID);
         });
@@ -696,7 +696,7 @@ describe("useHostedRuntimeRecoveryEffects after a stop", () => {
       expect(isIdlePaused(PROJECT_ID)).toBe(true);
       expect(isManualStopHeld(PROJECT_ID)).toBe(false);
 
-      // Writing in the chat lifts the pause and the machine starts, though
+      // A request for the machine lifts the pause and the machine starts, though
       // the status still names the stop.
       await act(async () => {
         clearIdlePaused(PROJECT_ID);
@@ -780,7 +780,7 @@ describe("useHostedRuntimeRecoveryEffects after a stop", () => {
         expect(isIdlePaused(PROJECT_ID)).toBe(reason === "idle");
         expect(isManualStopHeld(PROJECT_ID)).toBe(reason === "user_stop");
 
-        // The person lifts the hold (writing in the chat, Start): the machine
+        // The person lifts the hold (Send, Start): the machine
         // starts, though the status still names the stop.
         await act(async () => {
           clearIdlePaused(PROJECT_ID);
