@@ -1341,6 +1341,16 @@ Docker Hub as the fallback.
   finished by the next daily run or a manual dispatch. The job summary lists each image's
   state, unpinned references and skipped registries. Only `GITHUB_TOKEN` with
   `packages: write` is used.
+- Both image scans and the three publisher build jobs install Buildx from
+  its exact GitHub release with [the pinned installer](../scripts/install-pinned-buildx.sh).
+  The installer verifies the Linux runner's binary before execution, then
+  checks the Docker plugin in a fresh job-local directory. Leave the setup
+  action's version input unset so it uses this plugin without a separate
+  release list request. When updating Buildx, verify both architecture
+  checksums and the release commit, and update the installer and its tests
+  together with the mirror jobs' version pins. The runtime manifest jobs
+  run an inline copy before any checkout. The workflow tests require both
+  copies to match the installer exactly.
 - Every docker-container Buildx builder that builds images (both image scan
   jobs and the three publishers) sets `buildkitd-config-inline` to
   `[registry."docker.io"] mirrors = ["ghcr.io/instafy-dev/dockerhub"]`. BuildKit

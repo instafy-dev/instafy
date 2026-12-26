@@ -250,6 +250,9 @@ jobs:
             exit 1
           fi
 
+      - name: Install pinned Buildx
+        run: bash scripts/install-pinned-buildx.sh
+
       # dockerd pulls the BuildKit image itself, outside BuildKit's registry
       # mirror; take the pinned digest from the GHCR mirror when it serves it.
       - name: Resolve the BuildKit image
@@ -265,7 +268,6 @@ jobs:
         id: buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
-          version: v0.35.0
           driver-opts: image=${{ steps.buildkit.outputs.image }}
           # BuildKit pulls Docker Hub images by digest from the GHCR mirror and
           # falls back to Docker Hub for anything the mirror lacks.
@@ -588,12 +590,51 @@ jobs:
       packages: read
 
     steps:
+      - name: Install pinned Buildx for imagetools
+        run: |
+          #!/usr/bin/env bash
+          # The setup action resolves even an exact version through a mutable catalog.
+          # Give it a verified plugin in an empty, job-local config before registry login.
+          set -euo pipefail
+
+          version=v0.35.0
+          case "${RUNNER_OS}:${RUNNER_ARCH}" in
+            Linux:X64)
+              arch=amd64
+              digest=d41ece72044243b4f58b343441ae37446d9c29a7d6b5e11c61847bbcf8f7dfda
+              ;;
+            Linux:ARM64)
+              arch=arm64
+              digest=c4248d6cbc4a619a7e0b4609c11e509ad4ac0b475e1c64817c0ac20c5d90c766
+              ;;
+            *) echo "Unsupported Buildx runner" >&2; exit 1 ;;
+          esac
+
+          config="$(mktemp -d "$RUNNER_TEMP/buildx.XXXXXXXX")"
+          mkdir "$config/cli-plugins"
+          plugin="$config/cli-plugins/docker-buildx"
+          curl -q --proto '=https' --tlsv1.2 --fail --location --silent --show-error \
+            --retry 3 --retry-max-time 90 --max-time 60 \
+            "https://github.com/docker/buildx/releases/download/$version/buildx-$version.linux-$arch" \
+            --output "$plugin"
+          if [[ "$(sha256sum < "$plugin" | cut -d' ' -f1)" != "$digest" ]]; then
+            echo "Buildx checksum mismatch" >&2
+            exit 1
+          fi
+          chmod 0755 "$plugin"
+
+          # Match setup-buildx-action's availability probe, then verify Docker selected
+          # the requested release before handing this config to the rest of the job.
+          export DOCKER_CONFIG="$config"
+          docker buildx >/dev/null
+          test "$(docker buildx version)" = "github.com/docker/buildx $version a319e5b15052cf6557ceb666eb8ff6e32380b782"
+          printf 'DOCKER_CONFIG=%s\n' "$config" >> "$GITHUB_ENV"
+
       # Only imagetools runs here. The docker driver needs no BuildKit image,
       # so this job pulls nothing from Docker Hub.
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
-          version: v0.35.0
           driver: docker
 
       - name: Download immutable architecture records
