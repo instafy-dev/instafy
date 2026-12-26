@@ -1,13 +1,12 @@
 import { runtimeControllerEnabled } from "./core";
 import {
   originErrorFromException,
-  parseOriginErrorText,
   parsePublishReport,
   type OriginError,
   type OriginPublishReport,
   type OriginRejectedPath,
 } from "./originErrors";
-import { withWorkspaceWriteLease, type WorkspaceWriteStage } from "./originRequest";
+import { readGitWriteResponse, withWorkspaceWriteLease, type WorkspaceWriteStage } from "./originRequest";
 import {
   noteApplyVersioningSignals,
   postOriginApply,
@@ -220,24 +219,11 @@ export async function saveWorkspaceChanges(request: WorkspaceSaveRequest): Promi
           appliedRev: applied.rev,
         };
       }
-      const text = await response.text().catch(() => "");
-      if (!response.ok) {
-        return {
-          kind: "sync_failed",
-          error: parseOriginErrorText(response.status, text, response.headers),
-          appliedRev: applied.rev,
-        };
+      const sync = await readGitWriteResponse(response);
+      if (!sync.ok) {
+        return { kind: "sync_failed", error: sync.error, appliedRev: applied.rev };
       }
-      let payload: Record<string, unknown> | null = null;
-      try {
-        const parsed = text ? (JSON.parse(text) as unknown) : null;
-        payload =
-          parsed && typeof parsed === "object" && !Array.isArray(parsed)
-            ? (parsed as Record<string, unknown>)
-            : null;
-      } catch (_error) {
-        payload = null;
-      }
+      const { payload } = sync;
       const report = parsePublishReport(payload);
       const conflicted = report?.conflictedPaths ?? [];
       const rejected = report?.rejectedPaths ?? [];

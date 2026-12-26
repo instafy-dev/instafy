@@ -110,6 +110,41 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("incomplete Git write responses", () => {
+  const request = { projectId: "p", routing: "default" } as const;
+
+  it.each([
+    ["sync", () => syncWorkspaceGitToRemoteFromController(request)],
+    ["path undo", () => revertWorkspaceGitPathsFromController({ ...request, paths: ["file"] })],
+    ["version undo", () => revertWorkspaceGitCommitFromController({ ...request, commit: "abc" })],
+    ["restore", () => restoreWorkspaceRecoveryFromController({ ...request, ref: "refs/instafy/recovery/o/x" })],
+    ["dismiss", () => dismissWorkspaceRecoveryFromController({ ...request, ref: "refs/instafy/recovery/o/x", rev: "r" })],
+  ] as const)("never confirms or replays %s after truncated JSON", async (_operation, run) => {
+    fetchMock().mockResolvedValueOnce(new Response('{"rev":"abc","conflictedPaths":['));
+    const result = await run();
+    expect(result?.ok).toBe(false);
+    const error = result && !result.ok && ("errorInfo" in result ? result.errorInfo : result.error);
+    expect(error).toMatchObject({ status: 200, code: "write_unconfirmed", routeUnavailable: false });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(mocks.release).toHaveBeenCalledOnce();
+    expect(mocks.signal).not.toHaveBeenCalled();
+  });
+
+  it.each(["", "null", "[]", "true"])("does not confirm a revert from %j", async body => {
+    fetchMock().mockResolvedValueOnce(new Response(body));
+    const result = await revertWorkspaceGitCommitFromController({ ...request, commit: "abc" });
+    expect(result).toMatchObject({ ok: false, code: "write_unconfirmed", conflict: false });
+  });
+
+  it("preserves HTTP conflicts even when their body cannot be read", async () => {
+    const response = new Response("conflict", { status: 409 });
+    await response.text();
+    fetchMock().mockResolvedValueOnce(response);
+    const result = await revertWorkspaceGitCommitFromController({ ...request, commit: "abc" });
+    expect(result).toMatchObject({ ok: false, conflict: true, errorInfo: { status: 409 } });
+  });
+});
+
 describe("legacy requests are unchanged apart from X-Instafy-Client", () => {
   it("status", async () => {
     fetchMock().mockResolvedValue(json(200, { supported: true, dirtyCount: 0, dirtyPaths: [] }));

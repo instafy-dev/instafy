@@ -12,6 +12,8 @@ import {
   fetchWithOriginToken,
   originHeaders,
   originRoutingTokenParams,
+  readGitWriteResponse,
+  type GitWriteResponse,
   withWorkspaceWriteLease,
   type WorkspaceOriginRouting,
 } from "./originRequest";
@@ -808,23 +810,23 @@ type OriginCallMeta = {
   endpoint: string | null;
 };
 
-function buildSyncResult(captured: CapturedOriginResponse, meta: OriginCallMeta): SyncWorkspaceGitResult {
+function buildSyncResult(captured: GitWriteResponse, meta: OriginCallMeta): SyncWorkspaceGitResult {
   if (!captured.ok) {
-    const errorInfo = parseOriginErrorText(captured.status, captured.text, captured.headers);
+    const errorInfo = captured.error;
     return {
       ok: false,
-      conflict: captured.status === 409,
+      conflict: errorInfo.status === 409,
       leaseId: meta.leaseId,
       originId: meta.originId,
       originMode: meta.originMode,
       originEndpoint: meta.endpoint,
-      error: `origin git sync failed (${captured.status}): ${captured.text}`,
+      error: gitWriteError("sync", captured),
       errorInfo,
       report: errorInfo.report ?? null,
     };
   }
 
-  const payload = parseJsonRecord(captured.text);
+  const payload = captured.payload;
   const result: SyncWorkspaceGitResult = {
     ok: true,
     ...(typeof payload?.chatSaveRecorded === "boolean" ? { chatSaveRecorded: payload.chatSaveRecorded } : {}),
@@ -873,7 +875,7 @@ async function postDefaultRoutedWrite(
   path: string,
   body: unknown,
 ): Promise<
-  | { ok: true; captured: CapturedOriginResponse; meta: OriginCallMeta }
+  | { ok: true; captured: GitWriteResponse; meta: OriginCallMeta }
   | { ok: false; error: OriginError; meta: OriginCallMeta }
 > {
   try {
@@ -903,7 +905,7 @@ async function postDefaultRoutedWriteUnchecked(
   path: string,
   body: unknown,
 ): Promise<
-  | { ok: true; captured: CapturedOriginResponse; meta: OriginCallMeta }
+  | { ok: true; captured: GitWriteResponse; meta: OriginCallMeta }
   | { ok: false; error: OriginError; meta: OriginCallMeta }
 > {
   const outcome = await withWorkspaceWriteLease(
@@ -918,7 +920,7 @@ async function postDefaultRoutedWriteUnchecked(
       leaseConflictRetryDelayMs: params.leaseConflictRetryDelayMs ?? null,
     },
     async (context) =>
-      captureOriginResponse(
+      readGitWriteResponse(
         await context.fetch(path, {
           method: "POST",
           headers: {
@@ -1039,7 +1041,7 @@ export async function syncWorkspaceGitToRemoteFromController(
     }
 
     const { endpoint, originToken, response } = request;
-    return buildSyncResult(await captureOriginResponse(response), {
+    return buildSyncResult(await readGitWriteResponse(response), {
       leaseId: leaseId ?? null,
       originId: originToken.originId ?? null,
       originMode: originToken.mode ?? null,
@@ -1077,27 +1079,27 @@ export interface RevertWorkspaceGitResult {
 }
 
 function buildRevertPathsResult(
-  captured: CapturedOriginResponse,
+  captured: GitWriteResponse,
   meta: OriginCallMeta,
 ): RevertWorkspaceGitResult {
   if (!captured.ok) {
-    const errorInfo = parseOriginErrorText(captured.status, captured.text, captured.headers);
+    const errorInfo = captured.error;
     if (errorInfo.code === "not_supported") {
       // Only the stateless gateway refuses path discards outright.
       noteVersioningSignal(meta.originId, "not_supported");
     }
     return {
       ok: false,
-      conflict: captured.status === 409,
+      conflict: errorInfo.status === 409,
       leaseId: meta.leaseId,
       originMode: meta.originMode,
       originEndpoint: meta.endpoint,
-      error: `origin git revert failed (${captured.status}): ${captured.text}`,
+      error: gitWriteError("revert", captured),
       errorInfo,
     };
   }
 
-  const payload = parseJsonRecord(captured.text);
+  const payload = captured.payload;
   const reverted = Array.isArray(payload?.reverted) ? (payload?.reverted as string[]) : null;
   const removed = Array.isArray(payload?.removed) ? (payload?.removed as string[]) : null;
   return {
@@ -1235,7 +1237,7 @@ export async function revertWorkspaceGitPathsFromController(params: {
     }
 
     const { endpoint, originToken, response } = request;
-    return buildRevertPathsResult(await captureOriginResponse(response), {
+    return buildRevertPathsResult(await readGitWriteResponse(response), {
       leaseId: leaseId ?? null,
       originId: originToken.originId ?? null,
       originMode: originToken.mode ?? null,
@@ -1290,30 +1292,10 @@ export const REVERT_ROUTE_UNAVAILABLE_MESSAGE =
  */
 const LEGACY_REVERT_UNAVAILABLE_ERROR = "failed to obtain origin token";
 
-type CapturedOriginResponse = {
-  ok: boolean;
-  status: number;
-  text: string;
-  headers: Headers;
-};
-
-async function captureOriginResponse(response: Response): Promise<CapturedOriginResponse> {
-  const text = await response.text().catch(() => "");
-  return { ok: response.ok, status: response.status, text, headers: response.headers };
-}
-
-function parseJsonRecord(text: string): Record<string, unknown> | null {
-  if (!text) {
-    return null;
-  }
-  try {
-    const value = JSON.parse(text) as unknown;
-    return value && typeof value === "object" && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : null;
-  } catch (_error) {
-    return null;
-  }
+function gitWriteError(operation: string, response: Extract<GitWriteResponse, { ok: false }>): string {
+  return response.error.code === "write_unconfirmed"
+    ? response.error.message
+    : `origin git ${operation} failed (${response.error.status}): ${response.text}`;
 }
 
 function readPayloadString(
@@ -1397,7 +1379,7 @@ export async function revertWorkspaceGitCommitFromController(params: {
         leaseConflictRetryDelayMs: params.leaseConflictRetryDelayMs ?? null,
       },
       async (context) =>
-        captureOriginResponse(
+        readGitWriteResponse(
           await context.fetch("git/revert-commit", {
             method: "POST",
             headers: {
@@ -1424,14 +1406,14 @@ export async function revertWorkspaceGitCommitFromController(params: {
 
     const { value: captured, originId, originMode, endpoint } = outcome;
     if (!captured.ok) {
-      const errorInfo = parseOriginErrorText(captured.status, captured.text, captured.headers);
+      const errorInfo = captured.error;
       const result: RevertWorkspaceGitCommitResult = {
         ok: false,
-        conflict: captured.status === 409,
+        conflict: errorInfo.status === 409,
         routeUnavailable: errorInfo.routeUnavailable,
         error: errorInfo.routeUnavailable
           ? REVERT_ROUTE_UNAVAILABLE_MESSAGE
-          : `origin git revert-commit failed (${captured.status}): ${captured.text}`,
+          : gitWriteError("revert-commit", captured),
         errorInfo,
         report: errorInfo.report ?? null,
         originId,
@@ -1447,7 +1429,7 @@ export async function revertWorkspaceGitCommitFromController(params: {
       return result;
     }
 
-    const payload = parseJsonRecord(captured.text);
+    const payload = captured.payload;
     const report = parsePublishReport(payload);
     const result: RevertWorkspaceGitCommitResult = {
       ok: true,
@@ -1626,7 +1608,8 @@ export async function fetchWorkspaceRecoveryFromController(params: {
     }
     originId = request.originToken.originId ?? originId;
     originMode = request.originToken.mode ?? null;
-    const captured = await captureOriginResponse(request.response);
+    const captured = request.response;
+    const text = await captured.text().catch(() => "");
     if (captured.status === 404) {
       noteVersioningSignal(originId, "recovery_unsupported");
       return { status: "unsupported", entries: [], originId, originMode };
@@ -1635,14 +1618,14 @@ export async function fetchWorkspaceRecoveryFromController(params: {
       return {
         status: "error",
         entries: [],
-        error: parseOriginErrorText(captured.status, captured.text, captured.headers),
+        error: parseOriginErrorText(captured.status, text, captured.headers),
         originId,
         originMode,
       };
     }
     let payload: unknown = null;
     try {
-      payload = captured.text ? (JSON.parse(captured.text) as unknown) : null;
+      payload = text ? (JSON.parse(text) as unknown) : null;
     } catch (_error) {
       payload = null;
     }
@@ -1776,7 +1759,7 @@ async function postRecoveryWrite(
   path: string,
   body: Record<string, unknown>,
 ): Promise<
-  | { ok: true; payload: Record<string, unknown> | null; originId: string; originMode: string }
+  | { ok: true; payload: Record<string, unknown>; originId: string; originMode: string }
   | WorkspaceRecoveryWriteFailure
 > {
   const outcome = await withWorkspaceWriteLease(
@@ -1788,7 +1771,7 @@ async function postRecoveryWrite(
       leaseConflictRetryDelayMs: params.leaseConflictRetryDelayMs ?? null,
     },
     async (context) =>
-      captureOriginResponse(
+      readGitWriteResponse(
         await context.fetch(path, {
           method: "POST",
           headers: {
@@ -1813,14 +1796,14 @@ async function postRecoveryWrite(
     return {
       ok: false,
       stage: "response",
-      error: parseOriginErrorText(captured.status, captured.text, captured.headers),
+      error: captured.error,
       originId: outcome.originId,
       originMode: outcome.originMode,
     };
   }
   return {
     ok: true,
-    payload: parseJsonRecord(captured.text),
+    payload: captured.payload,
     originId: outcome.originId,
     originMode: outcome.originMode,
   };

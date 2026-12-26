@@ -11,7 +11,9 @@ import {
   isLeaseConflictMessage,
   leaseConflictError,
   originErrorFromException,
+  parseOriginErrorText,
   redactLeaseHolder,
+  WRITE_UNCONFIRMED_MESSAGE,
   type OriginError,
 } from "./originErrors";
 import { acquireWorkspaceLease, releaseWorkspaceLease } from "./workspaceLeases";
@@ -128,6 +130,32 @@ export async function fetchWithOriginToken(
   }
 
   return null;
+}
+
+export type GitWriteResponse =
+  | { ok: true; payload: Record<string, unknown> }
+  | { ok: false; error: OriginError; text: string };
+
+/**
+ * Git writes return a JSON object, even when nothing changed. A 2xx alone
+ * cannot tell us which paths were left out. The write may already have
+ * landed, so a lost report must not cause another write.
+ */
+export async function readGitWriteResponse(response: Response): Promise<GitWriteResponse> {
+  const { status, headers } = response;
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    return { ok: false, error: parseOriginErrorText(status, text, headers), text };
+  }
+  const payload: unknown = await response.json().catch(() => null);
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return {
+      ok: false,
+      error: { status, code: "write_unconfirmed", message: WRITE_UNCONFIRMED_MESSAGE, routeUnavailable: false },
+      text: WRITE_UNCONFIRMED_MESSAGE,
+    };
+  }
+  return { ok: true, payload: payload as Record<string, unknown> };
 }
 
 export interface WorkspaceWriteContext {

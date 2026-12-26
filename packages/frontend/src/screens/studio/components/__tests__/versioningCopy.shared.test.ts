@@ -5,6 +5,7 @@ import { REVERT_ROUTE_UNAVAILABLE_MESSAGE } from "../../../../services/runtimeCo
 import {
   DESKTOP_UNREACHABLE_COPY,
   describeChangeRevertOutcome,
+  describeUnsavedRevertOutcome,
   describeFileNotSaved,
   describeRevertConfirm,
   describeSaveFailure,
@@ -72,6 +73,17 @@ const notSavedReport: OriginPublishReport = {
   failure: null,
   retryable: true,
 };
+
+it("asks the user to check an unconfirmed write without offering a second undo", () => {
+  const error = originError({ code: "write_unconfirmed", status: 200 });
+  const result = { ok: false, errorInfo: error };
+  const message = "Couldn't confirm the change. Check the files and History before trying again.";
+  expect(describeSaveFailure({ error, mode: "desktop", label: "room.glb" })).toEqual({ message });
+  expect(revertFailureCopy(result, "stateless")).toEqual({ tone: "warning", text: message });
+  for (const outcome of [describeChangeRevertOutcome(result), describeUnsavedRevertOutcome(result)]) {
+    expect(outcome).toMatchObject({ message, intent: "warning", reverted: false, offerAgentUndo: false });
+  }
+});
 
 describe("versioning copy shared across surfaces", () => {
   it("says the same busy, lease, loading and Desktop dismissal sentences everywhere", () => {

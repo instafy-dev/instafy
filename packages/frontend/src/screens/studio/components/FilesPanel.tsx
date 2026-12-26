@@ -1637,7 +1637,9 @@ export function FilesPanel({
           );
         }
 
-        if (result?.conflict) {
+        if (result?.errorInfo?.code === "write_unconfirmed") {
+          showStatus(result.errorInfo.message, "warning", 6500);
+        } else if (result?.conflict) {
           showStatus(detail ? `Conflicts detected. ${detail}` : "Conflicts detected while saving a version.", "error", 8000);
         } else {
           showStatus(detail ? `Unable to save version. ${detail}` : "Unable to save version.", "error", 6500);
