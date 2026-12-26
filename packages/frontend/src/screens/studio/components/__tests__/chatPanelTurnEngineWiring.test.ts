@@ -170,7 +170,8 @@ describe("ChatPanel's turn-engine wiring", () => {
     expect(recovery).toContain(
       "if (!runtimeControllerEnabled || (!hostedMachine && !currentRuntime?.isLikelyLocal)) {",
     );
-    expect(recovery.indexOf("isLikelyLocal")).toBeLessThan(recovery.indexOf("ensureHostedRuntime()"));
+    expect(recovery.indexOf("isLikelyLocal")).toBeLessThan(recovery.indexOf("ensureHostedRuntime("));
+    expect(recovery).toContain("ensureHostedRuntime({ onStartSettled: settle })");
   });
 
   // useChatSubmitFlowGroupParticipation.test.tsx covers what both do, and

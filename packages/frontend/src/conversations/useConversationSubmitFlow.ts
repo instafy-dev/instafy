@@ -1021,8 +1021,12 @@ export function useConversationSubmitFlow({
           sourceConversation,
           terminalRequest ? "terminal_command" : undefined,
           options?.expectedLaneIdle ?? false,
-          recoverable
-            ? { recoverManagedAiDraft: true, callerReportsErrors: Boolean(waited) }
+          recoverable || options?.runtimeRecovery
+            ? {
+                recoverManagedAiDraft: Boolean(recoverable),
+                callerReportsErrors: Boolean(waited),
+                runtimeRecovery: options?.runtimeRecovery,
+              }
             : undefined,
         );
         if (!dispatched.ok && submittedMetadata.agentReview) {

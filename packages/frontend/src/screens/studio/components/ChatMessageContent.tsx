@@ -1914,7 +1914,10 @@ const MessageContentBody = memo(function MessageContentBody({
   };
 
   return (
-    <div className={`min-w-0 max-w-full ${className ?? "text-sm leading-relaxed break-words [overflow-wrap:anywhere]"}`}>
+    <div
+      data-chat-reply-body={isAssistantReply || undefined}
+      className={`min-w-0 max-w-full ${className ?? "text-sm leading-relaxed break-words [overflow-wrap:anywhere]"}`}
+    >
       {contentBlocks.map((block, blockIndex) => {
         const blockSpacingClassName = blockIndex > 0 ? "mt-2" : block.kind === "list" ? "mt-1" : "";
         const paragraph = block.kind === "paragraph" ? block.line : "";

@@ -54,6 +54,8 @@ export interface SubmitConversationOptions {
   dispatchInput?: string | null;
   metadata?: Record<string, unknown> | null;
   runtimeOverride?: SubmitConversationRuntimeOverride | null;
+  /** Only this send can share its preflight start. Never persisted in the queue or message. */
+  runtimeRecovery?: { projectId: string; userId: string; requested: Promise<string | null> };
   expectedLaneIdle?: boolean;
   /**
    * The message's own id, for one that may be sent more than once. The

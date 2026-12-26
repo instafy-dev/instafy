@@ -905,7 +905,8 @@ export function useAgentJobThreadPreviewState({
   }
 
   const isLiveTurn = isRunning || isThreadUnresolved;
-  const threadPreviewBodyInsetPx = Math.max(4, threadPreviewSafeInsetPx - 24);
+  // Keep the text aligned with standalone answers when their older steps load.
+  const threadPreviewBodyInsetPx = Math.max(0, threadPreviewSafeInsetPx - 24);
   const threadPreviewHeaderInsetPx = CHAT_SPINE_GUTTER_PX + threadPreviewBodyInsetPx + 16;
   const threadSpineJunctionOffsetClass = "left-[var(--thread-spine-left)]";
   const threadSpineHeaderOffsetClass = "left-[var(--thread-header-left)]";

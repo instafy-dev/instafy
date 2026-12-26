@@ -5305,18 +5305,24 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       return;
     }
     runtimeRecoveryCooldownUntilRef.current = now + 20_000;
+    let settle!: (id: string | null) => void;
+    const requested = new Promise<string | null>(resolve => { settle = resolve; });
     runtimeRecoveryInFlightRef.current = (async () => {
       try {
         if (currentRuntime?.isLikelyLocal) {
+          settle(null);
           return await ensureDesktopRuntime();
         }
-        return await ensureHostedRuntime();
+        return await ensureHostedRuntime({ onStartSettled: settle });
       } catch {
         return false;
       } finally {
+        // A skipped or unnamed start gives dispatch no machine to reuse.
+        settle(null);
         runtimeRecoveryInFlightRef.current = null;
       }
     })();
+    return requested;
   }, [currentRuntime?.isLikelyLocal, ensureDesktopRuntime, ensureHostedRuntime]);
 
   const { submissionPending, followUpJobId, sendingMessage, sendingIntent, submitMessage } = useChatSubmitFlow({

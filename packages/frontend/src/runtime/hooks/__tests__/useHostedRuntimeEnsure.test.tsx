@@ -373,9 +373,15 @@ describe("useHostedRuntimeEnsure force", () => {
       root.render(<Harness statuses={[up]} read={[off, picked]} />);
     });
     let result: boolean | undefined;
-    await act(async () => {
-      result = await ensureHostedRuntime!();
+    const onStartSettled = vi.fn();
+    ensure.mockImplementationOnce(async () => {
+      expect(onStartSettled).not.toHaveBeenCalled();
+      return { runtimeId: picked.runtimeId };
     });
+    await act(async () => {
+      result = await ensureHostedRuntime!({ onStartSettled });
+    });
+    expect(onStartSettled).toHaveBeenCalledExactlyOnceWith(picked.runtimeId);
     expect(result).toBe(true);
     expect(showStatus).not.toHaveBeenCalledWith("A hosted machine is already running.", "info", 2500);
     expect(ensure).toHaveBeenCalledTimes(1);

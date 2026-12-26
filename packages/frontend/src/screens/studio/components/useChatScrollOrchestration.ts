@@ -44,9 +44,9 @@ function readTranscriptTopInset(node: HTMLDivElement): number {
   return Number.isFinite(inset) ? Math.max(0, inset) : 0;
 }
 
-type MessageScrollAnchor = { messageId: string; offset: number; readFraction?: number; draftId?: string; replyId?: string };
+type MessageScrollAnchor = { messageId: string; offset: number; replyOffset?: number; readFraction?: number; draftId?: string; replyId?: string };
 
-function readVisibleMessageAnchor(node: HTMLDivElement): MessageScrollAnchor | null {
+function readVisibleMessageAnchor(node: HTMLDivElement, beforePrepend = false): MessageScrollAnchor | null {
   const rows = node.querySelectorAll<HTMLElement>(CHAT_SCROLL_MESSAGE_SELECTOR);
   const viewport = node.getBoundingClientRect();
   const readableTop = viewport.top + readTranscriptTopInset(node);
@@ -63,6 +63,9 @@ function readVisibleMessageAnchor(node: HTMLDivElement): MessageScrollAnchor | n
   if (!row) return null;
   const rect = row.getBoundingClientRect();
   const messageId = row.dataset.chatScrollMessageId;
+  // Prepending a step can fold a standalone answer into its turn. Its text
+  // stays the same, but both the row identity and header height change.
+  const reply = beforePrepend ? row.querySelector("[data-chat-reply-body]") : null;
   const tailId = rows[rows.length - 1]?.dataset.chatScrollMessageId;
   return messageId && rect.top < viewport.bottom
     ? {
@@ -75,6 +78,7 @@ function readVisibleMessageAnchor(node: HTMLDivElement): MessageScrollAnchor | n
         draftId: messageId.startsWith(REPLY_DRAFT_ID_PREFIX) ? messageId
           : tailId?.startsWith(REPLY_DRAFT_ID_PREFIX) ? tailId : undefined,
         offset: rect.top - viewport.top,
+        replyOffset: reply ? reply.getBoundingClientRect().top - viewport.top : undefined,
         readFraction: rect.height > 0 ? Math.max(0, readableTop - rect.top) / rect.height : 0,
       }
     : null;
@@ -106,8 +110,10 @@ function findMessageAnchorRow(node: HTMLDivElement, anchor: Pick<MessageScrollAn
  * has none of its own (messageContextPresentation.ts): its turn's row shows it.
  */
 function findOpenedMessageRow(node: HTMLDivElement, messageId: string): HTMLElement | null {
-  const own = findMessageAnchorRow(node, { messageId });
-  if (own) return own;
+  return findMessageAnchorRow(node, { messageId }) ?? findTurnRow(node, messageId);
+}
+
+function findTurnRow(node: HTMLDivElement, messageId: string): HTMLElement | null {
   for (const shown of node.querySelectorAll<HTMLElement>("[data-chat-message-ids]")) {
     if (shown.dataset.chatMessageIds?.split(" ").includes(messageId)) return shown.closest<HTMLElement>(CHAT_SCROLL_MESSAGE_SELECTOR);
   }
@@ -224,8 +230,8 @@ export function useChatScrollController({
     ? desktopChatPosition(userId, projectId, activeConversationId, activeConversationControllerId)
     : null, [userId, projectId, activeConversationId, activeConversationControllerId]);
   const [abandoned, setAbandoned] = useState<typeof desktop>(null);
-  const position = desktop && !hasLiveActivity &&
-    !(anchorSnapshotKey && conversationScrollSnapshots.has(anchorSnapshotKey)) ? desktop.initial : undefined;
+  // A reply already running at launch can grow below a saved reading position.
+  const position = anchorSnapshotKey && conversationScrollSnapshots.has(anchorSnapshotKey) ? undefined : desktop?.initial;
   const oldest = messages[0];
   // If the step that grouped a reply is unavailable, stop fetching but
   // still restore the reply itself when its page is already here.
@@ -353,7 +359,7 @@ export function useChatScrollController({
       scrollTop: node.scrollTop,
       clientWidth: node.clientWidth,
       wasAtBottom: followsBottom,
-      anchor: followsBottom ? null : readVisibleMessageAnchor(node),
+      anchor: followsBottom ? null : readVisibleMessageAnchor(node, historyPaginationRef.current.pending),
       revealedMessageId: activeMessageTargetRef.current,
       arrivals: arrivalHistoryRef.current,
     });
@@ -427,18 +433,25 @@ export function useChatScrollController({
       return false;
     }
 
-    const row = anchor.messageAnchor ? findMessageAnchorRow(node, anchor.messageAnchor)?.getBoundingClientRect() : null;
-    if (anchor.messageAnchor && !row) {
+    const { messageAnchor } = anchor;
+    const own = messageAnchor && findMessageAnchorRow(node, messageAnchor);
+    const reply = !own && messageAnchor?.replyOffset !== undefined
+      ? findTurnRow(node, messageAnchor.messageId)?.querySelector("[data-chat-reply-body]")
+      : null;
+    const row = (own ?? reply)?.getBoundingClientRect();
+    if (messageAnchor && !row) {
       clearHistoryScrollAnchor();
       return false;
     }
     // Halfway through a long reply, the old pixel offset can exceed the
     // entire rewrapped row. Keep the same fraction visible on rotation.
-    if (widthChanged && row && anchor.messageAnchor?.readFraction) {
-      anchor.messageAnchor.offset = readTranscriptTopInset(node) - row.height * anchor.messageAnchor.readFraction;
+    const offsetKey = reply ? "replyOffset" : "offset";
+    if (widthChanged && row && messageAnchor?.readFraction) {
+      messageAnchor[offsetKey] = readTranscriptTopInset(node) - row.height * messageAnchor.readFraction;
     }
-    const delta = row && anchor.messageAnchor
-      ? row.top - node.getBoundingClientRect().top - anchor.messageAnchor.offset
+    const offset = messageAnchor?.[offsetKey];
+    const delta = row && offset !== undefined
+      ? row.top - node.getBoundingClientRect().top - offset
       : anchor.baseScrollTop + Math.max(0, node.scrollHeight - anchor.baseScrollHeight) - node.scrollTop;
     if (Math.abs(delta) >= 0.5) node.scrollTop += delta;
     anchor.appliedScrollTop = node.scrollTop;
