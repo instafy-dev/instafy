@@ -35,14 +35,16 @@
     "instafy-spatial": {
       "repo": "instafy-dev/skills",
       "path": "packs/spatial/.agents/skills/instafy-spatial",
-      "commit": "a0ae80af72290c9d21fa37a01a84f945b8516766",
-      "version": "0.2.0",
+      "commit": "8b56f610c82431a791fa0c2692b76eed9b346d6a",
+      "version": "0.3.0",
       "description": "Place 3D models in a scan of your room and keep editing the layout.",
       "license": "MIT",
       "entry": "spatial.mjs",
       "settings": [],
       "writes": [],
-      "earlier": []
+      "earlier": [
+        "a0ae80af72290c9d21fa37a01a84f945b8516766"
+      ]
     },
     "notion": {
       "repo": "instafy-dev/skills",
