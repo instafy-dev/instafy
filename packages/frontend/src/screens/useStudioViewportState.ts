@@ -30,6 +30,14 @@ function hasFocusedTextEditor(): boolean {
   return active instanceof HTMLElement && active.isContentEditable;
 }
 
+// Cross-origin sites expose focus on the iframe, never the field inside it.
+// The pane marks only the visible page. Keyboard-sized occlusion is still required.
+function hasFocusedPreview(): boolean {
+  const active = document.activeElement;
+  return active instanceof HTMLIFrameElement && active.dataset.siteKeyboard === "true" &&
+    !!active.closest("[data-preview-compact]") && !active.closest("[hidden], [inert]");
+}
+
 function runsInIosApp(): boolean {
   try {
     return Capacitor.getPlatform() === "ios";
@@ -39,9 +47,12 @@ function runsInIosApp(): boolean {
 }
 
 /** One Studio viewport subscription; observing a keyboard never focuses, blurs, or remounts an editor. */
-export function useStudioViewportState({ trackKeyboard }: { trackKeyboard: boolean }) {
-  const [state, setState] = useState<{ viewportHeightPx: number | null; keyboardOpen: boolean }>({
-    viewportHeightPx: null, keyboardOpen: false,
+export function useStudioViewportState({
+  trackKeyboard,
+  trackPreviewKeyboard = trackKeyboard,
+}: { trackKeyboard: boolean; trackPreviewKeyboard?: boolean }) {
+  const [state, setState] = useState<{ viewportHeightPx: number | null; keyboardOpen: boolean; previewKeyboardOpen: boolean }>({
+    viewportHeightPx: null, keyboardOpen: false, previewKeyboardOpen: false,
   });
 
   useLayoutEffect(() => {
@@ -60,7 +71,9 @@ export function useStudioViewportState({ trackKeyboard }: { trackKeyboard: boole
       // is overflow-locked; the transcript/drawers own their own scroll positions.
       if (shouldResetStudioDocumentScroll(window.scrollX, window.scrollY)) window.scrollTo(0, 0);
       let height = viewport?.height ?? window.innerHeight;
-      if (!trackKeyboard) keyboardOpen = false;
+      const previewFocused = trackPreviewKeyboard && hasFocusedPreview();
+      let previewKeyboardOpen = false;
+      if (!trackKeyboard && !trackPreviewKeyboard) keyboardOpen = false;
       else {
         const offsetTop = Number.isFinite(viewport?.offsetTop) ? Math.max(0, viewport!.offsetTop) : 0;
         const scale = viewport?.scale ?? 1;
@@ -88,7 +101,7 @@ export function useStudioViewportState({ trackKeyboard }: { trackKeyboard: boole
             // uncovers it. The first web view resize ends the prediction.
             height = Math.max(height, closedHeight - offsetTop);
           }
-          const focused = hasFocusedTextEditor();
+          const focused = previewFocused || (trackKeyboard && hasFocusedTextEditor());
           const occluded = isNativeKeyboardViewportOpen({
             closedViewportHeight: closedHeight,
             layoutViewportHeight: window.innerHeight,
@@ -98,6 +111,7 @@ export function useStudioViewportState({ trackKeyboard }: { trackKeyboard: boole
           // Blur can precede the keyboard's closing animation. Keep the existing
           // state until geometry restores, but never open based on shrink alone.
           keyboardOpen = occluded && (focused || keyboardOpen);
+          previewKeyboardOpen = occluded && previewFocused;
           if (focused) awaitingRestoration.add(key);
           // IME animation arrives in many individually small resize steps.
           // Freeze the pre-focus baseline throughout shrinking/closing; lowering
@@ -108,11 +122,14 @@ export function useStudioViewportState({ trackKeyboard }: { trackKeyboard: boole
         }
       }
       // Let 100dvh follow a desktop resize in the same frame. A pixel override
-      // would leave the composer at the old bottom until React commits.
+      // would leave the composer at the old bottom until React commits. For a
+      // focused touch preview, commit height and compact chrome together so
+      // an IME resize cannot briefly squash the frame and scroll its form.
       const measured = resolveStudioViewportHeightPx(height);
-      const viewportHeightPx = !trackKeyboard && measured === window.innerHeight ? null : measured;
-      setState(previous => previous.viewportHeightPx === viewportHeightPx && previous.keyboardOpen === keyboardOpen
-        ? previous : { viewportHeightPx, keyboardOpen });
+      const viewportHeightPx = !trackKeyboard && !previewFocused && measured === window.innerHeight ? null : measured;
+      setState(previous => previous.viewportHeightPx === viewportHeightPx && previous.keyboardOpen === keyboardOpen &&
+        previous.previewKeyboardOpen === previewKeyboardOpen
+        ? previous : { viewportHeightPx, keyboardOpen, previewKeyboardOpen });
     };
     const schedule = () => {
       if (frameId !== null) return;
@@ -151,6 +168,8 @@ export function useStudioViewportState({ trackKeyboard }: { trackKeyboard: boole
     schedule();
     window.addEventListener("resize", schedule);
     window.addEventListener("orientationchange", schedule);
+    // Entering another browsing context can blur the parent without focusin.
+    if (trackPreviewKeyboard) window.addEventListener("blur", schedule);
     window.addEventListener("focusin", schedule);
     window.addEventListener("focusout", schedule);
     window.addEventListener("scroll", schedule, { passive: true });
@@ -163,6 +182,7 @@ export function useStudioViewportState({ trackKeyboard }: { trackKeyboard: boole
     return () => {
       window.removeEventListener("resize", schedule);
       window.removeEventListener("orientationchange", schedule);
+      window.removeEventListener("blur", schedule);
       window.removeEventListener("focusin", schedule);
       window.removeEventListener("focusout", schedule);
       window.removeEventListener("scroll", schedule);
@@ -173,7 +193,11 @@ export function useStudioViewportState({ trackKeyboard }: { trackKeyboard: boole
       if (leadTimer !== null) clearTimeout(leadTimer);
       if (frameId !== null && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(frameId);
     };
-  }, [trackKeyboard]);
+  }, [trackKeyboard, trackPreviewKeyboard]);
 
-  return { viewportHeightPx: state.viewportHeightPx, keyboardOpen: trackKeyboard && state.keyboardOpen };
+  return {
+    viewportHeightPx: state.viewportHeightPx,
+    keyboardOpen: trackKeyboard && state.keyboardOpen,
+    previewKeyboardOpen: (trackPreviewKeyboard && state.previewKeyboardOpen) || undefined,
+  };
 }

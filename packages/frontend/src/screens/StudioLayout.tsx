@@ -234,11 +234,15 @@ function StudioLayoutInner() {
   const authLoading = auth.loading;
   const user = auth.user;
   const signOut = auth.signOut;
-  const { isLargeScreen, showTouchBottomDock } = useStudioNavigationPosture();
+  const { isLargeScreen, showTouchBottomDock, touchLikeInput } = useStudioNavigationPosture();
   const location = useLocation();
   const [searchRequest, setSearchRequest] = useState<StudioSearchRequest & { key: string } | null>(null);
   const navigate = useNavigate();
-  const { viewportHeightPx, keyboardOpen } = useStudioViewportState({ trackKeyboard: showTouchBottomDock });
+  const { viewportHeightPx, keyboardOpen, previewKeyboardOpen } = useStudioViewportState({
+    trackKeyboard: showTouchBottomDock,
+    // A wide landscape phone can already show the view tabs in its header.
+    trackPreviewKeyboard: touchLikeInput,
+  });
   // Keep one chronological history owner across responsive header changes.
   const mobileHistory = useStudioHistory();
   const viewportHeightStyle = useMemo(
@@ -1652,10 +1656,14 @@ function StudioLayoutInner() {
     onSwitchSpace: () => openMobileContextDirectory("spaces"),
   } : undefined;
   const hideMobileContextWhileTyping = shouldHideContextWhileTyping({
-    isTouchConversation: showTouchBottomDock && isChatSurfaceVisible && !showMobileLeftDrawerOverlay,
-    keyboardOpen,
+    isTouchConversation: touchLikeInput && isChatSurfaceVisible && !showMobileLeftDrawerOverlay,
+    keyboardOpen: keyboardOpen || !!previewKeyboardOpen,
     viewportHeightPx,
   });
+  const shortPreview = previewKeyboardOpen && hideMobileContextWhileTyping;
+  // Landscape Safari can leave just 29px. If even a 46px tab row and a
+  // 44px field with 10px insets cannot coexist, restore tabs on keyboard dismissal.
+  const previewFieldOnly = shortPreview && viewportHeightPx !== null && viewportHeightPx < 110;
   if (!isChatSurfaceVisible || projectAccessBlocked) {
     workspaceContent = (
       <StudioPanelPerformance
@@ -1802,6 +1810,8 @@ function StudioLayoutInner() {
     <ControllerNoticeActionsProvider value={controllerNoticeActionsValue}>
       <div
         className="studio-context-layout relative flex h-screen min-h-screen overflow-hidden bg-slate-50 dark:bg-[var(--color-studio-dark-canvas)]"
+        data-preview-keyboard={previewKeyboardOpen ? (shortPreview ? "short" : "open") : undefined}
+        data-preview-field-only={previewFieldOnly || undefined}
         data-conversation-workspace={conversationWorkspace}
         data-search-open={search.open}
         data-wide={isLargeScreen}
@@ -1982,7 +1992,7 @@ function StudioLayoutInner() {
             inert={search.open || showMobileLeftDrawerOverlay || undefined}
           >
             {!isLargeScreen && !hideMobileContextWhileTyping && (accountOverview || !conversationWorkspace || navigationScope.page !== "workspace" && !compactMobileSettingsHeader) ? mobileContextHeader() : null}
-            {!isLargeScreen && !homeOverview && !accountOverview ? compactMobileSettingsHeader ? renderMobileWorkspaceHeader({ title: mobilePageTitle, actions: null }) : navigationScope.page === "workspace" ? shouldShowFilesWorkspace && filesMobileView === "tree" ? null : renderMobileWorkspaceHeader(!showMobileLeftDrawerOverlay && filesMobileView === "tree" ? mobileDrawerPageHeader : undefined) : <div className={`flex min-h-14 shrink-0 items-center gap-2 border-b border-slate-200/70 bg-slate-50 px-1 py-1 ${DARK_RAIL_SURFACE_CLASS}`}>
+            {!isLargeScreen && !shortPreview && !homeOverview && !accountOverview ? compactMobileSettingsHeader ? renderMobileWorkspaceHeader({ title: mobilePageTitle, actions: null }) : navigationScope.page === "workspace" ? shouldShowFilesWorkspace && filesMobileView === "tree" ? null : renderMobileWorkspaceHeader(!showMobileLeftDrawerOverlay && filesMobileView === "tree" ? mobileDrawerPageHeader : undefined) : <div className={`flex min-h-14 shrink-0 items-center gap-2 border-b border-slate-200/70 bg-slate-50 px-1 py-1 ${DARK_RAIL_SURFACE_CLASS}`}>
               <IconButton variant="ghost" aria-label="Open navigation" data-testid="topbar-sidebar-toggle" onPress={handleToggleSidebar} className="!min-h-12 !min-w-12"><SidebarExpand className="h-[18px] w-[18px]" aria-hidden="true" /></IconButton>
               <MobileStudioHistoryControls history={mobileHistory} />
               <h1 className="min-w-0 flex-1 truncate text-sm font-semibold text-slate-700 dark:text-slate-200">{mobilePageTitle}</h1>

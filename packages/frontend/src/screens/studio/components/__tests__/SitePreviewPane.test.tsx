@@ -124,6 +124,20 @@ describe("SitePreviewPane", () => {
     expect(JSON.stringify({ ...localStorage })).not.toContain("p-aaaa");
   });
 
+  it("marks the visible frame for keyboard tracking without remounting it when switching to Chat", async () => {
+    await render();
+    const iframe = frame()!;
+    expect(iframe.dataset.siteKeyboard).toBe("true");
+    expect(pane().dataset.compactSiteToolbar).toBe("true");
+    await render(false);
+    expect(frame()).toBe(iframe);
+    expect(iframe.dataset.siteKeyboard).toBeUndefined();
+    expect(pane().dataset.compactSiteToolbar).toBeUndefined();
+    await render(true);
+    expect(frame()).toBe(iframe);
+    expect(iframe.dataset.siteKeyboard).toBe("true");
+  });
+
   it("uses only the matching preview record for map history and keeps its folder out of the frame", async () => {
     const history = () => container.querySelector<HTMLElement>("[data-testid=map-history]");
     mocks.getSitePreview.mockResolvedValue(record({ title: "sites/fake", path: "/sites/fake" }));

@@ -1457,14 +1457,14 @@ export function ChatComposerSurface({
               {contextToken || viewNavigation || artifactControl || stashTrayProps?.stashes.length || queuedMessageCount > 0 || queueEditingItem ? (
                 <div
                   ref={joinedToolbarRef}
-                  className="flex min-w-0 flex-wrap items-center gap-2 px-1 pb-1"
+                  className="chat-composer-toolbar flex min-w-0 flex-wrap items-center gap-2 px-1 pb-1"
                   data-testid="chat-composer-joined-toolbar"
                 >
                   {contextToken}
                   {artifactControl}
                   {/* Wrap the saved controls before squeezing the view labels into
                       an overflowing strip (font metrics vary across platforms). */}
-                  {viewNavigation ? <div className="min-w-0 max-w-full flex-auto">{viewNavigation}</div> : null}
+                  {viewNavigation ? <div className="chat-composer-views min-w-0 max-w-full flex-auto">{viewNavigation}</div> : null}
                   {stashTrayProps?.stashes.length || queuedMessageCount > 0 || queueEditingItem ? (
                     <div
                       role="group"

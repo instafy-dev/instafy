@@ -79,6 +79,11 @@
 .studio-context-header[data-home-overview="true"] .studio-desktop-context-column { width: 100%; }
 .studio-context-header[data-search-open="true"] .studio-desktop-context-column { width: 100%; max-width: 940px; }
 .studio-context-header[data-search-open="true"] .studio-context-slot { flex: 1; }
+/* Short landscape previews keep the conversation view bar (including Chat)
+   in the workspace. Reclaim only the separate Studio navigation row. */
+.studio-context-layout[data-wide="true"][data-preview-keyboard="short"] { --studio-context-height: 0px; }
+.studio-context-layout[data-wide="true"][data-preview-keyboard="short"] .studio-context-header { display: none; }
+.studio-context-layout[data-wide="false"][data-preview-keyboard="short"] .studio-context-workspace { padding-top: var(--studio-context-top); }
 .studio-context-layout[data-wide="true"] [data-testid="sidebar-context-navigation"],
 .studio-context-layout[data-wide="true"] .studio-context-drawer {
   margin-top: calc(var(--studio-context-height) + var(--studio-context-top));
