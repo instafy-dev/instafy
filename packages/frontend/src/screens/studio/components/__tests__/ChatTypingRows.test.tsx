@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act } from "react";
+import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RETRYING_STATUS_DISPLAY_TEXT } from "../../../../conversations/runFailurePresentation";
@@ -1127,55 +1127,20 @@ describe("ChatTypingRows", () => {
     expect(container.querySelector('[data-testid="assistant-typing-indicator"]')).toBeNull();
   });
 
-  it("clears the assistant status immediately when suppressed", async () => {
-    vi.useFakeTimers();
-    await act(async () => {
-      root.render(
-        <ChatTypingRows
-          peerTypingLabel={null}
-          isAssistantTyping
-          isAssistantTypingCoveredByJobThreadPreview={false}
-          typingAgents={[]}
-          hasMultipleTypingAgents={false}
-          typingAgentHandle="octo"
-          typingAgentAvatarSeed="octo"
-          typingIndicatorState={{ phase: "thinking", label: "Thinking…" }}
-          typingStatusLabel="Thinking…"
-          typingStatusAriaLabel="Thinking"
-          isThinkingLabelExpanded={false}
-          onToggleThinkingLabel={() => undefined}
-          latestDisplayedMessageId="message-1"
-          renderAssistantAvatar={() => <span data-testid="assistant-avatar" />}
-        />,
-      );
-    });
-
-    expect(container.querySelector('[data-testid="assistant-typing-indicator"]')).toBeInstanceOf(HTMLElement);
-
-    await act(async () => {
-      root.render(
-        <ChatTypingRows
-          peerTypingLabel={null}
-          isAssistantTyping
-          isAssistantTypingCoveredByJobThreadPreview={false}
-          typingAgents={[]}
-          hasMultipleTypingAgents={false}
-          typingAgentHandle="octo"
-          typingAgentAvatarSeed="octo"
-          typingIndicatorState={{ phase: "thinking", label: "Thinking…" }}
-          typingStatusLabel="Thinking…"
-          typingStatusAriaLabel="Thinking"
-          suppressAssistantStatus
-          isThinkingLabelExpanded={false}
-          onToggleThinkingLabel={() => undefined}
-          latestDisplayedMessageId="message-1"
-          renderAssistantAvatar={() => <span data-testid="assistant-avatar" />}
-        />,
-      );
-    });
-
-    expect(container.querySelector('[data-testid="assistant-typing-indicator"]')).toBeNull();
-    expect(container.querySelector('[data-testid="assistant-avatar"]')).toBeNull();
+  it("removes the status before the transcript measures the first reply", async () => {
+    const status = () => container.querySelector('[data-testid="assistant-typing-indicator"]');
+    const avatar = () => container.querySelector('[data-testid="assistant-avatar"]');
+    const statusPresent: boolean[] = [];
+    function Transcript({ replying }: { replying: boolean }) {
+      useLayoutEffect(() => { statusPresent.push(Boolean(status())); }, [replying]);
+      return <ChatTypingRows {...soloStatusProps} identityLayout="participants" suppressAssistantStatus={replying} />;
+    }
+    await act(async () => root.render(<Transcript replying={false} />));
+    expect(avatar()).toBeInstanceOf(HTMLElement);
+    await act(async () => root.render(<Transcript replying />));
+    expect(statusPresent).toEqual([true, false]);
+    expect(status()).toBeNull();
+    expect(avatar()).toBeNull();
   });
 });
 

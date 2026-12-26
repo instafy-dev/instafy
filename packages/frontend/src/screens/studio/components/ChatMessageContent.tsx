@@ -1922,7 +1922,8 @@ const MessageContentBody = memo(function MessageContentBody({
   return (
     <div
       data-chat-reply-body={isAssistantReply || undefined}
-      className={`min-w-0 max-w-full ${bodyClass}`}
+      // Opening Markdown like ** can arrive before any visible characters.
+      className={`min-w-0 max-w-full ${isReplyDraft ? "min-h-[1lh]" : ""} ${bodyClass}`}
     >
       {contentBlocks.map((block, blockIndex) => {
         const blockSpacingClassName = blockIndex > 0 ? "mt-2" : block.kind === "list" ? "mt-1" : "";

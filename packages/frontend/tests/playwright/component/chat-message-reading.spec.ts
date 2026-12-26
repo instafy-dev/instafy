@@ -34,6 +34,8 @@ async function mountFixture(page: Page, dark: boolean, options: {
     import ReactNS from "${deps.react}";
     import ReactDomClientNS from "${deps.reactDomClient}";
     import { MessageContent } from "/src/screens/studio/components/ChatMessageContent.tsx";
+    import { ChatTypingRows } from "/src/screens/studio/components/ChatTypingRows.tsx";
+    import { NotchedMessageShell } from "/src/screens/studio/components/ChatMessageEntries.tsx";
     import { ThemeProvider } from "/src/theme/ThemeProvider.tsx";
     import { PersonalAppearanceSettings } from "/src/screens/studio/components/PersonalAppearanceSettings.tsx";
     const React = ReactNS.default ?? ReactNS;
@@ -50,8 +52,19 @@ async function mountFixture(page: Page, dark: boolean, options: {
         isOwnMessage: role === "human",
       }))),
     );
+    const firstLine = React.createElement("section", { "data-chat-identity-layout": "solo" },
+      React.createElement(ChatTypingRows, {
+        identityLayout: "solo", sendingMessage: true, keepStatusWhileSending: true,
+        isAssistantTyping: true, typingAgentHandle: "octo", typingAgentAvatarSeed: "octo",
+        typingIndicatorState: { phase: "thinking" }, typingStatusLabel: "Thinking…",
+      }),
+      React.createElement(NotchedMessageShell, { testId: "opening-markup" },
+        React.createElement(MessageContent, { isReplyDraft: true, content: "**" })),
+      React.createElement(NotchedMessageShell, { testId: "first-reply" },
+        React.createElement(MessageContent, { isReplyDraft: true, content: "**Hello" })),
+    );
     createRoot(document.getElementById("root")).render(
-      ${showAppearance} ? React.createElement(ThemeProvider, null, React.createElement(PersonalAppearanceSettings), transcript) : transcript,
+      ${showAppearance} ? React.createElement(ThemeProvider, null, React.createElement(PersonalAppearanceSettings), transcript, firstLine) : transcript,
     );`;
   const html = `<!doctype html><html class="${dark ? "dark" : ""}"><head>
     <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -68,6 +81,9 @@ async function mountFixture(page: Page, dark: boolean, options: {
   const js = (body: string) => ({ contentType: "application/javascript", body });
   await page.route(`**${FIXTURE_PATH}`, (route) => route.fulfill({ contentType: "text/html", body: html }));
   await page.route(`**${FIXTURE_PATH}/main.js`, (route) => route.fulfill(js(main)));
+  await page.route("**/src/conversations/ConversationsProvider.tsx*", (route) => route.fulfill(js(
+    "export function useConversations() { throw new Error('No conversation data in this fixture'); }",
+  )));
   await page.route("**/src/conversations/ConversationMessageMetadata.tsx*", (route) => route.fulfill(js(
     "export function useConversationMessageMetadata() { return { extraAgentHandles: [], resolveConversationLocalId: id => id }; }",
   )));
@@ -227,6 +243,12 @@ test("chat text size changes messages and replies without resizing the controls"
   const checkSize = async (size: "14px" | "16px") => {
     await expect(control).toHaveCSS("font-size", "14px");
     await expect(preview).toHaveCSS("font-size", size);
+    // Each state replaces the previous one above the pinned bottom edge.
+    const height = (id: string) => page.getByTestId(id).evaluate(node => node.getBoundingClientRect().height);
+    const line = await height("first-reply");
+    expect(await height("chat-message-sending")).toBe(line);
+    expect(await height("assistant-typing-indicator")).toBe(line);
+    expect(await height("opening-markup")).toBe(line);
     for (const role of ["human", "assistant"]) {
       const body = page.getByTestId(`reading-${role}`);
       const paragraph = body.locator("p").first();
