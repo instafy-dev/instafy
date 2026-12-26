@@ -64,6 +64,8 @@ export function useStudioViewportState({
     const viewport = window.visualViewport;
     let keyboard: NativeKeyboard | null = null;
     let leadTimer: ReturnType<typeof setTimeout> | null = null;
+    let dismissed: { frame: Element; width: number; height: number } | null = null;
+    let rotation: { width: number; height: number; stale?: number } | null = null;
 
     const applyViewport = () => {
       frameId = null;
@@ -72,6 +74,13 @@ export function useStudioViewportState({
       if (shouldResetStudioDocumentScroll(window.scrollX, window.scrollY)) window.scrollTo(0, 0);
       let height = viewport?.height ?? window.innerHeight;
       const previewFocused = trackPreviewKeyboard && hasFocusedPreview();
+      const { innerWidth, innerHeight } = window;
+      const stable = viewport?.scale === 1 && viewport.offsetTop === 0 && viewport.offsetLeft === 0 &&
+        Number.isFinite(height) && height > 0 && !keyboard;
+      if (!stable) {
+        dismissed = null;
+        rotation = null;
+      }
       let previewKeyboardOpen = false;
       if (!trackKeyboard && !trackPreviewKeyboard) keyboardOpen = false;
       else {
@@ -101,13 +110,41 @@ export function useStudioViewportState({
             // uncovers it. The first web view resize ends the prediction.
             height = Math.max(height, closedHeight - offsetTop);
           }
-          const focused = previewFocused || (trackKeyboard && hasFocusedTextEditor());
-          const occluded = isNativeKeyboardViewportOpen({
+          const editorFocused = trackKeyboard && hasFocusedTextEditor();
+          const focused = previewFocused || editorFocused;
+          let occluded = isNativeKeyboardViewportOpen({
             closedViewportHeight: closedHeight,
             layoutViewportHeight: window.innerHeight,
             visualViewportHeight: height,
             visualViewportOffsetTop: offsetTop,
           });
+          // After Done, Safari can rotate the layout before the visual viewport,
+          // then leave the latter at a keyboard-sized height. Require the exact
+          // dismissed landscape measurement in the same frame during that gap.
+          if (dismissed && previewFocused && dismissed.frame === document.activeElement &&
+            viewport?.width === dismissed.width && height === dismissed.height &&
+            viewport.width > innerWidth && innerHeight > innerWidth && navigator.userActivation?.isActive === false) {
+            rotation = { width: innerWidth, height: innerHeight };
+          }
+          if (rotation && viewport) {
+            // Once widths agree, ignore only this stale reading, even if the
+            // user switches to Chat. A new measurement belongs to portrait.
+            const changed = rotation.stale === undefined
+              ? navigator.userActivation?.isActive
+              : viewport.width !== innerWidth || rotation.stale !== height;
+            if (changed || editorFocused || rotation.width !== innerWidth || rotation.height !== innerHeight) {
+              rotation = null;
+            } else {
+              if (viewport.width === innerWidth) rotation.stale = height;
+              height = innerHeight;
+              occluded = false;
+            }
+          }
+          const frame = previewFocused && document.activeElement;
+          const closing = keyboardOpen || (dismissed?.frame === frame && dismissed.width === innerWidth);
+          dismissed = stable && !occluded && frame && closing && viewport?.width === innerWidth && innerWidth > innerHeight
+            ? { frame, width: innerWidth, height } : null;
+
           // Blur can precede the keyboard's closing animation. Keep the existing
           // state until geometry restores, but never open based on shrink alone.
           keyboardOpen = occluded && (focused || keyboardOpen);

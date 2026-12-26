@@ -8,6 +8,8 @@ const capacitor = vi.hoisted(() => ({ platform: "web" }));
 vi.mock("@capacitor/core", () => ({ Capacitor: { getPlatform: () => capacitor.platform } }));
 
 class TestViewport extends EventTarget {
+  width = 400;
+  offsetLeft = 0;
   height = 800;
   offsetTop = 0;
   scale = 1;
@@ -182,6 +184,53 @@ describe("Studio viewport and software-keyboard state", () => {
     await resize(800, 800);
     expect(state.keyboardOpen).toBe(false);
     expect(state.previewKeyboardOpen).toBeFalsy();
+  });
+
+  async function rotatePreview(landscapeHeight: number) {
+    const userActivation = { isActive: true };
+    vi.stubGlobal("navigator", { userActivation });
+    vi.stubGlobal("innerWidth", 812);
+    vi.stubGlobal("innerHeight", 311);
+    viewport.width = 812; viewport.height = 311;
+    await render();
+    const frame = document.createElement("iframe");
+    frame.dataset.siteKeyboard = "true"; container.dataset.previewCompact = "composer";
+    container.append(frame); await focus(frame);
+    await resize(29);
+    expect(state.previewKeyboardOpen).toBe(true);
+    if (landscapeHeight === 307) await resize(225);
+    await resize(landscapeHeight);
+    userActivation.isActive = false;
+    window.dispatchEvent(new Event("orientationchange")); await flush();
+    vi.stubGlobal("innerWidth", 375);
+    await resize(landscapeHeight, 664);
+    viewport.width = 375;
+    return { frame, userActivation };
+  }
+
+  it("keeps the full height through Safari's stale resize after Done and rotation, including a trip to Chat", async () => {
+    const { frame, userActivation } = await rotatePreview(307);
+    expect(state.viewportHeightPx).toBe(664);
+    await resize(321);
+    expect(state.viewportHeightPx).toBe(664);
+    expect(state.previewKeyboardOpen).toBeFalsy();
+    userActivation.isActive = true;
+    await focus(container.querySelector("button")!);
+    await focus(frame); await resize(321);
+    expect(state.viewportHeightPx).toBe(664);
+    await resize(322);
+    expect(state.viewportHeightPx).toBe(322);
+    expect(state.previewKeyboardOpen).toBe(true);
+    await resize(664);
+    expect(state.keyboardOpen).toBe(false);
+    expect(document.activeElement).toBe(frame);
+  });
+
+  it.each([29, -17])("keeps tracking a real keyboard through rotation from a %i px preview", async height => {
+    await rotatePreview(height);
+    await resize(321);
+    expect(state.previewKeyboardOpen).toBe(true);
+    expect(state.viewportHeightPx).toBe(321);
   });
 
   it("ignores other frames, hidden sites and pinch zoom, and releases preview mode on chat focus", async () => {
