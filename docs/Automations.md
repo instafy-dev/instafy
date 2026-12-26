@@ -647,6 +647,29 @@ authorized setup change. Before resuming, verify the waiting receipt.
 After dispatch follow the same event with the assignment checks below.
 Never resubmit to recover a failed check.
 
+#### Verify the connected repository before intake
+
+On a bound destination, run `runtime-controller --check-support-connection`
+before enabling the route, before asking for a report and again before
+resuming the waiting automation. Supply `DATABASE_URL` and
+`INSTAFY_AUTOMATION_GITHUB_APP_PRIVATE_KEY` only to the trusted controller.
+Send one JSON object of at most 8192 bytes on standard input.
+
+| Field | Required value |
+| --- | --- |
+| `destination` | Exact destination object above with a disabled, enabled or waiting route |
+| `connectionId`, `permissionId` | UUIDs from the accepted metadata connection and its separate proposal grant |
+| `github` | The [original offer target](#issue-a-github-metadata-offer-on-the-controller) with numeric IDs |
+
+Require exit zero and exactly `{"current":true}` followed by a newline.
+The controller checks the destination and both grants before and after
+verifying the live metadata installation. The waiting check requires the
+grant to predate the report. Leave the automation paused on failure or
+if the check takes 30 seconds or longer. Let the controller finish revoking
+its temporary metadata token. A successful result grants no write access.
+Check the publisher independently and [verify each proposed write](#check-each-support-proposal-write).
+Never request another report to recover a failed check.
+
 ### Check a completed Support assignment
 
 A worker must lose access when its lease ends. A trusted controller process

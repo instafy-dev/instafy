@@ -43,6 +43,18 @@ pub(crate) async fn check_destination() -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(crate) async fn check_connection() -> anyhow::Result<()> {
+    let packet = input()?;
+    let key = super::offer::github_app_key()?;
+    let pool = pool().await?;
+    let current = super::assignment::destination::check_connection(&pool, &packet, async |g| {
+        crate::automation_github::verify(g, key.as_bytes()).await
+    })
+    .await;
+    println!("{}", serde_json::json!({"current":current}));
+    Ok(())
+}
+
 pub(crate) async fn check_assignment() -> anyhow::Result<()> {
     let assignment = input()?;
     let pool = pool().await?;

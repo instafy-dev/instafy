@@ -2,7 +2,7 @@ use super::*;
 use crate::automation_github::GithubTarget;
 use crate::automations::assignment::proposal::{check, Proposal};
 
-async fn grant(case: &SupportAutomation, connection: Uuid) -> anyhow::Result<Uuid> {
+pub(super) async fn grant(case: &SupportAutomation, connection: Uuid) -> anyhow::Result<Uuid> {
     let (status, body) = automation_json_request(
         &case.app,
         "POST",
