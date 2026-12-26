@@ -78,6 +78,10 @@ const without = (file) => {
   delete files[file];
   return files;
 };
+// Insert a duplicate key at the top level, leaving all nested objects intact.
+const twoVersions = shipped();
+twoVersions[MANIFEST] = '{\n  "version": "0.9.0",' + twoVersions[MANIFEST].slice(1);
+
 const MISTAKES = [
   ["no small file", without(MANIFEST), /^group-order has no \.instafy-pack\.json$/],
   ["a small file with a typing mistake", plugin({}, { [MANIFEST]: '{"schema": 1,}' }), /^\.instafy-pack\.json is not JSON: .*position/],
@@ -138,7 +142,7 @@ const MISTAKES = [
   ["a command that is the machine's own", shipped({ bin: { git: "order.mjs" }, activity: undefined }), /^bin "git" is not a command a pack may declare/],
   ["commands of nothing", shipped({ bin: null, activity: undefined }), /^bin must map command names to files in the pack$/],
   // The runtime leaves these out without a word.
-  ["two versions, of which JavaScript sees one", { ...shipped(), [MANIFEST]: shipped()[MANIFEST].replace("{", '{\n  "version": "0.9.0",') }, /^\.instafy-pack\.json must be exactly what the manifest script of its repository writes$/],
+  ["two versions, of which JavaScript sees one", twoVersions, /^\.instafy-pack\.json must be exactly what the manifest script of its repository writes$/],
   ["an activity label of nothing", shipped({ activity: { shop: {} } }), /^the runtime would drop its activity labels: /],
   ["a guide in another place", shipped({ skill: "guide.md" }, { "guide.md": "# Order" }), /^"skill" must be "SKILL\.md"$/],
   ["a Node.js version without >=", shipped({ engines: { node: "22" } }), /^"engines" must be like \{"node": ">=22"\}$/],
