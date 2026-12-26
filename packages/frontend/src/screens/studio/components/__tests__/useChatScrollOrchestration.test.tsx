@@ -813,6 +813,43 @@ describe("useChatScrollController", () => {
       localStorage.clear();
     });
 
+    it.each(["loaded", "failed"])("restores a grouped answer spanning two pages (earlier step %s)", async result => {
+      vi.stubGlobal("instafyDesktop", {});
+      const chat = `desktop-grouped-${result}`;
+      persistWorkspaceTabsState({ projects: { "test-project": { conversations: [chat], activeConversationId: chat } } });
+      const turn = { id: "agent-job-thread:job", top: 350, height: 650, shows: `reply-draft:job ${id}` };
+      const step = { ...createCommandExecutionMessage("33714c04-f838-42ce-aa6b-204e8919f81b"), metadata: { jobId: "job" } };
+      const answer = { ...createMessage(id), metadata: { jobId: "job" }, content: "private answer", timestamp: 1 };
+      const messages = [step, answer, { ...createMessage(bottom.id), timestamp: 2 }];
+      let controller: ReturnType<typeof useChatScrollController>;
+      await act(async () => root.render(<AnchorHarness conversationId={chat}
+        rows={[turn, bottom]} historyMessages={messages} scrollHeight={1200} onController={c => { controller = c; }} />));
+      controller!.shouldAutoScrollRef.current = false;
+      node().scrollTop = 426;
+      await act(async () => window.dispatchEvent(new Event("pagehide")));
+      expect(savedAnchor(chat)).toBe(turn.id);
+      await act(async () => root.render(null));
+      const saved = localStorage.getItem("instafy.workspace.chat-positions.v1");
+      expect(saved).toContain(id);
+      expect(saved).not.toMatch(/job|private answer/);
+
+      const older = vi.fn();
+      if (result === "failed") older.mockRejectedValue(new Error("offline"));
+      const render = (loaded: boolean) => act(async () => root.render(
+        <AnchorHarness conversationId={chat} historyVisit={visit(chat, "cold-grouped")} scrollHeight={1200}
+          rows={[loaded ? { ...turn, id: "agent-job-thread:retry", shows: id, top: 200 } : { id, top: 0, height: 590 }, bottom]}
+          historyMessages={loaded ? messages : messages.slice(1)} hasMoreHistory loadOlderMessages={older} />,
+      ));
+      await render(false);
+      if (result === "loaded") {
+        expect(node().dataset.filling).toBe("true");
+        await render(true);
+      }
+      expect(older).toHaveBeenCalledOnce();
+      expect(node().dataset.filling).toBe("false");
+      expect(node().scrollTop).toBe(result === "loaded" ? 276 : 76);
+    });
+
     it("restores a direct controller link when the retained tab hydrates under its local ID", async () => {
       const controllerId = "desktop-direct";
       await quitReading(controllerId);

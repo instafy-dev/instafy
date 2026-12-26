@@ -448,6 +448,10 @@ the same relative position within a long reply. If the message is no longer load
 starts at the oldest available message, where earlier history can be requested. Conversations
 left at the bottom keep following new messages until the reader scrolls up.
 
+When you quit Desktop while reading a saved reply, reopening the same tab returns to
+that place if the message is still available. A reply grouped with an agent’s work uses
+the saved message ID and the offset within the turn. Desktop stores no reply text for this.
+
 ## Conversation views
 
 Home has a global header with its title and Search, without the

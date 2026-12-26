@@ -8,6 +8,7 @@ import {
   type MutableRefObject,
 } from "react";
 import type { BeforePrepend } from "../../../conversations/useConversationHistoryState";
+import { isUuid } from "../../../conversations/conversationMessageUtils";
 import { REPLY_DRAFT_ID_PREFIX } from "../../../conversations/replyDrafts";
 import { CONTROLLER_READ_BUDGET_MS } from "../../../services/runtimeController/readBudget";
 import type { ChatMessage } from "../types";
@@ -43,7 +44,7 @@ function readTranscriptTopInset(node: HTMLDivElement): number {
   return Number.isFinite(inset) ? Math.max(0, inset) : 0;
 }
 
-type MessageScrollAnchor = { messageId: string; offset: number; readFraction?: number; draftId?: string };
+type MessageScrollAnchor = { messageId: string; offset: number; readFraction?: number; draftId?: string; replyId?: string };
 
 function readVisibleMessageAnchor(node: HTMLDivElement): MessageScrollAnchor | null {
   const rows = node.querySelectorAll<HTMLElement>(CHAT_SCROLL_MESSAGE_SELECTOR);
@@ -66,6 +67,11 @@ function readVisibleMessageAnchor(node: HTMLDivElement): MessageScrollAnchor | n
   return messageId && rect.top < viewport.bottom
     ? {
         messageId,
+        // Keep the turn's row ID for this window. On relaunch we need the
+        // saved reply inside it, even if it now belongs to a different row.
+        replyId: messageId.startsWith("agent-job-thread:")
+          ? row.querySelector<HTMLElement>("[data-chat-message-ids]")?.dataset.chatMessageIds?.split(" ").find(isUuid)
+          : undefined,
         draftId: messageId.startsWith(REPLY_DRAFT_ID_PREFIX) ? messageId
           : tailId?.startsWith(REPLY_DRAFT_ID_PREFIX) ? tailId : undefined,
         offset: rect.top - viewport.top,
@@ -218,12 +224,14 @@ export function useChatScrollController({
     ? desktopChatPosition(userId, projectId, activeConversationId, activeConversationControllerId)
     : null, [userId, projectId, activeConversationId, activeConversationControllerId]);
   const [abandoned, setAbandoned] = useState<typeof desktop>(null);
-  const position = desktop && desktop !== abandoned && !hasLiveActivity &&
+  const position = desktop && !hasLiveActivity &&
     !(anchorSnapshotKey && conversationScrollSnapshots.has(anchorSnapshotKey)) ? desktop.initial : undefined;
   const oldest = messages[0];
-  const restoringPosition = !!position && !isInitialHistoryLoading && (pending ||
+  // If the step that grouped a reply is unavailable, stop fetching but
+  // still restore the reply itself when its page is already here.
+  const restoringPosition = !!position && desktop !== abandoned && !isInitialHistoryLoading && (pending ||
     (hasMoreHistory && oldest && oldest.timestamp >= position.timestamp &&
-      !messages.some(message => message.id === position.anchor.messageId)));
+      !messages.some(message => message.id === (position.turnStartId ?? position.anchor.messageId))));
 
   // Fetch only until the saved row is present. A missing row, a stalled
   // cursor or a failed request must not leave the chat obscured.
@@ -588,8 +596,12 @@ export function useChatScrollController({
     }
     const node = scrollContainerRef.current;
     let snapshot = anchorSnapshotKey ? conversationScrollSnapshots.get(anchorSnapshotKey) : null;
-    if (!snapshot && position && node && findMessageAnchorRow(node, position.anchor)) {
-      snapshot = { ...position, wasAtBottom: false, scrollTop: 0, arrivals: {}, revealedMessageId: null };
+    if (!snapshot && position && node) {
+      const rowId = findOpenedMessageRow(node, position.anchor.messageId)?.dataset.chatScrollMessageId;
+      if (rowId) snapshot = {
+        ...position, anchor: { ...position.anchor, messageId: rowId },
+        wasAtBottom: false, scrollTop: 0, arrivals: {}, revealedMessageId: null,
+      };
     }
     if (conversationChanged) {
       arrivalHistoryRef.current = snapshot && !snapshot.wasAtBottom ? snapshot.arrivals : {};
