@@ -1147,19 +1147,19 @@ next one ends.
 
 The mechanism was proven when the first entries were added, with the pinned
 Trivy 0.72.0 on a hosted runner and fixture images that hold tar 7.5.22 at the
-two listed `usr/local/lib` paths. With an empty ignore file the scan failed on
-all 38 findings (19 advisories in two copies). With the entries it passed. An
-image with a third copy at a path the entries do not list still failed, on
-that copy's 19 findings. With `expired_at` set to a past date all 38 findings
-failed again. With one id left out, that advisory's two findings failed. The
-fixtures did not hold the `usr/lib` copies of the webdev image; those two paths
-come from the scan's own report of that image.
+two `usr/local/lib` paths listed then, npm's and pnpm's. With an empty ignore
+file the scan failed on all 38 findings (19 advisories in two copies). With the
+entries it passed. An image with a third copy at a path the entries do not list
+still failed, on that copy's 19 findings. With `expired_at` set to a past date
+all 38 findings failed again. With one id left out, that advisory's two findings
+failed. The fixtures did not hold the `usr/lib` copies of the webdev image;
+those two paths come from the scan's own report of that image.
 
 `node --test scripts/check-image-scan-exceptions.test.mjs` checks the file's
 shape and rules, that every Trivy command in the workflows reads this file and
 has no other flag or `TRIVY_` variable that changes what a scan reports, that
 each scanning job takes the file from one checkout of the commit it scans, and
-that the entries for the tar copies npm and pnpm vendor last only while
+that the entries for the tar copy npm vendors last only while
 `docker/runtime/Dockerfile` still installs the tar version they cover.
 `node --test scripts/check-runtime-multiarch-workflow.test.mjs` runs the
 publishers' scan steps against a stub `trivy`, with and without the file.
