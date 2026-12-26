@@ -24,3 +24,10 @@ it("checks what waits against the chat's history, the only place a stored messag
   expect(chatPanel).toContain("messages: recentMessages,");
   expect(chatPanel).toContain("useChatLocalSendQueue(localQueueKeys, recentMessages)");
 });
+
+it("holds an automatic send until that history is in, and takes a message off once the invite question sent it", () => {
+  expect(chatPanel).toContain("chatHistoryLoading: isInitialRecentHistoryLoading,");
+  expect(chatPanel).toContain(
+    "onWaitingMessageSent: (sentAs) => setChatSendQueue((items) => withoutQueuedItemSentAs(sentAs, items)),",
+  );
+});

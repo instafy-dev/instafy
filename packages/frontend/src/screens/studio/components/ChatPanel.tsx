@@ -2832,13 +2832,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             metadata,
           }
         : baseOverride;
-    const nextOptions =
-      metadata !== undefined
-        ? {
-            ...options,
-            metadata,
-          }
-        : options;
+    // One that waits behind a busy agent resolves false too, but its words are in the queue.
+    let queued = false;
+    const nextOptions = {
+      ...options,
+      ...(metadata !== undefined ? { metadata } : {}),
+      onQueued: () => { queued = true; options?.onQueued?.(); },
+    };
     // Only the explicit Send action can spend this choice. Keep it out of
     // programmatic requests, drafts and restored or edited queue entries.
     const picker = !nextOverride && !metadata && options?.intent === "send" && !automatic
@@ -2851,12 +2851,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         : picker?.choice ? { ...nextOptions, partnerChoice: picker.choice } : nextOptions,
     );
     if (submitted && picker?.choice && picker.choice === partnerPickerRef.current?.choice) picker.choose("");
-    if (submitted && !automatic && !readRunFailureRetryOf({ metadata: explicitMetadata ?? null }) &&
+    if ((submitted || queued) && !automatic && !readRunFailureRetryOf({ metadata: explicitMetadata ?? null }) &&
         pendingReplyContextRef.current === pendingReplyContext) {
       pendingReplyContextRef.current = null;
     }
     if (
       !submitted &&
+      !queued &&
       !automatic &&
       pendingReplyContext &&
       pendingReplyContextRef.current === null &&
