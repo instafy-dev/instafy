@@ -56,10 +56,14 @@ const { ensure: ensureRuntime, fetchStatus: fetchRuntimeStatus } = controllerCli
 
 type RuntimeDispatchOverride = SubmitConversationRuntimeOverride | null;
 
+/**
+ * The controller ID that the page's address has for this chat. Only for a chat
+ * that the address names: the one on screen can be another, while the chat of a
+ * link pressed there is still being looked up.
+ */
 function resolveControllerConversationIdFromRoute(
   projectId: string,
   conversationId: string,
-  allowControllerOnlyActiveRoute = false,
 ): string | null {
   if (typeof window === "undefined") {
     return null;
@@ -71,8 +75,7 @@ function resolveControllerConversationIdFromRoute(
     const routeControllerId = params.get("conversationControllerId")?.trim() ?? "";
     const targetsRouteConversation =
       conversationId === routeControllerId ||
-      (routeLocalId.length > 0 && conversationId === routeLocalId) ||
-      (routeLocalId.length === 0 && allowControllerOnlyActiveRoute);
+      (routeLocalId.length > 0 && conversationId === routeLocalId);
     if (
       routeProjectId !== projectId ||
       !isUUID(routeControllerId) ||
@@ -618,15 +621,9 @@ export function useConversationControllerDispatch({
               entry.controllerId === normalizedConversationId,
           ) ??
           (activeMatches ? activeConversation : null);
-        const isActiveLocalConversation = Boolean(
-          conversation &&
-            activeConversation &&
-            conversation.localId === activeConversation.localId,
-        );
         const routeControllerId = resolveControllerConversationIdFromRoute(
           projectId,
           normalizedConversationId,
-          isActiveLocalConversation && !conversation?.controllerId,
         );
         const canUseRouteControllerId = Boolean(
           routeControllerId &&

@@ -332,7 +332,7 @@ describe("useConversationControllerDispatch write expectations", () => {
   it("attaches a controller-only route only after its project-scoped record succeeds", async () => {
     const hydratingConversation = {
       ...buildConversation(),
-      localId: "hydrating-local",
+      localId: CONTROLLER_CONVERSATION_ID,
       controllerId: null,
     };
     window.history.replaceState(
@@ -351,13 +351,13 @@ describe("useConversationControllerDispatch write expectations", () => {
     });
 
     await act(async () => {
-      await api!.recordMessageToController("hydrating-local", "hello", {
+      await api!.recordMessageToController(CONTROLLER_CONVERSATION_ID, "hello", {
         clientMessageId: "client-message-1",
       });
     });
 
     expect(setConversationControllerIdMock).toHaveBeenCalledWith(
-      "hydrating-local",
+      CONTROLLER_CONVERSATION_ID,
       CONTROLLER_CONVERSATION_ID,
     );
     expect(createBlankMock).not.toHaveBeenCalled();
@@ -369,6 +369,24 @@ describe("useConversationControllerDispatch write expectations", () => {
       }),
     );
     expect(showStatusMock).not.toHaveBeenCalled();
+  });
+
+  // Dec 25: agents off in a private new chat, a notification pressed, then Send
+  // while Studio still looked up its chat: the words went to everyone in that one.
+  it("keeps the message of an unsent chat out of another chat that a link has yet to open", async () => {
+    const unsent = { ...buildConversation(), controllerId: null, visibility: "private" as const };
+    const newId = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    createBlankMock.mockResolvedValue({ conversationId: newId });
+    window.history.replaceState({}, "", `/?projectId=${PROJECT_ID}&conversationControllerId=${CONTROLLER_CONVERSATION_ID}`);
+    await act(async () => root.render(
+      <HookHarness activeConversation={unsent} conversations={[unsent]} onReady={(value) => (api = value)} />,
+    ));
+    await act(async () => { await api!.recordMessageToController(unsent.localId, "Between us"); });
+
+    expect(createBlankMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      metadata: expect.objectContaining({ localId: unsent.localId, visibility: "private" }) }));
+    expect(setConversationControllerIdMock.mock.calls).toEqual([[unsent.localId, newId]]);
+    expect(recordMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ conversationId: newId, content: "Between us" }));
   });
 
   it.each([
@@ -393,7 +411,7 @@ describe("useConversationControllerDispatch write expectations", () => {
   it("does not poison local state when a route conversation fails project validation", async () => {
     const hydratingConversation = {
       ...buildConversation(),
-      localId: "hydrating-local",
+      localId: CONTROLLER_CONVERSATION_ID,
       controllerId: null,
     };
     window.history.replaceState(
@@ -414,7 +432,7 @@ describe("useConversationControllerDispatch write expectations", () => {
 
     let result: Awaited<ReturnType<DispatchApi["recordMessageToController"]>> | undefined;
     await act(async () => {
-      result = await api!.recordMessageToController("hydrating-local", "hello", {
+      result = await api!.recordMessageToController(CONTROLLER_CONVERSATION_ID, "hello", {
         clientMessageId: "client-message-1",
       });
     });

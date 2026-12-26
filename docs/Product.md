@@ -312,6 +312,9 @@ the message box, or to **Next draft** beside other unsent text. No other chat ta
 in it, and this device forgets which files and previews were open beside the lost one. An address that
 still names the lost chat does not bring it back.
 
+A chat started on another device or with a tool never takes the place of one here that holds unsent
+text: it is added beside it.
+
 ## Scoped search
 
 Focusing Search opens a temporary results page, keeping the workspace mounted so drafts,

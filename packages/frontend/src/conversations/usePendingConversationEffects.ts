@@ -27,7 +27,6 @@ import {
   extractConversationOwnerAgentFromMetadata,
   extractConversationTitleFromMetadata,
   hasRecommendationOrigin,
-  isOrdinaryRootChat,
   parseTimestamp,
   resolveConversationVisibility,
   resolveConversationVisibilityCandidate,
@@ -92,7 +91,7 @@ export function usePendingConversationEffects({
 }: PendingConversationEffectsArgs) {
   // Creation and its first message may be flushed together before React has
   // applied CREATE. Share that identity between the ordered effects below.
-  const createdRecommendationIdsRef = useRef(new Map<string, string>());
+  const createdIdsRef = useRef(new Map<string, string>());
   const internalIds = useMemo(() => collectInternalConversationIds(
     state.conversations, Object.keys(internalConversationIds),
   ), [internalConversationIds, state.conversations]);
@@ -108,7 +107,7 @@ export function usePendingConversationEffects({
     });
   }, [dispatch, internalIds, projectKey, state.conversations, state.projectKey, state.runMap]);
   useEffect(() => {
-    createdRecommendationIdsRef.current.clear();
+    createdIdsRef.current.clear();
     if (pendingConversationCreations.length === 0) {
       return;
     }
@@ -121,10 +120,6 @@ export function usePendingConversationEffects({
         controllerToLocal.set(conversation.controllerId, conversation.localId);
       }
     });
-
-    const activeConversation =
-      state.conversations.find((conversation) => conversation.localId === state.activeId) ??
-      null;
 
     const ackConversationIds: string[] = [];
     pendingConversationCreations.forEach((creation) => {
@@ -180,6 +175,7 @@ export function usePendingConversationEffects({
             ) ?? null;
           if (explicit && !explicit.controllerId && (!explicit.unavailableControllerId || explicit.visibility === visibility)) {
             dispatch({ type: "SET_CONTROLLER", id: explicit.localId, controllerId });
+            createdIdsRef.current.set(controllerId, explicit.localId);
             if (titleFromMetadata && explicit.title !== titleFromMetadata) {
               dispatch({ type: "SET_TITLE", id: explicit.localId, title: titleFromMetadata });
             }
@@ -241,82 +237,12 @@ export function usePendingConversationEffects({
             return;
           }
         }
-
-        const candidate = localIdFromMetadata || !isOrdinaryRootChat(creation) ? null :
-          (activeConversation && !activeConversation.controllerId ? activeConversation : null) ??
-          (titleFromMetadata
-            ? state.conversations.find(
-                (conversation) =>
-                  !conversation.controllerId && conversation.title === titleFromMetadata,
-              ) ?? null
-            : null) ??
-          (state.conversations.find((conversation) => !conversation.controllerId) ?? null);
-
-        // Never the chat left in place of one this person lost.
-        if (candidate && !candidate.unavailableControllerId) {
-          dispatch({ type: "SET_CONTROLLER", id: candidate.localId, controllerId });
-          if (titleFromMetadata && candidate.title !== titleFromMetadata) {
-            dispatch({ type: "SET_TITLE", id: candidate.localId, title: titleFromMetadata });
-          }
-          if (candidate.visibility !== visibility) {
-            dispatch({ type: "SET_VISIBILITY", id: candidate.localId, visibility });
-          }
-          if (candidate.lifecycleStatus !== lifecycleStatus) {
-            dispatch({
-              type: "SET_LIFECYCLE",
-              id: candidate.localId,
-              status: lifecycleStatus,
-            });
-          }
-          if (
-            routingPreferencesFromMetadata &&
-            conversationsRoutingPreferencesChanged(candidate, routingPreferencesFromMetadata)
-          ) {
-            dispatch({
-              type: "SET_ROUTING_PREFERENCES",
-              id: candidate.localId,
-              assistantEnabled: routingPreferencesFromMetadata.assistantEnabled,
-              extraAgentHandles: routingPreferencesFromMetadata.extraAgentHandles,
-            });
-          }
-          if (
-            shouldApplyConversationGoalSnapshot(
-              candidate.activeGoal,
-              activeGoalFromMetadata,
-            )
-          ) {
-            dispatch({
-              type: "SET_GOAL",
-              id: candidate.localId,
-              goal: activeGoalFromMetadata,
-            });
-          }
-          const resolvedParentConversationId =
-            parentConversationIdFromRemote ?? candidate.parentConversationId ?? null;
-          const resolvedThreadKind = threadKindFromRemote ?? candidate.threadKind ?? null;
-          if (
-            candidate.parentConversationId !== resolvedParentConversationId ||
-            candidate.threadKind !== resolvedThreadKind ||
-            candidate.ownerAgent?.id !== ownerAgentFromMetadata?.id ||
-            candidate.ownerAgent?.handle !== ownerAgentFromMetadata?.handle ||
-            candidate.originMessageId !== originMessageIdFromMetadata ||
-            candidate.delegatedByAgentId !== delegatedByAgentIdFromMetadata
-          ) {
-            dispatch({
-              type: "SET_THREAD_META",
-              id: candidate.localId,
-              parentConversationId: resolvedParentConversationId,
-              threadKind: resolvedThreadKind,
-              ownerAgent: ownerAgentFromMetadata,
-              originMessageId: originMessageIdFromMetadata,
-              delegatedByAgentId: delegatedByAgentIdFromMetadata,
-            });
-          }
-          controllerToLocal.set(controllerId, candidate.localId);
-          return;
-        }
       }
 
+      // None of the unsent chats here: Studio names the local chat of every chat it
+      // starts. This one was started on another device, by someone else or with a
+      // tool, or this page has yet to hear the answer to its own request (see CREATE).
+      // It never takes the place of an unsent chat, whose words are for nobody in it.
       let localId = localIdFromMetadata ?? makeConversationId();
       if (state.conversations.some((conversation) => conversation.localId === localId)) {
         localId = makeConversationId();
@@ -351,9 +277,7 @@ export function usePendingConversationEffects({
       };
       dispatch({ type: "CREATE", conversation, select: false });
       controllerToLocal.set(controllerId, conversation.localId);
-      if (recommendationDelivery) {
-        createdRecommendationIdsRef.current.set(controllerId, conversation.localId);
-      }
+      createdIdsRef.current.set(controllerId, conversation.localId);
     });
 
     if (ackConversationIds.length > 0) {
@@ -366,7 +290,6 @@ export function usePendingConversationEffects({
     internalIds,
     pendingConversationCreations,
     projectKey,
-    state.activeId,
     state.conversations,
     state.projectKey,
     state.sequence,
@@ -528,7 +451,7 @@ export function usePendingConversationEffects({
     const candidates = state.conversations.filter((conversation) => !conversation.unavailableControllerId);
     const shown = state.conversations.find((conversation) => conversation.localId === state.activeId) ?? null;
     const activeConversation = shown?.unavailableControllerId ? null : shown;
-    createdRecommendationIdsRef.current.forEach((localId, controllerId) => {
+    createdIdsRef.current.forEach((localId, controllerId) => {
       controllerToLocal.set(controllerId, localId);
     });
     let placeholder = shown && isEmptyConversationPlaceholder(shown) ? shown : null;
@@ -572,7 +495,8 @@ export function usePendingConversationEffects({
           }
         }
       }
-      if (!conversationId && !madeElsewhere && message.role === "user") {
+      const writtenByOther = Boolean(message.createdBy) && message.createdBy !== currentUserId;
+      if (!conversationId && !madeElsewhere && message.role === "user" && !writtenByOther) {
         const normalizedContent = message.content.trim();
         if (activeConversation && !activeConversation.controllerId) {
           const activeMatch = extractLastUserMessageContent(activeConversation);
