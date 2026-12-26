@@ -16,7 +16,7 @@ type Scenario = {
   diff: string;
   fileContents: string;
   paths?: string[];
-  commitRange?: { base: string; head: string; source?: "git" };
+  commitRange?: { base: string; head: string; source?: "git"; savedPaths?: string[] };
 };
 
 async function mountFixture(page: Page, scenario: Scenario): Promise<void> {
@@ -31,6 +31,10 @@ async function mountFixture(page: Page, scenario: Scenario): Promise<void> {
             return { supported: true, path: "", commit: null, diff: ${JSON.stringify(scenario.diff)}, truncated: false, error: null };
           },
           revertPaths: async () => ({ ok: true, removed: [] }),
+          fetchHistoryReview: async ({ commit }) => ({
+            supported: true, commit, busy: false, error: null,
+            entries: ${JSON.stringify(scenario.commitRange?.savedPaths ?? [])}.map(path => ({ path, code: "M" })),
+          }),
         },
         files: {
           read: async () => {
@@ -45,7 +49,10 @@ async function mountFixture(page: Page, scenario: Scenario): Promise<void> {
   const statusStub = `export function useStatus() { return { showStatus: () => {} }; }`;
   const tabsStub = `export function useWorkspaceTabs() { return { openPanelTab() {}, requestUrlPush() {}, openGitDiffTab() {} }; }`;
 
-  const versioningStub = `export function useWorkspaceVersioningForProject() { return { mode: "stateless", originId: "origin" }; }`;
+  const versioning = scenario.commitRange?.source === "git"
+    ? { mode: "stateless", originId: "origin" }
+    : { mode: "legacy", originId: null };
+  const versioningStub = `export const useWorkspaceVersioningForProject = () => (${JSON.stringify(versioning)});`;
 
   const main = `
     import "/src/styles/tailwind.css";
@@ -76,13 +83,28 @@ async function mountFixture(page: Page, scenario: Scenario): Promise<void> {
     </head><body><div id="root"></div></body></html>`;
 
   const js = (body: string) => ({ contentType: "application/javascript", body });
+  const access = scenario.commitRange?.savedPaths ? { projectCapabilitiesResolved: true, canWriteProject: true } : null;
+  await page.route("**/src/projects/ProjectAccessProvider.tsx*", (route) =>
+    route.fulfill(js(`export const useOptionalProjectAccess = () => (${JSON.stringify(access)});`)),
+  );
+  await page.route("**/src/lib/supabaseClient.ts*", (route) =>
+    route.fulfill(js("export const hasSupabaseConfig = false; export const supabase = {};")),
+  );
+  await page.route("**/src/features/applicationFrontendFeatureComposition.ts*", (route) => route.fulfill(js(`
+    import { createFrontendApplicationComposition } from "/src/features/frontendApplicationComposition.ts";
+    import { LOCAL_CORE_ASSISTANT_PROVIDER } from "/src/assistants/coreAssistantProvider.ts";
+    const composition = createFrontendApplicationComposition([{
+      apiVersion: 1, id: "fixture.core", assistantProviders: [LOCAL_CORE_ASSISTANT_PROVIDER],
+      capabilityAssistantProviders: [LOCAL_CORE_ASSISTANT_PROVIDER],
+    }]);
+    export const APPLICATION_FRONTEND_FEATURES = composition.features;
+    export const APPLICATION_FRONTEND_REGISTRATION_INPUTS = composition.registrations;
+  `)));
   await page.route("**/__chat-file-change-fixture__", (route) =>
     route.fulfill({ contentType: "text/html", body: html }),
   );
   await page.route("**/__chat-file-change-fixture__/main.js", (route) => route.fulfill(js(main)));
-  if (scenario.commitRange?.source === "git") {
-    await page.route("**/src/workspace/useActiveWorkspaceVersioning.ts*", (route) => route.fulfill(js(versioningStub)));
-  }
+  await page.route("**/src/workspace/useActiveWorkspaceVersioning.ts*", (route) => route.fulfill(js(versioningStub)));
   await page.route("**/src/sdk/instafy/index.ts*", (route) => route.fulfill(js(sdkStub)));
   await page.route("**/src/runtime/useRuntime.tsx*", (route) => route.fulfill(js(runtimeStub)));
   await page.route("**/src/status/useStatus.tsx*", (route) => route.fulfill(js(statusStub)));
@@ -108,6 +130,40 @@ async function openCard(page: Page): Promise<string> {
   await expect(row).toBeVisible();
   return (await row.textContent()) ?? "";
 }
+
+test("saved change Undo keeps the heading and actions reachable with enlarged text", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await mountFixture(page, {
+    changeType: "changed",
+    commitRange: {
+      base: "a".repeat(40), head: "b".repeat(40), source: "git",
+      savedPaths: ["hello.txt", "notes/updated-reference.md"],
+    },
+    diff: "",
+    fileContents: "",
+  });
+  await page.evaluate(() => { document.documentElement.style.fontSize = "32px"; });
+  const chip = page.getByTestId("chat-file-change-revert");
+  await chip.click();
+  const dialog = page.getByTestId("chat-file-change-revert-dialog");
+  await expect(dialog).toHaveAttribute("data-state", "ready");
+  await expect(dialog).toContainText("notes/updated-reference.md");
+  const heading = dialog.getByRole("heading");
+  await heading.scrollIntoViewIfNeeded();
+  await expect(heading).toBeInViewport({ ratio: 1 });
+  // A real scroll must reach the actions, even if the opening focus scroll is still settling.
+  const confirm = dialog.getByRole("button", { name: "Undo", exact: true });
+  await page.mouse.move(160, 284);
+  await expect(async () => {
+    await page.mouse.wheel(0, 1200);
+    await expect(confirm).toBeInViewport({ ratio: 1, timeout: 500 });
+  }).toPass({ timeout: 5_000 });
+  const cancel = dialog.getByRole("button", { name: "Cancel" });
+  await expect(cancel).toBeInViewport({ ratio: 1 });
+  await cancel.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(chip).toBeFocused();
+});
 
 test("saved model filenames stay centered beside their cube in the file list", async ({ page }) => {
   await mountFixture(page, {
