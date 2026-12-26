@@ -32,6 +32,7 @@ import {
 } from "./shared";
 import { nativeBuildDisablesOta } from "./nativeRuntimeConfig";
 import { waitForNativeOtaAppMounted } from "./appReady";
+import { recordNativeOtaStartup } from "./startup";
 
 let installation: Promise<void> | null = null;
 let refreshNativeOtaSession: (() => Promise<OtaCheckResponse | null>) | null = null;
@@ -93,6 +94,8 @@ async function prepareNativeOtaLifecycle(): Promise<{
     storeLastNativeOtaError(message);
     return null;
   });
+
+  recordNativeOtaStartup(readyResult);
 
   const currentBundleId =
     readyResult?.currentBundleId ??

@@ -37,6 +37,13 @@ when the device provides them. **Show details** lists the web build, channel, bu
 recorded check. A check from before the running web build remains in those details for diagnosis.
 Use **Check now** for a fresh result.
 
+On iOS and Android, **Git** shows the full web build commit when available.
+**Startup bundle** and **Startup rollback** show what the native updater reported
+the first time the app acknowledged this launch. **Built-in** means it loaded the
+bundle shipped with the app. **Unavailable** means there was no usable reading.
+Checking again leaves those two rows unchanged. They are kept in memory for
+this launch and are not added to bug reports.
+
 **Up to date** means the controller confirmed the current bundle or the offered bundle is
 already running. **Update unavailable** explains a compatibility or rollout decision. A failed
 check can be retried. **Restart to update** appears once a new bundle is staged.
