@@ -297,6 +297,34 @@ describe("useChatCredentialGate once today's hosted AI messages are used up", ()
     expect(captured?.managedAiAllowanceUsedUp).toBe(false);
   });
 
+  it("waits for the live allowance before offering to send a held message", async () => {
+    const options = baseOptions({ currentUserId: "user-queued" });
+    controllerMocks.getRequirements.mockResolvedValue(availableAgain);
+    await act(async () => root.render(<Harness options={options} />));
+    expect(captured?.heldMessageRetry.waitReason).toBeNull();
+
+    // A cached positive count can paint the new chat, but cannot unlock a retry.
+    let finish!: (value: ReturnType<typeof usedUpRequirements>) => void;
+    controllerMocks.getRequirements.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await act(async () => root.render(<Harness options={{ ...options, activeProjectId: "next" }} />));
+    expect(captured?.credentialsReady).toBe(true);
+    expect(captured?.heldMessageRetry.waitReason).toContain("Checking");
+    const next = new Date(start + 60_000);
+    await act(async () => finish(usedUpRequirements(next.toISOString())));
+    expect(captured?.heldMessageRetry.waitReason).toContain(next.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }));
+    expect(captured?.heldMessageRetry.waitReason).not.toContain("Send now");
+    await advance(63_000);
+    expect(captured?.heldMessageRetry.waitReason).toBeNull();
+  });
+
+  it.each([null, 0])("does not promise a retry on an inconsistent available count of %s", async remainingPrompts => {
+    controllerMocks.getRequirements.mockResolvedValue({
+      ...availableAgain, managedAi: { ...availableAgain.managedAi, remainingPrompts },
+    });
+    await act(async () => root.render(<Harness options={baseOptions({ currentUserId: "user-unknown" })} />));
+    expect(captured?.heldMessageRetry.checkAgain).toBeTypeOf("function");
+  });
+
   it("does not hold a personal connection's queue for an exhausted managed allowance", async () => {
     controllerMocks.getRequirements.mockResolvedValue({
       ...usedUpRequirements(new Date(start + 60_000).toISOString()), hasDefaultCredential: true, requiresUserCredentials: false,
@@ -304,6 +332,7 @@ describe("useChatCredentialGate once today's hosted AI messages are used up", ()
     await act(async () => root.render(<Harness options={baseOptions({ currentUserId: "personal" })} />));
     expect(captured?.credentialRequirements.managedAi?.remainingPrompts).toBe(0);
     expect(captured?.managedAiAllowanceUsedUp).toBe(false);
+    expect(captured?.heldMessageRetry.waitReason).toBeNull();
   });
 
   it("recovers from a failed refresh when the tab becomes visible again", async () => {
@@ -313,6 +342,7 @@ describe("useChatCredentialGate once today's hosted AI messages are used up", ()
     await act(async () => root.render(<Harness options={baseOptions({ currentUserId: "user-returning" })} />));
     await act(async () => { window.dispatchEvent(new Event("focus")); });
     expect(captured?.credentialRequirements.error).toBe("Service unavailable");
+    expect(captured?.heldMessageRetry.checkAgain).toBeTypeOf("function");
     await act(async () => {
       document.dispatchEvent(new Event("visibilitychange"));
       window.dispatchEvent(new Event("focus"));
@@ -331,7 +361,9 @@ describe("useChatCredentialGate once today's hosted AI messages are used up", ()
     expect(captured?.credentialGateStateForBubble).toBe("missing");
     expect(captured?.credentialRequirements.managedAi).toMatchObject({ remainingPrompts: 0, available: false });
     expect(captured?.credentialRequirements.managedAi?.nextAvailableAt).toBeFalsy();
-    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(captured?.heldMessageRetry.waitReason).toContain("No Instafy AI prompts left");
+    await act(async () => captured?.heldMessageRetry.checkAgain?.());
+    expect(captured?.heldMessageRetry.waitReason).toBeNull();
     expect(captured?.credentialsReady).toBe(true);
     expect(captured?.credentialGateStateForBubble).toBeNull();
   });

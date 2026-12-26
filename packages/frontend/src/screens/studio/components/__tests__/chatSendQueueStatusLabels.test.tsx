@@ -37,6 +37,7 @@ function Probe({ machine }: { machine: MachineState }) {
     activeConversationControllerId: "controller-1",
     activeConversationRun: null,
     chatSendQueue: [QUEUED],
+    heldMessageRetry: { waitReason: null },
     currentRuntime: null,
     isAssistantTyping: false,
     resolvePromptAgentTargets: () => ({ targetHandles: [] }),

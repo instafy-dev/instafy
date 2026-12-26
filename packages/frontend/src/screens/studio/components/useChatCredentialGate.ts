@@ -5,7 +5,7 @@ import type { ControllerCredentialListItem } from "../../../sdk/instafy";
 import { controllerClient } from "../../../sdk/instafy";
 import type { StatusIntent } from "../../../status/useStatus";
 import type { AiCredentialsGateState } from "./AiCredentialsStatusBubble";
-import { isManagedAiAllowanceUsedUp } from "./managedAiAllowance";
+import { describeManagedAiNextAvailable, isManagedAiAllowanceUsedUp } from "./managedAiAllowance";
 import { AI_CONFIG_CHANGED_EVENT } from "./aiConfigEvents";
 import {
   defaultAiConnectWizardState,
@@ -375,6 +375,7 @@ export function useChatCredentialGate({
     }
   }, [activeAiCredentials.length, aiOnboardingOpen, completeAiOnboarding, defaultAiCredential?.id]);
 
+  const [requirementsPending, setRequirementsPending] = useState(true);
   const requirementsRequest = useRef(0);
   const credentialsRequest = useRef(0);
   const refreshCredentialRequirements = useCallback(async (refused = false) => {
@@ -389,6 +390,7 @@ export function useChatCredentialGate({
       });
       return;
     }
+    setRequirementsPending(true);
     if (refused) {
       // The send itself confirmed exhaustion. Keep that explanation even
       // if the follow-up read for the next available time fails.
@@ -416,6 +418,7 @@ export function useChatCredentialGate({
       };
     });
     if (request !== requirementsRequest.current) return;
+    setRequirementsPending(false);
     if (!result.success) {
       setCredentialRequirements(previous =>
         !previous.hasDefaultCredential && isManagedAiAllowanceUsedUp(previous.managedAi)
@@ -660,6 +663,29 @@ export function useChatCredentialGate({
     };
   }, [credentialGateState, refreshCredentialRequirements, refreshCredentials]);
 
+  // A positive count from the cache can seed the composer, but only a
+  // fresh answer can unlock a message that was already refused.
+  const heldMessageRetry = useMemo(() => {
+    if (requirementsPending || !credentialGateCacheKey || credentialStateKey !== credentialGateCacheKey) {
+      return { waitReason: "Checking AI availability…" };
+    }
+    const checkAgain = () => { void refreshCredentialRequirements(); };
+    const { managedAi, hasDefaultCredential, error } = credentialRequirements;
+    if (!hasDefaultCredential && isManagedAiAllowanceUsedUp(managedAi)) {
+      const next = managedAi?.nextAvailableAt;
+      return {
+        waitReason: `No Instafy AI prompts left. ${describeManagedAiNextAvailable(next)}`,
+        checkAgain: next && Date.parse(next) > Date.now() ? undefined : checkAgain,
+      };
+    }
+    const available = managedAi?.enabled && managedAi.available &&
+      (managedAi.dailyPromptLimit === 0 || (managedAi.remainingPrompts ?? 0) > 0);
+    if (!error && credentialsReady && (hasDefaultCredential || available)) {
+      return { waitReason: null };
+    }
+    return { waitReason: "Message saved. Couldn’t verify AI availability.", checkAgain };
+  }, [credentialGateCacheKey, credentialRequirements, credentialStateKey, credentialsReady, refreshCredentialRequirements, requirementsPending]);
+
   const refreshCredentialGate = useCallback(() => {
     deleteCredentialGateCache(credentialGateCacheKey);
     lastCredentialCheckRef.current = 0;
@@ -728,6 +754,7 @@ export function useChatCredentialGate({
     credentialRequirements,
     credentialsBusy,
     credentialsReady,
+    heldMessageRetry,
     managedAiAllowanceUsedUp: credentialStateKey === credentialGateCacheKey &&
       !credentialRequirements.hasDefaultCredential && isManagedAiAllowanceUsedUp(credentialRequirements.managedAi),
     defaultAiCredential,

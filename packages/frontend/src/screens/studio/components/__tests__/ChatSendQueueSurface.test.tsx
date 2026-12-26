@@ -98,37 +98,74 @@ describe("ChatSendQueueSurface", () => {
     expect(summary?.getAttribute("title")).toBe("Queued messages (137)");
   });
 
-  it("shows a held message's renewal time only while out of prompts and keeps the manual retry", async () => {
-    const next = new Date(Date.now() + 60 * 60 * 1000);
-    const time = next.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-    function HeldQueue({ available }: { available: boolean }) {
+  it("offers a visible action for a held message only after renewal, leaving other rows alone", async () => {
+    const send = vi.fn();
+    const waiting = "No Instafy AI prompts left. More are available at noon.";
+    function HeldQueue({ reason }: { reason: string | null }) {
+      const item = {
+        id: "a", message: "Move it", editorState: null, targetAgentHandles: ["octo"],
+        browserPageTarget: null, browserLaunchMode: null, createdAt: 0,
+      };
       const presentation = useChatSendQueuePresentation({
         activeConversationControllerId: "chat", activeConversationRun: null,
-        chatSendQueue: [{
-          id: "a", message: "Move it", editorState: null, targetAgentHandles: ["octo"],
-          browserPageTarget: null, browserLaunchMode: null, createdAt: 0, needsManualSend: true,
-        }],
+        chatSendQueue: [{ ...item, needsManualSend: true }, { ...item, id: "b" }],
         currentRuntime: null, hostedRuntimeEnsuring: false, isAssistantTyping: false,
         resolvePromptAgentTargets: () => ({ targetHandles: [] }), runtimeControllerEnabled: true,
         runtimeEnsureError: null, runtimeReady: true, sendingAttachment: false, waitingForPreferredRuntime: false,
-        managedAi: {
-          enabled: true, available, dailyPromptLimit: 20, remainingPrompts: available ? 1 : 0,
-          nextAvailableAt: next.toISOString(),
-        },
+        heldMessageRetry: { waitReason: reason },
       });
-      return <ChatSendQueueSurface {...buildProps({ ...presentation, chatSendQueueExpanded: true, queueCanSendNow: true })} />;
+      return <ChatSendQueueSurface {...buildProps({
+        ...presentation, chatSendQueueExpanded: true, queueCanSendNow: true, onSendQueuedMessageNow: send,
+      })} />;
     }
+    const row = () => container.querySelectorAll('[data-testid="chat-send-queue-item"]');
+    const action = (index: number) => row()[index].querySelector<HTMLButtonElement>('[data-testid="chat-send-queue-send-now"]');
+    await act(async () => root.render(<HeldQueue reason={waiting} />));
+    expect(row()[0].textContent).toContain(waiting);
+    expect(action(0)).toBeNull();
+    expect(action(1)?.disabled).toBe(false);
+    await act(async () => root.render(<HeldQueue reason={null} />));
+    expect(container.textContent).not.toContain(waiting);
+    expect(container.querySelector('[data-testid="chat-send-queue-warning"]')).toBeNull();
+    expect(action(0)?.textContent).toBe("Send now");
+    expect(action(0)?.disabled).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+    await act(async () => action(0)?.click());
+    expect(send).toHaveBeenCalledExactlyOnceWith("a");
+  });
 
-    await act(async () => root.render(<HeldQueue available={false} />));
-    const trigger = container.querySelector('[data-testid="chat-send-queue-agent-summary"]');
-    expect(trigger?.getAttribute("title")).toBe("Queued messages (1), action needed: Move it");
-    expect(container.textContent).toContain("No Instafy AI prompts left.");
-    expect(container.textContent).toContain(time);
-    await act(async () => root.render(<HeldQueue available />));
-    expect(container.textContent).not.toContain(time);
-    expect(container.textContent).not.toContain("No Instafy AI prompts left.");
-    expect(container.textContent).toContain("Choose Send now to retry.");
-    expect(container.querySelector<HTMLButtonElement>('[data-testid="chat-send-queue-send-now"]')?.disabled).toBe(false);
+  it("can recheck an unknown allowance without trying to send", async () => {
+    const checkAgain = vi.fn();
+    const props = buildProps({
+      chatSendQueueExpanded: true,
+      queueCanSendNow: true,
+      chatSendQueueDisplay: [{
+        id: "a", message: "Move it", targetHandles: [],
+        manualSend: { waitReason: "Message saved.", checkAgain },
+      }],
+    });
+    await act(async () => root.render(<ChatSendQueueSurface {...props} />));
+    expect(container.querySelector('[data-testid="chat-send-queue-send-now"]')).toBeNull();
+    const refresh = Array.from(container.querySelectorAll("button")).find(el => el.textContent === "Check again");
+    // A rapid second tap must not land on the newly enabled send control.
+    const edit = container.querySelector('[data-testid="chat-send-queue-steer"]');
+    expect(refresh?.parentElement).not.toBe(edit?.parentElement);
+    await act(async () => refresh?.click());
+    expect(checkAgain).toHaveBeenCalledOnce();
+    expect(props.onSendQueuedMessageNow).not.toHaveBeenCalled();
+  });
+
+  it("allows saving an edit while its explicit send waits", async () => {
+    const props = buildProps({
+      editingQueuedItem: { targetAgentHandles: ["octo"] }, inputValue: "A new detail", editingRetry: { waitReason: "Checking AI availability…" },
+    });
+    await act(async () => root.render(<ChatSendQueueSurface {...props} />));
+    expect(container.textContent).toContain("Checking AI availability");
+    expect(container.textContent).toContain("Save queue");
+    expect(container.textContent).not.toContain("Send now");
+    await act(async () => root.render(<ChatSendQueueSurface {...props} editingRetry={{ waitReason: null }} />));
+    expect(container.textContent).toContain("Send now");
+    expect(props.onSendEditedMessageNow).not.toHaveBeenCalled();
   });
 
   it("does not leave an empty queue trigger in the toolbar", async () => {
@@ -358,6 +395,7 @@ describe("a message queued behind a turn a person's Stop cut off", () => {
       .filter((item): item is ServerQueuedChatSendItem => Boolean(item));
     const presentation = useChatSendQueuePresentation({
       activeConversationControllerId: entry.conversationId,
+      heldMessageRetry: { waitReason: null },
       activeConversationRun: null,
       chatSendQueue,
       currentRuntime: null,

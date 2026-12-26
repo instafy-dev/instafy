@@ -89,6 +89,7 @@ function createOptions(overrides: Partial<HookOptions> = {}): HookOptions {
     activeConversationControllerId: "controller-conversation-1",
     activeConversationId: "conversation-local",
     chatHistoryLoading: false,
+    heldMessageReady: true,
     chatSendQueue: [],
     clearAcceptedDraft: vi.fn(),
     dispatchServerSendQueueEntryNow: vi.fn(async () => true),
@@ -803,6 +804,23 @@ describe("useChatSendQueueActions", () => {
     expect(options.submitMessage).not.toHaveBeenCalled();
   });
 
+  it("holds manual sends, including edits, before interrupting another reply", async () => {
+    const item = createLocalItem({ needsManualSend: true });
+    const options = createOptions({
+      chatSendQueue: [item], targetsOverlapActiveRuns: () => true, heldMessageReady: false,
+    });
+    const queue = await renderHook(options);
+    await act(async () => queue.current?.handleSendQueuedMessageNow(item.id));
+    const edit = await renderHook({
+      ...options, chatSendQueue: [], inputValue: item.message, editingQueuedItem: { item, targetAgentHandles: ["octo"] },
+    });
+    await act(async () => edit.current?.handleSendEditedMessageNow());
+    expect(options.interruptConversationRuns).not.toHaveBeenCalled();
+    expect(options.submitMessage).not.toHaveBeenCalled();
+    expect(options.setChatSendQueue).not.toHaveBeenCalled();
+    expect(options.clearAcceptedDraft).not.toHaveBeenCalled();
+  });
+
   it("keeps a refused message in its own queue across reload and sends only on request", async () => {
     const keys = chatSendQueueKeys("project-1", "chat-a", "server-a", "user-1");
     const item = createLocalItem({ message: "Move it  left", editorState: "rich", clientMessageId: "edited-1" });
@@ -823,7 +841,9 @@ describe("useChatSendQueueActions", () => {
     expect(readChatSendQueue(keys[0])).toMatchObject([{ ...item, needsManualSend: true }]);
     await act(async () => root.render(<Panel key="reopened" />));
     expect(submit).toHaveBeenCalledTimes(1);
-    await act(async () => actions.handleSendQueuedMessageNow(item.id));
+    await act(async () => {
+      await Promise.all([actions.handleSendQueuedMessageNow(item.id), actions.handleSendQueuedMessageNow(item.id)]);
+    });
     expect(submit).toHaveBeenCalledTimes(2);
     for (const [message] of submit.mock.calls) {
       expect(message).toMatchObject({ message: item.message, editorState: "rich", clientMessageId: "edited-1", targetAgentHandles: ["octo"] });
