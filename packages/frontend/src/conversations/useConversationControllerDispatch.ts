@@ -27,6 +27,7 @@ import {
 } from "./groupParticipation";
 import type { ConversationState } from "./conversationState";
 import type {
+  SubmitConversationOptions,
   SubmitConversationRuntimeOverride,
   UseConversationSubmitFlowArgs,
 } from "./conversationSubmitTypes";
@@ -343,6 +344,7 @@ export function useConversationControllerDispatch({
         callerReportsErrors?: boolean;
         /** The chat gate explains a refused prompt while the composer restores its draft. */
         recoverManagedAiDraft?: boolean;
+        runtimeRecovery?: SubmitConversationOptions["runtimeRecovery"];
       },
     ) => {
       const projectId = resolveProjectId();
@@ -383,6 +385,7 @@ export function useConversationControllerDispatch({
       const budget = createControllerRequestBudget(
         STALE_DISPATCHING_SEND_TIMEOUT_MS, unconfirmed, delivered.signal,
       );
+      let messageAttempted = false;
       const dispatchToken = sendShowsTypingWhileDispatching(metadata, intent) ? generateUUID() : null;
       if (dispatchToken) {
         beginConversationDispatch?.(conversation.localId, dispatchToken);
@@ -405,7 +408,14 @@ export function useConversationControllerDispatch({
           const isCloudProvider = provider === "instafy-cloud" || provider === "instafy_cloud";
           const canEnsure = isCloudProvider || preferredEntry?.isLocal === false;
 
-          if (canEnsure && !runtimeEntryIsReady(preferredEntry)) {
+          // Preflight may already have started the picked machine for this
+          // send, even before a mention confirmation. Compare the actual target.
+          const needsStart = canEnsure && !runtimeEntryIsReady(preferredEntry);
+          const recovery = requirements?.runtimeRecovery;
+          const requested = needsStart && recovery?.projectId === projectId && recovery.userId === currentUserId
+            ? await budget.wait(() => recovery.requested)
+            : null;
+          if (needsStart && requested !== runtimeId) {
             await budget.wait(() => ensureRuntime({
               projectId,
               signal: budget.signal,
@@ -452,20 +462,23 @@ export function useConversationControllerDispatch({
           projectId, controllerId, currentUserId, resolveClientMessageIdFromMetadata(metadata), prompt,
           () => delivered.abort(),
         );
-        const response = await budget.wait(() => sendControllerConversationMessage({
-          conversationId: controllerId,
-          signal: budget.signal,
-          projectId,
-          expectedUserId: currentUserId,
-          promptText: prompt,
-          intent,
-          metadata: dispatchMetadata,
-          idleTtlSeconds: runtimeIdleTtlSeconds,
-          runtimeId,
-          runtimeDisplayName,
-          preferRuntime,
-          expectedLaneIdle,
-        })).catch(async (error: unknown): ReturnType<typeof sendControllerConversationMessage> => {
+        const response = await budget.wait(() => {
+          messageAttempted = true;
+          return sendControllerConversationMessage({
+            conversationId: controllerId,
+            signal: budget.signal,
+            projectId,
+            expectedUserId: currentUserId,
+            promptText: prompt,
+            intent,
+            metadata: dispatchMetadata,
+            idleTtlSeconds: runtimeIdleTtlSeconds,
+            runtimeId,
+            runtimeDisplayName,
+            preferRuntime,
+            expectedLaneIdle,
+          });
+        }).catch(async (error: unknown): ReturnType<typeof sendControllerConversationMessage> => {
           if (!delivery || (error instanceof ControllerApiError && error.status < 500)) throw error;
           const sent = await delivery.check();
           if (sent?.runId) return { runId: sent.runId, status: "queued" };
@@ -509,6 +522,13 @@ export function useConversationControllerDispatch({
           jobIds: resolveIds(response.jobIds, response.jobId),
         };
       } catch (error) {
+        // A slow machine lookup or new chat can use up the deadline before
+        // the message ever leaves. Only then is it safe to offer the draft again.
+        if (requirements?.recoverManagedAiDraft && !messageAttempted && budget.signal.aborted) {
+          const errorMessage = "Message not sent. Setup took too long. Try again.";
+          showStatus(errorMessage, "error", 5000);
+          return { ok: false, errorMessage, notSubmitted: true };
+        }
         // A turn engine's refusal shows its engine's sentence, never the
         // controller's raw text, which can name the plumbing
         // (docs/Local-Engine-Turns.md 5.5, 11.6).

@@ -29,6 +29,8 @@ import { resolveHostedMachineToStart } from "./startRuntimeDecisions";
 import type { ShowStatusFn } from "./types";
 
 export interface EnsureHostedRuntimeOptions {
+  /** Reports the named start after its last attempt, before the status refresh. Does not imply success. */
+  onStartSettled?: (runtimeId: string) => void;
   /** Request a machine even when a hosted runtime row already looks like it is starting. */
   force?: boolean;
   /**
@@ -183,7 +185,7 @@ export function useHostedRuntimeEnsure({
   }, [resolveEffectiveProjectId]);
 
   const performHostedRuntimeEnsure = useCallback(async (
-    options?: Pick<EnsureHostedRuntimeOptions, "replaceStalledLaunch" | "insteadOf">,
+    options?: Pick<EnsureHostedRuntimeOptions, "replaceStalledLaunch" | "insteadOf" | "onStartSettled">,
     /** The list the request just read, when it read one. */
     statuses?: readonly ControllerRuntimeStatusEntry[],
   ) => {
@@ -278,6 +280,10 @@ export function useHostedRuntimeEnsure({
           error: error instanceof Error ? error.message : String(error),
         });
         result = await ensureWithTimeout();
+      } finally {
+        // Dispatch can reconnect a stopped machine at the default size. Let
+        // the start with the chosen size settle before handing off the prompt.
+        if (machine?.runtimeId) options?.onStartSettled?.(machine.runtimeId);
       }
       if (!result) {
         showStatus("Couldn't start a hosted machine.", "error", 4000);
@@ -369,6 +375,7 @@ export function useHostedRuntimeEnsure({
     const launchOptions = {
       replaceStalledLaunch: options?.replaceStalledLaunch === true,
       insteadOf: options?.insteadOf,
+      onStartSettled: options?.onStartSettled,
     };
     const effectiveProjectId = resolveEffectiveProjectId();
     // A new request starts with no recorded limit; only a launch that fails

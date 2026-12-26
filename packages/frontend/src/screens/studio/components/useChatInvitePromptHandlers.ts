@@ -19,6 +19,7 @@ export type PendingConversationInvitePrompt = {
   /** That of a message that waited to go out (chatSendQueueStorage.ts queuedItemSentAs). */
   clientMessageId?: string;
   onAllowanceRefused?: ChatSubmitDispatchPayload["onAllowanceRefused"];
+  runtimeRecovery?: ChatSubmitDispatchPayload["runtimeRecovery"];
   preserveComposer?: boolean;
   onInviteSent?: () => void;
   targetAgentHandles?: ChatSubmitDispatchPayload["targetAgentHandles"];
@@ -68,6 +69,7 @@ export function useChatInvitePromptHandlers({
       expectedLaneIdle: prompt.expectedLaneIdle,
       clientMessageId: prompt.clientMessageId,
       onAllowanceRefused: prompt.onAllowanceRefused,
+      runtimeRecovery: prompt.runtimeRecovery,
       preserveComposer: prompt.preserveComposer,
       targetAgentHandles: prompt.targetAgentHandles,
     });

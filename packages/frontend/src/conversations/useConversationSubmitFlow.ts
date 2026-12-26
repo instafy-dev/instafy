@@ -1008,7 +1008,9 @@ export function useConversationSubmitFlow({
           sourceConversation,
           terminalRequest ? "terminal_command" : undefined,
           options?.expectedLaneIdle ?? false,
-          recoverable ? { recoverManagedAiDraft: true } : undefined,
+          recoverable || options?.runtimeRecovery
+            ? { recoverManagedAiDraft: Boolean(recoverable), runtimeRecovery: options?.runtimeRecovery }
+            : undefined,
         );
         if (!dispatched.ok && submittedMetadata.agentReview) {
           const message = dispatched.errorMessage || "Couldn’t send this request. Check your connection and try again.";

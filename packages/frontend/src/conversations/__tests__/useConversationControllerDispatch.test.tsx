@@ -253,6 +253,101 @@ describe("useConversationControllerDispatch write expectations", () => {
     }
   });
 
+  async function pickStoppedMachine() {
+    const picked: ControllerRuntimeStatusEntry = {
+      runtimeId: "hosted", provider: "instafy-cloud", status: "stopped", health: "offline",
+      idleTtlSeconds: 300, isLocal: false, isPreferred: true,
+    };
+    await act(async () => {
+      root.render(<HookHarness
+        machines={{ preferredRuntimeId: picked.runtimeId, runtimeStatuses: [picked],
+          effectiveRuntimeId: picked.runtimeId, effectiveRuntimeSource: "preference" }}
+        onReady={(value) => (api = value)}
+      />);
+    });
+    ensureRuntimeMock.mockClear();
+    return picked;
+  }
+
+  it("waits for the start requested by this send and only reuses it for the same pick", async () => {
+    const picked = await pickStoppedMachine();
+    let started!: (id: string) => void;
+    const recovery = {
+      projectId: PROJECT_ID,
+      userId: "user-1",
+      requested: new Promise<string | null>(resolve => { started = resolve; }),
+    };
+    const send = (runtimeRecovery: typeof recovery) => api!.sendPromptToController(
+      "conversation-local", "hello", null, undefined, undefined, undefined, false, { runtimeRecovery },
+    );
+    const waiting = send(recovery);
+    await Promise.resolve();
+    expect(ensureRuntimeMock).not.toHaveBeenCalled();
+    expect(sendMessageMock).not.toHaveBeenCalled();
+    started(picked.runtimeId);
+    expect(await waiting).toMatchObject({ ok: true });
+    expect(sendMessageMock).toHaveBeenCalledTimes(1);
+    expect(sendMessageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ runtimeId: picked.runtimeId, preferRuntime: true }),
+    );
+    expect(ensureRuntimeMock).not.toHaveBeenCalled();
+
+    for (const other of [
+      { projectId: "other-project" },
+      { userId: "other-account" },
+      { requested: Promise.resolve("different") },
+      { requested: Promise.resolve(null) },
+    ]) {
+      ensureRuntimeMock.mockClear();
+      await send({ ...recovery, ...other });
+      expect(ensureRuntimeMock).toHaveBeenCalledTimes(1);
+    }
+    // A previous attempt never suppresses a new send.
+    ensureRuntimeMock.mockClear();
+    sendMessageMock.mockClear();
+    await dispatch(null);
+    expect(ensureRuntimeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["start", "new chat", "confirmation"])(
+    "keeps a held message only for a timeout before the message request (%s)",
+    async (stage) => {
+      const picked = await pickStoppedMachine();
+      vi.useFakeTimers();
+      try {
+        let finish!: (id: string) => void;
+        const requested = new Promise<string>(resolve => { finish = resolve; });
+        if (stage === "new chat") createBlankMock.mockReturnValueOnce(new Promise(() => {}));
+        if (stage === "confirmation") sendMessageMock.mockReturnValueOnce(new Promise(() => {}));
+        const pending = api!.sendPromptToController(
+          "conversation-local", "hello", null, undefined,
+          stage === "new chat" ? { ...buildConversation(), controllerId: null } : undefined,
+          undefined, false, {
+            recoverManagedAiDraft: true,
+            runtimeRecovery: { projectId: PROJECT_ID, userId: "user-1", requested },
+          },
+        );
+        await vi.advanceTimersByTimeAsync(STALE_DISPATCHING_SEND_TIMEOUT_MS - 1000);
+        if (stage !== "start") finish(picked.runtimeId);
+        await vi.advanceTimersByTimeAsync(1000);
+        if (stage === "confirmation") {
+          expect(await pending).toEqual({ ok: false, errorMessage: expect.stringContaining("confirm delivery") });
+          expect(sendMessageMock).toHaveBeenCalledTimes(1);
+        } else {
+          expect(await pending).toMatchObject({ ok: false, notSubmitted: true });
+          if (stage === "new chat") expect(createBlankMock).toHaveBeenCalledTimes(1);
+          finish(picked.runtimeId);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(sendMessageMock).not.toHaveBeenCalled();
+          expect(showStatusMock).toHaveBeenCalledWith(expect.stringContaining("Message not sent"), "error", 5000);
+        }
+        expect(ensureRuntimeMock).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("reports the runs and jobs the controller started for the prompt", async () => {
     sendMessageMock.mockResolvedValue({
       runId: "run-1",
