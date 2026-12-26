@@ -12,8 +12,8 @@ ARG PNPM_VERSION=11.29.1
 # npm (through 12.0.2) vendors vulnerable brace-expansion, ip-address, and tar
 # versions. Replace every vendored copy with exact fixed tarballs whose
 # checksums are committed here until npm ships the fixes itself.
-# tar stays on 7.x: npm cannot pack or install with tar 8, so the advisories only
-# tar 8 fixes are dated exceptions in docker/image-scan-exceptions.yaml.
+# tar stays on 7.x, because npm cannot pack or install with tar 8. Advisories that
+# need tar 8 are dated exceptions in docker/image-scan-exceptions.yaml.
 ARG NPM_TAR_VERSION=7.5.24
 ARG NPM_TAR_SHA256=c6720e7bb10839d1bc01261741b12ec0e5f46d16f15f5e5691ce6bae561d85f6
 ARG BRACE_EXPANSION_VERSION=5.0.12

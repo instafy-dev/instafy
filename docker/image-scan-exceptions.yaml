@@ -25,8 +25,8 @@
 
 vulnerabilities:
   # tar 7.5.24, the copy npm carries inside itself: under usr/local/lib in the
-  # base runtime image, under usr/lib in the webdev one. npm calls the streams of
-  # tar 7, which tar 8 no longer has: with tar 8 in its place, npm pack, install
+  # base runtime image, under usr/lib in the webdev one. npm relies on tar 7's
+  # streams, which tar 8 no longer has: with tar 8 in its place, npm pack, install
   # and ci fail. These entries can go once an npm release ships tar 8.
   - id: CVE-2026-140118
     paths:
