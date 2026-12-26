@@ -402,12 +402,11 @@ export function useConversationControllerSync({
         }
       });
 
-      const attachableByLocalId = new Map<string, ConversationState>();
+      const unlinkedByLocalId = new Map<string, ConversationState>();
       latestState.conversations.forEach((conversation) => {
-        if (!isAttachableConversation(conversation)) {
-          return;
+        if (!conversation.controllerId) {
+          unlinkedByLocalId.set(conversation.localId, conversation);
         }
-        attachableByLocalId.set(conversation.localId, conversation);
       });
       const activeLocalConversation =
         latestState.conversations.find(
@@ -556,8 +555,10 @@ export function useConversationControllerSync({
         const desiredLocalId = localIdFromMetadata ?? controllerId;
         const lookedUp = lookups.some((lookup) => lookup.controllerId === controllerId);
         const findAttachableMatch = (): ConversationState | null => {
-          const candidate = attachableByLocalId.get(desiredLocalId) ?? null;
-          if (candidate) {
+          // The chat made for one here, even with its first message still on its
+          // way. That message is for no chat this one was before it was lost.
+          const candidate = unlinkedByLocalId.get(desiredLocalId);
+          if (candidate && (isAttachableConversation(candidate) || candidate.unavailableControllerId !== controllerId)) {
             return candidate;
           }
           // The rest guesses which blank chat here this one is. An automation's
@@ -566,31 +567,21 @@ export function useConversationControllerSync({
           if (localIdFromMetadata || lookedUp || !isOrdinaryRootChat(remote)) {
             return null;
           }
-          if (
-            activeLocalConversation &&
-            attachableByLocalId.has(activeLocalConversation.localId)
-          ) {
-            if (!titleFromMetadata || activeLocalConversation.title === titleFromMetadata) {
-              return activeLocalConversation;
-            }
-          }
-          if (titleFromMetadata) {
-            for (const conversation of attachableByLocalId.values()) {
-              if (conversation.title === titleFromMetadata) {
-                return conversation;
-              }
-            }
-          }
-          if (attachableByLocalId.size === 1) {
-            return attachableByLocalId.values().next().value ?? null;
-          }
-          return null;
+          // Never one with words in it, or one that other people would then see:
+          // what this person writes there is meant for no other chat.
+          const blank = [...unlinkedByLocalId.values()].filter((conversation) =>
+            isEmptyConversationPlaceholder(conversation) && conversation.visibility === visibility);
+          return blank.find((conversation) => conversation.localId === latestState.activeId &&
+              (!titleFromMetadata || conversation.title === titleFromMetadata)) ??
+            blank.find((conversation) => conversation.title === titleFromMetadata) ??
+            (blank.length === 1 ? blank[0] : null);
         };
 
         // One that seemed to be gone, and was looked up and found, goes back
         // to the chat it was, along with what the person was writing in it.
         const foundAgain = lookedUp
-          ? [...attachableByLocalId.values()].find((chat) => chat.unavailableControllerId === controllerId)
+          ? [...unlinkedByLocalId.values()].find((chat) =>
+              chat.unavailableControllerId === controllerId && isAttachableConversation(chat))
           : undefined;
         const match = createdByIsSelf ? findAttachableMatch() : null;
         // A replacement created from here names both its local ID and who
@@ -601,7 +592,7 @@ export function useConversationControllerSync({
         if (existingAttachable && !existingAttachable.controllerId) {
           // Dispatch updates React after this batch. Consume the snapshot's
           // placeholder now so another remote row cannot bind to it as well.
-          attachableByLocalId.delete(existingAttachable.localId);
+          unlinkedByLocalId.delete(existingAttachable.localId);
           dispatch({ type: "SET_CONTROLLER", id: existingAttachable.localId, controllerId });
           syncExistingConversationFromRemote(existingAttachable);
 
@@ -706,7 +697,7 @@ export function useConversationControllerSync({
           candidateLocalId !== activeLocalConversation.localId
         ) {
           dispatch({ type: "SELECT", id: candidateLocalId });
-          if (attachableByLocalId.has(activeLocalConversation.localId)) {
+          if (unlinkedByLocalId.has(activeLocalConversation.localId)) {
             dispatch({ type: "CLOSE", id: activeLocalConversation.localId });
           }
         }

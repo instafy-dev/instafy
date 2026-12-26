@@ -501,12 +501,24 @@ export function conversationsReducer(
       return cloneConversationsState(action.state);
     }
     case "CREATE": {
-      const conversations = [...state.conversations, action.conversation];
+      const added = action.conversation;
       const shouldSelect = action.select || state.activeId === null;
+      // The page hears of a chat it asked for twice, in the answer and in the
+      // live event, and either can come first. What the chat has by then stays.
+      const here = state.conversations.find((conversation) =>
+        conversation.localId === added.localId && conversation.controllerId === added.controllerId);
+      const conversations = here
+        ? state.conversations.map((conversation) => conversation === here ? {
+            ...here,
+            title: here.title === NEW_CHAT_TITLE ? added.title : here.title,
+            messages: mergeAndSortMessages([...here.messages, ...added.messages]),
+            unreadCount: shouldSelect ? 0 : here.unreadCount,
+          } : conversation)
+        : [...state.conversations, added];
       return {
         projectKey: state.projectKey,
         conversations,
-        activeId: shouldSelect ? action.conversation.localId : state.activeId,
+        activeId: shouldSelect ? added.localId : state.activeId,
         sequence: Math.max(state.sequence, conversations.length + 1),
         runMap: state.runMap,
       };
