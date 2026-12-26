@@ -33,7 +33,7 @@ pub(crate) struct Assignment {
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Binding {
+pub(crate) struct Binding {
     project_id: Uuid,
     conversation_id: Uuid,
     run_id: Uuid,
@@ -98,7 +98,7 @@ fn valid_input(a: &Assignment) -> bool {
 /// claim and leasing runtime. The caller still pins the run and its Git save.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct SingleSubmission {
+pub(crate) struct SingleSubmission<B = Binding> {
     report_id: Uuid,
     route_id: Uuid,
     reporter_id: Uuid,
@@ -106,11 +106,95 @@ pub(crate) struct SingleSubmission {
     automation_id: Uuid,
     credential_id: Uuid,
     one_submission_sha256: String,
-    binding: Binding,
+    binding: B,
     checkpoint: String,
     private_base: String,
     saved_revision: String,
     proposal_path: String,
+}
+
+/// Only dispatch-time identifiers are accepted here. The runtime can acquire
+/// its workspace lease and register a different writer after dispatch.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Dispatch {
+    project_id: Uuid,
+    conversation_id: Uuid,
+    run_id: Uuid,
+    job_id: Uuid,
+}
+
+pub(crate) async fn resolve_save(
+    pool: &PgPool,
+    input: SingleSubmission<Dispatch>,
+) -> Option<(Uuid, Uuid)> {
+    verified_save(pool, input).await.ok()
+}
+
+async fn verified_save(
+    pool: &PgPool,
+    input: SingleSubmission<Dispatch>,
+) -> anyhow::Result<(Uuid, Uuid)> {
+    let mut client = pool.get().await?;
+    let tx = client.transaction().await?;
+    prepare(&tx).await?;
+    tx.batch_execute("set transaction isolation level serializable")
+        .await?;
+    let b = input.binding;
+    // Discover the writer from controller-issued grants, never the job's
+    // artifact. query_one refuses ambiguous pairs, even if a candidate is
+    // locked or only one would agree with the artifact. A renewed grant for
+    // the same pair does not make it ambiguous.
+    let row = tx.query_one(
+        "select distinct w.id, g.origin_id, a.status
+           from agent_jobs j
+           join workspace_leases w on w.project_id=j.project_id and w.runtime_id=j.leased_by_runtime_id
+           join origin_access_grants g on g.lease_id=w.id and g.project_id=j.project_id and g.user_id=w.user_id
+           join automations a on a.user_id=w.user_id and a.project_id=j.project_id and a.conversation_id=j.conversation_id
+          where j.id=$1 and j.run_id=$2 and j.project_id=$3 and j.conversation_id=$4
+            and w.user_id=$5 and a.id=$6
+            and w.status='released' and w.acquired_at>=j.leased_at
+            and w.released_at between w.acquired_at and j.completed_at and w.released_at<=w.expires_at
+            and w.metadata->>'source'='runtime-agent' and w.metadata->>'runtimeId'=w.runtime_id::text
+            and w.metadata->>'jobId'=j.id::text and w.metadata->>'runId'=j.run_id::text
+            and g.token_type='http' and 'fs.write'=any(g.scopes) and g.jti is not null
+            and not (coalesce(g.metadata,'{}'::jsonb) ? 'personalWrite')
+            and g.issued_at<=w.released_at and g.expires_at>w.acquired_at limit 2",
+        &[&b.job_id,&b.run_id,&b.project_id,&b.conversation_id,&input.owner_id,&input.automation_id],
+    ).await?;
+    let lease_id = row.try_get("id")?;
+    let origin_id = row.try_get("origin_id")?;
+    let phase = match row.try_get::<_, &str>("status")? {
+        "active" => Phase::Active,
+        "paused" => Phase::Paused,
+        _ => anyhow::bail!("inactive submission"),
+    };
+    let submission = SingleSubmission {
+        report_id: input.report_id,
+        route_id: input.route_id,
+        reporter_id: input.reporter_id,
+        owner_id: input.owner_id,
+        automation_id: input.automation_id,
+        credential_id: input.credential_id,
+        one_submission_sha256: input.one_submission_sha256,
+        binding: Binding {
+            project_id: b.project_id,
+            conversation_id: b.conversation_id,
+            job_id: b.job_id,
+            run_id: b.run_id,
+            lease_id,
+            origin_id,
+        },
+        checkpoint: input.checkpoint,
+        private_base: input.private_base,
+        saved_revision: input.saved_revision,
+        proposal_path: input.proposal_path,
+    };
+    let assignment = submission.resolve(&tx).await?;
+    let current = locked_assignment(&tx, &assignment, phase).await?;
+    tx.rollback().await?;
+    anyhow::ensure!(current, "unverified save");
+    Ok((lease_id, origin_id))
 }
 
 impl SingleSubmission {

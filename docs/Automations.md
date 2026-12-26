@@ -658,6 +658,23 @@ transaction as the completed assignment check. The result is valid only for
 that observation while the automation is active. It cannot authorize a
 write, extend a lease or verify a later paused handoff.
 
+#### Identify the writer of a completed save
+
+The runtime can acquire its workspace lease after dispatch. To identify the
+writer, verify the saved Git revision, its parent and the proposed change in
+a trusted mirror. Run `runtime-controller --resolve-support-save` in the
+same private controller environment. Supply the single-submission input
+above, omitting only `binding.leaseId` and `binding.originId`. Keep the job,
+run, conversation and project from the original controller dispatch.
+
+The controller requires exactly one released lease and origin pair with a
+write grant for that job attempt. Renewals for the same pair are allowed.
+It checks the stored claim, checkpoint and save against the current active
+or paused assignment before returning one line of JSON with `leaseId` and
+`originId`. A missing, ambiguous or stale match returns `null`. Stop on
+any error or missing match. This lookup leaves the assignment unchanged.
+Recheck the full binding in the appropriate phase before acting.
+
 #### Pause a completed single submission
 
 When the owner authorizes a pause for one completed version 1 submission,

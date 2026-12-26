@@ -43,6 +43,16 @@ pub(crate) async fn check_assignment() -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(crate) async fn resolve_save() -> anyhow::Result<()> {
+    let submission = input()?;
+    let pool = pool().await?;
+    let save = super::assignment::resolve_save(&pool, submission)
+        .await
+        .map(|(lease_id, origin_id)| serde_json::json!({"leaseId":lease_id, "originId":origin_id}));
+    println!("{}", serde_json::json!(save));
+    Ok(())
+}
+
 pub(crate) async fn check_submission() -> anyhow::Result<()> {
     let submission = input()?;
     let pool = pool().await?;

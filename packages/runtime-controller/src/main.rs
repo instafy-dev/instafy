@@ -240,6 +240,9 @@ async fn main() -> anyhow::Result<()> {
     if command.as_deref() == Some(std::ffi::OsStr::new("--pause-support-submission")) {
         return automations::command::pause_submission().await;
     }
+    if command.as_deref() == Some(std::ffi::OsStr::new("--resolve-support-save")) {
+        return automations::command::resolve_save().await;
+    }
     if command.as_deref() == Some(std::ffi::OsStr::new("--check-support-submission")) {
         return automations::command::check_submission().await;
     }
