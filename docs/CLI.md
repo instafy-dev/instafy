@@ -645,6 +645,13 @@ If the recorded port still serves this folder with different arguments, reopen i
 or give `--serve-cmd` to start a separate server. After a restart, the saved server name helps identify
 a Bind page. The default command still comes from the CLI.
 
+On Linux, `--start` checks the live command after a wake, even if the original session is gone.
+When local history is missing, it checks open previews with the same title and path before picking
+a new port. This also works for installed skill pack commands.
+For example, opening a map again with `uw host . --port {port}` can reuse the Node process
+started by `uw`. The installed pack entry, launcher on PATH, site folder and arguments must match.
+Keep using the command in the skill guide so the saved preview can start again on another machine.
+
 The server posts one card per preview in a turn. An open that gets back the card this machine already had for the
 preview posted none: it prints "Its card is already in the chat." and only what the site still needs (it doesn't
 answer, answers with an error, or Open can't start it again; with `--json`, the result's `"note"` says so), and exits
