@@ -183,19 +183,55 @@ pub(crate) fn installed_page_commands() -> Vec<String> {
         .collect()
 }
 
+fn command_owner<'a>(
+    program: &str,
+    packs: &'a [crate::skill_packs::InstalledPack],
+) -> Option<&'a crate::skill_packs::InstalledPack> {
+    let mut owners = packs
+        .iter()
+        .filter(|pack| commands_of(pack).any(|command| command == program));
+    let pack = owners.next()?;
+    owners.next().is_none().then_some(pack)
+}
+
+/// Opening a listening port records the child of a managed pack shim: `node <absolute entry>`.
+/// Resolve only an exact, unambiguous installed bin. Keep the saved launch command intact.
+fn pack_page_command<'a>(
+    server: &[&'a str],
+    packs: &'a [crate::skill_packs::InstalledPack],
+) -> Option<&'a str> {
+    let target = match server {
+        ["node", script] if script.starts_with('/') => *script,
+        ["node", ..] => return None,
+        _ => return server.first().copied(),
+    };
+    // A lease from the runtime image can reach a machine with a different install directory.
+    let image_entry = target
+        .strip_prefix(crate::skill_packs::IMAGE_SKILL_PACKS_DIR)
+        .and_then(|path| path.strip_prefix('/'))
+        .and_then(|path| path.split_once('/'));
+    let mut names = packs.iter().flat_map(|pack| {
+        pack.bin.iter().filter_map(move |bin| {
+            (image_entry == Some((pack.name.as_str(), bin.entry.as_str()))
+                || pack.dir.join(&bin.entry).to_str() == Some(target))
+            .then_some(bin.name.as_str())
+        })
+    });
+    let name = names.next()?;
+    if names.next().is_some() {
+        return None;
+    }
+    command_owner(name, packs)?;
+    Some(name)
+}
+
 /// Only name a guide when one pack owns this command and its workspace guide is enabled.
 fn pack_page_guide(
     workspace_dir: &Path,
     program: &str,
     packs: &[crate::skill_packs::InstalledPack],
 ) -> Option<String> {
-    let mut owners = packs
-        .iter()
-        .filter(|pack| commands_of(pack).any(|command| command == program));
-    let pack = owners.next()?;
-    if owners.next().is_some() {
-        return None;
-    }
+    let pack = command_owner(program, packs)?;
     let skill = super::workspace_memory_io::enabled_skill(workspace_dir, &pack.name)?;
     // A user import can take over the same folder. Link only this pack's exact managed guide.
     let expected = super::runtime_pack_files::space_skill(pack)?;
@@ -571,8 +607,9 @@ fn is_page_server(server: &[&str], page_commands: &[String]) -> bool {
         ["instafy", "bind", ..] => true,
         ["instafy-bind" | "instafy-bind.mjs", "serve"] => true,
         ["node", bin] if packaged_bind_bin(bin) => true,
-        [program, ..] => !program.is_empty() && page_commands.iter().any(|name| name == program),
-        [] => false,
+        _ => pack_page_command(server, crate::skill_packs::installed_packs()).is_some_and(
+            |program| !program.is_empty() && page_commands.iter().any(|name| name == program),
+        ),
     }
 }
 
@@ -627,11 +664,8 @@ fn page_guide(workspace_dir: &Path, page: &RecordedPage) -> Option<String> {
         return (skill.entry_kind(file).ok()? == WorkspaceEntryKind::File)
             .then(|| format!("{}/{id}/SKILL.md", super::learn::SKILLS_ROOT_RELATIVE_PATH));
     }
-    pack_page_guide(
-        workspace_dir,
-        server.first()?,
-        crate::skill_packs::installed_packs(),
-    )
+    let packs = crate::skill_packs::installed_packs();
+    pack_page_guide(workspace_dir, pack_page_command(&server, packs)?, packs)
 }
 
 fn entry_folder(entry: &JsonValue) -> Option<String> {
@@ -2782,6 +2816,100 @@ mod tests {
         check_owner();
         std::fs::remove_dir_all(&skill).unwrap();
         check_owner();
+    }
+
+    #[test]
+    fn a_pack_listener_must_name_one_installed_command() {
+        let root = tempfile::tempdir().unwrap();
+        let pack = crate::skill_packs::tests::pack_with_command(root.path(), "demo", "show");
+        let script = pack.dir.join("scripts/run.mjs");
+        let server = ["node", script.to_str().unwrap()];
+        let image = ["node", "/opt/instafy/skill-packs/demo/scripts/run.mjs"];
+        let packs = std::slice::from_ref(&pack);
+        assert_eq!(pack_page_command(&server, packs), Some("show"));
+        assert_eq!(pack_page_command(&image, packs), Some("show"));
+        for other in [
+            "scripts/run.mjs",
+            "/app/demo/scripts/run.mjs",
+            "/app/server.mjs",
+            "/tmp/opt/instafy/skill-packs/demo/scripts/run.mjs",
+            "/opt/instafy/skill-packs/other/scripts/run.mjs",
+            "/opt/instafy/skill-packs/demo/./scripts/run.mjs",
+            "/opt/instafy/skill-packs/demo/scripts/run.mjs.bak",
+        ] {
+            assert_eq!(pack_page_command(&["node", other], packs), None);
+        }
+        assert_ne!(
+            pack_page_command(&["python", server[1]], packs),
+            Some("show")
+        );
+        assert_eq!(
+            pack_page_command(&["node", server[1], "extra"], packs),
+            None
+        );
+        let conflict = crate::skill_packs::tests::pack_with_command(root.path(), "other", "show");
+        let conflicts = [pack.clone(), conflict];
+        let mut aliases = pack;
+        aliases.bin.push(crate::skill_packs::PackBin {
+            name: "another".into(),
+            entry: "scripts/run.mjs".into(),
+        });
+        for saved in [server, image] {
+            assert_eq!(pack_page_command(&saved, &[]), None);
+            assert_eq!(pack_page_command(&saved, &conflicts), None);
+            assert_eq!(
+                pack_page_command(&saved, std::slice::from_ref(&aliases)),
+                None
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the installed interactive-map pack"]
+    fn a_map_reopened_by_port_is_still_the_makers_page() {
+        let workspace = tempfile::tempdir().unwrap();
+        let ws = workspace.path();
+        let (maker, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let pack = crate::skill_packs::installed_packs()
+            .iter()
+            .find(|pack| pack.name == "interactive-map")
+            .unwrap();
+        let commands = installed_page_commands();
+        let folder = "sites/trip";
+        std::fs::create_dir_all(ws.join(folder)).unwrap();
+        crate::jobs::runtime_pack_files::keep_current(
+            ws,
+            std::slice::from_ref(pack),
+            Some((24, 0, 0)),
+        );
+        write_record(
+            ws,
+            vec![page(folder, "Trip", Some(&maker), &["uw", "host"])],
+        );
+        // The lease was recorded by the Linux image. A desktop runtime installs the same pack elsewhere.
+        let server = [
+            "node",
+            "/opt/instafy/skill-packs/interactive-map/scripts/uw.mjs",
+        ];
+        take_the_controllers_pages(
+            ws,
+            &leased_with(vec![page(folder, "Trip", Some(&maker), &server)]),
+        );
+        assert_eq!(
+            recorded_server(&read_record(ws).unwrap()["pages"][0]),
+            server
+        );
+        let held = HeldPages::of_turn_when(true, ws, Some(&other), &commands, None);
+        assert!(held.holds("sites/trip/index.html"));
+        let own = HeldPages::of_turn_when(true, ws, Some(&maker), &commands, None);
+        assert!(!own.holds("sites/trip/index.html"));
+        let lines = space_pages_lines(ws, Some(&maker), &commands);
+        assert!(lines.contains("sites/trip/`: made in this chat"), "{lines}");
+        assert!(
+            lines.contains(".agents/skills/interactive-map/SKILL.md"),
+            "{lines}"
+        );
+        assert!(!lines.contains("uw.mjs"));
     }
 
     #[test]

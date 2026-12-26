@@ -632,7 +632,7 @@ describe("instafy preview open --start picks the site's port, and close stops th
    * preview is open is refused (409 port_in_use, naming that card), unless it replaces it, and a preview posts one card
    * in a turn (`cards`: the cards posted).
    */
-  async function space(shared: { home?: string; titles?: boolean } = {}) {
+  async function space(shared: { home?: string; titles?: boolean; listed?: unknown[] } = {}) {
     const ws = workspace();
     fs.writeFileSync(path.join(ws.root, "site", "site.mjs"), SITE);
     const bodies: Array<Record<string, unknown>> = [];
@@ -669,7 +669,7 @@ describe("instafy preview open --start picks the site's port, and close stops th
             restartable: true,
           });
         }
-        if (req.method === "GET" && req.url === base) return json(200, []);
+        if (req.method === "GET" && req.url === base) return json(200, shared.listed ?? []);
         if (req.url?.endsWith("/close")) {
           res.writeHead(204);
           return res.end();
@@ -795,6 +795,41 @@ describe("instafy preview open --start picks the site's port, and close stops th
     expect(again.startedPid).toBeNull();
     expect(s.state().previews[0]).toMatchObject({ startedPid: first.startedPid, startedCommand: entry!["startedCommand"] });
   }, 60000);
+
+  it("keeps a woken site and the ability to close it when the wake has no original start command", async () => {
+    const s = await space({ titles: true });
+    const serveCmd = `${node} site.mjs {port} lisbon`;
+    const first = await s.open({ serveCmd, title: "Lisbon" });
+    const state = s.state();
+    delete state.previews[0]!["start"];
+    fs.writeFileSync(path.join(s.home, ".instafy", "cli-preview-state.json"), JSON.stringify(state));
+    const argv = [process.execPath, "site.mjs", String(first.port), "lisbon"];
+    const procRoot = fakeProc(first.port, argv, path.join(s.ws.root, "site"));
+    fs.rmSync(path.join(procRoot, "301"), { recursive: true });
+    fs.renameSync(path.join(procRoot, "300"), path.join(procRoot, String(first.startedPid)));
+    const resumed = await s.open({ serveCmd, title: "New title", procRoot });
+    expect(resumed.port).toBe(first.port);
+    expect(resumed.title).toBe("Lisbon");
+    expect(resumed.startedPid).toBeNull();
+    expect(s.state().previews[0]).toMatchObject({
+      start: { argv: [process.execPath, "site.mjs", "{port}", "lisbon"], cwd: "site" },
+      startedPid: first.startedPid,
+    });
+    await s.close(resumed.previewId);
+    expect(await answers(first.port)).toBe(false);
+  }, 30000);
+
+  it.each(["path", "title", "command"])("leaves a listed preview with a different %s alone", async (difference) => {
+    const port = await listenOn(http.createServer((_req, res) => res.end("existing")));
+    const listed = [{ port, path: difference === "path" ? "/elsewhere" : "/", title: difference === "title" ? "Other" : "Map" }];
+    const s = await space({ listed });
+    const argv = [process.execPath, "site.mjs", String(port), difference === "command" ? "porto" : "lisbon"];
+    const procRoot = fakeProc(port, argv, path.join(s.ws.root, "site"));
+    const opened = await s.open({ serveCmd: `${node} site.mjs {port} lisbon`, title: "Map", procRoot });
+    expect(opened.port).not.toBe(port);
+    expect(s.bodies.map((body) => body["port"])).toEqual([opened.port]);
+    expect(await (await fetch(`http://127.0.0.1:${port}/`)).text()).toBe("existing");
+  }, 30000);
 
   it("gives every site its own port, and never shows one site on another's port", async () => {
     const s = await space();
@@ -951,6 +986,77 @@ describe("instafy preview open --start picks the site's port, and close stops th
     expect(fs.readFileSync(record, "utf8")).toBe(before);
     expect(await answers(second.port)).toBe(false);
   }, 60000);
+
+  it("recognizes the Node listener of an installed command after losing local preview state", async () => {
+    const port = await listenOn(http.createServer((_req, res) => res.end("page")));
+    const listed = [{ port, title: "Site preview", path: "/" }];
+    const s = await space({ titles: true, listed });
+    const cwd = path.join(s.ws.root, "site");
+    const root = tempDir("instafy packs ");
+    const dir = path.join(root, "tour");
+    const bin = path.join(root, ".bin");
+    const script = path.join(dir, "host.mjs");
+    const manifest = path.join(dir, ".instafy-pack.json");
+    const launcher = path.join(bin, "tour");
+    const shim = `#!/bin/sh\n# instafy:managed-pack-bin tour 1.0.0\nexec node '${script}' "$@"\n`;
+    fs.mkdirSync(dir);
+    fs.mkdirSync(bin);
+    fs.writeFileSync(script, "");
+    const pack = { schema: 1, name: "tour", version: "1.0.0", bin: { tour: "host.mjs" } };
+    fs.writeFileSync(manifest, JSON.stringify(pack));
+    fs.writeFileSync(launcher, shim, { mode: 0o755 });
+    const old = { PATH: process.env.PATH, INSTAFY_SKILL_PACKS_DIR: process.env.INSTAFY_SKILL_PACKS_DIR };
+    const args = ["host", ".", "--port", String(port)];
+    const live = ["node", script, ...args];
+    const open = (argv = live, working = cwd) =>
+      s.open({ port, cwd, serveCmd: "tour host . --port {port}", procRoot: fakeProc(port, argv, working) });
+    const refuse = async (argv = live, working = cwd) => {
+      expect((await failure(open(argv, working))).message).toMatch(/in use by another server/);
+    };
+    try {
+      process.env.INSTAFY_SKILL_PACKS_DIR = root;
+      process.env.PATH = bin + path.delimiter + old.PATH;
+      await refuse(live, workspace().root);
+      await refuse([...live, "--edit"]);
+      await refuse(["node", path.join(cwd, "host.mjs"), ...args]);
+      await refuse(["node", script, ...args.slice(0, -1), "1"]);
+      await refuse(["other", script, ...args]);
+      fs.writeFileSync(manifest, JSON.stringify({ ...pack, schema: 2 }));
+      await refuse();
+      fs.writeFileSync(manifest, JSON.stringify({ ...pack, bin: { tour: "different.mjs" } }));
+      await refuse();
+      fs.writeFileSync(manifest, JSON.stringify(pack));
+      const elsewhere = path.join(root, "elsewhere");
+      fs.renameSync(dir, elsewhere);
+      fs.symlinkSync(elsewhere, dir, "dir");
+      await refuse();
+      fs.unlinkSync(dir);
+      fs.renameSync(elsewhere, dir);
+      fs.writeFileSync(launcher, shim.replace("1.0.0", "0.9.0"));
+      await refuse();
+      fs.writeFileSync(launcher, shim);
+      fs.writeFileSync(path.join(cwd, "tour"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      process.env.PATH = "." + path.delimiter + process.env.PATH;
+      await refuse();
+      fs.unlinkSync(path.join(cwd, "tour"));
+      fs.mkdirSync(path.join(cwd, "tour"));
+      expect(s.bodies).toHaveLength(0);
+      const again = await open();
+      expect(again.startedPid).toBeNull();
+      expect(s.bodies[0]!["serve"]).toEqual({ argv: ["tour", ...args], cwd: "site" });
+      // A new HOME has only the controller's list. The original port need not be the preferred one.
+      fs.unlinkSync(path.join(s.home, ".instafy", "cli-preview-state.json"));
+      const listedOpen = await s.open({ cwd, serveCmd: "tour host . --port {port}", procRoot: fakeProc(port, live, cwd) });
+      expect(listedOpen.port).toBe(port);
+      expect(listedOpen.startedPid).toBeNull();
+      expect(s.cards()).toEqual(["card-1"]);
+    } finally {
+      for (const [name, value] of Object.entries(old)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  }, 30000);
 
   it("recognizes Bind in compact page records without inferring it from any Node script with the same name", async () => {
     const s = await space();
