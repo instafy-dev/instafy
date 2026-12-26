@@ -688,7 +688,10 @@ sending. See [Work from a saved version](Artifact-Context.md#work-from-a-saved-v
   This updates the current folder even when another machine saved the work
   being restored. A stopped machine stays stopped. The refresh preserves local
   edits. If it is blocked or cannot be confirmed, History distinguishes the
-  saved version from the folder update.
+  saved version from the folder update. If the origin reports success but
+  Studio cannot read the restore response, it checks saved versions and Unsaved
+  work again. It does not repeat the write or ask the machine to follow an
+  unconfirmed version.
   On a phone, reviewing a saved version or unsaved work replaces History with the
   same review sheet used in chat. Desktop reviews open in a workspace tab.
   A version is titled by what it did. A turn's save takes the person's request, as the chat

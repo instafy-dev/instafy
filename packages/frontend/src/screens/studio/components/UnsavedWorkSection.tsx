@@ -6,6 +6,7 @@ import { Text } from "../../../components/Text";
 import { LIST_ROW_SURFACE_BASE } from "../../../components/listRowStyles";
 import { DARK_DIVIDER_BORDER_CLASS } from "../../../theme/darkSurfaces";
 import { controllerClient, type OriginApplyFile, type WorkspaceRecoveryEntry } from "../../../sdk/instafy";
+import { WRITE_UNCONFIRMED_MESSAGE } from "../../../services/runtimeController/originErrors";
 import { decodeBase64 } from "../../../services/runtimeController/workspaceUtils";
 import type { WorkspaceGitReviewSource } from "../../../workspace/gitReviewTypes";
 import { markUnsavedWorkSeen, readUnsavedWorkSeen, unsavedWorkSeenKey } from "../../../workspace/unsavedWorkSeen";
@@ -80,9 +81,13 @@ function unsavedWorkMetaLine(entry: WorkspaceRecoveryEntry): string {
 
 /** Complete a History action with the origin's result and its specific feedback. */
 export type FinishHistorySave = (
-  result: { originId?: string | null; rev?: string | null; committed?: boolean | null },
+  result: "write_unconfirmed" | { originId?: string | null; rev?: string | null; committed?: boolean | null },
   message: HistoryNotice,
-) => void;
+) => Promise<void>;
+
+function recheckUnconfirmedSave(finishSave: FinishHistorySave) {
+  return finishSave("write_unconfirmed", { tone: "warning", text: WRITE_UNCONFIRMED_MESSAGE });
+}
 
 /**
  * Unsaved work kept on recovery refs. Hidden while empty or
@@ -304,12 +309,15 @@ export function UnsavedWorkSection({
             entries.map((item) => (item.ref === entry.ref ? { ...item, restoredRev: result.rev ?? item.rev } : item)),
           );
         }
-        finishSave(result, message);
+        await finishSave(result, message);
         void refresh({ force: true });
         return;
       }
       const error = result.error;
       switch (error.code) {
+        case "write_unconfirmed":
+          requestRowFocus(entry.ref);
+          return recheckUnconfirmedSave(finishSave);
         case "restore_conflict": {
           const paths = error.paths && error.paths.length > 0 ? error.paths : entry.paths;
           // Restore gives way to the per-file choices: say why, and focus the first.
@@ -509,6 +517,9 @@ export function UnsavedWorkSection({
         leaseConflictRetryDelayMs: LEASE_RETRY_DELAY_MS,
       });
       if (!saved.ok) {
+        if (saved.error.code === "write_unconfirmed") {
+          return recheckUnconfirmedSave(finishSave);
+        }
         if (originKind === "desktop" && saved.error.code === "head_moved") {
           // The folder's copy changed after the check.
           onNotice({ tone: "warning", text: restoreDirtyPathsCopy([path]) });
@@ -550,7 +561,7 @@ export function UnsavedWorkSection({
       }
       requestFocus({ kind: "path", ref: entry.ref, path });
       resolvePath(entry.ref, path, "use", saved.rev ?? head);
-      finishSave(saved, { tone: "success", text: savedPathVersionCopy(path) });
+      await finishSave(saved, { tone: "success", text: savedPathVersionCopy(path) });
     },
     [
       beginSave,

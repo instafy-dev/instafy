@@ -547,12 +547,22 @@ export function HistoryDrawer({
   const beginSave = useCallback((): FinishHistorySave => {
     const scope = historyScopeRef.current;
     const folder = liveFolder.current;
-    return (result, message) => {
+    return async (result, message) => {
       // The original space still gets its commit event if the drawer changed.
-      if (result.committed !== false) handleCommitted(result.rev ?? null);
+      if (result !== "write_unconfirmed" && result.committed !== false) handleCommitted(result.rev ?? null);
       if (!mountedRef.current || scope !== historyScopeRef.current) return;
       setNotice(message);
       setStatusRefreshKey((key) => key + 1);
+
+      if (result === "write_unconfirmed") {
+        // A restore may have saved a version and consumed its recovery entry.
+        // Recheck both lists without replaying it or guessing the new revision.
+        await Promise.all([
+          loadHistoryRef.current({ silent: true }),
+          refreshUnsavedWork({ projectId, originId, force: true }),
+        ]);
+        return;
+      }
 
       // Follow the new saved version, never the recovery ref or the old commit.
       if (!folder || folder !== liveFolder.current || !projectId || result.committed !== true ||
@@ -596,7 +606,7 @@ export function HistoryDrawer({
             ...(conflicted.length > 0 ? [conflictedOnComputerCopy(conflicted)] : []),
             ...keptOnComputerCopy(report?.rejectedPaths ?? []),
           ];
-          finishSave(result, {
+          await finishSave(result, {
             tone: leftOnComputer.length > 0 ? "warning" : result.committed === false ? "info" : "success",
             text: [revertSuccessCopy(result.committed), ...leftOnComputer].join(" "),
           });

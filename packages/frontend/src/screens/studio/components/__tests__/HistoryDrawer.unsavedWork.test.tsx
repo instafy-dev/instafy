@@ -426,6 +426,50 @@ describe("HistoryDrawer: Unsaved work", () => {
     expect(mocks.restoreRecovery).toHaveBeenCalledOnce();
   });
 
+  it.each(["consumed", "retained", "still pending"])(
+    "rechecks History and the %s entry after a lost Restore reply without replaying it", async outcome => {
+      mocks.runtime.mockReturnValue({ runtimeStatuses: [folder] });
+      mocks.restoreRecovery.mockResolvedValue({
+        ok: false, stage: "response", error: originError(200, "write_unconfirmed"),
+        originId: "origin-1", originMode: "hosted",
+      });
+      await render();
+      const history = historyPage();
+      const pending = outcome === "still pending";
+      if (!pending) history.entries.unshift({
+        ...history.entries[0]!, commit: NEW_HEAD, shortCommit: NEW_HEAD.slice(0, 8), subject: "Restore unsaved work",
+      });
+      mocks.fetchHistory.mockResolvedValue(history);
+      let loaded!: () => void;
+      mocks.fetchRecovery.mockReturnValueOnce(new Promise(resolve => {
+        loaded = () => resolve(list(outcome === "consumed" ? [] : [
+          recoveryEntry(RECOVERY, pending ? {} : { restoredRev: NEW_HEAD }),
+        ]));
+      }));
+      const onCommit = vi.fn();
+      window.addEventListener("instafy:workspace-commit", onCommit);
+      try {
+        await press(row(container, RECOVERY), "unsaved-work-restore");
+        expect(mocks.fetchRecovery).toHaveBeenCalledTimes(2);
+        // A second press while the entry is being rechecked must not repeat the write.
+        await press(row(container, RECOVERY), "unsaved-work-restore");
+        await act(async () => loaded());
+      } finally {
+        window.removeEventListener("instafy:workspace-commit", onCommit);
+      }
+      expect(mocks.restoreRecovery).toHaveBeenCalledOnce();
+      expect(mocks.revertPaths).not.toHaveBeenCalled();
+      expect(onCommit).not.toHaveBeenCalled();
+      expect(q(container, "history-status")?.textContent).toContain("Couldn't confirm the change.");
+      expect(mocks.fetchHistory).toHaveBeenCalledTimes(2);
+      expect(q(container, "source-control-history-summary")?.textContent).toContain(
+        pending ? "Update src/a.ts" : "Restore unsaved work",
+      );
+      expect(Boolean(q(container, "unsaved-work-restore"))).toBe(outcome !== "consumed");
+      expect(Boolean(q(container, "unsaved-work-restored"))).toBe(outcome === "retained");
+    },
+  );
+
   it.each([
     ["no eligible machine", [], restored],
     ["no change", [folder], { ...restored, committed: false }],
@@ -438,6 +482,23 @@ describe("HistoryDrawer: Unsaved work", () => {
     await press(row(container, RECOVERY), "unsaved-work-restore");
     expect(mocks.restoreRecovery).toHaveBeenCalledOnce();
     expect(mocks.revertPaths).not.toHaveBeenCalled();
+  });
+
+  it("ignores an unconfirmed Restore reply after switching origin", async () => {
+    let finish!: () => void;
+    mocks.restoreRecovery.mockReturnValueOnce(new Promise(resolve => {
+      finish = () => resolve({ ok: false, stage: "response", error: originError(200, "write_unconfirmed") });
+    }));
+    await render();
+    await press(row(container, RECOVERY), "unsaved-work-restore");
+    expect(mocks.restoreRecovery).toHaveBeenCalledOnce();
+    await render(versioning({ originId: "origin-2" }));
+    mocks.fetchHistory.mockClear();
+    mocks.fetchRecovery.mockClear();
+    await act(async () => finish());
+    expect(mocks.fetchHistory).not.toHaveBeenCalled();
+    expect(mocks.fetchRecovery).not.toHaveBeenCalled();
+    expect(q(container, "history-status")?.textContent ?? "").toBe("");
   });
 
   it.each(["worker", "lease", "lease before head_moved retry"])(
@@ -1093,6 +1154,22 @@ describe("HistoryDrawer: Unsaved work", () => {
       await press(row(container, RECOVERY), "unsaved-work-restore");
       await press(row(container, RECOVERY), "unsaved-work-path-use");
     }
+
+    it("rechecks a lost file save without assuming the choice was applied", async () => {
+      mocks.runtime.mockReturnValue({ runtimeStatuses: [folder] });
+      conflictOn(["src/a.ts"]);
+      readAnswers(null);
+      mocks.saveChanges.mockResolvedValue({
+        ok: false, stage: "sync", applied: true, appliedRev: null, error: originError(200, "write_unconfirmed"),
+        originId: "origin-1", originMode: "hosted",
+      });
+      await useVersion();
+      expect(mocks.saveChanges).toHaveBeenCalledOnce();
+      expect(mocks.revertPaths).not.toHaveBeenCalled();
+      expect(mocks.fetchHistory).toHaveBeenCalledTimes(2);
+      expect(q(container, "history-status")?.textContent).toContain("Couldn't confirm the change.");
+      expect(q(row(container, RECOVERY), "unsaved-work-path-use")).not.toBeNull();
+    });
 
     it("writes the file when the read carries no header", async () => {
       conflictOn(["src/a.ts"]);
