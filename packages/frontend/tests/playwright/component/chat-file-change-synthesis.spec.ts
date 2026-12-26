@@ -22,24 +22,35 @@ type Scenario = {
 async function mountFixture(page: Page, scenario: Scenario): Promise<void> {
   const deps = await resolveViteReactDependencies(page);
 
+  // Pass the scenario as data. The fixture modules stay identical across cases.
+  await page.addInitScript((data) => {
+    Object.assign(window, { __changeFixture: data });
+  }, {
+    ...scenario,
+    access: scenario.commitRange?.savedPaths ? { projectCapabilitiesResolved: true, canWriteProject: true } : null,
+    versioning: scenario.commitRange?.source === "git"
+      ? { mode: "stateless", originId: "origin" }
+      : { mode: "legacy", originId: null },
+  });
+
   const sdkStub = `
     export const controllerClient = {
       workspace: {
         git: {
           fetchDiff: async () => {
             await new Promise((r) => setTimeout(r, 50));
-            return { supported: true, path: "", commit: null, diff: ${JSON.stringify(scenario.diff)}, truncated: false, error: null };
+            return { supported: true, path: "", commit: null, diff: window.__changeFixture.diff, truncated: false, error: null };
           },
           revertPaths: async () => ({ ok: true, removed: [] }),
           fetchHistoryReview: async ({ commit }) => ({
             supported: true, commit, busy: false, error: null,
-            entries: ${JSON.stringify(scenario.commitRange?.savedPaths ?? [])}.map(path => ({ path, code: "M" })),
+            entries: (window.__changeFixture.commitRange?.savedPaths ?? []).map(path => ({ path, code: "M" })),
           }),
         },
         files: {
           read: async () => {
             window.__readCount = (window.__readCount ?? 0) + 1;
-            return { isText: true, contentText: ${JSON.stringify(scenario.fileContents)} };
+            return { isText: true, contentText: window.__changeFixture.fileContents };
           },
         },
       },
@@ -49,10 +60,7 @@ async function mountFixture(page: Page, scenario: Scenario): Promise<void> {
   const statusStub = `export function useStatus() { return { showStatus: () => {} }; }`;
   const tabsStub = `export function useWorkspaceTabs() { return { openPanelTab() {}, requestUrlPush() {}, openGitDiffTab() {} }; }`;
 
-  const versioning = scenario.commitRange?.source === "git"
-    ? { mode: "stateless", originId: "origin" }
-    : { mode: "legacy", originId: null };
-  const versioningStub = `export const useWorkspaceVersioningForProject = () => (${JSON.stringify(versioning)});`;
+  const versioningStub = `export const useWorkspaceVersioningForProject = () => window.__changeFixture.versioning;`;
 
   const main = `
     import "/src/styles/tailwind.css";
@@ -61,12 +69,12 @@ async function mountFixture(page: Page, scenario: Scenario): Promise<void> {
     import { ChatFileChangeList } from "/src/screens/studio/components/ChatFileChangeList.tsx";
     const React = ReactNS.default ?? ReactNS;
     const { createRoot } = ReactDomClientNS.default ?? ReactDomClientNS;
-    const files = ${JSON.stringify(scenario.paths ?? ["hello.txt"])}.map((path) => ({
+    const files = (window.__changeFixture.paths ?? ["hello.txt"]).map((path) => ({
       path, workspacePath: path, label: path,
-      changeType: ${JSON.stringify(scenario.changeType)}, lineRanges: [],
+      changeType: window.__changeFixture.changeType, lineRanges: [],
     }));
     createRoot(document.getElementById("root")).render(
-      React.createElement(ChatFileChangeList, { files, projectId: "p1", commitRange: ${JSON.stringify(scenario.commitRange ?? null)} }),
+      React.createElement(ChatFileChangeList, { files, projectId: "p1", commitRange: (window.__changeFixture.commitRange ?? null) }),
     );
     window.__mounted = true;`;
 
@@ -83,9 +91,8 @@ async function mountFixture(page: Page, scenario: Scenario): Promise<void> {
     </head><body><div id="root"></div></body></html>`;
 
   const js = (body: string) => ({ contentType: "application/javascript", body });
-  const access = scenario.commitRange?.savedPaths ? { projectCapabilitiesResolved: true, canWriteProject: true } : null;
   await page.route("**/src/projects/ProjectAccessProvider.tsx*", (route) =>
-    route.fulfill(js(`export const useOptionalProjectAccess = () => (${JSON.stringify(access)});`)),
+    route.fulfill(js(`export const useOptionalProjectAccess = () => window.__changeFixture.access;`)),
   );
   await page.route("**/src/lib/supabaseClient.ts*", (route) =>
     route.fulfill(js("export const hasSupabaseConfig = false; export const supabase = {};")),
