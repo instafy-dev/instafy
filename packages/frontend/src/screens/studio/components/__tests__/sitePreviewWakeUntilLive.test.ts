@@ -95,11 +95,12 @@ describe("wakeUntilLive", () => {
   it.each(["wake", "check"])("ends a stalled %s request at the original deadline and ignores its late answer", async phase => {
     vi.useFakeTimers();
     try {
-      const stalled = Promise.withResolvers<never>();
+      let rejectLate!: (error: Error) => void;
+      const stalled = new Promise<never>((_, reject) => { rejectLate = reject; });
       const wake = vi.fn<(signal?: AbortSignal) => Promise<{ state: "waking" }>>().mockImplementation(
-        () => phase === "wake" ? stalled.promise : Promise.resolve({ state: "waking" }),
+        () => phase === "wake" ? stalled : Promise.resolve({ state: "waking" }),
       );
-      const get = vi.fn<(signal?: AbortSignal) => Promise<ControllerSitePreview>>().mockReturnValue(stalled.promise);
+      const get = vi.fn<(signal?: AbortSignal) => Promise<ControllerSitePreview>>().mockReturnValue(stalled);
       const onPreview = vi.fn();
       const failed = vi.fn();
       const task = wakeUntilLive({ wake, get, onPreview }).catch(failed);
@@ -108,7 +109,7 @@ describe("wakeUntilLive", () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(failed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: "It's taking too long to start." }));
       expect((phase === "wake" ? wake : get).mock.calls[0][0]?.aborted).toBe(true);
-      stalled.reject(new TypeError("late response"));
+      rejectLate(new TypeError("late response"));
       await task;
       await vi.advanceTimersByTimeAsync(4_000);
       expect(wake).toHaveBeenCalledOnce();
