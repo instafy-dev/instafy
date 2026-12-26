@@ -1,5 +1,14 @@
 # @instafy/cli
 
+## 0.6.2
+
+### Patch Changes
+
+- a4836d3: Keep the original chats for up to 200 pages when opening a preview in a large space.
+  Let `preview open --start` reopen a Bind page first opened by port. Reuse its live server and card when the folder, command and page match.
+- ea17a7c: Reuse a running plugin preview when a new session opens the same site with the installed command. This keeps one map on one port even if the session has lost its local preview history.
+- 29b73c2: Let skills review a generated page against a known template, preserve local edits and recover an interrupted update.
+
 ## 0.6.1
 
 ### Patch Changes
