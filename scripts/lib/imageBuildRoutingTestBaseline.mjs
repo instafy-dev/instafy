@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 // Test-only inverse of the finite routing/builder delta; not runtime authority.
 const amd64Builder = "image=moby/buildkit@sha256:040d34121c27906c4ff9ac152a30d52bf2c5d328d3bb748916bb3d2743c02528";
@@ -184,9 +185,27 @@ export function withoutDockerHubMirror(file, source) {
   return source;
 }
 
-// Undo only the service checkout input before reconstructing the reviewed
-// mirror, cache and routing baselines. Runtime checkouts stay recursive.
+// Undo the exact installer and service checkout changes before reconstructing
+// the reviewed mirror, cache and routing baselines.
 export function withoutImageBuildDeltas(file, source) {
+  if (file === "publish-runtime-agent.yml") {
+    const script = readFileSync(new URL("../install-pinned-buildx.sh", import.meta.url), "utf8");
+    const inline = "      - name: Install pinned Buildx for imagetools\n        run: |\n" +
+      script.replace(/^(?=.)/gmu, "          ") + "\n";
+    const original = setupBuildx("") + "          driver: docker\n";
+    const local = original.replace("          version: v0.35.0\n", "");
+    assert.equal(source.split(inline + "      # Only imagetools").length, 2);
+    assert.equal(source.split(local).length, 2);
+    source = source.replace(inline, "").replace(local, original);
+  }
+  if (file === "publish-production-services.yml" || file === "publish-runtime-agent.yml") {
+    const install = "      - name: Install pinned Buildx\n        run: bash scripts/install-pinned-buildx.sh\n\n";
+    const original = setupBuildx(file === "publish-runtime-agent.yml" ? "        id: buildx\n" : "");
+    const local = original.replace("          version: v0.35.0\n", "");
+    assert.equal(source.split(install + "      # dockerd pulls").length, 2);
+    assert.equal(source.split(local + mirroredBuilder).length, 2);
+    source = source.replace(install, "").replace(local + mirroredBuilder, () => original + mirroredBuilder);
+  }
   if (file === "publish-production-services.yml") {
     const checkout = "          submodules: ${{ matrix.key == 'proxy' && 'recursive' || 'false' }}\n";
     assert.equal(source.split(checkout).length, 2);
