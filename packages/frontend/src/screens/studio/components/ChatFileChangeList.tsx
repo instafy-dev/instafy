@@ -3,6 +3,7 @@ import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useR
 import { Eye, NavArrowRight, OpenNewWindow, Page, Undo, WarningTriangle } from "iconoir-react";
 import { modelFormat } from "../../../ar/modelFile";
 import { Button, IconButton } from "../../../components/Button";
+import { StudioDialogBody } from "../../../components/aria/StudioDialogLayout";
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import { StudioConfirmDialog } from "../../../components/aria/StudioConfirmDialog";
 import { isChatSaveRevision, isExcludedFromSpaceHistoryPath } from "../../../conversations/conversationMessageUtils";
@@ -2267,9 +2268,15 @@ export function ChatFileChangeList({
             }
           }}
           dialogAriaLabelledBy={`${cardIdBase}-revert-title`}
-          modalClassName="p-5"
+          layout="editor"
+          gutter="responsive"
         >
-          <div data-testid="chat-file-change-revert-dialog" data-state={revertScope?.status ?? "checking"}>
+          <StudioDialogBody
+            scrollable
+            className="[overflow-wrap:anywhere]"
+            data-testid="chat-file-change-revert-dialog"
+            data-state={revertScope?.status ?? "checking"}
+          >
             <h2 id={`${cardIdBase}-revert-title`} className="text-lg font-semibold">
               Undo this change?
             </h2>
@@ -2325,7 +2332,7 @@ export function ChatFileChangeList({
                 </Button>
               )}
             </div>
-          </div>
+          </StudioDialogBody>
         </StudioDialogModal>
       ) : null}
     </div>
