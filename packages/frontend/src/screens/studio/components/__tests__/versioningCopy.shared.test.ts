@@ -206,6 +206,19 @@ describe("versioning copy shared across surfaces", () => {
     }
   });
 
+  it("names the conflicting files in both views without exposing server details", () => {
+    const paths = ["sites/room/viewer.js", "sites/room/viewer.js", "chair.glb", "notes.md"];
+    const expected = "Couldn't undo this without overwriting later edits to files including sites/room/viewer.js and chair.glb.";
+    for (const message of [historyRevertMessage, cardRevertMessage]) {
+      expect(message(409, "revert_conflict", { paths })).toBe(expected);
+      expect(message(409, "revert_conflict", { paths: [" ", "/tmp/private/file", "a\nb"] })).toBe(REVERT_CONFLICT_COPY);
+      const long = message(409, "revert_conflict", { paths: ["a".repeat(220) + "/viewer.js", "board.js"] });
+      expect(long.length).toBeLessThan(160);
+      expect(long).toContain("files including …");
+      expect(long).toContain("/viewer.js.");
+    }
+  });
+
   it("words a revert the same in History and on the chat card", () => {
     expect(describeRevertConfirm([])).toBe(REVERT_DIALOG.body);
     expect(describeChangeRevertOutcome({ ok: true, rev: "c".repeat(40) }).message).toBe(revertSuccessCopy(true));

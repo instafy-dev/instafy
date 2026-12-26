@@ -638,7 +638,7 @@ export function HistoryDrawer({
 
       {/* Outside the scrolling list, so a result stays in view of the row
           (or the Show more button) that caused it. */}
-      <div role="status" aria-live="polite" data-testid="history-status" className="shrink-0 px-5">
+      <div role="status" aria-live="polite" data-testid="history-status" className="max-h-[50%] shrink-0 overflow-y-auto px-5">
         {notice && !(workspaceIssue && [HISTORY_PROBE_ERROR_COPY, HISTORY_MORE_ERROR_COPY].includes(notice.text)) ? (
           <div key={notice.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1.5">
             <Text
@@ -646,7 +646,7 @@ export function HistoryDrawer({
               id={statusTextId}
               variant="body"
               tone="inherit"
-              className={NOTICE_TONE_CLASS[notice.tone]}
+              className={`min-w-0 [overflow-wrap:anywhere] ${NOTICE_TONE_CLASS[notice.tone]}`}
             >
               {notice.text}
             </Text>
