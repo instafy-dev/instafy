@@ -1130,13 +1130,15 @@ function WorkspaceFileReferenceChip({
   }, [clearTimer]);
 
   const handleClick = useCallback(() => {
+    // A tap can also fire mouseenter. Chat stays mounted behind the opened file.
+    clearTimer(hoverTimerRef);
     if (suppressNextClickRef.current) {
       suppressNextClickRef.current = false;
       return;
     }
     setPreviewOpen(false);
     onOpen(reference);
-  }, [onOpen, reference]);
+  }, [clearTimer, onOpen, reference]);
 
   const openActionMenu = useCallback(() => {
     if (!canNavigate) return;
