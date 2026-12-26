@@ -42,6 +42,7 @@ import type { Connector, SkillConnector } from "./connectors";
 import { routeConnectorSelection } from "./connectorRouting";
 import { useConnectToolsRequest } from "./connectToolRequest";
 import { useStudioGuardedNavigation } from "../../../navigation/StudioDraftNavigationGuard";
+import { useConnectorOffer } from "./useConnectorOffer";
 import { useConnectSheetState } from "./useConnectSheetState";
 import { useConnectActions } from "./useConnectActions";
 import { useInstalledSkillNames } from "./useInstalledSkillNames";
@@ -2766,6 +2767,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     },
   });
   const submitMessageRef = useRef<SubmitMessageFn>(async () => false);
+  const offerConnectorRef = useRef<(text: string) => boolean>(() => false);
   const partnerPickerRef = useRef<PartnerPicker>(undefined);
   const queuedEditSubmitRef = useRef<(override?: Parameters<SubmitMessageFn>[0]) => Promise<boolean> | null>(() => null);
   const composerPrimaryActionRef = useRef<{
@@ -2852,6 +2854,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     // programmatic requests, drafts and restored or edited queue entries.
     const picker = !nextOverride && !metadata && options?.intent === "send" && !automatic
       ? partnerPickerRef.current : undefined;
+    // The Send button and desktop Enter both carry an explicit send intent.
+    // Send only comes back through the ordinary path without that intent.
+    if (!nextOverride && !metadata && options?.intent === "send" && !automatic && !picker?.choice &&
+        offerConnectorRef.current(candidateMessage)) return false;
     const submitted = await submitMessageRef.current(
       nextOverride,
       // A restored stash is the composer's own draft, sent as an override to
@@ -6528,16 +6534,32 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const agentOptionsDisabled = Boolean(workerQuestionReply.active || editingQueuedItem || queueEditPending ||
     restoredMessageStash || projectWriteDisabled || normalizedJobThread || browserComposerActive ||
     onboardingInputLocked || composerPrimaryActionMode === "steer");
-  const partnerPicker = useAutomaticPartner({
-    draftKey: composerDraftKey, draft: inputValue, selection: composerSelection, agents: availableAgents, routes,
-    disabled: Boolean(agentOptionsDisabled || !currentUserId || !activeProjectId || !runtimeControllerEnabled ||
+  const plainDraftDisabled = Boolean(agentOptionsDisabled || !currentUserId || !activeProjectId || !runtimeControllerEnabled ||
       activeConversation?.reviewDraft || activeConversation?.nextDraft || activeConversationEntry?.activeGoal?.status === "active" ||
       activeConversationEntry?.threadKind || activeConversationEntry?.startedByOther ||
       assistantTurnPending || sendingAttachment || imageAttachments.length || pendingReplyContextRef.current ||
       inputEditorState?.includes('"user-mention"') || skillSetupConversation || pendingBrowserLaunchMode ||
-      workspaceArtifactMetadata(composerArtifact, composerAwareness)),
+      workspaceArtifactMetadata(composerArtifact, composerAwareness));
+  const partnerPicker = useAutomaticPartner({
+    draftKey: composerDraftKey, draft: inputValue, selection: composerSelection, agents: availableAgents, routes,
+    disabled: plainDraftDisabled,
   });
   partnerPickerRef.current = partnerPicker;
+  const singleRecipient = plainMessageHandles.length === 1 && composerTargetAgentHandles.length === 1 &&
+    composerTargetAgentHandles[0] === plainMessageHandles[0] && !conversationHumanPeerContext.hasHumanPeer;
+  const draftConnector = useConnectorOffer({
+    draft: singleRecipient && spaceWritable && assistantEnabled && !plainMessageOnTurnEngine && !toolSetupBlocker
+      ? { draftKey: composerDraftKey, text: inputValue.trim(), recipient: plainMessageHandles[0] } : null,
+    disabled: plainDraftDisabled || !!partnerPicker?.choice || !credentialsReady || outOfCredits || submissionPending ||
+      (!!activeConversationEntry?.controllerId && !conversationHumanPeerContext.resolved),
+    sheet: connectSheet, installed: installedSkills, queue: queueSkillImportTask,
+    included: runtimeSkillPacks(runtimeStatuses ?? [], effectiveRuntimeId ?? null),
+    clearDraft: () => {
+      if (activeConversationId) clearComposerIfUnchanged(activeConversationId, inputValue);
+    },
+    sendOnly: () => { void invokeSubmitMessage(); },
+  });
+  offerConnectorRef.current = draftConnector.offer;
   const agentMenu = useComposerAgentOptions(composerDraftKey, routes, activeConversation?.reviewDraft,
     agentOptionsDisabled, partnerPicker?.choice?.request.partnerHandle);
   const machineHint = agentMenu.target && partnerPicker && !partnerPicker.setup
@@ -8173,7 +8195,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         pending={skillImportModal.importPending}
         onSelect={handleSelectConnector}
         onBack={backConnectSheet}
-        {...connectActions}
+        offer={draftConnector.details}
+        onConnect={(connector) => {
+          if (connectSheet.state?.request) void draftConnector.confirm();
+          else void connectActions.onConnect(connector);
+        }}
+        onUpdate={connectActions.onUpdate}
         onSetUpAgain={handleConnectSetUpAgain}
         onRetry={() => void installedSkills.refresh()}
         onManageSkills={() => guardNavigation(() => {

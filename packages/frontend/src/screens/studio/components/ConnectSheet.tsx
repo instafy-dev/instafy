@@ -27,11 +27,12 @@ import type { ConnectorSkillState } from "./useInstalledSkillNames";
 // "Popular" row of bare marks and the full list in category sections; a row
 // only reports the connector. A "soon" connector (pack not published yet)
 // stays listed, greyed and disabled with a "Soon" Badge, and is left out of
-// Popular. Stage "confirm" is the per-skill confirm whose
-// "Connect" or "Update" button is the only sending control in the whole flow.
+// Popular. A draft offer also lets the person send the message alone.
 // Cancel, Close, Escape, Back, "Import custom skill" and
 // "Set up again" never send, and the first four stop an Update that is still
 // checking the plugin's files (useConnectActions).
+
+type DraftOffer = { text: string; onSendOnly: () => void };
 
 type ConnectSheetProps = {
   isOpen: boolean;
@@ -49,6 +50,7 @@ type ConnectSheetProps = {
   /** The host routes every choice, including the custom import footer. */
   onSelect: (connector: Connector) => void;
   onBack: () => void;
+  offer?: DraftOffer;
   onConnect: (connector: SkillConnector) => void;
   onUpdate: (connector: SkillConnector) => void;
   onSetUpAgain: (connector: SkillConnector) => void;
@@ -75,6 +77,18 @@ const STAGE_ROOT_CLASS = "space-y-3 p-4 outline-none";
 // sits close to this number, and un-featuring one entry would delete the row
 // silently.
 export const POPULAR_MIN_AVAILABLE = 2;
+
+function isInstalled(state: ConnectorSkillState | undefined) {
+  return state === "installed" || state === "update" || state === "changed";
+}
+
+function confirmTitle(name: string, state: ConnectorSkillState | undefined, offer: boolean) {
+  if (state === "conflict" || state === "unavailable") return `Check ${name} files`;
+  if (offer && isInstalled(state)) return `${name} is already installed`;
+  if (state === "update") return `Update ${name}`;
+  return state ? `${name} skill is ${ROW_META[state].toLowerCase()}` : `Connect ${name}`;
+}
+
 const ROW_META: Record<ConnectorSkillState, string> = {
   installed: "Installed",
   update: "Update available",
@@ -363,6 +377,7 @@ function ConfirmStage({
   showBack,
   pending,
   onBack,
+  offer,
   onConnect,
   onUpdate,
   onSetUpAgain,
@@ -378,6 +393,7 @@ function ConfirmStage({
   showBack: boolean;
   pending: boolean;
   onBack: () => void;
+  offer?: DraftOffer;
   onConnect: (connector: SkillConnector) => void;
   onUpdate: (connector: SkillConnector) => void;
   onSetUpAgain: (connector: SkillConnector) => void;
@@ -388,7 +404,7 @@ function ConfirmStage({
 }) {
   const { plugin } = connector;
   const skillPath = `.agents/skills/${connector.skillName}`;
-  const installed = state === "installed" || state === "update" || state === "changed";
+  const installed = isInstalled(state);
   const rootRef = useRef<HTMLDivElement>(null);
   // A confirm opened from a chip or menu row keeps the dialog's own mount
   // focus; one reached from the list takes it here.
@@ -399,6 +415,14 @@ function ConfirmStage({
   }, [showBack]);
   return (
     <div ref={rootRef} tabIndex={-1} className={STAGE_ROOT_CLASS} data-testid="connect-confirm-stage">
+      {offer && (
+        <blockquote
+          className="max-h-24 overflow-y-auto whitespace-pre-wrap break-words rounded-xl bg-slate-950/[0.04] px-3 py-2 text-sm dark:bg-white/[0.06]"
+          data-testid="connect-draft"
+        >
+          {offer.text}
+        </blockquote>
+      )}
       {setupBlocker ? (
         // Before anything about the files: no answer about those changes it.
         <Text as="p" variant="body" tone="secondary" data-testid="connect-confirm-blocked-line">
@@ -426,6 +450,10 @@ function ConfirmStage({
           Save a copy of any edits before uninstalling in Skills. Uninstalling removes the whole
           skill folder. Then choose Connect a tool to install it again.
         </Text>
+      ) : installed && offer ? (
+        <Text as="p" variant="body" tone="secondary" data-testid="connect-confirm-install-line">
+          You can send your message without changing the existing files for {connector.name}.
+        </Text>
       ) : installed && state !== "update" ? (
         <Text as="p" variant="body" tone="secondary" data-testid="connect-confirm-install-line">
           Installed in <code className={CODE_CLASS}>{skillPath}</code>.{" "}
@@ -445,7 +473,9 @@ function ConfirmStage({
           ) : (
             <>
               <Text as="p" variant="body" tone="secondary" data-testid="connect-confirm-install-line">
-                {plugin.description} Setup runs here, in this chat.
+                {plugin.description} {offer
+                  ? "Instafy will set it up and continue your request in this chat."
+                  : "Setup runs here, in this chat."}
               </Text>
               <Text as="p" variant="caption" tone="muted" data-testid="connect-confirm-needs-line">
                 {needsLine(connector)}
@@ -497,10 +527,11 @@ function ConfirmStage({
             variant="outline"
             size="sm"
             radius="xl"
-            onPress={onClose}
-            data-testid="connect-confirm-cancel"
+            onPress={offer?.onSendOnly ?? onClose}
+            isDisabled={Boolean(offer && pending)}
+            data-testid={offer ? "connect-send-only" : "connect-confirm-cancel"}
           >
-            Cancel
+            {offer ? "Send only" : "Cancel"}
           </Button>
           {setupBlocker ? (
             <Button variant="primary" size="sm" radius="xl" onPress={onChooseAi} data-testid="connect-choose-ai">
@@ -514,7 +545,7 @@ function ConfirmStage({
             <Button variant="primary" size="sm" radius="xl" onPress={onManageSkills} data-testid="connect-manage-skills">
               Manage skills
             </Button>
-          ) : installed ? (
+          ) : installed && !offer ? (
             <Button
               variant={state === "update" ? "outline" : "primary"}
               size="sm"
@@ -525,8 +556,8 @@ function ConfirmStage({
               Set up again
             </Button>
           ) : null}
-          {setupBlocker || checkingSkills || (state && state !== "update") ? null : (
-            // The only sending control. Cancel, Close and Escape stay live
+          {setupBlocker || checkingSkills || (state && (offer || state !== "update")) ? null : (
+            // Close and Escape stay live
             // while this one waits: once the line is on its way, closing the
             // sheet is harmless, because the flow's toast still reports.
             // isPending (not isDisabled) keeps the button focusable so a
@@ -541,7 +572,7 @@ function ConfirmStage({
               isPending={pending}
               data-testid="connect-confirm-submit"
             >
-              {state === "update" ? "Update" : "Connect"}
+              {state === "update" ? "Update" : offer ? "Connect and send" : "Connect"}
             </Button>
           )}
         </div>
@@ -562,6 +593,7 @@ export function ConnectSheet({
   pending,
   onSelect,
   onBack,
+  offer,
   onConnect,
   onUpdate,
   onSetUpAgain,
@@ -591,11 +623,7 @@ export function ConnectSheet({
   const state = target && !setupBlocker ? skillStates.get(target.skillName) : undefined;
   const Mark = confirming && target ? target.mark : null;
   const title = confirming && target
-    ? state === "conflict" || state === "unavailable"
-      ? `Check ${target.name} files`
-      : state === "update"
-        ? `Update ${target.name}`
-        : state ? `${target.name} skill is ${ROW_META[state].toLowerCase()}` : `Connect ${target.name}`
+    ? confirmTitle(target.name, state, Boolean(offer))
     : "Connect a tool";
 
   return (
@@ -635,6 +663,7 @@ export function ConnectSheet({
           showBack={showBack}
           pending={pending}
           onBack={handleBack}
+          offer={offer}
           onConnect={onConnect}
           onUpdate={onUpdate}
           onSetUpAgain={onSetUpAgain}

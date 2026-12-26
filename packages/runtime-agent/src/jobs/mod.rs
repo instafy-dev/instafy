@@ -8918,7 +8918,12 @@ impl JobProcessor {
         );
 
         let mut prompt_override: Option<String> = None;
-        let skills_request = skills::parse_skills_request(prompt_text);
+        let (skills_request, import_task) = skills::parse_skills_turn(
+            prompt_text,
+            job.payload
+                .pointer("/metadata/displayContent")
+                .and_then(JsonValue::as_str),
+        );
         let mcp_request = mcp::parse_mcp_request(prompt_text);
         let git_sync_request = git_sync::parse_git_sync_request(prompt_text);
         anyhow::ensure!(
@@ -9000,10 +9005,15 @@ impl JobProcessor {
             let outcome = skills::resolve_skills_lane(request, &workspace_dir).await;
             match settle_skills_lane_outcome(outcome, lane_checkpoint).await {
                 SkillsLaneStep::Finished(execution) => return Ok(execution),
-                SkillsLaneStep::Kickoff { prompt, kickoff } => {
-                    // The setup opens the address where a skill says the person signs in, as the
-                    // skill declares it: what the installed skills name is given to this turn.
+                SkillsLaneStep::Kickoff {
+                    mut prompt,
+                    kickoff,
+                } => {
+                    // Only the installed declarations, before adding the person's request.
                     turn_files.give_what_the_skills_declare(&prompt);
+                    if let Some(task) = import_task {
+                        skills::continue_import_request(&mut prompt, task);
+                    }
                     prompt_override = Some(prompt);
                     skills_kickoff = Some(kickoff);
                 }
@@ -29313,6 +29323,20 @@ pub(crate) mod tests {
                 "skill_setup_openers": openers
             }),
         )
+    }
+
+    #[test]
+    fn a_suggested_skill_leaves_follow_up_write_checks_enabled() {
+        let command = "/skills import ./demo --name demo --start --request";
+        for job in [
+            skill_setup_test_job(&format!("{command}\nShow my plan.")),
+            skill_setup_outside_window_job(json!([
+                {"content": command, "replyProvider": "codex-embedded"}
+            ])),
+        ] {
+            assert!(!conversation_began_with_skill_setup(&job));
+            assert!(routing_preflight_file_change_verdict_applies(&job));
+        }
     }
 
     #[test]

@@ -82,6 +82,7 @@ function spies(): HarnessSpies {
 // opens it again on the same instance (what a chip or menu row does).
 function Harness({
   initial,
+  offer,
   openKey,
   skillStates = new Map<string, ConnectorSkillState>(),
   checkingSkills = false,
@@ -91,6 +92,7 @@ function Harness({
   spies: s,
 }: {
   initial: "browse" | SkillConnector | null;
+  offer?: { text: string; onSendOnly: () => void };
   openKey: number;
   skillStates?: ReadonlyMap<string, ConnectorSkillState>;
   checkingSkills?: boolean;
@@ -130,6 +132,7 @@ function Harness({
       <button type="button" data-testid="harness-route-soon" onClick={() => route(SOON[0]!)} />
     <ConnectSheet
       isOpen={state !== null}
+      offer={offer}
       stage={state?.stage ?? "browse"}
       target={state?.target ?? null}
       showBack={state?.openedFromBrowse ?? false}
@@ -236,6 +239,38 @@ describe("ConnectSheet", () => {
       root.render(<Harness {...props} openKey={openKey} />);
     });
   }
+
+  it("shows a proposed draft and distinguishes consent from sending only the message", async () => {
+    const s = spies();
+    const spatial = CONNECTORS.find((c): c is SkillConnector => c.kind === "skill" && c.id === "instafy-spatial")!;
+    const offer = { text: "Open my room scan", onSendOnly: vi.fn() };
+    await render({ initial: spatial, spies: s, offer });
+    expect(accessibleText(query('[data-testid="connect-draft"]'))).toContain(offer.text);
+    expect(accessibleText(query('[data-testid="connect-confirm-submit"]'))).toBe("Connect and send");
+    expect(s.onConnect).not.toHaveBeenCalled();
+    await act(async () => query<HTMLElement>('[data-testid="connect-send-only"]')!.click());
+    expect(offer.onSendOnly).toHaveBeenCalledOnce();
+    expect(s.onConnect).not.toHaveBeenCalled();
+    await act(async () => query<HTMLElement>('[data-testid="connect-confirm-submit"]')!.click());
+    expect(s.onConnect).toHaveBeenCalledWith(spatial);
+  });
+
+  it.each(["installed", "changed", "update"] as const)(
+    "offers only the draft if checking the space finds a %s copy", async state => {
+      const s = spies();
+      const spatial = CONNECTORS.find((c): c is SkillConnector => c.kind === "skill" && c.id === "instafy-spatial")!;
+      const offer = { text: "Open my room scan", onSendOnly: vi.fn() };
+      await render({ initial: spatial, spies: s, offer, skillStates: new Map([[spatial.skillName, state]]) });
+      expect(query('[role="dialog"]')?.getAttribute("aria-label")).toBe("Instafy Spatial is already installed");
+      expect(accessibleText(query('[data-testid="connect-confirm-install-line"]'))).toContain("without changing");
+      expect(query('[data-testid="connect-confirm-submit"]')).toBeNull();
+      expect(query('[data-testid="connect-confirm-set-up-again"]')).toBeNull();
+      await act(async () => query<HTMLElement>('[data-testid="connect-send-only"]')!.click());
+      expect(offer.onSendOnly).toHaveBeenCalledOnce();
+      expect(s.onUpdate).not.toHaveBeenCalled();
+      expect(s.onConnect).not.toHaveBeenCalled();
+    },
+  );
 
   describe("browse stage", () => {
     it("renders the search box, the Popular row of the two available tools, and every category in order", async () => {

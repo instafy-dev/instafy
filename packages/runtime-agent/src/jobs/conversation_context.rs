@@ -829,11 +829,9 @@ pub fn parse_conversation_history(value: Option<&JsonValue>) -> Vec<Conversation
             .and_then(JsonValue::as_str)
             .unwrap_or("assistant")
             .to_string();
-        let content = map
-            .get("content")
-            .and_then(JsonValue::as_str)
-            .map(|value| value.to_string())
-            .unwrap_or_default();
+        let content = entry_string(entry, "content")
+            .unwrap_or_default()
+            .to_owned();
         if content.trim().is_empty() {
             continue;
         }
@@ -947,10 +945,28 @@ fn read_in_the_chat(entries: &[JsonValue], persons_messages: bool) -> Vec<&str> 
         .collect()
 }
 
+// Replay what the person asked, keeping a generated import command and its
+// source URL out of their words. Setup detection reads the unmodified payload.
+fn entry_string<'a>(entry: &'a JsonValue, key: &str) -> Option<&'a str> {
+    let text = entry.get(key)?.as_str()?;
+    if key == "content"
+        && text.starts_with("/skills import ")
+        && entry.get("role").and_then(JsonValue::as_str) == Some("user")
+        && !is_browser_entry(entry)
+        && let Some((task, _)) = super::skills::import_task(
+            text,
+            entry
+                .pointer("/metadata/prompt_metadata/displayContent")
+                .and_then(JsonValue::as_str),
+        )
+    {
+        return Some(task);
+    }
+    Some(text)
+}
+
 fn entry_text<'a>(entry: &'a JsonValue, key: &str) -> Option<&'a str> {
-    entry
-        .get(key)
-        .and_then(JsonValue::as_str)
+    entry_string(entry, key)
         .map(str::trim)
         .filter(|value| !value.is_empty())
 }
@@ -2180,6 +2196,27 @@ mod tests {
             {"role": "user", "content": LET_OCTO_CONTINUE_PROMPT, "runId": "run-4", "lane": "browser"},
             {"role": "assistant", "content": "The sign-in page is still open.", "runId": "run-4", "lane": "browser"}
         ])
+    }
+
+    #[test]
+    fn a_suggested_import_replays_as_the_visible_request() {
+        let task = "Open the exhibition plan.";
+        let sent = format!(
+            "/skills import https://github.com/acme/demo --name demo --start --request\n{task}"
+        );
+        let mut history = json!([{
+            "role": "user", "content": sent,
+            "metadata": {"prompt_metadata": {"displayContent": task}},
+        }]);
+        for lane in [ThreadLane::Building, ThreadLane::SharedBrowser] {
+            let turns = parse_lane_history(Some(&history), lane);
+            assert_eq!(turns[0].content, task);
+        }
+        assert!(!super::super::history_began_with_skill_setup(Some(
+            &history
+        )));
+        history[0]["metadata"]["prompt_metadata"]["displayContent"] = json!("Unrelated text");
+        assert_eq!(parse_conversation_history(Some(&history))[0].content, sent);
     }
 
     /// A browser thread that is new or lost reads the chat's browser turns, what each was asked

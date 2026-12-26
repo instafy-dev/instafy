@@ -26,8 +26,9 @@ export function skillSetupProgress(messages: readonly ChatMessage[]): string | n
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
     if (message.role === "user") {
-      if (!isSkillSetupOpener(message.content)) return null;
-      return imported ?? (/^\s*\/skills?\s+import\b/i.test(message.content) ? "Adding skills…" : "Setting up skill…");
+      const command = message.metadata?.dispatchContent ?? message.content;
+      if (typeof command !== "string" || !isSkillSetupOpener(command)) return null;
+      return imported ?? (/^\s*\/skills?\s+import\b/i.test(command) ? "Adding skills…" : "Setting up skill…");
     }
     if (isFinalAgentOutcomeMessage(message) || getControllerConversationNoticeKind(message) === "run_cancellation") {
       return null;

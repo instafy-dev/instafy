@@ -942,10 +942,28 @@ stage was reached from the list. **Connect** then
 sends one line, `/skills import <source> --name <skill> --start`, into the current chat as a
 new turn (queued behind an active reply when there is one). If the controller neither starts
 nor queues it, the sheet stays open and reports the failure. Nothing is sent by a chip, a menu
-row, a search, a Popular mark or a category row: **Connect**, or **Update** for an earlier version, is the
-only sending control. **Update** first looks at the files again, then sends
+row, a search, a Popular mark or a category row. The manual flow waits for **Connect** or **Update**. **Update** first looks at the files again, then sends
 `/skills update <source> --name <skill>`, which replaces the plugin's folder and starts no setup.
 **Cancel**, **Back** and closing the sheet stop it while it looks.
+
+### A tool suggested for a message
+
+In an ordinary one-to-one chat, pressing Send or Enter can offer a tool for a specific
+request, such as opening a room scan. The suggestion uses reviewed phrases and file
+extensions locally. It only offers an available tool that needs no settings. Ambiguous
+matches, existing copies, directed replies, active views and busy conversations keep
+their usual behavior.
+
+**Connect and send** adds the tool and asks the agent to continue the original request in
+the same turn. The message in chat keeps the person's own words. **Send only** sends
+those words without an install. Closing the sheet leaves the draft alone. A stale
+confirmation cannot follow the person into another chat. Setup approval covers adding
+the tool. The usual approvals still apply to whatever the person asked it to do.
+This needs a machine that understands the named import's `--start --request` form.
+Older machines can reject that form. Manual Connect stays available.
+
+### Other connections
+
 GitHub is reached through its chip on the card, through **Import GitHub repo** in the menu and
 through the GitHub row in the sheet, all of which lead to the same repo import and device
 login. It installs no skill and never shows an Installed badge. **Import custom skill** opens a dialog for any GitHub repo

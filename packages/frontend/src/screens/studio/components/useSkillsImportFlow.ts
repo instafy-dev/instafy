@@ -10,6 +10,7 @@ import { useStudioEditorDismissal } from "../../../navigation/useStudioEditorDis
 
 type ImportTaskParams = {
   source: string;
+  request?: { text: string; recipient: string; assertCurrent: () => void };
   skillName?: string | null;
   overwrite?: boolean;
   /**
@@ -41,8 +42,8 @@ type UseSkillsImportFlowParams = {
   onOpenChat?: () => void;
 };
 
-// The Connect sheet and custom import dialogs send exactly one line,
-// in place, as a new turn:
+// Connect and custom imports send one command. Only an explicit draft
+// confirmation carries the original message in that same turn.
 // `/skills import <source>[ --name <name>][ --overwrite] --start`, or
 // `/skills update <source> --name <name>` for Connect's Update, with
 // `expectedLaneIdle: true`. The hook never creates a conversation, opens a
@@ -118,7 +119,17 @@ export function useSkillsImportFlow(options: UseSkillsImportFlowParams) {
               overwrite: params.overwrite,
               start: true,
             });
-        await onSubmit(activeConversationId, text, {
+        const request = params.request;
+        await onSubmit(activeConversationId, request?.text ?? text, {
+          ...(request && {
+            dispatchInput: text + " --request\n" + request.text,
+            targetAgentHandles: [request.recipient],
+            assertDispatchCurrent: request.assertCurrent,
+            // The consent sheet owns this draft until the controller accepts
+            // it. The dispatch receipt below reports any refusal once.
+            onWaitingMessageNotSent: () => undefined,
+            callerReportsDispatchErrors: true,
+          }),
           expectedLaneIdle: true,
           requireDispatch: true,
         });

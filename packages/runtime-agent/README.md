@@ -230,6 +230,12 @@ and an installed builder together. The [bound-site workflow](assets/instafy/.age
 uses the site's declared intents for generated controls, HTML forms and JavaScript. The CLI lists
 the same actions with `instafy bind actions <dir>`. Approval belongs to the host.
 
+When someone accepts a suggested skill for a draft, Studio sends one named import with
+`--start --request` followed by the original message on the next line. The runtime checks
+that the draft matches `metadata.displayContent` exactly before importing. A successful
+import continues that request in the same turn. Setup questions and approvals still apply.
+Later edits keep their normal file change checks. Older runtimes reject the unknown flag.
+
 To disambiguate a keyword in a skill's `SKILL.md` front matter, add a comma-separated
 `routing_exclusions` list, for example `[invoice schema, invoices table]`. Only the matching
 phrases lose weight for that skill. The router considers the first 32 entries with 2–12
