@@ -140,6 +140,7 @@ function AnchorHarness({
   historyMessages,
   scrollHeight,
   loading = false,
+  live = false,
   historyVisit = visit(conversationId),
   pendingTab,
   clientHeight = 200,
@@ -156,6 +157,7 @@ function AnchorHarness({
   historyMessages?: ChatMessage[];
   scrollHeight: number;
   loading?: boolean;
+  live?: boolean;
   historyVisit?: ChatScrollHistoryVisit | null;
   pendingTab?: Omit<ChatScrollHistoryVisit, "key">;
   clientHeight?: number | (() => number);
@@ -176,6 +178,7 @@ function AnchorHarness({
     hasMoreHistory,
     isHistoryLoading,
     isInitialHistoryLoading: loading,
+    hasLiveActivity: live,
     loadOlderMessages,
     messages,
   });
@@ -199,7 +202,7 @@ function AnchorHarness({
     composerAutoHidden: false,
     composerOverlayHeight: 0,
     credentialGateStateForBubble: null,
-    isAssistantTyping: false,
+    isAssistantTyping: live,
     notificationsNudgeAnchorTimestamp: null,
     notificationsNudgeOpen: false,
     peerTypingLabel: null,
@@ -861,12 +864,12 @@ describe("useChatScrollController", () => {
       expect(node().scrollTop).toBe(426);
     });
 
-    it("waits for the saved row across pages, restores its offset and forgets it at the bottom", async () => {
-      const chat = "desktop-reopen";
+    it.each([false, true])("restores a saved row across pages and forgets it at the bottom (live %s)", async live => {
+      const chat = `desktop-reopen-${live}`;
       await quitReading(chat);
       const older = vi.fn();
       const render = (rows: AnchorRow[], key = "cold") => act(async () => root.render(
-        <AnchorHarness conversationId={chat} historyVisit={visit(chat, key)} rows={rows}
+        <AnchorHarness conversationId={chat} historyVisit={visit(chat, key)} rows={rows} live={live}
           scrollHeight={1200} hasMoreHistory loadOlderMessages={older} />,
       ));
       await render([bottom]);
