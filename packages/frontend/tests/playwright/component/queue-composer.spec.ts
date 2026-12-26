@@ -786,3 +786,24 @@ for (const width of [390, 1280]) {
     expect(errors).toEqual([]);
   });
 }
+
+test("sending a queued message leaves an identical draft alone, but sending its edit clears the editor", async ({ page }) => {
+  const { errors } = await openFixture(page, { width: 390 });
+  const first = "Compare the pricing and export options on the websites we opened.";
+  await editor(page).click();
+  await page.keyboard.insertText(first);
+  await trigger(page).click();
+  await page.getByTestId("chat-send-queue-send-now").first().click();
+  await expect(page.getByTestId("sent-messages")).toContainText(first);
+  await expect(editor(page)).toHaveText(first);
+  await editor(page).click();
+  await editor(page).press("ControlOrMeta+A");
+  await editor(page).press("Backspace");
+  await trigger(page).click();
+  await page.getByTestId("chat-send-queue-steer").first().click();
+  await expect(editor(page)).toContainText("Then check keyboard accessibility");
+  await page.getByRole("button", { name: "Send now", exact: true }).click();
+  await expect(page.getByTestId("sent-messages")).toContainText("Then check keyboard accessibility");
+  await expect(editor(page)).toHaveText("");
+  expect(errors).toEqual([]);
+});

@@ -4628,6 +4628,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     credentialRequirements,
     credentialsBusy,
     credentialsReady,
+    managedAiAllowanceUsedUp,
     defaultAiCredential,
     handleSetDefaultCredentialFromChat,
     openAiOnboarding,
@@ -4982,6 +4983,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // minus the viewer, so an org-shared space counts its teammates too.
   const spaceHasTeammates = mentionableUsers.length > 0;
 
+  const clearAcceptedDraft = useCallback((id: string, draft: string, draftEditorState: string | null) => {
+    setConversationDraft(id, "", null, { draft, draftEditorState });
+  }, [setConversationDraft]);
   const { clearComposerAfterQueue, clearComposerIfUnchanged, performSubmit, reviewRefusal } = useChatSubmitDispatch({
     activeConversationId,
     composerDraftKey,
@@ -4990,8 +4994,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     clearInputEditor,
     clearDraft: (id, draft) => setConversationDraft(id, "", null, { draft }),
     recoverDraft,
-    clearAcceptedImageDraft: (id, draft, draftEditorState) =>
-      setConversationDraft(id, "", null, { draft, draftEditorState }),
+    clearAcceptedImageDraft: clearAcceptedDraft,
     markImageAttachmentsSending,
     removeSentImageAttachments,
     focusInput,
@@ -5342,6 +5345,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     createConversation,
     createOrgInvitation: createControllerOrgInvitationStrict,
     credentialsReady,
+    managedAiAllowanceUsedUp,
     currentUserId,
     effectiveRuntimeId,
     enqueueChatSendQueueItem,
@@ -6085,6 +6089,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     resolveQueuedItemTargets,
     totalQueuedCount,
   } = useChatSendQueuePresentation({
+    managedAi: managedAiAllowanceUsedUp ? credentialRequirements.managedAi : null,
     activeConversationControllerId: activeConversationEntry?.controllerId ?? null,
     activeConversationRun,
     chatSendQueue: combinedChatSendQueue,
@@ -6459,6 +6464,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     handleSendEditedMessageNow,
     handleSendQueuedMessageNow,
   } = useChatSendQueueActions({
+    clearAcceptedDraft,
     activeConversationControllerId: activeConversationEntry?.controllerId ?? null,
     activeConversationId,
     chatHistoryLoading: isInitialRecentHistoryLoading,

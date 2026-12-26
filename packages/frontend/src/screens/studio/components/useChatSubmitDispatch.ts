@@ -26,6 +26,7 @@ export type ChatSubmitDispatchPayload = {
   runtimeOverride?: SubmitConversationOptions["runtimeOverride"];
   targetAgentHandles?: SubmitConversationOptions["targetAgentHandles"];
   recoverDraft?: boolean;
+  onAllowanceRefused?: SubmitConversationOptions["onAllowanceRefused"];
   /** Preflight already cleared and focused the editor. Even identical text is now a new draft. */
   composerReleased?: boolean;
   expectedLaneIdle?: boolean;
@@ -35,7 +36,7 @@ export type ChatSubmitDispatchPayload = {
    * its staged attachments, focus and the scroll position are left as they are.
    */
   automatic?: boolean;
-  /** Manual review retries can match an unrelated, unsent composer draft. */
+  /** Retries and queued messages can match an unrelated, unsent composer draft. */
   preserveComposer?: boolean;
   /** The reader scrolled up while the send was being checked. */
   preserveReadingPosition?: boolean;
@@ -209,6 +210,10 @@ export function useChatSubmitDispatch({
           let failed = false;
           await onSubmit(activeConversationId, composerMessage, {
             onDispatchFailed: payload.recoverDraft && touchComposer && !review ? () => { failed = true; } : undefined,
+            onAllowanceRefused: payload.onAllowanceRefused ? () => {
+              failed = true;
+              payload.onAllowanceRefused?.();
+            } : undefined,
             dispatchInput: payload.message !== composerMessage ? payload.message : null,
             imageFiles: payload.imageFiles,
             onAttachmentsStored:

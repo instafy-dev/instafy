@@ -671,6 +671,36 @@ describe("useChatSubmitDispatch", () => {
       expect(other.latestInputValueRef.current).toBe("Resize");
     });
 
+    it("leaves a matching draft typed while a waiting message is in flight alone", async () => {
+      const draft = { current: "" };
+      const composer = await mountComposer(async () => {
+        await Promise.resolve();
+        draft.current = "Move it";
+      }, draft);
+      await act(async () => {
+        await expect(composer.current!.dispatch.performSubmit({
+          message: "Move it", editorState: null, imageFiles: [], clientMessageId: "waited-1",
+          preserveComposer: true, onAllowanceRefused: vi.fn(),
+        })).resolves.toBe(true);
+      });
+      expect(draft.current).toBe("Move it");
+    });
+
+    it("returns false on a refused queue edit and leaves the visible draft alone", async () => {
+      const draft = { current: "Move it" };
+      const onAllowanceRefused = vi.fn();
+      const composer = await mountComposer(async (_id, _text, options) => {
+        options?.onAllowanceRefused?.();
+      }, draft);
+      await act(async () => {
+        await expect(composer.current!.dispatch.performSubmit({
+          message: "Move it", editorState: "rich", imageFiles: [], clientMessageId: "waited-1", onAllowanceRefused, preserveComposer: true,
+        })).resolves.toBe(false);
+      });
+      expect(onAllowanceRefused).toHaveBeenCalledOnce();
+      expect(draft.current).toBe("Move it");
+    });
+
     it("keeps a stored image staged for a composer send refused at the managed AI limit", async () => {
       const composer = await mountComposer(async (_id, _text, options) => {
         options?.onAttachmentsStored?.();

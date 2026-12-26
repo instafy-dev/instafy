@@ -1,5 +1,5 @@
 import type { Ref } from "react";
-import { NumberedListLeft } from "iconoir-react";
+import { NumberedListLeft, WarningTriangle } from "iconoir-react";
 import { Button } from "../../../components/Button";
 import { Text } from "../../../components/Text";
 import { ToolbarCountButton } from "../../../components/ToolbarCountButton";
@@ -43,12 +43,14 @@ export type ChatSendQueueSurfaceProps = {
 
 export function ChatSendQueueTrigger({
   totalQueuedCount,
+  chatSendQueueDisplay,
   collapsedQueuedMessageSummary,
   expanded,
   onToggleExpanded,
   triggerRef,
 }: {
   totalQueuedCount: number;
+  chatSendQueueDisplay: QueuedChatPrompt[];
   collapsedQueuedMessageSummary: CollapsedQueuedMessageSummary | null;
   expanded: boolean;
   onToggleExpanded: () => void;
@@ -58,10 +60,10 @@ export function ChatSendQueueTrigger({
     return null;
   }
 
+  const needsAttention = chatSendQueueDisplay.some(item => item.errorMessage);
   const preview = buildQueuedMessageAccessiblePreview(collapsedQueuedMessageSummary?.message);
-  const title = preview
-    ? `Queued messages (${totalQueuedCount}): ${preview}`
-    : `Queued messages (${totalQueuedCount})`;
+  const label = `Queued messages (${totalQueuedCount})${needsAttention ? ", action needed" : ""}`;
+  const title = preview ? `${label}: ${preview}` : label;
 
   return (
     <ToolbarCountButton
@@ -74,7 +76,11 @@ export function ChatSendQueueTrigger({
       onPress={onToggleExpanded}
       data-testid="chat-send-queue-agent-summary"
     >
-      <NumberedListLeft aria-hidden="true" className="h-4 w-4" data-testid="chat-send-queue-icon" />
+      {needsAttention ? (
+        <WarningTriangle aria-hidden="true" className="h-4 w-4 text-amber-700 dark:text-amber-300" data-testid="chat-send-queue-warning" />
+      ) : (
+        <NumberedListLeft aria-hidden="true" className="h-4 w-4" data-testid="chat-send-queue-icon" />
+      )}
     </ToolbarCountButton>
   );
 }
@@ -201,6 +207,7 @@ export function ChatSendQueueSurface(props: ChatSendQueueSurfaceProps) {
       {totalQueuedCount > 0 && !editingQueuedItem ? (
         <ChatSendQueueTrigger
           totalQueuedCount={totalQueuedCount}
+          chatSendQueueDisplay={props.chatSendQueueDisplay}
           collapsedQueuedMessageSummary={collapsedQueuedMessageSummary}
           expanded={chatSendQueueExpanded}
           onToggleExpanded={onToggleExpanded}

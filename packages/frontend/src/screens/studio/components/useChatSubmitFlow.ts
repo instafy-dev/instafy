@@ -92,6 +92,12 @@ export type SubmitMessageFn = (
      * every message comes from there.
      */
     onNeedsAi?: () => void;
+    /** A waiting message needs an explicit retry after the allowance runs out. */
+    onAllowanceRefused?: () => void;
+    /** A queued edit can also finish after participant confirmation. */
+    onInviteSent?: () => void;
+    /** Sending a saved message outside the editor must leave even a matching draft alone. */
+    preserveComposer?: boolean;
     /**
      * The send must start an agent turn (an Ask Octo click from a site): when
      * the conversation would only record it, nothing is sent and the submit
@@ -210,6 +216,7 @@ export function useChatSubmitFlow({
   createConversation,
   createOrgInvitation,
   credentialsReady,
+  managedAiAllowanceUsedUp,
   currentUserId,
   effectiveRuntimeId,
   enqueueChatSendQueueItem,
@@ -302,6 +309,7 @@ export function useChatSubmitFlow({
     expiresAt?: string | null;
   }>;
   credentialsReady: boolean;
+  managedAiAllowanceUsedUp?: boolean;
   currentUserId: string | null;
   effectiveRuntimeId: string | null;
   enqueueChatSendQueueItem: (payload: {
@@ -490,6 +498,7 @@ export function useChatSubmitFlow({
     const retry = !fromComposer && Boolean(
       review || readReviewSourceId(override.metadata) || readRunFailureRetryOf({ metadata: override.metadata ?? null }),
     );
+    const preserveComposer = retry || options?.preserveComposer;
     // A queued message, restored stash or site action is independent of the
     // current draft. A saved workspace target also wins over a now-open browser.
     const freshDraft = (!override || options?.voiceTranscript) && !automatic && !review &&
@@ -1091,7 +1100,7 @@ export function useChatSubmitFlow({
       // else (a programmatic send like the conversational-undo request, whose
       // text never came from the composer).
       clearQueuedComposerDraft: () => {
-        if (!composerReleased && !automatic && !retry && activeConversationId) {
+        if (!composerReleased && !automatic && !preserveComposer && activeConversationId) {
           clearComposerAfterQueue(activeConversationId, messageToSend);
         }
       },
@@ -1143,6 +1152,7 @@ export function useChatSubmitFlow({
       sendingAttachment: bypassesBusySerialization ? false : sendingAttachment,
       showCredentialsGate: () => {
         options?.onNeedsAi?.();
+        if (managedAiAllowanceUsedUp) options?.onAllowanceRefused?.();
         // A button's message says so itself, whatever draft is in the box.
         if (fromComposer && (!composerReleased || gateShowsForDraft("AI"))) {
           showCredentialsGate();
@@ -1161,8 +1171,13 @@ export function useChatSubmitFlow({
     }
 
     const { editorState } = preflight;
-    if (!composerReleased && !automatic && !retry) stopTyping();
+    if (!composerReleased && !automatic && !preserveComposer) stopTyping();
 
+    // An unchanged waiting message keeps its intended agents. A person
+    // can still name someone else when editing a stash or queue entry.
+    const targetAgentHandles = override?.targetAgentHandles &&
+      (isSentAgainByHand(submitMetadata) || agentSelection.explicitMentionedHandles.length === 0)
+      ? effectiveTargetAgentHandles : undefined;
     const invitePromptRequest = await resolvePrivateConversationInvitePrompt({
       activeConversationId,
       browserLaunchMode: shouldApplyNewBrowserLaunch ? browserLaunchMode : null,
@@ -1191,6 +1206,10 @@ export function useChatSubmitFlow({
       }
       openInvitePrompt({
         ...invitePromptRequest,
+        onInviteSent: options?.onInviteSent,
+        targetAgentHandles,
+        onAllowanceRefused: options?.onAllowanceRefused,
+        preserveComposer,
         workspaceMetadata: workspaceMetadata ?? undefined,
       });
       consumeBrowserComposerTarget();
@@ -1212,22 +1231,19 @@ export function useChatSubmitFlow({
       // A local queue drain manages its own copy. Keep the untrimmed
       // composer text for recovery, including sends that carry images.
       ...(fromComposer ? { recoverDraft: true } : {}),
+      onAllowanceRefused: options?.onAllowanceRefused,
       composerReleased,
       message: dispatchedMessage,
       composerMessage: fromComposer ? override?.message ?? inputValue : messageToSend,
       editorState,
       imageFiles: carriedImages,
       metadata: partner ? { ...submitMetadata, automaticPartner: partner } : submitMetadata,
-      // The agents a retry or a stashed draft is for. A stash that names
-      // someone in its words, which can be edited, goes to them.
-      ...(override?.targetAgentHandles &&
-          (isSentAgainByHand(submitMetadata) || agentSelection.explicitMentionedHandles.length === 0)
-        ? { targetAgentHandles: effectiveTargetAgentHandles } : {}),
+      ...(targetAgentHandles ? { targetAgentHandles } : {}),
       runtimeOverride: submitRuntimeOverride,
       expectedLaneIdle,
       clientMessageId: override?.clientMessageId,
       automatic,
-      ...(retry ? { preserveComposer: true } : {}),
+      ...(preserveComposer ? { preserveComposer: true } : {}),
       ...(followingAtSend && !shouldAutoScrollRef.current ? { preserveReadingPosition: true } : {}),
     });
     if (!sent) {
@@ -1268,6 +1284,7 @@ export function useChatSubmitFlow({
     createConversation,
     createOrgInvitation,
     credentialsReady,
+    managedAiAllowanceUsedUp,
     currentUserId,
     effectiveRuntimeId,
     enqueueChatSendQueueItem,

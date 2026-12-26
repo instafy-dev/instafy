@@ -1721,6 +1721,29 @@ describe("ChatComposerSurface", () => {
     expect(container.querySelector('[data-testid="conversation-roster"]')).toBeNull();
   });
 
+  it("flags a failed message even when it is second in the collapsed queue", async () => {
+    const renderQueue = (errorMessage: string | null) => act(async () => {
+      root.render(<ChatComposerSurface {...createProps({
+        queueSurfaceProps: createQueueSurfaceProps({
+          totalQueuedCount: 2,
+          chatSendQueueDisplay: [
+            { id: "a", message: "First", targetHandles: [] },
+            { id: "b", message: "Second", targetHandles: [], errorMessage },
+          ],
+        }),
+      })} />);
+    });
+    await renderQueue("Choose Send now to retry.");
+    const trigger = container.querySelector('[data-testid="chat-send-queue-agent-summary"]');
+    expect(trigger?.getAttribute("aria-label")).toBe("Queued messages (2), action needed");
+    expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger?.querySelector('[data-testid="chat-send-queue-warning"]')?.getAttribute("aria-hidden")).toBe("true");
+    expect(trigger?.textContent).toBe("2");
+    await renderQueue(null);
+    expect(trigger?.getAttribute("aria-label")).toBe("Queued messages (2)");
+    expect(trigger?.querySelector('[data-testid="chat-send-queue-warning"]')).toBeNull();
+  });
+
   it("hides the stash expander while a queued message is being edited", async () => {
     await act(async () => {
       root.render(

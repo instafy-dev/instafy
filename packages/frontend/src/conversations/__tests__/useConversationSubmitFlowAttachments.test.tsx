@@ -283,6 +283,21 @@ describe("chat attachments through the real submit flow", () => {
     expect(mocks.calls.slice(-2)).toEqual(["stored", "send"]);
   });
 
+  it("returns a confirmed allowance refusal to the queue without a second copy in the draft or transcript", async () => {
+    await render(createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID }));
+    mocks.sendMessage.mockRejectedValue(new ControllerApiError({
+      status: 400, code: null, details: null,
+      message: "Connect your own AI to continue. You have used all 20 Instafy AI prompts available today.",
+    }));
+    const onAllowanceRefused = vi.fn();
+    await act(async () => {
+      await flow.handleSubmit("conversation-local", "Move it", sendOptions({ clientMessageId: "waited-1", onAllowanceRefused }));
+    });
+    expect(onAllowanceRefused).toHaveBeenCalledOnce();
+    expect(args.removeUnsentMessage).toHaveBeenCalledExactlyOnceWith("conversation-local", "waited-1");
+    expect(appendedMessages().filter(row => row.role === "assistant")).toHaveLength(0);
+  });
+
   it("restores a refused draft and releases only this send's uploads without adding quota rows", async () => {
     await render(createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID }));
     mocks.sendMessage.mockRejectedValue(new ControllerApiError({

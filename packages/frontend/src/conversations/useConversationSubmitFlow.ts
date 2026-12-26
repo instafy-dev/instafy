@@ -997,7 +997,7 @@ export function useConversationSubmitFlow({
           sourceConversation,
           terminalRequest ? "terminal_command" : undefined,
           options?.expectedLaneIdle ?? false,
-          options?.onDispatchFailed ? { recoverManagedAiDraft: true } : undefined,
+          options?.onDispatchFailed || options?.onAllowanceRefused ? { recoverManagedAiDraft: true } : undefined,
         );
         if (!dispatched.ok && submittedMetadata.agentReview) {
           const message = dispatched.errorMessage || "Couldn’t send this request. Check your connection and try again.";
@@ -1014,6 +1014,12 @@ export function useConversationSubmitFlow({
           // composer gets its words back to change and send again.
           removeUnsentMessage(sourceConversationId, clientMessageId);
           throw new TurnEngineSendRefusedError(dispatched.turnEngineRefusal);
+        }
+        if (!dispatched.ok && dispatched.managedAiRefused && options?.onAllowanceRefused) {
+          // The local queue owns these words. Remove only the optimistic row.
+          removeUnsentMessage(sourceConversationId, clientMessageId);
+          options.onAllowanceRefused();
+          return;
         }
         // An unconfirmed upload stays on the transcript row. Only a
         // definite allowance refusal lets the composer take it back.

@@ -290,9 +290,20 @@ describe("useChatCredentialGate once today's hosted AI messages are used up", ()
     await act(async () => finish(availableAgain));
     expect(captured?.credentialGateState).toBe("missing");
     expect(captured?.credentialRequirements.managedAi?.remainingPrompts).toBe(0);
+    expect(captured?.managedAiAllowanceUsedUp).toBe(true);
     await act(async () => { window.dispatchEvent(new Event("focus")); });
     expect(captured?.credentialsReady).toBe(true);
     expect(captured?.credentialRequirements.managedAi?.remainingPrompts).toBe(1);
+    expect(captured?.managedAiAllowanceUsedUp).toBe(false);
+  });
+
+  it("does not hold a personal connection's queue for an exhausted managed allowance", async () => {
+    controllerMocks.getRequirements.mockResolvedValue({
+      ...usedUpRequirements(new Date(start + 60_000).toISOString()), hasDefaultCredential: true, requiresUserCredentials: false,
+    });
+    await act(async () => root.render(<Harness options={baseOptions({ currentUserId: "personal" })} />));
+    expect(captured?.credentialRequirements.managedAi?.remainingPrompts).toBe(0);
+    expect(captured?.managedAiAllowanceUsedUp).toBe(false);
   });
 
   it("recovers from a failed refresh when the tab becomes visible again", async () => {

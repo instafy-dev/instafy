@@ -796,18 +796,34 @@ describe("useChatSubmitFlow and the images in the tray", () => {
     expect(sent.targetAgentHandles).toEqual(keeps ? ["claude"] : undefined);
   });
 
+  it.each([true, false])("holds a waiting message only for a known exhausted allowance (%s)", async exhausted => {
+    const onAllowanceRefused = vi.fn();
+    const options = createOptions({ isAssistantTyping: false, credentialsReady: false, managedAiAllowanceUsedUp: exhausted });
+    const resultRef = await mount(options);
+    await act(async () => {
+      expect(await resultRef.current!.submitMessage(
+        { message: "Move it", editorState: null, clientMessageId: "waited-1" },
+        { allowWhileBusy: true, onAllowanceRefused },
+      )).toBe(false);
+    });
+    expect(onAllowanceRefused).toHaveBeenCalledTimes(exhausted ? 1 : 0);
+    expect(options.performSubmit).not.toHaveBeenCalled();
+  });
+
   it("only requests text recovery for the composer, never for a local queue drain", async () => {
     const options = createOptions({ isAssistantTyping: false });
     const resultRef = await mount(options);
     await act(async () => {
       await resultRef.current!.submitMessage();
       await resultRef.current!.submitMessage(
-        { message: "continue", editorState: null, clientMessageId: "waited-1" }, { allowWhileBusy: true },
+        { message: "continue", editorState: null, clientMessageId: "waited-1" }, { allowWhileBusy: true, preserveComposer: true, onAllowanceRefused: vi.fn() },
       );
     });
     const [typed, queued] = vi.mocked(options.performSubmit).mock.calls;
     expect(typed[0].recoverDraft).toBe(true);
     expect(queued[0].recoverDraft).toBeFalsy();
+    expect(queued[0].preserveComposer).toBe(true);
+    expect(queued[0].onAllowanceRefused).toEqual(expect.any(Function));
     // The drain's message keeps the id it waited under. A typed one gets its own.
     expect([typed[0].clientMessageId, queued[0].clientMessageId]).toEqual([undefined, "waited-1"]);
   });
@@ -1030,6 +1046,7 @@ describe("useChatSubmitFlow and the images in the tray", () => {
   it.each([
     ["the tray's image for a restored stash", FROM_COMPOSER, [IMAGE]],
     ["no image for a programmatic send", undefined, []],
+    ["a waiting edit", { allowWhileBusy: true, onInviteSent: vi.fn() }, []],
   ] as const)(
     "asks about a person who is not in a private chat with %s",
     async (_label, sendOptions, carried) => {
@@ -1069,6 +1086,8 @@ describe("useChatSubmitFlow and the images in the tray", () => {
       expect(prompt.imageFiles).toEqual(carried);
       expect(prompt.workspaceMetadata).toEqual(workspaceMetadata);
       expect(prompt.clientMessageId).toBe("waited-1");
+      expect(prompt.targetAgentHandles).toEqual(["octo"]);
+      if (sendOptions && "onInviteSent" in sendOptions) expect(prompt.onInviteSent).toBe(sendOptions.onInviteSent);
       expect(options.performSubmit).not.toHaveBeenCalled();
     },
   );
