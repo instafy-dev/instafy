@@ -1,6 +1,6 @@
 //! Read-only preflight for an isolated, paused, single-submission automation.
 //! A match neither reserves the destination nor attests a provider connection.
-use super::{lower_hex, prepare};
+use super::{instant, lower_hex, prepare};
 use crate::{
     config::PgPool, credentials::is_managed_ai_credential_id, sign_in_room::credential_limit,
 };
@@ -22,12 +22,21 @@ pub(crate) struct Destination {
     route: Route,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Route {
     Unbound,
     Disabled(Uuid),
     Enabled(Uuid),
+    Waiting(Receipt),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Receipt {
+    route_id: Uuid,
+    report_id: Uuid,
+    created_at: String,
 }
 
 pub(crate) async fn check(pool: &PgPool, expected: &Destination) -> bool {
@@ -35,10 +44,21 @@ pub(crate) async fn check(pool: &PgPool, expected: &Destination) -> bool {
 }
 
 async fn inspect(pool: &PgPool, d: &Destination) -> anyhow::Result<bool> {
-    let (route, enabled) = match d.route {
-        Route::Unbound => (None, false),
-        Route::Disabled(id) => (Some(id), false),
-        Route::Enabled(id) => (Some(id), true),
+    let (route, enabled, report, created) = match &d.route {
+        Route::Unbound => (None, false, None, None),
+        Route::Disabled(id) => (Some(*id), false, None, None),
+        Route::Enabled(id) => (Some(*id), true, None, None),
+        Route::Waiting(receipt) => {
+            let Some(time) = instant(&receipt.created_at) else {
+                return Ok(false);
+            };
+            (
+                Some(receipt.route_id),
+                true,
+                Some(receipt.report_id),
+                Some(time),
+            )
+        }
     };
     if d.owner_id == d.reporter_id
         || [
@@ -51,6 +71,7 @@ async fn inspect(pool: &PgPool, d: &Destination) -> anyhow::Result<bool> {
         ]
         .iter()
         .any(Uuid::is_nil)
+        || report.is_some_and(|id| id.is_nil())
         || route.is_some_and(|id| id.is_nil())
         || is_managed_ai_credential_id(&d.credential_id)
         || !lower_hex(&d.prompt_sha256, 64)
@@ -75,6 +96,8 @@ async fn inspect(pool: &PgPool, d: &Destination) -> anyhow::Result<bool> {
                 &route,
                 &enabled,
                 &d.one_submission_sha256,
+                &report,
+                &created,
             ],
         )
         .await?;

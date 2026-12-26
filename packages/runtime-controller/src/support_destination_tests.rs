@@ -141,14 +141,33 @@ async fn paused_destination_hands_one_submission_to_a_connected_worker() -> anyh
         assert!(!inspect(case, &expected).await?);
         expected["route"] = json!({"enabled":case.route_id});
         assert!(inspect(case, &expected).await?);
-        let report = case.report_with_shared_steps().await?;
+        let receipt = case.shared_steps_receipt().await?;
+        let report: Uuid = serde_json::from_value(receipt["id"].clone())?;
         case.tick().await?;
         assert_eq!(case.jobs().await?, 0);
         assert!(
             !inspect(case, &expected).await?,
             "never submit a second time"
         );
+        expected["route"] = json!({"waiting":{
+            "routeId":case.route_id, "reportId":report, "createdAt":receipt["createdAt"]
+        }});
+        assert!(inspect(case, &expected).await?);
+        for (field, value) in [
+            ("routeId", json!(Uuid::new_v4())),
+            ("reportId", json!(prior)),
+            ("createdAt", json!("2026-01-01T00:00:00Z")),
+            ("createdAt", json!("2026-01-01T00:00:00.0000001Z")),
+        ] {
+            let mut other = expected.clone();
+            other["route"]["waiting"][field] = value;
+            assert!(!inspect(case, &other).await?);
+        }
+        let mut wrong_steps = expected.clone();
+        wrong_steps["oneSubmissionSha256"] = json!("d".repeat(64));
+        assert!(!inspect(case, &wrong_steps).await?);
         case.set_status("active").await?;
+        assert!(!inspect(case, &expected).await?);
         let input = finish_enrolled_report(case, credential, report).await?;
         assert_eq!(case.jobs().await?, 1);
         let selection = serde_json::from_value(single_submission(&input))?;
@@ -162,4 +181,69 @@ async fn paused_destination_hands_one_submission_to_a_connected_worker() -> anyh
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+async fn ambiguous_single_submission_never_selects_another_matching_report() -> anyhow::Result<()> {
+    with_fixture("support-ambiguous", async |case| {
+        let (_, mut expected) = setup(case).await?;
+        sql(
+            &case.pool,
+            "update support_automation_routes set enabled=true where id=$1",
+            &[&case.route_id],
+        )
+        .await?;
+        let original = case.report_with_shared_steps().await?;
+        case.elapse_report_cooldown(original).await?;
+        let later = case.shared_steps_receipt().await?;
+        case.set_status("active").await?;
+        case.tick().await?;
+        assert_eq!(
+            case.jobs().await?,
+            0,
+            "the scheduler must not choose between matching submissions"
+        );
+        case.set_status("paused").await?;
+        expected["route"] = json!({"waiting":{"routeId":case.route_id,
+            "reportId":later["id"], "createdAt":later["createdAt"]}});
+        assert!(!inspect(case, &expected).await?);
+        assert_eq!(case.follow_up(original, Uuid::new_v4()).await?.0, StatusCode::CREATED);
+        let superseded: bool = sql_one(
+            &case.pool, "select superseded from support_automation_events where report_id=$1 and kind='submitted'",
+            &[&original],
+        ).await?;
+        assert!(superseded);
+        case.set_status("active").await?;
+        case.tick().await?;
+        assert_eq!(
+            case.jobs().await?,
+            0,
+            "superseding the first event cannot transfer approval"
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn later_route_activity_blocks_publication_without_authorizing_another_job(
+) -> anyhow::Result<()> {
+    with_fixture("support-late-activity", async |case| {
+        let input = finish_support_assignment(case, false).await?;
+        assert!(assignment_current(case, &input).await?);
+        // Keep the original creation and claim timestamps intact.
+        sql(&case.pool, "with other as (
+            insert into bug_reports(id,user_id,message,customer_last_message_at,status)
+            values ($1,$2,'another submission',statement_timestamp(),'open') returning id,customer_last_message_at
+        ), event as (
+            insert into support_automation_events(route_id,report_id,source_id,kind,activity_at)
+            select $3,id,id,'submitted',customer_last_message_at from other returning id
+        )
+        insert into support_automation_reproductions(submission_id,steps) select id,$4 from event",
+        &[&Uuid::new_v4(),&case.reporter_id,&case.route_id,&SHARED_STEPS]).await?;
+        assert!(!assignment_current(case, &input).await?);
+        case.tick().await?;
+        assert_eq!(case.jobs().await?, 1);
+        Ok(())
+    }).await
 }

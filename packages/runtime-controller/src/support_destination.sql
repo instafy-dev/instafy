@@ -45,5 +45,21 @@ where not pg_is_in_recovery()
                   and r.all_source_projects and r.source_project_id is null)
       and a.metadata->'supportSubscription'=jsonb_build_object(
         'schemaVersion',1,'credentialId',login.id,'reporterId',$5::uuid,'oneSubmissionSha256',$10::text)
-      and not exists (select from support_automation_events e where e.route_id=$8))
+      and (
+        ($11::uuid is null and not exists (select from support_automation_events e where e.route_id=$8))
+        or ($11 is not null and (select count(*)=1 from support_automation_events e where e.route_id=$8)
+          and exists (
+            select from support_automation_events e
+            join bug_reports b on b.id=e.report_id
+            join support_automation_reproductions s on s.submission_id=e.id
+            where e.route_id=$8 and b.id=$11 and b.created_at=$12
+              and b.user_id=$5 and b.project_id is distinct from p.id
+              and b.status='open' and b.duplicate_of is null and b.assignee is null and b.github_issue_url is null
+              and e.kind='submitted' and e.source_id=b.id and not e.superseded
+              and e.activity_at=b.created_at and e.activity_at=b.customer_last_message_at
+              and e.run_id is null and e.job_id is null and e.claim_action is null
+              and e.claimed_at is null and e.claimed_version is null
+              and encode(sha256(convert_to(s.steps,'UTF8')), 'hex')=$10
+          ))
+      ))
   )

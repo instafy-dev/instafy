@@ -413,9 +413,17 @@ exactly these four fields.
 Use synthetic steps agreed in advance. The ordinary description and private
 diagnostics are never inputs to this check. Only a new submission with those
 explicitly shared steps can start a job. Other reports and replies still reach
-Support. Older reports are never backfilled. A committed job consumes the
-authorization, including when that job later fails. A failed launch before
-commit leaves the event pending. A worker can renew its own active lease.
+Support. Older reports are never backfilled. If two distinct submissions
+share the approved steps before dispatch, hold both for reconciliation.
+A reply superseding one of them cannot transfer approval to the other.
+The scheduler rechecks this rule when binding the job. A duplicate delivery
+of the same submission still identifies only one event.
+
+A committed job consumes the authorization, even if it later fails.
+Later activity on the route does not cancel the original lease by itself,
+but it blocks publication under the single-submission policy.
+A failed launch before commit leaves the event pending. A worker can
+renew its own active lease.
 
 Verify the current controller and scheduler versions and the credential
 before enabling the route. An older scheduler expecting a UUID string cannot
@@ -598,7 +606,7 @@ Deleting an automation still removes its route, event receipts and shared
 steps. Preserve required audit evidence first. Remove reserved automations
 before reverting to a controller without event support.
 
-### Check a paused Support destination before its first report
+### Check a paused Support destination
 
 A trusted operator can check an isolated single-submission destination with
 `runtime-controller --check-support-destination` on the controller. Use
@@ -619,16 +627,25 @@ newline. Stop on any other result. Every phase requires a paused one-time
 automation scheduled in the future, a private owner-only destination with
 no prior work, the expected prompt and a personal login without a known
 active usage limit. Unbound checks for the absence of a route and policy.
-The steps digest can only be verified once bound. Both bound phases require
-the exact version 1 subscription policy, a single matching all-spaces route
+The steps digest can only be verified once bound. Disabled and enabled
+checks require the exact version 1 policy, a single matching all-spaces route
 in the requested state and no prior event. Earlier unrelated reports by
 the reporter do not trigger work or prevent this check.
+
+After one submission while paused, replace only `route` with
+`{"waiting":{"routeId":"<route UUID>","reportId":"<report UUID>","createdAt":"<UTC time>"}}`.
+Use `id` and the unrounded `createdAt` from the reporter's creation response.
+This phase requires the same enabled route and policy, with exactly one
+event in place of the empty queue. The original open report, reporter,
+shared steps and current customer activity must match. A new message,
+assignment, second event or existing job invalidates the check.
 
 The command reads a single snapshot and starts no scheduler or job. It
 does not reserve a route, confirm model entitlement or grant permission.
 Verify the connection, runtime and model separately. Recheck after each
-authorized setup change. Once submitted, follow the original event and
-use the assignment checks below. Never resubmit to recover a failed check.
+authorized setup change. Before resuming, verify the waiting receipt.
+After dispatch follow the same event with the assignment checks below.
+Never resubmit to recover a failed check.
 
 ### Check a completed Support assignment
 

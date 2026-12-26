@@ -260,6 +260,11 @@ impl SupportAutomation {
     }
 
     async fn report_with_shared_steps(&self) -> anyhow::Result<Uuid> {
+        let report = self.shared_steps_receipt().await?;
+        Ok(serde_json::from_value(report["id"].clone())?)
+    }
+
+    async fn shared_steps_receipt(&self) -> anyhow::Result<Value> {
         let (status, report) = automation_json_request(
             &self.app,
             "POST",
@@ -270,7 +275,7 @@ impl SupportAutomation {
         )
         .await?;
         assert_eq!(status, StatusCode::CREATED);
-        Ok(serde_json::from_value(report["id"].clone())?)
+        Ok(report)
     }
 
     async fn wait_for_worker(&self, pid: i32, reason: &str) -> anyhow::Result<()> {
