@@ -1980,6 +1980,7 @@ function StudioLayoutInner() {
           <div
             ref={workspaceToastArea}
             className="studio-context-workspace flex flex-1 min-h-0 min-w-0 flex-col"
+            data-typing-compact={(!isLargeScreen && keyboardOpen && viewportHeightPx !== null && viewportHeightPx < 480) || undefined}
             data-short-keyboard={(!isLargeScreen && hideMobileContextWhileTyping) || undefined}
             hidden={search.open}
             aria-hidden={search.open || showMobileLeftDrawerOverlay || undefined}
