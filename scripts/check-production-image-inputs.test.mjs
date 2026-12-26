@@ -442,18 +442,18 @@ test("runtime downloads verify architecture-bound checksums before extraction", 
     "runtime release downloads must enforce HTTPS and TLS 1.2+",
   );
 
-  // pnpm 11.24.0 vendors node-tar 7.5.22. Earlier images carried
-  // vulnerable 7.5.19/7.5.20 copies (CVE-2026-73566).
-  assert.equal(argumentDefaults(source).get("PNPM_VERSION"), "11.24.0");
+  // pnpm 11.29.1 is the first pnpm 11 that vendors node-tar 8. The tar 7 copies
+  // of earlier releases have HIGH advisories that no tar 7 release fixes.
+  assert.equal(argumentDefaults(source).get("PNPM_VERSION"), "11.29.1");
 
   // npm's vendored vulnerable packages must stay pinned by exact version and
   // tarball checksum, and both runtime flavors must verify every replaced
   // module's version after extraction.
-  assert.equal(argumentDefaults(source).get("NPM_TAR_VERSION"), "7.5.22");
+  assert.equal(argumentDefaults(source).get("NPM_TAR_VERSION"), "7.5.24");
   assertPinnedChecksumArgument(
     source,
     "NPM_TAR_SHA256",
-    "b792c2d1c7fc770910522ca1ffc29eee02ee38de4fa3a01e7832eb705879c6c6",
+    "c6720e7bb10839d1bc01261741b12ec0e5f46d16f15f5e5691ce6bae561d85f6",
     relativePath,
   );
   assert.equal(
@@ -480,7 +480,7 @@ test("runtime downloads verify architecture-bound checksums before extraction", 
     "d75e1e6a11587954da5e2f0e2b5c4b397a16d28cc2f7bdf64e9027fc2fe593ee",
     relativePath,
   );
-  // npm and pnpm's dist vendor older undici copies (CVE-2026-19534, CVE-2026-109869).
+  // npm vendors an older undici (CVE-2026-19534, CVE-2026-109869).
   assert.equal(argumentDefaults(source).get("UNDICI_VERSION"), "6.29.1");
   assertPinnedChecksumArgument(
     source,
@@ -537,10 +537,15 @@ test("runtime downloads verify architecture-bound checksums before extraction", 
   }
   assert.equal(
     [...source.matchAll(
-      /for un_dir in \$\(find \/usr -type d \\\( -path '\*\/node_modules\/npm\/node_modules\/undici' -o -path '\*\/node_modules\/pnpm\/dist\/node_modules\/undici' \\\)/gu,
+      /for un_dir in \$\(find \/usr -type d -path '\*\/node_modules\/npm\/node_modules\/undici'/gu,
     )].length,
     2,
-    "both runtime flavors must patch the undici vendored by every npm root and by pnpm",
+    "both runtime flavors must patch every npm root's undici",
+  );
+  assert.doesNotMatch(
+    source,
+    /pnpm\/dist\/node_modules/u,
+    "pnpm's own copies stay as released: its node-gyp is adapted to the undici 7 and tar 8 it ships",
   );
   // The Playwright base's OpenSSL must be upgraded to a fixed Ubuntu build.
   assert.equal(
