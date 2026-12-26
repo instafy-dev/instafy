@@ -10,6 +10,9 @@ const mocks = vi.hoisted(() => ({
   fetchHistory: vi.fn(),
   fetchStatus: vi.fn(),
   revertCommit: vi.fn(),
+  revertPaths: vi.fn(),
+  runtime: vi.fn(),
+  userId: "user-1",
   syncToRemote: vi.fn(),
   fetchRecovery: vi.fn(),
   restoreRecovery: vi.fn(),
@@ -25,13 +28,14 @@ const mocks = vi.hoisted(() => ({
   project: { activeProjectId: "project-1", projectCapabilitiesResolved: true, canWriteProject: true },
 }));
 
+vi.mock("../../../../runtime/RuntimeStateProvider", () => ({ useOptionalRuntimeState: mocks.runtime }));
 vi.mock("../../../../workspace/WorkspaceAvailabilityProvider", () => ({ useWorkspaceAvailability: () => mocks.availability }));
 
 vi.mock("../../../../projects/useProject", () => ({
   useProject: () => mocks.project,
 }));
 vi.mock("../../../../providers/AuthProvider", () => ({
-  useAuth: () => ({ user: { id: "user-1" } }),
+  useAuth: () => ({ user: { id: mocks.userId } }),
 }));
 vi.mock("../../../../conversations/ConversationsProvider", () => ({
   useConversations: () => ({
@@ -54,6 +58,7 @@ vi.mock("../../../../sdk/instafy", () => ({
         fetchHistory: mocks.fetchHistory,
         fetchStatus: mocks.fetchStatus,
         revertCommit: mocks.revertCommit,
+        revertPaths: mocks.revertPaths,
         syncToRemote: mocks.syncToRemote,
         fetchRecovery: mocks.fetchRecovery,
         restoreRecovery: mocks.restoreRecovery,
@@ -150,6 +155,8 @@ describe("HistoryDrawer", () => {
     mocks.fetchStatus.mockResolvedValue({ supported: true, dirtyCount: 0, dirtyPaths: [], pathGroups: [] });
     mocks.fetchRecovery.mockResolvedValue({ status: "unsupported", entries: [], originId: "origin-1", originMode: "hosted" });
     mocks.probe.mockResolvedValue(null);
+    mocks.userId = "user-1";
+    mocks.revertPaths.mockResolvedValue(null);
     resetUnsavedWorkStoreForTests();
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -797,6 +804,107 @@ describe("HistoryDrawer", () => {
     });
     expect(q(container, "history-status")?.textContent).toBe("Reverted. Saved as a new version.");
     expect(commits).toEqual([{ projectId: "project-1", kind: "workspace.commit", data: { rev: hex(99) } }]);
+  });
+
+  const folder = {
+    runtimeId: "worker", status: "ready", health: "online", isLocal: false,
+    origin: { originId: "folder", status: "online" },
+  };
+  const saved = { ok: true, rev: hex(123), committed: true, originId: "origin-1" };
+
+  it("brings the one serving folder to the saved revert without discarding paths or waiting on the machine", async () => {
+    mocks.runtime.mockReturnValue({ runtimeStatuses: [folder] });
+    // Successful follows are shared with other views for five seconds.
+    const rev = hex(124);
+    mocks.revertCommit.mockResolvedValue({ ...saved, rev });
+    let finish!: () => void;
+    mocks.revertPaths.mockReturnValue(new Promise(resolve => {
+      finish = () => resolve({ ok: true, originId: "folder", moved: true });
+    }));
+    await render();
+    await confirmRevert();
+    expect(mocks.revertPaths).toHaveBeenCalledOnce();
+    expect(mocks.revertPaths).toHaveBeenCalledWith({
+      projectId: "project-1", originId: "folder", runtimeId: "worker", paths: [], saved: rev,
+      routing: "default", leaseConflictRetryDelayMs: 1500,
+    });
+    expect(q(container, "history-status")?.textContent).toBe("Reverted. Saved as a new version.");
+    await act(async () => finish());
+  });
+
+  it.each([
+    ["desktop", desktop(), [folder], saved],
+    ["same origin", versioning(), [{ ...folder, origin: { ...folder.origin, originId: "origin-1" } }], saved],
+    ["stopped", versioning(), [{ ...folder, health: "offline" }], saved],
+    ["local", versioning(), [{ ...folder, isLocal: true }], saved],
+    ["expired", versioning(), [{ ...folder, lastSeenAt: "2001-01-01", idleTtlSeconds: 30 }], saved],
+    ["reconnecting", versioning(), [{ ...folder, origin: { originId: "folder", status: "requested" } }], saved],
+    ["stopping", versioning(), [{ ...folder, stopRequestedAt: "now" }], saved],
+    ["released", versioning(), [{ ...folder, origin: { originId: "folder", status: "released" } }], saved],
+    ["several machines", versioning(), [folder, { ...folder, runtimeId: "other", origin: { ...folder.origin, originId: "other" } }], saved],
+    ["no change", versioning(), [folder], { ...saved, committed: false }],
+    ["unconfirmed", versioning(), [folder], { ok: false, code: "write_unconfirmed" }],
+    ["another origin", versioning(), [folder], { ...saved, originId: "unknown" }],
+    ["no revision", versioning(), [folder], { ...saved, rev: null }],
+  ] as const)("does not send a checkout request for %s", async (_, state, runtimeStatuses, result) => {
+    mocks.runtime.mockReturnValue({ runtimeStatuses });
+    mocks.revertCommit.mockResolvedValue(result);
+    await render(state);
+    await confirmRevert();
+    expect(mocks.revertCommit).toHaveBeenCalledOnce();
+    expect(mocks.revertPaths).not.toHaveBeenCalled();
+  });
+
+  it.each(["account", "origin", "worker", "access", "lease", "space"])("does not follow a pending revert across a change of %s", async change => {
+    mocks.runtime.mockReturnValue({ runtimeStatuses: [folder] });
+    let finish!: () => void;
+    mocks.revertCommit.mockReturnValue(new Promise(resolve => { finish = () => resolve(saved); }));
+    await render();
+    await confirmRevert();
+    if (change === "space") mocks.project.activeProjectId = "project-2";
+    if (change === "lease") mocks.runtime.mockReturnValue({
+      runtimeStatuses: [{ ...folder, origin: { ...folder.origin, leaseId: "next-lease" } }],
+    });
+    if (change === "worker") mocks.runtime.mockReturnValue({ runtimeStatuses: [{ ...folder, runtimeId: "new" }] });
+    if (change === "access") mocks.project.canWriteProject = false;
+    if (change === "account") mocks.userId = "user-2";
+    await render(versioning({
+      originId: change === "origin" ? "origin-2" : "origin-1",
+      projectId: mocks.project.activeProjectId,
+    }));
+    await act(async () => finish());
+    expect(mocks.revertPaths).not.toHaveBeenCalled();
+    if (["origin", "account", "space"].includes(change)) {
+      expect(q(container, "history-status")?.textContent).toBe("");
+    }
+  });
+
+  it.each([false, null])("keeps the saved result when the folder cannot confirm the move (%s)", async moved => {
+    mocks.runtime.mockReturnValue({ runtimeStatuses: [folder] });
+    mocks.revertCommit.mockResolvedValue({ ...saved, rev: hex(222) });
+    mocks.revertPaths.mockResolvedValue(moved === null ? null : { ok: true, originId: "folder", moved });
+    await render();
+    await confirmRevert();
+    expect(mocks.revertPaths).toHaveBeenCalledOnce();
+    expect(mocks.revertCommit).toHaveBeenCalledOnce();
+    const status = q(container, "history-status")?.textContent;
+    expect(status).toContain("Reverted. Saved as a new version.");
+    expect(status).toContain(moved === null ? "confirm" : "unsaved");
+  });
+
+  it("does not replace a later notice when the first folder refresh finishes", async () => {
+    mocks.runtime.mockReturnValue({ runtimeStatuses: [folder] });
+    mocks.revertCommit.mockResolvedValueOnce({ ...saved, rev: hex(345) }).mockResolvedValueOnce({ ...saved, committed: false });
+    let finish!: () => void;
+    mocks.revertPaths.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(null); }));
+    await render();
+    await confirmRevert();
+    await act(async () => q<HTMLButtonElement>(container, "source-control-history-revert")?.click());
+    await act(async () => q<HTMLButtonElement>(document.body, "history-revert-dialog-confirm")?.click());
+    await act(async () => finish());
+    expect(mocks.revertCommit).toHaveBeenCalledTimes(2);
+    expect(mocks.revertPaths).toHaveBeenCalledOnce();
+    expect(q(container, "history-status")?.textContent).toBe("Nothing to revert. Those changes are already undone.");
   });
 
   it.each(["refresh", "switch origin"])("handles a lost undo reply after a %s without replaying it", async action => {
