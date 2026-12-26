@@ -20,6 +20,12 @@ describe("skill setup progress on a live turn", () => {
     expect(skillSetupProgress([user("/skill start writer")])).toBe("Setting up skill…");
   });
 
+  it("keeps progress visible while a confirmed draft still shows the original request", () => {
+    const message = { ...user("Open my document"), metadata: { dispatchContent: opener.content + " --request\nOpen my document" } };
+    expect(skillSetupProgress([message])).toBe("Adding skills…");
+    expect(skillSetupProgress([message, receipt(true)])).toBe("Setting up Writer…");
+  });
+
   it("uses only a bounded slug or a count from the runtime", () => {
     expect(skillSetupProgress([receipt(true, [{ name: "../secret" }])])).toBe("Setting up skill…");
     expect(skillSetupProgress([receipt(true, [{ name: "a" }, { name: "b" }])])).toBe("Setting up 2 tools…");

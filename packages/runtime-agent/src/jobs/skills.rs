@@ -243,6 +243,18 @@ pub fn parse_skills_request(prompt_text: &str) -> Option<SkillsRequest> {
         return None;
     };
 
+    // A suggested tool belongs to a single request. Only the live turn can
+    // validate that request. A bare command (including the controller's
+    // one-line setup opener) must neither install a skill nor start a setup.
+    if first_line
+        .split_whitespace()
+        .any(|token| token.eq_ignore_ascii_case("--request"))
+    {
+        return Some(SkillsRequest::Help {
+            reason: Some("Review your message and confirm the suggested tool again.".to_string()),
+        });
+    }
+
     let rest = first_line.strip_prefix(command).unwrap_or("").trim();
     if rest.is_empty() {
         return Some(SkillsRequest::List);
@@ -896,6 +908,54 @@ pub fn build_skill_start_prompt(
             .replace("{SHOWING_THE_WAY}", SHOWING_THE_WAY),
     );
     prompt
+}
+
+/// Studio sends the original message with the confirmed, single-skill
+/// import. Keep manual commands and their optional trailing context separate.
+pub(super) fn parse_skills_turn<'a>(
+    sent: &'a str,
+    displayed: Option<&str>,
+) -> (Option<SkillsRequest>, Option<&'a str>) {
+    if let Some((task, import)) = import_task(sent, displayed) {
+        return (Some(SkillsRequest::Import(import)), Some(task));
+    }
+    (parse_skills_request(sent), None)
+}
+
+/// Match only Studio's exact command shape. An invalid --request must fail
+/// before import, including a changed draft, overwrite or a second command.
+pub(super) fn import_task<'a>(
+    sent: &'a str,
+    displayed: Option<&str>,
+) -> Option<(&'a str, SkillImportRequest)> {
+    let (line, task) = sent.split_once('\n')?;
+    let command = line.strip_suffix(" --request")?;
+    if task != displayed? || task.is_empty() || task.trim() != task || task.starts_with('/') {
+        return None;
+    }
+    let SkillsRequest::Import(import) = parse_skills_request(command)? else {
+        return None;
+    };
+    let name = import.skill_name.as_deref()?;
+    if normalize_skill_name(name).as_deref() != Some(name)
+        || command != format!("/skills import {} --name {name} --start", import.source)
+    {
+        return None;
+    }
+    Some((task, import))
+}
+
+/// Only after a successful import and after recording the skill's declarations.
+pub(super) fn continue_import_request(prompt: &mut String, task: &str) {
+    // The person already chose a first task. Keep the setup and its consent
+    // requirements, replacing only the suggestion about what they could try.
+    if let Some(closing) = prompt.rfind("\n\n## Closing\n") {
+        prompt.truncate(closing);
+    }
+    let fence = markdown_fence_for(task);
+    prompt.push_str(&format!(
+        "\n\n## The person's request\nOnce setup succeeds, carry out this request in the same turn. If setup needs an answer or approval, pause for it and resume the request after setup. Approval to add the skill covers only installation.\n\n{fence}text\n{task}\n{fence}"
+    ));
 }
 
 /// Each listed SKILL.md as installed, for the kickoff prompt to carry, or
@@ -4469,6 +4529,89 @@ mod tests {
             assert!(!installed.join("node_modules").exists());
             assert!(!installed.join("package-lock.json").exists());
         }
+    }
+
+    #[tokio::test]
+    async fn confirmed_import_keeps_the_visible_multiline_request_after_setup() {
+        let workspace = tempdir().expect("workspace");
+        let source = write_single_skill(workspace.path(), "incoming/solo-skill");
+        let task = "Show me the plan.\nKeep ``` and the café in place.";
+        let sent = format!("/skills import {source} --name solo-skill --start --request\n{task}");
+        let (request, continuation) = super::parse_skills_turn(&sent, Some(task));
+        assert_eq!(continuation, Some(task));
+        let SkillsLaneOutcome::Kickoff {
+            mut prompt,
+            names,
+            report,
+            ..
+        } = resolve_skills_lane(request.unwrap(), workspace.path()).await
+        else {
+            panic!("expected kickoff")
+        };
+        assert_eq!(names, ["solo-skill"]);
+        assert!(!prompt.contains(task));
+        assert!(!report.expect("report").content.contains(task));
+        let setup = prompt
+            .rsplit_once("\n\n## Closing\n")
+            .unwrap()
+            .0
+            .to_string();
+        super::continue_import_request(&mut prompt, continuation.unwrap());
+        assert!(prompt.starts_with(&setup));
+        assert!(prompt.contains("Confirm with the user before any action"));
+        assert!(!prompt.contains("offer one first thing to try"));
+        assert!(prompt.contains("carry out this request in the same turn"));
+        assert!(prompt.ends_with(&format!("````text\n{task}\n````")));
+        assert!(!prompt.contains("/skills import"));
+    }
+
+    #[test]
+    fn only_a_matching_named_import_continues_the_request() {
+        let command = "/skills import ./demo --name demo --start --request";
+        let task = "Show my plan.";
+        for (command, context, displayed) in [
+            (command, task, None),
+            (command, task, Some("A different plan.")),
+            (command, "extra\nShow my plan.", Some(task)),
+            (command, "/skills list", Some("/skills list")),
+            (command, "", Some("")),
+            ("/skills start demo --request", task, Some(task)),
+            ("/skills import ./demo --start --request", task, Some(task)),
+            (
+                "/skills import ./demo --name demo --request",
+                task,
+                Some(task),
+            ),
+            (
+                "/skills import ./demo --start --name --request",
+                task,
+                Some(task),
+            ),
+            (
+                "/skills import ./demo --name demo --overwrite --start --request",
+                task,
+                Some(task),
+            ),
+            (
+                "/skills update ./demo --name demo --start --request",
+                task,
+                Some(task),
+            ),
+        ] {
+            let sent = format!("{command}\n{context}");
+            assert!(
+                matches!(
+                    super::parse_skills_turn(&sent, displayed),
+                    (Some(SkillsRequest::Help { .. }), None)
+                ),
+                "{sent}"
+            );
+        }
+        let manual = format!("/skills import ./demo --name demo --start\n{task}");
+        assert!(matches!(
+            super::parse_skills_turn(&manual, Some(task)),
+            (Some(SkillsRequest::Import(_)), None)
+        ));
     }
 
     #[tokio::test]

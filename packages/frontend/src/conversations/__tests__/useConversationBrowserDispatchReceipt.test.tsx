@@ -202,6 +202,25 @@ describe("real submit flow and controller dispatch", () => {
     if (!accepted) expect(showStatus.mock.calls[0][0]).not.toMatch(/Connecting|browser|manual input/i);
   });
 
+  it("shows a confirmed draft and sends a single import kickoff carrying the same task", async () => {
+    const text = "Open this room scan.\nKeep the layout private.";
+    const dispatch = "/skills import sample/room --name room --start --request\n" + text;
+    const assertCurrent = vi.fn();
+    await act(async () => {
+      expect(await skills.queueSkillImportTask({
+        source: "sample/room", skillName: "room", overwrite: false,
+        request: { text, recipient: "octo", assertCurrent },
+      })).toBe(true);
+    });
+    expect(assertCurrent).toHaveBeenCalled();
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(sendMessage.mock.calls[0][0]).toMatchObject({
+      promptText: dispatch, expectedLaneIdle: true,
+      metadata: { displayContent: text, dispatchContent: dispatch, agentSelection: { active: ["octo"] } },
+    });
+    expect(appendMessages.mock.calls[0][1][0].content).toBe(text);
+  });
+
   it("preserves ordinary caller error reporting without changing its void return", async () => {
     sendMessage.mockRejectedValue(new Error("controller unavailable"));
     await expect(flow.handleSubmit("conversation-local", prompt, { ...browserOptions, requireDispatch: false })).resolves.toBeUndefined();

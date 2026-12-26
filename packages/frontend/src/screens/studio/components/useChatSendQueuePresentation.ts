@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from "react";
 import { goalTurnCommandText } from "../../../conversations/conversationGoals";
+import { queuedConnectorRequest } from "./connectorOffer";
 import type { QueuedChatPrompt } from "./ChatSendQueue";
 import { buildCollapsedQueuedMessageSummary } from "./chatSendQueueSummary";
 import type { QueuedChatSendItem } from "./chatSendQueueStorage";
@@ -87,7 +88,7 @@ export function useChatSendQueuePresentation({
         : retry?.lacks === "credits" && outOfCredits ? "No credits left to send this." : null;
     return chatSendQueue.map((item) => ({
       id: item.id,
-      message: item.message,
+      message: queuedConnectorRequest(item.message, item.metadata) ?? item.message,
       targetHandles: queuedTargetHandlesByItemId.get(item.id) ?? [],
       browserTargetLabel:
         item.browserPageTarget?.label ?? (item.browserLaunchMode === "new_page" ? "Another site" : null),
@@ -97,8 +98,9 @@ export function useChatSendQueuePresentation({
           : item.reason ?? lacks(item),
       ...(item.retry?.at && !lacks(item) ? { note: "Couldn’t send this yet. Trying again soon." } : {}),
       manualSend: item.needsManualSend ? heldMessageRetry : undefined,
-      // A goal's turn carries the saved goal, which an edit here would not change.
-      ...(goalTurnCommandText(item.metadata) ? { editable: false } : {}),
+      // An edit cannot change a saved goal or retain a setup approval for new words.
+      ...(goalTurnCommandText(item.metadata) || queuedConnectorRequest(item.message, item.metadata)
+        ? { editable: false } : {}),
     }));
   }, [aiMissing, chatSendQueue, heldMessageRetry, outOfCredits, queuedTargetHandlesByItemId]);
 

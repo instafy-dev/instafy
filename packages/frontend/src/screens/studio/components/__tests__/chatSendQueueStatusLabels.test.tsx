@@ -3,6 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { buildConnectorImportMessage, SKILL_CONNECTORS } from "../connectors";
 import { resolveChatComposerAffordances } from "../chatComposerAffordances";
 import type { QueuedChatSendItem } from "../chatSendQueueStorage";
 import { useChatSendQueuePresentation } from "../useChatSendQueuePresentation";
@@ -32,11 +33,11 @@ const NOT_READY: MachineState = {
 
 let presentation: ReturnType<typeof useChatSendQueuePresentation> | null = null;
 
-function Probe({ machine }: { machine: MachineState }) {
+function Probe({ machine, item = QUEUED }: { machine: MachineState; item?: QueuedChatSendItem }) {
   presentation = useChatSendQueuePresentation({
     activeConversationControllerId: "controller-1",
     activeConversationRun: null,
-    chatSendQueue: [QUEUED],
+    chatSendQueue: [item],
     heldMessageRetry: { waitReason: null },
     aiMissing: false,
     currentRuntime: null,
@@ -70,6 +71,19 @@ describe("a queued message while the space's machine isn't ready", () => {
     });
     container.remove();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  it("shows a queued request without exposing or editing the confirmed setup command", async () => {
+    const text = "Open my room scan";
+    const tool = SKILL_CONNECTORS.find(c => c.skillName === "instafy-spatial")!;
+    const message = buildConnectorImportMessage(tool) + " --request\n" + text;
+    const item = { ...QUEUED, message, metadata: { displayContent: text, dispatchContent: message } };
+    await act(async () => root.render(<Probe machine={NOT_READY} item={item} />));
+    expect(presentation?.chatSendQueueDisplay[0]).toMatchObject({ message: text, editable: false });
+    expect(item.message).toBe(message);
+    const changed = { ...item, message: "Other message" };
+    await act(async () => root.render(<Probe machine={NOT_READY} item={changed} />));
+    expect(presentation?.chatSendQueueDisplay[0].message).toBe(changed.message);
   });
 
   it.each<[string, MachineState, string]>([

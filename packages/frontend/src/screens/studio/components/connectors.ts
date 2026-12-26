@@ -77,6 +77,8 @@ export type ListedPlugin = {
 };
 
 export type SkillConnector = ProductConnectorBase & {
+  /** Specific phrases or file suffixes that warrant offering setup at Send. */
+  offer?: { phrases: readonly string[]; extensions?: readonly string[] };
   kind: "skill";
   /** Its name, and its folder's name under .agents/skills. */
   skillName: string;
@@ -185,6 +187,7 @@ export const CONNECTORS: readonly Connector[] = [
   {
     ...plugin("instafy-ar"),
     name: "Instafy AR",
+    offer: { phrases: ["in augmented reality", "create an ar model"] },
     mark: CubeScan,
     category: "design",
     featured: false,
@@ -193,6 +196,14 @@ export const CONNECTORS: readonly Connector[] = [
   {
     ...plugin("instafy-spatial"),
     name: "Instafy Spatial",
+    offer: {
+      phrases: [
+        "room scan", "scanned room", "scan of my room", "scan of a room", "room i scanned",
+        "scanned my room", "scanned my living room", "scan of my apartment", "scanned my apartment",
+        "gaussian splat", "gaussian splatting", "gaussian ply", "try some furniture", "place furniture in my room",
+      ],
+      extensions: ["spz"],
+    },
     mark: Cube,
     category: "design",
     featured: false,
@@ -319,6 +330,11 @@ export function findConnectorForSecret(
   return owners.length === 1 ? owners[0] : null;
 }
 
+/** Only reviewed pins can have sent an approved setup request. */
+export function pinnedConnectorSources(listed: ListedPlugin) {
+  return [listed.commit, ...listed.earlier].map(ref => pluginSource(listed, ref));
+}
+
 /**
  * The first-party connector a `/skills import` line installs, for naming a
  * chat or an untitled space after it. Keyed on the import URL alone: a
@@ -330,7 +346,7 @@ export function findConnectorForSecret(
 export function findConnectorForSkillImport(source: string): SkillConnector | null {
   const wanted = source.trim().replace(/\/+$/, "").toLowerCase();
   return SKILL_CONNECTORS.find(({ plugin: listed }) =>
-    ["main", listed.commit, ...listed.earlier].some((ref) => pluginSource(listed, ref).toLowerCase() === wanted),
+    [pluginSource(listed, "main"), ...pinnedConnectorSources(listed)].some(source => source.toLowerCase() === wanted),
   ) ?? null;
 }
 
