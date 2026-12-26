@@ -76,6 +76,7 @@ describe("ComposerActionMenu", () => {
       stashDisabled?: boolean;
       onExpandDraft?: () => void;
       onUploadImage?: () => void;
+      onAddSpaceFile?: () => void;
       onScanPhotos?: () => void;
       onMeasureSpace?: () => void;
       uploadImageDisabled?: boolean;
@@ -172,6 +173,23 @@ describe("ComposerActionMenu", () => {
     } finally {
       unregister();
     }
+  });
+
+  it("offers a space file separately from chat attachments only with write access", async () => {
+    const onUploadImage = vi.fn();
+    const onAddSpaceFile = vi.fn();
+    const button = () => container.querySelector<HTMLButtonElement>('[data-testid="composer-action-menu-add-space-file"]');
+    await renderMenu(true, true, { onUploadImage });
+    expect(button()).toBeNull();
+    await renderMenu(true, true, { onUploadImage, onAddSpaceFile, uploadImageDisabled: true });
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="mock-dialog-trigger-open"]')!.click());
+    expect(button()?.textContent).toBe("Add file to space");
+    await act(async () => button()!.click());
+    expect(onAddSpaceFile).toHaveBeenCalledOnce();
+    expect(onUploadImage).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="mock-dialog-trigger"]')?.getAttribute("data-open")).toBe("false");
+    await renderMenu(true, true, { onAddSpaceFile, mutationDisabled: true });
+    expect(button()).toBeNull();
   });
 
   it("offers local scanning separately from attachments only when workspace writes are available", async () => {

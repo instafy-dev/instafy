@@ -22,6 +22,7 @@ import {
   SoundHigh,
   SoundOff,
   Terminal,
+  Upload,
 } from "iconoir-react";
 import { DialogTrigger } from "react-aria-components";
 import { Badge } from "../../../components/Badge";
@@ -104,6 +105,7 @@ export function ComposerActionMenu({
   queueDisabled = false,
   stashDisabled = false,
   onUploadImage,
+  onAddSpaceFile,
   onScanPhotos,
   onMeasureSpace,
   uploadImageDisabled = false,
@@ -153,6 +155,7 @@ export function ComposerActionMenu({
   // (Tab also accepts the inline ghost suggestion from the keyboard). The
   // composer passes each handler only while it applies.
   onUploadImage?: () => void;
+  onAddSpaceFile?: () => void;
   onScanPhotos?: () => void;
   onMeasureSpace?: () => void;
   uploadImageDisabled?: boolean;
@@ -336,6 +339,11 @@ export function ComposerActionMenu({
                 testId="composer-action-menu-upload-image"
               />
             ) : null}
+            {!mutationDisabled && onAddSpaceFile && <ActionRow
+              icon={<Upload className="h-4 w-4" aria-hidden="true" />}
+              title="Add file to space"
+              onPress={() => { closeMenu(); onAddSpaceFile(); }}
+              testId="composer-action-menu-add-space-file" />}
             {!mutationDisabled && onScanPhotos && <ActionRow
               icon={<CubeScan className="h-4 w-4" aria-hidden="true" />}
               title="Scan from photos"
@@ -374,7 +382,7 @@ export function ComposerActionMenu({
                 testId="composer-action-menu-voice-replies"
               />
             ) : null}
-            {(onExpandDraft || onInsertSuggestion || (!mutationDisabled && (onUploadImage || onScanPhotos || onMeasureSpace || onStartVoiceInput || onToggleVoiceReplies))) &&
+            {(onExpandDraft || onInsertSuggestion || (!mutationDisabled && (onUploadImage || onAddSpaceFile || onScanPhotos || onMeasureSpace || onStartVoiceInput || onToggleVoiceReplies))) &&
             (!mutationDisabled || showInviteAction) ? (
               <StudioMenuSeparator />
             ) : null}
