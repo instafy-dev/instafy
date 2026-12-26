@@ -115,6 +115,7 @@ export function ChatTypingRows({
   identityLayout = "participants",
   peerTypingLabel,
   sendingMessage = false,
+  composerPadding,
   keepStatusWhileSending = false,
   isAssistantTyping,
   isAssistantTypingCoveredByJobThreadPreview,
@@ -138,6 +139,7 @@ export function ChatTypingRows({
   identityLayout?: "solo" | "participants";
   peerTypingLabel: string | null;
   sendingMessage?: boolean;
+  composerPadding?: string;
   /** The status is of a turn that waits, not of the message on its way, so both show. */
   keepStatusWhileSending?: boolean;
   isAssistantTyping: boolean;
@@ -179,6 +181,23 @@ export function ChatTypingRows({
   const canShowStatus = !coveredByNewestRow && !suppressAssistantStatus;
   // That row speaks for a turn, never for a message on its way.
   const showSending = sendingMessage && !suppressAssistantStatus;
+  // Clearing a draft can paint before its message is appended. Let
+  // Sending… occupy the released space until the transcript advances.
+  const sendingRow = useRef<HTMLDivElement>(null);
+  const draft = useRef({ tail: latestDisplayedMessageId, padding: 0 });
+  useLayoutEffect(() => {
+    const row = sendingRow.current;
+    const padding = Number.parseFloat(composerPadding ?? "") || 0;
+    if (!row) {
+      draft.current = { tail: latestDisplayedMessageId, padding };
+      return;
+    }
+    const released = draft.current.padding - padding;
+    // The column already supplies space-y-2.5 above the status.
+    row.style.height = latestDisplayedMessageId && draft.current.tail === latestDisplayedMessageId && released > 0
+      ? `calc(${released}px - 0.625rem)` : "";
+  }, [composerPadding, latestDisplayedMessageId, showSending]);
+
   const showAssistantStatus = canShowStatus && isAssistantTyping && (!sendingMessage || keepStatusWhileSending);
   const usesCanonicalOcto = usesCanonicalOctoAvatar({
     handle: typingAgentHandle,
@@ -436,8 +455,8 @@ export function ChatTypingRows({
         </ChatBubbleRow>
       ) : null}
       {showSending ? (
-        <div role="status" data-testid="chat-message-sending" className="flex min-h-8 items-center px-1 text-xs text-slate-500 dark:text-slate-400">
-          Sending…
+        <div ref={sendingRow} role="status" data-testid="chat-message-sending" className="flex min-h-8 flex-col justify-end px-1 text-xs text-slate-500 dark:text-slate-400">
+          <span className="flex min-h-8 items-center">Sending…</span>
         </div>
       ) : null}
     </>

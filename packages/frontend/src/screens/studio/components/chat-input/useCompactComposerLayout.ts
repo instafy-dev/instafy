@@ -1,4 +1,5 @@
 import { useLayoutEffect, useState, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { CHAT_INPUT_LINE_HEIGHT_PX, compactDraftTextHeight } from "./chatInputGrowth";
 
 type Layout = {
@@ -86,7 +87,13 @@ export function useCompactComposerLayout(
     size.observe(row.lastElementChild!);
     // A shortened line can fit beside the buttons again without resizing
     // the full-width editor. Lexical also syncs programmatic edits here.
-    const text = new MutationObserver(schedule);
+    const text = new MutationObserver(() => {
+      if (!row.hasAttribute("data-multiline") || input.textContent) return schedule();
+      // Waiting a frame after Lexical clears the draft paints the sent
+      // message above an empty, still-expanded composer.
+      cancelAnimationFrame(frame);
+      flushSync(measure);
+    });
     text.observe(input, { subtree: true, childList: true, characterData: true });
     measure();
     return () => {

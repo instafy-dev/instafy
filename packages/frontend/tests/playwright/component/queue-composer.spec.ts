@@ -74,6 +74,33 @@ test("reopening a chat with a wrapping draft pins the last reply from the first 
   expect(errors).toEqual([]);
 });
 
+test("sending a multiline draft collapses the composer on the first empty frame", async ({ page }) => {
+  const draft = "Suggest a walk by the lake, with a quiet place to stop for lunch and a shorter route back.";
+  const { errors } = await openFixture(page, { width: 402, reopen: true, draft });
+  await openSavedChat(page).click();
+  await expect(page.getByTestId("chat-composer-text-row")).toHaveAttribute("data-multiline", "true");
+  const frames = await editor(page).evaluate(async input => {
+    const scroller = document.querySelector<HTMLElement>('[data-testid="chat-message-scroll"]')!;
+    input.focus();
+    input.closest("form")!.requestSubmit();
+    const samples = [];
+    for (let i = 0; i < 8; i++) {
+      await new Promise<number>(requestAnimationFrame);
+      if (!input.textContent) samples.push({
+        multiline: !!input.closest("[data-multiline]"),
+        focused: document.activeElement === input,
+        padding: scroller.style.paddingBottom,
+      });
+    }
+    return samples;
+  });
+  expect(frames.length).toBeGreaterThan(0);
+  for (const frame of frames) {
+    expect(frame).toEqual({ multiline: false, focused: true, padding: frames.at(-1)!.padding });
+  }
+  expect(errors).toEqual([]);
+});
+
 for (const width of [320, 1280]) for (const theme of ["light", "dark"]) {
   test(`counted queue and stash icons keep labelled navigation and keyboard access in ${theme} at ${width}px`, async ({ page }) => {
     const { errors } = await openFixture(page, { width, theme, count: 3, stash: true, draft: "Keep this unfinished draft" });
