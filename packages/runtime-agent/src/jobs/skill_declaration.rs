@@ -706,6 +706,41 @@ mod tests {
         assert_eq!(derived.sensitive, Some(true));
     }
 
+    /// Octo writes a new plugin after the sample in its own guide, so the key card the sample
+    /// leads to is the one a person gets to see.
+    #[test]
+    fn the_sample_plugin_in_octos_guide_leads_to_a_whole_key_card() {
+        let guide = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/instafy/.agents/skills/instafy-skill-import-compat/SKILL.md"
+        ));
+        let sample = guide
+            .split("```markdown\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\n```").next())
+            .expect("the sample guide");
+        let derived = derive("acme", &row(sample, "ACME_API_TOKEN"));
+        assert_eq!(derived.value_label.as_deref(), Some("Personal API token"));
+        assert_eq!(
+            derived.description.as_deref(),
+            Some("Personal API token of your Acme account.")
+        );
+        assert_eq!(
+            derived.where_to_get.as_deref(),
+            Some("In Acme under Profile, then API tokens.")
+        );
+        assert_eq!(derived.sensitive, Some(true));
+        for (text, field) in [
+            (&derived.value_label, card_text::CardTextField::ValueLabel),
+            (&derived.description, card_text::CardTextField::Description),
+            (&derived.where_to_get, card_text::CardTextField::WhereToGet),
+        ] {
+            let shown =
+                card_text::sanitize_card_text(text.as_deref().unwrap(), field, None, Some("acme"));
+            assert_eq!(&shown, text);
+        }
+    }
+
     #[test]
     fn derived_strings_survive_the_sanitizer_they_are_judged_by() {
         // Derivation is worthless if what it produces is refused, so the two

@@ -260,6 +260,13 @@ const RUNTIME_FLAVORS_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/assets/instafy/.agents/skills/instafy-runtime-flavors/SKILL.md"
 ));
+/// The SHA-256 of each earlier bundled copy of the secrets skill, which a scaffold may replace.
+const LEGACY_SECRETS_SHA256: &[&str] = &[
+    // From before it said that no secret can be saved under a name the proxy uses.
+    "ee68f601c60fad91e256959208848603abdc804519665d0460413d0428b66a3b", // v1
+    // From before it asked for names that start with their product: it allowed a plain `TOKEN`.
+    "80541ef81783a99d5b0b537cd31886804386abcb46a23aed4405a69c71bcaa33", // v2
+];
 const SECRETS_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/assets/instafy/.agents/skills/instafy-secrets/SKILL.md"
@@ -792,6 +799,14 @@ const LEGACY_SKILL_IMPORT_COMPAT_SHA256: &[&str] = &[
     "c9853bb34986a3c9b43fd11b45beab4c26f63b602f6e9aade87e3d0bfe9e31fa", // v2
     "25308d80d43ebaaf64b81615cd39177599c748243db8eadf98d360725c0a601f", // v3
     "0a6caa8877c3cefd687fb663db1f8ae69af59bc6b09d16f75c04f7b38ccf7b16", // v4
+    // From before setup skipped the install of a skill whose command gets its own packages. That
+    // change left this entry out, and a folder with this copy would have kept it.
+    "a90ea8776a6dd5352bae26daddbeeb978251bf93877f4977be95336fdcd160d6", // v5
+    // From before the guide taught a plugin's small file and settings table, and named itself for a
+    // request to make one.
+    "4151d1c937ab1df1eafdb673e35bbd468d48672dfd9f4d14838d4795fa25811c", // v6
+    // From before the guide left room for both onboarding and the router.
+    "76ced7786ae306caa4d71401c1a8504c0afcd67fd0b8399f33faa2580e1161f5", // v7
 ];
 /// Which sources Octo reads for a fact, how many, how it cross-checks and cites them, and the sites
 /// it only links to (skill-owned data, so the list is judgement a reader enforces, not code).
@@ -1190,7 +1205,12 @@ pub fn ensure_project_memory_scaffold_in(workspace_dir: &Path, scope: ScaffoldSc
         wrote_any = true;
     }
 
-    if write_missing_memory_file(workspace_dir, &secrets_path, SECRETS_TEMPLATE) {
+    if upgrade_bundled_skill(
+        workspace_dir,
+        &secrets_path,
+        LEGACY_SECRETS_SHA256,
+        SECRETS_TEMPLATE,
+    ) {
         wrote_any = true;
     }
 
@@ -3261,6 +3281,7 @@ mod tests {
             LEGACY_LEARNING_POLICY_SHA256,
             LEARNING_POLICY_TEMPLATE,
         ),
+        ("secrets", LEGACY_SECRETS_SHA256, SECRETS_TEMPLATE),
         (
             "frontend previews",
             LEGACY_FRONTEND_PREVIEWS_SHA256,
@@ -4733,6 +4754,24 @@ mod tests {
                 snapshot.text.contains(AUTOMATIONS_TEMPLATE.trim()),
                 "{request}"
             );
+        }
+    }
+
+    #[test]
+    fn plugin_with_an_api_key_loads_complete_authoring_onboarding_and_router_guides() {
+        let workspace = tempdir().expect("workspace");
+        ensure_project_memory_scaffold(workspace.path());
+        let snapshot = super::super::format_project_memory_snapshot(
+            workspace.path(),
+            "Write a plugin that connects to our Acme account with an API key",
+        )
+        .expect("plugin memory snapshot");
+        for (name, guide) in [
+            ("plugin", SKILL_IMPORT_COMPAT_TEMPLATE),
+            ("onboarding", INTEGRATION_ONBOARDING_TEMPLATE),
+            ("router", SKILL_ROUTER_TEMPLATE),
+        ] {
+            assert!(snapshot.text.contains(guide.trim()), "incomplete {name}");
         }
     }
 

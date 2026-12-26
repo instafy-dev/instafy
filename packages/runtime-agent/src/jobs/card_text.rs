@@ -67,11 +67,11 @@ const IDENTITY_PRODUCT_NAMES: &[&str] = &[
     "facebook",
 ];
 
-/// Identity only, mirroring the `secretNames` and `skillName` of
-/// `packages/frontend/src/screens/studio/components/connectors.ts`. It carries
-/// no customer-facing copy: a product name and the variable names its setup
-/// asks for, which is exactly the half of the old catalogue entry a pack must
-/// never be able to write.
+/// Identity only: the products in [`IDENTITY_PRODUCT_NAMES`] that a card may be
+/// about, with the folder and the variable names that prove it. It carries no
+/// customer-facing copy, which is exactly the half of the old catalogue entry a
+/// pack must never be able to write. A plugin that Studio lists later needs no
+/// line here: its name is not one of those products, so its card may say it.
 pub const CONNECTOR_IDENTITIES: &[(&str, &str, &[&str])] = &[
     ("Slack", "slack", &["SLACK_BOT_TOKEN"]),
     ("Notion", "notion", &["NOTION_API_KEY"]),
@@ -792,11 +792,10 @@ mod tests {
 
     #[test]
     fn shared_fixtures_pin_the_identity_table() {
-        // This table is a hand copy of the frontend catalogue, and the drift it
-        // can suffer is silent: a connector added there and forgotten here
-        // resolves to no owner, so the pack's honest sentence naming its own
-        // product is rejected and the card renders without it. connectors.ts
-        // asserts the same array from the other side.
+        // Studio checks the same array against its own list
+        // (packCardText.test.ts). A name or a variable that changed on one side
+        // only would be silent: the request resolves to no owner here, so the
+        // pack's honest sentence naming its own product is rejected.
         let parsed = fixtures();
         let identities = parsed["identities"].as_array().expect("identities array");
         let expected: Vec<(String, String, Vec<String>)> = identities

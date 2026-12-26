@@ -3517,7 +3517,16 @@ mod tests {
                     .any(|id| id == "instafy-skill-import-compat")
             };
             assert!(import("Import a skill from this repo"));
+            assert!(import("Make me a skill that reads our Trello board"));
+            assert!(import("Build a plugin for Trello"));
+            assert!(import("Kan du skriva en skill åt mig?"));
+            assert!(!import("Add a skill tree to the game"));
+            assert!(!import("Chess is a skill game"));
+            // An exclusion applies only to the words it covers.
+            assert!(import("Make a plugin that imports a skill tree"));
             assert!(!import("Find a route for Monday morning"));
+            assert!(!import("Fix the ESLint plugin error"));
+            assert!(!import("Add a skills section to my resume page"));
             let books = |s| hints(s).iter().any(|id| id == "acme-books");
             let view = |s| {
                 hints(s)
