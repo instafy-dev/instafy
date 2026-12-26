@@ -8,6 +8,31 @@
   scroll-padding-block: 0.5rem;
 }
 
+/* Landscape Safari can leave just 29px. Keep the header mounted and
+   give the composer its row, including when focus moves to a view tab. */
+[data-short-keyboard]:has(.chat-composer-form:focus-within) > header {
+  display: none;
+}
+
+[data-short-keyboard] .chat-composer-form:focus-within {
+  max-block-size: calc(var(--studio-vh) - var(--instafy-safe-area-inset-top, 0px));
+}
+
+/* In an expanded draft, scroll the controls with the text instead of
+   letting the two control rows squeeze the editor down to zero height. */
+[data-short-keyboard] .chat-composer-reading-area[data-expanded] {
+  padding-block-start: var(--instafy-safe-area-inset-top, 0px);
+  .chat-composer-surface { flex: none; }
+}
+
+/* Even after dismissal, enlarged controls can crowd out the entire draft
+   on a short phone. Let the form scroll rather than clipping the text. */
+@media (pointer: coarse) and (max-height: 24rem) {
+  .chat-composer-reading-area[data-expanded] .chat-composer-surface {
+    min-block-size: min-content;
+  }
+}
+
 .chat-composer-surface {
   --chat-composer-radius: 1.5rem;
   border-radius: var(--chat-composer-radius);
