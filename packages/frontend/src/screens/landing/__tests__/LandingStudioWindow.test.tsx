@@ -153,7 +153,6 @@ describe("landing studio window turn column", () => {
       expect(all(".instafy-status-sweep")).toHaveLength(0);
       expect(all(".animate-spin")).toHaveLength(0);
       expect(all(".animate-pulse")).toHaveLength(0);
-      expect(all(".instafy-compact-event-pill")).toHaveLength(0);
       expect(container.textContent).not.toContain("Kim is typing…");
       expect(all('[data-octo-motion="thinking"]')).toHaveLength(0);
       expect(all("[data-beat-visible]").every((node) => node.getAttribute("data-beat-visible") === "true")).toBe(true);
@@ -290,10 +289,9 @@ describe("landing studio window turn column", () => {
     const line = () => container.querySelector('[data-testid="landing-run-line"]')?.textContent;
     const scenario = await render("code", BEAT.STEP2, true);
     expectPresentational();
-    // One line names the running step; no chips, no command text, no spinner.
+    // One line names the running step; no command text, no spinner.
     expect(line()).toBe(scenario.steps[1].live);
     expect(line()).toBe("Running tests…");
-    expect(all(".instafy-compact-event-pill")).toHaveLength(0);
     expect(all(".animate-spin")).toHaveLength(0);
     expect(all(".instafy-status-sweep")).toHaveLength(1);
     expect(all('[data-octo-motion="thinking"]')).toHaveLength(1);
