@@ -37,7 +37,7 @@ import { PreviewFeedbackLane } from "./previewHost/PreviewFeedback";
 import type { SiteAskHost } from "./previewHost/useSiteAsks";
 import { PreviewWakeError, START_NEEDS_BUILDER_TEXT, wakeUntilLive } from "./sitePreviewWake";
 import { useSessionCardRequest } from "./PreviewSessionInvitations";
-import { holdSitePreviewPage, registerSitePreviewPaneCheck, shareSitePreviewPageShown, shareSitePreviewRecord } from "./SitePreviewCard";
+import { holdBrowserOnlyPreview, holdSitePreviewPage, registerSitePreviewPaneCheck, shareSitePreviewPageShown, shareSitePreviewRecord } from "./SitePreviewCard";
 
 export const SITE_PREVIEW_HEALTH_POLL_MS = 15_000;
 /** While the frame is on screen: keeps a quiet site's session alive. */
@@ -63,7 +63,8 @@ type SessionState = "opening" | "ready" | "ended" | "busy" | SitePreviewProblem;
  * so the person sees for themselves), or why it could not ask.
  */
 type HealthState = SitePreviewShownState | Exclude<SitePreviewProblem, "unavailable">;
-export type SitePreviewPaneState = "opening" | "ended" | "busy" | "starting" | HealthState | SitePreviewProblem;
+/** `browser_only`: the site runs, and the browser would refuse to show it in a frame where Studio is open. */
+export type SitePreviewPaneState = "opening" | "ended" | "busy" | "starting" | "browser_only" | HealthState | SitePreviewProblem;
 
 const UNAVAILABLE_TEXT = "Previews are not available here";
 const POPUP_BLOCKED_TEXT = "Your browser blocked the new tab. Allow pop-ups for this site and try again.";
@@ -94,6 +95,9 @@ export function nextMountedSitePreviews(current: MountedSitePreviews, scope: str
 const STOPPED_TEXT = "This site is stopped.";
 const STOPPED_ASK_OCTO_TEXT = `${STOPPED_TEXT} Ask Octo to start it again.`;
 
+/** In place of a `browser_only` site, with one button that opens it in the browser. */
+const BROWSER_ONLY_TEXT = "This site can't be shown in this app.";
+
 type ProblemText = { title: string; body: string; reload: boolean };
 
 /** What the pane says in place of the site otherwise. Reload is offered only where asking again can help. */
@@ -103,7 +107,7 @@ const PROBLEM_TEXT = {
   ended: { title: "This preview session ended", body: "Reload to open a new session.", reload: true },
   busy: { title: "Too many previews opened", body: "Too many previews were opened just now. Wait a minute, then reload.", reload: true },
   unavailable: { title: UNAVAILABLE_TEXT, body: "This server does not offer site previews.", reload: false },
-} satisfies Record<Exclude<SitePreviewPaneState, "opening" | "starting" | "checking" | "live" | "not_responding" | "stopped">, ProblemText>;
+} satisfies Record<Exclude<SitePreviewPaneState, "opening" | "starting" | "checking" | "live" | "browser_only" | "not_responding" | "stopped">, ProblemText>;
 
 function problemText(state: SitePreviewPaneState): ProblemText | null {
   return (PROBLEM_TEXT as Partial<Record<SitePreviewPaneState, ProblemText>>)[state] ?? null;
@@ -407,7 +411,11 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
     wasVisible.current = visible;
   }, [visible]);
 
-  const shown: SitePreviewPaneState = waking ? "starting" : session === "ready" || (session === "stopped" && healthSettled) ? health : session;
+  const reported: SitePreviewPaneState = waking ? "starting" : session === "ready" || (session === "stopped" && healthSettled) ? health : session;
+  // Studio is open at an address this site may not show in a frame at (the phone apps): the browser would leave the
+  // frame empty and tell the pane nothing, so no frame is made and the pane says so.
+  const browserOnly = activeViewer?.studioOriginListed === false && (reported === "checking" || reported === "live");
+  const shown: SitePreviewPaneState = browserOnly ? "browser_only" : reported;
   const down = shown === "stopped" || shown === "not_responding";
   // The controller says who may start it: a stopped machine needs someone who may change the space; a site that
   // stopped answering on a running one restarts for anyone who may view it.
@@ -497,7 +505,7 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
   const { reloadInPlace } = host;
   const reload = useCallback(() => {
     setFeedback(null);
-    if (session === "ready" && viewerUrl) {
+    if (session === "ready" && viewerUrl && !browserOnly) {
       setHealth("checking");
       if (reloadTimer.current === null && reloadInPlace()) {
         setLoadedFrame(null);
@@ -512,11 +520,11 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
       void checkHealth(undefined, true);
       return;
     }
-    // A stopped, ended or unavailable pane asks again; the person pressed Reload.
+    // A stopped, ended, unavailable or browser-only pane asks again; the person pressed Reload.
     reminted.current = false;
     setHealth("checking");
     replaceSession();
-  }, [cancelReloadTimer, checkHealth, reloadInPlace, replaceSession, session, viewerUrl]);
+  }, [browserOnly, cancelReloadTimer, checkHealth, reloadInPlace, replaceSession, session, viewerUrl]);
 
   /** Synchronous up to the reservation: the tab opens while the browser still counts the press. */
   const openInNewTab = useCallback(() => {
@@ -569,13 +577,15 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
   // be a second loading signal. The line takes the clicks meant for it.
   const pageCovered = frameShown && host.undrawn;
   // A card that started the site says "Starting…" until a pane shows its
-  // page: this one while it holds the page, or none once it closes.
+  // page: this one while it holds the page, or none once it closes or where
+  // it says that the page only opens in a browser.
   const pageShown = frameShown && !frameLoading;
   useLayoutEffect(() => (pageShown ? holdSitePreviewPage(previewId) : undefined), [pageShown, previewId]);
+  useLayoutEffect(() => (browserOnly ? holdBrowserOnlyPreview(previewId) : undefined), [browserOnly, previewId]);
   useEffect(() => () => shareSitePreviewPageShown(previewId), [previewId]);
   const problem = problemText(shown);
   // In place of the site, the pane's message is the one signal: no pill beside it saying the same.
-  const problemShown = down || problem !== null;
+  const problemShown = down || browserOnly || problem !== null;
   // On a phone the bar is one row: Present and Open in new tab sit beside the title, so the site keeps the room a
   // second row of chrome took (a map's panel ended up squeezed under the chat's title, the bar and that row). A follow
   // chip ("Following Kim · Stop") keeps its own row: beside the title it squeezed the title out and pushed Open in new
@@ -730,6 +740,12 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
                   // Started the way it was opened: no Octo turn, no message.
                   <Button variant="primary" size="sm" radius="full" data-testid="site-preview-wake" onPress={() => void wakeSite()}>Start again</Button>
                 ) : null}
+              </div>
+            ) : browserOnly ? (
+              <div className="max-w-sm space-y-3 text-center">
+                <Text as="div" variant="body" tone="primary" role="status" aria-live="polite">{BROWSER_ONLY_TEXT}</Text>
+                <Button variant="primary" size="sm" radius="full" data-testid="site-preview-open-browser"
+                  isDisabled={openingTab} onPress={openInNewTab}>Open in browser</Button>
               </div>
             ) : problem ? (
               <div className="max-w-sm space-y-3 text-center" role="status" aria-live="polite">

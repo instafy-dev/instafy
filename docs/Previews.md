@@ -51,8 +51,10 @@ Instafy's browser cannot show a space's own sites: its safety policy blocks the 
 4. A member presses the card. Studio asks the controller for a viewer session and shows the site as a tab in the
    conversation's side pane, next to Chat, Browser and files, under the same browser bar (title, Reload, Open in new
    tab). The pane says "Opening <title>…" from the press until the site's page is in: loaded, and drawn for a page
-   that says it draws itself after it loads (see `ready` under [Messages](#messages)). The card never opens by
-   itself, and cards in history never open anything.
+   that says it draws itself after it loads (see `ready` under [Messages](#messages)). A site that the browser would
+   refuse to show there (see [Known limits](#known-limits)) gets no frame: the pane says "This site can't be shown in
+   this app." with **Open in browser**, which does what Open in new tab does. The card never opens by itself, and cards
+   in history never open anything.
 5. The tab's × closes the pane and revokes its session. The card says nothing while the site is live. If the preview
    is closed, the machine stops, or the server stops answering (Octo stopped it, say), the card reads "Stopped", with
    how to get it back (see [Waking a stopped site](#waking-a-stopped-site)), and the pane says "This site is stopped."
@@ -384,7 +386,7 @@ Every part fails closed. A missing setting turns previews off; it never makes th
 | Controller | `PREVIEW_DOMAIN`, or `PREVIEW_BASE_URL` such as `http://preview.localhost:8083` | every preview route answers 503 `previews_unavailable`; no tunnel, grant or card is made |
 | Controller | the broker's `GET /capabilities` must report private previews for the same domain | the same |
 | Controller | `PREVIEW_DENY_PORTS` (comma-separated) | only the built-in denylist |
-| Controller | `PUBLIC_APP_URL`, where Studio is opened, and `PUBLIC_APP_URL_ALIASES` (comma-separated), every other origin the same Studio is opened at, such as the desktop app's start page | Studio is at `https://instafy.dev`, and nowhere else. A [bound site](Bound-Sites.md) stays an empty frame in a Studio at any other origin, unless its own `bound.json` names that origin. A running one keeps its old list until it is stopped and opened again |
+| Controller | `PUBLIC_APP_URL`, where Studio is opened, and `PUBLIC_APP_URL_ALIASES` (comma-separated), every other origin the same Studio is opened at, such as the desktop app's start page | Studio is at `https://instafy.dev`, and nowhere else. A Studio at any other origin does not show a [bound site](Bound-Sites.md) and offers **Open in browser** instead. A running site keeps its old list until it is stopped and opened again: until then its frame stays empty at an origin added since |
 | CLI (in the space's machine) | `INSTAFY_PREVIEW_DENY_PORTS` (comma-separated), checked before the controller is asked | only the CLI's built-in list of the machine's own service ports |
 
 The broker reports what it serves at `GET /capabilities` (`{privatePreviews, previewDomain}`), and the controller
@@ -538,8 +540,9 @@ skips itself when the broker does not report private previews, so it skips in CI
 
 - The site's own cookies are third-party in the iframe, so Safari and WKWebView block them. Such sites work through
   "Open in new tab".
-- A [bound site](Bound-Sites.md#5-what-is-not-here-yet) does not show in the phone apps. "Open in new tab" shows it in
-  the phone's browser.
+- A [bound site](Bound-Sites.md#5-what-is-not-here-yet) does not show in the phone apps, nor in a Studio at any other
+  origin the controller does not list (`PUBLIC_APP_URL_ALIASES` under [Configuration](#configuration)). The pane says
+  so, and **Open in browser** shows it in the browser.
 - A dev server that checks the Host header (for example Vite's `server.allowedHosts`) refuses the viewer host until
   `viewerHostSuffix` is added to its allowed hosts. The skill tells Octo to do that on a "Blocked request" error.
 - While a session is live, its label works for whoever holds it. It is a bearer. Browsers also send it in the `Origin`

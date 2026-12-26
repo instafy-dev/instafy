@@ -161,6 +161,8 @@ export function shareSitePreviewRecord(previewId: string, preview: ControllerSit
 const pageWaiters = new Map<string, Set<() => void>>();
 /** How many panes hold each preview's loaded page now. */
 const pagesShown = new Map<string, number>();
+/** How many panes say now that each preview's page only opens in a browser. */
+const pagesBrowserOnly = new Map<string, number>();
 
 /**
  * The pane showed the site's page (its frame loaded), or closed before it
@@ -172,24 +174,34 @@ export function shareSitePreviewPageShown(previewId: string) {
   for (const shown of [...(pageWaiters.get(previewId) ?? [])]) shown();
 }
 
+/** Counts one more pane of this preview, and ends the wait of its cards. The returned call takes the pane back. */
+function holdPreview(panes: Map<string, number>, previewId: string): () => void {
+  panes.set(previewId, (panes.get(previewId) ?? 0) + 1);
+  shareSitePreviewPageShown(previewId);
+  return () => {
+    const left = (panes.get(previewId) ?? 1) - 1;
+    if (left > 0) panes.set(previewId, left);
+    else panes.delete(previewId);
+  };
+}
+
 /**
  * A pane holds this preview's loaded page until the returned call: a card
  * that starts waiting meanwhile has nothing to wait for (the pane showed the
  * page before the card started the site, and keeps it).
  */
-export function holdSitePreviewPage(previewId: string): () => void {
-  pagesShown.set(previewId, (pagesShown.get(previewId) ?? 0) + 1);
-  shareSitePreviewPageShown(previewId);
-  return () => {
-    const left = (pagesShown.get(previewId) ?? 1) - 1;
-    if (left > 0) pagesShown.set(previewId, left);
-    else pagesShown.delete(previewId);
-  };
-}
+export const holdSitePreviewPage = (previewId: string) => holdPreview(pagesShown, previewId);
 
-/** Calls `shown` when a pane shows this preview's page, at once when one does already. Returns the unregister. */
+/**
+ * A pane says that this preview's page only opens in a browser, until the
+ * returned call: no page will show, so a card that started the site, before
+ * or meanwhile, has nothing to wait for.
+ */
+export const holdBrowserOnlyPreview = (previewId: string) => holdPreview(pagesBrowserOnly, previewId);
+
+/** Calls `shown` when a pane shows this preview's page, at once when one does already or says that it cannot. Returns the unregister. */
 export function waitForSitePreviewPage(previewId: string, shown: () => void): () => void {
-  if (pagesShown.has(previewId)) {
+  if (pagesShown.has(previewId) || pagesBrowserOnly.has(previewId)) {
     shown();
     return () => undefined;
   }

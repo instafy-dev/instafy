@@ -345,6 +345,29 @@ describe("a card beside its open pane", () => {
   });
 });
 
+describe("a card whose site only opens in a browser", () => {
+  // The pane stays mounted behind the chat, and said so before the card started the site: it has nothing new to tell.
+  it("stops saying Starting once the site runs, since no pane will show its page", async () => {
+    mocks.createSitePreviewViewer.mockResolvedValue({ viewerUrl: VIEWER, studioOriginListed: false, idleTimeoutSeconds: 1800, expiresAt: null });
+    mocks.getSitePreview.mockResolvedValueOnce(stopped()).mockResolvedValue(record());
+    mocks.wakeSitePreview.mockResolvedValue({ state: "live" });
+    const opener = { openPreview: vi.fn(), visiblePreviewId: null };
+    await act(async () => root.render(
+      <ConversationPreviewContext.Provider value={opener}>
+        <SitePreviewCard preview={{ previewId: PREVIEW_ID, title: "Site preview", port: 4173 }} projectId="project-1" />
+        <SitePreviewPane projectId="project-1" previewId={PREVIEW_ID} title="Site preview" visible={false} />
+      </ConversationPreviewContext.Provider>,
+    ));
+    await flush();
+    expect(text("[data-testid=preview-ready-status]")).toBe("Stopped · opening restarts it");
+    await press("[data-testid=preview-ready-open]");
+    expect(opener.openPreview).toHaveBeenCalledOnce();
+    expect(text("[data-testid=preview-ready-status]")).toBe("");
+    // The card is itself again: a press opens the pane.
+    expect(container.querySelector("[data-testid=preview-ready-open]")!.getAttribute("aria-disabled")).not.toBe("true");
+  });
+});
+
 describe("the pane starts a stopped site again", () => {
   async function render() {
     await act(async () => root.render(<SitePreviewPane projectId="project-1" previewId={PREVIEW_ID} title="Site preview" visible />));

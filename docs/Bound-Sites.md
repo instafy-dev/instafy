@@ -481,7 +481,11 @@ site (an `index.html` and no `bound.json`) gets the client added to its pages.
   `instafy preview open` recorded for that preview (the controller's `studioOrigins`: its `PUBLIC_APP_URL`, then its
   `PUBLIC_APP_URL_ALIASES`; an older controller names only the first, as `studioOrigin`; both are kept in
   `~/.instafy/cli-preview-state.json`). HTML responses carry `Content-Security-Policy: frame-ancestors 'self'
-  <those origins>`, so in a Studio opened anywhere else the browser refuses the page and its frame stays empty.
+  <those origins>`, so anywhere else the browser refuses the page and its frame stays empty. Studio is told before it
+  makes a frame: with the viewer session the controller answers `studioOriginListed`, whether the origin that Studio is
+  open at (the request's `Origin`) is one of the controller's. If not, the pane says "This site can't be shown in this
+  app." with **Open in browser**, also for a page that names that origin only in its own `parentOrigins`, which the
+  controller does not know. An older controller says nothing, and the pane tries the frame.
   `health` and `hello` give the client the same list. The client takes host messages (layout,
   asks, location, follow) only from a direct parent at one of them, and where the browser names the parent
   (`ancestorOrigins`) it must be the sender. The preview label is a bearer that also leaks in Origin headers, so
@@ -498,8 +502,8 @@ site (an `index.html` and no `bound.json`) gets the client added to its pages.
 - A trusted intent list in Studio: Studio takes an ask's label, `say` and `confirm` from the page (Octo checks
   `confirm` against `bound.json`).
 - The phone apps: a page does not show in them. The app opens Studio at an address that every app of its kind can have
-  (`https://localhost` on Android, `capacitor://localhost` on iOS), so the controller cannot list it, and the phone
-  refuses the page. "Open in new tab" shows it in the phone's browser, without asks, host location or follow.
+  (`https://localhost` on Android, `capacitor://localhost` on iOS), so the controller cannot list it. The pane says so,
+  and **Open in browser** shows the page in the phone's browser, without asks, host location or follow.
 - The owner executor has run against a mock that mirrors `runtime-controller` (blank thread creation, `recorded`
   dispatches, run statuses, newest-first messages, job cancel), not against a live turn. It has no controller-enforced
   tool profile and no structured result channel; it reads Octo's answer out of chat text.

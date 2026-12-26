@@ -915,7 +915,7 @@ pub struct AppConfig {
     /// at, such as a second domain or the desktop app's start page. A site
     /// from `instafy bind serve` lets only Studio, and the `parentOrigins` it
     /// names itself, frame it, so a Studio at an origin that is not listed
-    /// shows an empty frame. Links never use one.
+    /// cannot show it. Links never use one.
     pub public_app_url_aliases: Vec<String>,
     /// Private site previews. Off (every preview route answers 503) unless
     /// a preview domain is set.
