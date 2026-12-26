@@ -336,6 +336,35 @@ describe("saveWorkspaceChanges", () => {
     });
   });
 
+  it("does not mark applied paths saved when the publish report stops mid-stream", async () => {
+    mocks.token.mockResolvedValue(tokenFor("desk", DESKTOP, "desktop"));
+    const interrupted = new ReadableStream({
+      pull(controller) {
+        controller.error(new TypeError("connection closed"));
+      },
+    });
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(json(200, { rev: "local" }))
+      .mockResolvedValueOnce(new Response(interrupted, { status: 200 }));
+
+    const result = await saveWorkspaceChanges({
+      projectId: "p",
+      files: [{ path: "room.glb", bytes: new Uint8Array([0, 255]), encoding: "binary" }],
+      deletes: ["old.md"],
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      stage: "sync",
+      applied: true,
+      appliedRev: "local",
+      error: { status: 200, code: "write_unconfirmed" },
+    });
+    expect(result).not.toHaveProperty("saved");
+    expect(calls().map(({ url }) => url)).toEqual([`${DESKTOP}/apply`, `${DESKTOP}/git/sync`]);
+    expect(mocks.release).toHaveBeenCalledOnce();
+  });
+
   it("reports a landed apply when the sync request throws", async () => {
     mocks.token.mockResolvedValue(tokenFor("desk", DESKTOP, "desktop"));
     vi.mocked(fetch)

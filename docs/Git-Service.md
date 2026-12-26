@@ -349,6 +349,12 @@ Studio picks how the Files editor saves from the space's default origin (the con
   inside the Desktop app they do not block closing the window or quitting, because they stay on
   this device.
 
+If a Git write returns a success status but the response is cut off or unreadable,
+Studio cannot confirm which changes reached the space. Check the files and History
+before trying again. Studio does not repeat the write automatically. If a Desktop
+save already wrote the file locally, the editor keeps the edit pending until the
+save can be confirmed.
+
 ### Embedded repositories and protected checkpoints
 
 A model turn may edit a repository nested inside the canonical workspace. The model-facing job token must not mint origin write tokens or run `instafy git sync`. After the turn, the trusted runtime hands changed path descriptors to the protected checkpoint. The origin temporarily excludes nested `.git` metadata while staging those paths, restores it on every success/error path, then commits and pushes through the normal canonical credentials. It stages a path inside a nested repository even when nothing of that repository was saved before, though `git status` lists only the repository's folder until then.

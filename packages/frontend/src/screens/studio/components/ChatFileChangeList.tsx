@@ -721,7 +721,7 @@ export function ChatFileChangeList({
         showStatus("Saved as a new version.", "success", 3000);
       } else {
         showStatus(
-          result?.ok
+          result?.ok || result?.errorInfo?.code === "write_unconfirmed"
             ? "Couldn't confirm that all these changes were saved. Check the files in History."
             : `Couldn't save from ${saveComputer}. Check its connection and try again.`,
           "warning", 6000,
@@ -1074,7 +1074,11 @@ export function ChatFileChangeList({
         if (!result?.ok) {
           const detail =
             typeof result?.error === "string" && result.error.trim().length > 0 ? result.error.trim() : null;
-          showStatus(detail ? `Undo failed. ${detail}` : "Undo failed.", "error", 6500);
+          if (result?.errorInfo?.code === "write_unconfirmed") {
+            showStatus(result.errorInfo.message, "warning", 6500);
+          } else {
+            showStatus(detail ? `Undo failed. ${detail}` : "Undo failed.", "error", 6500);
+          }
           return;
         }
 

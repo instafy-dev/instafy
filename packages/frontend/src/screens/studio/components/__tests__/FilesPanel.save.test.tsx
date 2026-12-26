@@ -1115,6 +1115,22 @@ describe("FilesPanel one Save", () => {
     expect(container.querySelector('[data-testid="files-save-status"]')?.textContent).toBe("Saved");
   });
 
+  it("keeps a legacy draft pending when the version reply was lost", async () => {
+    mocks.versioning.mode = "legacy";
+    mocks.runtime.runtimeReady = true;
+    mocks.fetchStatus.mockResolvedValue({ supported: true, dirtyPaths: [] });
+    mocks.write.mockResolvedValue({ ok: true, path: "README.md", size: 6, rev: null });
+    const message = "Couldn't confirm the change. Check the files and History before trying again.";
+    mocks.syncToRemote.mockResolvedValueOnce({ ok: false, error: message, errorInfo: { code: "write_unconfirmed", message } });
+    await render([buffer({ baseRev: undefined, blobOid: undefined, originId: undefined })]);
+    await settle();
+    await act(async () => query("code-save-button")!.click());
+    await settle();
+    expect(mocks.syncToRemote).toHaveBeenCalledOnce();
+    expect(mocks.showStatus).toHaveBeenCalledWith(message, "warning", 6500);
+    expect(container.querySelector('[data-testid="files-save-status"]')?.textContent).toBe("Draft saved · version pending");
+  });
+
   it("reports a legacy Save version conflict to the chat card without opening the source-control drawer", async () => {
     mocks.versioning.mode = "legacy";
     mocks.runtime.runtimeReady = true;

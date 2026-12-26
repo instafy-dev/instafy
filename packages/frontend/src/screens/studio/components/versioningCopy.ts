@@ -8,6 +8,7 @@ import type {
 } from "../../../sdk/instafy";
 import {
   originAutoRetryDelayMs,
+  WRITE_UNCONFIRMED_MESSAGE,
   type OriginAutoRetryBudget,
 } from "../../../services/runtimeController/originErrors";
 import { REVERT_ROUTE_UNAVAILABLE_MESSAGE } from "../../../services/runtimeController/workspaceGit";
@@ -291,6 +292,8 @@ export function describeSaveFailure(params: {
   const { error, mode, label } = params;
   const operation = params.operation ?? "save";
   switch (error.code) {
+    case "write_unconfirmed":
+      return { message: WRITE_UNCONFIRMED_MESSAGE };
     case "head_moved":
     case "path_type_conflict":
       if (operation === "delete") {
@@ -436,6 +439,8 @@ export function sharedOriginErrorCopy(error: OriginError, origin: HistoryOriginK
     return later;
   }
   switch (error.code) {
+    case "write_unconfirmed":
+      return WRITE_UNCONFIRMED_MESSAGE;
     case "main_busy":
       return MAIN_BUSY_COPY;
     case "lease_conflict":
@@ -526,6 +531,9 @@ export function revertFailureCopy(
   }
   const error = result.errorInfo;
   const code = result.code ?? error?.code;
+  if (code === "write_unconfirmed") {
+    return { tone: "warning", text: WRITE_UNCONFIRMED_MESSAGE };
+  }
   if (code === "revert_conflict") {
     return { tone: "warning", text: revertConflictCopy(result.paths ?? error?.paths ?? []), askAgent: true };
   }
@@ -1105,6 +1113,8 @@ export function describeChangeRevertOutcome(
     return outcome(code === "disk_full" ? "error" : "warning", later);
   }
   switch (code) {
+    case "write_unconfirmed":
+      return outcome("warning", WRITE_UNCONFIRMED_MESSAGE);
     case "revert_conflict":
       return outcome("warning", revertConflictCopy(paths), { offerAgentUndo: true });
     case "dirty_paths":
@@ -1224,6 +1234,9 @@ export function describeUnsavedRevertOutcome(result: RevertWorkspaceGitResult | 
   const info = result?.errorInfo;
   const code = info?.code ?? null;
   const status = info?.status ?? 0;
+  if (code === "write_unconfirmed") {
+    return failed("warning", WRITE_UNCONFIRMED_MESSAGE);
+  }
   if (code === "lease_conflict") {
     return failed("warning", LEASE_CONFLICT_COPY);
   }

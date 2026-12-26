@@ -799,6 +799,45 @@ describe("HistoryDrawer", () => {
     expect(commits).toEqual([{ projectId: "project-1", kind: "workspace.commit", data: { rev: hex(99) } }]);
   });
 
+  it.each(["refresh", "switch origin"])("handles a lost undo reply after a %s without replaying it", async action => {
+    let finish!: () => void;
+    mocks.revertCommit.mockReturnValueOnce(new Promise(resolve => {
+      finish = () => resolve({
+        ok: false, code: "write_unconfirmed",
+        errorInfo: { status: 200, code: "write_unconfirmed", message: "incomplete", routeUnavailable: false },
+      });
+    }));
+    await render();
+    await confirmRevert();
+    if (action === "refresh") {
+      await act(async () => q<HTMLButtonElement>(container, "source-control-refresh")?.click());
+    } else {
+      await render(versioning({ originId: "origin-2" }));
+    }
+    await flush();
+    expect(mocks.fetchHistory).toHaveBeenCalledTimes(2);
+    mocks.fetchHistory.mockResolvedValueOnce(page([historyEntry(99), historyEntry(1)]));
+
+    const onCommit = vi.fn();
+    window.addEventListener("instafy:workspace-commit", onCommit);
+    try {
+      await act(async () => finish());
+      await flush();
+      expect(mocks.revertCommit).toHaveBeenCalledOnce();
+      expect(onCommit).not.toHaveBeenCalled();
+      expect(q(container, "history-revert-ask-agent")).toBeNull();
+      if (action === "refresh") {
+        expect(q(container, "history-status")?.textContent).toContain("Couldn't confirm the change.");
+        expect(q(container, "source-control-history-summary")?.textContent).toContain("Update file-99.txt");
+      } else {
+        expect(q(container, "history-status")?.textContent).toBe("");
+        expect(mocks.fetchHistory).toHaveBeenCalledTimes(2);
+      }
+    } finally {
+      window.removeEventListener("instafy:workspace-commit", onCommit);
+    }
+  });
+
   it("cancelling the dialog sends nothing", async () => {
     await render();
     await expandFirst();

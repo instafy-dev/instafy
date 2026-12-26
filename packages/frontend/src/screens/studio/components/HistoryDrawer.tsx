@@ -139,6 +139,7 @@ export function HistoryDrawer({
   const [revertingCommit, setRevertingCommit] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [statusRefreshKey, setStatusRefreshKey] = useState(0);
+  const historyScopeRef = useRef(0);
   const historySeqRef = useRef(0);
   const lastHistoryLoadRef = useRef(0);
   const busyRetryRef = useRef<number | null>(null);
@@ -240,6 +241,7 @@ export function HistoryDrawer({
 
   // Opening (or a new project or origin): one load, no timer.
   useEffect(() => {
+    historyScopeRef.current += 1;
     historySeqRef.current += 1;
     cancelBusyRetry();
     setHistory(EMPTY_HISTORY);
@@ -522,6 +524,7 @@ export function HistoryDrawer({
       if (!canWrite || !ready || !projectId || !originId) {
         return;
       }
+      const scope = historyScopeRef.current;
       setRevertingCommit(entry.commit);
       setActionBusy(true);
       try {
@@ -550,6 +553,12 @@ export function HistoryDrawer({
             handleCommitted(result.rev ?? null);
           }
           return;
+        }
+        if (result?.code === "write_unconfirmed") {
+          // The undo may have landed. Refresh the list without announcing a
+          // commit or repeating the write, even if a read raced the undo.
+          if (!mountedRef.current || scope !== historyScopeRef.current) return;
+          void loadHistoryRef.current({ silent: true });
         }
         const copy = revertFailureCopy(result, originKind);
         const subject = entry.subject.trim() || parseSavedVersionSubject(entry.subject).summary;
