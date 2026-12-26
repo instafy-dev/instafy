@@ -2891,7 +2891,7 @@ export function FilesPanel({
       if (embeddedOpenRequest !== undefined && (current.mode !== "text" ||
           current.entry?.path !== embeddedOpenRequest?.path)) return current;
       if (!activeFile) {
-        return resolveViewerStateWithoutActiveFile(current);
+        return resolveViewerStateWithoutActiveFile(current, viewerStateBridgeRef.current);
       }
       if (current.mode === "loading" && current.entry?.path === activeFile.path) {
         return current;
