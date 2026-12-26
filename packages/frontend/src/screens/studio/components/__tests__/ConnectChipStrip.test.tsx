@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectChipStrip } from "../ConnectChipStrip";
+import { SlackMark } from "../connectorMarks";
 import {
   CARD_READ_ONLY_TOOL_CONNECTORS,
   CARD_TOOL_CONNECTORS,
@@ -19,18 +20,13 @@ const EM_DASH = "\u2014";
 // first (a device sign-in, nothing to paste), then Notion and FreeFinance,
 // which both ask for a key. Slack and Discord are still "soon" (packs not
 // published) and get no chip at all. The test seam covers a longer row with a
-// soon skill flipped to available.
+// made-up Slack plugin.
 const githubConnector = CARD_TOOL_CONNECTORS.find((entry) => entry.id === "github")!;
 const notionConnector = CARD_TOOL_CONNECTORS.find((entry) => entry.id === "notion")!;
 const freefinance = CONNECTORS.find(
   (entry): entry is SkillConnector => entry.kind === "skill" && entry.id === "freefinance",
 )!;
-const slackAvailable: SkillConnector = {
-  ...CONNECTORS.find(
-    (entry): entry is SkillConnector => entry.kind === "skill" && entry.id === "slack",
-  )!,
-  availability: "available",
-};
+const slackAvailable: SkillConnector = { ...freefinance, id: "slack", name: "Slack", mark: SlackMark, skillName: "slack" };
 
 describe("ConnectChipStrip", () => {
   let container: HTMLDivElement;
@@ -158,7 +154,6 @@ describe("ConnectChipStrip", () => {
     await act(async () => notion.click());
     expect(onSelect).toHaveBeenCalledTimes(1);
     expect(onSelect).toHaveBeenCalledWith(notionConnector);
-    expect(onSelect.mock.calls[0]?.[0]?.availability).toBe("available");
 
     const github = container.querySelector<HTMLButtonElement>('[data-testid="connect-chip-github"]')!;
     await act(async () => github.click());

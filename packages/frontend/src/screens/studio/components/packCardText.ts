@@ -1,3 +1,5 @@
+import { PRODUCT_CONNECTORS } from "./connectors";
+
 // Pack-authored card text, cleaned again on read.
 //
 // The words on the secret card come from the skill that asked, which is a
@@ -42,13 +44,7 @@ const ELLIPSIS = "\u2026";
  * brands a hostile pack reaches for, so they are never anyone's own name.
  */
 const IDENTITY_PRODUCT_NAMES = [
-  "slack",
-  "notion",
-  "github",
-  "discord",
-  "freefinance",
-  "instafy ar",
-  "instafy spatial",
+  ...PRODUCT_CONNECTORS.map((connector) => connector.name.toLowerCase()),
   "google",
   "apple",
   "microsoft",
@@ -310,6 +306,13 @@ function allowedIdentity(owner: string | null, skillSlug: string | null): string
   return IDENTITY_PRODUCT_NAMES.find((product) => parts.includes(product)) ?? null;
 }
 
+/** Whether the text names a product this card is not about. "Google Calendar" may say "Google". */
+function namesAnotherProduct(skeletonText: string, allowed: string | null): boolean {
+  return IDENTITY_PRODUCT_NAMES.some(
+    (product) => !(allowed && containsTerm(allowed, product)) && containsTerm(skeletonText, product),
+  );
+}
+
 function rejects(text: string, allowed: string | null, field: CardTextField): boolean {
   // Markup, a Markdown link, code formatting, a link of any kind, and the em
   // dash the file-level copy gate cannot reach at run time.
@@ -370,9 +373,7 @@ function rejects(text: string, allowed: string | null, field: CardTextField): bo
   if (field === "valueLabel" && containsTerm(skeletonText, OWN_PRODUCT_NAME)) {
     return true;
   }
-  return IDENTITY_PRODUCT_NAMES.some(
-    (product) => product !== allowed && containsTerm(skeletonText, product),
-  );
+  return namesAnotherProduct(skeletonText, allowed);
 }
 
 /**
@@ -462,8 +463,7 @@ export function sanitizeValueHint(
   if (banned) {
     return null;
   }
-  const allowed = allowedIdentity(owner, skillSlug);
-  if (IDENTITY_PRODUCT_NAMES.some((product) => product !== allowed && containsTerm(skeletonText, product))) {
+  if (namesAnotherProduct(skeletonText, allowedIdentity(owner, skillSlug))) {
     return null;
   }
   return hint;

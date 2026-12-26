@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { NavArrowLeft } from "iconoir-react";
 import { humanizeSkillName } from "../../../conversations/skillCommands";
 import type { ControllerRuntimeSkillPack } from "../../../services/runtimeController/runtimes";
@@ -13,7 +13,6 @@ import {
   CONNECTOR_CATEGORIES,
   CUSTOM_SKILL_IMPORT,
   FEATURED_CONNECTOR_LIMIT,
-  connectorCategoryLabel,
   filterConnectors,
   isConnectorAvailable,
   type Connector,
@@ -29,9 +28,10 @@ import type { ConnectorSkillState } from "./useInstalledSkillNames";
 // only reports the connector. A "soon" connector (pack not published yet)
 // stays listed, greyed and disabled with a "Soon" Badge, and is left out of
 // Popular. Stage "confirm" is the per-skill confirm whose
-// "Connect" button is the only sending control in the whole flow. Cancel,
-// Close, Escape, Back, "Import custom skill" and
-// "Set up again" never send.
+// "Connect" or "Update" button is the only sending control in the whole flow.
+// Cancel, Close, Escape, Back, "Import custom skill" and
+// "Set up again" never send, and the first four stop an Update that is still
+// checking the plugin's files (useConnectActions).
 
 type ConnectSheetProps = {
   isOpen: boolean;
@@ -50,6 +50,7 @@ type ConnectSheetProps = {
   onSelect: (connector: Connector) => void;
   onBack: () => void;
   onConnect: (connector: SkillConnector) => void;
+  onUpdate: (connector: SkillConnector) => void;
   onSetUpAgain: (connector: SkillConnector) => void;
   onManageSkills: () => void;
   /** Opens the blocking agent's settings, where its AI is chosen. */
@@ -74,37 +75,41 @@ const STAGE_ROOT_CLASS = "space-y-3 p-4 outline-none";
 // sits close to this number, and un-featuring one entry would delete the row
 // silently.
 export const POPULAR_MIN_AVAILABLE = 2;
+const ROW_META: Record<ConnectorSkillState, string> = {
+  installed: "Installed",
+  update: "Update available",
+  changed: "Installed",
+  disabled: "Disabled",
+  incomplete: "Incomplete",
+  conflict: "Check files",
+  unavailable: "Check files",
+};
 // Shown on hover over a disabled row. It sits on the list item because the
 // disabled Button has pointer-events none, so the pointer reaches the item.
 const SOON_TITLE = "Coming soon";
 
-// Describe setup from reviewed catalog metadata. The pack's own prompts
-// become available in chat only after an explicit import.
-function installLine(connector: SkillConnector): ReactNode {
-  const category = connectorCategoryLabel(connector.category).toLowerCase();
-  if (!connector.secretNames.length) {
-    return `Installs the ${connector.name} skill from ${connector.sourceLabel} into this space. Setup runs here in chat.`;
-  }
-  return (
-    <>
-      Setup runs here, in this chat, and Instafy then works with your {category} in{" "}
-      {connector.name} once it is set up. It installs the {connector.name} skill from{" "}
-      {connector.sourceLabel} into this space.
-    </>
-  );
-}
-
-function needsLine(connector: SkillConnector): ReactNode {
-  if (!connector.secretNames.length) {
+// The confirm stage says what the plugin's own small file says at the commit it
+// installs (pluginList.json). Of what a plugin may do Instafy enforces nothing
+// yet, so no line here may promise it.
+function needsLine({ name, plugin }: SkillConnector): string {
+  const count = plugin.settings.length;
+  if (count === 0) {
     return "No account or API key is required.";
   }
-  return (
-    <>
-      Setup will ask you for whatever {connector.name} needs, one value at a time, in a card
-      you paste into. A value you paste there is saved in this space{"\u2019"}s Secrets and
-      never goes into a chat message.
-    </>
+  // Not how many: some are for one way of signing in, or have a default.
+  const values = count === 1 ? `one value from ${name}` : `the values it needs from ${name}, one at a time`;
+  return `Setup will ask you for ${values}, in a card you paste into. A value you paste there is saved in this space\u2019s Secrets and never goes into a chat message.`;
+}
+
+function accessLine({ plugin }: SkillConnector): string {
+  // The file lists them as "Add text to a page", "Create a page".
+  const writes = new Intl.ListFormat("en-GB").format(
+    plugin.writes.map((write) => write.charAt(0).toLowerCase() + write.slice(1)),
   );
+  const outside = writes
+    ? `Outside this space, it can ${writes}. Its guide says to ask you first, but Instafy doesn\u2019t enforce that.`
+    : "It isn\u2019t meant to change anything outside this space.";
+  return `${outside} It runs with the same access as the agent that uses it, including every key saved for that agent.`;
 }
 
 // Phones must not pop the keyboard when the sheet opens; only a fine pointer
@@ -243,7 +248,7 @@ function BrowseStage({
                   // opacity greys the whole row, as on the chip and menu row,
                   // and a muted tone on top would blend the name too far.
                   const state = connector.kind === "skill" ? skillStates.get(connector.skillName) : null;
-                  const meta = state === "conflict" || state === "unavailable" ? "Check files" : state ?? connector.region;
+                  const meta = state ? ROW_META[state] : connector.region;
                   const metaTestId = `connect-row-${connector.id}-meta`;
                   return (
                     <li key={connector.id} title={soon ? SOON_TITLE : undefined}>
@@ -359,6 +364,7 @@ function ConfirmStage({
   pending,
   onBack,
   onConnect,
+  onUpdate,
   onSetUpAgain,
   onManageSkills,
   onChooseAi,
@@ -373,13 +379,16 @@ function ConfirmStage({
   pending: boolean;
   onBack: () => void;
   onConnect: (connector: SkillConnector) => void;
+  onUpdate: (connector: SkillConnector) => void;
   onSetUpAgain: (connector: SkillConnector) => void;
   onManageSkills: () => void;
   onChooseAi: () => void;
   onRetry: () => void;
   onClose: () => void;
 }) {
+  const { plugin } = connector;
   const skillPath = `.agents/skills/${connector.skillName}`;
+  const installed = state === "installed" || state === "update" || state === "changed";
   const rootRef = useRef<HTMLDivElement>(null);
   // A confirm opened from a chip or menu row keeps the dialog's own mount
   // focus; one reached from the list takes it here.
@@ -400,7 +409,7 @@ function ConfirmStage({
         <Text as="p" variant="body" tone="secondary" role="status">Checking skill files…</Text>
       ) : state === "unavailable" ? (
         <Text as="p" variant="body" tone="secondary" role="status">
-          Couldn’t check the skill files in this space. Make sure your machine is running, then try again.
+          Couldn’t check the skill files. Make sure your machine is running and try again. If this keeps happening, reload Studio.
         </Text>
       ) : state === "conflict" ? (
         <Text as="p" variant="body" tone="secondary">
@@ -413,28 +422,58 @@ function ConfirmStage({
         </Text>
       ) : state === "incomplete" ? (
         <Text as="p" variant="body" tone="secondary">
-          The {connector.name} skill is missing <code className={CODE_CLASS}>{connector.clientFile}</code>.
+          The {connector.name} skill is missing <code className={CODE_CLASS}>{plugin.entry}</code>.
           Save a copy of any edits before uninstalling in Skills. Uninstalling removes the whole
           skill folder. Then choose Connect a tool to install it again.
         </Text>
-      ) : state === "installed" ? (
+      ) : installed && state !== "update" ? (
         <Text as="p" variant="body" tone="secondary" data-testid="connect-confirm-install-line">
           Installed in <code className={CODE_CLASS}>{skillPath}</code>.{" "}
-          {connector.secretNames.length ? "Run setup in chat to check account access." : needsLine(connector)}
+          {state === "installed"
+            ? `Version ${plugin.version} is up to date.`
+            // Also when the listing has no fingerprints to compare.
+            : "Studio can\u2019t tell which version it is. Files may be edited, newer or missing, so Studio won\u2019t replace them."}{" "}
+          {plugin.settings.length ? "Run setup in chat to check account access." : needsLine(connector)}
         </Text>
       ) : (
         <>
-          <Text as="p" variant="body" tone="secondary" data-testid="connect-confirm-install-line">
-            {installLine(connector)}
+          {state === "update" ? (
+            <Text as="p" variant="body" tone="secondary" data-testid="connect-confirm-install-line">
+              Version {plugin.version} replaces the files in <code className={CODE_CLASS}>{skillPath}</code>.
+              What you made with it stays as it is, and so do this space’s Secrets.
+            </Text>
+          ) : (
+            <>
+              <Text as="p" variant="body" tone="secondary" data-testid="connect-confirm-install-line">
+                {plugin.description} Setup runs here, in this chat.
+              </Text>
+              <Text as="p" variant="caption" tone="muted" data-testid="connect-confirm-needs-line">
+                {needsLine(connector)}
+              </Text>
+            </>
+          )}
+          <Text as="p" variant="caption" tone="muted" data-testid="connect-confirm-access-line">
+            {accessLine(connector)}
           </Text>
-          <Text as="p" variant="caption" tone="muted" data-testid="connect-confirm-needs-line">
-            {needsLine(connector)}
-          </Text>
-          <Text as="p" variant="caption" tone="muted" data-testid="connect-confirm-safety-line">
-            {connector.secretNames.length
-              ? `Instafy never changes anything in ${connector.name} without asking you first, every time.`
-              : "Review the files created by setup in this space."}
-          </Text>
+          <details className="text-xs text-slate-500 dark:text-slate-400" data-testid="connect-confirm-details">
+            <summary className="w-fit cursor-pointer rounded-md py-1 font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500 pointer-coarse:py-3.5">
+              Details
+            </summary>
+            <p>
+              Version {plugin.version} from {plugin.repo}, license {plugin.license}. Its files go to{" "}
+              <code className={CODE_CLASS}>{skillPath}</code>.
+            </p>
+            {plugin.settings.length ? (
+              <>
+                <p className="mt-1">Settings it can use:</p>
+                <ul className="mt-1 flex flex-wrap gap-1">
+                  {plugin.settings.map((setting) => (
+                    <li key={setting}><code className={CODE_CLASS}>{setting}</code></li>
+                  ))}
+                </ul>
+              </>
+            ) : null}
+          </details>
         </>
       )}
       <div className={FOOTER_CLASS}>
@@ -453,7 +492,7 @@ function ConfirmStage({
             </Button>
           ) : null}
         </div>
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
           <Button
             variant="outline"
             size="sm"
@@ -475,9 +514,9 @@ function ConfirmStage({
             <Button variant="primary" size="sm" radius="xl" onPress={onManageSkills} data-testid="connect-manage-skills">
               Manage skills
             </Button>
-          ) : state === "installed" ? (
+          ) : installed ? (
             <Button
-              variant="primary"
+              variant={state === "update" ? "outline" : "primary"}
               size="sm"
               radius="xl"
               onPress={() => onSetUpAgain(connector)}
@@ -485,22 +524,24 @@ function ConfirmStage({
             >
               Set up again
             </Button>
-          ) : (
-            // The only sending control. Closing the sheet mid-send is
-            // harmless (the flow's toast still reports), so Cancel, Close
-            // and Escape stay live while this one waits. isPending (not
-            // isDisabled) keeps the button focusable so a keyboard user's
-            // focus, the dialog's Escape handler and the Tab cycle survive
-            // the send; presses are ignored and aria-disabled is set.
+          ) : null}
+          {setupBlocker || checkingSkills || (state && state !== "update") ? null : (
+            // The only sending control. Cancel, Close and Escape stay live
+            // while this one waits: once the line is on its way, closing the
+            // sheet is harmless, because the flow's toast still reports.
+            // isPending (not isDisabled) keeps the button focusable so a
+            // keyboard user's focus, the dialog's Escape handler and the Tab
+            // cycle survive the wait; presses are ignored and aria-disabled
+            // is set.
             <Button
               variant="primary"
               size="sm"
               radius="xl"
-              onPress={() => onConnect(connector)}
+              onPress={() => (state === "update" ? onUpdate(connector) : onConnect(connector))}
               isPending={pending}
               data-testid="connect-confirm-submit"
             >
-              Connect
+              {state === "update" ? "Update" : "Connect"}
             </Button>
           )}
         </div>
@@ -522,6 +563,7 @@ export function ConnectSheet({
   onSelect,
   onBack,
   onConnect,
+  onUpdate,
   onSetUpAgain,
   onManageSkills,
   onChooseAi,
@@ -551,7 +593,9 @@ export function ConnectSheet({
   const title = confirming && target
     ? state === "conflict" || state === "unavailable"
       ? `Check ${target.name} files`
-      : state ? `${target.name} skill is ${state}` : `Connect ${target.name}`
+      : state === "update"
+        ? `Update ${target.name}`
+        : state ? `${target.name} skill is ${ROW_META[state].toLowerCase()}` : `Connect ${target.name}`
     : "Connect a tool";
 
   return (
@@ -570,6 +614,7 @@ export function ConnectSheet({
     >
       <StudioDialogHeader
         title={title}
+        wrapTitle
         leading={
           Mark ? (
             <Mark
@@ -591,6 +636,7 @@ export function ConnectSheet({
           pending={pending}
           onBack={handleBack}
           onConnect={onConnect}
+          onUpdate={onUpdate}
           onSetUpAgain={onSetUpAgain}
           onManageSkills={onManageSkills}
           onChooseAi={onChooseAi}

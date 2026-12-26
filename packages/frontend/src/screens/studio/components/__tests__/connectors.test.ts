@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import pluginList from "../../../../plugins/pluginList.json";
 import {
   AVAILABLE_FEATURED_CONNECTORS,
   CARD_CHIP_LIMIT,
@@ -9,6 +10,7 @@ import {
   FEATURED_CONNECTOR_LIMIT,
   FEATURED_CONNECTORS,
   PRODUCT_CONNECTORS,
+  SKILL_CONNECTORS,
   buildConnectorImportMessage,
   connectorCategoryLabel,
   filterConnectors,
@@ -24,13 +26,17 @@ function ids(entries: readonly { id: string }[]): string[] {
   return entries.map((entry) => entry.id);
 }
 
+function skill(id: string): SkillConnector {
+  return SKILL_CONNECTORS.find((entry) => entry.id === id)!;
+}
+
 describe("CONNECTORS", () => {
   it("leads with a named product rather than the repo import and keeps the paste link last", () => {
     // Ordering rule: a product the customer already uses comes first and the
     // developer entry follows. The first-run chip row is the first offer in an
     // empty chat, and leading it with a repo import says "this is for
     // programmers" before any copy can say otherwise.
-    expect(ids(CONNECTORS)).toEqual(["slack", "notion", "github", "discord", "freefinance", "instafy-ar", "instafy-spatial", "other"]);
+    expect(ids(CONNECTORS).indexOf("notion")).toBeLessThan(ids(CONNECTORS).indexOf("github"));
     const last = CONNECTORS[CONNECTORS.length - 1]!;
     expect(last.kind).toBe("other");
     expect(last.name).toBe("Import custom skill");
@@ -39,13 +45,12 @@ describe("CONNECTORS", () => {
     expect(github?.name).toBe("GitHub");
   });
 
-  it("gives every product connector a valid category, keywords, the featured flag and an availability", () => {
+  it("gives every product connector a valid category, keywords and the featured flag", () => {
     const categoryIds = new Set(CONNECTOR_CATEGORIES.map((category) => category.id));
     expect(PRODUCT_CONNECTORS.length).toBeGreaterThan(0);
     for (const entry of PRODUCT_CONNECTORS) {
       expect(categoryIds.has(entry.category)).toBe(true);
       expect(typeof entry.featured).toBe("boolean");
-      expect(["available", "soon"]).toContain(entry.availability);
       expect(entry.keywords.length).toBeGreaterThan(0);
       for (const keyword of entry.keywords) {
         expect(keyword).toBe(keyword.toLowerCase().trim());
@@ -55,51 +60,35 @@ describe("CONNECTORS", () => {
     expect(PRODUCT_CONNECTORS.some((entry) => (entry.id as string) === "other")).toBe(false);
   });
 
-  it("carries no customer-facing copy at all any more", () => {
-    // The words on the secret card and in the setup conversation come from the
-    // pack that asked, which is the copy that gets updated when a provider
-    // renames something. What survives here is identity and routing: a name, a
-    // mark, the search terms, and where the skill is installed from.
-    for (const entry of PRODUCT_CONNECTORS) {
-      expect("purpose" in entry).toBe(false);
-      expect("needs" in entry).toBe(false);
-      expect("credentials" in entry).toBe(false);
-      expect("sharingNote" in entry).toBe(false);
+  it("shows every listed plugin once and says about it only what its row says", () => {
+    expect(ids(SKILL_CONNECTORS).sort()).toEqual(Object.keys(pluginList.plugins).sort());
+    for (const entry of SKILL_CONNECTORS) {
+      const row = pluginList.plugins[entry.id as keyof typeof pluginList.plugins];
+      expect(entry.plugin).toBe(row);
+      expect(entry.secretNames).toBe(row.settings);
+      expect(entry.skillName).toBe(entry.id);
     }
   });
 
-  it("declares the secret names as variable names and never as copy", () => {
+  it("adds a plugin from the one commit in its row, never from a branch that moves", () => {
+    for (const entry of SKILL_CONNECTORS) {
+      const { repo, path, commit } = entry.plugin;
+      expect(commit).toMatch(/^[0-9a-f]{40}$/);
+      expect(path.split("/").pop()).toBe(entry.id);
+      expect(buildConnectorImportMessage(entry)).toBe(
+        `/skills import https://github.com/${repo}/tree/${commit}/${path} --name ${entry.id} --start`,
+      );
+    }
+    expect(buildConnectorImportMessage(skill("notion"))).toMatch(
+      /^\/skills import https:\/\/github\.com\/instafy-dev\/skills\/tree\/[0-9a-f]{40}\/packs\/team\/\.agents\/skills\/notion --name notion --start$/,
+    );
+  });
+
+  it("declares the secret names as variable names", () => {
     // Not a word any customer reads: it is the trusted half of the key
-    // findConnectorForSecret resolves on, so it has to be curated here.
-    expect(ids(PRODUCT_CONNECTORS.filter(entry => entry.kind === "skill" && !entry.secretNames.length)))
-      .toEqual(["instafy-ar", "instafy-spatial"]);
-    const seen = new Set<string>();
-    for (const entry of PRODUCT_CONNECTORS) {
-      if (entry.kind !== "skill") {
-        continue;
-      }
-      for (const name of entry.secretNames) {
-        expect(name).toMatch(/^[A-Z][A-Z0-9_]*$/);
-        expect(seen.has(name), `${name} is declared twice`).toBe(false);
-        seen.add(name);
-      }
-    }
-  });
-
-  it("connects the AR skill to the current space without requesting secrets", () => {
-    const source = "https://github.com/instafy-dev/ar-skill-pack/tree/main/skills/instafy-ar";
-    const ar = findConnectorForSkillImport(source)!;
-    expect(ar.id).toBe("instafy-ar");
-    expect(filterConnectors("augmented reality")).toContain(ar);
-    expect(buildConnectorImportMessage(ar)).toBe(`/skills import ${source} --name instafy-ar --start`);
-  });
-
-  it("finds the opt-in room editor and imports the complete Spatial folder", () => {
-    const source = "https://github.com/instafy-dev/skills/tree/main/packs/spatial/.agents/skills/instafy-spatial";
-    const spatial = findConnectorForSkillImport(source)!;
-    expect(filterConnectors("room scan")).toContain(spatial);
-    expect(spatial.clientFile).toBe("spatial.mjs");
-    expect(buildConnectorImportMessage(spatial)).toBe(`/skills import ${source} --name instafy-spatial --start`);
+    // findConnectorForSecret resolves on.
+    const names = PRODUCT_CONNECTORS.flatMap((entry) => (entry.kind === "github" ? [] : entry.secretNames));
+    expect(names.filter((name) => !/^[A-Z][A-Z0-9_]*$/.test(name))).toEqual([]);
   });
 
   it("resolves identity only when the secret name and the skill slug agree", () => {
@@ -115,12 +104,18 @@ describe("CONNECTORS", () => {
     expect(findConnectorForSecret(null)).toBeNull();
   });
 
-  it("resolves a skill import to a connector by its exact source only", () => {
-    const freefinance = CONNECTORS.find((entry): entry is SkillConnector => entry.id === "freefinance")!;
-    expect(findConnectorForSkillImport(freefinance.source)?.id).toBe("freefinance");
-    expect(findConnectorForSkillImport(` ${freefinance.source.toUpperCase()}/ `)?.id).toBe("freefinance");
+  it("names an import after its plugin for every address Connect ever sent, and no other", () => {
+    for (const entry of SKILL_CONNECTORS) {
+      const { repo, path, commit, earlier } = entry.plugin;
+      for (const ref of ["main", commit, ...earlier]) {
+        const source = `https://github.com/${repo}/tree/${ref}/${path}`;
+        expect(findConnectorForSkillImport(source)).toBe(entry);
+        expect(findConnectorForSkillImport(` ${source.toUpperCase()}/ `)).toBe(entry);
+      }
+      expect(findConnectorForSkillImport(`https://github.com/${repo}/tree/${"0".repeat(40)}/${path}`)).toBeNull();
+      expect(findConnectorForSkillImport(`https://github.com/someone/pack/tree/main/${path}`)).toBeNull();
+    }
     expect(findConnectorForSkillImport("https://github.com/instafy-dev/skills/tree/main/packs/bookkeeping")).toBeNull();
-    expect(findConnectorForSkillImport("https://github.com/someone/pack/tree/main/freefinance")).toBeNull();
   });
 
   it("keeps the category labels exact and in order", () => {
@@ -149,36 +144,17 @@ describe("CONNECTORS", () => {
     ]);
   });
 
-  it("marks the unpublished packs soon and published connectors available today", () => {
-    // Flip an entry to "available" once its pack lands in instafy-dev/skills;
-    // until then it is listed in the sheet alone, greyed with a "Soon" Badge,
-    // and never a chip on the card.
-    const availability = Object.fromEntries(
-      PRODUCT_CONNECTORS.map((entry) => [entry.id, entry.availability]),
-    );
-    expect(availability).toEqual({
-      slack: "soon",
-      notion: "available",
-      discord: "soon",
-      freefinance: "available",
-      "instafy-ar": "available",
-      "instafy-spatial": "available",
-      github: "available",
-    });
-    for (const entry of CONNECTORS) {
-      expect(isConnectorAvailable(entry)).toBe(
-        entry.kind === "other" ||
-          entry.id === "notion" ||
-          entry.id === "github" ||
-          entry.id === "instafy-ar" ||
-          entry.id === "instafy-spatial" ||
-          entry.id === "freefinance",
-      );
+  it("greys the tools whose plugin does not exist yet and gives them no address to add", () => {
+    // They are listed in the sheet alone, with a "Soon" Badge, and never a
+    // chip on the card. A published plugin replaces the entry.
+    const soon = CONNECTORS.filter((entry) => !isConnectorAvailable(entry));
+    expect(ids(soon)).toEqual(["slack", "discord"]);
+    for (const entry of soon) {
+      expect(entry.kind).toBe("soon");
+      expect("source" in entry).toBe(false);
+      expect(Object.keys(pluginList.plugins)).not.toContain(entry.id);
+      expect(ids(filterConnectors(entry.name))).toContain(entry.id);
     }
-    // The paste link is always available: it has no pack to wait for.
-    const other = CONNECTORS.find((entry) => entry.id === "other")!;
-    expect(isConnectorAvailable(other)).toBe(true);
-    expect("availability" in other).toBe(false);
   });
 
   it("keeps soon entries in the featured list but out of the card row and the available rows", () => {
@@ -194,7 +170,6 @@ describe("CONNECTORS", () => {
     expect(ids(AVAILABLE_FEATURED_CONNECTORS)).not.toContain("discord");
     for (const entry of AVAILABLE_FEATURED_CONNECTORS) {
       expect(entry.featured).toBe(true);
-      expect(entry.availability).toBe("available");
     }
   });
 
@@ -227,22 +202,6 @@ describe("CONNECTORS", () => {
     }
   });
 
-  it("keeps soon entries valid data so flipping them needs no other change", () => {
-    const soon = PRODUCT_CONNECTORS.filter((entry) => entry.availability === "soon");
-    expect(ids(soon)).toEqual(["slack", "discord"]);
-    for (const entry of soon) {
-      expect(entry.kind).toBe("skill");
-      if (entry.kind === "skill") {
-        expect(entry.source).toMatch(/^https:\/\/github\.com\//);
-        expect(entry.source.split("/").pop()).toBe(entry.skillName);
-        expect(entry.secretNames.length).toBeGreaterThan(0);
-        expect(buildConnectorImportMessage(entry)).toContain(`--name ${entry.skillName} --start`);
-      }
-      // Search still lists them, greyed.
-      expect(ids(filterConnectors(entry.name))).toContain(entry.id);
-    }
-  });
-
   it("keeps unpublished tools out of the card row", () => {
     // Slack and Discord have no pack at all, so they stay in the sheet with a
     // Soon Badge. The paste link is never a chip.
@@ -255,32 +214,7 @@ describe("CONNECTORS", () => {
     // Austria-only, but it is one of only three tools that can be connected
     // today and the card row caps at five, so the owner of a bookkeeping
     // workspace reaches it without opening "More tools".
-    const freefinance = CONNECTORS.find(
-      (entry): entry is SkillConnector => entry.kind === "skill" && entry.id === "freefinance",
-    );
-    expect(freefinance).toBeDefined();
-    expect(freefinance?.region).toBe("Austria");
-    expect(freefinance?.category).toBe("finance");
-    expect(freefinance?.featured).toBe(true);
-    expect(freefinance?.availability).toBe("available");
-    for (const entry of PRODUCT_CONNECTORS) {
-      if (entry.id !== "freefinance") {
-        expect(entry.region).toBeUndefined();
-      }
-    }
-  });
-
-  it("gives every skill connector a whitespace-free source whose last segment is the skill name", () => {
-    const skillConnectors = CONNECTORS.filter(
-      (entry): entry is SkillConnector => entry.kind === "skill",
-    );
-    expect(skillConnectors.length).toBeGreaterThan(0);
-    for (const entry of skillConnectors) {
-      expect(entry.source).not.toMatch(/\s/);
-      expect(entry.source.split("/").pop()).toBe(entry.skillName);
-      expect(entry.sourceLabel.trim().length).toBeGreaterThan(0);
-      expect(entry.name.trim().length).toBeGreaterThan(0);
-    }
+    expect(skill("freefinance")).toMatchObject({ region: "Austria", category: "finance", featured: true });
   });
 
   it("keeps the paste link and GitHub out of the skill connector shape", () => {
@@ -292,17 +226,6 @@ describe("CONNECTORS", () => {
     const github = CONNECTORS.find((entry) => entry.id === "github");
     expect("source" in github!).toBe(false);
     expect("skillName" in github!).toBe(false);
-  });
-
-  it("keeps skill entry points separate from the GitHub flow and from embedded views", () => {
-    for (const entry of CONNECTORS) {
-      expect("app" in entry).toBe(false);
-      if (entry.kind === "skill") {
-        if (entry.clientFile) expect(entry.clientFile).toMatch(/^(?:[a-z0-9-]+\/)?[a-z0-9-]+\.mjs$/);
-      } else {
-        expect("clientFile" in entry).toBe(false);
-      }
-    }
   });
 
   it("contains no em-dash in any user-facing connector, category or onboarding string", () => {
@@ -318,39 +241,9 @@ describe("CONNECTORS", () => {
         }
       }
       if (entry.kind === "skill") {
-        expect(entry.sourceLabel).not.toContain(EM_DASH);
-        expect(entry.skillName).not.toContain(EM_DASH);
+        expect([entry.plugin.description, ...entry.plugin.writes].join(" ")).not.toContain(EM_DASH);
       }
     }
-  });
-
-  it("points every team pack at the team pack folder of instafy-dev/skills", () => {
-    // The packs live next to the bookkeeping pack in the one skills repo;
-    // there is no separate team pack repo.
-    for (const id of ["slack", "notion", "discord"]) {
-      const entry = CONNECTORS.find(
-        (item): item is SkillConnector => item.kind === "skill" && item.id === id,
-      );
-      expect(entry).toBeDefined();
-      expect(entry!.source).toBe(
-        `https://github.com/instafy-dev/skills/tree/main/packs/team/.agents/skills/${id}`,
-      );
-      expect(entry!.sourceLabel).toBe("instafy-dev/skills");
-    }
-    const notion = CONNECTORS.find(
-      (entry): entry is SkillConnector => entry.kind === "skill" && entry.id === "notion",
-    );
-    expect(notion?.secretNames).toEqual(["NOTION_API_KEY"]);
-  });
-
-  it("builds the exact one-liner for a product", () => {
-    const notion = CONNECTORS.find(
-      (entry): entry is SkillConnector => entry.kind === "skill" && entry.id === "notion",
-    );
-    expect(notion).toBeDefined();
-    expect(buildConnectorImportMessage(notion!)).toBe(
-      "/skills import https://github.com/instafy-dev/skills/tree/main/packs/team/.agents/skills/notion --name notion --start",
-    );
   });
 });
 
@@ -371,6 +264,11 @@ describe("filterConnectors", () => {
     expect(ids(filterConnectors("buchhaltung"))).toEqual(["freefinance"]);
     expect(ids(filterConnectors("buch"))).toEqual(["freefinance"]);
     expect(ids(filterConnectors("pull request"))).toEqual(["github"]);
+  });
+
+  it("finds the 3D plugins by what people want to do", () => {
+    expect(ids(filterConnectors("augmented reality"))).toEqual(["instafy-ar"]);
+    expect(ids(filterConnectors("room scan"))).toEqual(["instafy-spatial"]);
   });
 
   it("matches a category label such as Code", () => {

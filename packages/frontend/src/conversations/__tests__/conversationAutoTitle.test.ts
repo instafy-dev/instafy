@@ -304,6 +304,21 @@ describe("conversationAutoTitle", () => {
     ])).toBe("Set up Freefinance");
   });
 
+  it("says Update for a line that updates a skill", () => {
+    const update = FREEFINANCE_IMPORT.replace("import", "update").replace(" --start", "");
+    expect(getStructuredConversationTitle([userMessage(update)])).toBe("Update FreeFinance");
+    expect(getSkillImportMessageLabel(update)).toBe("Update FreeFinance");
+    // Keep unexpected destinations and unsupported options visible as typed.
+    expect(getSkillImportMessageLabel(update.replace("--name freefinance", "--name notes"))).toBeNull();
+    expect(getSkillImportMessageLabel(`${update} --name notes`)).toBeNull();
+    expect(getSkillImportMessageLabel(`${update} --start`)).toBeNull();
+    const other = "/skills update https://github.com/acme/tools/tree/main/skills/acme-reports --name acme-reports";
+    expect(getStructuredConversationTitle([userMessage(other)])).toBe("Update Acme Reports");
+    expect(getSkillImportMessageLabel(other)).toBeNull();
+    // An import that replaces an old folder sets the tool up again.
+    expect(getSkillImportMessageLabel(`${FREEFINANCE_IMPORT} --overwrite`)).toBe("Connect FreeFinance");
+  });
+
   it("titles any other skill import by its pack or skill name", () => {
     expect(getStructuredConversationTitle([userMessage(BOOKKEEPING_PACK_IMPORT)])).toBe("Set up Bookkeeping");
     expect(getStructuredConversationTitle([

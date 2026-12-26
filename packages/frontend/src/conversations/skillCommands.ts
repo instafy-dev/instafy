@@ -86,6 +86,19 @@ export function deriveSkillSourceLabel(source: string): string {
   }
 }
 
+/** `/skills <command> <source>[ --name <name>]`, as every line that brings in a skill starts. */
+function skillLine(command: "import" | "update", source: string, skillName?: string | null): string[] {
+  const trimmed = source.trim();
+  if (!trimmed) {
+    throw new Error("Skill source is required.");
+  }
+  if (/\s/.test(trimmed)) {
+    throw new Error("Skill source cannot contain spaces.");
+  }
+  const name = normalizeSkillName(skillName ?? "");
+  return [`/skills ${command}`, trimmed, ...(name ? ["--name", name] : [])];
+}
+
 export type BuildSkillImportMessageParams = {
   source: string;
   skillName?: string | null;
@@ -94,23 +107,12 @@ export type BuildSkillImportMessageParams = {
 };
 
 /**
- * The one line every surface sends:
+ * The one line every surface sends to add a skill:
  * `/skills import <source>[ --name <name>][ --overwrite][ --start]`.
  * Order is fixed: name, overwrite, start.
  */
 export function buildSkillImportMessage(params: BuildSkillImportMessageParams): string {
-  const source = params.source.trim();
-  if (!source) {
-    throw new Error("Skill source is required.");
-  }
-  if (/\s/.test(source)) {
-    throw new Error("Skill source cannot contain spaces.");
-  }
-  const parts = ["/skills import", source];
-  const name = normalizeSkillName(params.skillName ?? "");
-  if (name) {
-    parts.push("--name", name);
-  }
+  const parts = skillLine("import", params.source, params.skillName);
   if (params.overwrite) {
     parts.push("--overwrite");
   }
@@ -120,7 +122,17 @@ export function buildSkillImportMessage(params: BuildSkillImportMessageParams): 
   return parts.join(" ");
 }
 
-const SKILL_IMPORT_PREFIX = /^\s*\/skills\s+import(?:\s|$)/i;
+/**
+ * The line of Connect's Update: it replaces the skill's folder and starts no
+ * setup. It is not an import with `--overwrite`, because a machine with an
+ * older Instafy would then delete the folder with any edit that the space has
+ * not saved. Such a machine refuses a command it does not know.
+ */
+export function buildSkillUpdateMessage(source: string, skillName: string): string {
+  return skillLine("update", source, skillName).join(" ");
+}
+
+const SKILL_IMPORT_PREFIX = /^\s*\/skills\s+(?:import|update)(?:\s|$)/i;
 
 export type ParsedSkillImportMessage = {
   source: string;
@@ -129,22 +141,38 @@ export type ParsedSkillImportMessage = {
 };
 
 /**
- * Reads a line that buildSkillImportMessage wrote, or a person typed in the
- * same shape: `/skills import <source>` with flags in any order after it.
+ * Reads a line that buildSkillImportMessage or buildSkillUpdateMessage wrote,
+ * or a person typed in the same shape: `/skills import <source>` or
+ * `/skills update <source>` with flags in any order after it.
  */
 export function parseSkillImportMessage(text: string): ParsedSkillImportMessage | null {
   // Checked before splitting, so an ordinary long message costs one match.
   if (!SKILL_IMPORT_PREFIX.test(text)) {
     return null;
   }
-  const tokens = text.trim().split(/\s+/);
-  const source = tokens[2] ?? "";
-  if (!source || source.startsWith("--")) {
-    return null;
+  const line = text.trim();
+  if (/[\r\n]/.test(line)) return null;
+  const tokens = line.split(/\s+/);
+  const source = tokens[2];
+  if (!source || source.startsWith("--")) return null;
+
+  // Only abbreviate commands we understand. Never hide extra words, or a
+  // second destination that the runtime would use instead of the first.
+  let skillName: string | null = null;
+  for (let index = 3; index < tokens.length; index += 1) {
+    const flag = tokens[index]?.toLowerCase();
+    if (flag === "--overwrite" || (flag === "--start" && !isSkillUpdate(line))) continue;
+    if (flag !== "--name" || skillName) return null;
+    const name = tokens[++index];
+    if (!name || name.startsWith("--")) return null;
+    skillName = normalizeSkillName(name);
+    if (!skillName) return null;
   }
-  const nameIndex = tokens.indexOf("--name", 3);
-  const skillName = nameIndex > 0 ? normalizeSkillName(tokens[nameIndex + 1] ?? "") : "";
-  return { source, skillName: skillName || null };
+  return { source, skillName };
+}
+
+export function isSkillUpdate(text: string): boolean {
+  return /^\s*\/skills\s+update\s/i.test(text);
 }
 
 export function buildSkillStartMessage(slug: string): string {

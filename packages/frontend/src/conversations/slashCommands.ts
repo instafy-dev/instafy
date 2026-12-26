@@ -23,8 +23,8 @@ export const CHAT_SLASH_COMMANDS: ChatSlashCommandOption[] = [
   },
   {
     command: "/skills",
-    description: "List, add, or start skills in this space.",
-    searchTerms: ["skill", "install", "import", "add", "start", "pack"],
+    description: "List, add, update, or start skills in this space.",
+    searchTerms: ["skill", "install", "import", "add", "update", "start", "pack"],
   },
   {
     command: "/skills import",

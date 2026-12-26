@@ -120,6 +120,22 @@ describe("useSkillsImportFlow", () => {
     );
   });
 
+  it.each([{ activeConversationId: "conversation-2" }, { assistantEnabled: false }])(
+    "stops a delayed update when chat or access changes to %o",
+    async (change) => {
+      const options = baseOptions();
+      const { resultRef, rerender } = await renderHook(options);
+      let finish!: (allowed: boolean) => void;
+      const update = () => new Promise<boolean>((resolve) => { finish = resolve; });
+      let queued!: Promise<boolean>;
+      await act(async () => { queued = resultRef.current!.queueSkillImportTask({ source: SOURCE, skillName: "notion", update }); });
+      await rerender({ ...options, ...change });
+      await act(async () => { finish(true); });
+      expect(await queued).toBe(false);
+      expect(options.onSubmit).not.toHaveBeenCalled();
+    },
+  );
+
   it("passes a null conversation through so the submit path can create one", async () => {
     const onSubmit = vi.fn(async () => undefined);
     const { resultRef } = await renderHook(baseOptions({ activeConversationId: null, onSubmit }));

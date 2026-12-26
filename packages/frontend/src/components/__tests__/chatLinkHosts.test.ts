@@ -9,7 +9,7 @@ import {
 // The list decides which links in the chat may wear a product's mark instead
 // of its address. Chat text arrives near-verbatim from a model that reads
 // SKILL.md files fetched from arbitrary repositories, so being on this list is
-// a claim a reviewer made in that file and nothing a pack can assert.
+// a claim a reviewer made in connectors.ts and nothing a pack can assert.
 
 describe("chat link hosts", () => {
   it("matches a host and its subdomains, and nothing that merely ends the same way", () => {
@@ -19,6 +19,16 @@ describe("chat link hosts", () => {
     // The two shapes a look-alike takes.
     expect(describeKnownLinkHost("https://notion.so.evil.test/verify")).toBeNull();
     expect(describeKnownLinkHost("https://evilnotion.so/verify")).toBeNull();
+  });
+
+  it.each([
+    ["notion.com", "Notion"],
+    ["github.com", "GitHub"],
+    ["slack.com", "Slack"],
+    ["discord.com", "Discord"],
+    ["freefinance.at", "FreeFinance"],
+  ])("names %s after its product", (host, name) => {
+    expect(describeKnownLinkHost(`https://${host}/x`)?.name).toBe(name);
   });
 
   it("refuses anything that is not an http or https address", () => {
