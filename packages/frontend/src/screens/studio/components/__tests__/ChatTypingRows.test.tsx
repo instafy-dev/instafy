@@ -84,6 +84,11 @@ describe("ChatTypingRows", () => {
     expect(sending().style.height).toBe("calc(108px - 0.625rem)");
     await render("78px", true, "sent");
     expect(sending().style.height).toBe("");
+
+    // Desktop can commit the cleared draft and the new message together.
+    await render("186px", false, "sent");
+    await render("78px", true, "next");
+    expect(sending().style.height).toBe("");
   });
 
   it("shows a single send status until the assistant takes over", async () => {
