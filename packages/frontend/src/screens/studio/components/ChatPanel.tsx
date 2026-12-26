@@ -17,6 +17,7 @@ import {
 } from "react";
 import { CubeScan, Globe, Page, WebWindow } from "iconoir-react";
 import { modelFormat } from "../../../ar/modelFile";
+import { ChatSpaceFileDialog } from "./ChatSpaceFileDialog";
 import { ChatScanDialog } from "./ARDialog";
 import { useWorkspaceStore } from "../../../store";
 import { useLocation } from "react-router-dom";
@@ -1422,9 +1423,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // Keep a local capture through an access refresh. Never redirect a save
   // to a different origin, chat, user or space.
   const [scanScope, setScanScope] = useState<{ chat: string; origin: string; mode: "stateless" | "desktop" } | null>(null);
+  const [fileScope, setFileScope] = useState<{ draft: string; origin: string } | null>(null);
   const [measureScope, setMeasureScope] = useState<string | null>(null);
-  const scanWritable = !projectWriteDisabled && !projectAccessBlocked && !projectAccessUnavailable && !projectAccessPending;
-  const scanTarget = getPhotoScanner() && surfaceScope && activeProjectId && filesVersioningOriginId && scanWritable &&
+  const spaceWritable = !projectWriteDisabled && !projectAccessBlocked && !projectAccessUnavailable && !projectAccessPending;
+  const scanTarget = getPhotoScanner() && surfaceScope && activeProjectId && filesVersioningOriginId && spaceWritable &&
     (filesVersioningMode === "stateless" || filesVersioningMode === "desktop")
     ? { chat: surfaceScope, origin: filesVersioningOriginId, mode: filesVersioningMode } as const : null;
   useEffect(() => {
@@ -3584,9 +3586,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     modelPart,
     unavailableFiles,
   ), [surfaces, unavailableFiles, browserSessionOpen, skillSetupConversation, sentPageStaged, browserActivePageTitle, browserComposerShown, fileDetails, surfaceScope, mapFeature, selectedPreview, modelPart]);
-  const artifactDraft = Boolean(surfaceScope && !normalizedJobThread && !pendingBrowserLaunchMode &&
+  const ordinaryDraft = Boolean(!normalizedJobThread && !pendingBrowserLaunchMode &&
     !editingQueuedItem && !restoredMessageStash && !workerQuestionReply.active && !guardedReview(activeConversation?.reviewDraft) &&
     !inputValue.trimStart().startsWith("/"));
+  const artifactDraft = ordinaryDraft && Boolean(surfaceScope);
   const canUseChatArtifact = artifactDraft && !projectWriteDisabled;
   const showArtifactPicker = canUseChatArtifact && (artifacts.choices.length > 0 || !!artifacts.selected);
   const restoredArtifact = !editingQueuedItem && restoredContext.metadata?.artifactContext;
@@ -5410,9 +5413,17 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   });
   // Keep the local measurement across a permission refresh. Dictation replaces
   // the current draft from a snapshot, so wait for its final transcript too.
-  const measurementDraft = artifactDraft && !sendingAttachment && !submissionPending &&
+  const canAppendDraft = ordinaryDraft && !sendingAttachment && !submissionPending &&
     !voiceInputStarting && !voiceInputListening && !voiceInputTranscribing && !voiceHoldActive;
-  const canMeasure = measurementDraft && scanWritable;
+  const measurementDraft = Boolean(surfaceScope) && canAppendDraft;
+  const canMeasure = measurementDraft && spaceWritable;
+  // A brand new draft may not have a conversation ID yet. Bind the file
+  // picker to the draft, and only offer it for a normal hosted chat.
+  const fileDraft = currentUserId && activeProjectId && canAppendDraft && !activeConversation?.reviewDraft;
+  const fileOrigin = fileDraft && spaceWritable && filesVersioningMode === "stateless" ? filesVersioningOriginId : null;
+  useEffect(() => {
+    if (fileScope && fileScope.draft !== composerDraftKey) setFileScope(null);
+  }, [fileScope, composerDraftKey]);
   useEffect(() => {
     if (measureScope && (measureScope !== surfaceScope || !measurementDraft)) setMeasureScope(null);
   }, [measureScope, surfaceScope, measurementDraft]);
@@ -6751,7 +6762,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     // Browser view, a page or a file in front): no view decides whether it
     // is offered. The Browser view keeps Escape for the browser.
     escapeStops: !browserVisible,
-    escapeBlocked: Boolean(messageMenu || imageLightbox || invitePrompt || connectSheetOpen
+    escapeBlocked: Boolean(messageMenu || imageLightbox || invitePrompt || connectSheetOpen || fileScope
       || addMenuOpen || skillImportModal.isOpen || agentProfileModal),
   });
   const runStopNoticeContext = useChatRunStopContinuation({
@@ -6948,7 +6959,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       !projectAccessPending && !projectAccessBlocked && !projectAccessUnavailable && projectCapabilitiesResolved &&
       remoteConversationHistoryResolved && !remoteConversationHistoryError && !isInitialHistoryLoading &&
       !initialHistoryError && activeConversation?.lifecycleStatus === "active" && !activeConversation.remoteSummaryPending),
-    protectedView: Boolean(scanScope || protectedViewer || previewHistoryOpen || mapFeature || modelPart || dirtyFilePaths || surfaces.artifactPicked || hasBrowserView ||
+    protectedView: Boolean(scanScope || fileScope || protectedViewer || previewHistoryOpen || mapFeature || modelPart || dirtyFilePaths || surfaces.artifactPicked || hasBrowserView ||
       browserApprovalAttention || pendingBrowserLaunchMode || workerQuestionReply.active || editingQueuedItem ||
       queueEditPending || restoredMessageStash || inputValue || imageAttachments.length || activeConversation?.draft ||
       activeConversation?.nextDraft || activeConversation?.reviewDraft),
@@ -8055,6 +8066,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           onOpenNewBrowser: handlePrepareNewBrowserSession,
           onOpenInvite: () => setAddMenuOpen(true),
           onImportGithubRepo: beginGithubImport,
+          onAddSpaceFile: fileOrigin && !protectedViewer && !previewHistoryOpen ? () => setFileScope({ draft: composerDraftKey, origin: fileOrigin }) : undefined,
           onScanPhotos: scanTarget && canUseChatArtifact ? () => setScanScope(scanTarget) : undefined,
           onMeasureSpace: canMeasure && surfaceScope ? () => setMeasureScope(surfaceScope) : undefined,
           onSelectConnector: handleSelectConnector,
@@ -8193,6 +8205,15 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           focusInput({ force: true });
         } : undefined} />
       </Suspense>}
+      {fileScope && fileScope.draft === composerDraftKey && activeProjectId && <ChatSpaceFileDialog
+        key={fileScope.draft} projectId={activeProjectId}
+        versioning={fileOrigin === fileScope.origin ? { mode: "stateless", originId: fileOrigin } : null}
+        onClose={() => setFileScope(null)}
+        onUse={fileDraft && !protectedViewer && !previewHistoryOpen ? path => {
+          if (!chatInputRef.current || latestProjectAccessRef.current.projectWriteDisabled) return;
+          chatInputRef.current.appendDraftText("`" + path + "`");
+          focusInput({ force: true });
+        } : undefined} />}
       {scanScope && scanScope.chat === surfaceScope && activeProjectId && <ChatScanDialog
         key={scanScope.chat} projectId={activeProjectId}
         versioning={scanTarget?.origin === scanScope.origin && scanTarget.mode === scanScope.mode

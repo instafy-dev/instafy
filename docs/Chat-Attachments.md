@@ -4,6 +4,18 @@ Images and text files sent with a chat message are kept in Supabase Storage, not
 space's files. They never enter the space's git history, so deleting or reverting files never
 touches them, and publishing a turn never includes them.
 
+## Adding a file to a space from chat
+
+In a writable hosted space, choose **+ → Add file to space** for a document, dataset,
+media file or 3D asset up to 20 MiB. Check the name and size before pressing **Save to space**.
+Everyone with access to the space can see that file and its history, even from a private chat.
+The picker saves a new path in `uploads/` and adds the path to the current draft. The
+message waits for Send. Clearing the draft leaves the saved file in the space.
+
+Use **Upload image** to keep an image with its conversation. The private chat storage and
+delivery rules below apply to attachments. A saved space file uses the usual workspace
+permissions, revision history and machine sync.
+
 ## Storage
 
 - Bucket `chat-attachments`, private, 20 MiB per object, `image/png`, `image/jpeg`,
