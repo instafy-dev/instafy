@@ -159,6 +159,7 @@ fn support_observers_stop_before_service_bootstrap_on_invalid_input() {
     let jwks = jwks_fixture(&server);
     for mode in [
         "--check-support-destination",
+        "--check-support-connection",
         "--check-support-assignment",
         "--check-support-submission",
         "--resolve-support-save",

@@ -1,6 +1,7 @@
 //! Read-only preflight for an isolated, paused, single-submission automation.
-//! A match neither reserves the destination nor attests a provider connection.
+//! Only the separate connection command checks the provider. Neither reserves a job.
 use super::{instant, lower_hex, prepare};
+use crate::automation_github::{valid_repository, GithubTarget};
 use crate::{
     config::PgPool, credentials::is_managed_ai_credential_id, sign_in_room::credential_limit,
 };
@@ -40,10 +41,48 @@ struct Receipt {
 }
 
 pub(crate) async fn check(pool: &PgPool, expected: &Destination) -> bool {
-    inspect(pool, expected).await.unwrap_or(false)
+    inspect(pool, expected, None).await.unwrap_or(false)
 }
 
-async fn inspect(pool: &PgPool, d: &Destination) -> anyhow::Result<bool> {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Connection {
+    destination: Destination,
+    permission_id: Uuid,
+    connection_id: Uuid,
+    github: GithubTarget,
+}
+
+pub(crate) async fn check_connection(
+    pool: &PgPool,
+    input: &Connection,
+    verify: impl AsyncFnOnce(&GithubTarget) -> Result<(), ()>,
+) -> bool {
+    if matches!(input.destination.route, Route::Unbound)
+        || input.permission_id.is_nil()
+        || input.connection_id.is_nil()
+        || input.permission_id == input.connection_id
+        || !valid_repository(&input.github.organization, &input.github.repository)
+    {
+        return false;
+    }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    let current = || inspect(pool, &input.destination, Some(input));
+    // Release the database connection before contacting the provider. Let
+    // token revocation finish even when the observation has become stale.
+    current().await.unwrap_or(false)
+        && tokio::time::Instant::now() < deadline
+        && verify(&input.github).await.is_ok()
+        && tokio::time::Instant::now() < deadline
+        && current().await.unwrap_or(false)
+        && tokio::time::Instant::now() < deadline
+}
+
+async fn inspect(
+    pool: &PgPool,
+    d: &Destination,
+    connection: Option<&Connection>,
+) -> anyhow::Result<bool> {
     let (route, enabled, report, created) = match &d.route {
         Route::Unbound => (None, false, None, None),
         Route::Disabled(id) => (Some(*id), false, None, None),
@@ -80,8 +119,44 @@ async fn inspect(pool: &PgPool, d: &Destination) -> anyhow::Result<bool> {
         return Ok(false);
     }
     let mut client = pool.get().await?;
-    let tx = client.build_transaction().read_only(true).start().await?;
+    // The existing grant predicate takes short shared locks, which require
+    // a writable transaction. No data changes and no locks survive this check.
+    let tx = client
+        .build_transaction()
+        .read_only(connection.is_none())
+        .start()
+        .await?;
     prepare(&tx).await?;
+    if let Some(binding) = connection {
+        // Check the grant and route in one snapshot. Once a report exists,
+        // a replacement grant issued after that report cannot authorize it.
+        tx.batch_execute("set transaction isolation level repeatable read")
+            .await?;
+        let g = &binding.github;
+        let granted: bool = tx
+            .query_one(
+                "select public.automation_proposal_permission_current(
+                $1,$2,$3,$4,$5,$6,$7,$8,$9,coalesce($10::timestamptz,statement_timestamp()))",
+                &[
+                    &binding.permission_id,
+                    &binding.connection_id,
+                    &d.owner_id,
+                    &d.project_id,
+                    &d.automation_id,
+                    &g.app_id,
+                    &g.installation_id,
+                    &g.account_id,
+                    &g.repository_id,
+                    &created,
+                ],
+            )
+            .await?
+            .try_get(0)?;
+        if !granted {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+    }
     let result = tx
         .query_opt(
             include_str!("support_destination.sql"),

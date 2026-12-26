@@ -247,3 +247,101 @@ async fn later_route_activity_blocks_publication_without_authorizing_another_job
         Ok(())
     }).await
 }
+
+async fn connected(
+    case: &SupportAutomation,
+    packet: &Value,
+    verify: impl AsyncFnOnce(&crate::automation_github::GithubTarget) -> Result<(), ()>,
+) -> bool {
+    let Ok(input) = serde_json::from_value(packet.clone()) else {
+        return false;
+    };
+    crate::automations::assignment::destination::check_connection(&case.pool, &input, verify).await
+}
+
+#[tokio::test]
+async fn paused_connection_requires_live_metadata_and_the_original_grant() -> anyhow::Result<()> {
+    use crate::automation_github::GithubTarget;
+    async fn never(_: &GithubTarget) -> Result<(), ()> {
+        panic!("called provider with stale consent or destination")
+    }
+    async fn verified(target: &GithubTarget) -> Result<(), ()> {
+        assert_eq!(target.repository_id, 17);
+        Ok(())
+    }
+    with_fixture("support-live", async |case| {
+        let (_, expected) = setup(case).await?;
+        let connection = accept_test_metadata_offer(case, case.automation_id, 17).await?;
+        let permission = super::proposal::grant(case, connection).await?;
+        let mut packet = json!({
+            "destination":expected, "connectionId":connection, "permissionId":permission,
+            "github":{"organization":"example","repository":"widgets","appId":11,
+                      "installationId":12,"accountId":13,"repositoryId":17}
+        });
+        for (field, value) in [
+            ("/github/installationId", json!(31)),
+            ("/github/repositoryId", json!(27)),
+            ("/github/organization", json!("../")),
+            ("/connectionId", json!(Uuid::new_v4())),
+            ("/permissionId", json!(Uuid::new_v4())),
+            ("/destination/credentialId", json!(Uuid::new_v4())),
+            ("/destination/route", json!("unbound")),
+        ] {
+            let mut other = packet.clone();
+            *other.pointer_mut(field).unwrap() = value;
+            assert!(!connected(case, &other, never).await, "{field}");
+        }
+        let mut extra = packet.clone();
+        extra["token"] = json!("unexpected");
+        assert!(!connected(case, &extra, never).await);
+        assert!(connected(case, &packet, verified).await);
+        assert!(inspect(case, &expected).await?);
+        assert!(!connected(case, &packet, async |_| Err(())).await);
+
+        sql(
+            &case.pool,
+            "update support_automation_routes set enabled=true where id=$1",
+            &[&case.route_id],
+        )
+        .await?;
+        assert!(!connected(case, &packet, never).await);
+        packet["destination"]["route"] = json!({"enabled":case.route_id});
+        assert!(connected(case, &packet, verified).await);
+        let receipt = case.shared_steps_receipt().await?;
+        assert!(!connected(case, &packet, never).await);
+        packet["destination"]["route"] = json!({"waiting":{
+            "routeId":case.route_id, "reportId":receipt["id"], "createdAt":receipt["createdAt"]
+        }});
+        assert!(connected(case, &packet, verified).await);
+        // Revocation must be able to commit during the provider request.
+        let withdraw = async |_: &GithubTarget| {
+            sql(
+                &case.pool,
+                "update automation_proposal_permissions set revoked_at=now() where id=$1",
+                &[&permission],
+            )
+            .await
+            .unwrap();
+            Ok(())
+        };
+        assert!(!connected(case, &packet, withdraw).await);
+        assert!(!connected(case, &packet, never).await);
+        sql(
+            &case.pool,
+            "update automation_connections set revoked_at=now() where id=$1",
+            &[&connection],
+        )
+        .await?;
+        let replacement = accept_test_metadata_offer(case, case.automation_id, 17).await?;
+        let later = super::proposal::grant(case, replacement).await?;
+        packet["connectionId"] = json!(replacement);
+        packet["permissionId"] = json!(later);
+        assert!(
+            !connected(case, &packet, never).await,
+            "grant after submission"
+        );
+        assert_eq!(case.jobs().await?, 0);
+        Ok(())
+    })
+    .await
+}
