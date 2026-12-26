@@ -3008,14 +3008,7 @@ async fn assignment_current(case: &SupportAutomation, value: &Value) -> anyhow::
     Ok(check_completed_assignment(&case.pool, &input).await)
 }
 
-// Dispatch, lease, claim and complete through the controller. Only the workspace
-// save is synthetic. Its lease is distinct from the runtime's generation lease.
-async fn finish_support_assignment(
-    case: &SupportAutomation,
-    recurring: bool,
-) -> anyhow::Result<Value> {
-    use sha2::{Digest, Sha256};
-
+async fn isolate_destination(case: &SupportAutomation) -> anyhow::Result<()> {
     sql(
         &case.pool,
         "delete from project_memberships where project_id=$1 and user_id=$2",
@@ -3028,6 +3021,16 @@ async fn finish_support_assignment(
         &[&case.org_id, &case.operator_id],
     )
     .await?;
+    Ok(())
+}
+
+// Dispatch, lease, claim and complete through the controller. Only the workspace
+// save is synthetic. Its lease is distinct from the runtime's generation lease.
+async fn finish_support_assignment(
+    case: &SupportAutomation,
+    recurring: bool,
+) -> anyhow::Result<Value> {
+    isolate_destination(case).await?;
     case.set_all_sources(true).await?;
     let credential = case.pin_for_shared_steps().await?;
     if recurring {
@@ -3047,20 +3050,30 @@ async fn finish_support_assignment(
         )
         .await?;
     }
+    let report = case.report_with_shared_steps().await?;
+    finish_enrolled_report(case, credential, report).await
+}
+
+async fn finish_enrolled_report(
+    case: &SupportAutomation,
+    credential: Uuid,
+    report: Uuid,
+) -> anyhow::Result<Value> {
+    use sha2::{Digest, Sha256};
+
     let enrollment: Value = sql_one(
         &case.pool,
         "select metadata->'supportSubscription' from automations where id=$1",
         &[&case.automation_id],
     )
     .await?;
-    let report = case.report_with_shared_steps().await?;
     sql(
         &case.pool,
         "update bug_reports set labels='[\"triage\",\"other\"]'::jsonb where id=$1",
         &[&report],
     )
     .await?;
-    case.tick().await?;
+    tokio::try_join!(case.tick(), case.tick())?;
     let worker = lease_subscription_job(case, credential).await?;
     let job = &worker.lease["jobs"][0];
     let token = job["controller_token"]
@@ -3870,5 +3883,7 @@ async fn verify_failed_link(case: &SupportAutomation) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[path = "support_destination_tests.rs"]
+mod destination;
 #[path = "support_proposal_tests.rs"]
 mod proposal;

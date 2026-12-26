@@ -7,6 +7,8 @@ use uuid::Uuid;
 
 #[path = "support_delivery.rs"]
 pub(crate) mod delivery;
+#[path = "support_destination.rs"]
+pub(crate) mod destination;
 #[path = "support_proposal.rs"]
 pub(crate) mod proposal;
 

@@ -598,6 +598,38 @@ Deleting an automation still removes its route, event receipts and shared
 steps. Preserve required audit evidence first. Remove reserved automations
 before reverting to a controller without event support.
 
+### Check a paused Support destination before its first report
+
+A trusted operator can check an isolated single-submission destination with
+`runtime-controller --check-support-destination` on the controller. Use
+the primary database through its existing `DATABASE_URL`. Keep that
+connection and the command outside the worker. Pipe one JSON object of at
+most 8192 bytes on standard input. Supply the selection independently of
+any report or proposed change.
+
+| Field | Expected value |
+| --- | --- |
+| `ownerId`, `projectId`, `conversationId`, `automationId` | UUIDs of the private destination |
+| `reporterId`, `credentialId` | A separate reporter and the owner's selected personal default login |
+| `promptSha256`, `oneSubmissionSha256` | Lowercase SHA-256 digests of the exact UTF-8 prompt and approved shared steps |
+| `route` | `"unbound"`, `{"disabled":"<route UUID>"}` or `{"enabled":"<route UUID>"}` |
+
+Require a successful exit and exactly `{"current":true}` followed by a
+newline. Stop on any other result. Every phase requires a paused one-time
+automation scheduled in the future, a private owner-only destination with
+no prior work, the expected prompt and a personal login without a known
+active usage limit. Unbound checks for the absence of a route and policy.
+The steps digest can only be verified once bound. Both bound phases require
+the exact version 1 subscription policy, a single matching all-spaces route
+in the requested state and no prior event. Earlier unrelated reports by
+the reporter do not trigger work or prevent this check.
+
+The command reads a single snapshot and starts no scheduler or job. It
+does not reserve a route, confirm model entitlement or grant permission.
+Verify the connection, runtime and model separately. Recheck after each
+authorized setup change. Once submitted, follow the original event and
+use the assignment checks below. Never resubmit to recover a failed check.
+
 ### Check a completed Support assignment
 
 A worker must lose access when its lease ends. A trusted controller process

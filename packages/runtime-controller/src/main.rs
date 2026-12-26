@@ -246,6 +246,9 @@ async fn main() -> anyhow::Result<()> {
     if command.as_deref() == Some(std::ffi::OsStr::new("--check-support-submission")) {
         return automations::command::check_submission().await;
     }
+    if command.as_deref() == Some(std::ffi::OsStr::new("--check-support-destination")) {
+        return automations::command::check_destination().await;
+    }
     if command.as_deref() == Some(std::ffi::OsStr::new("--check-support-assignment")) {
         return automations::command::check_assignment().await;
     }

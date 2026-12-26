@@ -158,6 +158,7 @@ fn support_observers_stop_before_service_bootstrap_on_invalid_input() {
     let server = MockServer::start();
     let jwks = jwks_fixture(&server);
     for mode in [
+        "--check-support-destination",
         "--check-support-assignment",
         "--check-support-submission",
         "--resolve-support-save",
