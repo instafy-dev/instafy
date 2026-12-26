@@ -1003,12 +1003,12 @@ describe("SitePreviewPane", () => {
     expect(container.querySelector("[data-testid=site-preview-feedback]")?.textContent).toContain("blocked the new tab");
   });
 
-  it("revokes the tab session when the reserved tab cannot show it", async () => {
+  it("revokes the tab session when the page cannot be opened, and blames no pop-up blocker", async () => {
     mocks.openReserved.mockResolvedValue(false);
     await render();
     await click("[data-testid=site-preview-open-tab]");
     expect(mocks.revokeSitePreviewViewer).toHaveBeenCalledExactlyOnceWith("project-1", PREVIEW_ID, TAB);
-    expect(container.querySelector("[data-testid=site-preview-feedback]")?.textContent).toContain("blocked the new tab");
+    expect(container.querySelector("[data-testid=site-preview-feedback]")?.textContent).toContain("Could not open the page in your browser. Try again.");
   });
 
   it("closes the reserved tab when the mint fails", async () => {
