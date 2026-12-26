@@ -26,6 +26,7 @@ export const ADDED_BUILD_CONTRACT_TESTS = [
   "scripts/fake-rate-limit-upstream.test.mjs",
   "scripts/octo-turn-release.test.mjs",
   "scripts/install-skill-packs.test.mjs",
+  "scripts/plugins.test.mjs",
   "scripts/lib/app-icon-checker.test.mjs",
   "scripts/lib/controllerTestMigrations.test.mjs",
   "scripts/lib/gitServicesImageFingerprint.test.mjs",
