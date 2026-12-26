@@ -524,7 +524,9 @@ The controller is authoritative for explicit composer delivery intent:
 
 - A **queue** intent resolves the target agent lane on the server, persists an idempotent entry,
   and attempts a drain immediately. Busy lanes retain FIFO ordering; an idle lane must not leave
-  the entry stranded.
+  the entry stranded. **Send now** claims the entry and dispatches it in a task of its own, so a page
+  that closes meanwhile does not stop it. A claim left unfinished, as by a controller that stopped
+  midway, ends after ten minutes: the message goes back in the queue, and out by itself.
   A message Studio cannot hand over waits in the browser's storage, by person and chat. Each try to
   send it from there carries the same client message id, so the controller stores it once.
 - A **steer** intent is bound to one expected active job. The controller persists an ordered job
