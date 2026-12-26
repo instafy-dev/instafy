@@ -939,6 +939,26 @@ describe("useChatSubmitFlow and the images in the tray", () => {
     expect(vi.mocked(options.performSubmit).mock.calls[0]?.[0].imageFiles).toEqual([]);
   });
 
+  it("passes the start requested by this send with its account and space", async () => {
+    const requested = Promise.resolve("hosted");
+    const options = createOptions({
+      activeProjectId: "space",
+      preferredRuntimeId: "hosted",
+      effectiveRuntimeId: "hosted",
+      runtimeReady: false,
+      isAssistantTyping: false,
+      requestRuntimeRecovery: vi.fn(() => requested),
+    });
+    const resultRef = await mount(options);
+
+    await act(async () => {
+      await resultRef.current!.submitMessage({ message: UNDO_REQUEST, editorState: null });
+    });
+    expect(vi.mocked(options.performSubmit).mock.calls[0]?.[0].runtimeRecovery).toEqual({
+      projectId: "space", userId: "user-1", requested,
+    });
+  });
+
   it("sends a programmatic message to Octo while the machine starts, whatever waits in the tray", async () => {
     // The machine is asked to start and the send goes on, as it does with an
     // empty tray. Counted as the send's, the tray's image left it neither

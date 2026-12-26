@@ -386,7 +386,7 @@ export function useChatSubmitFlow({
    * Asks for the machine the message needs. Without `hostedMachine` that is
    * only one of the person's own: nothing of the message runs on a hosted one.
    */
-  requestRuntimeRecovery: (needs: { hostedMachine: boolean }) => void;
+  requestRuntimeRecovery: (needs: { hostedMachine: boolean }) => void | Promise<string | null>;
   resolveGroupParticipationBeforeSubmit: (
     input: ConversationGroupParticipationPreflightInput,
   ) => Promise<ConversationGroupParticipationPreflightResult>;
@@ -1094,6 +1094,7 @@ export function useChatSubmitFlow({
     // A goal's always waits: Resume on the goal bar, pressed while the paused
     // goal's last turn still runs, started a second one beside it.
     const expectedLaneIdle = goalCommand !== null || (!allowWhileBusy && !participationBypassesBusySerialization);
+    let runtimeRecovery: ChatSubmitDispatchPayload["runtimeRecovery"];
     const preflight = await runChatSubmitPreflight({
       canFinishLocally,
       activeConversationControllerId: activeConversationEntry?.controllerId ?? null,
@@ -1156,7 +1157,10 @@ export function useChatSubmitFlow({
           // own computer, and the dispatch starts nothing for them either
           // (docs/Local-Engine-Turns.md 5.3): a hosted machine would only idle
           // there. A command still runs on one.
-          requestRuntimeRecovery({ hostedMachine: messageNeedsAiAccess || Boolean(terminalRequest) });
+          const requested = requestRuntimeRecovery({ hostedMachine: messageNeedsAiAccess || Boolean(terminalRequest) });
+          if (requested && preferredRuntimeId && activeProjectId && currentUserId) {
+            runtimeRecovery = { projectId: activeProjectId, userId: currentUserId, requested };
+          }
         }
       },
       resolveRuntimeAvailable,
@@ -1226,6 +1230,7 @@ export function useChatSubmitFlow({
       }
       openInvitePrompt({
         ...invitePromptRequest,
+        runtimeRecovery,
         onInviteSent: options?.onInviteSent,
         targetAgentHandles,
         onAllowanceRefused: options?.onAllowanceRefused,
@@ -1260,6 +1265,7 @@ export function useChatSubmitFlow({
       metadata: partner ? { ...submitMetadata, automaticPartner: partner } : submitMetadata,
       ...(targetAgentHandles ? { targetAgentHandles } : {}),
       runtimeOverride: submitRuntimeOverride,
+      runtimeRecovery,
       expectedLaneIdle,
       clientMessageId: override?.clientMessageId,
       automatic,

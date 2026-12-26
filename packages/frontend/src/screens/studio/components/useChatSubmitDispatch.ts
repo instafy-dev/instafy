@@ -24,6 +24,7 @@ export type ChatSubmitDispatchPayload = {
   imageFiles: File[];
   metadata?: Record<string, unknown> | null;
   runtimeOverride?: SubmitConversationOptions["runtimeOverride"];
+  runtimeRecovery?: SubmitConversationOptions["runtimeRecovery"];
   targetAgentHandles?: SubmitConversationOptions["targetAgentHandles"];
   recoverDraft?: boolean;
   onAllowanceRefused?: () => void;
@@ -225,6 +226,7 @@ export function useChatSubmitDispatch({
             goalAgentHandle,
             metadata: payload.metadata ?? null,
             runtimeOverride: payload.runtimeOverride ?? null,
+            runtimeRecovery: payload.runtimeRecovery,
             expectedLaneIdle: payload.expectedLaneIdle,
             clientMessageId: payload.clientMessageId,
           });
