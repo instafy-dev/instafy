@@ -1042,7 +1042,11 @@ Each queued send has its own ID so repeating a prompt counts as a separate reque
 when Studio has to check whether the controller saved it.
 A message the controller could not queue waits on this device instead, for the person who wrote
 it and in its own chat, wherever they go meanwhile. It goes out when that chat is open, no agent is
-at work there and its message box is empty.
+at work there and its message box is empty. If Instafy AI refuses that message because the
+prompt allowance ran out, the message stays queued until you choose **Send now**. The queue
+shows when more prompts are due. If the time or availability is unknown, **Check again**
+refreshes the status without sending anything. Once the controller confirms availability,
+**Send now** appears. Returning to chat and saving an edit both leave the message queued.
 Stashed drafts remain a separate, private collection.
 Escape closes the queue or stash overlay and returns focus to its trigger, unless focus has
 already moved elsewhere, for example into the composer to keep typing.

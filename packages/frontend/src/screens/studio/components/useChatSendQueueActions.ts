@@ -51,6 +51,7 @@ type UseChatSendQueueActionsOptions = {
   activeConversationId: string | null;
   /** The chat's messages from the controller are not here yet. */
   chatHistoryLoading: boolean;
+  heldMessageReady?: boolean;
   chatSendQueue: QueuedChatSendItem[];
   dispatchServerSendQueueEntryNow: (entryId: string) => Promise<boolean>;
   editingQueuedItem: EditingQueuedChatItem | null;
@@ -89,6 +90,7 @@ export function useChatSendQueueActions({
   activeConversationControllerId,
   activeConversationId,
   chatHistoryLoading,
+  heldMessageReady,
   chatSendQueue,
   clearAcceptedDraft,
   dispatchServerSendQueueEntryNow,
@@ -186,7 +188,7 @@ export function useChatSendQueueActions({
       }
       const serverItem = serverSendQueueItems.find((entry) => entry.id === queuedId) ?? null;
       const item = serverItem ?? chatSendQueue.find((entry) => entry.id === queuedId) ?? null;
-      if (!item) {
+      if (!item || (item.needsManualSend && !heldMessageReady)) {
         return;
       }
       const itemTargetHandles = queuedTargetHandlesByItemId.get(item.id) ?? resolveQueuedItemTargets(item);
@@ -246,6 +248,7 @@ export function useChatSendQueueActions({
       activeConversationId,
       chatSendQueue,
       dispatchServerSendQueueEntryNow,
+      heldMessageReady,
       pauseWaitingMessage,
       interruptConversationRuns,
       queuedTargetHandlesByItemId,
@@ -452,6 +455,7 @@ export function useChatSendQueueActions({
     if (!editingQueuedItem || editingQueuedItem.restoreOnly || queuedEditMutationRef.current) {
       return;
     }
+    if (editingQueuedItem.item.needsManualSend && !heldMessageReady) return;
     if (currentComposerRef.current.imageAttachmentCount > 0 || currentComposerRef.current.sendingAttachment) {
       showStatus("Remove the images before sending this queued text message.", "warning", 4500);
       return;
@@ -522,6 +526,7 @@ export function useChatSendQueueActions({
     clearAcceptedDraft,
     editingQueuedItem,
     focusInput,
+    heldMessageReady,
     inputEditorState,
     inputValue,
     latestInputValueRef,

@@ -21,6 +21,7 @@ type EditingQueuedChatItemLike = {
 export type ChatSendQueueSurfaceProps = {
   totalQueuedCount: number;
   editingQueuedItem: EditingQueuedChatItemLike | null;
+  editingRetry?: QueuedChatPrompt["manualSend"];
   chatSendQueueExpanded: boolean;
   collapsedQueuedMessageSummary: CollapsedQueuedMessageSummary | null;
   queueCanSendNow: boolean;
@@ -62,7 +63,8 @@ export function ChatSendQueueTrigger({
 
   const needsAttention = chatSendQueueDisplay.some(item => item.errorMessage);
   const preview = buildQueuedMessageAccessiblePreview(collapsedQueuedMessageSummary?.message);
-  const label = `Queued messages (${totalQueuedCount})${needsAttention ? ", action needed" : ""}`;
+  const held = chatSendQueueDisplay.some(item => item.manualSend);
+  const label = `Queued messages (${totalQueuedCount})${needsAttention ? ", action needed" : held ? ", manual send required" : ""}`;
   const title = preview ? `${label}: ${preview}` : label;
 
   return (
@@ -88,6 +90,7 @@ export function ChatSendQueueTrigger({
 export function ChatSendQueuePanel({
   totalQueuedCount,
   editingQueuedItem,
+  editingRetry,
   chatSendQueueExpanded,
   queueCanSendNow,
   chatSendQueueDisplay,
@@ -133,6 +136,14 @@ export function ChatSendQueuePanel({
                   ? editingQueuedItem.targetAgentHandles.map((handle) => `@${handle}`).join(" ")
                   : "No explicit agent targets"}
               </Text>
+              {editingRetry?.waitReason && !editingQueuedItem.restoreOnly ? (
+                <>
+                  <Text variant="caption" tone="muted" role="status">{editingRetry.waitReason}</Text>
+                  {editingRetry.checkAgain ? (
+                    <Button variant="text" tone="accent" size="sm" onPress={editingRetry.checkAgain}>Check again</Button>
+                  ) : null}
+                </>
+              ) : null}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Button
@@ -153,7 +164,7 @@ export function ChatSendQueuePanel({
               >
                 Save queue
               </Button>
-              <Button
+              {!editingRetry?.waitReason ? <Button
                 type="button"
                 variant="primary"
                 preset="inline"
@@ -163,7 +174,7 @@ export function ChatSendQueuePanel({
                 isDisabled={!canSaveEditedMessage}
               >
                 Send now
-              </Button>
+              </Button> : null}
               </> : null}
             </div>
           </div>

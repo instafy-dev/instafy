@@ -4628,6 +4628,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     credentialRequirements,
     credentialsBusy,
     credentialsReady,
+    heldMessageRetry,
     managedAiAllowanceUsedUp,
     defaultAiCredential,
     handleSetDefaultCredentialFromChat,
@@ -6090,7 +6091,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     resolveQueuedItemTargets,
     totalQueuedCount,
   } = useChatSendQueuePresentation({
-    managedAi: managedAiAllowanceUsedUp ? credentialRequirements.managedAi : null,
+    heldMessageRetry,
     activeConversationControllerId: activeConversationEntry?.controllerId ?? null,
     activeConversationRun,
     chatSendQueue: combinedChatSendQueue,
@@ -6465,6 +6466,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     handleSendEditedMessageNow,
     handleSendQueuedMessageNow,
   } = useChatSendQueueActions({
+    heldMessageReady: heldMessageRetry.waitReason === null,
     clearAcceptedDraft,
     activeConversationControllerId: activeConversationEntry?.controllerId ?? null,
     activeConversationId,
@@ -7938,6 +7940,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         queueSurfaceProps={{
           totalQueuedCount,
           editingQueuedItem,
+          editingRetry: editingQueuedItem?.item.needsManualSend ? heldMessageRetry : undefined,
           chatSendQueueExpanded,
           collapsedQueuedMessageSummary,
           queueCanSendNow,

@@ -30,6 +30,7 @@ export type QueuedChatPrompt = {
   targetHandles: string[];
   browserTargetLabel?: string | null;
   errorMessage?: string | null;
+  manualSend?: { waitReason: string | null; checkAgain?: () => void };
   /** False when its words are not the person's own, so there is nothing to edit. */
   editable?: boolean;
 };
@@ -81,7 +82,9 @@ export function ChatSendQueue({
     if (document.activeElement !== document.body && document.activeElement !== pending.element) return;
     const rows = listRef.current?.querySelectorAll('[data-testid="chat-send-queue-item"]');
     const row = rows?.[Math.min(pending.index, items.length - 1)];
-    row?.querySelector<HTMLButtonElement>(`[data-testid="${pending.control}"]`)?.focus({ preventScroll: true });
+    const next = row?.querySelector<HTMLButtonElement>(`[data-testid="${pending.control}"]:not(:disabled)`) ??
+      row?.querySelector<HTMLButtonElement>("button:not(:disabled)");
+    next?.focus({ preventScroll: true });
   }, [items]);
   const preserveActionFocus = (id: string, control: string, action: (id: string) => void) => {
     const index = items.findIndex(item => item.id === id);
@@ -268,9 +271,15 @@ function SortableQueuedChatPrompt({
       data-testid="chat-send-queue-item"
     >
       <Surface tone="floating" radius="2xl" shadow="sm" className="p-3" title={item.errorMessage ?? undefined}>
-        <Text variant="caption" tone="muted" className="mb-1">
-          Queued {index + 1} of {count}
-        </Text>
+        <div className="mb-1 flex items-center justify-between gap-2">
+          <Text variant="caption" tone="muted">Queued {index + 1} of {count}</Text>
+          {/* Keep refresh away from Send now. A second tap after a fast response must not send. */}
+          {item.manualSend?.checkAgain ? (
+            <Button variant="text" tone="accent" size="sm" onPress={item.manualSend.checkAgain}>
+              Check again
+            </Button>
+          ) : null}
+        </div>
         <Text variant="bodyCompact" tone="primary" className="line-clamp-3 whitespace-pre-wrap break-words" title={item.message}>
           {item.message}
         </Text>
@@ -279,7 +288,11 @@ function SortableQueuedChatPrompt({
             Browser: {item.browserTargetLabel}
           </Text>
         ) : null}
-        {item.errorMessage ? (
+        {item.manualSend?.waitReason ? (
+          <Text variant="caption" tone="muted" role="status" className="mt-1 break-words">
+            {item.manualSend.waitReason}
+          </Text>
+        ) : item.errorMessage ? (
           <Text variant="caption" tone="danger" className="mt-1 break-words">
             {item.errorMessage}
           </Text>
@@ -301,7 +314,18 @@ function SortableQueuedChatPrompt({
             </button>
           ) : null}
           <div className="contents">
-            {onSendNow ? (
+            {onSendNow && item.manualSend?.waitReason === null ? (
+              <Button
+                aria-label={`Send now, queued message ${index + 1}: ${accessibleMessage}`}
+                variant="primary"
+                preset="inline"
+                isDisabled={sendNowDisabled}
+                onPress={() => onSendNow(item.id)}
+                data-testid="chat-send-queue-send-now"
+              >
+                Send now
+              </Button>
+            ) : onSendNow && !item.manualSend ? (
               <IconButton
                 aria-label={`Send queued message ${index + 1} now: ${accessibleMessage}`}
                 title="Send now"
