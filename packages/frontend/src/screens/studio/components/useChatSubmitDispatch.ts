@@ -5,6 +5,7 @@ import { isTurnEngineSendRefusedError } from "../../../conversations/turnEngineS
 import type { RecoveredDraft } from "../../../conversations/conversationState";
 import type { SubmitConversationOptions } from "../../../conversations/useConversation";
 import { isChatAttachmentUploadError } from "../../../lib/chatAttachments";
+import type { QueuedChatSendItem, WhyNotSent } from "./chatSendQueueStorage";
 
 /**
  * The composer's text once `draft` goes back into it: above whatever the
@@ -26,7 +27,12 @@ export type ChatSubmitDispatchPayload = {
   runtimeOverride?: SubmitConversationOptions["runtimeOverride"];
   targetAgentHandles?: SubmitConversationOptions["targetAgentHandles"];
   recoverDraft?: boolean;
-  onAllowanceRefused?: () => void;
+  /**
+   * For a message that waited on this device: it was not sent, and why
+   * (chatSendQueueStorage.ts). After the invite question, also the words that
+   * the person chose to send.
+   */
+  onNotSent?: (why: WhyNotSent, words?: Pick<QueuedChatSendItem, "message" | "editorState">) => void;
   /** Preflight already cleared and focused the editor. Even identical text is now a new draft. */
   composerReleased?: boolean;
   expectedLaneIdle?: boolean;
@@ -210,9 +216,9 @@ export function useChatSubmitDispatch({
           let failed = false;
           await onSubmit(activeConversationId, composerMessage, {
             onDispatchFailed: payload.recoverDraft && touchComposer && !review ? () => { failed = true; } : undefined,
-            onWaitingMessageRefused: payload.onAllowanceRefused ? reason => {
+            onWaitingMessageNotSent: payload.onNotSent ? why => {
               failed = true;
-              if (reason === "allowance") payload.onAllowanceRefused?.();
+              payload.onNotSent?.(why);
             } : undefined,
             dispatchInput: payload.message !== composerMessage ? payload.message : null,
             imageFiles: payload.imageFiles,

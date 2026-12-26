@@ -9,6 +9,15 @@ export interface SubmitConversationRuntimeOverride {
   preferRuntime: boolean | null;
 }
 
+/**
+ * Why a message that waits on this device was not sent:
+ * - "allowance": the day's Instafy AI prompts are used up.
+ * - `reason`: something else that only the person can change, in words for them.
+ * - "not-sent": it can go out later. It never left, or no answer came, so the
+ *   controller may have it.
+ */
+export type WaitingMessageNotSent = "allowance" | "not-sent" | { reason: string };
+
 export interface SubmitConversationOptions {
   imageFile?: File | null;
   imageFiles?: File[];
@@ -25,8 +34,12 @@ export interface SubmitConversationOptions {
   onAttachmentsStored?: () => void;
   /** Opt the composer into draft recovery and report unconfirmed delivery. */
   onDispatchFailed?: () => void;
-  /** Keep a waiting message in its queue when we know it never went out. */
-  onWaitingMessageRefused?: (reason: "allowance" | "not-sent") => void;
+  /**
+   * For a message that waits on this device: it was not sent and goes on
+   * waiting. Its queue shows it until it is out, so until then the chat shows
+   * neither the message nor an error.
+   */
+  onWaitingMessageNotSent?: (why: WaitingMessageNotSent) => void;
   /**
    * The caller shows a failed attachment upload itself (the merge notice), so
    * the flow only throws the ChatAttachmentUploadError.

@@ -86,12 +86,14 @@ function plainEditorState(message: string, format = 0): string {
 
 function createOptions(overrides: Partial<HookOptions> = {}): HookOptions {
   return {
+    activeProjectId: "project-1",
     activeConversationControllerId: "controller-conversation-1",
     activeConversationId: "conversation-local",
     chatHistoryLoading: false,
     heldMessageReady: true,
     chatSendQueue: [],
     clearAcceptedDraft: vi.fn(),
+    credentialsReady: true,
     dispatchServerSendQueueEntryNow: vi.fn(async () => true),
     editingQueuedItem: null,
     restoreServerSendQueueItem: vi.fn(async () => true),
@@ -105,9 +107,11 @@ function createOptions(overrides: Partial<HookOptions> = {}): HookOptions {
     isAssistantTyping: false,
     latestInputValueRef: { current: "" },
     onInputChange: vi.fn(),
+    outOfCredits: false,
     queuedTargetHandlesByItemId: new Map<string, string[]>(),
     recoverDraft: vi.fn(),
-    refreshServerSendQueue: vi.fn(async () => undefined),
+    refreshCredentialRequirements: vi.fn(async () => undefined),
+    refreshServerSendQueue: vi.fn(async () => true),
     removeServerSendQueueEntry: vi.fn(async () => true),
     resolvePromptAgentTargets: vi.fn(() => ({ targetHandles: [] })),
     resolveQueuedItemTargets: (item: QueuedChatSendItem) => item.targetAgentHandles,
@@ -120,6 +124,7 @@ function createOptions(overrides: Partial<HookOptions> = {}): HookOptions {
     setEditingQueuedItem: vi.fn(),
     setPendingBrowserLaunchMode: vi.fn(),
     showStatus: vi.fn(),
+    submissionPending: false,
     submitMessage: vi.fn(async () => true),
     targetsOverlapActiveRuns: vi.fn(() => false),
     waitingForPreferredRuntime: false,
@@ -486,7 +491,7 @@ describe("useChatSendQueueActions", () => {
     await renderHook({ ...options, activeConversationId: "other-chat" });
     await renderHook(options);
     expect(editing).toMatchObject({ restoreOnly: true, item });
-    await act(async () => { vi.mocked(options.submitMessage).mock.calls[0][1]?.onAllowanceRefused?.(); });
+    await act(async () => { vi.mocked(options.submitMessage).mock.calls[0][1]?.onNotSent?.("allowance"); });
     expect(editing).toMatchObject({ restoreOnly: true, item: { ...item, needsManualSend: true } });
     expect(options.clearAcceptedDraft).not.toHaveBeenCalled();
     const recovery = await renderHook({ ...options, editingQueuedItem: editing });
@@ -554,7 +559,7 @@ describe("useChatSendQueueActions", () => {
     const newer = { ...item, message: "Other words", clientMessageId: "newer" };
     const next = await renderHook({ ...options, editingQueuedItem: null, chatSendQueue: [newer] });
     await act(async () => next.current?.handleEditQueuedMessage(newer.id));
-    await act(async () => { vi.mocked(options.submitMessage).mock.calls[0][1]?.onAllowanceRefused?.(); });
+    await act(async () => { vi.mocked(options.submitMessage).mock.calls[0][1]?.onNotSent?.("allowance"); });
     await renderHook({ ...options, editingQueuedItem: null, activeConversationId: "other-chat" });
     await renderHook({ ...options, editingQueuedItem: null });
     expect(options.setEditingQueuedItem).toHaveBeenLastCalledWith(expect.objectContaining({ restoreOnly: true, item: newer }));
@@ -718,9 +723,9 @@ describe("useChatSendQueueActions", () => {
   it("sends a press the person rewrote as their own message, and an unchanged one as the press it is", async () => {
     const item = createLocalItem({ message: "Every hour", metadata: { choiceAnswer: { agentHandle: "octo" }, runId: "run-1" } });
     const editing: EditingQueuedChatItem = { item, targetAgentHandles: ["octo"] };
-    for (const [inputValue, metadata, clientMessageId] of [
-      ["@maria can you do this instead?", { runId: "run-1" }, undefined],
-      ["Every hour ", { choiceAnswer: { agentHandle: "octo" }, runId: "run-1" }, "local-1"],
+    for (const [inputValue, metadata, unchanged] of [
+      ["@maria can you do this instead?", { runId: "run-1" }, false],
+      ["Every hour ", { choiceAnswer: { agentHandle: "octo" }, runId: "run-1" }, true],
     ] as const) {
       const options = createOptions({ editingQueuedItem: editing, inputValue, latestInputValueRef: { current: inputValue } });
       const result = await renderHook(options);
@@ -728,8 +733,8 @@ describe("useChatSendQueueActions", () => {
       expect(vi.mocked(options.submitMessage).mock.calls[0]?.[0]).toMatchObject({ message: inputValue.trim(), metadata });
       expect(vi.mocked(options.submitMessage).mock.calls[0]?.[0]?.metadata).toEqual(metadata);
       // The same words are the same message, which may be out already.
-      expect(vi.mocked(options.submitMessage).mock.calls[0]?.[0]?.clientMessageId).toBe(clientMessageId);
-      expect(vi.mocked(options.submitMessage).mock.calls[0]?.[0]?.targetAgentHandles).toEqual(clientMessageId ? ["octo"] : undefined);
+      expect(vi.mocked(options.submitMessage).mock.calls[0]?.[0]?.clientMessageId === "local-1").toBe(unchanged);
+      expect(vi.mocked(options.submitMessage).mock.calls[0]?.[0]?.targetAgentHandles).toEqual(unchanged ? ["octo"] : undefined);
 
       await act(async () => { await result.current?.handleRequeueEditedMessage(); });
       const restore = vi.mocked(options.setChatSendQueue).mock.calls.at(-1)?.[0];
@@ -762,7 +767,7 @@ describe("useChatSendQueueActions", () => {
         runtimeOverride,
         clientMessageId: "edited-1",
       }),
-      { allowWhileBusy: true, preserveComposer: true, onAllowanceRefused: expect.any(Function) },
+      { allowWhileBusy: true, preserveComposer: true, onNotSent: expect.any(Function) },
     );
     expect(options.setChatSendQueue).toHaveBeenCalled();
   });
@@ -828,7 +833,7 @@ describe("useChatSendQueueActions", () => {
     writeChatSendQueue(keys[0], [item]);
     const submit = vi.fn<HookOptions["submitMessage"]>()
       .mockImplementationOnce(async (_message, options) => {
-        options?.onAllowanceRefused?.();
+        options?.onNotSent?.("allowance");
         return false;
       })
       .mockResolvedValue(true);
@@ -852,12 +857,211 @@ describe("useChatSendQueueActions", () => {
     expect(readChatSendQueue(keys[0])).toEqual([]);
   });
 
+  describe("a waiting message that can't be sent", () => {
+    const keys = chatSendQueueKeys("project-1", "chat-a", "server-a", "user-1");
+    let actions: HookResult;
+    let editing: EditingQueuedChatItem | null;
+    const kept = () => readChatSendQueue(keys[0]);
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    /** The chat with its real queue on the device. */
+    function Panel({ options }: { options: HookOptions }) {
+      const [chatSendQueue, setChatSendQueue] = useChatLocalSendQueue(keys, []);
+      const [edit, setEdit] = useState<EditingQueuedChatItem | null>(options.editingQueuedItem ?? null);
+      editing = edit;
+      actions = useChatSendQueueActions({ ...options, chatSendQueue, setChatSendQueue, editingQueuedItem: edit, setEditingQueuedItem: setEdit });
+      return null;
+    }
+    /** Another `panel` is the chat opened again. The same one only gets other props. */
+    async function open(overrides: Partial<HookOptions>, panel = "") {
+      const options = createOptions(overrides);
+      await act(async () => root.render(<Panel key={panel} options={options} />));
+      return options;
+    }
+    const fails = (why: Parameters<NonNullable<NonNullable<Parameters<HookOptions["submitMessage"]>[1]>["onNotSent"]>>[0]) =>
+      vi.fn<HookOptions["submitMessage"]>(async (_message, options) => { options?.onNotSent?.(why); return false; });
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      window.localStorage.clear();
+      writeChatSendQueue(keys[0], [createLocalItem(), createLocalItem({ id: "local-2", message: "Queued after it" })]);
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it("stays first in its queue, and goes out by itself after twice the wait each time", async () => {
+      const submitMessage = fails("not-sent");
+      const { refreshServerSendQueue } = await open({ submitMessage });
+      expect(submitMessage).toHaveBeenCalledTimes(1);
+      await pass(1_999);
+      expect(submitMessage).toHaveBeenCalledTimes(1);
+      await pass(1);
+      expect(submitMessage).toHaveBeenCalledTimes(2);
+      await pass(4_000);
+      expect(submitMessage).toHaveBeenCalledTimes(3);
+      // While the controller does not even answer, the message stays out of the chat.
+      vi.mocked(refreshServerSendQueue).mockResolvedValue(false);
+      await pass(8_000 + 16_000);
+      expect(submitMessage).toHaveBeenCalledTimes(3);
+      expect(kept()[1]).not.toHaveProperty("retry");
+      vi.mocked(refreshServerSendQueue).mockResolvedValue(true);
+      submitMessage.mockResolvedValue(true);
+      await pass(32_000);
+      expect(submitMessage.mock.calls.map(([message]) => message?.clientMessageId)).toEqual(["local-1", "local-1", "local-1", "local-1", "local-2"]);
+      expect(kept()).toEqual([]);
+    });
+
+    it.each(["the server is back", "the device is online", "an AI is connected", "there are credits again", "the chat is opened again"])("goes out soon once %s", async (what) => {
+      const submitMessage = fails(what === "an AI is connected" ? "ai" : "credits");
+      const before = { submitMessage, credentialsReady: what !== "an AI is connected", outOfCredits: what === "there are credits again" };
+      await open(before);
+      await pass(2_000 + 4_000 + 8_000 + 16_000);
+      const tries = submitMessage.mock.calls.length;
+      submitMessage.mockResolvedValue(true);
+      if (what === "the server is back") await act(async () => { window.dispatchEvent(new CustomEvent("instafy:controller-stream-reconnected", { detail: { projectId: "project-1" } })); });
+      else if (what === "the device is online") await act(async () => { window.dispatchEvent(new Event("online")); });
+      else await open({ submitMessage }, what === "the chat is opened again" ? "again" : "");
+      await pass(2_000);
+      expect(submitMessage).toHaveBeenCalledTimes(tries + 2);
+      expect(kept()).toEqual([]);
+    });
+
+    it("waits for its sender when only they can change it, and holds up nothing behind it", async () => {
+      const why = { reason: "You can only read this space." };
+      const submitMessage = fails(why);
+      submitMessage.mockImplementation(async (message, options) => {
+        if (message?.clientMessageId === "local-2") return true;
+        options?.onNotSent?.(why);
+        return false;
+      });
+      await open({ submitMessage });
+      await pass(3_600_000);
+      await open({ submitMessage }, "again");
+      await pass(3_600_000);
+      expect(submitMessage.mock.calls.map(([message]) => message?.clientMessageId)).toEqual(["local-1", "local-2"]);
+      expect(kept()).toEqual([expect.objectContaining({ id: "local-1", ...why })]);
+      // Their Send now lifts that: should it not get through, it goes out by itself.
+      submitMessage.mockImplementationOnce(async (_message, options) => { options?.onNotSent?.("not-sent"); return false; });
+      await act(async () => actions.handleSendQueuedMessageNow("local-1"));
+      expect(kept()[0]).not.toHaveProperty("reason");
+      submitMessage.mockResolvedValue(true);
+      await pass(2_000);
+      expect(kept()).toEqual([]);
+    });
+
+    it("holds what is behind it while the allowance is used up, which would stop that too", async () => {
+      const submitMessage = fails("allowance");
+      await open({ submitMessage });
+      await pass(3_600_000);
+      expect(submitMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it("looks up again whether an AI is connected when that was missing, which an outage can hide", async () => {
+      const { refreshCredentialRequirements } = await open({ submitMessage: fails("ai") });
+      await pass(2_000 + 4_000);
+      expect(refreshCredentialRequirements).toHaveBeenCalledTimes(2);
+      const other = await open({ submitMessage: fails("not-sent") }, "again");
+      await pass(2_000 + 4_000);
+      expect(other.refreshCredentialRequirements).toHaveBeenCalledTimes(1);
+    });
+
+    it("sends the words chosen at the invite question from then on, under its own id", async () => {
+      const submitMessage = vi.fn<HookOptions["submitMessage"]>(async () => true);
+      let answer!: () => void;
+      submitMessage.mockImplementationOnce(async (_message, options) => {
+        options?.onNotSent?.({ reason: "It mentions someone." });
+        answer = () => options?.onNotSent?.("not-sent", { message: "look", editorState: null });
+        return false;
+      });
+      writeChatSendQueue(keys[0], [createLocalItem({ message: "@sam look" })]);
+      await open({ submitMessage });
+      expect(kept()).toEqual([expect.objectContaining({ message: "@sam look", reason: "It mentions someone." })]);
+      await act(async () => answer());
+      await pass(2_000);
+      expect(submitMessage).toHaveBeenLastCalledWith(expect.objectContaining({ message: "look", clientMessageId: "local-1" }), expect.anything());
+      expect(kept()).toEqual([]);
+    });
+
+    it("asks for the server's queue again when its first read failed", async () => {
+      const submitMessage = vi.fn<HookOptions["submitMessage"]>(async () => true);
+      const refreshServerSendQueue = vi.fn(async () => false);
+      await open({ submitMessage, refreshServerSendQueue, serverQueueHydrated: false });
+      await pass(2_000 + 2_000 + 4_000);
+      expect(refreshServerSendQueue).toHaveBeenCalledTimes(3);
+      expect(submitMessage).not.toHaveBeenCalled();
+      expect(kept()).toHaveLength(2);
+    });
+
+    it("is tried again later when nothing says why it was not sent, and by its sender alone when the try broke", async () => {
+      const submitMessage = vi.fn<HookOptions["submitMessage"]>(async () => false);
+      const options = await open({ submitMessage, isAssistantTyping: true });
+      await act(async () => actions.handleSendQueuedMessageNow("local-1"));
+      expect(kept()[0]).toMatchObject({ id: "local-1", retry: { wait: 2_000 } });
+      submitMessage.mockRejectedValueOnce(new Error("The camera is busy."));
+      await act(async () => actions.handleSendQueuedMessageNow("local-1"));
+      expect(kept()[0]).toMatchObject({ id: "local-1", reason: "The camera is busy." });
+      expect(kept()[0]).not.toHaveProperty("retry");
+      expect(options.showStatus).toHaveBeenCalledExactlyOnceWith("The camera is busy.", "error", 5000);
+    });
+
+    it("does not stop what runs once it may be this message's own turn", async () => {
+      const submitMessage = fails("credits");
+      const busy = { submitMessage, isAssistantTyping: true, targetsOverlapActiveRuns: vi.fn(() => true) };
+      const options = await open(busy);
+      for (const [press, why] of [[1, "credits"], [2, "not-sent"], [2, "not-sent"]] as const) {
+        submitMessage.mockImplementationOnce(async (_message, send) => { send?.onNotSent?.(why); return false; });
+        await act(async () => actions.handleSendQueuedMessageNow("local-1"));
+        expect(options.interruptConversationRuns).toHaveBeenCalledTimes(press);
+      }
+      expect(submitMessage).toHaveBeenCalledTimes(3);
+    });
+
+    it("waits while another message is being sent", async () => {
+      const submitMessage = vi.fn<HookOptions["submitMessage"]>(async () => true);
+      await open({ submitMessage, submissionPending: true });
+      expect(submitMessage).not.toHaveBeenCalled();
+      await open({ submitMessage });
+      expect(kept()).toEqual([]);
+    });
+
+    it.each(["local", "server"])("goes back to its place with its new words and one id after an edited Send now of a %s message", async (source) => {
+      const item = source === "server" ? createServerItem() : createLocalItem();
+      writeChatSendQueue(keys[0], [createLocalItem({ id: "local-2", message: "Queued after it" })]);
+      const submitMessage = fails("not-sent");
+      const options = await open({
+        submitMessage, isAssistantTyping: true, inputValue: "New words", latestInputValueRef: { current: "New words" },
+        editingQueuedItem: { item, targetAgentHandles: ["octo"], originalQueueOrder: [item.id, "local-2"] },
+      });
+      await act(async () => actions.handleSendEditedMessageNow());
+      const [again, after] = kept();
+      expect(again).toMatchObject({ id: item.id, message: "New words", targetAgentHandles: ["octo"], retry: { wait: 2_000 } });
+      expect(again).not.toHaveProperty("source");
+      expect(again.clientMessageId).toBe(submitMessage.mock.calls[0][0]?.clientMessageId);
+      expect(after.id).toBe("local-2");
+      expect(editing).toBeNull();
+      expect(options.clearAcceptedDraft).toHaveBeenCalledExactlyOnceWith("conversation-local", "New words", null);
+    });
+
+    it("stays open for editing when its new words were refused, and says why", async () => {
+      const item = createLocalItem();
+      writeChatSendQueue(keys[0], []);
+      const options = await open({
+        submitMessage: fails({ reason: "Too long." }), inputValue: "New words", latestInputValueRef: { current: "New words" },
+        editingQueuedItem: { item, targetAgentHandles: ["octo"] },
+      });
+      await act(async () => actions.handleSendEditedMessageNow());
+      expect(options.showStatus).toHaveBeenCalledExactlyOnceWith("Too long.", "warning", expect.any(Number));
+      // What was refused is the new words. Cancel brings the old ones back as they were.
+      expect(editing?.item).toBe(item);
+      expect(kept()).toEqual([]);
+      expect(options.clearAcceptedDraft).not.toHaveBeenCalled();
+    });
+  });
+
   it("a late refusal cannot pause different words under the same queue entry", async () => {
     const item = createLocalItem();
     const options = createOptions({ chatSendQueue: [item], isAssistantTyping: true });
     const result = await renderHook(options);
     vi.mocked(options.submitMessage).mockImplementationOnce(async (_message, send) => {
-      send?.onAllowanceRefused?.();
+      send?.onNotSent?.("allowance");
       return false;
     });
     await act(async () => result.current?.handleSendQueuedMessageNow(item.id));
@@ -878,7 +1082,7 @@ describe("useChatSendQueueActions", () => {
 
     expect(options.submitMessage).toHaveBeenCalledWith(
       expect.objectContaining({ message: "Queued locally" }),
-      { allowWhileBusy: true, preserveComposer: true, onAllowanceRefused: expect.any(Function) },
+      { allowWhileBusy: true, preserveComposer: true, onNotSent: expect.any(Function) },
     );
   });
 

@@ -148,6 +148,10 @@ describe("useChatServerSendQueue", () => {
       }),
     ]);
     expect(resultRef.current?.serverQueueHydrated).toBe(true);
+    // What waits on the device goes out again only once the controller answers this.
+    await act(async () => { await expect(resultRef.current?.refreshServerSendQueue()).resolves.toBe(true); });
+    listSendQueueMock.mockResolvedValueOnce(null);
+    await act(async () => { await expect(resultRef.current?.refreshServerSendQueue()).resolves.toBe(false); });
   });
 
   it("stays unhydrated until the initial queue request settles successfully", async () => {
@@ -959,6 +963,11 @@ describe("mapServerSendQueueEntryToQueuedItem", () => {
     const composer = queuedMentionComposer("x".repeat(MAX_QUEUED_COMPOSER_BYTES));
     expect(() => buildServerSendQueuePromptBody({ ...composer, targetAgentHandles: [] })).toThrow("Unable to preserve this draft");
     expect(() => buildServerSendQueuePromptBody({ ...queuedMentionComposer(), message: "Unrelated text", targetAgentHandles: [] })).toThrow("Unable to preserve this draft");
+  });
+
+  it("keeps the id an entry goes out under", () => {
+    const entry = createEntry({ message: { promptText: "Move it", metadata: { clientMessageId: "waits-1" } } });
+    expect(mapServerSendQueueEntryToQueuedItem(entry)?.clientMessageId).toBe("waits-1");
   });
 
   it("maps failed entries with their error message", () => {

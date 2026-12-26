@@ -30,6 +30,8 @@ export type QueuedChatPrompt = {
   targetHandles: string[];
   browserTargetLabel?: string | null;
   errorMessage?: string | null;
+  /** Why it still waits, when nobody has to do anything about it. */
+  note?: string;
   manualSend?: { waitReason: string | null; checkAgain?: () => void };
   /** False when its words are not the person's own, so there is nothing to edit. */
   editable?: boolean;
@@ -295,6 +297,10 @@ function SortableQueuedChatPrompt({
         ) : item.errorMessage ? (
           <Text variant="caption" tone="danger" className="mt-1 break-words">
             {item.errorMessage}
+          </Text>
+        ) : item.note ? (
+          <Text variant="caption" tone="muted" className="mt-1">
+            {item.note}
           </Text>
         ) : null}
         <div className="mt-2 flex flex-wrap items-center justify-end gap-2">

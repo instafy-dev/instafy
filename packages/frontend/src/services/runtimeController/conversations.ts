@@ -43,8 +43,8 @@ export interface ControllerConversationMessageParams
 }
 
 export interface RecordControllerConversationMessageParams {
-  /** Only before the first POST. A missing reply after a POST is ambiguous. */
-  onSenderUnavailable?: () => void;
+  /** It was not stored, for certain: its sender is not signed in here, or `refusal` says why. A missing answer is not certain. */
+  onNotStored?: (refusal?: string) => void;
   expectedUserId?: string | null;
   conversationId: string;
   projectId: string;
@@ -293,6 +293,14 @@ function withClientMessageIdMetadata(
     ...(metadata ?? {}),
     clientMessageId,
   };
+}
+
+/**
+ * Whether the controller answered that it won't take a send as it is. An
+ * expired sign-in, a timeout or too many requests can pass by themselves.
+ */
+export function refusesSend(status: number): boolean {
+  return status >= 400 && status < 500 && ![401, 408, 429].includes(status);
 }
 
 function isRetryableConversationRecordStatus(status: number): boolean {
@@ -723,7 +731,7 @@ export async function recordControllerConversationMessage(
   const sessionToken = requestContext.accessToken;
 
   if (!sessionToken || (params.expectedUserId && controllerSenderChanged(requestContext, params.expectedUserId))) {
-    params.onSenderUnavailable?.();
+    params.onNotStored?.();
     return null;
   }
 
@@ -762,13 +770,13 @@ export async function recordControllerConversationMessage(
           await sleep(CONTROLLER_MESSAGE_RECORD_RETRY_DELAYS_MS[attempt] ?? 0);
           continue;
         }
-        throw new Error(
-          await readControllerError(
-            response,
-            "record conversation message failed",
-            requestContext,
-          ),
+        const refusal = await readControllerError(
+          response,
+          "record conversation message failed",
+          requestContext,
         );
+        if (refusesSend(response.status)) params.onNotStored?.(refusal);
+        throw new Error(refusal);
       }
 
       const data = (await response.json()) as ControllerConversationMessage;

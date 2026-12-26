@@ -6,6 +6,7 @@ import {
   runtimeControllerEnabled,
   safeJson,
 } from "./core";
+import { createControllerReadBudget } from "./readBudget";
 
 export const CONVERSATION_SEND_QUEUE_EVENT = "instafy:conversation-send-queue";
 
@@ -183,24 +184,26 @@ export async function listSendQueue(params: {
     return null;
   }
 
-  const requestContext = await resolveControllerRequestContext(params.accessToken ?? null);
-  const sessionToken = requestContext.accessToken;
-  if (!sessionToken) {
-    console.warn(
-      "[runtime-controller] No access token available; skipping send queue fetch.",
-    );
-    return null;
-  }
-
+  const budget = createControllerReadBudget();
   try {
-    const response = await fetch(
+    const requestContext = await budget.wait(() => resolveControllerRequestContext(params.accessToken ?? null));
+    const sessionToken = requestContext.accessToken;
+    if (!sessionToken) {
+      console.warn(
+        "[runtime-controller] No access token available; skipping send queue fetch.",
+      );
+      return null;
+    }
+
+    const response = await budget.wait(() => fetch(
       `${requestContext.baseUrl}/conversations/${encodeURIComponent(params.conversationId)}/send-queue`,
       {
+        signal: budget.signal,
         headers: {
           authorization: `Bearer ${sessionToken}`,
         },
       },
-    );
+    ));
 
     if (!response.ok) {
       const message = await readControllerError(
@@ -211,7 +214,7 @@ export async function listSendQueue(params: {
       throw new Error(message);
     }
 
-    const payload = (await response.json()) as unknown;
+    const payload = (await budget.wait(() => response.json())) as unknown;
     return (Array.isArray(payload) ? payload : [])
       .map(normalizeSendQueueEntry)
       .filter((entry): entry is ControllerSendQueueEntry => Boolean(entry));
@@ -219,6 +222,8 @@ export async function listSendQueue(params: {
     const message = error instanceof Error ? error.message : String(error);
     console.warn("[runtime-controller] fetch send queue error:", message);
     return null;
+  } finally {
+    budget.dispose();
   }
 }
 

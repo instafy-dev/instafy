@@ -450,6 +450,12 @@ describe("useConversationControllerDispatch write expectations", () => {
       "error",
       4000,
     );
+
+    // A waiting message that goes out by itself stays in its queue, which says so.
+    showStatusMock.mockClear();
+    recordMessageMock.mockResolvedValueOnce(null);
+    await act(async () => { await api!.recordMessageToController("hydrating-local", "hello", { input: null }); });
+    expect(showStatusMock).not.toHaveBeenCalled();
   });
 
   it("visibly fails when a record-only turn cannot be matched to a conversation", async () => {

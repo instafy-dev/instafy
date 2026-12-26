@@ -520,6 +520,10 @@ describe("useChatSubmitFlow queued composer draft", () => {
       expect.objectContaining({ message: UNDO_REQUEST }),
     );
     expect(composer.draft).toBe(TYPED_DRAFT);
+    // The server's queue may have it although its answer was lost, so both copies go out under one id.
+    const { id } = vi.mocked(options.enqueueChatSendQueueItem).mock.calls[0][0];
+    expect(id).toEqual(expect.any(String));
+    expect(vi.mocked(options.enqueueServerSendQueueItem).mock.calls[0][0].metadata?.clientMessageId).toBe(id);
   });
 
   it("keeps the typed draft when an explicit Queue send carries its own text", async () => {
@@ -861,7 +865,7 @@ describe("useChatSubmitFlow and the images in the tray", () => {
 
   it.each(["unmount", "switch"])("stops a waiting send if its sender leaves during preflight (%s)", async mode => {
     let finish!: () => void;
-    const onAllowanceRefused = vi.fn();
+    const onNotSent = vi.fn();
     const options = createOptions({
       isAssistantTyping: false,
       activeProjectId: "project-1",
@@ -872,7 +876,7 @@ describe("useChatSubmitFlow and the images in the tray", () => {
     await act(async () => {
       pending = resultRef.current!.submitMessage(
         { message: "Move it", editorState: null, clientMessageId: "waited-1" },
-        { allowWhileBusy: true, preserveComposer: true, onAllowanceRefused },
+        { allowWhileBusy: true, preserveComposer: true, onNotSent },
       );
     });
     expect(finish).toBeTypeOf("function");
@@ -883,21 +887,69 @@ describe("useChatSubmitFlow and the images in the tray", () => {
       await expect(pending).resolves.toBe(false);
     });
     expect(options.performSubmit).not.toHaveBeenCalled();
-    expect(onAllowanceRefused).not.toHaveBeenCalled();
+    expect(onNotSent).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])("holds a waiting message only for a known exhausted allowance (%s)", async exhausted => {
-    const onAllowanceRefused = vi.fn();
+  it.each([true, false])("says why the AI check held a waiting message back (allowance used up: %s)", async exhausted => {
+    const onNotSent = vi.fn();
     const options = createOptions({ isAssistantTyping: false, credentialsReady: false, managedAiAllowanceUsedUp: exhausted });
     const resultRef = await mount(options);
     await act(async () => {
       expect(await resultRef.current!.submitMessage(
         { message: "Move it", editorState: null, clientMessageId: "waited-1" },
-        { allowWhileBusy: true, onAllowanceRefused },
+        { allowWhileBusy: true, onNotSent },
       )).toBe(false);
     });
-    expect(onAllowanceRefused).toHaveBeenCalledTimes(exhausted ? 1 : 0);
+    expect(onNotSent).toHaveBeenCalledExactlyOnceWith(exhausted ? "allowance" : "ai");
     expect(options.performSubmit).not.toHaveBeenCalled();
+  });
+
+  it("says that a waiting message lacks credits, and opens no tab", async () => {
+    const onNotSent = vi.fn();
+    const options = createOptions({ isAssistantTyping: false, outOfCredits: true });
+    const resultRef = await mount(options);
+    await act(async () => {
+      expect(await resultRef.current!.submitMessage(
+        { message: "Move it", editorState: null, clientMessageId: "waited-1" }, { allowWhileBusy: true, onNotSent },
+      )).toBe(false);
+    });
+    expect(onNotSent).toHaveBeenCalledExactlyOnceWith("credits");
+    expect(options.openPanelTab).not.toHaveBeenCalled();
+  });
+
+  it.each(["in the queue", "being edited"])("says what stops a waiting message where it is (%s)", async (where) => {
+    const onNotSent = vi.fn();
+    const options = createOptions({ isAssistantTyping: false });
+    const resultRef = await mount(options);
+    await act(async () => {
+      expect(await resultRef.current!.submitMessage(
+        { message: "/learn everything", editorState: null, clientMessageId: "waited-1" },
+        { allowWhileBusy: true, onNotSent, ...(where === "being edited" ? { onInviteSent: vi.fn() } : {}) },
+      )).toBe(false);
+    });
+    const words = "Use /learn to update space memory or /learn collect to show recent messages.";
+    expect(onNotSent.mock.calls).toEqual(where === "in the queue" ? [[{ reason: words }]] : []);
+    expect(vi.mocked(options.showStatus).mock.calls.map(([text]) => text)).toEqual(where === "in the queue" ? [] : [words]);
+  });
+
+  it.each([
+    ["Shared Browser still connects", { sharedBrowserActive: true, sharedBrowserRuntimeId: null }],
+    ["Personal Browser is paused", { personalBrowserActive: true, personalBrowserAgentSurfaceReady: true }],
+  ])("sends a waiting message as the chat's, though the %s in front", async (_what, browser) => {
+    const onNotSent = vi.fn();
+    const options = createOptions({ isAssistantTyping: false, inputValue: "Move it", ...browser });
+    const resultRef = await mount(options);
+    await act(async () => {
+      expect(await resultRef.current!.submitMessage(
+        { message: "Move it", editorState: null, clientMessageId: "waited-1" }, { allowWhileBusy: true, onNotSent },
+      )).toBe(true);
+    });
+    expect(options.performSubmit).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(options.performSubmit).mock.calls[0][0].metadata?.browserTransport).toBeUndefined();
+    expect(onNotSent).not.toHaveBeenCalled();
+    // What the person sends there goes to that browser.
+    await act(async () => { expect(await resultRef.current!.submitMessage()).toBe(false); });
+    expect(options.showStatus).toHaveBeenCalledTimes(1);
   });
 
   it("only requests text recovery for the composer, never for a local queue drain", async () => {
@@ -906,14 +958,14 @@ describe("useChatSubmitFlow and the images in the tray", () => {
     await act(async () => {
       await resultRef.current!.submitMessage();
       await resultRef.current!.submitMessage(
-        { message: "continue", editorState: null, clientMessageId: "waited-1" }, { allowWhileBusy: true, preserveComposer: true, onAllowanceRefused: vi.fn() },
+        { message: "continue", editorState: null, clientMessageId: "waited-1" }, { allowWhileBusy: true, preserveComposer: true, onNotSent: vi.fn() },
       );
     });
     const [typed, queued] = vi.mocked(options.performSubmit).mock.calls;
     expect(typed[0].recoverDraft).toBe(true);
     expect(queued[0].recoverDraft).toBeFalsy();
     expect(queued[0].preserveComposer).toBe(true);
-    expect(queued[0].onAllowanceRefused).toEqual(expect.any(Function));
+    expect(queued[0].onNotSent).toEqual(expect.any(Function));
     // The drain's message keeps the id it waited under. A typed one gets its own.
     expect([typed[0].clientMessageId, queued[0].clientMessageId]).toEqual([undefined, "waited-1"]);
   });
@@ -1136,7 +1188,8 @@ describe("useChatSubmitFlow and the images in the tray", () => {
   it.each([
     ["the tray's image for a restored stash", FROM_COMPOSER, [IMAGE]],
     ["no image for a programmatic send", undefined, []],
-    ["a waiting edit", { allowWhileBusy: true, onInviteSent: vi.fn() }, []],
+    ["a waiting message", { allowWhileBusy: true, onNotSent: vi.fn() }, []],
+    ["a waiting edit", { allowWhileBusy: true, onNotSent: vi.fn(), onInviteSent: vi.fn() }, []],
   ] as const)(
     "asks about a person who is not in a private chat with %s",
     async (_label, sendOptions, carried) => {
@@ -1178,6 +1231,11 @@ describe("useChatSubmitFlow and the images in the tray", () => {
       expect(prompt.clientMessageId).toBe("waited-1");
       expect(prompt.targetAgentHandles).toEqual(["octo"]);
       if (sendOptions && "onInviteSent" in sendOptions) expect(prompt.onInviteSent).toBe(sendOptions.onInviteSent);
+      // A message in the queue is held as the question opens, so that it comes back only with Send now.
+      if (sendOptions && "onNotSent" in sendOptions) {
+        expect(prompt.onNotSent).toBe(sendOptions.onNotSent);
+        expect(sendOptions.onNotSent).toHaveBeenCalledTimes("onInviteSent" in sendOptions ? 0 : 1);
+      }
       expect(options.performSubmit).not.toHaveBeenCalled();
     },
   );

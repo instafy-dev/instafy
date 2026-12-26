@@ -289,7 +289,7 @@ describe("chat attachments through the real submit flow", () => {
     conversation.extraAgentHandles = [];
     await render(conversation);
     mocks.recordMessage.mockImplementationOnce(async params => {
-      params.onSenderUnavailable?.();
+      params.onNotStored?.();
       return null;
     });
     const onDispatchFailed = vi.fn();
@@ -308,15 +308,15 @@ describe("chat attachments through the real submit flow", () => {
     conversation.extraAgentHandles = [];
     await render(conversation);
     mocks.recordMessage.mockImplementationOnce(async params => {
-      params.onSenderUnavailable?.();
+      params.onNotStored?.();
       return null;
     });
-    const onWaitingMessageRefused = vi.fn();
+    const onWaitingMessageNotSent = vi.fn();
     await act(async () => {
-      await flow.handleSubmit("conversation-local", "Hi", { clientMessageId: "waited-1", onWaitingMessageRefused });
+      await flow.handleSubmit("conversation-local", "Hi", { clientMessageId: "waited-1", onWaitingMessageNotSent });
     });
     expect(mocks.recordMessage).toHaveBeenCalledWith(expect.objectContaining({ expectedUserId: "user-1" }));
-    expect(onWaitingMessageRefused).toHaveBeenCalledExactlyOnceWith("not-sent");
+    expect(onWaitingMessageNotSent).toHaveBeenCalledExactlyOnceWith("not-sent");
     expect(args.removeUnsentMessage).toHaveBeenCalledExactlyOnceWith("conversation-local", "waited-1");
     expect(mocks.sendMessage).not.toHaveBeenCalled();
   });
@@ -324,12 +324,12 @@ describe("chat attachments through the real submit flow", () => {
   it("keeps the original queue entry if the sender leaves before dispatch", async () => {
     await render(createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID }));
     mocks.sendMessage.mockResolvedValueOnce(null);
-    const onWaitingMessageRefused = vi.fn();
+    const onWaitingMessageNotSent = vi.fn();
     await act(async () => {
-      await flow.handleSubmit("conversation-local", "Move it", sendOptions({ clientMessageId: "waited-1", onWaitingMessageRefused }));
+      await flow.handleSubmit("conversation-local", "Move it", sendOptions({ clientMessageId: "waited-1", onWaitingMessageNotSent }));
     });
     expect(mocks.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ expectedUserId: "user-1" }));
-    expect(onWaitingMessageRefused).toHaveBeenCalledExactlyOnceWith("not-sent");
+    expect(onWaitingMessageNotSent).toHaveBeenCalledExactlyOnceWith("not-sent");
     expect(args.removeUnsentMessage).toHaveBeenCalledExactlyOnceWith("conversation-local", "waited-1");
     expect(appendedMessages().filter(row => row.role === "assistant")).toHaveLength(0);
   });
@@ -340,13 +340,86 @@ describe("chat attachments through the real submit flow", () => {
       status: 400, code: null, details: null,
       message: "Connect your own AI to continue. You have used all 20 Instafy AI prompts available today.",
     }));
-    const onWaitingMessageRefused = vi.fn();
+    const onWaitingMessageNotSent = vi.fn();
     await act(async () => {
-      await flow.handleSubmit("conversation-local", "Move it", sendOptions({ clientMessageId: "waited-1", onWaitingMessageRefused }));
+      await flow.handleSubmit("conversation-local", "Move it", sendOptions({ clientMessageId: "waited-1", onWaitingMessageNotSent }));
     });
-    expect(onWaitingMessageRefused).toHaveBeenCalledExactlyOnceWith("allowance");
+    expect(onWaitingMessageNotSent).toHaveBeenCalledExactlyOnceWith("allowance");
     expect(args.removeUnsentMessage).toHaveBeenCalledExactlyOnceWith("conversation-local", "waited-1");
     expect(appendedMessages().filter(row => row.role === "assistant")).toHaveLength(0);
+  });
+
+  it.each([
+    ["no answer came", new TypeError("Failed to fetch"), "not-sent"],
+    ["the controller failed", new ControllerApiError({ status: 503, code: null, details: null, message: "Please retry." }), "not-sent"],
+    ["the last credits just went", new ControllerApiError({ status: 400, code: null, details: null, message: "insufficient credits available for requested burn" }), "not-sent"],
+    ["there were too many requests", new ControllerApiError({ status: 429, code: null, details: null, message: "Slow down." }), "not-sent"],
+    ["the controller refused it", new ControllerApiError({ status: 403, code: null, details: null, message: "You can only read this space." }),
+      { reason: "You can only read this space." }],
+    ["its agent's AI can't take it", new ControllerApiError({ status: 403, code: "claude_code_turn_not_allowed", details: null, message: "raw" }),
+      { reason: expect.stringContaining("Claude Code turns aren't on for your account.") }],
+  ])("keeps a waiting message when %s, and shows nothing of it in the chat", async (_what, error, why) => {
+    await render(createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID }));
+    mocks.sendMessage.mockRejectedValue(error);
+    const onWaitingMessageNotSent = vi.fn();
+    await act(async () => {
+      await flow.handleSubmit("conversation-local", "Move it", sendOptions({ clientMessageId: "waited-1", onWaitingMessageNotSent }));
+    });
+    expect(onWaitingMessageNotSent).toHaveBeenCalledExactlyOnceWith(why);
+    expect(appendedMessages()).toEqual([]);
+  });
+
+  it("shows a waiting message in the chat once it is out", async () => {
+    await render(createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID }));
+    let answer!: (response: unknown) => void;
+    mocks.sendMessage.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    const onWaitingMessageNotSent = vi.fn();
+    let sent!: Promise<void>;
+    await act(async () => {
+      sent = flow.handleSubmit("conversation-local", "Move it", sendOptions({ clientMessageId: "waited-1", onWaitingMessageNotSent }));
+    });
+    expect(appendedMessages()).toEqual([]);
+    await act(async () => { answer({ runId: "run-1", status: "queued" }); await sent; });
+    expect(appendedMessages()).toEqual([expect.objectContaining({
+      role: "user", content: "Move it", metadata: expect.objectContaining({ clientMessageId: "waited-1" }),
+    })]);
+    expect(onWaitingMessageNotSent).not.toHaveBeenCalled();
+  });
+
+  it("shows a human-only waiting message in the chat once it is recorded", async () => {
+    const conversation = createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID });
+    conversation.assistantEnabled = false;
+    conversation.extraAgentHandles = [];
+    await render(conversation);
+    let answer!: (stored: unknown) => void;
+    mocks.recordMessage.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    const onWaitingMessageNotSent = vi.fn();
+    let sent!: Promise<void>;
+    await act(async () => { sent = flow.handleSubmit("conversation-local", "Hi", { clientMessageId: "waited-1", onWaitingMessageNotSent }); });
+    expect(appendedMessages()).toEqual([]);
+    await act(async () => {
+      answer({ id: UUID, role: "user", content: "Hi", metadata: { clientMessageId: "waited-1" }, createdAt: new Date().toISOString() });
+      await sent;
+    });
+    expect(appendedMessages()).toEqual([expect.objectContaining({ role: "user", content: "Hi" })]);
+    expect(onWaitingMessageNotSent).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, "You can only read this space."])("keeps a human-only waiting message that could not be recorded (%s)", async (reason) => {
+    const conversation = createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID });
+    conversation.assistantEnabled = false;
+    conversation.extraAgentHandles = [];
+    await render(conversation);
+    mocks.recordMessage.mockImplementationOnce(async params => {
+      if (reason) params.onNotStored?.(reason);
+      return null;
+    });
+    const onWaitingMessageNotSent = vi.fn();
+    await act(async () => {
+      await flow.handleSubmit("conversation-local", "Hi", { clientMessageId: "waited-1", onWaitingMessageNotSent });
+    });
+    expect(onWaitingMessageNotSent).toHaveBeenCalledExactlyOnceWith(reason ? { reason } : "not-sent");
+    expect(appendedMessages()).toEqual([]);
   });
 
   it.each(["allowance", "no session"])("restores a refused draft and releases only this send's uploads (%s)", async reason => {

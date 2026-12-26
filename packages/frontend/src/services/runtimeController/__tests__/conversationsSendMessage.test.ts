@@ -40,7 +40,7 @@ describe("sendControllerConversationMessage", () => {
     })));
     vi.stubGlobal("fetch", fetchMock);
     const params = { conversationId: CONVERSATION_ID, projectId: "project-1", expectedUserId: sender };
-    const onSenderUnavailable = vi.fn();
+    const onNotStored = vi.fn();
     const submit = () => {
       switch (mode) {
         case "steer":
@@ -50,7 +50,7 @@ describe("sendControllerConversationMessage", () => {
         case "enqueue": return enqueueSendQueueEntry({
           ...params, message: { promptText: "Move it" }, clientSendId: "queue-1", targetAgentHandles: ["octo"],
         });
-        case "record": return recordControllerConversationMessage({ ...params, content: "Move it", onSenderUnavailable });
+        case "record": return recordControllerConversationMessage({ ...params, content: "Move it", onNotStored });
         case "participate": return resolveControllerConversationParticipation({ ...params, content: "Move it" });
         default: return sendControllerConversationMessage({ ...params, promptText: "Move it" });
       }
@@ -58,7 +58,7 @@ describe("sendControllerConversationMessage", () => {
     resolveContext.mockResolvedValue(session(other));
     await expect(submit()).resolves.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
-    if (mode === "record") expect(onSenderUnavailable).toHaveBeenCalledOnce();
+    if (mode === "record") expect(onNotStored).toHaveBeenCalledOnce();
     resolveContext.mockResolvedValue(session(sender));
     await submit();
     expect(fetchMock).toHaveBeenCalledOnce();

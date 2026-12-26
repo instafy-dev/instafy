@@ -4637,6 +4637,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     handleSetDefaultCredentialFromChat,
     openAiOnboarding,
     refreshCredentialGate,
+    refreshCredentialRequirements,
     refreshCredentials,
   } = useChatCredentialGate({
     activeProjectId,
@@ -5093,6 +5094,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
   const enqueueChatSendQueueItem = useCallback(
     (payload: {
+      id: string;
       message: string;
       editorState: string | null;
       targetAgentHandles: string[];
@@ -5104,12 +5106,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       if (!activeConversationId) {
         return;
       }
-      const id =
-        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-          ? crypto.randomUUID()
-          : `queue-${Date.now()}-${Math.random().toString(16).slice(2)}`;
       const nextItem: QueuedChatSendItem = {
-        id,
+        id: payload.id,
         message: payload.message,
         editorState: payload.editorState,
         createdAt: Date.now(),
@@ -6091,9 +6089,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     activeConversationControllerId: activeConversationEntry?.controllerId ?? null,
     activeConversationRun,
     chatSendQueue: combinedChatSendQueue,
+    aiMissing: credentialRequirements.requiresUserCredentials === true && !credentialRequirements.error &&
+      (credentialInventoryStatus === "missing" || credentialInventoryStatus === "needs_default"),
     currentRuntime,
     hostedRuntimeEnsuring,
     isAssistantTyping,
+    outOfCredits,
     resolvePromptAgentTargets,
     runtimeControllerEnabled,
     runtimeEnsureError,
@@ -6464,6 +6465,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   } = useChatSendQueueActions({
     heldMessageReady: heldMessageRetry.waitReason === null,
     clearAcceptedDraft,
+    credentialsReady,
+    outOfCredits,
+    submissionPending,
+    refreshCredentialRequirements,
+    activeProjectId,
     activeConversationControllerId: activeConversationEntry?.controllerId ?? null,
     activeConversationId,
     chatHistoryLoading: isInitialRecentHistoryLoading,
