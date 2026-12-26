@@ -782,8 +782,8 @@ function ControllerConversationNoticeEntry({
       workspaceStarting,
       workspaceStartingSince,
     });
-  const spineTone: ThreadSpineTone = "warning";
   const label = resolveControllerConversationNoticeLabel(message);
+  const spineTone: ThreadSpineTone = label === null ? "neutral" : "warning";
   const noticeClassName = isRuntimeAlert
     ? "border-secondary-200/80 bg-secondary-50/80 text-secondary-900 shadow-sm dark:border-secondary-400/25 dark:bg-secondary-500/10 dark:text-secondary-100"
     : "border-rose-200/80 bg-rose-50/80 text-rose-900 shadow-sm dark:border-rose-400/25 dark:bg-rose-500/10 dark:text-rose-100";
@@ -822,12 +822,12 @@ function ControllerConversationNoticeEntry({
         className={`pointer-events-none absolute top-0 h-full ${CHAT_LEFT_SPINE_OFFSET_CLASS}`}
         notches={[{ maskLine: true }]}
       /> : null}
-      {!isRuntimeAlert ? <ChatRunStopNotice message={message} /> : superseded ? (
+      {!isRuntimeAlert ? <ChatRunStopNotice message={message} /> : label === null || superseded ? (
         <div
           className={`${CHAT_BUBBLE_MAX_WIDTH.notice} px-1 py-0.5 text-xs text-slate-500 dark:text-slate-400`}
-          data-runtime-alert-superseded="true"
+          data-runtime-alert-superseded={superseded || undefined}
         >
-          Earlier: {label.toLowerCase()}. A new workspace start is in progress below.
+          {label === null ? displayContent : `Earlier: ${label.toLowerCase()}. A new workspace start is in progress below.`}
         </div>
       ) : (
         <div className={`${CHAT_BUBBLE_MAX_WIDTH.notice} rounded-xl border px-3 py-2 text-sm ${noticeClassName}`}>

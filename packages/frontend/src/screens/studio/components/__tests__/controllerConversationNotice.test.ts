@@ -160,7 +160,7 @@ describe("controllerConversationNotice", () => {
     it("says which machine runs it, whatever kept the hosted one from starting", () => {
       for (const code of ["runtime_limit_reached", "insufficient_credits", "provider_launch_failed"]) {
         expect(resolveControllerConversationNoticeContent(notice(onComputer, code), sender)).toBe(
-          "Your hosted machine couldn't start, so your computer runs this while it's on.",
+          "Your computer is handling this request. Keep it on.",
         );
         expect(resolveControllerConversationNoticeContent(notice({ kind: "machine" }, code), sender)).toBe(
           "The hosted machine couldn't start, so this runs on another machine.",
@@ -171,18 +171,20 @@ describe("controllerConversationNotice", () => {
     it("calls the computer the sender's for everyone else, and for a reader it does not know", () => {
       const other = { viewerUserId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" };
       for (const reader of [other, { ...other, canChangeSpace: false }, { viewerUserId: null }, null, undefined]) {
-        expect(resolveControllerConversationNoticeContent(notice(onComputer), reader)).toBe(stored);
+        expect(resolveControllerConversationNoticeContent(notice(onComputer), reader)).toBe("The sender’s computer is handling this request.");
       }
     });
 
-    it("is neither a wait nor the end of the turn, and still opens Machines", () => {
-      for (const runsOn of [onComputer, { kind: "machine" }]) {
-        const message = notice(runsOn);
-        expect(resolveControllerConversationNoticeLabel(message)).toBe("Hosted machine unavailable");
-        // A thread preview reads this status as the turn's own.
-        expect(extractControllerConversationNoticeStatus(message)).toBeNull();
-        expect(resolveControllerConversationNoticeAction(message)).toEqual({ label: "Open Machines", kind: "open_machines" });
-      }
+    it("shows a quiet handoff on the sender’s computer and keeps Machines for a different fallback", () => {
+      const local = notice(onComputer);
+      expect(resolveControllerConversationNoticeLabel(local)).toBeNull();
+      expect(resolveControllerConversationNoticeAction(local)).toBeNull();
+      expect(extractControllerConversationNoticeStatus(local)).toBeNull();
+
+      const other = notice({ kind: "machine" });
+      expect(resolveControllerConversationNoticeLabel(other)).toBe("Hosted machine unavailable");
+      expect(resolveControllerConversationNoticeAction(other)).toEqual({ label: "Open Machines", kind: "open_machines" });
+      expect(extractControllerConversationNoticeStatus(other)).toBeNull();
     });
   });
 

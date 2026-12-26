@@ -534,10 +534,11 @@ describe("ConversationMessageRows", () => {
     const handlers = { onOpenMachines: vi.fn(), onShowSelfHostHelp: vi.fn(), onOpenCredits: vi.fn() };
 
     await renderWithNoticeActions([notice], { ...handlers, viewerUserId: sender });
-    expect(noticeText()).toContain("so your computer runs this while it's on.");
+    expect(noticeText()).toBe("Your computer is handling this request. Keep it on.");
+    expect(container.querySelector('[data-testid="chat-controller-notice-action"]')).toBeNull();
 
     await renderWithNoticeActions([notice], { ...handlers, viewerUserId: "22222222-2222-4222-8222-222222222222" });
-    expect(noticeText()).toContain("so the sender's computer runs this while it's on.");
+    expect(noticeText()).toBe("The sender’s computer is handling this request.");
     expect(noticeText()).not.toContain("your computer");
   });
 
