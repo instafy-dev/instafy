@@ -728,6 +728,8 @@ export function useChatCredentialGate({
     credentialRequirements,
     credentialsBusy,
     credentialsReady,
+    managedAiAllowanceUsedUp: credentialStateKey === credentialGateCacheKey &&
+      !credentialRequirements.hasDefaultCredential && isManagedAiAllowanceUsedUp(credentialRequirements.managedAi),
     defaultAiCredential,
     handleSetDefaultCredentialFromChat,
     openAiOnboarding,

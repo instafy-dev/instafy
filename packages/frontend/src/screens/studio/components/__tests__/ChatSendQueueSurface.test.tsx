@@ -98,6 +98,39 @@ describe("ChatSendQueueSurface", () => {
     expect(summary?.getAttribute("title")).toBe("Queued messages (137)");
   });
 
+  it("shows a held message's renewal time only while out of prompts and keeps the manual retry", async () => {
+    const next = new Date(Date.now() + 60 * 60 * 1000);
+    const time = next.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+    function HeldQueue({ available }: { available: boolean }) {
+      const presentation = useChatSendQueuePresentation({
+        activeConversationControllerId: "chat", activeConversationRun: null,
+        chatSendQueue: [{
+          id: "a", message: "Move it", editorState: null, targetAgentHandles: ["octo"],
+          browserPageTarget: null, browserLaunchMode: null, createdAt: 0, needsManualSend: true,
+        }],
+        currentRuntime: null, hostedRuntimeEnsuring: false, isAssistantTyping: false,
+        resolvePromptAgentTargets: () => ({ targetHandles: [] }), runtimeControllerEnabled: true,
+        runtimeEnsureError: null, runtimeReady: true, sendingAttachment: false, waitingForPreferredRuntime: false,
+        managedAi: {
+          enabled: true, available, dailyPromptLimit: 20, remainingPrompts: available ? 1 : 0,
+          nextAvailableAt: next.toISOString(),
+        },
+      });
+      return <ChatSendQueueSurface {...buildProps({ ...presentation, chatSendQueueExpanded: true, queueCanSendNow: true })} />;
+    }
+
+    await act(async () => root.render(<HeldQueue available={false} />));
+    const trigger = container.querySelector('[data-testid="chat-send-queue-agent-summary"]');
+    expect(trigger?.getAttribute("title")).toBe("Queued messages (1), action needed: Move it");
+    expect(container.textContent).toContain("No Instafy AI prompts left.");
+    expect(container.textContent).toContain(time);
+    await act(async () => root.render(<HeldQueue available />));
+    expect(container.textContent).not.toContain(time);
+    expect(container.textContent).not.toContain("No Instafy AI prompts left.");
+    expect(container.textContent).toContain("Choose Send now to retry.");
+    expect(container.querySelector<HTMLButtonElement>('[data-testid="chat-send-queue-send-now"]')?.disabled).toBe(false);
+  });
+
   it("does not leave an empty queue trigger in the toolbar", async () => {
     await act(async () => {
       root.render(<ChatSendQueueSurface {...buildProps({ totalQueuedCount: 0, chatSendQueueDisplay: [] })} />);

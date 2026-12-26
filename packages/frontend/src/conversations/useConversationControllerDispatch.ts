@@ -453,6 +453,7 @@ export function useConversationControllerDispatch({
           conversationId: controllerId,
           signal: budget.signal,
           projectId,
+          expectedUserId: currentUserId,
           promptText: prompt,
           intent,
           metadata: dispatchMetadata,
@@ -469,6 +470,10 @@ export function useConversationControllerDispatch({
           throw requirements?.requireRun ? error : new Error(unconfirmed);
         }).finally(() => delivery?.dispose());
         if (!response) {
+          // A null reply means the client never attempted the POST.
+          if (requirements?.recoverManagedAiDraft) {
+            return { ok: false, errorMessage: "Message not sent.", notSubmitted: true };
+          }
           throw new Error("Controller unavailable. Try again shortly.");
         }
         // A prompt the controller put in the conversation's send queue, behind
@@ -588,6 +593,7 @@ export function useConversationControllerDispatch({
       metadata: Record<string, unknown> | null = null,
       role: "assistant" | "user" = "user",
       conversationOverride?: ConversationState | null,
+      onSenderUnavailable?: () => void,
     ) => {
       const projectId = resolveProjectId();
       if (!projectId) {
@@ -644,6 +650,8 @@ export function useConversationControllerDispatch({
           const result = await recordControllerConversationMessage({
             conversationId: controllerId,
             projectId,
+            expectedUserId: currentUserId,
+            onSenderUnavailable,
             content,
             metadata,
             role,
@@ -669,6 +677,7 @@ export function useConversationControllerDispatch({
     [
       activeConversation,
       conversations,
+      currentUserId,
       ensureControllerConversationId,
       resolveProjectId,
       setConversationControllerId,

@@ -1,5 +1,6 @@
 import type { DispatchControllerPromptResponse } from "./conversations";
 import {
+  controllerSenderChanged,
   readControllerError,
   resolveControllerRequestContext,
   runtimeControllerEnabled,
@@ -222,6 +223,7 @@ export async function listSendQueue(params: {
 }
 
 export async function enqueueSendQueueEntry(params: {
+  expectedUserId?: string | null;
   clientSendId: string;
   conversationId: string;
   message: Record<string, unknown>;
@@ -234,6 +236,7 @@ export async function enqueueSendQueueEntry(params: {
 
   const requestContext = await resolveControllerRequestContext(params.accessToken ?? null);
   const sessionToken = requestContext.accessToken;
+  if (params.expectedUserId && controllerSenderChanged(requestContext, params.expectedUserId)) return null;
   if (!sessionToken) {
     console.warn(
       "[runtime-controller] No access token available; skipping send queue enqueue.",

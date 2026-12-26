@@ -3,6 +3,7 @@ import { goalTurnCommandText } from "../../../conversations/conversationGoals";
 import type { QueuedChatPrompt } from "./ChatSendQueue";
 import { buildCollapsedQueuedMessageSummary } from "./chatSendQueueSummary";
 import type { QueuedChatSendItem } from "./chatSendQueueStorage";
+import { describeManagedAiNextAvailable, isManagedAiAllowanceUsedUp, type ManagedAiAllowance } from "./managedAiAllowance";
 import { isServerQueuedChatSendItem } from "./useChatServerSendQueue";
 
 type QueueStatusAction = {
@@ -23,6 +24,7 @@ export function useChatSendQueuePresentation({
   currentRuntime,
   hostedRuntimeEnsuring,
   isAssistantTyping,
+  managedAi,
   resolvePromptAgentTargets,
   runtimeControllerEnabled,
   runtimeEnsureError,
@@ -36,6 +38,7 @@ export function useChatSendQueuePresentation({
   currentRuntime: { isLikelyLocal?: boolean | null } | null;
   hostedRuntimeEnsuring: boolean;
   isAssistantTyping: boolean;
+  managedAi?: ManagedAiAllowance | null;
   resolvePromptAgentTargets: (
     input: string,
     options: { useSticky: boolean; updateSticky?: boolean },
@@ -75,6 +78,9 @@ export function useChatSendQueuePresentation({
   }, [queuedTargetHandlesByItemId]);
 
   const chatSendQueueDisplay = useMemo<QueuedChatPrompt[]>(() => {
+    const retryMessage = isManagedAiAllowanceUsedUp(managedAi)
+      ? `No Instafy AI prompts left. ${describeManagedAiNextAvailable(managedAi?.nextAvailableAt)} Choose Send now to retry.`
+      : "Kept in the queue. Choose Send now to retry.";
     return chatSendQueue.map((item) => ({
       id: item.id,
       message: item.message,
@@ -84,11 +90,11 @@ export function useChatSendQueuePresentation({
       errorMessage:
         isServerQueuedChatSendItem(item) && item.status === "failed"
           ? item.errorMessage ?? "Send failed. Use send now to retry, or remove it."
-          : null,
+          : item.needsManualSend ? retryMessage : null,
       // A goal's turn carries the saved goal, which an edit here would not change.
       ...(goalTurnCommandText(item.metadata) ? { editable: false } : {}),
     }));
-  }, [chatSendQueue, queuedTargetHandlesByItemId]);
+  }, [chatSendQueue, managedAi, queuedTargetHandlesByItemId]);
 
   const queuedSummaryItems = useMemo<QueueSummaryItem[]>(() => {
     return Array.from(queuedByAgentHandle.entries())

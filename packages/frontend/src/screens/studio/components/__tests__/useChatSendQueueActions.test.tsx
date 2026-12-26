@@ -90,6 +90,7 @@ function createOptions(overrides: Partial<HookOptions> = {}): HookOptions {
     activeConversationId: "conversation-local",
     chatHistoryLoading: false,
     chatSendQueue: [],
+    clearAcceptedDraft: vi.fn(),
     dispatchServerSendQueueEntryNow: vi.fn(async () => true),
     editingQueuedItem: null,
     restoreServerSendQueueItem: vi.fn(async () => true),
@@ -436,12 +437,125 @@ describe("useChatSendQueueActions", () => {
     expect(options.setPendingBrowserLaunchMode).not.toHaveBeenCalled();
   });
 
+  it("keeps a previously failed server item failed after reload and Save queue", async () => {
+    const item = createServerItem({ status: "failed" });
+    const options = createOptions({ editingQueuedItem: { item, targetAgentHandles: ["octo"] }, inputValue: "Revised" });
+    const result = await renderHook(options);
+    await act(async () => { await result.current?.handleRequeueEditedMessage(); });
+    expect(options.restoreServerSendQueueItem).toHaveBeenCalledWith(item.id, expect.objectContaining({ composerMessage: "Revised" }), "failed");
+  });
+
   it("keeps a previously failed server item failed when canceling its edit", async () => {
     const item = createServerItem({ status: "failed" });
     const options = createOptions({ editingQueuedItem: { item, targetAgentHandles: ["octo"] } });
     const result = await renderHook(options);
     await act(async () => result.current?.handleCancelQueuedEdit());
     expect(options.restoreServerSendQueueItem).toHaveBeenCalledWith(item.id, expect.objectContaining({ composerMessage: item.message }), "failed");
+  });
+
+  it.each(["cancel", "save"])("keeps a refused server edit stopped on %s", async (action) => {
+    const item = createServerItem({ needsManualSend: true });
+    const options = createOptions({ editingQueuedItem: { item, targetAgentHandles: ["octo"] }, inputValue: "New words" });
+    const result = await renderHook(options);
+    await act(async () => {
+      if (action === "save") await result.current?.handleRequeueEditedMessage();
+      else await result.current?.handleCancelQueuedEdit();
+    });
+    expect(options.restoreServerSendQueueItem).toHaveBeenCalledWith(item.id, expect.objectContaining({
+      composerMessage: action === "save" ? "New words" : item.message,
+    }), "failed");
+    expect(options.setChatSendQueue).not.toHaveBeenCalled();
+  });
+
+  it.each(["local", "server"])("a late refusal keeps a %s edit paused after leaving and reopening its chat", async (source) => {
+    const server = source === "server" ? createServerItem() : null;
+    const item = server ?? createLocalItem();
+    let editing: EditingQueuedChatItem | null = null;
+    const options = createOptions({
+      runtimeReady: false,
+      setEditingQueuedItem: update => { editing = typeof update === "function" ? update(editing) : update; },
+      submitMessage: vi.fn(async () => false),
+    });
+    const initial = await renderHook({ ...options, serverSendQueueItems: server ? [server] : [], chatSendQueue: server ? [] : [item] });
+    await act(async () => initial.current?.handleEditQueuedMessage(item.id));
+    const edit = await renderHook({ ...options, editingQueuedItem: editing, inputValue: item.message });
+    await act(async () => edit.current?.handleSendEditedMessageNow());
+    // The invite prompt can report a refusal after the edit has become a recovery action.
+    await renderHook({ ...options, activeConversationId: "other-chat" });
+    await renderHook(options);
+    expect(editing).toMatchObject({ restoreOnly: true, item });
+    await act(async () => { vi.mocked(options.submitMessage).mock.calls[0][1]?.onAllowanceRefused?.(); });
+    expect(editing).toMatchObject({ restoreOnly: true, item: { ...item, needsManualSend: true } });
+    expect(options.clearAcceptedDraft).not.toHaveBeenCalled();
+    const recovery = await renderHook({ ...options, editingQueuedItem: editing });
+    await act(async () => recovery.current?.handleCancelQueuedEdit());
+    expect(options.latestInputValueRef.current).toBe(item.message);
+    if (server) {
+      expect(options.restoreServerSendQueueItem).toHaveBeenCalledWith(item.id, expect.anything(), "failed");
+    } else {
+      const restore = vi.mocked(options.setChatSendQueue).mock.calls.at(-1)![0];
+      expect(typeof restore === "function" && restore([])).toEqual([{ ...item, needsManualSend: true }]);
+    }
+  });
+
+  it("clears only the original rich draft when Send now finishes after a formatting change", async () => {
+    const item = createLocalItem({ needsManualSend: true });
+    const text = "  Move it  ";
+    const original = plainEditorState(text);
+    const changed = plainEditorState(text, 1);
+    let finish!: (ok: boolean) => void;
+    const options = createOptions({
+      editingQueuedItem: { item, targetAgentHandles: ["octo"] }, inputValue: text, inputEditorState: original,
+      latestInputValueRef: { current: text },
+      submitMessage: vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; })),
+    });
+    const edit = await renderHook(options);
+    let pending!: Promise<void>;
+    await act(async () => { pending = edit.current!.handleSendEditedMessageNow(); });
+    await renderHook({ ...options, inputEditorState: changed });
+    await act(async () => { finish(true); await pending; });
+    expect(vi.mocked(options.submitMessage).mock.calls[0][1]?.preserveComposer).toBe(true);
+    expect(options.clearAcceptedDraft).toHaveBeenCalledExactlyOnceWith("conversation-local", text, original);
+    expect(options.onInputChange).not.toHaveBeenCalled();
+  });
+
+  it("closes a rewritten queue edit accepted through an invitation without resurrecting its original", async () => {
+    const item = createLocalItem({ needsManualSend: true });
+    const options = createOptions({
+      runtimeReady: false, inputValue: "Other words", submitMessage: vi.fn(async () => false),
+    });
+    const initial = await renderHook({ ...options, chatSendQueue: [item] });
+    await act(async () => initial.current?.handleEditQueuedMessage(item.id));
+    const editing = { item, targetAgentHandles: ["octo"] };
+    const edit = await renderHook({ ...options, editingQueuedItem: editing });
+    await act(async () => edit.current?.handleSendEditedMessageNow());
+    vi.mocked(options.setEditingQueuedItem).mockClear();
+    await act(async () => { vi.mocked(options.submitMessage).mock.calls[0][1]?.onInviteSent?.(); });
+    const clear = vi.mocked(options.setEditingQueuedItem).mock.calls.at(-1)?.[0];
+    const newer = { ...editing, item: { ...item, message: "Later" } };
+    expect(typeof clear === "function" && clear(editing)).toBeNull();
+    expect(options.clearAcceptedDraft).toHaveBeenCalledExactlyOnceWith("conversation-local", "Other words", null);
+    expect(typeof clear === "function" && clear(newer)).toBe(newer);
+    await renderHook({ ...options, activeConversationId: "other-chat" });
+    await renderHook(options);
+    expect(options.setEditingQueuedItem).toHaveBeenCalledTimes(1);
+  });
+
+  it("a late refusal cannot replace a newer edit in the same queue slot", async () => {
+    const item = createLocalItem();
+    const options = createOptions({
+      runtimeReady: false, editingQueuedItem: { item, targetAgentHandles: ["octo"] },
+      inputValue: item.message, submitMessage: vi.fn(async () => false),
+    });
+    const edit = await renderHook(options);
+    await act(async () => edit.current?.handleSendEditedMessageNow());
+    const newer = { ...item, message: "Other words", clientMessageId: "newer" };
+    const next = await renderHook({ ...options, editingQueuedItem: null, chatSendQueue: [newer] });
+    await act(async () => next.current?.handleEditQueuedMessage(newer.id));
+    await act(async () => { vi.mocked(options.submitMessage).mock.calls[0][1]?.onAllowanceRefused?.(); });
+    await renderHook({ ...options, editingQueuedItem: null, activeConversationId: "other-chat" });
+    await renderHook({ ...options, editingQueuedItem: null });
+    expect(options.setEditingQueuedItem).toHaveBeenLastCalledWith(expect.objectContaining({ restoreOnly: true, item: newer }));
   });
 
   it("preserves the original delivery intent when restoring a server edit", async () => {
@@ -613,6 +727,7 @@ describe("useChatSendQueueActions", () => {
       expect(vi.mocked(options.submitMessage).mock.calls[0]?.[0]?.metadata).toEqual(metadata);
       // The same words are the same message, which may be out already.
       expect(vi.mocked(options.submitMessage).mock.calls[0]?.[0]?.clientMessageId).toBe(clientMessageId);
+      expect(vi.mocked(options.submitMessage).mock.calls[0]?.[0]?.targetAgentHandles).toEqual(clientMessageId ? ["octo"] : undefined);
 
       await act(async () => { await result.current?.handleRequeueEditedMessage(); });
       const restore = vi.mocked(options.setChatSendQueue).mock.calls.at(-1)?.[0];
@@ -645,7 +760,7 @@ describe("useChatSendQueueActions", () => {
         runtimeOverride,
         clientMessageId: "edited-1",
       }),
-      { allowWhileBusy: true },
+      { allowWhileBusy: true, preserveComposer: true, onAllowanceRefused: expect.any(Function) },
     );
     expect(options.setChatSendQueue).toHaveBeenCalled();
   });
@@ -688,6 +803,48 @@ describe("useChatSendQueueActions", () => {
     expect(options.submitMessage).not.toHaveBeenCalled();
   });
 
+  it("keeps a refused message in its own queue across reload and sends only on request", async () => {
+    const keys = chatSendQueueKeys("project-1", "chat-a", "server-a", "user-1");
+    const item = createLocalItem({ message: "Move it  left", editorState: "rich", clientMessageId: "edited-1" });
+    writeChatSendQueue(keys[0], [item]);
+    const submit = vi.fn<HookOptions["submitMessage"]>()
+      .mockImplementationOnce(async (_message, options) => {
+        options?.onAllowanceRefused?.();
+        return false;
+      })
+      .mockResolvedValue(true);
+    let actions: HookResult;
+    function Panel() {
+      const [chatSendQueue, setChatSendQueue] = useChatLocalSendQueue(keys, []);
+      actions = useChatSendQueueActions(createOptions({ chatSendQueue, setChatSendQueue, submitMessage: submit }));
+      return null;
+    }
+    await act(async () => root.render(<Panel />));
+    expect(readChatSendQueue(keys[0])).toMatchObject([{ ...item, needsManualSend: true }]);
+    await act(async () => root.render(<Panel key="reopened" />));
+    expect(submit).toHaveBeenCalledTimes(1);
+    await act(async () => actions.handleSendQueuedMessageNow(item.id));
+    expect(submit).toHaveBeenCalledTimes(2);
+    for (const [message] of submit.mock.calls) {
+      expect(message).toMatchObject({ message: item.message, editorState: "rich", clientMessageId: "edited-1", targetAgentHandles: ["octo"] });
+    }
+    expect(readChatSendQueue(keys[0])).toEqual([]);
+  });
+
+  it("a late refusal cannot pause different words under the same queue entry", async () => {
+    const item = createLocalItem();
+    const options = createOptions({ chatSendQueue: [item], isAssistantTyping: true });
+    const result = await renderHook(options);
+    vi.mocked(options.submitMessage).mockImplementationOnce(async (_message, send) => {
+      send?.onAllowanceRefused?.();
+      return false;
+    });
+    await act(async () => result.current?.handleSendQueuedMessageNow(item.id));
+    const pause = vi.mocked(options.setChatSendQueue).mock.calls[0]?.[0];
+    const newer = createLocalItem({ message: "Something else", clientMessageId: "new" });
+    expect(typeof pause === "function" && pause([item, newer])).toEqual([{ ...item, needsManualSend: true }, newer]);
+  });
+
   it("still auto-drains localStorage fallback entries once the runtime is free", async () => {
     const options = createOptions({
       chatSendQueue: [createLocalItem()],
@@ -700,7 +857,7 @@ describe("useChatSendQueueActions", () => {
 
     expect(options.submitMessage).toHaveBeenCalledWith(
       expect.objectContaining({ message: "Queued locally" }),
-      { allowWhileBusy: true },
+      { allowWhileBusy: true, preserveComposer: true, onAllowanceRefused: expect.any(Function) },
     );
   });
 

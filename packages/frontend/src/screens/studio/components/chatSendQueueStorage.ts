@@ -15,6 +15,8 @@ export type QueuedChatSendItem = {
   runtimeOverride?: SubmitConversationRuntimeOverride | null;
   /** What it goes out under once its words were edited. Until then, its own `id`. */
   clientMessageId?: string;
+  /** A confirmed allowance refusal must not retry on renewal or reload. */
+  needsManualSend?: boolean;
 };
 
 /** The client message id a queued message goes out under, the same for each try. */
@@ -167,6 +169,7 @@ export function readChatSendQueue(key: string): QueuedChatSendItem[] {
           browserLaunchMode,
           metadata,
           ...(runtimeOverride ? { runtimeOverride } : {}),
+          ...(record.needsManualSend === true ? { needsManualSend: true } : {}),
           ...(typeof record.clientMessageId === "string" ? { clientMessageId: record.clientMessageId } : {}),
         };
       })

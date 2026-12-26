@@ -29,6 +29,7 @@ export type ServerQueuedChatSendItem = QueuedChatSendItem & {
 };
 
 export type EnqueueServerSendQueuePayload = {
+  expectedUserId?: string | null;
   message: string;
   composerMessage?: string;
   editorState?: string | null;
@@ -301,6 +302,7 @@ export function useChatServerSendQueue({
       const clientSendId = createConversationClientSendId();
       try {
         const entry = await enqueueSendQueueEntry({
+          expectedUserId: payload.expectedUserId,
           clientSendId,
           conversationId,
           message,

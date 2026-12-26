@@ -18,6 +18,10 @@ export type PendingConversationInvitePrompt = {
   expectedLaneIdle: boolean;
   /** That of a message that waited to go out (chatSendQueueStorage.ts queuedItemSentAs). */
   clientMessageId?: string;
+  onAllowanceRefused?: ChatSubmitDispatchPayload["onAllowanceRefused"];
+  preserveComposer?: boolean;
+  onInviteSent?: () => void;
+  targetAgentHandles?: ChatSubmitDispatchPayload["targetAgentHandles"];
   workspaceMetadata?: { artifactContext?: unknown; artifactAwareness?: unknown };
 };
 
@@ -54,8 +58,22 @@ export function useChatInvitePromptHandlers({
     setInvitePromptBusy(false);
   }, []);
 
-  const send = useCallback(async (payload: ChatSubmitDispatchPayload) => {
-    if (await performSubmit(payload) && payload.clientMessageId) onWaitingMessageSent(payload.clientMessageId);
+  const send = useCallback(async (prompt: PendingConversationInvitePrompt, message: string, editorState: string | null) => {
+    const sent = await performSubmit({
+      message: resolveInvitePromptDispatchMessage(prompt, message),
+      composerMessage: prompt.message,
+      editorState,
+      imageFiles: prompt.imageFiles,
+      metadata: prompt.workspaceMetadata,
+      expectedLaneIdle: prompt.expectedLaneIdle,
+      clientMessageId: prompt.clientMessageId,
+      onAllowanceRefused: prompt.onAllowanceRefused,
+      preserveComposer: prompt.preserveComposer,
+      targetAgentHandles: prompt.targetAgentHandles,
+    });
+    if (!sent) return;
+    if (prompt.clientMessageId) onWaitingMessageSent(prompt.clientMessageId);
+    prompt.onInviteSent?.();
   }, [onWaitingMessageSent, performSubmit]);
 
   const handleInvitePromptSendWithout = useCallback(async () => {
@@ -72,17 +90,8 @@ export function useChatInvitePromptHandlers({
       handleInvitePromptClose();
       return;
     }
-    const dispatchedMessage = resolveInvitePromptDispatchMessage(invitePrompt, message);
     handleInvitePromptClose();
-    await send({
-      message: dispatchedMessage,
-      composerMessage: invitePrompt.message,
-      editorState: transformed.editorState,
-      imageFiles: invitePrompt.imageFiles,
-      metadata: invitePrompt.workspaceMetadata ?? undefined,
-      expectedLaneIdle: invitePrompt.expectedLaneIdle,
-      clientMessageId: invitePrompt.clientMessageId,
-    });
+    await send(invitePrompt, message, transformed.editorState);
   }, [handleInvitePromptClose, invitePrompt, send, showStatus]);
 
   const handleInvitePromptInviteAndSend = useCallback(async () => {
@@ -112,15 +121,7 @@ export function useChatInvitePromptHandlers({
         return;
       }
       handleInvitePromptClose();
-      await send({
-        message: resolveInvitePromptDispatchMessage(invitePrompt, message),
-        composerMessage: invitePrompt.message,
-        editorState: invitePrompt.editorState ?? null,
-        imageFiles: invitePrompt.imageFiles ?? [],
-        metadata: invitePrompt.workspaceMetadata ?? undefined,
-        expectedLaneIdle: invitePrompt.expectedLaneIdle,
-        clientMessageId: invitePrompt.clientMessageId,
-      });
+      await send(invitePrompt, message, invitePrompt.editorState);
     } finally {
       setInvitePromptBusy(false);
     }

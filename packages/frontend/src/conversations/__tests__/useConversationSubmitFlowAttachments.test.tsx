@@ -283,9 +283,76 @@ describe("chat attachments through the real submit flow", () => {
     expect(mocks.calls.slice(-2)).toEqual(["stored", "send"]);
   });
 
-  it("restores a refused draft and releases only this send's uploads without adding quota rows", async () => {
+  it("leaves an image staged if the sender leaves before a human-only message is recorded", async () => {
+    const conversation = createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID });
+    conversation.assistantEnabled = false;
+    conversation.extraAgentHandles = [];
+    await render(conversation);
+    mocks.recordMessage.mockImplementationOnce(async params => {
+      params.onSenderUnavailable?.();
+      return null;
+    });
+    const onDispatchFailed = vi.fn();
+    await act(async () => {
+      await flow.handleSubmit("conversation-local", "Hi", { clientMessageId: "image", imageFiles: [image()], onDispatchFailed });
+    });
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+    expect(onDispatchFailed).toHaveBeenCalledOnce();
+    expect(args.removeUnsentMessage).toHaveBeenCalledExactlyOnceWith("conversation-local", "image");
+    expect(mocks.remove).toHaveBeenCalledExactlyOnceWith([mocks.upload.mock.calls[0][0]]);
+  });
+
+  it("keeps a human-only waiting message when the sender leaves before recording it", async () => {
+    const conversation = createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID });
+    conversation.assistantEnabled = false;
+    conversation.extraAgentHandles = [];
+    await render(conversation);
+    mocks.recordMessage.mockImplementationOnce(async params => {
+      params.onSenderUnavailable?.();
+      return null;
+    });
+    const onWaitingMessageRefused = vi.fn();
+    await act(async () => {
+      await flow.handleSubmit("conversation-local", "Hi", { clientMessageId: "waited-1", onWaitingMessageRefused });
+    });
+    expect(mocks.recordMessage).toHaveBeenCalledWith(expect.objectContaining({ expectedUserId: "user-1" }));
+    expect(onWaitingMessageRefused).toHaveBeenCalledExactlyOnceWith("not-sent");
+    expect(args.removeUnsentMessage).toHaveBeenCalledExactlyOnceWith("conversation-local", "waited-1");
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps the original queue entry if the sender leaves before dispatch", async () => {
+    await render(createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID }));
+    mocks.sendMessage.mockResolvedValueOnce(null);
+    const onWaitingMessageRefused = vi.fn();
+    await act(async () => {
+      await flow.handleSubmit("conversation-local", "Move it", sendOptions({ clientMessageId: "waited-1", onWaitingMessageRefused }));
+    });
+    expect(mocks.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ expectedUserId: "user-1" }));
+    expect(onWaitingMessageRefused).toHaveBeenCalledExactlyOnceWith("not-sent");
+    expect(args.removeUnsentMessage).toHaveBeenCalledExactlyOnceWith("conversation-local", "waited-1");
+    expect(appendedMessages().filter(row => row.role === "assistant")).toHaveLength(0);
+  });
+
+  it("returns a confirmed allowance refusal to the queue without a second copy in the draft or transcript", async () => {
     await render(createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID }));
     mocks.sendMessage.mockRejectedValue(new ControllerApiError({
+      status: 400, code: null, details: null,
+      message: "Connect your own AI to continue. You have used all 20 Instafy AI prompts available today.",
+    }));
+    const onWaitingMessageRefused = vi.fn();
+    await act(async () => {
+      await flow.handleSubmit("conversation-local", "Move it", sendOptions({ clientMessageId: "waited-1", onWaitingMessageRefused }));
+    });
+    expect(onWaitingMessageRefused).toHaveBeenCalledExactlyOnceWith("allowance");
+    expect(args.removeUnsentMessage).toHaveBeenCalledExactlyOnceWith("conversation-local", "waited-1");
+    expect(appendedMessages().filter(row => row.role === "assistant")).toHaveLength(0);
+  });
+
+  it.each(["allowance", "no session"])("restores a refused draft and releases only this send's uploads (%s)", async reason => {
+    await render(createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID }));
+    if (reason === "no session") mocks.sendMessage.mockResolvedValue(null);
+    else mocks.sendMessage.mockRejectedValue(new ControllerApiError({
       status: 400, code: null, details: null,
       message: "Connect your own AI to continue. You have used all 20 Instafy AI prompts available today.",
     }));

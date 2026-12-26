@@ -351,6 +351,13 @@ export function controllerRequestContextUserId(
     : null;
 }
 
+/** A delayed send must not borrow a different signed-in person's session.
+ * Explicit controller credentials have their own scope and may be opaque. */
+export function controllerSenderChanged(context: ControllerRequestContext, expectedUserId?: string | null): boolean {
+  return !!expectedUserId && context.credentialSource === "ambient" &&
+    controllerRequestContextUserId(context) !== expectedUserId.toLowerCase();
+}
+
 function setInjectedControllerOverrides(
   token: string | null | undefined,
   baseUrl: string | null | undefined,

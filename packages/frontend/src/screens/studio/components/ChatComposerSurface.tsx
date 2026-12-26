@@ -1486,6 +1486,7 @@ export function ChatComposerSurface({
                         <div className="contents" data-testid="chat-send-queue">
                           <ChatSendQueueTrigger
                             totalQueuedCount={queuedMessageCount}
+                            chatSendQueueDisplay={queueSurfaceProps.chatSendQueueDisplay}
                             collapsedQueuedMessageSummary={queueSurfaceProps.collapsedQueuedMessageSummary}
                             expanded={openSavedMessagePanel === "queue"}
                             onToggleExpanded={handleQueuePanelToggle}

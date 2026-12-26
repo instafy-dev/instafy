@@ -279,6 +279,7 @@ export function useConversationSubmitFlow({
         participationResult = controllerConversationId
           ? await resolveControllerConversationParticipation({
               conversationId: controllerConversationId,
+              expectedUserId: currentUserId,
               content: input.dispatchPrompt,
               metadata: input.metadata,
               explicitOcto: false,
@@ -339,6 +340,7 @@ export function useConversationSubmitFlow({
     [
       activeConversation,
       conversations,
+      currentUserId,
       ensureControllerConversationId,
       ensureConversation,
       resolveProjectId,
@@ -380,15 +382,6 @@ export function useConversationSubmitFlow({
           recordSendFailedForPromptSentFromThisPage({ metadata: args[2] });
         }
         return result;
-      };
-      // Records the prompt without dispatching it. A recording that failed
-      // means the prompt never went out, as with a failed dispatch.
-      const recordPrompt = async (...args: Parameters<typeof recordMessageToController>) => {
-        const recorded = await recordMessageToController(...args);
-        if (!recorded) {
-          recordSendFailedForPromptSentFromThisPage({ metadata: args[2] });
-        }
-        return recorded;
       };
       const trimmed = rawInput.trim();
       const dispatchTrimmed =
@@ -796,6 +789,35 @@ export function useConversationSubmitFlow({
         );
       }
 
+      // Never reclaim an upload after an ambiguous failure. If there was
+      // no POST or the controller refused the turn, the sender still owns it.
+      const recoverSend = (reason: "allowance" | "not-sent" | "unknown") => {
+        if (reason !== "unknown" && options?.onWaitingMessageRefused) {
+          removeUnsentMessage(sourceConversationId, clientMessageId);
+          options.onWaitingMessageRefused(reason);
+        } else if (options?.onDispatchFailed && (!uploadedPaths.length || reason !== "unknown")) {
+          if (uploadedPaths.length) {
+            // Images and text stayed together in the composer. Never put a
+            // stale copy of the original text in the next draft after an edit.
+            void removeChatAttachments(uploadedPaths);
+            removeUnsentMessage(sourceConversationId, clientMessageId);
+          } else {
+            removeUnsentMessage(sourceConversationId, clientMessageId, {
+              draft: rawInput, draftEditorState: options.editorState ?? null,
+            });
+          }
+          options.onDispatchFailed();
+        }
+      };
+      const recoverable = options?.onWaitingMessageRefused || options?.onDispatchFailed;
+      const recordPrompt = async () => {
+        const recorded = await recordMessageToController(
+          sourceConversationId, trimmed, promptMetadata, "user", sourceConversation,
+          ...(recoverable ? [() => recoverSend("not-sent")] as const : []),
+        );
+        if (!recorded) recordSendFailedForPromptSentFromThisPage({ metadata: promptMetadata });
+      };
+
       const aiOverride = startsWithAssistantMention(trimmed);
       const shouldRunAssistant =
         effectiveAgentSelection.targetHandles.length > 0 ||
@@ -849,13 +871,7 @@ export function useConversationSubmitFlow({
                 userMessage.id,
                 promptMetadata,
               );
-              await recordPrompt(
-                sourceConversationId,
-                trimmed,
-                promptMetadata,
-                "user",
-                sourceConversation,
-              );
+              await recordPrompt();
               return;
             }
           } else if (
@@ -874,6 +890,7 @@ export function useConversationSubmitFlow({
               participationResult = controllerConversationId
                 ? await resolveControllerConversationParticipation({
                     conversationId: controllerConversationId,
+                    expectedUserId: currentUserId,
                     content: dispatchTrimmed,
                     metadata: promptMetadata,
                     explicitOcto: false,
@@ -917,13 +934,7 @@ export function useConversationSubmitFlow({
               if (hasAuthoritativeCoverage) {
                 deferGroupParticipationToController = true;
               } else if (participationResult.decision === "silent") {
-                await recordPrompt(
-                  sourceConversationId,
-                  trimmed,
-                  promptMetadata,
-                  "user",
-                  sourceConversation,
-                );
+                await recordPrompt();
                 return;
               }
             }
@@ -997,7 +1008,7 @@ export function useConversationSubmitFlow({
           sourceConversation,
           terminalRequest ? "terminal_command" : undefined,
           options?.expectedLaneIdle ?? false,
-          options?.onDispatchFailed ? { recoverManagedAiDraft: true } : undefined,
+          recoverable ? { recoverManagedAiDraft: true } : undefined,
         );
         if (!dispatched.ok && submittedMetadata.agentReview) {
           const message = dispatched.errorMessage || "Couldn’t send this request. Check your connection and try again.";
@@ -1015,29 +1026,11 @@ export function useConversationSubmitFlow({
           removeUnsentMessage(sourceConversationId, clientMessageId);
           throw new TurnEngineSendRefusedError(dispatched.turnEngineRefusal);
         }
-        // An unconfirmed upload stays on the transcript row. Only a
-        // definite allowance refusal lets the composer take it back.
-        if (!dispatched.ok && options?.onDispatchFailed && (!uploadedPaths.length || dispatched.managedAiRefused)) {
-          if (uploadedPaths.length) {
-            // Images and text stayed together in the composer. Never put a
-            // stale copy of the original text in the next draft after an edit.
-            void removeChatAttachments(uploadedPaths);
-            removeUnsentMessage(sourceConversationId, clientMessageId);
-          } else {
-            removeUnsentMessage(sourceConversationId, clientMessageId, {
-              draft: rawInput, draftEditorState: options.editorState ?? null,
-            });
-          }
-          options.onDispatchFailed();
+        if (!dispatched.ok) {
+          recoverSend(dispatched.managedAiRefused ? "allowance" : dispatched.notSubmitted ? "not-sent" : "unknown");
         }
       } else {
-        await recordPrompt(
-          sourceConversationId,
-          trimmed,
-          promptMetadata,
-          "user",
-          sourceConversation,
-        );
+        await recordPrompt();
       }
     },
     [
