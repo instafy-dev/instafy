@@ -17,6 +17,8 @@ function runtimeSkillCopy(unmarkedHead: string, rest: string): string {
 const mocks = vi.hoisted(() => ({
   chat: { isAssistantTyping: false, messages: [] as ChatMessage[] },
   list: vi.fn(),
+  write: vi.fn(),
+  delete: vi.fn(),
   openPanelTab: vi.fn(),
   requestConnectTools: vi.fn(),
   discover: vi.fn(),
@@ -48,7 +50,10 @@ vi.mock("../../../../sdk/instafy", () => ({
   controllerClient: {
     skills: { discover: mocks.discover },
     workspace: {
-      files: { list: mocks.list, read: mocks.read, listAt: mocks.listAt, readAt: mocks.readAt, getRawUrl: mocks.getRawUrl },
+      files: {
+        list: mocks.list, read: mocks.read, listAt: mocks.listAt, readAt: mocks.readAt, getRawUrl: mocks.getRawUrl,
+        write: mocks.write, delete: mocks.delete,
+      },
     },
   },
 }));
@@ -407,6 +412,33 @@ describe("SkillsPanel reads", () => {
     await until('[data-testid="skills-item-interactive-map"]');
     expect(container.querySelector('[data-testid="skills-item-interactive-map"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="skills-included-interactive-map"]')).toBeNull();
+  });
+
+  it("rechecks a legacy toggle when the other copy appeared after loading", async () => {
+    await render();
+    await until('[data-testid="skills-toggle-writer"]');
+    mocks.list.mockImplementation(async ({ path }: { path: string }) =>
+      path === ".agents/skills"
+        ? [{ name: "writer", path: ".agents/skills/writer", kind: "directory" }]
+        : ["SKILL.md", "SKILL.disabled.md"].map((name) => ({ name, path: `${path}/${name}`, kind: "file" })),
+    );
+    await act(async () => container.querySelector<HTMLInputElement>('[role="switch"]')!.click());
+    expect(mocks.write).not.toHaveBeenCalled();
+    expect(mocks.delete).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Both skill files exist");
+  });
+
+  it("offers both guides for review without a toggle or uninstall when they coexist", async () => {
+    const path = ".agents/skills/writer";
+    mocks.list.mockResolvedValueOnce([{ name: "writer", path, kind: "directory" }])
+      .mockResolvedValueOnce(["SKILL.md", "SKILL.disabled.md"].map((name) => ({ name, path: `${path}/${name}`, kind: "file" })));
+    await render();
+    await until('[data-testid="skills-item-writer"]');
+    const row = container.querySelector<HTMLElement>('[data-testid="skills-item-writer"]')!;
+    expect(row.textContent).toContain("Both skill files exist");
+    expect(row.querySelector('[role="switch"], [data-testid="skills-actions-writer"], [data-testid="skills-uninstall-writer"]')).toBeNull();
+    expect(Array.from(row.querySelectorAll("button"), button => button.textContent)).toEqual(["SKILL.md", "SKILL.disabled.md"]);
+    expect(mocks.read).not.toHaveBeenCalled();
   });
 
   it("keeps a disabled guide editable even when it still carries an intact runtime marker", async () => {

@@ -17,6 +17,7 @@ a page no access to the agent's tools, project settings or workspace credentials
 | Maps | The selected machine supplies `interactive-map` and `uw` | An editable website with a saved configuration and layers |
 | Blender | The machine supplies `instafy-blender` and its editor commands | Saved scene, GLB preview and edit record |
 | Instafy AR | Import the `instafy-ar` folder via Connect | GLB preview in the model viewer, with optional placement on a compatible device |
+| Instafy Spatial | Search Connect for “room scan” to import `instafy-spatial` | A private, editable layout website with a saved room scan and GLB models |
 | Notion | Import the `notion` folder and complete setup in chat | Read pages or confirm a proposed append or page creation |
 | FreeFinance | Import the `freefinance` folder and complete setup in chat | Review bookkeeping data or confirm a file upload to staging |
 | GitHub | Use Studio's repository import and account flow | Workspace files |
@@ -32,8 +33,26 @@ or incomplete skills from **Skills**. Keep copies of edits before removing a fol
 **Import custom skill** accepts a skill folder without a catalog entry. For example, put
 `SKILL.md` and any companion scripts in `tools/review-notes/` in the workspace, then send
 `/skills import tools/review-notes --start` in chat. A plain instructions-only skill
-needs no web client, package manifest or connector registration. To update an existing
-skill, review the destination folder before opting into replacement.
+needs no web client, package manifest or connector registration.
+
+An import can add files to a partial skill folder while keeping unrelated files.
+If an incoming path conflicts with one of your files, the whole import stops.
+Review the folder and save any edits first. Using `--overwrite` replaces the entire
+skill folder, including files absent from the source.
+
+If a folder contains both `SKILL.md` and `SKILL.disabled.md`, open **Skills** to
+review both files. Save any edits and move one copy out of the folder in **Files**.
+Keep `SKILL.md` to enable the skill or `SKILL.disabled.md` to leave it off.
+Setup and the on/off switch stay unavailable until the conflict is resolved.
+
+## Arrange a scanned room
+
+Use **Instafy Spatial** for an existing Gaussian room scan and static GLB models.
+The [layout editor](https://github.com/instafy-dev/skills/tree/main/packs/spatial)
+runs in its own preview. Studio does not load the 3D libraries for other sites.
+Keep scans in a private space. The preview starts view-only. Direct editing lets
+every preview viewer upload files and change the layout, so enable it only in a
+personal space after confirming that access. Reopen the same site to keep edits.
 
 ## Make an editable 3D model
 

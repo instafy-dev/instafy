@@ -294,7 +294,7 @@ describe("ConnectSheet", () => {
       expect(rowsIn("docs")).toEqual(["connect-row-notion"]);
       expect(rowsIn("code")).toEqual(["connect-row-github"]);
       expect(rowsIn("finance")).toEqual(["connect-row-freefinance"]);
-      expect(rowsIn("design")).toEqual(["connect-row-instafy-ar"]);
+      expect(rowsIn("design")).toEqual(["connect-row-instafy-ar", "connect-row-instafy-spatial"]);
       expect(query('[data-testid="connect-row-other"]')).toBeNull();
 
       // Rows: mark plus name, then the meta. A soon row is disabled (the

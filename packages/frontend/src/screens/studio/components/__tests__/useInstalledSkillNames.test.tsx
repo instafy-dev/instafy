@@ -100,6 +100,15 @@ describe("useInstalledSkillNames", () => {
     expect(readMock).not.toHaveBeenCalled();
   });
 
+  it("blocks setup when both enabled and disabled guides exist", async () => {
+    listMock.mockResolvedValueOnce([folder("notion")])
+      .mockResolvedValueOnce([file("SKILL.md"), file("notion.mjs"), file("SKILL.disabled.md")]);
+    const result = await renderHook({ projectId: "project-1", runtimeId: null });
+    expect(result.current!.states.get("notion")).toBe("conflict");
+    expect(result.current!.names.has("notion")).toBe(false);
+    expect(readMock).not.toHaveBeenCalled();
+  });
+
   it("protects loose companions in folders that lack both instruction files", async () => {
     listMock.mockResolvedValueOnce([folder("freefinance")]).mockResolvedValueOnce([file("client.mjs")]);
     const result = await renderHook({ projectId: "project-1", runtimeId: null });

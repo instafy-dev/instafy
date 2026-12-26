@@ -13,7 +13,7 @@ import { statusBehavior } from "../../../status/statusBehavior";
 import { useStatus } from "../../../status/useStatus";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
 import { isRuntimeManagedSkill, runtimeSkillPacks, withoutRuntimeNote } from "./runtimeSkillPacks";
-import { InstalledSkillsSection } from "./InstalledSkillsSection";
+import { InstalledSkillsSection, type InstalledSkillsSectionSkill } from "./InstalledSkillsSection";
 import { describeProjectMemoryBootstrapResult } from "./projectMemoryBootstrapStatus";
 import { SkillsImportModal } from "./SkillsImportModal";
 import { SettingsShell } from "./SettingsShell";
@@ -27,8 +27,6 @@ import {
 
 const INSTAFY_COMPAT_MARKER = "<!-- instafy-compat -->";
 
-type SkillStatus = "enabled" | "disabled";
-
 type SkillDocumentDetails = {
   frontmatterName: string | null;
   frontmatterDescription: string | null;
@@ -37,17 +35,7 @@ type SkillDocumentDetails = {
   firstImageSource: string | null;
 };
 
-type SkillItem = {
-  id: string;
-  slug: string;
-  title: string;
-  description: string | null;
-  iconUrl: string | null;
-  status: SkillStatus;
-  directoryPath: string;
-  filePath: string;
-  enabledPath: string;
-  disabledPath: string;
+type SkillItem = InstalledSkillsSectionSkill & {
   /** The runtime's own copy of a skill pack it installs (rewritten every turn, never saved). */
   managedByRuntime?: boolean;
 };
@@ -529,13 +517,17 @@ export function SkillsPanel() {
           entry.kind === "file" && entry.name.toLowerCase() === DISABLED_SKILL_FILE_NAME.toLowerCase(),
       );
 
-      const status: SkillStatus | null = enabledEntry ? "enabled" : disabledEntry ? "disabled" : null;
-      if (!status) {
-        return null;
+      if (!enabledEntry && !disabledEntry) return null;
+      const enabledPath = `${directoryPath}/${enabledEntry?.name ?? SKILL_FILE_NAME}`;
+      const disabledPath = `${directoryPath}/${disabledEntry?.name ?? DISABLED_SKILL_FILE_NAME}`;
+      if (enabledEntry && disabledEntry) {
+        return {
+          id: directoryPath, slug: directoryName, title: humanizeSkillName(directoryName),
+          status: "conflict", description: null, iconUrl: null,
+          directoryPath, enabledPath, disabledPath, filePath: enabledPath,
+        };
       }
-
-      const enabledPath = `${directoryPath}/${SKILL_FILE_NAME}`;
-      const disabledPath = `${directoryPath}/${DISABLED_SKILL_FILE_NAME}`;
+      const status = enabledEntry ? "enabled" : "disabled";
       const filePath = status === "enabled" ? enabledPath : disabledPath;
 
       const content = await workspaceReads.readText(projectId, filePath);
@@ -612,12 +604,7 @@ export function SkillsPanel() {
 
       const nextSkills = loadedSkills
         .filter((item): item is SkillItem => Boolean(item))
-        .sort((a, b) => {
-          if (a.status === b.status) {
-            return a.title.localeCompare(b.title);
-          }
-          return a.status === "enabled" ? -1 : 1;
-        });
+        .sort((a, b) => Number(b.status === "enabled") - Number(a.status === "enabled") || a.title.localeCompare(b.title));
 
       setSkills(nextSkills);
       setLoadedSkillsScope(skillsScope);
@@ -761,7 +748,7 @@ export function SkillsPanel() {
 
   const handleToggleSkill = useCallback(
     async (skill: SkillItem, enabled: boolean) => {
-      if (!activeProjectId || skill.status === (enabled ? "enabled" : "disabled")) {
+      if (!activeProjectId || skill.status === "conflict" || skill.status === (enabled ? "enabled" : "disabled")) {
         return;
       }
       const projectId = activeProjectId.trim();
@@ -800,6 +787,14 @@ export function SkillsPanel() {
           throw new Error(`Unable to read ${sourcePath}.`);
         }
 
+        // Legacy writes cannot require a missing target. Recheck after reading
+        // the source in case another client added a copy since the panel loaded.
+        const files = await workspaceReads.list(projectId, skill.directoryPath);
+        const targetName = enabled ? SKILL_FILE_NAME : DISABLED_SKILL_FILE_NAME;
+        if (!files || files.some((entry) => entry.name.toLowerCase() === targetName.toLowerCase())) {
+          await loadSkills();
+          throw new Error("Check the skill files before changing the active copy.");
+        }
         const writeResult = await controllerClient.workspace.files.write({
           projectId,
           path: targetPath,
@@ -835,11 +830,12 @@ export function SkillsPanel() {
         setTogglePendingSkillId(null);
       }
     },
-    [activeProjectId, effectiveRuntimeId, filesVersioning, loadSkills, showStatus, versioned],
+    [activeProjectId, effectiveRuntimeId, filesVersioning, loadSkills, showStatus, versioned, workspaceReads],
   );
 
   const handleUninstallSkill = useCallback(
     async (skill: SkillItem) => {
+      if (skill.status === "conflict") return;
       const projectId = activeProjectId?.trim() ?? "";
       if (!projectId) {
         showStatus("Select a space before uninstalling skills.", "warning", 3000);

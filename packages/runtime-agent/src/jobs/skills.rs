@@ -1,8 +1,9 @@
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
+use origin_http_server::workspace_fs::WorkspaceDir;
 use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value as JsonValue, json};
@@ -522,6 +523,15 @@ fn resolve_installed_skill(
                 .and_then(|value| installed.iter().find(|(name, _)| name == value))
         });
     if let Some((name, path)) = found {
+        if workspace_dir
+            .join(path)
+            .with_file_name(DISABLED_SKILL_FILENAME)
+            .is_file()
+        {
+            return Err(Box::new(build_help_execution(Some(format!(
+                "The `{name}` skill has both {SKILL_FILENAME} and {DISABLED_SKILL_FILENAME}. Review both files in Skills and move one out of the folder before starting setup."
+            )))));
+        }
         return Ok((name.clone(), path.clone()));
     }
     if let Some(name) = normalized {
@@ -1087,6 +1097,25 @@ async fn import_skills(
                 "`{relative_dir}/{SKILL_FILENAME}` already exists; rerun with `--overwrite` or pick `--name`"
             );
         }
+        // A partial install can still contain edited scripts. Check the whole
+        // pack before moving any skill, while allowing unrelated files to stay.
+        if !request.overwrite && !plan.existed && plan.target_dir.exists() {
+            let directory = WorkspaceDir::open(workspace_dir)?
+                .open_dir(&relative_dir)
+                .with_context(|| format!("could not inspect `{relative_dir}`"))?;
+            for path in plan.files.keys() {
+                match directory.entry_kind(path) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(error)
+                            .with_context(|| format!("could not inspect `{relative_dir}/{path}`"));
+                    }
+                    Ok(_) => bail!(
+                        "`{relative_dir}/{path}` already exists; `--overwrite` replaces the entire `{relative_dir}` folder"
+                    ),
+                }
+            }
+        }
     }
     for (index, plan) in plans.iter().enumerate() {
         if plans[..index].iter().any(|other| other.name == plan.name) {
@@ -1212,8 +1241,8 @@ fn stage_skill_plan(staging_root: &Path, plan: &SkillWritePlan) -> Result<PathBu
 }
 
 /// Move a staged skill folder to its target. With `--overwrite` the existing folder is moved
-/// aside first and restored when the move fails. Without it the target holds no `SKILL.md`
-/// (the conflict check ran before staging), so the staged files are merged into it as before.
+/// aside first and restored when the move fails. Only an unchanged runtime copy
+/// can replace files without `--overwrite`. Other merges must create new files.
 fn move_staged_skill_into_place(
     staging_root: &Path,
     staged_dir: &Path,
@@ -1233,8 +1262,13 @@ fn move_staged_skill_into_place(
                         )
                     })?;
                 }
-                fs::write(&destination, bytes)
-                    .with_context(|| format!("failed to write {}", destination.display()))?;
+                let write = if plan.existed {
+                    fs::write(&destination, bytes)
+                } else {
+                    // A file may have appeared since the pack's preflight.
+                    fs::File::create_new(&destination).and_then(|mut file| file.write_all(bytes))
+                };
+                write.with_context(|| format!("failed to write {}", destination.display()))?;
             }
             return Ok(());
         }
@@ -2970,6 +3004,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn import_skills_preserves_partial_folders_before_installing_any_sibling() {
+        let source = pack_fixture_dir().display().to_string();
+        for path in ["beta/package.json", "alpha/lib/helper.js", "alpha/lib"] {
+            let workspace = tempdir().unwrap();
+            let root = workspace.path().join(".agents/skills");
+            let edited = root.join(path);
+            fs::create_dir_all(edited.parent().unwrap()).unwrap();
+            fs::write(&edited, "keep my edits").unwrap();
+
+            let error = import_skills(workspace.path(), &import_request(&source, None, false))
+                .await
+                .expect_err("partial skill conflict")
+                .to_string();
+            assert!(error.contains(path), "{error}");
+            assert_eq!(fs::read_to_string(edited).unwrap(), "keep my edits");
+            for skill in ["alpha", "beta", "gamma"] {
+                assert!(!root.join(skill).join("SKILL.md").exists());
+            }
+            assert!(staging_dirs(&root).is_empty());
+        }
+    }
+
+    #[tokio::test]
     async fn import_skills_merges_into_a_folder_without_skill_md() {
         let workspace = tempdir().expect("workspace");
         let stray = workspace.path().join(".agents/skills/beta");
@@ -3107,14 +3164,14 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires the updated Maps pack and local imports. See runtime-agent/README.md"]
+    #[ignore = "requires Maps 0.1.44 or later and local imports. See runtime-agent/README.md"]
     async fn first_party_skill_routes_smoke() {
         check_first_party_skill_routes("interactive-map").await;
     }
 
     #[tokio::test]
     #[ignore = "requires the published Maps 0.1.43 pack and local imports. See runtime-agent/README.md"]
-    async fn pinned_skill_routes_smoke() {
+    async fn legacy_skill_routes_smoke() {
         // Before the pack declared "interactive map", the artifact workflow picked the builder.
         check_first_party_skill_routes("instafy-interactive-artifacts").await;
     }
@@ -3145,6 +3202,8 @@ mod tests {
             "notion/notion.mjs",
             "freefinance/client.mjs",
             "instafy-ar/scripts/ar.mjs",
+            "instafy-spatial/spatial.mjs",
+            "instafy-spatial/viewer/stage.js",
         ] {
             assert!(root.join(".agents/skills").join(file).is_file(), "{file}");
         }
@@ -3168,6 +3227,11 @@ mod tests {
                     "Round to one decimal",
                 ),
                 ("instafy-ar", "View in AR in my room", "Count the rows"),
+                (
+                    "instafy-spatial",
+                    "Place furniture in my room scan",
+                    "Find a meeting room for Monday",
+                ),
                 (
                     "notion",
                     "Look up our meeting notes in Notion",
@@ -3274,6 +3338,22 @@ mod tests {
         assert_eq!(
             fs::read_to_string(dir.join("package.json")).unwrap(),
             "edited"
+        );
+
+        fs::write(dir.join("SKILL.md"), "# Another copy").unwrap();
+        let start = super::resolve_installed_skill(workspace.path(), "Beta").unwrap_err();
+        assert!(
+            start.final_messages[0]
+                .content
+                .contains("both SKILL.md and SKILL.disabled.md")
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("SKILL.md")).unwrap(),
+            "# Another copy"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("SKILL.disabled.md")).unwrap(),
+            "# My copy"
         );
 
         let overwrite = SkillImportRequest {
@@ -4150,16 +4230,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolve_skills_lane_merging_into_a_folder_marks_only_existing_files_changed() {
+    async fn resolve_skills_lane_overwriting_a_partial_folder_marks_only_existing_files_changed() {
         let workspace = tempdir().expect("workspace");
         let beta = workspace.path().join(".agents/skills/beta");
         fs::create_dir_all(&beta).expect("beta dir");
         fs::write(beta.join("package.json"), "{}\n").expect("existing file");
-        fs::write(beta.join("notes.txt"), "keep me\n").expect("stray file");
-
         let source = pack_fixture_dir().display().to_string();
         match resolve_skills_lane(
-            SkillsRequest::Import(import_request(&source, None, false)),
+            SkillsRequest::Import(SkillImportRequest {
+                overwrite: true,
+                ..import_request(&source, None, false)
+            }),
             workspace.path(),
         )
         .await
@@ -4169,7 +4250,6 @@ mod tests {
                     .into_iter()
                     .filter(|(path, _)| path.starts_with(".agents/skills/beta/"))
                     .collect::<Vec<(&str, &str)>>();
-                // The stray file was not written, so it is not the import's to save.
                 assert_eq!(
                     beta,
                     vec![

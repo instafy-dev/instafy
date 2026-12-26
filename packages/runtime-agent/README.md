@@ -242,13 +242,13 @@ Turn a skill back on to keep the local copy. Explicit `--overwrite` replaces its
 The optional offline tests check imports and skill hints on direct writes and restored chats.
 Set `INSTAFY_SKILL_PACKS_DIR` to an installed pack directory containing `interactive-map/`
 and `instafy-blender/`. Set `INSTAFY_TEST_SKILL_IMPORTS` to a folder containing the complete
-`notion/`, `freefinance/` and `instafy-ar/` directories from the companion repositories.
+`notion/`, `freefinance/`, `instafy-spatial/` and `instafy-ar/` directories from the companion repositories.
 With Node 22+ on PATH, choose the test for the installed Maps guide.
 
-- For the published Maps 0.1.43, run `cargo test --locked --lib pinned_skill_routes_smoke -- --ignored`.
+- For legacy Maps 0.1.43, run `cargo test --locked --lib legacy_skill_routes_smoke -- --ignored`.
   Specific requests such as hotels on a map select the builder. The general “interactive map”
   request reaches it through the artifact workflow. This pack can still match array operations.
-- For a pack built from the updated Maps source with the `interactive map` phrase and
+- For the pinned Maps 0.1.44 and newer packs with the `interactive map` phrase and
   `routing_exclusions`, run `cargo test --locked --lib first_party_skill_routes_smoke -- --ignored`.
   This also requires the builder to match that phrase directly and ignore “Map this array in JS”.
 

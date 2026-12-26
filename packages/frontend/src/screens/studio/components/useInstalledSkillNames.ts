@@ -64,8 +64,8 @@ export function useInstalledSkillNames({
       const files = await list(id, directory).catch(() => null);
       if (!files) return "unavailable";
       const hasFile = (name: string) => files.some(item => item.kind === "file" && item.name === name);
+      if (hasFile(DISABLED_SKILL_FILE_NAME)) return hasFile(SKILL_FILE_NAME) ? "conflict" : "disabled";
       if (!hasFile(SKILL_FILE_NAME)) {
-        if (hasFile(DISABLED_SKILL_FILE_NAME)) return "disabled";
         // Never merge over an existing directory of unknown user files.
         return files.length ? "conflict" : null;
       }
