@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   buildReleaseMetadataDetailRows,
   deriveNativeOtaPhaseAction,
@@ -170,6 +170,44 @@ describe("summarizeAppUpdateState", () => {
 });
 
 describe("buildReleaseMetadataDetailRows", () => {
+  it("distinguishes missing startup evidence from a built-in bundle and shows the full native web commit", () => {
+    const metadata = makeMetadata();
+    metadata.build.gitCommit = "a".repeat(40);
+    metadata.build.gitCommitShort = "aaaaaaaa";
+    const native = { ...metadata, runtime_surface: "native-ota" as const };
+    const rows = buildReleaseMetadataDetailRows(native);
+    expect(rows).toContainEqual({ label: "Startup rollback", value: "Unavailable" });
+    expect(rows).toContainEqual({ label: "Startup bundle", value: "Unavailable" });
+    expect(rows).toContainEqual({ label: "Git", value: metadata.build.gitCommit });
+    for (const runtime_surface of ["desktop", "web"] as const) {
+      const other = buildReleaseMetadataDetailRows({ ...metadata, runtime_surface });
+      expect(other.some(row => row.label.startsWith("Startup"))).toBe(false);
+      expect(other).toContainEqual({ label: "Git", value: "aaaaaaaa" });
+    }
+  });
+
+  it.each([
+    { currentBundleId: null, rollback: true, bundle: "Built-in", result: "Yes" },
+    { currentBundleId: "ota-v123456abcdef", rollback: false, bundle: "ota-v123456abcdef", result: "No" },
+  ])("shows the startup bundle and rollback separately from later OTA state ($bundle)", async item => {
+    vi.resetModules();
+    const { recordNativeOtaStartup } = await import("../../mobile/ota/startup");
+    const { buildReleaseMetadataDetailRows: details } = await import("../releaseMetadata");
+    recordNativeOtaStartup({
+      currentBundleId: item.currentBundleId,
+      previousBundleId: "previous",
+      rollback: item.rollback,
+    });
+    const metadata = makeMetadata({ current_bundle_version: "later" });
+    metadata.runtime_surface = "native-ota";
+    const original = structuredClone(metadata);
+    const rows = details(metadata);
+    expect(rows).toContainEqual({ label: "Startup bundle", value: item.bundle });
+    expect(rows).toContainEqual({ label: "Startup rollback", value: item.result });
+    expect(rows).toContainEqual({ label: "OTA bundle", value: "later" });
+    expect(metadata).toEqual(original);
+  });
+
   it("includes binary and OTA bundle detail when present", () => {
     const rows = buildReleaseMetadataDetailRows(
       makeMetadata({
