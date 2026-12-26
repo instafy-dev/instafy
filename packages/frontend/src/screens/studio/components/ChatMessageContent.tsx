@@ -31,6 +31,8 @@ import {
   listBuiltInAssistantHandles,
 } from "../../../assistants/localBuiltInAssistantCatalog";
 import { Text } from "../../../components/Text";
+import { textVariants } from "../../../styles/typography";
+import { useChatTextSize } from "../../../theme/ThemeProvider";
 import { Button, IconButton } from "../../../components/Button";
 import { Surface } from "../../../components/Surface";
 import { ContentHeader } from "../../../components/ContentHeader";
@@ -1422,6 +1424,7 @@ const MessageContentBody = memo(function MessageContentBody({
   resolveConversationLocalId,
   navigation,
 }: MessageContentProps & ReturnType<typeof useConversationMessageMetadata> & { navigation: MessageNavigationActions }) {
+  const bodyVariant = useChatTextSize() === "16" ? "bodyLg" : "body";
   const upstreamGuidance = resolveProxyUpstreamErrorGuidance(content);
   const upstreamSummary = upstreamGuidance?.summary ?? null;
   const displayContent = upstreamSummary ?? content;
@@ -1915,10 +1918,11 @@ const MessageContentBody = memo(function MessageContentBody({
     );
   };
 
+  const bodyClass = className ?? `${textVariants[bodyVariant]} break-words [overflow-wrap:anywhere]`;
   return (
     <div
       data-chat-reply-body={isAssistantReply || undefined}
-      className={`min-w-0 max-w-full ${className ?? "text-sm leading-relaxed break-words [overflow-wrap:anywhere]"}`}
+      className={`min-w-0 max-w-full ${bodyClass}`}
     >
       {contentBlocks.map((block, blockIndex) => {
         const blockSpacingClassName = blockIndex > 0 ? "mt-2" : block.kind === "list" ? "mt-1" : "";
@@ -2134,7 +2138,7 @@ const MessageContentBody = memo(function MessageContentBody({
           <Text
             as={heading ?? "p"}
             key={`paragraph-${blockIndex}`}
-            variant={heading ? "subtitleStrong" : "body"}
+            variant={heading ? "subtitleStrong" : bodyVariant}
             tone="inherit"
             className={[
               blockIndex > 0 ? "mt-4" : "",

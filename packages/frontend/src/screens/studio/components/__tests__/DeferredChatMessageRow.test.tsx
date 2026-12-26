@@ -300,13 +300,16 @@ describe("DeferredChatMessageRow", () => {
     expect(rows().map((row) => row.style.height)).toEqual(["180px", "180px", "180px"]);
   });
 
-  it("invalidates cached geometry when the message layout changes", async () => {
+  it("remeasures and defers offscreen messages again when the chat text size changes", async () => {
     await render();
     await intersection(false);
     rowHeight = 180;
-    await render({ layoutKey: "assistant-layout-with-author" });
+    await render({ layoutKey: "16:assistant-layout" });
 
     expect(container.querySelectorAll("[data-body]")).toHaveLength(3);
+    await intersection(false);
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(0);
+    expect(rows().map((row) => row.style.height)).toEqual(["180px", "180px", "180px"]);
   });
 
   it("keeps the body mounted while an offscreen message action owns focus", async () => {
