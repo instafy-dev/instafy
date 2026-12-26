@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { Capacitor } from "@capacitor/core";
-import { act, createRef } from "react";
+import { act, createRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatInput, type AgentMentionMenuTrigger, type ChatInputHandle } from "../chat-input/ChatInput";
@@ -22,6 +22,8 @@ describe("ChatInput", () => {
 
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    // jsdom has no geometry for Lexical to scroll the caret into view with.
+    Object.defineProperty(Range.prototype, "getBoundingClientRect", { configurable: true, value: () => new DOMRect() });
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -34,6 +36,7 @@ describe("ChatInput", () => {
     vi.restoreAllMocks();
     (window as typeof window & { __browserUseFakeClipboardCleanup?: () => void }).__browserUseFakeClipboardCleanup?.();
     container.remove();
+    Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
@@ -312,6 +315,41 @@ describe("ChatInput", () => {
     expect(input.textContent).toBe("");
     expect(editor.getEditorState().read($getSelection)).toBeNull();
     expect(document.activeElement).not.toBe(input);
+  });
+
+  it("leaves the caret behind words that come back into the empty box while the person is in it", async () => {
+    let setDraft!: (draft: { value: string; editorState: string | null }) => void;
+    function Box() {
+      const [draft, set] = useState<{ value: string; editorState: string | null }>({ value: "", editorState: null });
+      setDraft = set;
+      return <ChatInput {...draft} placeholder="Write" agentHandles={[]}
+        onChange={(value, editorState) => set({ value, editorState })} onKeyDown={vi.fn()} />;
+    }
+    await act(async () => root.render(<Box />));
+    const input = container.querySelector<HTMLElement>('[data-testid="chat-input"]')!;
+    const editor = getNearestEditorFromDOMNode(input)!;
+    const comeBack = (value: string, editorState: string | null = null) => act(async () => setDraft({ value, editorState }));
+    const typeOn = () => act(async () => editor.update(() => { $getSelection()?.insertText("!"); }));
+    await act(async () => input.focus());
+    await comeBack("See you at six");
+    await typeOn();
+    expect(input.textContent).toBe("See you at six!");
+    // So do words that kept their tags.
+    const saved = JSON.stringify(editor.getEditorState().toJSON());
+    await comeBack("");
+    expect(input.textContent).toBe("");
+    await comeBack("See you at six!", saved);
+    await typeOn();
+    expect(input.textContent).toBe("See you at six!!");
+    // They take nobody out of another field.
+    await comeBack("");
+    const search = document.createElement("input");
+    container.append(search);
+    await act(async () => search.focus());
+    await comeBack("See you at six");
+    expect(input.textContent).toBe("See you at six");
+    expect(document.activeElement).toBe(search);
+    expect(input.contains(window.getSelection()!.anchorNode)).toBe(false);
   });
 
   it("clears visible editor text when the controlled draft resets", async () => {

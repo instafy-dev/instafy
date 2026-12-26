@@ -91,6 +91,7 @@ import {
 import { registeredTurnEngines, turnEngineAgentAiOf } from "../../../features/turnEngineRegistry";
 import { useStartSpaceOnThisComputer } from "../../../runtime/desktopSpaceStart";
 import { usePromptSendFailureVersion } from "../../../conversations/sentPromptRegistry";
+import { isUnsentMessage } from "../../../conversations/unsentWords";
 import { useRuntimeMenuOptions, type RuntimeMenuOption } from "../../../runtime/useRuntimeMenu";
 import {
   shouldPinChatMessagesToBottom,
@@ -652,8 +653,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     stickyMentionedAgentByConversationRef,
   } = useConversation();
   const latestInputValueRef = useRef(inputValue);
-  const openConversationIdRef = useRef(activeConversationId);
-  openConversationIdRef.current = activeConversationId;
   const recentMessageSelectionRef = useRef<{
     messageId: string;
     selectedText: string;
@@ -787,11 +786,15 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const displayedHistoryError = messageTargetActive && messageContext.newerError ? null : initialHistoryError;
   const retryInitialHistory = messageTargetActive ? messageContext.retry : retryRecentHistory;
   const loadOlderMessages = messageTargetActive ? messageContext.loadOlder : loadOlderRecentMessages;
+  const recentMessagesRef = useRef(recentMessages);
+  recentMessagesRef.current = recentMessages;
   useEffect(() => {
     if (!messageContext.accessDenied || !currentUserId || !activeConversationId || !activeConversationControllerId) return;
     messageQueryClient.removeQueries({ queryKey: ["conversation-messages", currentUserId, activeConversationControllerId], exact: true });
     messageQueryClient.removeQueries({ queryKey: ["conversation-messages-latest", currentUserId, activeConversationControllerId], exact: true });
-    replaceMessages(activeConversationId, []);
+    // What only this page has goes back in the message box once the chat
+    // itself is refused too (useConversationHistoryState.ts).
+    replaceMessages(activeConversationId, recentMessagesRef.current.filter(isUnsentMessage));
   }, [messageContext.accessDenied, currentUserId, activeConversationId, activeConversationControllerId, messageQueryClient, replaceMessages]);
   const returnToLatestMessages = useCallback(() => {
     if (!activeProjectId || !activeConversationId) return;
@@ -5318,13 +5321,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     })();
   }, [currentRuntime?.isLikelyLocal, ensureDesktopRuntime, ensureHostedRuntime]);
 
-  // Words that come back into the open, empty box leave the caret behind them.
-  const recoverDraftInBox = useCallback<typeof recoverDraft>((conversationId, recover) => {
-    if (conversationId === openConversationIdRef.current && !latestInputValueRef.current.trim() && isChatInputFocused()) {
-      chatInputRef.current?.focusAfterValueSync();
-    }
-    recoverDraft(conversationId, recover);
-  }, [isChatInputFocused, recoverDraft]);
   const { submissionPending, followUpJobId, sendingMessage, sendingIntent, submitMessage } = useChatSubmitFlow({
     composerArtifact,
     composerAwareness,
@@ -5342,7 +5338,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     browserSessionOpen,
     clearComposerAfterQueue,
     clearComposerIfUnchanged,
-    recoverDraft: recoverDraftInBox,
+    recoverDraft,
     clearPendingBrowserLaunchMode,
     createConversation,
     createOrgInvitation: createControllerOrgInvitationStrict,
@@ -6486,6 +6482,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     latestInputValueRef,
     onInputChange,
     queuedTargetHandlesByItemId,
+    recoverDraft,
     refreshServerSendQueue,
     removeServerSendQueueEntry,
     resolvePromptAgentTargets,

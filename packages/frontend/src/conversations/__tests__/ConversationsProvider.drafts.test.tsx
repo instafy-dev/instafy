@@ -218,6 +218,17 @@ it("keeps words that came back to a space that was left through a reload", async
   expect(current.conversations.map(c => c.draft)).toContain("Lunch at noon?");
 });
 
+// unavailableChat.integration.test.tsx plays how a chat is lost, and which words come back.
+it("puts what a lost chat never got in the message box of the new one in its place", async () => {
+  await render(); await draft("Bring the cups");
+  const chat = current.activeConversationId!;
+  await act(async () => current.setConversationControllerId(chat, "cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee"));
+  await act(async () => current.setConversationControllerId(chat, null, [{ draft: "Lunch at noon?", draftEditorState: null }]));
+  expect(current.activeConversation).toMatchObject({
+    localId: chat, controllerId: null, draft: "Bring the cups", nextDraft: "Lunch at noon?",
+  });
+});
+
 // Otherwise the reply to a first message goes to a second chat with the same words in it.
 it("links a chat to the one made for its first message in a space that was left meanwhile", async () => {
   await render();

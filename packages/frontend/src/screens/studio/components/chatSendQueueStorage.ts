@@ -28,6 +28,8 @@ export const withoutQueuedItemSentAs = (sentAs: string, items: QueuedChatSendIte
 
 export type EditingQueuedChatItem = {
   item: QueuedChatSendItem;
+  /** The server's id of the chat whose queue it was taken from, if that had one. */
+  controllerId?: string | null;
   targetAgentHandles: string[];
   originalQueueOrder?: string[];
   restoreOnly?: boolean;
@@ -66,8 +68,8 @@ export function restoreEditedQueueItem(
  * first. They name the person, so whoever signs in next on this device never
  * sends it.
  * - By the chat's id on the server. A chat made here can have another local id
- *   after a restart. (What waits in a chat the server has lost is not shown
- *   again.)
+ *   after a restart. (Once the server has lost the chat, its words go back in
+ *   the message box: unsentWords.ts.)
  * - By its local id, from before it was on the server. Marked as local, since a
  *   link opened too early leaves an empty chat with the linked chat's id.
  * - Where older versions kept it. That names no person: whoever opens the chat

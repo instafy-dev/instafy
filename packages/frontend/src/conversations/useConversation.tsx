@@ -84,6 +84,7 @@ interface UseConversationResult {
 
 export function useConversation(): UseConversationResult {
   const {
+    projectKey,
     conversations,
     activeConversationId,
     activeConversation,
@@ -95,7 +96,6 @@ export function useConversation(): UseConversationResult {
     addConversationAgentHandle,
     removeConversationAgentHandle,
     appendMessages,
-    replaceMessages,
     removeUnsentMessage,
     updateMessage,
     markConversationRead,
@@ -130,10 +130,10 @@ export function useConversation(): UseConversationResult {
     loadOlderMessages,
   } = useConversationHistoryState({
     activeConversation,
+    projectId: projectKey,
     currentUserId,
     runs,
     setConversationControllerId,
-    replaceMessages,
   });
 
   const {

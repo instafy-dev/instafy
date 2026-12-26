@@ -5,6 +5,9 @@ import type { RunRecord } from "../types";
 import type { ChatMessage } from "../screens/studio/types";
 import type { ConversationState } from "./ConversationsProvider";
 import { mapControllerMessageToChat, mergeAndSortMessages } from "./conversationMessageUtils";
+import type { RecoveredDraft } from "./conversationState";
+import { takeUnsentWords } from "./unsentWords";
+import { chatSendQueueKeys } from "../screens/studio/components/chatSendQueueStorage";
 import {
   CONVERSATION_HISTORY_PAGE_SIZE,
   reconcileConversationHistory,
@@ -32,18 +35,19 @@ export type BeforePrepend = () => Promise<void> | null;
 
 interface UseConversationHistoryStateArgs {
   activeConversation: ConversationState | null;
+  /** The space the chat is in. */
+  projectId: string;
   currentUserId: string | null;
   runs: Record<string, RunRecord>;
-  setConversationControllerId: (conversationId: string, controllerId: string | null) => void;
-  replaceMessages: (conversationId: string, messages: ChatMessage[]) => void;
+  setConversationControllerId: (conversationId: string, controllerId: string | null, unsent?: RecoveredDraft[]) => void;
 }
 
 export function useConversationHistoryState({
   activeConversation,
+  projectId,
   currentUserId,
   runs,
   setConversationControllerId,
-  replaceMessages,
 }: UseConversationHistoryStateArgs) {
   const queryClient = useQueryClient();
   const controllerConversationId = activeConversation?.controllerId ?? null;
@@ -172,35 +176,38 @@ export function useConversationHistoryState({
     return Boolean(scopeUnavailable?.accessDenied || latestMessagesQuery.data?.accessDenied) || (controllerMessagesQuery.data?.pages ?? []).some((page) => page.accessDenied);
   }, [scopeUnavailable?.accessDenied, controllerMessagesQuery.data?.pages, latestMessagesQuery.data?.accessDenied]);
 
+  const localConversationId = activeConversation?.localId ?? null;
+  // What this page has of the chat. It is read once, when the chat is lost.
+  const onThisPage = useRef<{ history?: ConversationHistoryPage[]; local?: ChatMessage[] }>({});
+  onThisPage.current = { history: controllerMessagesQuery.data?.pages, local: activeConversation?.messages };
   useEffect(() => {
     if (!controllerHistoryNotFound && !controllerHistoryAccessDenied) {
       return;
     }
-    if (!activeConversation?.controllerId) {
+    if (!localConversationId || !controllerConversationId) {
       return;
     }
-    setUnavailableScope({ userId: currentUserId, conversationId: activeConversation.controllerId, accessDenied: controllerHistoryAccessDenied, notFound: controllerHistoryNotFound });
-    if (controllerHistoryAccessDenied || controllerHistoryNotFound) {
-      // Clear every cached page and any local/SSE copies after an explicit
-      // denial; a later network error must not resurrect revoked history.
-      queryClient.removeQueries({
-        queryKey,
-        exact: true,
-      });
-      queryClient.removeQueries({ queryKey: latestQueryKey, exact: true });
-      replaceMessages(activeConversation.localId, []);
-    }
-    setConversationControllerId(activeConversation.localId, null);
+    setUnavailableScope({ userId: currentUserId, conversationId: controllerConversationId, accessDenied: controllerHistoryAccessDenied, notFound: controllerHistoryNotFound });
+    // Clear every cached page and any local/SSE copies after an explicit
+    // denial; a later network error must not resurrect revoked history. The
+    // chat that takes this one's place has only the words this one never got.
+    queryClient.removeQueries({ queryKey, exact: true });
+    queryClient.removeQueries({ queryKey: latestQueryKey, exact: true });
+    const { history = [], local = [] } = onThisPage.current;
+    setConversationControllerId(localConversationId, null, takeUnsentWords(
+      mergeAndSortMessages([...history.flatMap((page) => page.messages), ...local]),
+      currentUserId ? chatSendQueueKeys(projectId, localConversationId, controllerConversationId, currentUserId) : null,
+    ));
   }, [
-    activeConversation?.controllerId,
-    activeConversation?.localId,
+    controllerConversationId,
+    localConversationId,
     controllerHistoryNotFound,
     controllerHistoryAccessDenied,
     currentUserId,
+    projectId,
     queryClient,
     queryKey,
     latestQueryKey,
-    replaceMessages,
     setConversationControllerId,
   ]);
 
