@@ -1486,6 +1486,7 @@ describe("ChatMessageContent", () => {
       path: importedPath,
       runtimeId: null,
       timeoutMs: 5000,
+      signal: expect.any(AbortSignal),
     });
   });
 
@@ -1707,6 +1708,7 @@ describe("ChatMessageContent", () => {
       path: "TODO.md",
       runtimeId: null,
       timeoutMs: 5000,
+      signal: expect.any(AbortSignal),
     });
     expect(requestUrlPush).not.toHaveBeenCalled();
     expect(openPanelTab).not.toHaveBeenCalled();
@@ -1762,6 +1764,7 @@ describe("ChatMessageContent", () => {
       path: "TODO.md",
       runtimeId: null,
       timeoutMs: 5000,
+      signal: expect.any(AbortSignal),
     });
     expect(requestUrlPush).not.toHaveBeenCalled();
     expect(openPanelTab).not.toHaveBeenCalled();
@@ -1879,6 +1882,7 @@ describe("ChatMessageContent", () => {
         path: "TODO.md",
         runtimeId: null,
         timeoutMs: 5000,
+        signal: expect.any(AbortSignal),
       });
       expect(requestUrlPush).not.toHaveBeenCalled();
       expect(openPanelTab).not.toHaveBeenCalled();
@@ -2015,7 +2019,15 @@ describe("ChatMessageContent", () => {
     }
   });
 
-  it("fails slow workspace file previews instead of spinning indefinitely", async () => {
+  /** Points at a file link, or holds a finger on it, until its preview opens. */
+  function openFilePreview(link: HTMLElement, pointer: "mouse" | "touch") {
+    const event = new MouseEvent(pointer === "touch" ? "pointerdown" : "mouseover", { bubbles: true });
+    Object.defineProperty(event, "pointerType", { value: pointer });
+    link.dispatchEvent(event);
+    vi.advanceTimersByTime(600);
+  }
+
+  it.each(["mouse", "touch"] as const)("fails slow workspace file previews instead of spinning indefinitely (%s)", async (pointer) => {
     vi.useFakeTimers();
     readWorkspaceFile.mockReturnValue(new Promise(() => {}));
 
@@ -2027,12 +2039,13 @@ describe("ChatMessageContent", () => {
     expect(fileRef).not.toBeNull();
 
     await act(async () => {
-      fileRef?.parentElement?.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
-      vi.advanceTimersByTime(260);
+      openFilePreview(fileRef!, pointer);
     });
 
     let preview = document.querySelector('[data-testid="chat-message-file-reference-preview"]');
     expect(preview?.textContent).toContain("Loading preview");
+    const { signal } = readWorkspaceFile.mock.calls[0]![0] as { signal: AbortSignal };
+    expect(signal.aborted).toBe(false);
 
     await act(async () => {
       vi.advanceTimersByTime(5000);
@@ -2041,14 +2054,47 @@ describe("ChatMessageContent", () => {
 
     preview = document.querySelector('[data-testid="chat-message-file-reference-preview"]');
     expect(preview?.textContent).toContain("Preview is taking too long. Try again or open the file.");
+    // The file may still be arriving: giving up ends its download too.
+    expect(signal.aborted).toBe(true);
     expect(readWorkspaceFile).toHaveBeenCalledWith({
       projectId: "project-1",
       path: "current-state.md",
       runtimeId: null,
       timeoutMs: 5000,
+      signal: expect.any(AbortSignal),
     });
     expect(requestUrlPush).not.toHaveBeenCalled();
     expect(openPanelTab).not.toHaveBeenCalled();
+  });
+
+  it.each(["the mouse leaves", "a held preview is closed", "the message goes away"])("stops loading a previewed file when %s", async (end) => {
+    vi.useFakeTimers();
+    readWorkspaceFile.mockReturnValue(new Promise(() => {}));
+    await act(async () => {
+      root.render(<MessageContent content="Inspect TODO.md before editing." projectId="project-1" />);
+    });
+    const chip = container.querySelector<HTMLButtonElement>('[data-testid="chat-message-file-reference-inline"]')!;
+    const shown = () => document.querySelector('[data-testid="chat-message-file-reference-preview"]');
+
+    await act(async () => {
+      openFilePreview(chip, end === "a held preview is closed" ? "touch" : "mouse");
+    });
+    expect(shown()?.textContent).toContain("Loading preview");
+    const { signal } = readWorkspaceFile.mock.calls[0]![0] as { signal: AbortSignal };
+    expect(signal.aborted).toBe(false);
+
+    await act(async () => {
+      if (end === "a held preview is closed") {
+        document.querySelector<HTMLButtonElement>('[aria-label="Close file preview"]')!.click();
+      } else if (end === "the message goes away") {
+        root.render(null);
+      } else {
+        chip.parentElement!.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
+        vi.advanceTimersByTime(200);
+      }
+    });
+    expect(shown()).toBeNull();
+    expect(signal.aborted).toBe(true);
   });
 
   it("replaces a stale adjacent file preview when hovering another file reference", async () => {
@@ -2230,6 +2276,8 @@ describe("ChatMessageContent", () => {
     const preview = document.querySelector('[data-testid="chat-message-file-reference-preview"]');
     expect(preview?.textContent).toContain("Restarted preview");
     expect(readWorkspaceFile).toHaveBeenCalledTimes(2);
+    // Only the first request was stopped: the second look has one of its own.
+    expect(readWorkspaceFile.mock.calls.map(([read]) => (read as { signal: AbortSignal }).signal.aborted)).toEqual([true, false]);
     expect(requestUrlPush).not.toHaveBeenCalled();
     expect(openPanelTab).not.toHaveBeenCalled();
   });
@@ -2328,6 +2376,7 @@ describe("ChatMessageContent", () => {
       path: "TODO.md",
       runtimeId: null,
       timeoutMs: 5000,
+      signal: expect.any(AbortSignal),
     });
     expect(requestUrlPush).not.toHaveBeenCalled();
     expect(openPanelTab).not.toHaveBeenCalled();

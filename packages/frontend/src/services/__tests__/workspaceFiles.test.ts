@@ -51,6 +51,30 @@ function fileResponse(headers: Record<string, string> = {}, body: Record<string,
   );
 }
 
+/** A file whose answer has begun and that arrives until `finish()`, or until its request is stopped. */
+function arrivingFile(status = 200) {
+  const text = new TextEncoder().encode(JSON.stringify({ path: "big.json", encoding: "base64", content_base64: "SGVsbG8=" }));
+  let body!: ReadableStreamDefaultController<Uint8Array>;
+  const reading = vi.fn();
+  const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        body = controller;
+        init.signal?.addEventListener("abort", () => controller.error(init.signal?.reason));
+      },
+      pull: reading,
+    }, { highWaterMark: 0 });
+    return new Response(stream, { status, headers: { "content-type": "application/json" } });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return {
+    fetchMock,
+    /** The headers are here, and the body is being read. */
+    begun: () => vi.waitFor(() => expect(reading).toHaveBeenCalled()),
+    finish: () => { body.enqueue(text); body.close(); },
+  };
+}
+
 function json(status: number, body: unknown, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify(body), {
     status,
@@ -71,6 +95,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -189,6 +214,53 @@ describe("readWorkspaceFileAt", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json(413, { error: "too large", code: "too_large" })));
     const result = await readWorkspaceFileAt({ projectId: "p", path: "big.bin", routing: "default" });
     expect(result).toMatchObject({ ok: false, notFound: false, error: { status: 413, code: "too_large" } });
+  });
+
+  it.each([200, 404])("stops an answer that is still arriving once its caller gives up (%i)", async (status) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const file = arrivingFile(status);
+    const caller = new AbortController();
+    const read = readWorkspaceFileFromController({ projectId: "p", path: "big.json", signal: caller.signal });
+    await file.begun();
+    const request = file.fetchMock.mock.calls[0]![1].signal!;
+    expect(request.aborted).toBe(false);
+
+    caller.abort();
+
+    expect(request.aborted).toBe(true);
+    await expect(read).rejects.toBe(caller.signal.reason);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("asks for no file once its caller gave up while access was requested", async () => {
+    const caller = new AbortController();
+    requestOriginAccessTokenMock.mockImplementation(async () => { caller.abort(); return token(); });
+    const fetchMock = vi.fn().mockResolvedValue(fileResponse());
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(readWorkspaceFileAt({ projectId: "p", path: "big.json", signal: caller.signal }))
+      .rejects.toBe(caller.signal.reason);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("limits the wait for an answer, but not a file that is arriving", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn((_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
+      init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+    })));
+    const silent = readWorkspaceFileAt({ projectId: "p", path: "big.json", signal: new AbortController().signal });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await silent).toMatchObject({ ok: false, error: { code: "timeout" } });
+
+    const file = arrivingFile();
+    const caller = new AbortController();
+    const slow = readWorkspaceFileAt({ projectId: "p", path: "big.json", signal: caller.signal });
+    await vi.advanceTimersByTimeAsync(60_000);
+    file.finish();
+    expect(await slow).toMatchObject({ ok: true, file: { contentText: "Hello" } });
+    // A finished read has let go of its caller.
+    caller.abort();
+    expect(file.fetchMock.mock.calls[0]![1].signal!.aborted).toBe(false);
   });
 
   it("separates rev_not_found from a missing path", async () => {
