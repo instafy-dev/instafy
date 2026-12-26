@@ -84,7 +84,7 @@ describe("Connect from a draft", () => {
       expect(sendOnly).not.toHaveBeenCalled();
     });
 
-  it.each(["installed", "update", "changed", "disabled", "incomplete", "conflict", "unavailable"] as const)(
+  it.each(["installed", "update", "changed", "disabled", "incomplete", "conflict"] as const)(
     "rechecks the listing on open and never replaces an existing or uncertain copy (%s)", async state => {
       await offer();
       await act(async () => root.render(<Harness loading />));
@@ -95,6 +95,22 @@ describe("Connect from a draft", () => {
       expect(connector.offer(draft.text)).toBe(false);
       expect(queue).not.toHaveBeenCalled();
     });
+
+  it("rechecks a failed lookup in Connect and waits for a successful empty listing before setup", async () => {
+    await act(async () => root.render(<Harness state="unavailable" />));
+    await offer();
+    await act(async () => connector.confirm());
+    await act(async () => root.render(<Harness loading />));
+    await act(async () => connector.confirm());
+    expect(queue).not.toHaveBeenCalled();
+    expect(clearDraft).not.toHaveBeenCalled();
+    await act(async () => root.render(<Harness />));
+    queue.mockResolvedValueOnce(true);
+    await act(async () => connector.confirm());
+    expect(queue).toHaveBeenCalledOnce();
+    expect(queue.mock.calls[0][0].request.text).toBe(draft.text);
+    expect(clearDraft).toHaveBeenCalledOnce();
+  });
 
   it("leaves a bundled plugin to the machine", async () => {
     await act(async () => root.render(<Harness included={[{ name: spatial.skillName }]} />));
