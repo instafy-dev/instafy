@@ -1677,6 +1677,30 @@ describe("ChatMessageContent", () => {
     expect(menu?.getAttribute("aria-label")).toBe("File actions for notes/persistence-check.md:3");
   });
 
+  it("does not show a delayed hover preview over a file just opened in chat", async () => {
+    vi.useFakeTimers();
+    const open = vi.fn();
+    await act(async () => {
+      root.render(
+        <ConversationFileContext.Provider value={open}>
+          <MessageContent content="Inspect `walk.md`." projectId="project-1" />
+        </ConversationFileContext.Provider>,
+      );
+    });
+    const chip = container.querySelector<HTMLButtonElement>('[data-testid="chat-message-file-reference-inline"]')!;
+    await act(async () => {
+      // A quick click and a WebKit tap both send mouseover just before click.
+      chip.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      chip.click();
+    });
+    await act(async () => { vi.advanceTimersByTime(600); });
+
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ path: "walk.md" }));
+    expect(document.querySelector('[data-testid="chat-message-file-reference-preview"]')).toBeNull();
+    expect(readWorkspaceFile).not.toHaveBeenCalled();
+  });
+
   it("previews workspace file references on hover without navigating", async () => {
     readWorkspaceFile.mockResolvedValue({
       path: "TODO.md",
