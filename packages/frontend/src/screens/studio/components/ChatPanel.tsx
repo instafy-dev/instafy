@@ -1381,6 +1381,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const { tabs: workspaceTabs, keepTabOpen, openPanelTab, openConversationTab, openJobThreadTab, requestUrlPush, peekUrlNavigation } = useWorkspaceTabs();
   const guardNavigation = useStudioGuardedNavigation();
   const hasComposerViewNavigation = showComposerNavigationButton && (hasResources || pauseOffersBrowserTab || (conversationWorkspace && workspaceTabs.some(tab => tab.workspaceOwner?.conversationId === activeConversationId)));
+  const previewTabs = touchLikeInput && !splitSurfaces && visiblePreviewId
+    ? (hasComposerViewNavigation ? "composer" : "header")
+    : undefined;
   const { keepComposerTabOpen, keepComposerTabOpenForEdit } = useChatComposerPreviewTab({
     conversationId: activeConversationId,
     inputValue,
@@ -7704,7 +7707,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         <SitePreviewPanel id={sitePreviewPanelId} label={selectedPreview?.title ?? "Preview"} projectId={activeProjectId} scope={surfaceScope}
           savedScope={savedScope} onMapFeature={onMapFeature} mapStatus={mapStatus}
           spaceName={projectList.find(entry => entry.id === activeProjectId)?.name ?? null}
-          previews={surfaces.previews} visiblePreviewId={visiblePreviewId} style={!splitSurfaces ? { paddingBottom: composerOverlayHeight } : undefined}
+          previews={surfaces.previews} visiblePreviewId={visiblePreviewId} style={!splitSurfaces && !previewTabs ? { paddingBottom: composerOverlayHeight } : undefined}
           onUseVersion={canChooseVersion && selectedPreview ? choosePreviewVersion : undefined}
           onPageTitleChange={onPageTitleChange} asks={siteAskHost} />
       </FileHistoryOpenContext.Provider>
@@ -7734,6 +7737,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     <div
       ref={rootRef}
       className="relative flex h-full min-h-0 flex-col overflow-hidden"
+      data-preview-compact={previewTabs}
       data-testid="chat-panel-root"
     >
       {layoutNotice && (

@@ -87,3 +87,40 @@
     flex-wrap: wrap;
   }
 }
+
+/* Let the preview and composer resize together. Waiting a frame for the
+   overlay measurement briefly crushes the site and scrolls the active form. */
+[data-preview-compact] > .chat-composer-reading-area:not([data-expanded]) {
+  position: relative;
+  flex-shrink: 0;
+}
+
+/* Keep the tabs and editor mounted. Wide phones already have header tabs. */
+[data-preview-field-only] [data-presentation="header"],
+[data-preview-field-only] [data-preview-compact] > .chat-composer-reading-area,
+[data-preview-keyboard] [data-preview-compact="header"] > .chat-composer-reading-area {
+  display: none;
+}
+
+[data-preview-keyboard] [data-preview-compact="composer"] .chat-composer-form {
+  /* The keyboard already covers the inline safe-area inset. */
+  padding-bottom: 0 !important;
+
+  > div > :not(.chat-composer-surface),
+  .chat-composer-surface > :not(.chat-composer-toolbar),
+  .chat-composer-toolbar > :not(.chat-composer-views) {
+    display: none;
+  }
+
+  .chat-composer-surface,
+  .chat-composer-toolbar,
+  .chat-composer-views [data-presentation="composer"] {
+    padding-block: 0;
+  }
+}
+
+/* A landscape keyboard can consume the entire frame. Leave feedback and
+   any active location or sharing controls in place. */
+[data-preview-keyboard="short"] [data-preview-compact] [data-compact-site-toolbar] > div > [role="toolbar"] {
+  display: none;
+}

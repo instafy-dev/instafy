@@ -608,6 +608,8 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
     <div ref={pane} className={navigationSite
       ? "fixed inset-0 z-50 flex min-h-0 flex-col bg-white pt-[var(--instafy-safe-area-inset-top)] outline-none dark:bg-[var(--color-studio-dark-canvas)]"
       : "flex h-full min-h-0 flex-col"} data-testid="site-preview-pane" data-state={shown}
+      data-compact-site-toolbar={frameOnScreen && !navigationSite && !place && !location.status.received &&
+        !location.status.known && !group.session && !group.open && !followLine.status && follow.state.role === "none" || undefined}
       role={navigationSite ? "dialog" : undefined} aria-modal={navigationSite ? true : undefined}
       tabIndex={navigationSite ? -1 : undefined}
       aria-label={navigationSite ? `Navigation · ${navigationSite.title}` : undefined}
@@ -690,6 +692,7 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
             allow={SITE_PREVIEW_FRAME_ALLOW}
             referrerPolicy="no-referrer"
             className="h-full w-full border-0"
+            data-site-keyboard={frameOnScreen && !navigationSite || undefined}
             data-testid="site-preview-frame"
             onLoad={onFrameLoad}
           />
