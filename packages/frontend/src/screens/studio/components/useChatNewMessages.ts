@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState, type MutableRefObject, 
 import { isUnreadEligibleConversationMessage } from "../../../conversations/unreadCount";
 import { isUUID } from "../../../utils/uuid";
 import { hasNotScrolledUpFromPin } from "./useChatScrollOrchestration";
+import type { ChatArrivalHistory } from "./chatScrollHistory";
 import type { ChatMessage } from "../types";
 
 const LIVE_BOTTOM_THRESHOLD_PX = 24;
@@ -15,6 +16,7 @@ interface NewMessagesOptions {
   enabled: boolean;
   hasResolvedHistory: boolean;
   arrivalMessages: readonly ChatMessage[];
+  arrivalHistoryRef?: RefObject<ChatArrivalHistory>;
   hasReplyDraft?: boolean;
   messageTargetActive: boolean;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
@@ -48,27 +50,34 @@ export function useChatNewMessages(options: NewMessagesOptions) {
   const scope = visitKey && currentUserId ? JSON.stringify([currentUserId, visitKey]) : null;
   const latest = useRef(options);
   latest.current = options;
-  const baseline = useRef<{ scope: string | null; initialized: boolean; initialNewest: number; seenContent: Map<string, boolean> }>({
-    scope: null, initialized: false, initialNewest: -Infinity, seenContent: new Map(),
-  });
+  const lastScope = useRef<string | null>(null);
+  const localHistory = useRef<ChatArrivalHistory>({});
+  const history = options.arrivalHistoryRef ?? localHistory;
   const [pendingScope, setPendingScope] = useState<string | null>(null);
 
   useLayoutEffect(() => {
-    if (baseline.current.scope !== scope) {
-      baseline.current = { scope, initialized: false, initialNewest: -Infinity, seenContent: new Map() };
+    const changed = lastScope.current !== scope;
+    if (changed) {
+      lastScope.current = scope;
+      localHistory.current = {};
       setPendingScope(null);
     }
-    if (!scope || !hasResolvedHistory) return;
-    const known = baseline.current;
+    if (!scope || !currentUserId || !hasResolvedHistory) return;
+    const known = history.current.baseline;
     const persisted = arrivalMessages.filter(message => isUUID(message.id) && Number.isFinite(message.timestamp));
-    if (!known.initialized) {
-      known.initialized = true;
+    if (!known || known.userId !== currentUserId) {
       // Keep the cutoff at the initial history read. Later events can arrive
       // out of order, including a reply just behind the viewer’s own message.
-      known.initialNewest = persisted.reduce((value, message) => Math.max(value, message.timestamp), -Infinity);
-      known.seenContent = new Map(persisted.map(message => [message.id, Boolean(message.content.trim() || message.files?.length)]));
+      history.current.baseline = {
+        userId: currentUserId, pending: false,
+        initialNewest: persisted.reduce((value, message) => Math.max(value, message.timestamp), -Infinity),
+        seenContent: new Map(persisted.map(message => [message.id, Boolean(message.content.trim() || message.files?.length)])),
+      };
       return;
     }
+    // Restoring an off-bottom visit must preserve arrivals from before and
+    // during the switch until that reader actually catches up.
+    if (known.pending) setPendingScope(scope);
     let arrived = false;
     for (const message of persisted) {
       if (!isUnreadEligibleConversationMessage(message, currentUserId)) continue;
@@ -86,8 +95,11 @@ export function useChatNewMessages(options: NewMessagesOptions) {
     const node = scrollContainerRef.current;
     // An arrival the reader already sees at the bottom is no news.
     if (arrived && enabled && node && readerAtNewest(node, latest.current)) return;
-    if (arrived && (messageTargetActive || draftCoversChat(latest.current) || !shouldAutoScrollRef.current)) setPendingScope(scope);
-  }, [arrivalMessages, currentUserId, enabled, hasResolvedHistory, messageTargetActive, scope, scrollContainerRef, shouldAutoScrollRef]);
+    if (arrived && (messageTargetActive || draftCoversChat(latest.current) || !shouldAutoScrollRef.current)) {
+      known.pending = true;
+      setPendingScope(scope);
+    }
+  }, [arrivalMessages, currentUserId, enabled, hasResolvedHistory, history, messageTargetActive, scope, scrollContainerRef, shouldAutoScrollRef]);
 
   // The visible live reader at the newest message has seen every arrival. It
   // gets there by scrolling, or without a scroll: the chat came back from its
@@ -107,13 +119,16 @@ export function useChatNewMessages(options: NewMessagesOptions) {
     if (!node || !scope || !current.enabled) return;
     if (current.visitKey !== visitKey || current.currentUserId !== currentUserId) return;
     const atNewest = readerAtNewest(node, current);
-    if (atNewest) setPendingScope(null);
+    if (atNewest) {
+      if (history.current.baseline) history.current.baseline.pending = false;
+      setPendingScope(null);
+    }
     // A reply can grow for several frames without the reader leaving the
     // last bottom pin. Only movement above it warrants a live jump.
     const following = current.shouldAutoScrollRef.current ||
       hasNotScrolledUpFromPin(node, current.pinnedScrollTopRef.current);
     setDraftBelow(liveDraft && !atNewest && (draftCoversChat(current) || !following) ? scope : null);
-  }, [currentUserId, liveDraft, scope, scrollContainerRef, visitKey]);
+  }, [currentUserId, history, liveDraft, scope, scrollContainerRef, visitKey]);
   useLayoutEffect(() => {
     const node = scrollContainerRef.current;
     if (!node || !scope || !enabled || !pending) return;
@@ -173,9 +188,10 @@ export function useChatNewMessages(options: NewMessagesOptions) {
     if (!current.enabled || !current.hasResolvedHistory || !node || (!current.messageTargetActive && !current.isReadingReady())
       || current.visitKey !== visitKey || current.currentUserId !== currentUserId
       || (window.history.state?.key ?? "default") !== current.routeKey) return;
+    if (history.current.baseline) history.current.baseline.pending = false;
     current.onJumpToLatest();
     setPendingScope(null);
-  }, [currentUserId, visitKey]);
+  }, [currentUserId, history, visitKey]);
 
   // A saved arrival takes precedence over any in-progress reply.
   const show = pending && enabled && hasResolvedHistory && placeFound;

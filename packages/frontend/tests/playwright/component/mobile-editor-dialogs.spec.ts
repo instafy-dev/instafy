@@ -30,6 +30,7 @@ async function mountEditors(page: Page) {
   await page.route("**/__mobile-editors__.js", route => route.fulfill({ contentType: "application/javascript", body: `
     import '/src/styles/tailwind.css';
     import ReactNS from '${deps.react}';import ReactDOMNS from '${deps.reactDomClient}';
+    import { StudioConfirmDialog } from '/src/components/aria/StudioConfirmDialog.tsx';
     import { SkillsImportModal } from '/src/screens/studio/components/SkillsImportModal.tsx';
     import { AgentProfileModal } from '/src/screens/studio/components/AgentProfileModal.tsx';
     const R=ReactNS.default??ReactNS,h=R.createElement,{createRoot}=ReactDOMNS.default??ReactDOMNS;
@@ -38,6 +39,11 @@ async function mountEditors(page: Page) {
       const [name,setName]=R.useState('Octo'),[bio,setBio]=R.useState(''),[description,setDescription]=R.useState('');
       return h(R.Fragment,null,
         h('button',{onClick:()=>setEditor('skills')},'Import skills'),h('button',{onClick:()=>setEditor('agent')},'Edit agent'),
+        h('button',{onClick:()=>setEditor('revert')},'Revert version'),
+        h(StudioConfirmDialog,{isOpen:editor==='revert',title:'Revert this version?',detail:'Update the project board viewer (3ba2bff)',
+          body:'A new version that undoes it is saved on top. Nothing is removed from history.',cancelLabel:'Cancel',confirmLabel:'Revert',
+          testId:'revert',onCancel:()=>setEditor(null),onConfirm:()=>setEditor('confirmed')}),
+        editor==='confirmed'&&h('p',null,'Reverted'),
         h(SkillsImportModal,{isOpen:editor==='skills',onOpenChange:open=>{if(!open)setEditor(null)},importPending:false,
           importSource:source,onImportSourceChange:setSource,importName:skillName,onImportNameChange:setSkillName,
           importOverwrite:overwrite,onImportOverwriteChange:setOverwrite,hasProject:true,onSubmitImport:()=>{throw Error('No sending in this fixture')}}),
@@ -162,4 +168,26 @@ test("Agent editing keeps Save reachable above the keyboard without remounting t
   expect(restoredName.y).toBeGreaterThanOrEqual(0);
   expect(restoredName.y + restoredName.height).toBeLessThanOrEqual(350);
   expect(errors).toEqual([]);
+});
+
+test("Revert confirmation keeps the question and both choices reachable with large text", async ({ page }) => {
+  await mountEditors(page);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.evaluate(() => { document.documentElement.style.fontSize = "32px"; });
+  await page.getByRole("button", { name: "Revert version" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(page.getByTestId("revert-cancel")).toBeFocused();
+  const heading = dialog.getByRole("heading");
+  await heading.scrollIntoViewIfNeeded();
+  await expect(heading).toBeInViewport({ ratio: 1 });
+  // A real scroll must reach the actions, even if the opening focus scroll is still settling.
+  const confirm = page.getByTestId("revert-confirm");
+  await page.mouse.move(160, 284);
+  await expect(async () => {
+    await page.mouse.wheel(0, 1200);
+    await expect(confirm).toBeInViewport({ ratio: 1, timeout: 500 });
+  }).toPass({ timeout: 5_000 });
+  await expect(page.getByTestId("revert-cancel")).toBeInViewport({ ratio: 1 });
+  await confirm.click();
+  await expect(page.getByText("Reverted", { exact: true })).toBeVisible();
 });

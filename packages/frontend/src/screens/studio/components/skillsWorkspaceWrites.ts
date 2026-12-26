@@ -1,5 +1,6 @@
+import { useMemo } from "react";
 import { controllerClient, type ControllerWorkspaceEntry } from "../../../sdk/instafy";
-import type { FilesVersioning } from "./filesVersioning";
+import { isVersionedFilesMode, LEGACY_FILES_VERSIONING, type FilesVersioning } from "./filesVersioning";
 import { describeSaveFailure, SAVE_COPY } from "./versioningCopy";
 
 /**
@@ -10,7 +11,21 @@ import { describeSaveFailure, SAVE_COPY } from "./versioningCopy";
 
 export type SkillWriteResult = { ok: true } | { ok: false; message: string };
 
-/** Read access for the Skills panel: legacy keeps today's runtime-first calls. */
+export const SKILLS_ROOT_PATH = ".agents/skills";
+export const SKILL_FILE_NAME = "SKILL.md";
+export const DISABLED_SKILL_FILE_NAME = "SKILL.disabled.md";
+
+/** Connect and Skills must agree about the current listing and the origin to edit.
+ * Legacy reads ignore the origin summary so its arrival never repeats requests. */
+export function useSkillsWorkspace(projectId: string | null, runtimeId: string | null, versioning: FilesVersioning) {
+  const versioned = isVersionedFilesMode(versioning);
+  const { mode, originId } = versioned ? versioning : LEGACY_FILES_VERSIONING;
+  const filesVersioning = useMemo(() => ({ mode, originId }), [mode, originId]);
+  const workspaceReads = useMemo(() => skillsWorkspaceReads(filesVersioning, runtimeId), [filesVersioning, runtimeId]);
+  const scope = JSON.stringify([projectId, runtimeId, mode, originId]);
+  return { scope, workspaceReads, filesVersioning, versioned };
+}
+
 export interface SkillsWorkspaceReads {
   list: (projectId: string, path: string) => Promise<ControllerWorkspaceEntry[] | null>;
   readText: (projectId: string, path: string) => Promise<string | null>;
@@ -19,10 +34,9 @@ export interface SkillsWorkspaceReads {
 
 export function skillsWorkspaceReads(
   versioning: FilesVersioning,
-  versioned: boolean,
   runtimeId: string | null,
 ): SkillsWorkspaceReads {
-  if (!versioned) {
+  if (!isVersionedFilesMode(versioning)) {
     return {
       list: (projectId, path) => controllerClient.workspace.files.list({ projectId, path, runtimeId }),
       readText: async (projectId, path) =>

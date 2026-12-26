@@ -194,7 +194,7 @@ describe("ConnectChipStrip", () => {
     expect(label("notion")).toBe("Connect Notion");
 
     await render({ installedSkillNames: new Set(["slack", "notion"]) });
-    expect(label("notion")).toBe("Notion, connected");
+    expect(label("notion")).toBe("Notion, skill installed");
     expect(label("github")).toBe("Import from GitHub");
   });
 
@@ -216,10 +216,10 @@ describe("ConnectChipStrip", () => {
   it("shows the check glyph for the available Notion chip once its skill folder is installed", async () => {
     await render({ installedSkillNames: new Set(["notion"]) });
     const notion = container.querySelector<HTMLButtonElement>('[data-testid="connect-chip-notion"]')!;
-    // Still pressable and in the same place: connecting changes a glyph and
+    // Still pressable and in the same place: installation changes a glyph and
     // a name, never the colour, the shape or the order.
     expect(notion.disabled).toBe(false);
-    expect(notion.getAttribute("aria-label")).toBe("Notion, connected");
+    expect(notion.getAttribute("aria-label")).toBe("Notion, skill installed");
     expect(container.querySelector('[data-testid="connect-chip-notion-connected"]')).not.toBeNull();
     expect(chipButtons().map((chip) => chip.dataset.testid)).toEqual([
       "connect-chip-notion",
@@ -265,7 +265,7 @@ describe("ConnectChipStrip", () => {
     });
 
     const chip = container.querySelector<HTMLButtonElement>('[data-testid="connect-chip-freefinance"]')!;
-    expect(chip.getAttribute("aria-label")).toBe("FreeFinance, connected");
+    expect(chip.getAttribute("aria-label")).toBe("FreeFinance, skill installed");
     expect(chip.querySelector('[data-testid="connect-chip-freefinance-connected"]')).not.toBeNull();
     expect(chip.querySelectorAll("svg")).toHaveLength(2);
     expect(container.querySelector('[data-testid="connect-chip-slack-connected"]')).toBeNull();

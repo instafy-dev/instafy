@@ -7,7 +7,12 @@ use std::time::{Duration, Instant};
 
 const MAX_REPLY_DRAFT_BYTES: usize = 128 * 1024;
 const MIN_PUBLISH_GAP: Duration = Duration::from_millis(100);
-static LAST_PUBLISHED: Lazy<Mutex<HashMap<Uuid, Instant>>> =
+struct Publication {
+    at: Instant,
+    opening_updates: u8,
+}
+
+static LAST_PUBLISHED: Lazy<Mutex<HashMap<Uuid, Publication>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Debug, Deserialize)]
@@ -19,30 +24,39 @@ pub(crate) struct AgentReplyDraftPayload {
     text: String,
 }
 
-fn claim_publish_slot(job_id: Uuid) -> bool {
+fn claim_publish_slot(job_id: Uuid, now: Instant) -> bool {
     let Ok(mut entries) = LAST_PUBLISHED.lock() else {
         return false;
     };
-    let now = Instant::now();
-    if entries
-        .get(&job_id)
-        .is_some_and(|last| now.duration_since(*last) < MIN_PUBLISH_GAP)
-    {
-        return false;
+    if let Some(last) = entries.get_mut(&job_id) {
+        // Count the two opening updates here. A retry or a client-supplied
+        // sequence number cannot restart the burst allowance.
+        if last.opening_updates == 0 && now.duration_since(last.at) < MIN_PUBLISH_GAP {
+            return false;
+        }
+        last.opening_updates = last.opening_updates.saturating_sub(1);
+        last.at = now;
+        return true;
     }
     if entries.len() >= 1024 {
-        entries.retain(|_, last| now.duration_since(*last) < Duration::from_secs(60));
+        entries.retain(|_, last| now.duration_since(last.at) < Duration::from_secs(60));
         if entries.len() >= 1024 {
             if let Some(oldest) = entries
                 .iter()
-                .min_by_key(|(_, last)| **last)
+                .min_by_key(|(_, last)| last.at)
                 .map(|(id, _)| *id)
             {
                 entries.remove(&oldest);
             }
         }
     }
-    entries.insert(job_id, now);
+    entries.insert(
+        job_id,
+        Publication {
+            at: now,
+            opening_updates: 2,
+        },
+    );
     true
 }
 
@@ -90,7 +104,8 @@ pub(crate) async fn agent_reply_draft(
     // before a terminal event, even if the user stops concurrently.
     let row = transaction
         .query_opt(
-            "select run_id, session_id, conversation_id, payload, lease_attempts, lease_expires_at
+            "select run_id, session_id, conversation_id, payload, lease_attempts, lease_expires_at,
+                created_at
          from agent_jobs where id = $1 and project_id = $2 and status = 'leased'
            and lease_attempts = $4
            and leased_by_runtime_id = $3
@@ -143,13 +158,22 @@ pub(crate) async fn agent_reply_draft(
     }
     // An ambient evaluation is silent and free until durable speech commits its
     // participation/billing decision. A speculative draft must not bypass it.
+    // After words along the way it can still end on the decline word, which is
+    // never shown growing.
     if (crate::group_participation::job_payload_marks_agent_evaluation(&job_payload)
         || crate::group_participation::job_payload_marks_agent_declined(&job_payload))
-        && !run_has_visible_assistant_message(&transaction, &claims.project_id, run_id).await?
+        && (crate::group_participation::may_become_decline_sentinel(&text)
+            || !before_speaking::has_spoken(
+                &transaction,
+                &conversation_id,
+                run_id,
+                row.get("created_at"),
+            )
+            .await?)
     {
         return Ok(Json(AgentMessageResponseBody { ok: true }));
     }
-    if claim_publish_slot(job_id) {
+    if claim_publish_slot(job_id, Instant::now()) {
         publish_controller_event_with_conversation(
             &state.events,
             crate::state::REPLY_DRAFT_EVENT,
@@ -167,4 +191,18 @@ pub(crate) async fn agent_reply_draft(
         .await
         .map_err(|error| internal_error(format!("failed to finish draft check: {error}")))?;
     Ok(Json(AgentMessageResponseBody { ok: true }))
+}
+
+#[test]
+fn the_opening_burst_does_not_disable_the_per_job_limit() {
+    let job = Uuid::new_v4();
+    let now = Instant::now();
+    let publish = |ms| claim_publish_slot(job, now + Duration::from_millis(ms));
+    assert!(publish(0));
+    assert!(publish(16));
+    assert!(publish(48));
+    assert!(!publish(49));
+    assert!(!publish(147));
+    assert!(publish(148));
+    assert!(!publish(149));
 }

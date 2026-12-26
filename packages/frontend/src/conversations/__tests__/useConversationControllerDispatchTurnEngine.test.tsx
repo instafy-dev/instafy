@@ -106,12 +106,13 @@ describe("a send refused because a turn it would start runs on a turn engine", (
   async function send(
     metadata: Record<string, unknown> | null,
     requirements?: { callerReportsErrors?: boolean },
+    prompt = "Fix the failing login test",
   ): Promise<Record<string, unknown>> {
     let result: Record<string, unknown> = {};
     await act(async () => {
       result = (await api!.sendPromptToController(
         "conversation-local",
-        "Fix the failing login test",
+        prompt,
         metadata,
         PIN,
         undefined,
@@ -145,6 +146,23 @@ describe("a send refused because a turn it would start runs on a turn engine", (
     expect(rows[0]?.content).toBe(sentence);
     expect(rows[0]?.messageType).toBe("error");
     expect(JSON.stringify(rows)).not.toContain("lane turn");
+  });
+
+  // A button in Instafy wrote this line, so "Start your message another way."
+  // told the person to change words they never typed.
+  it("names Instafy's own command when that is what the engine can't run", async () => {
+    sendMessageMock.mockRejectedValue(
+      refusal(422, "claude_code_turn_unsupported", "text that starts with /", { reason: "command" }),
+    );
+    const setup = await send(TO_AGENT, undefined, "/skills import https://github.com/acme/skills --name notion --start");
+    expect(setup.errorMessage).toBe(
+      "Claude Code can't run /skills. Ask an agent that uses another AI, or choose another AI for this agent in Your AI.",
+    );
+    expect(appendedRows().map((row) => row.content)).toEqual([setup.errorMessage]);
+    const claudes = await send(TO_AGENT, undefined, "/compact");
+    expect(claudes.errorMessage).toBe(
+      "Claude Code reads a message that starts with / as its own command, so it wasn't sent. Start your message another way.",
+    );
   });
 
   it("words the switch's refusal, and any other Claude Code code plainly", async () => {
@@ -185,6 +203,7 @@ describe("a send refused because a turn it would start runs on a turn engine", (
     expect(await send(TO_AGENT)).toEqual({
       ok: false,
       errorMessage: "Octo is busy in this chat (409)",
+      refused: true,
     });
     // A send that failed without a refusal code keeps its own text.
     sendMessageMock.mockRejectedValueOnce(new Error("Controller unavailable. Try again shortly."));

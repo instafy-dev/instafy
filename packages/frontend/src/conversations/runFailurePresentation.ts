@@ -10,6 +10,8 @@ import {
   AI_SIGN_IN_NEXT_KEY,
   readAiSignInStamp,
   sameSignIn,
+  viewerHasSeveralSignIns,
+  viewerListedConnectionLabel,
   viewerSignInLabel,
   type ViewerSignIns,
 } from "./aiSignIns";
@@ -55,6 +57,12 @@ export type RunFailurePresentation = {
   rawText: string;
   /** The failure block offers "Manage AI": the person's own AI connection can fix it. */
   manageAi?: boolean;
+  /**
+   * The AI refused the sign-in or key the turn ran on, so it has to be made
+   * again: its owner reads which of their sign-ins that is, once they have
+   * more than one ({@link signInAgainForViewer}).
+   */
+  signInAgain?: boolean;
   /** Resending to this sign-in cannot work until its plan resets. */
   planLimit?: boolean;
   /**
@@ -189,6 +197,8 @@ export type TurnEngineViewer = {
   currentUserId: string | null;
   /** The name the chat shows for a person, when it knows one. */
   nameOf?: (userId: string) => string | null | undefined;
+  /** Their own sign-ins while a turn of theirs waits, which the engine words its wait by too (useWaitingTurnSignIns). */
+  signIns?: ViewerSignIns | null;
 };
 
 /** The person a run names as its turn's own: the controller's `initiatingUserId`, its job's person. */
@@ -231,18 +241,18 @@ export function turnEngineTurnOwner(
 function turnEngineOfTurn(turn: {
   runMetadata?: unknown;
   promptMetadata?: unknown;
-}): { presentation: FrontendTurnEnginePresentation; stamped: Record<string, unknown> } | null {
+}): { engineId: string; presentation: FrontendTurnEnginePresentation; stamped: Record<string, unknown> } | null {
   const run = isRecord(turn.runMetadata) ? turn.runMetadata : null;
   const stampedRun = readControllerStampedTurnEngine(run);
   if (stampedRun && run) {
-    return { presentation: stampedRun.presentation, stamped: run };
+    return { ...stampedRun, stamped: run };
   }
   if (typeof run?.["aiAccessMode"] === "string") {
     return null;
   }
   const prompt = isRecord(turn.promptMetadata) ? turn.promptMetadata : null;
   const stampedPrompt = readControllerStampedTurnEngine(prompt);
-  return stampedPrompt && prompt ? { presentation: stampedPrompt.presentation, stamped: prompt } : null;
+  return stampedPrompt && prompt ? { ...stampedPrompt, stamped: prompt } : null;
 }
 
 /**
@@ -251,7 +261,8 @@ function turnEngineOfTurn(turn: {
  * its run is queued it waits for a computer to take it, and once one did, it
  * is starting there. The engine words it for whoever views it, by the turn's
  * `owner` ({@link turnEngineTurnOwner}); without one, it names nobody's
- * computer. `runtimes` are the space's status entries the viewer has.
+ * computer. `runtimes` are the space's status entries the viewer has, and
+ * `signIns` their own sign-ins ({@link TurnEngineViewer}).
  */
 export function turnEngineStartingLine(turn: {
   runMetadata?: unknown;
@@ -259,13 +270,15 @@ export function turnEngineStartingLine(turn: {
   promptMetadata?: unknown;
   owner?: TurnEngineTurnOwner | null;
   runtimes?: readonly ControllerRuntimeStatusEntry[] | null;
+  signIns?: ViewerSignIns | null;
 }): string | null {
   const engine = turnEngineOfTurn(turn);
   if (!engine) {
     return null;
   }
+  const signIns = turn.signIns?.engines.find((entry) => entry.engine.id === engine.engineId)?.signIns;
   return turn.runStatus === "queued"
-    ? engine.presentation.describeWaiting(turn.owner ?? null, turn.runtimes ?? [], engine.stamped)
+    ? engine.presentation.describeWaiting(turn.owner ?? null, turn.runtimes ?? [], engine.stamped, signIns)
     : engine.presentation.describeStart(turn.owner ?? null);
 }
 
@@ -273,7 +286,8 @@ export function turnEngineStartingLine(turn: {
  * What the chat's typing row reads before its newest turn's first step when
  * a turn engine runs that turn (5.7, 11.14), or null: by that turn's run, or
  * until the page has it, by its prompt ({@link resolveNewestTurnPrompt}),
- * worded for whoever views it.
+ * worded for whoever views it. With several queued turns in the chat, `run` is
+ * the one the row words (typingIndicatorState resolveTypingTurnLines).
  */
 export function newestTurnEngineStartingLine(chat: {
   conversationMessages: readonly ChatMessage[];
@@ -288,13 +302,15 @@ export function newestTurnEngineStartingLine(chat: {
     promptMetadata: prompt?.metadata ?? null,
     owner: turnEngineTurnOwner({ runMetadata: chat.run?.metadata, prompt }, chat.viewer),
     runtimes: chat.runtimes,
+    signIns: chat.viewer.signIns,
   });
 }
 
 /**
- * The turn engine of the chat's newest turn while that turn waits for a
- * computer to take it (its run is queued and stamped as the engine's), with
- * whose turn it is; null for any other turn (11.14).
+ * The turn engine of the chat's newest turn, or with several queued ones of
+ * the one the row words, while that turn waits for a computer to take it (its
+ * run is queued and stamped as the engine's), with whose turn it is; null for
+ * any other turn (11.14).
  */
 export function newestWaitingTurnEngine(chat: {
   conversationMessages: readonly ChatMessage[];
@@ -324,6 +340,7 @@ export function newestWaitingTurnEngine(chat: {
 export function describeTurnEngineSendRefusal(refusal: {
   code: string;
   details: unknown;
+  text?: string;
 }): { engineId: string; sentence: string } | null {
   for (const engine of registeredTurnEngines()) {
     const sentence = engine.presentation?.describeSendRefusal(refusal) ?? null;
@@ -571,6 +588,9 @@ export function runFailureRecovery(
   failure: RunFailurePresentation,
   message: ChatMessage,
 ): "retry" | "draft" | "wait" {
+  // The controller cannot replay an independent reading or its comparison
+  // as an ordinary writable request. Keep account and save actions intact.
+  const resend = message.metadata?.evidenceCheck === "answer" ? "draft" : "retry";
   switch (failure.kind) {
     case "persistent_job_ended":
     case "persistent_unavailable":
@@ -579,14 +599,14 @@ export function runFailureRecovery(
       return "draft";
     case "changes_not_saved":
       // A file card can save its current paths without repeating the work.
-      return message.files?.length || message.unsavedReason ? "wait" : "retry";
+      return message.files?.length || message.unsavedReason ? "wait" : resend;
     case "persistent_not_allowed":
     case "needs_ai":
       return "wait";
     default:
       return (failure.kind === "provider_usage_limit" || failure.planLimit) && !failure.nextSignIn
         ? "wait"
-        : "retry";
+        : resend;
   }
 }
 
@@ -683,6 +703,38 @@ export function nextSignInForViewer(
   const agent = nextSignIn.agentName ? `${nextSignIn.agentName}'s` : "This agent's";
   const sentence = `${stopped} reached its plan's limit, so this turn stopped. ${agent} next turns use ${next}.`;
   return { sentence: readsPlainlyForChatActivity(sentence) ? sentence : null };
+}
+
+/**
+ * What a failure on a sign-in that has to be made again shows the turn's own
+ * person once they have more than one sign-in: "{Sign-in} needs you to sign in
+ * again.", naming the connection the controller stamped the failure with
+ * (`aiSignIn`) as Your AI lists it, so they renew that one and not another.
+ * Null, and the failure's own sentence shows, for anyone else and whenever
+ * that would name nothing to renew: the chat must know the turn to be theirs
+ * (`owner`), the stamp must name one of their own connections that Your AI
+ * still lists (`signIns`; not one removed or replaced since, such as by a
+ * Sign in again already made), they must have several sign-ins, and the name
+ * must read plainly in a failure (docs/Chat-Activity.md).
+ */
+export function signInAgainForViewer(
+  presentation: Pick<RunFailurePresentation, "signInAgain">,
+  metadata: unknown,
+  viewer: { owner: TurnEngineTurnOwner | null; signIns: ViewerSignIns | null },
+): string | null {
+  if (!presentation.signInAgain || !viewer.signIns || viewer.owner?.isViewer !== true) {
+    return null;
+  }
+  const stamp = readAiSignInStamp(metadata);
+  if (!stamp || viewerHasSeveralSignIns(viewer.signIns) !== true) {
+    return null;
+  }
+  const label = viewerListedConnectionLabel(stamp.signIn, viewer.signIns);
+  if (!label) {
+    return null;
+  }
+  const sentence = `${label} needs you to sign in again.`;
+  return readsPlainlyForChatActivity(sentence) ? sentence : null;
 }
 
 export const RETRYING_STATUS_DISPLAY_TEXT = "Trying again…";
@@ -1217,7 +1269,7 @@ function normalizedAgentHandle(value: unknown): string {
   return typeof value === "string" ? value.trim().replace(/^@+/, "").trim().toLowerCase() : "";
 }
 
-export function messageAgentHandle(message: ChatMessage): string {
+export function messageAgentHandle(message: Pick<ChatMessage, "metadata">): string {
   const metadata = isRecord(message.metadata) ? message.metadata : null;
   const direct = normalizedAgentHandle(metadata?.["agentHandle"] ?? metadata?.["agent_handle"]);
   if (AGENT_HANDLE.test(direct)) {
@@ -1363,8 +1415,10 @@ const PROXY_DIAGNOSTIC_ADDRESS = /,\s*url:\s*[^\s,]+/giu;
  * "unexpected status …" diagnostic, read by proxyError. On Instafy AI the
  * person has nothing to fix, so it names no sign-in or account. On their own
  * AI it says what to do, in plain words, with "Manage AI" when settings can
- * fix it. Every proxy failure keeps "Try again", and its Details keep the
- * status and what the service said, without the proxy's address.
+ * fix it, and marks a sign-in that has to be made again, which the block
+ * names for its owner ({@link signInAgainForViewer}). Every proxy failure
+ * keeps "Try again", and its Details keep the status and what the service
+ * said, without the proxy's address.
  */
 function aiUnavailablePresentation(
   rawText: string,
@@ -1383,6 +1437,7 @@ function aiUnavailablePresentation(
     friendlyText: guidance.summary,
     rawText: details,
     manageAi: guidance.actionKind === "open_ai_settings",
+    ...(guidance.signInAgain ? { signInAgain: true } : {}),
   };
 }
 

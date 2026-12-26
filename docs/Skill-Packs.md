@@ -5,6 +5,36 @@ repository as a release archive. The runtime installs the packs pinned in
 [`packages/runtime-agent/skill-packs.json`](../packages/runtime-agent/skill-packs.json) once, and every
 space gets them without carrying their files in its history.
 
+## Choosing an integration
+
+A skill can work entirely in chat. Its output can also be a file or an editable website.
+Use the artifact's normal viewer to open it. A site may [bind specific actions](Bound-Sites.md)
+and [request supported Studio features](Previews.md) when embedded. Installing a skill gives
+a page no access to the agent's tools, project settings or workspace credentials.
+
+| Integration | Discovery and setup | Where the result lives |
+| --- | --- | --- |
+| Maps | The selected machine supplies `interactive-map` and `uw` | An editable website with a saved configuration and layers |
+| Blender | The machine supplies `instafy-blender` and its editor commands | Saved scene, GLB preview and edit record |
+| Instafy AR | Import the `instafy-ar` folder via Connect | GLB preview in the model viewer, with optional placement on a compatible device |
+| Notion | Import the `notion` folder and complete setup in chat | Read pages or confirm a proposed append or page creation |
+| FreeFinance | Import the `freefinance` folder and complete setup in chat | Review bookkeeping data or confirm a file upload to staging |
+| GitHub | Use Studio's repository import and account flow | Workspace files |
+
+[Studio's curated list](../packages/frontend/src/screens/studio/components/connectors.ts)
+routes GitHub directly to Studio. Each listed skill has a reviewed import folder, optional
+entry point and the names of any settings needed for setup. The entry point is a relative
+filename such as `client.mjs` or `scripts/ar.mjs`. Studio checks its presence by listing
+files. **Installed** says only that the skill files are present. Verify access with the
+tool's own setup before reporting success. An unreadable folder gets a retry. Manage disabled
+or incomplete skills from **Skills**. Keep copies of edits before removing a folder.
+
+**Import custom skill** accepts a skill folder without a catalog entry. For example, put
+`SKILL.md` and any companion scripts in `tools/review-notes/` in the workspace, then send
+`/skills import tools/review-notes --start` in chat. A plain instructions-only skill
+needs no web client, package manifest or connector registration. To update an existing
+skill, review the destination folder before opting into replacement.
+
 ## Make an editable 3D model
 
 When **Skills** lists **Instafy Blender** under **Included with Instafy**, ask “Make a little
@@ -12,13 +42,31 @@ radio in Blender with a cream tuning dial.” Open the returned GLB in Studio. I
 ask “Make it 20% wider” or “Add a handle on top.” Open the new preview to continue from it.
 Tap just the dial and ask “Make this a rounded square” to edit the selected part. Clear the
 selection before requesting a whole-model change. The plugin keeps an editable Blender scene,
-preview and scene record for each version. It supports assemblies of boxes and cylinders,
-local dimensions, rounded edges, positions, rotations and colors.
+preview and scene record for each version. It supports boxes, cylinders and turned solids
+such as shaped legs and lamp stems. You can edit part sizes, positions, rotations and colors,
+and round the edges of boxes and cylinders.
+
+In a chat that accepts images, attach a photo and ask “Model this lamp for AR. Make it
+45 cm tall and estimate the rest.” Try “Make the shade straight-sided and teal” and then
+“I measured the height at 48 cm. Keep the proportions.” The plugin resizes the latest
+version from one overall dimension and keeps its base on the ground. Open the new GLB
+and choose **View in AR** on a supported device. Hidden details and other dimensions
+remain estimates. Check physical fit on site.
+
+On a car with separate tires, rims and hubs, tap one tire and ask “Make this wheel
+20% larger in diameter.” Open the new model and ask “Do the same to the other three.”
+The plugin checks the two saved versions and resizes only the remaining wheels. Keep the
+preview, scene and edit record together so another machine can verify the change.
+“Undo that last change” returns to the version with one enlarged wheel.
+
+For a fitted bookshelf, give the opening width and clearance on each side. A 1,000 mm gap
+with 10 mm on each side leaves 980 mm for the entire model. The agent should ask for missing
+height and depth limits before building. For a rough concept, you can let it suggest sizes.
 
 The pack includes the commands and recipes. On supported Linux x64 and ARM64 workers the first
 model can take a few minutes while the plugin prepares Blender. Later requests reuse verified
 packages when the same cache is available. If you run a local machine, see the
-[compatible Blender versions and setup options](https://github.com/instafy-dev/ar-skill-pack/blob/v0.4.0/README.md#editable-blender-models).
+[compatible Blender versions and setup options](https://github.com/instafy-dev/ar-skill-pack/blob/v0.6.0/README.md#editable-blender-models).
 
 ## Pinning
 
@@ -75,6 +123,10 @@ alone and saved like other work. Each `SKILL.md` also carries a marker line with
 of the file, so an unchanged copy is upgraded with its pack in a folder without git too. A pack whose scripts need a newer Node.js than the one on the
 runtime's PATH is skipped.
 
+Keep the guide small enough for the runtime's note and integrity marker. The runtime skips
+both space files if the resulting `SKILL.md` exceeds 12,000 bytes. Keep detailed examples
+and references in the pack and point to them from the guide.
+
 Studio's Skills panel lists these packs beside the space's own skills, as "Included with Instafy"
 with their version, although their files are never saved with the space (a cloud space's panel reads
 the saved files). The runtime names them in its registration capabilities (`skillPacks`:
@@ -89,6 +141,27 @@ with its switch.
 
 Importing a pack in full with `/skills import <url>` writes over the runtime's unchanged copy without
 `--overwrite`, and the imported files are saved and then kept by the space.
+
+## Skill suggestions
+
+Studio searches the name, title and summary reported by the machine when a person types in
+**Connect a tool**. An included pack can be used in chat immediately. A pack imported or
+edited in the space takes precedence over the machine's copy.
+
+The runtime also uses local hints to suggest relevant skills for a request. Authors can add
+two optional fields to the frontmatter of an included or imported `SKILL.md`.
+
+```yaml
+routing_keywords: map, travel itinerary, places to stay
+routing_exclusions: [map an array, source map]
+```
+
+A multiword keyword matches a phrase. An exclusion masks just the matching phrase while
+scoring this skill. For example, “map an array” alone gives no map hint, while “map an array
+and show a map of Vienna” keeps the second match. The runtime considers the first 32 exclusion
+entries and accepts phrases of 2 to 12 words after normalization. Older runtimes ignore the
+new field. These hints guide the model. They never run a command, authorize an action or
+prevent an explicit `/skills start`.
 
 ## Commands on PATH
 
@@ -180,6 +253,26 @@ workspace, so nothing in it is ever saved or published, and it is kept across tu
 caches, rate-limit holds and service health there, not in HOME or TMPDIR, which an isolated worker gets
 fresh every turn. An isolated worker may write the folder only when the runtime names it in the job's
 request, never when the job's environment does. A folder that cannot be created leaves the variable unset.
+
+When a preview restarts, the runtime prepares the same project cache for its site command.
+The folder may be empty on a new machine. Keep manifests and lockfiles in the space so
+the skill can rebuild its dependencies.
+
+## Returning to a skill's page
+
+When a chat can edit files, its page list identifies the folder and the chat that created
+each page. Another chat's page stays read-only even if the person turns off the skill.
+When several pages match, check which one the person means before changing anything.
+
+The list can point directly to the enabled guide for a page. For a bundled command, its
+name must belong to one pack and the guide must match that pack's current managed copy.
+For an imported skill, start the preview in its own folder and invoke a script directly
+from the skill folder. For example, from `sites/demo` the recorded server can start with
+`node ../../.agents/skills/my-builder/view.mjs`. Both files must exist. A disabled or
+conflicting guide is omitted.
+
+The saved record only identifies the program and first argument. Check the current
+preview before starting another. Use the actual preview's permissions for edits.
 
 ## Activity labels
 

@@ -430,6 +430,71 @@ for (const width of [320, 390]) for (const theme of ["light", "dark"]) for (cons
   });
 }
 
+for (const expanded of [false, true]) {
+  test(`landscape composer keeps the typed line visible in 29px of usable space (${expanded ? "expanded" : "inline"})`, async ({ page }) => {
+    const { cdp, errors } = await openFixture(page, { width: 812, count: 0 });
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+    await page.setViewportSize({ width: 812, height: 311 });
+    const input = editor(page);
+    const header = page.locator("main > header");
+    await input.focus();
+    await page.keyboard.insertText("First line");
+    await input.press("Shift+Enter");
+    await page.keyboard.insertText("Keep this");
+    await expect(input).toContainText("Keep this");
+    if (expanded) {
+      await page.evaluate(() => { document.documentElement.style.fontSize = "32px"; });
+      await page.getByTestId("composer-action-menu-trigger").click();
+      await page.getByRole("button", { name: "Expand draft", exact: true }).click();
+      await expect(input).toBeFocused();
+    }
+    // Mirror the workspace's keyboard flag while Safari keeps the layout
+    // viewport full size. The fixture has a header and an open Browser tab.
+    await page.evaluate(topInset => {
+      const workspace = document.querySelector("main")!;
+      const height = 29 + topInset;
+      workspace.style.setProperty("--instafy-safe-area-inset-top", `${topInset}px`);
+      workspace.dataset.shortKeyboard = "true";
+      workspace.style.height = `${height}px`;
+      workspace.style.setProperty("--studio-vh", `${height}px`);
+      Object.defineProperty(visualViewport!, "height", { configurable: true, value: height });
+      visualViewport!.dispatchEvent(new Event("resize"));
+    }, expanded ? 20 : 0);
+    await expect(header).toBeHidden();
+    await page.keyboard.insertText("3");
+    await expect(input).toContainText("Keep this3");
+    await expect.poll(() => input.evaluate(node => {
+      const text = node.querySelectorAll("[data-lexical-text]");
+      const range = document.createRange();
+      range.selectNodeContents(text[text.length - 1]);
+      const line = range.getBoundingClientRect();
+      const form = node.closest("form")!.getBoundingClientRect();
+      return line.height > 0 && form.top >= visualViewport!.height - 29 && line.top >= form.top &&
+        line.bottom <= Math.min(visualViewport!.height, form.bottom) &&
+        node.contains(document.elementFromPoint(line.left + 1, line.top + line.height / 2));
+    })).toBe(true);
+    await expect(input).toBeFocused();
+    const action = expanded ? page.getByRole("button", { name: "Collapse draft" }) : page.getByTestId("conversation-subtab-browser");
+    await action.focus();
+    await expect(action).toBeFocused();
+    await expect(header).toBeHidden();
+    await page.evaluate(() => {
+      const workspace = document.querySelector("main")!;
+      delete workspace.dataset.shortKeyboard;
+      workspace.style.removeProperty("height");
+      workspace.style.removeProperty("--studio-vh");
+      workspace.style.removeProperty("--instafy-safe-area-inset-top");
+      Reflect.deleteProperty(visualViewport!, "height");
+      visualViewport!.dispatchEvent(new Event("resize"));
+    });
+    await expect(header).toBeVisible();
+    await expect.poll(() => input.evaluate(node => node.clientHeight)).toBeGreaterThanOrEqual(20);
+    await expect(input).toContainText("First line");
+    await expect(input).toContainText("Keep this3");
+    expect(errors).toEqual([]);
+  });
+}
+
 for (const fontSize of [24, 32]) for (const theme of ["light", "dark"]) {
   test(`short composer keeps enlarged fields and view controls reachable with ${fontSize}px root text in ${theme}`, async ({ page }) => {
     const draft = "Keep this draft when the keyboard opens";
@@ -786,3 +851,24 @@ for (const width of [390, 1280]) {
     expect(errors).toEqual([]);
   });
 }
+
+test("sending a queued message leaves an identical draft alone, but sending its edit clears the editor", async ({ page }) => {
+  const { errors } = await openFixture(page, { width: 390 });
+  const first = "Compare the pricing and export options on the websites we opened.";
+  await editor(page).click();
+  await page.keyboard.insertText(first);
+  await trigger(page).click();
+  await page.getByTestId("chat-send-queue-send-now").first().click();
+  await expect(page.getByTestId("sent-messages")).toContainText(first);
+  await expect(editor(page)).toHaveText(first);
+  await editor(page).click();
+  await editor(page).press("ControlOrMeta+A");
+  await editor(page).press("Backspace");
+  await trigger(page).click();
+  await page.getByTestId("chat-send-queue-steer").first().click();
+  await expect(editor(page)).toContainText("Then check keyboard accessibility");
+  await page.getByRole("button", { name: "Send now", exact: true }).click();
+  await expect(page.getByTestId("sent-messages")).toContainText("Then check keyboard accessibility");
+  await expect(editor(page)).toHaveText("");
+  expect(errors).toEqual([]);
+});

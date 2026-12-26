@@ -1,5 +1,5 @@
 import { Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
-import { CubeScan, Download, MoreHoriz, Refresh } from "iconoir-react";
+import { CubeScan, Download, MoreHoriz, Refresh, Xmark } from "iconoir-react";
 import { ModelViewButton } from "./ModelViewButton";
 import { Button } from "../components/Button";
 import { Input } from "../components/Input";
@@ -128,14 +128,14 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPic
   }, [percent, yaw, scene, calibrate]);
 
   return <>
-    <div className={`relative overflow-hidden bg-slate-100 ${savedModel ? "min-h-64 flex-1" : "h-[min(42dvh,26rem)] min-h-64 rounded-xl"}`}>
+    <div className={`relative overflow-hidden bg-slate-100 ${savedModel ? "saved-model-stage min-h-64 flex-1" : "h-[min(42dvh,26rem)] min-h-64 rounded-xl"}`}>
       <canvas className="absolute inset-0 block h-full w-full touch-none cursor-grab active:cursor-grabbing"
         aria-label="3D model" aria-describedby={hintId} ref={canvas} />
       {failed ? <p className="absolute inset-x-4 top-1/2 mr-14 text-slate-700" role="alert">3D preview requires WebGL 2.</p> :
         <span className="pointer-events-none absolute bottom-3 left-3 max-w-[calc(100%-5rem)] rounded-full bg-white/90 px-3 py-1.5 text-xs tabular-nums text-slate-700 shadow-sm">
           {dimensions} mm
         </span>}
-      {pickable && <div className="absolute left-3 top-3 max-w-[calc(100%-5rem)]">
+      {pickable && <div className="absolute left-3 top-3 flex max-w-[calc(100%-5rem)] items-center gap-1.5">
         <Select native size="sm" radius="full" fullWidth={false}
           className="max-w-full" selectClassName="truncate shadow-sm" aria-label="Model part" aria-describedby={updateStatus ? undefined : hintId}
           value={partIndex ?? prompt ?? ""} disabled={busy}
@@ -148,6 +148,10 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPic
           {(!required || partIndex !== null) && <option value="">{required ? "Clear selection" : "Whole model"}</option>}
           {scene.parts.choices.map(part => <option key={part.nodeIndex} value={part.nodeIndex}>{part.label}</option>)}
         </Select>
+        {partIndex !== null && !prompt && <ModelViewButton label="Clear selected part"
+          isDisabled={busy} onPress={() => onPick?.(null)}>
+          <Xmark aria-hidden="true" />
+        </ModelViewButton>}
       </div>}
       <div role="group" aria-label="Model tools" className="absolute right-3 top-3 flex flex-col gap-2.5">
         <ModelViewButton label="Reset view" isDisabled={busy || failed} onPress={() => view.current?.reset()}>
@@ -176,7 +180,7 @@ function ModelEditor({ scene, edit, onEdit, busy, selectedPart, partFocus, onPic
         : <>{pickable && !failed && pickHint}Drag to orbit. Pinch or scroll to zoom.</>}
     </div>
     {updateStatus && <div className="px-3 py-2 text-xs">{updateStatus}</div>}
-    <div id={optionsId} hidden={!optionsOpen}>
+    <div id={optionsId} className="model-options" hidden={!optionsOpen}>
       <div className={`mx-auto flex max-w-xl flex-col gap-3 ${savedModel ? "p-4" : ""}`}>
         <Input size="sm" aria-label="Model note" placeholder="Add a note to this copy" value={edit.note}
           maxLength={240} disabled={busy} onChange={event => onEdit({ ...edit, note: event.target.value })} />
@@ -231,12 +235,23 @@ export default function ARWorkspace({
   const [edit, setEdit] = useState(initialEdit);
   const [busy, setBusy] = useState(Boolean(source));
   const [saved, setSaved] = useState<string | { localPath: string }>("");
-  const savedPath = typeof saved === "string" ? saved : "";
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
+  const viewport = useRef<HTMLDivElement>(null);
+  const saveResult = useRef<HTMLDivElement>(null);
   const format = source?.format;
   const url = source?.url;
   const lifetime = useRef<AbortController | null>(null);
+
+  useLayoutEffect(() => {
+    const pane = viewport.current;
+    if (!saved || !pane || !saveResult.current) return;
+    // Reveal the result once, without scrolling the surrounding chat or skipping the start of a long path.
+    const frame = pane.getBoundingClientRect();
+    const result = saveResult.current.getBoundingClientRect();
+    const overflow = Math.min(result.bottom - frame.bottom, result.top - frame.top);
+    if (overflow > 0) pane.scrollTop += Math.ceil(overflow);
+  }, [saved]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -381,7 +396,7 @@ export default function ARWorkspace({
     isDisabled={busy || typeof saved !== "string"} onPress={() => void run(() => save(modelCopy(asset, edit)), saveError)}>
     {originalOnly ? "Save USDZ copy" : "Save copy"}
   </Button>;
-  return <div className="h-full overflow-y-auto overscroll-contain text-sm text-slate-700 dark:text-slate-200">
+  return <div ref={viewport} className="h-full overflow-y-auto overscroll-contain text-sm text-slate-700 dark:text-slate-200">
     <div className={savedModel ? "flex min-h-full flex-col [&>p]:px-3 [&>p]:py-2" : "mx-auto flex max-w-3xl flex-col gap-3 p-4"}>
       {!source && !asset && photos && ScanWorkspace && (
         <Suspense fallback={<LoadingStatus>Loading scanner…</LoadingStatus>}>
@@ -475,14 +490,17 @@ export default function ARWorkspace({
       </>}
       {!asset?.scene && !status.preview && (!photos || asset) && <p>AR placement requires a supported phone running the Instafy app.</p>}
       {busy && <LoadingStatus>Working…</LoadingStatus>}
-      {savedPath && <p className="break-all" role="status">Saved {savedPath}</p>}
-      {typeof saved !== "string" && <p className="break-all" role="alert">
-        Saved {saved.localPath} on the desktop. Sync failed. Check Files before making another copy.
-      </p>}
-      {savedPath && onUseSavedCopy && !originalOnly && modelFormat(savedPath) &&
-        <Button size="sm" variant="primary" isDisabled={busy} onPress={() => onUseSavedCopy(savedPath)}>
-          Use saved copy in chat
-        </Button>}
+      {saved && <div ref={saveResult} className={savedModel ? "flex flex-col [&>p]:px-3 [&>p]:py-2" : "flex flex-col gap-3"}>
+        {typeof saved === "string" ? <>
+          <p className="break-all" role="status">Saved {saved}</p>
+          {onUseSavedCopy && !originalOnly && modelFormat(saved) &&
+            <Button size="sm" variant="primary" isDisabled={busy} onPress={() => onUseSavedCopy(saved)}>
+              Use saved copy in chat
+            </Button>}
+        </> : <p className="break-all" role="alert">
+          Saved {saved.localPath} on the desktop. Couldn't confirm sync. Check Files and History before making another copy.
+        </p>}
+      </div>}
       {error && <p role="alert" className="text-rose-700 dark:text-rose-300">{error}</p>}
       {source && !asset?.scene && (asset || error) && fileDetails}
       {source && !asset && error && (

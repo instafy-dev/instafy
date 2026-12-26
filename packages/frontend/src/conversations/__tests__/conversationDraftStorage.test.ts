@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { Capacitor } from "@capacitor/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createInitialConversation, type ConversationsState } from "../conversationState";
+import { conversationsReducer, createInitialConversation, type ConversationsState } from "../conversationState";
 import { restoreConversationDrafts, saveConversationDrafts } from "../conversationDraftStorage";
 
 function state(projectKey = "space-a"): ConversationsState {
@@ -107,6 +107,57 @@ describe("conversation draft reloads", () => {
     const merged = restoreConversationDrafts("user-a", loaded);
     expect(merged.conversations[1]).toMatchObject({ draft: "Next message", title: "Shopping" });
     expect(merged.conversations[1].remoteSummaryPending).toBeUndefined();
+  });
+
+  it("keeps a private chat's draft private when only its address is known", () => {
+    const controllerId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const original = state();
+    original.conversations = [{ ...createInitialConversation({ localId: "saved-chat", controllerId }),
+      draft: "Between us", title: "Salaries", visibility: "private" }];
+    saveConversationDrafts("user-a", original);
+    // A reload: the address gives the chat's ID, and nothing else of it.
+    const reloaded = state();
+    reloaded.conversations = [{ ...createInitialConversation({ localId: "saved-chat", controllerId }), remoteSummaryPending: true }];
+    expect(restoreConversationDrafts("user-a", reloaded).conversations).toEqual([
+      expect.objectContaining({ controllerId, draft: "Between us", title: "Salaries", visibility: "private", remoteSummaryPending: true }),
+    ]);
+  });
+
+  it("remembers which chat a draft was left by, until its address links it again", () => {
+    const controllerId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const original = conversationsReducer(
+      { ...state(), conversations: [{ ...createInitialConversation({ localId: "new-chat", controllerId }), draft: "Between us" }] },
+      { type: "SET_CONTROLLER", id: "new-chat", controllerId: null },
+    );
+    saveConversationDrafts("user-a", original);
+    expect(restoreConversationDrafts("user-a", state()).conversations[0])
+      .toMatchObject({ controllerId: null, unavailableControllerId: controllerId, draft: "Between us" });
+
+    const linked = state();
+    linked.conversations = [{ ...createInitialConversation({ localId: "new-chat", controllerId }), remoteSummaryPending: true }];
+    const restored = restoreConversationDrafts("user-a", linked).conversations[0];
+    expect(restored).toMatchObject({ controllerId, draft: "Between us" });
+    expect(restored.unavailableControllerId).toBeUndefined();
+  });
+
+  it.each([true, false])("keeps a private draft separate when a link reuses its local ID (lost: %s)", (lost) => {
+    const original = state();
+    const id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    Object.assign(original.conversations[0], { controllerId: id, visibility: "private", draft: "Between us" });
+    saveConversationDrafts("user-a", lost
+      ? conversationsReducer(original, { type: "SET_CONTROLLER", id: original.conversations[0].localId, controllerId: null })
+      : original);
+
+    const opened = state();
+    const other = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+    Object.assign(opened.conversations[0], { controllerId: other, remoteSummaryPending: true });
+    const restored = restoreConversationDrafts("user-a", opened);
+    expect(restored.conversations[0]).toEqual(opened.conversations[0]);
+    expect(restored.conversations[1]).toMatchObject({
+      draft: "Between us", visibility: "private", controllerId: lost ? null : id,
+    });
+    expect(restored.conversations[1].localId).not.toBe(opened.activeId);
+    if (lost) expect(restored.conversations[1].unavailableControllerId).toBe(id);
   });
 
   it("isolates accounts and spaces, and removes a sent or cleared draft", () => {

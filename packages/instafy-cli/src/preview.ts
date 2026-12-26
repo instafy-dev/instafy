@@ -87,6 +87,8 @@ export type PreviewOpenOptions = {
   procRoot?: string;
   // One short line of facts for the card (`--summary`), e.g. "Trip · 3 days · 14 places".
   summary?: string;
+  // `--shared-location` advertises support for group sharing on the card. It grants no permissions.
+  sharedLocation?: boolean;
   // `--no-thumbnail` (false): no picture on the card. `thumbnailFile`: a picture a skill made itself.
   thumbnail?: boolean;
   thumbnailFile?: string;
@@ -910,7 +912,26 @@ export function parseExplicitServeCommand(raw: string): string[] {
 }
 
 /** How Instafy's page server serves a page's folder for its card, on this machine only (`instafy bind card` runs the same). */
-const PAGE_SERVE_COMMAND = `instafy bind serve . --port ${PORT_PLACEHOLDER} --preview`;
+const PAGE_SERVE_ARGV = ["instafy", "bind", "serve", ".", "--port", PORT_PLACEHOLDER, "--preview"];
+const PAGE_SERVE_COMMAND = PAGE_SERVE_ARGV.join(" ");
+
+function packagedBindBin(bin: string): boolean {
+  return path.posix.isAbsolute(bin) && path.posix.normalize(bin) === bin &&
+    (bin.endsWith("/dist/bind/bin/instafy-bind.mjs") || bin.endsWith("/packages/instafy-bind/bin/instafy-bind.mjs"));
+}
+
+/**
+ * Where `serve` goes for the command named in a compact page record. A port opened by hand records the listening
+ * child, not its launcher: `instafy bind` starts Node with the bundled or monorepo bin (bind.ts). The workspace may
+ * have moved since the record was made, so match those layouts, never a Node script by its basename alone.
+ */
+function bindServeIndex(server: string[]): number | null {
+  const [name, first] = server;
+  if (server.length !== 2 || !first) return null;
+  if (name === "instafy" && first === "bind") return 2;
+  if ((name === "instafy-bind" || name === "instafy-bind.mjs") && first === "serve") return 1;
+  return name === "node" && packagedBindBin(first) ? 2 : null;
+}
 
 const isDirectory = (dir: string) => fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory() === true;
 
@@ -987,9 +1008,9 @@ export function pageServeCommand(params: { projectId: string | null; cwd?: strin
   if (!root || !folder || top !== "sites" || !name || deeper.length > 0) return null;
   const isFile = (file: string) => fs.statSync(path.join(dir, file), { throwIfNoEntry: false })?.isFile() === true;
   if (!isFile("index.html") || fs.existsSync(path.join(dir, "package.json"))) return null;
-  const start = { argv: parseExplicitServeCommand(PAGE_SERVE_COMMAND), cwd: folder };
+  const start = { argv: PAGE_SERVE_ARGV, cwd: folder };
   const recorded = recordedServer(root, folder);
-  if (recorded && !sameArgv(recorded, serverOf(start.argv))) return null;
+  if (recorded && bindServeIndex(recorded) === null) return null;
   const startedAnotherWay = (entry: PreviewStateEntry) =>
     entry.projectId === params.projectId && entry.start?.cwd === folder && !sameStart(entry.start, start);
   return readStateFile().previews.some(startedAnotherWay) ? null : PAGE_SERVE_COMMAND;
@@ -1140,9 +1161,25 @@ function sameArgv(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((arg, index) => arg === b[index]);
 }
 
+/** Only default --start accepts another launcher for Bind. Its entire serve command, including the port, must match. */
+function sameServeCommand(actual: string[], start: string[], port?: number): boolean {
+  const expected = port === undefined ? start : withPort(start, port);
+  if (sameArgv(actual, expected)) return true;
+  if (!sameArgv(start, PAGE_SERVE_ARGV) || !actual.every((word) => typeof word === "string")) return false;
+  const server = serverOf(actual);
+  if (server[0] === "instafy-bind.mjs" && actual[0] !== server[0] && !packagedBindBin(actual[0]!)) return false;
+  const at = bindServeIndex(server);
+  return at !== null && sameArgv(actual.slice(at), expected.slice(2));
+}
+
 /** Whether two start commands are the same site's: the same command (as given, `{port}` left in) from the same directory. */
 function sameStart(a: PreviewServe | undefined, b: PreviewServe): boolean {
-  return Boolean(a && Array.isArray(a.argv) && a.cwd === b.cwd && sameArgv(a.argv, b.argv));
+  return Boolean(a && Array.isArray(a.argv) && a.cwd === b.cwd && sameServeCommand(a.argv, b.argv));
+}
+
+/** A wake or --port-only entry without the original start command. siteOnPort must verify the live command. */
+function pagePortCandidate(entry: PreviewStateEntry, start: PreviewServe): boolean {
+  return entry.start === undefined && entry.siteDir === start.cwd;
 }
 
 /**
@@ -1183,11 +1220,51 @@ function startedSiteRuns(entry: Pick<PreviewStateEntry, "startedPid" | "startedC
 }
 
 /**
+ * Pack launchers exec Node, so /proc no longer names the command the next turn will run.
+ * Require its exact installed entry and the generated launcher first on PATH in the site's
+ * directory. Never run a command to identify it or rewrite the saved restart command.
+ */
+function packListenerMatches(listening: ListeningProcess, expected: string[]): boolean {
+  const [runner, script, ...args] = listening.argv;
+  const [command, ...wanted] = expected;
+  if (runner !== "node" || !script || !command || !/^[a-z][a-z0-9-]{1,31}$/.test(command) || !sameArgv(args, wanted)) return false;
+  const root = process.env.INSTAFY_SKILL_PACKS_DIR?.trim() || "/opt/instafy/skill-packs";
+  if (!path.isAbsolute(root) || !path.isAbsolute(script) || path.normalize(script) !== script) return false;
+  const [name, ...parts] = path.relative(root, script).split(path.sep);
+  if (!name || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(name) || !parts.length || /['\r\n]/.test(script)) return false;
+  try {
+    const dir = path.join(root, name);
+    if (!fs.lstatSync(dir).isDirectory() || !fs.lstatSync(script).isFile() || fs.realpathSync(script) !== script) return false;
+    const manifest = path.join(dir, ".instafy-pack.json");
+    const info = fs.lstatSync(manifest);
+    if (!info.isFile() || info.size > 8 * 1024 * 1024) return false;
+    const pack = JSON.parse(fs.readFileSync(manifest, "utf8"));
+    if (pack.schema !== 1 || pack.name !== name || pack.bin?.[command] !== parts.join("/")) return false;
+    if (typeof pack.version !== "string" || !/^[\w.+-]+$/.test(pack.version)) return false;
+    const shim = `#!/bin/sh\n# instafy:managed-pack-bin ${name} ${pack.version}\nexec node '${script}' "$@"\n`;
+    for (const entry of (process.env.PATH ?? "/usr/bin:/bin").split(path.delimiter)) {
+      const file = path.resolve(listening.cwd, entry, command);
+      try {
+        fs.accessSync(file, fs.constants.X_OK);
+      } catch {
+        continue;
+      }
+      const stat = fs.lstatSync(file);
+      if (stat.isDirectory()) continue;
+      return stat.isFile() && stat.size === Buffer.byteLength(shim) && fs.readFileSync(file, "utf8") === shim;
+    }
+  } catch {
+    // Missing or changed pack. The listening process is not enough to prove a match.
+  }
+  return false;
+}
+
+/**
  * What holds `port`, as `--start` sees it: nothing; this same site (a preview of this space records this start command
  * on the port and the site it started still runs, or the process listening there runs exactly this command from this
- * directory of this space's workspace); or another site. One machine can run several spaces as one user (a desktop
- * runtime), so they share the CLI's state and its ports: another space's site is never this one, whatever its command
- * and the name of its folder.
+ * directory of this space's workspace); a different command in this directory; or another site. One machine can
+ * run several spaces as one user (a desktop runtime), so they share the CLI's state and its ports: another space's
+ * site is never this one, whatever its command and the name of its folder.
  */
 async function siteOnPort(params: {
   port: number;
@@ -1196,7 +1273,7 @@ async function siteOnPort(params: {
   projectId: string;
   previews: PreviewStateEntry[];
   procRoot?: string;
-}): Promise<"none" | "same" | "other"> {
+}): Promise<"none" | "same" | "different-command" | "other"> {
   const { port, start, root, projectId, previews, procRoot } = params;
   if (await portIsFree(port)) return "none";
   if (
@@ -1207,8 +1284,9 @@ async function siteOnPort(params: {
     return "same";
   }
   const listening = detectListeningProcess(port, procRoot);
-  if (listening && workspaceRelativeDir(root, listening.cwd) === start.cwd && sameArgv(listening.argv, withPort(start.argv, port))) {
-    return "same";
+  if (listening && workspaceRelativeDir(root, listening.cwd) === start.cwd) {
+    return sameServeCommand(listening.argv, start.argv, port) || packListenerMatches(listening, withPort(start.argv, port))
+      ? "same" : "different-command";
   }
   return "other";
 }
@@ -1232,6 +1310,7 @@ function portTakenError(port: number, previews: PreviewStateEntry[], projectId: 
  */
 async function startOrFindSite(params: {
   explicitPort: number | null;
+  defaultPage: boolean;
   start: PreviewServe;
   root: string;
   projectId: string;
@@ -1239,7 +1318,7 @@ async function startOrFindSite(params: {
   sitePath: string;
   timeoutMs?: number;
   procRoot?: string;
-  openPorts: () => Promise<Map<number, string>>;
+  openPorts: () => ReturnType<typeof openPreviewPorts>;
   log: (message: string) => void;
 }): Promise<SiteStart> {
   const { explicitPort, start, root, projectId, title, sitePath, procRoot, log } = params;
@@ -1256,26 +1335,57 @@ async function startOrFindSite(params: {
   if (explicitPort !== null) {
     const found = await onPort(explicitPort);
     if (found === "same") return { port: explicitPort, start, started: null };
-    if (found === "other") throw portTakenError(explicitPort, previews, projectId);
+    if (found !== "none") throw portTakenError(explicitPort, previews, projectId);
     return launch(explicitPort);
   }
 
   const tried = new Set<number>();
-  // This same site, started before: its port again, so it keeps its preview and its card.
-  const known = previews.find((entry) => entry.projectId === projectId && sameStart(entry.start, start));
-  if (known) {
-    tried.add(known.localPort);
-    const found = await onPort(known.localPort);
-    if (found === "same") return { port: known.localPort, start, started: null };
-    if (found === "none") return launch(known.localPort);
+  const allowed = (port: number) => {
+    try {
+      return typeof port === "number" && parsePreviewPort(port) === port;
+    } catch {
+      return false;
+    }
+  };
+  // A wake or --port without --start can have a folder but no start command. Prefer a verified live match over
+  // restarting a stopped page or refusing a different listener. Never start a second server by default.
+  let restart: number | undefined;
+  let conflict: number | undefined;
+  for (const entry of previews) {
+    if (entry.projectId !== projectId) continue;
+    const known = sameStart(entry.start, start);
+    const port = entry.localPort;
+    if ((!known && !pagePortCandidate(entry, start)) || tried.has(port) || !allowed(port)) continue;
+    tried.add(port);
+    const found = await onPort(port);
+    if (found === "same") return { port, start, started: null };
+    if (found === "none" && known) {
+      if (!params.defaultPage) return launch(port);
+      restart ??= port;
+    }
+    if (params.defaultPage && found === "different-command") conflict ??= port;
   }
+  if (conflict !== undefined) {
+    throw new PreviewCommandError(
+      `A different command already serves this folder on port ${conflict}. Reopen it with --port ${conflict} without --start, or give --serve-cmd for a separate server.`,
+      PREVIEW_EXIT_PORT_NOT_ALLOWED,
+    );
+  }
+  if (restart !== undefined) return launch(restart);
   const reserved = reservedPreviewPorts();
   // Every port another site has a preview on here: any other start command of this space, and any site of another.
   const held = new Set(
     previews.filter((entry) => entry.projectId !== projectId || !sameStart(entry.start, start)).map((entry) => entry.localPort),
   );
+  // A fresh session may have no local record. Check the controller's existing card before taking a
+  // free port: the preferred port might have been busy when the site first started.
   for (const [port, holder] of await params.openPorts()) {
-    if (holder !== title) held.add(port);
+    if (holder.title !== title || holder.path !== sitePath) {
+      held.add(port);
+      continue;
+    }
+    if (held.has(port) || reserved.has(port) || tried.has(port) || !allowed(port)) continue;
+    if ((await onPort(port)) === "same") return { port, start, started: null };
   }
   const first = preferredSitePort(start);
   for (let index = 0; index < AUTO_PORT_TRIES; index += 1) {
@@ -1327,15 +1437,18 @@ function siteRecordFor(
   previews: PreviewStateEntry[],
   port: number,
   projectId: string,
+  procRoot?: string,
 ): Pick<PreviewStateEntry, "start" | "startedPid" | "startedCommand"> {
   if (site?.started) {
     return { start: site.start, startedPid: site.started.pid, ...(site.started.command ? { startedCommand: site.started.command } : {}) };
   }
-  const earlier = previews.find(
-    (entry) =>
-      entry.projectId === projectId && entry.localPort === port && (!site || sameStart(entry.start, site.start)) && startedSiteRuns(entry),
-  );
-  if (earlier) return { start: earlier.start, startedPid: earlier.startedPid, startedCommand: earlier.startedCommand };
+  const earlier = previews.find((entry) => {
+    if (entry.projectId !== projectId || entry.localPort !== port || !startedSiteRuns(entry)) return false;
+    if (!site || sameStart(entry.start, site.start)) return true;
+    // A wake can record the process without the launch template. Keep close rights only for that same listener.
+    return pagePortCandidate(entry, site.start) && detectListeningProcess(port, procRoot)?.pid === entry.startedPid;
+  });
+  if (earlier) return { start: earlier.start ?? site?.start, startedPid: earlier.startedPid, startedCommand: earlier.startedCommand };
   return site ? { start: site.start } : {};
 }
 
@@ -1360,7 +1473,9 @@ function cardOfThisSite(params: {
       preview.projectId === projectId && preview.localPort === port && preview.path === sitePath && preview.title === heldBy,
   );
   if (!entry) return null;
-  const same = site ? sameStart(entry.start, site.start) : !!serve && entry.siteDir === serve.cwd;
+  const same = site
+    ? sameStart(entry.start, site.start) || (!site.started && pagePortCandidate(entry, site.start))
+    : !!serve && entry.siteDir === serve.cwd;
   return same ? entry.title : null;
 }
 
@@ -1378,13 +1493,13 @@ function cardConversation(auth: ResolvedTunnelToken, conversationId: string | un
   return conversationId;
 }
 
-/** This space's open previews on this machine, by port, with their titles. Empty when the server does not say. */
+/** This space's open previews on this machine, by port, with their titles and paths. Empty when the server does not say. */
 async function openPreviewPorts(params: {
   controllerUrl: string;
   auth: ResolvedTunnelToken;
   projectId: string;
-}): Promise<Map<number, string>> {
-  const ports = new Map<number, string>();
+}): Promise<Map<number, { title: string; path: string }>> {
+  const ports = new Map<number, { title: string; path: string }>();
   let rows: unknown[] = [];
   try {
     const listed = await controllerRequest({
@@ -1409,7 +1524,7 @@ async function openPreviewPorts(params: {
     const onRuntime = stringField(record, "runtimeId");
     if (runtimeId && onRuntime && onRuntime !== runtimeId) continue;
     const port = numberField(record, "port");
-    if (port) ports.set(port, stringField(record, "title") ?? "");
+    if (port) ports.set(port, { title: stringField(record, "title") ?? "", path: stringField(record, "path") ?? "/" });
   }
   return ports;
 }
@@ -1462,6 +1577,7 @@ async function createAndStartClient(params: {
       path: sitePath,
       title,
       ...(opts.summary ? { summary: opts.summary } : {}),
+      ...(opts.sharedLocation ? { sharedLocation: true } : {}),
       metadata: { source: "instafy-cli" },
       ...(serve ? { serve } : {}),
       ...(page ? { pageFolder: page.age } : {}),
@@ -1485,7 +1601,7 @@ async function createAndStartClient(params: {
   const state = readStateFile();
   const current = state.previews.find((preview) => preview.previewId === previewId) ?? null;
   // Read before an older entry on this port is forgotten below: the site's record moves to this preview.
-  const siteRecord = siteRecordFor(site, state.previews, port, projectId);
+  const siteRecord = siteRecordFor(site, state.previews, port, projectId, opts.procRoot);
 
   // From here on the server holds a preview. Any failure before the client runs closes it again,
   // so no grant or card is left without a tunnel behind it.
@@ -1640,6 +1756,7 @@ export async function previewOpen(opts: PreviewOpenOptions): Promise<PreviewOpen
     const site = start
       ? await startOrFindSite({
           explicitPort,
+          defaultPage: !opts.serveCmd?.trim(),
           start,
           root: resolveWorkspaceRoot(process.env, projectId)!,
           projectId,

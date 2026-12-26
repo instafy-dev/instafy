@@ -110,6 +110,19 @@ from a message can also be expanded in place. Your instructions stay visible. A
 source button opens the original message when available. These shortcuts affect
 only the display. They never shorten what you send.
 
+**Explain more** and **Summarize selection**, in the menu of selected text, ask the agent whose
+words you selected. If you can't use that agent, they ask the one you are talking to, or Octo when
+you are talking to none. For a person's words they ask the agent you are talking to. In a chat with
+teammates the message names the agent, so that it answers. **Reply to selection** puts the quote in
+the message box for you to go on. Where your reply wouldn't reach the agent whose words you quote,
+and it alone, that agent's name stands after the quote. Take the name out to write to the chat
+instead.
+
+The agent you are talking to is the one your last message in the chat named, or went on with. In a
+chat of your own that holds after a reload and on your other devices too, unless the chat's agents
+have changed meanwhile. In a chat with teammates a message that names nobody is for everyone again
+after a reload.
+
 Open an inline chat link to see that conversation. On a narrow chat, a count such as
 **+2** reveals the remaining links in a group. Use **View changes** next to code, or **More change actions → View technical changes**
 on a saved artifact, to inspect a diff without starting a review.
@@ -141,9 +154,10 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
 
 | Turn | Line |
 |---|---|
-| While Studio checks and sends a message | `Sending…` appears in the sending chat. After you press Enter or click Send on an ordinary text message, you can start the next draft while Studio checks who should reply and whether the workspace is ready. A reply from the matching run can confirm delivery even if the request stalls. If the connection drops or the 30-second deadline expires, it checks recent messages for the same sender, chat, text, client message ID and run. An unconfirmed text message returns to the composer or waits in **Next draft** if you started typing again. Check the chat before sending again. Studio never retries an unconfirmed send automatically. |
+| While Studio checks and sends a message | `Sending…` appears in the sending chat. After you press Enter or click Send on an ordinary text message, you can start the next draft while Studio checks who should reply and whether the workspace is ready. A reply from the matching run can confirm delivery even if the request stalls. If the connection drops or the 30-second deadline expires, it checks recent messages for the same sender, chat, text, client message ID and run. A stored message that started no agent, as one for teammates can, has no run and counts too. An unconfirmed text message returns to the composer or waits in **Next draft** if you started typing again. Check the chat before sending again. Studio never sends such a message again by itself. Only one that [waits on this device](Product.md#delivery-actions) goes out again by itself, under the same client message ID. |
 | From acceptance until the first step | `Thinking…` while the turn waits for its lease or the first model step, including internal retries. A stopped workspace shows `Starting workspace…` until the model begins (`resolveWorkspaceStarting`, `resolveTurnRuntimeReady`). After five seconds queued behind another chat, the line says `Waiting for another chat's reply to finish…` without identifying the chat (`anotherChatWaitStartsAt`). A group evaluation stays silent until it speaks. |
 | A skill import with `--start` | `Adding skills…` until the import receipt arrives, then `Setting up Writer…` in place of `Thinking…` while that turn runs. The receipt confirms only the import. Running steps and requests for approval take precedence. The Skills panel shows progress and **Open chat** while setup is underway in the active chat. |
+| **Set up again** (`/skills start <name>`) | `Setting up skill…` between steps while that turn runs. Starting an installed skill needs no new import. |
 | Running a labelled step | its running label, for example `Looking up places…` (the newest running step wins; in a chain, its first command that is not quiet) |
 | Running an unlabelled command or tool | `Working…`; a file edit says `Editing files…` |
 | A runtime status is the newest thing | `Saving your changes…`, `Trying again…` (the runtime sending the turn's request again), until anything newer arrives. A retry for evidence the answer lacked (a look the routing step asked for), or after a browser card that was refused before it was posted, reads `Working…`, since nothing failed that the person saw. A dropped stream that Codex sends again by itself leaves no message: the line keeps its step, then says `Thinking…` as after any pause. A step still running from before the turn's save never names the line again; after a retry, it does |
@@ -156,7 +170,7 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
 | A turn asked for Instafy's browser (`request_browser`) | the card, with its button, the site it is for and the reason, only while it needs the person. While Studio opens it by itself, `Opening Instafy's browser…` in its place, with no box. Once the browser opened for it, by Studio or by the person's press, the card leaves the chat, also after a reload: the continuation's one line ("Octo opened Instafy's browser for …", or "Opened Instafy's browser for …" after a press) and the browser turn's own line are the record. A card a newer card followed leaves too |
 | Done, no step but notes, a plan or a thread in Details | a neutral count, so Details opens: `Wrote 2 notes`, `Made a plan, wrote a note`, `Started a thread` (`detailsOnlySummary`; never the notes' own words; reasoning titles alone give no line, and a status the runtime wrote itself, such as a retry, is no note) |
 | Done, nothing of its own after a retry | `Took two tries` (`Took three tries`, …), so Details opens on the first try |
-| Stopped by the person | `Stopped · looked up 9 places`, or `Stopped`, in one row: who stopped it follows the line only when it was someone else (`Sam stopped this`), and the chat's newest stopped turn offers Retry (Continue for a browser hand-back). [Partial replies](Architecture.md#progressive-conversation-replies) remain readable under the line while cached. The controller's notice of the Stop has no row of its own, unless its turn has none (a turn stopped before it showed anything): then that row reads `Stopped` (`synthesizeAgentJobThreadMessages`, `ChatRunStopNotice.tsx`). A turn learns of a Stop within about a second (its next heartbeat), and a step it sent before then has run: an edit it made is kept, and its line names it once, `Stopped · read a page, edited a file`, with the files under it (View changes, Undo; Not saved when the turn never saved them) and a new picture on the card of a site it changed ([A stopped turn's changes](#a-stopped-turns-changes)) |
+| Stopped by the person | `Stopped · looked up 9 places`, or `Stopped`, in one row: who stopped it follows the line only when it was someone else (`Sam stopped this`), and the chat's newest stopped turn offers Retry (Continue for a browser hand-back). [Partial replies](Architecture.md#progressive-conversation-replies) remain readable under the line while cached. The controller's notice of the Stop has no row of its own, unless its turn has none (a turn stopped before it showed anything): then that row reads `Stopped`, or `Stopped @claude` in a chat that names its speakers, since it has no header to say whose turn it was (`synthesizeAgentJobThreadMessages`, `ChatRunStopNotice.tsx`). A turn learns of a Stop within about a second (its next heartbeat), and a step it sent before then has run: an edit it made is kept, and its line names it once, `Stopped · read a page, edited a file`, with the files under it (View changes, Undo; Not saved when the turn never saved them) and a new picture on the card of a site it changed ([A stopped turn's changes](#a-stopped-turns-changes)) |
 | No news for 45 seconds while not in flight | `Status unavailable` |
 
 - While the turn runs, the line changes only to a label that has lasted: each one it shows stays at
@@ -235,7 +249,10 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
   read by `proxyError.ts`), the sentence never names the plumbing. On Instafy AI
   (`aiAccessMode: managed` on the run's final message) it reads "Instafy AI isn't answering right
   now."; on the person's own AI it says what happened ("Your AI connection needs you to sign in
-  again.") and adds "Manage AI" when AI settings can fix it. A Persistent turn that reached
+  again.") and adds "Manage AI" when AI settings can fix it. A sign-in to make again is named for
+  the turn's own person once they have more than one sign-in ("Work needs you to sign in again.",
+  from the failure's `aiSignIn` stamp, while Your AI still lists that connection), so they renew
+  that one and not another. Nobody else reads the name. A Persistent turn that reached
   its cap names the 50 model requests and suggests a fresh message. An
   unclassified failure has a short fallback when the raw error is unsuitable for the chat. The
   raw text behind Details keeps them all (`runFailurePresentation.ts`), except the proxy's own
@@ -260,10 +277,14 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
     your computer…" for the turn's person, "Waiting for {Name}'s computer…" for everyone else,
     and "Waiting for the sender's computer…" when the chat can't tell whose turn it is. While the
     person's Claude plan's limit holds their turns, they read "Waiting for your Claude plan's
-    limit to reset at {time}…", in the reader's own clock. Under the person's own typing row, what
+    limit to reset at {time}…", in the reader's own clock. The typing row says so for as long as
+    the turn waits, hours or days. Under the person's own typing row, what
     makes it run: in Instafy Desktop "Start this space on this computer to run it." with a Start
-    button, or "Set up Claude Code on this computer in Your AI to run it here."; anywhere else
-    "It runs when Instafy Desktop runs this space on your computer."
+    button, or "Set up Claude Code on this computer in Your AI to run it here."; anywhere else,
+    Instafy Desktop on Windows and Linux included, "It runs when Instafy Desktop on your Mac runs
+    this space." With several agents' turns in the chat, the typing row counts them and adds what
+    the queued ones wait for, whatever their AI:
+    "2 queued · Waiting for your computer… · Waiting for @claudy to finish…".
   - Once a computer took it, until its first step, they read "Starting Claude Code on this
     computer…" for its person, "Starting Claude Code on {Name}'s computer…" for everyone else,
     and "Starting Claude Code…" when the chat can't tell whose turn it is.
@@ -290,10 +311,14 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
     "This Claude Code turn can't take more words while it runs. Queue your message instead."
   - A failed turn reads "Claude Code couldn't finish this turn on {Name}'s computer." for everyone
     but its person, who reads the sentence for its code:
-    - `not_signed_in`: "Claude Code isn't signed in on this computer. Open a terminal, run claude
-      and sign in, then send your message again." On a Claude Code newer than the versions
-      Instafy has checked, it adds "If you're signed in, this newer Claude Code may no longer let
-      other apps use your sign-in."
+    - `not_signed_in`: "Claude Code isn't signed in on this computer. In a terminal, run claude and
+      sign in with /login, then send your message again." Away from the computer that ran the turn,
+      it names that computer, or says "the computer running this space". A person with several
+      logins reads which one and where to find its folder: "Claude Code isn't signed in to your
+      “Work” login on this computer. Open Your AI → Connections → Claude Code on this computer →
+      Manage to see this login's folder, sign in to it in a terminal with /login, then send your
+      message again." On a Claude Code newer than the versions Instafy has checked, it adds "If
+      you're signed in, this newer Claude Code may no longer let other apps use your sign-in."
     - `plan_limit`: "Your Claude plan's usage limit was reached, so this turn stopped. Send your
       message again after it resets.", with the reset time when Claude Code's text gives one; the
       moment the runtime adds in UTC ("The limit resets at 2026-11-14 23:03 UTC.") reads in the
@@ -432,9 +457,12 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
 - Cards (secrets, connections, action and preview cards, team plans) stay in the turn's default
   view, under the reply: what the turn says comes first, then what it made or asks for, also for a
   card the turn posted before it was done with its site. While the reply is written, its draft
-  grows in the reply's place, above the cards, in the turn's own row. Large updates appear
-  in smaller steps. The last few words fade in one after another and shimmer through pauses.
-  Returning to a chat shows all text received so far. The saved reply appears immediately.
+  grows in the reply's place, above the cards, in the turn's own row. Batches of text fill in
+  at word boundaries over up to 160 ms, or 384 ms when at least 1,024 characters are
+  waiting. The last few words fade in one after another and shimmer through pauses.
+  Returning to a chat shows all text received so far. The saved reply is immediately
+  available to copy. If it adds several hundred words at once while you follow the bottom,
+  the row opens to its full height over 320 ms. Reading earlier messages skips this motion.
   Reduced motion shows each update in full and keeps the text still. When the runtime asks for
   the answer again (a retry), the answer shown stays until the retry's first words replace it
   there; it is not taken away first. Only an answer the runtime found untrue goes as its retry
@@ -481,7 +509,10 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
   turn is doing: its own line, a routed card's `Thinking…`, or the card the
   routing step posted while that run's record catches up. It leaves nothing under that row, not
   even its blank space. So a turn shows one Octo row, and that word never comes back under its
-  line.
+  line. A row whose turn is over, stopped too, stands for that turn alone: under it the typing row
+  shows for whatever goes on, such as the turn **Retry** started, one that waits for a computer,
+  or another agent's, also when that one has its row higher up. A thread's row, always the last,
+  still hides it unless the thread has its answer.
 - The running line is the turn's one polite live region; it announces a new label at most every
   5 seconds. Reduced motion turns the sweep off. On coarse pointers the line and the rows are at
   least 44 px tall.
@@ -611,8 +642,16 @@ save, refresh or stop pushes, so History then lists it under Unsaved work, as a 
 keeps the version it undid. The machine then reloads and pictures those files' sites (below). A
 failed save, and a turn whose Stop came after its model was done, keep the Undo that asks the
 agent, as does a file the space's history leaves out (tmp, dependencies), which stays as it is.
-"Ask the agent to undo it" sends a message in the person's name that names the change by its time,
-never by an id.
+"Ask the agent to undo it" sends a message in the person's name that names the change by its time
+(and its day, unless that is today), never by an id. It asks one agent: the one whose change it is
+when the person can use it, else the one they talk to in the chat, else Octo. The message starts
+with that agent's name where it would not reach that agent alone by itself: another one would get
+it, or teammates are in the chat, where a message that names nobody is for them
+(`agentToAsk.ts`, which the buttons on selected text go by too). An agent finds its own message by
+the id in the metadata. One that can't is also told what was asked for ("Please undo the change
+from your message at 8:47 AM, for “Write the notes page”"): an agent on Claude Code, which gets a
+message's words and nothing else, and one that undoes another agent's change ("from claude’s
+message").
 
 The chat's next turn does not save such a change with its own. A save takes whole files, so a turn
 that changed a file still holding a stopped turn's unsaved change used to save both, and nothing

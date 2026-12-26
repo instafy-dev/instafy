@@ -1523,7 +1523,7 @@ fn read_text_file_lossy_truncated(
     Some((String::from_utf8_lossy(&bytes).into_owned(), truncated))
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct SkillMetadata {
     name: Option<String>,
     description: Option<String>,
@@ -1531,6 +1531,7 @@ struct SkillMetadata {
     context_parents: Vec<String>,
     context_children: Vec<String>,
     routing_keywords: Vec<String>,
+    routing_exclusions: Vec<String>,
     /// The `## ` sections of the skill a turn with no shell leaves out (`no_shell_omits`): what
     /// only a turn that runs commands can use. The skill says which; the turn reads the rest.
     no_shell_omits: Vec<String>,
@@ -1561,6 +1562,9 @@ impl SkillMetadata {
         }
         if self.routing_keywords.is_empty() {
             self.routing_keywords = defaults.routing_keywords;
+        }
+        if self.routing_exclusions.is_empty() {
+            self.routing_exclusions = defaults.routing_exclusions;
         }
         if self.no_shell_omits.is_empty() {
             self.no_shell_omits = defaults.no_shell_omits;
@@ -1650,6 +1654,9 @@ fn apply_skill_metadata_field(out: &mut SkillMetadata, key: &str, value: &str) {
         "routingkeywords" | "keywords" | "routingterms" => {
             out.routing_keywords = parse_skill_metadata_list(normalized_value.as_str())
         }
+        "routingexclusions" => {
+            out.routing_exclusions = parse_skill_metadata_list(normalized_value.as_str())
+        }
         "noshellomits" => out.no_shell_omits = parse_skill_metadata_list(normalized_value.as_str()),
         "routedomits" => out.routed_omits = parse_skill_metadata_list(normalized_value.as_str()),
         "alwaysinclude" | "contextalwaysinclude" => {
@@ -1675,35 +1682,13 @@ fn default_skill_metadata_for_dir(dir_name: &str) -> SkillMetadata {
             ],
             always_include: true,
             max_children: Some(4),
-            ..SkillMetadata {
-                name: None,
-                description: None,
-                context_kind: None,
-                context_parents: Vec::new(),
-                context_children: Vec::new(),
-                routing_keywords: Vec::new(),
-                no_shell_omits: Vec::new(),
-                routed_omits: Vec::new(),
-                always_include: false,
-                max_children: None,
-            }
+            ..Default::default()
         },
         "instafy-skill-reading" => SkillMetadata {
             context_kind: Some("meta".to_string()),
             context_parents: vec!["instafy-persistent-contexts".to_string()],
             always_include: true,
-            ..SkillMetadata {
-                name: None,
-                description: None,
-                context_kind: None,
-                context_parents: Vec::new(),
-                context_children: Vec::new(),
-                routing_keywords: Vec::new(),
-                no_shell_omits: Vec::new(),
-                routed_omits: Vec::new(),
-                always_include: false,
-                max_children: None,
-            }
+            ..Default::default()
         },
         "instafy-skill-router" => SkillMetadata {
             context_kind: Some("meta".to_string()),
@@ -1727,65 +1712,26 @@ fn default_skill_metadata_for_dir(dir_name: &str) -> SkillMetadata {
             ],
             always_include: true,
             max_children: Some(3),
-            ..SkillMetadata {
-                name: None,
-                description: None,
-                context_kind: None,
-                context_parents: Vec::new(),
-                context_children: Vec::new(),
-                routing_keywords: Vec::new(),
-                no_shell_omits: Vec::new(),
-                routed_omits: Vec::new(),
-                always_include: false,
-                max_children: None,
-            }
+            ..Default::default()
         },
         "instafy-learned" => SkillMetadata {
             context_kind: Some("learned_index".to_string()),
             context_parents: vec!["instafy-persistent-contexts".to_string()],
             always_include: true,
             max_children: Some(2),
-            ..SkillMetadata {
-                name: None,
-                description: None,
-                context_kind: None,
-                context_parents: Vec::new(),
-                context_children: Vec::new(),
-                routing_keywords: Vec::new(),
-                no_shell_omits: Vec::new(),
-                routed_omits: Vec::new(),
-                always_include: false,
-                max_children: None,
-            }
+            ..Default::default()
         },
         _ => SkillMetadata {
-            name: None,
-            description: None,
             context_kind: Some("workflow".to_string()),
             context_parents: vec!["instafy-skill-router".to_string()],
-            context_children: Vec::new(),
-            routing_keywords: Vec::new(),
-            no_shell_omits: Vec::new(),
-            routed_omits: Vec::new(),
-            always_include: false,
             max_children: Some(2),
+            ..Default::default()
         },
     }
 }
 
 fn parse_skill_front_matter(raw: &str) -> SkillMetadata {
-    let mut out = SkillMetadata {
-        name: None,
-        description: None,
-        context_kind: None,
-        context_parents: Vec::new(),
-        context_children: Vec::new(),
-        routing_keywords: Vec::new(),
-        no_shell_omits: Vec::new(),
-        routed_omits: Vec::new(),
-        always_include: false,
-        max_children: None,
-    };
+    let mut out = SkillMetadata::default();
 
     let mut lines = raw.lines();
     let Some(first) = lines.next() else {
@@ -1812,18 +1758,7 @@ fn parse_skill_front_matter(raw: &str) -> SkillMetadata {
 fn parse_skill_header_kv(raw: &str) -> SkillMetadata {
     // Some SKILL.md files (especially learned blocks) use a simple `Key: Value` header
     // instead of YAML frontmatter. Parse a small prefix conservatively.
-    let mut out = SkillMetadata {
-        name: None,
-        description: None,
-        context_kind: None,
-        context_parents: Vec::new(),
-        context_children: Vec::new(),
-        routing_keywords: Vec::new(),
-        no_shell_omits: Vec::new(),
-        routed_omits: Vec::new(),
-        always_include: false,
-        max_children: None,
-    };
+    let mut out = SkillMetadata::default();
 
     for line in raw.lines().take(32) {
         let trimmed = line.trim();
@@ -1850,12 +1785,16 @@ fn parse_skill_header_kv(raw: &str) -> SkillMetadata {
     out
 }
 
+const SKILL_HEADER_BYTES: usize = 4096;
+
 fn read_skill_metadata(workspace_dir: &Path, path: &Path) -> Option<SkillMetadata> {
-    // Front matter is always at the top; avoid reading large files.
-    const MAX_BYTES: usize = 4096;
-    let (data, _) = workspace_memory_io::read_prefix(workspace_dir, path, MAX_BYTES).ok()?;
-    let slice = data.as_slice();
-    let decoded = String::from_utf8_lossy(slice);
+    let (data, _) =
+        workspace_memory_io::read_prefix(workspace_dir, path, SKILL_HEADER_BYTES).ok()?;
+    Some(skill_metadata(path, &data))
+}
+
+fn skill_metadata(path: &Path, data: &[u8]) -> SkillMetadata {
+    let decoded = String::from_utf8_lossy(&data[..data.len().min(SKILL_HEADER_BYTES)]);
     let dir_name = path
         .parent()
         .and_then(|value| value.file_name())
@@ -1870,17 +1809,18 @@ fn read_skill_metadata(workspace_dir: &Path, path: &Path) -> Option<SkillMetadat
         || !front_matter.context_parents.is_empty()
         || !front_matter.context_children.is_empty()
         || !front_matter.routing_keywords.is_empty()
+        || !front_matter.routing_exclusions.is_empty()
         || front_matter.always_include
         || front_matter.max_children.is_some()
     {
         let mut merged = front_matter;
         merged.merge_defaults(defaults);
-        return Some(merged);
+        return merged;
     }
 
     let mut header = parse_skill_header_kv(&decoded);
     header.merge_defaults(defaults);
-    Some(header)
+    header
 }
 
 #[derive(Debug, Clone)]
@@ -2029,17 +1969,12 @@ fn exact_routing_score_delta(prompt: &ExactRoutingCues, candidate: &ExactRouting
 /// description, and a window of the body read after the frontmatter (a long frontmatter no longer
 /// pushes the body out of the window). Exact cues (quoted literals, `/routes`) come from the same
 /// text.
-fn read_skill_routing(
-    workspace_dir: &Path,
+fn skill_routing_from_guide(
     id: &str,
-    path: &Path,
+    raw: &str,
     metadata: &SkillMetadata,
 ) -> (SkillRoutingProfile, ExactRoutingCues) {
-    let raw =
-        read_text_file_lossy_truncated(workspace_dir, path, skill_routing::MAX_ROUTING_FILE_BYTES)
-            .map(|(text, _)| text)
-            .unwrap_or_default();
-    let (_front_matter, body) = skill_routing::split_front_matter(&raw);
+    let (_front_matter, body) = skill_routing::split_front_matter(raw);
     let window = skill_routing::body_window(body);
     let profile = SkillRoutingProfile::build(
         id,
@@ -2047,7 +1982,8 @@ fn read_skill_routing(
         metadata.description.as_deref(),
         &metadata.routing_keywords,
         window,
-    );
+    )
+    .with_exclusions(&metadata.routing_exclusions);
 
     let mut cue_text = String::new();
     for part in [metadata.name.as_deref(), metadata.description.as_deref()]
@@ -2104,8 +2040,15 @@ fn score_context_route(
     candidate: &SkillRoutingProfile,
     candidate_exact_cues: &ExactRoutingCues,
 ) -> (usize, Vec<String>) {
+    let filtered = prompt.excluding(candidate);
+    let prompt = filtered.as_ref().unwrap_or(prompt);
     let (mut score, matched) = skill_routing::score_routing_profile(prompt, doc_freq, candidate);
-    if !candidate_name.is_empty() && normalized_prompt.contains(candidate_name) {
+    // Keep an explicit name elsewhere in the request, even when a phrase also contains it.
+    if !candidate_name.is_empty()
+        && normalized_prompt.contains(candidate_name)
+        && (filtered.is_none()
+            || prompt.contains_phrase(&skill_routing::routing_phrase_words(candidate_name)))
+    {
         score = score.saturating_add(6);
     }
     let exact_delta = exact_routing_score_delta(prompt_exact_cues, candidate_exact_cues);
@@ -2124,15 +2067,22 @@ fn build_top_level_context_nodes(workspace_dir: &Path) -> Vec<ContextNode> {
         workspace_memory_io::child_directories(workspace_dir, learn::SKILLS_ROOT_RELATIVE_PATH)
     {
         let skill_md = path.join("SKILL.md");
-        let id = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("skill")
-            .to_string();
-        let Some(metadata) = read_skill_metadata(workspace_dir, &skill_md) else {
+        let Some(id) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
-        let (routing, exact_cues) = read_skill_routing(workspace_dir, &id, &skill_md, &metadata);
+        let Some(dir) = workspace_memory_io::enabled_skill(workspace_dir, id) else {
+            continue;
+        };
+        // One bounded read supplies both metadata and routing, even if a guide changes mid-turn.
+        let Ok((data, _)) = dir.open_file("SKILL.md").and_then(|file| {
+            workspace_memory_io::file_prefix(file, skill_routing::MAX_ROUTING_FILE_BYTES)
+        }) else {
+            continue;
+        };
+        let metadata = skill_metadata(&skill_md, &data);
+        let (routing, exact_cues) =
+            skill_routing_from_guide(id, &String::from_utf8_lossy(&data), &metadata);
+        let id = id.to_string();
         contexts.push(ContextNode {
             id,
             metadata,
@@ -2432,10 +2382,16 @@ fn select_learned_block_candidates(
             continue;
         }
         let skill_md = path.join("SKILL.md");
-        let Some(metadata) = read_skill_metadata(workspace_dir, &skill_md) else {
+        let Ok((data, _)) = workspace_memory_io::read_prefix(
+            workspace_dir,
+            &skill_md,
+            skill_routing::MAX_ROUTING_FILE_BYTES,
+        ) else {
             continue;
         };
-        let (routing, exact_cues) = read_skill_routing(workspace_dir, &name, &skill_md, &metadata);
+        let metadata = skill_metadata(&skill_md, &data);
+        let (routing, exact_cues) =
+            skill_routing_from_guide(&name, &String::from_utf8_lossy(&data), &metadata);
         if !routing.is_empty() {
             candidates.push((name, skill_md, metadata, routing, exact_cues));
         }
@@ -9460,6 +9416,10 @@ impl JobProcessor {
         let evidence_requirements = routing_evidence_requirements(job, runtime_expectations);
         let mut codex_run_options = CodexRunOptions {
             proxy_auth: crate::job_proxy_auth::current(),
+            discovery_reader: job.payload.pointer("/metadata/parallelDecision/discovery")
+                == Some(&JsonValue::Bool(true))
+                && job.payload.pointer("/metadata/parallelDecision/split")
+                    == Some(&JsonValue::Bool(false)),
             usage_observer: Some(task_usage.call(UsagePhase::Main)),
             // The project's shared defaults, which any member may write, never reach a granted
             // turn.
@@ -14035,8 +13995,18 @@ async fn collect_workspace_change_receipts(
     if tracks_changes
         && files.is_empty()
         && let Some(before) = before
-        && let Some(after) = collect_git_status_porcelain(workspace_dir).await
+        && let Some(mut after) = collect_git_status_porcelain(workspace_dir).await
     {
+        // An install can crowd out authored changes with files the checkpoint
+        // excludes. A reinstall also rewrites unchanged dependencies. Keep
+        // existing files unless two full fingerprints agree on their contents.
+        after.retain(|path, entry| {
+            entry.code != "??"
+                || !(path.starts_with("node_modules/") || path.contains("/node_modules/"))
+                || before
+                    .get(path)
+                    .is_some_and(|prior| !entry.same_dependency_contents(prior))
+        });
         *files = status_change_receipts(
             workspace_dir,
             infer_codex_files_from_git_status_delta(workspace_dir, before, &after)
@@ -20445,9 +20415,9 @@ fn browser_routing_snapshot_for_job(
 /// ([`browser_hand_back::carries_on_a_routed_card`]), less the routing step's summary line after
 /// them, and only when the chat's history holds those words as a message of theirs that still
 /// stands ([`conversation_context::persons_own_words`]): never a site's Ask Octo routed to the
-/// browser, whose words the page chose. No other message of the history gives one: it doesn't
-/// say who wrote each, and in a shared chat a teammate's address is not the person's OK. A card
-/// a turn wrote, a page or a tool names none.
+/// browser, whose words the page chose, nor a goal's next turn, which quotes Octo's replies. No
+/// other message of the history gives one: it doesn't say who wrote each, and in a shared chat a
+/// teammate's address is not the person's OK. A card a turn wrote, a page or a tool names none.
 pub(crate) fn persons_typed_addresses(payload: &JsonValue) -> Vec<String> {
     let routed = payload
         .get("metadata")
@@ -22562,13 +22532,7 @@ fn infer_codex_files_from_git_status_delta(
 ) -> Vec<CodexFileDescriptor> {
     let mut paths: Vec<(&String, &GitStatusEntry)> = after
         .iter()
-        .filter(|(path, status)| {
-            before
-                .get(*path)
-                .map(|before_status| before_status == *status)
-                .unwrap_or(false)
-                == false
-        })
+        .filter(|(path, status)| status.changed_for_receipt(before.get(*path)))
         .collect();
     paths.sort_by(|(left, _), (right, _)| left.cmp(right));
 
@@ -36244,6 +36208,154 @@ pub(crate) mod tests {
                 (file.workspace_path.as_str(), kind)
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn reinstalling_identical_dependencies_does_not_repeat_their_receipts() {
+        let lock = ".agents/skills/viewer/package-lock.json";
+        let workspace = own_repository(&[
+            (lock, "{}\n"),
+            (
+                ".agents/skills/viewer/node_modules/pinned/index.js",
+                "old\n",
+            ),
+        ]);
+        let ws = workspace.path();
+        let skill = ws.join(".agents/skills/viewer");
+        let installed = skill.join("node_modules/installed");
+        let notes = skill.join("node_modules/pinned/notes.txt");
+        let write_at = |path: &Path, text: &str, seconds| {
+            fs::write(path, text).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds))
+                .unwrap();
+        };
+        let install = |seconds| {
+            fs::create_dir_all(&installed).unwrap();
+            for i in 0..1_001 {
+                write_at(&installed.join(format!("{i}.js")), "data", seconds);
+            }
+        };
+        write_at(&notes, "alpha\n", 1_700_000_000);
+        let empty = collect_git_status_porcelain(ws).await.unwrap();
+        install(1_700_000_000);
+        assert!(status_receipts(ws, &empty).await.is_empty());
+
+        // Reinstall under the same lock, then change three files independently.
+        let before = collect_git_status_porcelain(ws).await.unwrap();
+        fs::remove_dir_all(&installed).unwrap();
+        install(1_700_000_010);
+        write_at(&notes, "bravo\n", 1_700_000_000);
+        fs::write(skill.join("node_modules/pinned/index.js"), "edited\n").unwrap();
+        fs::write(skill.join("package-lock.json"), "{\"version\":2}\n").unwrap();
+        let after = collect_git_status_porcelain(ws).await.unwrap();
+        // Strict restore guards still see every rewritten path.
+        assert_eq!(git_status_delta_paths(&before, &after).len(), 1_004);
+        let files = status_receipts(ws, &before).await;
+        let expected = [
+            (
+                ".agents/skills/viewer/node_modules/pinned/index.js",
+                "changed",
+            ),
+            (
+                ".agents/skills/viewer/node_modules/pinned/notes.txt",
+                "created",
+            ),
+            (lock, "changed"),
+        ];
+        let changes = listed_changes(&files);
+        assert_eq!(changes.len(), expected.len());
+        for (path, kind) in expected {
+            assert!(
+                changes.iter().any(|&(actual, change)| {
+                    Path::new(actual) == Path::new(path) && change == kind
+                }),
+                "{path}: {kind}"
+            );
+        }
+
+        // If the turn reported no files, only the lockfile can be published.
+        let delta = status_delta_files_for_checkpoint(ws, &before, &after, &[]);
+        assert_eq!(delta.len(), 1);
+        assert_eq!(Path::new(&delta[0].workspace_path), Path::new(lock));
+    }
+
+    #[tokio::test]
+    async fn an_install_keeps_untracked_dependencies_out_of_inferred_receipts() {
+        let workspace = own_repository(&[
+            (".agents/skills/viewer/package.json", "{}\n"),
+            (
+                ".agents/skills/viewer/node_modules/pinned/index.js",
+                "old\n",
+            ),
+        ]);
+        let ws = workspace.path();
+        let skill = ws.join(".agents/skills/viewer");
+        fs::write(
+            skill.join("node_modules/pinned/notes.txt"),
+            "already here\n",
+        )
+        .unwrap();
+        let before = collect_git_status_porcelain(ws).await.unwrap();
+        fs::create_dir_all(skill.join("node_modules/installed")).unwrap();
+        for i in 0..1_001 {
+            fs::write(skill.join(format!("node_modules/installed/{i}.js")), "data").unwrap();
+        }
+        fs::write(skill.join("node_modules/pinned/index.js"), "edited\n").unwrap();
+        fs::write(
+            skill.join("node_modules/pinned/notes.txt"),
+            "changed my notes\n",
+        )
+        .unwrap();
+        fs::write(skill.join("package-lock.json"), "{}\n").unwrap();
+        fs::write(ws.join("node_modules.ts"), "source\n").unwrap();
+        fs::write(ws.join("page.html"), "a page\n").unwrap();
+        fs::write(ws.join(".env"), "EXAMPLE=local\n").unwrap();
+
+        let files = status_receipts(ws, &before).await;
+        // Keep authored, tracked and sensitive changes visible. The save
+        // policy still decides which ones a checkpoint can publish.
+        let expected = [
+            (
+                ".agents/skills/viewer/node_modules/pinned/index.js",
+                "changed",
+            ),
+            (
+                ".agents/skills/viewer/node_modules/pinned/notes.txt",
+                "created",
+            ),
+            (".agents/skills/viewer/package-lock.json", "created"),
+            (".env", "created"),
+            ("node_modules.ts", "created"),
+            ("page.html", "created"),
+        ];
+        assert_eq!(files.len(), expected.len());
+        assert_eq!(listed_changes(&files), expected);
+        let checkpoint = checkpoint_files_with_status_delta(ws, Some(&before), &files).await;
+        assert_eq!(listed_changes(&checkpoint), expected);
+        assert!(skill.join("node_modules/installed/1000.js").is_file());
+
+        // A specific file the turn reports still goes through save policy.
+        let reported = ".agents/skills/viewer/node_modules/installed/0.js";
+        let mut explicit = vec![CodexFileDescriptor {
+            path: reported.to_string(),
+            workspace_path: reported.to_string(),
+            ..files[0].clone()
+        }];
+        collect_workspace_change_receipts(
+            ws,
+            &mut explicit,
+            true,
+            Some(&before),
+            None,
+            &space_pages::HeldPages::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(explicit[0].workspace_path, reported);
     }
 
     /// Stop tracking `.env`: `git rm --cached .env`, with `.env` in `.gitignore`, leaves the

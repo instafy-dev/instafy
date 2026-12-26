@@ -1,4 +1,5 @@
 import { useCallback, useMemo } from "react";
+import { goalTurnCommandText } from "../../../conversations/conversationGoals";
 import type { QueuedChatPrompt } from "./ChatSendQueue";
 import { buildCollapsedQueuedMessageSummary } from "./chatSendQueueSummary";
 import type { QueuedChatSendItem } from "./chatSendQueueStorage";
@@ -18,10 +19,13 @@ type QueueSummaryItem = {
 export function useChatSendQueuePresentation({
   activeConversationControllerId,
   activeConversationRun,
+  aiMissing,
   chatSendQueue,
   currentRuntime,
   hostedRuntimeEnsuring,
   isAssistantTyping,
+  heldMessageRetry,
+  outOfCredits,
   resolvePromptAgentTargets,
   runtimeControllerEnabled,
   runtimeEnsureError,
@@ -31,10 +35,14 @@ export function useChatSendQueuePresentation({
 }: {
   activeConversationControllerId: string | null;
   activeConversationRun: unknown;
+  /** No AI is connected, or none is the default. False while that is looked up, or could not be. */
+  aiMissing: boolean;
   chatSendQueue: QueuedChatSendItem[];
   currentRuntime: { isLikelyLocal?: boolean | null } | null;
   hostedRuntimeEnsuring: boolean;
   isAssistantTyping: boolean;
+  heldMessageRetry: NonNullable<QueuedChatPrompt["manualSend"]>;
+  outOfCredits: boolean;
   resolvePromptAgentTargets: (
     input: string,
     options: { useSticky: boolean; updateSticky?: boolean },
@@ -74,6 +82,9 @@ export function useChatSendQueuePresentation({
   }, [queuedTargetHandlesByItemId]);
 
   const chatSendQueueDisplay = useMemo<QueuedChatPrompt[]>(() => {
+    const lacks = ({ retry }: QueuedChatSendItem) =>
+      retry?.lacks === "ai" && aiMissing ? "No AI is set up to send this."
+        : retry?.lacks === "credits" && outOfCredits ? "No credits left to send this." : null;
     return chatSendQueue.map((item) => ({
       id: item.id,
       message: item.message,
@@ -83,9 +94,13 @@ export function useChatSendQueuePresentation({
       errorMessage:
         isServerQueuedChatSendItem(item) && item.status === "failed"
           ? item.errorMessage ?? "Send failed. Use send now to retry, or remove it."
-          : null,
+          : item.reason ?? lacks(item),
+      ...(item.retry?.at && !lacks(item) ? { note: "Couldn’t send this yet. Trying again soon." } : {}),
+      manualSend: item.needsManualSend ? heldMessageRetry : undefined,
+      // A goal's turn carries the saved goal, which an edit here would not change.
+      ...(goalTurnCommandText(item.metadata) ? { editable: false } : {}),
     }));
-  }, [chatSendQueue, queuedTargetHandlesByItemId]);
+  }, [aiMissing, chatSendQueue, heldMessageRetry, outOfCredits, queuedTargetHandlesByItemId]);
 
   const queuedSummaryItems = useMemo<QueueSummaryItem[]>(() => {
     return Array.from(queuedByAgentHandle.entries())

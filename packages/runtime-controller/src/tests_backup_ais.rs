@@ -98,7 +98,7 @@ async fn limit_of(lane: &Lane, sign_in: SignIn) -> anyhow::Result<Option<DateTim
 
 /// A send of [`WORDS`] to the sender's own `handle`, naming `runtime`, which a
 /// Codex turn is pinned to and a lane turn drops.
-fn send_to(handle: &str, runtime: Uuid) -> JsonValue {
+pub(super) fn send_to(handle: &str, runtime: Uuid) -> JsonValue {
     json!({
         "promptText": WORDS,
         "intent": "feature",
@@ -1106,12 +1106,21 @@ async fn a_turns_end_records_its_sign_ins_limit_and_names_the_next_ai() -> anyho
                 )
                 .await?;
             assert_eq!(limit_of(&lane, SignIn::Login(work)).await?, None);
-            // A completed lane turn clears its login's limit, and its reply
-            // names the login, a backup.
+            // No turn is leased on a login while its limit is ahead, so a
+            // completed lane turn only ever clears what is left of one that
+            // has reset. Its reply names the login, a backup.
+            sql(
+                lane.pool(),
+                "update claude_code_logins
+                    set limit_resets_at = now() - interval '1 minute',
+                        limit_recorded_at = now() - interval '1 hour'
+                  where id = $1",
+                &[&work],
+            )
+            .await?;
             let (_, next) = lane.lane_turn().await?;
             let leased = lane.lease_one(lane.desktop, next).await?;
             assert_eq!(leased["claude_code_login_id"], json!(work.to_string()));
-            limit(&lane, SignIn::Login(work), Some(60)).await?;
             lane.harness
                 .complete(
                     lane.desktop,
@@ -1624,7 +1633,7 @@ async fn a_turn_on_a_backup_of_another_provider_runs_that_backups_default_model(
 
 /// A new chat of the owner's with an active goal they saved themselves, so
 /// that it holds their own words.
-async fn goal_chat(lane: &Lane) -> anyhow::Result<Uuid> {
+pub(super) async fn goal_chat(lane: &Lane) -> anyhow::Result<Uuid> {
     let chat = lane.chat().await?;
     let (status, saved) = lane
         .harness
@@ -1664,7 +1673,7 @@ async fn unsaved_goal_chat(lane: &Lane) -> anyhow::Result<Uuid> {
 }
 
 /// The job of the goal's next step after `source`, once its wake-up sent it.
-async fn goals_next_step(lane: &Lane, source: Uuid) -> anyhow::Result<Uuid> {
+pub(super) async fn goals_next_step(lane: &Lane, source: Uuid) -> anyhow::Result<Uuid> {
     let run: Uuid = eventually("the goal's next step to be sent", || async {
         let row = lane
             .pool()
@@ -2514,6 +2523,389 @@ async fn the_latest_word_on_a_limit_stands() -> anyhow::Result<()> {
                 limit_of(&lane, SignIn::Login(first)).await?.is_some(),
                 "a lane turn leased before the limit leaves it"
             );
+            Ok(())
+        },
+    )
+    .await
+}
+
+/// `runtime`'s turn `job` fails at its Claude plan's limit, which resets at
+/// `reset`.
+async fn reaches_its_limit(
+    lane: &Lane,
+    runtime: Uuid,
+    job: Uuid,
+    reset: DateTime<Utc>,
+) -> anyhow::Result<()> {
+    lane.harness
+        .complete(
+            runtime,
+            job,
+            json!({
+                "outcome": "failed",
+                "error_message": "Claude Code reached its plan's limit.",
+                "artifacts": [{
+                    "kind": "claude-code/failure",
+                    "code": "plan_limit",
+                    "resetsAt": reset.timestamp(),
+                }],
+            }),
+        )
+        .await?;
+    Ok(())
+}
+
+/// `token`'s holder asks for `login` to be tried again before its limit resets.
+async fn try_again(
+    lane: &Lane,
+    token: &str,
+    login: impl std::fmt::Display,
+) -> anyhow::Result<(StatusCode, JsonValue)> {
+    lane.harness
+        .call(
+            "POST",
+            format!("/me/claude-code-logins/{login}/clear-limit"),
+            Some(token),
+            None,
+        )
+        .await
+}
+
+/// What a computer attests whose Claude Code is ready and which holds `login`
+/// at its plan's limit until `reset` (docs/Local-Engine-Turns.md 11.11).
+fn holding(login: Uuid, reset: DateTime<Utc>) -> JsonValue {
+    json!({ "claudeCode": {
+        "version": 2,
+        "ready": true,
+        "logins": { login.to_string(): {
+            "ready": false,
+            "reason": "plan_limit",
+            "resetsAt": reset.to_rfc3339(),
+        } },
+    } })
+}
+
+/// The owner's Claude Code logins as their list gives them: each one's name,
+/// and its `limitResetsAt` to the second.
+async fn listed_logins(lane: &Lane) -> anyhow::Result<Vec<(String, Option<i64>)>> {
+    let (status, body) = lane
+        .harness
+        .call("GET", "/me/claude-code-logins", Some(&lane.owner()), None)
+        .await?;
+    anyhow::ensure!(status == StatusCode::OK, "list: {status} {body}");
+    Ok(body["logins"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|login| {
+            let reset = login.get("limitResetsAt").map(|at| {
+                DateTime::parse_from_rfc3339(at.as_str().expect("a time"))
+                    .expect("an RFC 3339 time")
+                    .timestamp()
+            });
+            (
+                login["label"].as_str().unwrap_or_default().to_string(),
+                reset,
+            )
+        })
+        .collect())
+}
+
+/// The entry of [`listed_logins`] for a login named `label` whose limit resets
+/// at `reset`, or that has room.
+fn listed_as(label: &str, reset: Option<DateTime<Utc>>) -> (String, Option<i64>) {
+    (label.to_string(), reset.map(|at| at.timestamp()))
+}
+
+/// A person reads until when the controller holds each of their Claude Code
+/// logins at its plan's limit (docs/Local-Engine-Turns.md 11.19, 11.20), only
+/// while that is ahead: their computers may not know it, as one that restarted
+/// since does not. A rename answers with it too, and a new login has none.
+#[tokio::test]
+async fn a_persons_logins_say_until_when_each_is_at_its_limit() -> anyhow::Result<()> {
+    with_lane(
+        "backup-ais-login-limit",
+        |_, _| {},
+        |lane| async move {
+            let first = first_login_of(lane.space().owner);
+            assert_eq!(
+                listed_logins(&lane).await?,
+                [listed_as("Claude Code", None)]
+            );
+            let (_, job) = lane.lane_turn().await?;
+            lane.lease_one(lane.desktop, job).await?;
+            let reset = Utc::now() + Duration::days(4);
+            reaches_its_limit(&lane, lane.desktop, job, reset).await?;
+            assert_eq!(
+                listed_logins(&lane).await?,
+                [listed_as("Claude Code", Some(reset))]
+            );
+
+            let (status, renamed) = lane
+                .harness
+                .call(
+                    "PATCH",
+                    format!("/me/claude-code-logins/{first}"),
+                    Some(&lane.owner()),
+                    Some(json!({ "label": "Personal" })),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{renamed}");
+            assert!(renamed["limitResetsAt"].is_string(), "{renamed}");
+            let (status, added) = lane
+                .harness
+                .call(
+                    "POST",
+                    "/me/claude-code-logins",
+                    Some(&lane.owner()),
+                    Some(json!({ "label": "Work" })),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::CREATED, "{added}");
+            assert!(added.get("limitResetsAt").is_none(), "{added}");
+            assert_eq!(
+                listed_logins(&lane).await?,
+                [listed_as("Personal", Some(reset)), listed_as("Work", None)]
+            );
+
+            // A limit that has reset holds nothing, and is not listed.
+            limit(&lane, SignIn::Login(first), Some(-1)).await?;
+            assert_eq!(
+                listed_logins(&lane).await?,
+                [listed_as("Personal", None), listed_as("Work", None)]
+            );
+            Ok(())
+        },
+    )
+    .await
+}
+
+/// A person has a login tried again before the reset its recorded limit gave
+/// (docs/Local-Engine-Turns.md 11.20), since they upgraded, say, or signed its
+/// folder in to another account. No turn is leased on a login while its limit
+/// is ahead, so nothing else would tell the controller. The turns that waited
+/// on it are leased again, and if the limit still holds, the one that reaches
+/// it records it again and the next ones wait. Only the person's own session
+/// asks: another person's login is never found, and the service role, a job's
+/// token and a runtime's tokens are refused.
+#[tokio::test]
+async fn a_person_has_a_login_tried_again_before_its_recorded_limit_resets() -> anyhow::Result<()> {
+    with_lane(
+        "backup-ais-try-again",
+        |_, _| {},
+        |lane| async move {
+            let space = lane.space();
+            let first = first_login_of(space.owner);
+            let owner = lane.owner();
+            let (_, job) = lane.lane_turn().await?;
+            lane.lease_one(lane.desktop, job).await?;
+            let reset = Utc::now() + Duration::days(4);
+            reaches_its_limit(&lane, lane.desktop, job, reset).await?;
+            let (_, waiting) = lane.lane_turn().await?;
+            lane.leases_nothing(lane.desktop, "its only login is at its limit")
+                .await?;
+
+            // Nobody and nothing but the owner's own session clears it.
+            let codex_chat = lane.chat().await?;
+            lane.admitted(codex_chat, &octo_send(space.runtime)).await?;
+            let leased = lane.harness.lease(space.runtime).await?;
+            let job_token = leased["controller_token"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("no job token: {leased}"))?
+                .to_string();
+            let runtime_token = crate::tokens::mint_scoped_token(
+                &lane.harness.state.config,
+                crate::tokens::ScopedTokenRequest {
+                    audience: lane.desktop.to_string(),
+                    subject: space.owner.to_string(),
+                    project_id: space.project_id.to_string(),
+                    origin_id: None,
+                    runtime_id: Some(lane.desktop.to_string()),
+                    protocol: None,
+                    scopes: vec!["runtime.register".to_string()],
+                    lease_id: None,
+                    run_id: None,
+                    prefer_runtime: None,
+                    ttl_seconds: Some(600),
+                },
+            )
+            .map_err(|(status, error)| anyhow::anyhow!("mint: {status} {}", error.message))?
+            .token;
+            for (what, token, expected) in [
+                (
+                    "another person",
+                    lane.token(space.member),
+                    StatusCode::NOT_FOUND,
+                ),
+                (
+                    "the service role",
+                    SERVICE_ROLE.to_string(),
+                    StatusCode::UNAUTHORIZED,
+                ),
+                ("an agent's job", job_token, StatusCode::UNAUTHORIZED),
+                (
+                    "a runtime of the owner's",
+                    runtime_token,
+                    StatusCode::UNAUTHORIZED,
+                ),
+                (
+                    "a runtime's agent token",
+                    lane.harness.agent_token(lane.desktop).await?,
+                    StatusCode::UNAUTHORIZED,
+                ),
+            ] {
+                let (status, body) = try_again(&lane, &token, first).await?;
+                assert_eq!(status, expected, "{what}: {body}");
+            }
+            for (unknown, expected) in [
+                (Uuid::new_v4().to_string(), StatusCode::NOT_FOUND),
+                ("work".to_string(), StatusCode::BAD_REQUEST),
+            ] {
+                let (status, body) = try_again(&lane, &owner, &unknown).await?;
+                assert_eq!(status, expected, "{unknown}: {body}");
+            }
+            assert_eq!(
+                listed_logins(&lane).await?,
+                [listed_as("Claude Code", Some(reset))]
+            );
+            lane.leases_nothing(lane.desktop, "nothing cleared the limit")
+                .await?;
+
+            // The owner has it tried again: the turn that waited runs on it.
+            let (status, cleared) = try_again(&lane, &owner, first).await?;
+            assert_eq!(status, StatusCode::OK, "{cleared}");
+            assert_eq!(cleared["id"], json!(first.to_string()));
+            assert_eq!(cleared["label"], json!("Claude Code"));
+            assert!(cleared.get("limitResetsAt").is_none(), "{cleared}");
+            assert_eq!(limit_of(&lane, SignIn::Login(first)).await?, None);
+            assert_eq!(
+                listed_logins(&lane).await?,
+                [listed_as("Claude Code", None)]
+            );
+            let leased = lane.lease_one(lane.desktop, waiting).await?;
+            assert_eq!(leased["claude_code_login_id"], json!(first.to_string()));
+
+            // The limit still holds: that turn ends, as it runs once, and the
+            // next waits for the reset it reported.
+            let still = Utc::now() + Duration::days(3);
+            reaches_its_limit(&lane, lane.desktop, waiting, still).await?;
+            assert_eq!(lane.job(waiting).await?.status, "failed");
+            assert_eq!(
+                listed_logins(&lane).await?,
+                [listed_as("Claude Code", Some(still))]
+            );
+            lane.lane_turn().await?;
+            lane.leases_nothing(lane.desktop, "the limit was recorded again")
+                .await?;
+            Ok(())
+        },
+    )
+    .await
+}
+
+/// The computer whose turn reached a login's limit holds the login itself
+/// until the reset, whatever the controller records (docs/Local-Engine-Turns.md
+/// 11.11), so once the person had the login tried again, the answer to that
+/// computer's idle lease poll names it, also one held already, and the
+/// computer probes it and registers again (11.20). It is named only to the
+/// person's own computers that hold it, not while such a computer still runs
+/// a turn on it, and no longer once a turn has reached the limit again.
+#[tokio::test]
+async fn a_computer_that_holds_a_login_is_told_to_try_it_again() -> anyhow::Result<()> {
+    with_lane(
+        "backup-ais-end-hold",
+        |_, _| {},
+        |lane| async move {
+            let space = lane.space();
+            let first = first_login_of(space.owner);
+            let owner = lane.owner();
+            let wait = std::time::Duration::from_secs(8);
+            let reset = Utc::now() + Duration::days(4);
+            let attest = |runtime: Uuid, person: Uuid, claude_code: JsonValue| {
+                let lane = &lane;
+                async move {
+                    lane.set_capabilities(runtime, capabilities(Some(person), claude_code))
+                        .await
+                }
+            };
+            let named = json!([first.to_string()]);
+
+            let (_, job) = lane.lane_turn().await?;
+            lane.lease_one(lane.desktop, job).await?;
+            attest(lane.desktop, space.owner, holding(first, reset)).await?;
+            reaches_its_limit(&lane, lane.desktop, job, reset).await?;
+            let (_, waiting) = lane.lane_turn().await?;
+            lane.idles(lane.desktop, "nobody asked for it to be tried again")
+                .await?;
+
+            // Asked while the computer's poll is held: it ends early, and
+            // names the login. No job comes with it: the computer still says
+            // it holds that login.
+            let (polled, asked) = tokio::join!(lane.held_poll(lane.desktop, wait), async {
+                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                try_again(&lane, &owner, first).await
+            });
+            assert_eq!(asked?.0, StatusCode::OK);
+            let (body, elapsed) = polled?;
+            assert_eq!(
+                body,
+                json!({ "jobs": [], "waited": true, "claude_code_try_again": named })
+            );
+            assert!(elapsed < wait, "the poll was held {elapsed:?}");
+            // And again at once, until it registers with the login ready.
+            let (body, elapsed) = lane.held_poll(lane.desktop, wait).await?;
+            assert_eq!(body, json!({ "jobs": [], "claude_code_try_again": named }));
+            assert!(elapsed < wait, "the poll was held {elapsed:?}");
+
+            // Another computer of theirs that holds it is told too. One where
+            // it is ready is not, nor is another person's, whatever it says.
+            attest(lane.member_desktop, space.member, holding(first, reset)).await?;
+            lane.idles(lane.member_desktop, "another person's login")
+                .await?;
+            lane.pin(waiting, Some(lane.desktop)).await?;
+            lane.idles(lane.second_desktop, "it holds no login").await?;
+            attest(lane.second_desktop, space.owner, holding(first, reset)).await?;
+            let (body, _) = lane.held_poll(lane.second_desktop, wait).await?;
+            assert_eq!(body["claude_code_try_again"], named, "{body}");
+
+            // The computer tried it and registers with it ready: it takes the
+            // turn that waited.
+            attest(lane.desktop, space.owner, lane_ready(space.owner)).await?;
+            lane.lease_one(lane.desktop, waiting).await?;
+
+            // That turn reaches the limit. Its computer says so before the
+            // turn's completion records it, and is not told to forget it.
+            attest(lane.desktop, space.owner, holding(first, reset)).await?;
+            lane.idles(lane.desktop, "the turn that reached the limit still runs")
+                .await?;
+            reaches_its_limit(&lane, lane.desktop, waiting, reset).await?;
+            for runtime in [lane.desktop, lane.second_desktop] {
+                lane.idles(runtime, "the limit was reached again since")
+                    .await?;
+            }
+
+            // A computer can hold a login the controller has no limit for,
+            // when the turn that reached it was stopped as it did. The person
+            // still has it tried again.
+            limit(&lane, SignIn::Login(first), None).await?;
+            lane.idles(lane.desktop, "held here alone, and nobody asked")
+                .await?;
+            assert_eq!(try_again(&lane, &owner, first).await?.0, StatusCode::OK);
+            let (body, _) = lane.held_poll(lane.desktop, wait).await?;
+            assert_eq!(body["claude_code_try_again"], named, "{body}");
+
+            // What they asked counts for an hour: a hold after that is one
+            // nobody asked about, and lasts until its reset as any other.
+            sql(
+                lane.pool(),
+                "update claude_code_logins
+                    set limit_cleared_at = now() - interval '61 minutes'
+                  where id = $1",
+                &[&first],
+            )
+            .await?;
+            lane.idles(lane.desktop, "asked more than an hour ago")
+                .await?;
             Ok(())
         },
     )

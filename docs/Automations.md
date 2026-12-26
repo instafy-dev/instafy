@@ -5,6 +5,183 @@ user and project. The default `prompt` mode writes visible results to its automa
 The explicitly opted-in `space_review` mode starts a normal private Octo chat only when it finds a
 useful new topic; see [Space review](Space-Review.md).
 
+## Repository connections for private automations
+
+Apply `20261222191412_automation_connections.sql` for connections and
+`20261222195010_automation_connection_offers.sql` for owner consent. These
+migrations do not enroll existing automations or start jobs.
+
+A controller-managed connection links a private prompt automation to one verified
+GitHub App installation and repository. It records the app, installation, account
+and repository IDs. These IDs stay stable across renames. No token, signing key
+or report text belongs in this record. A project integration label, repository
+URL or job payload cannot create a connection.
+
+The connection covers only `github.repository.metadata.read`. The binding
+does not initiate requests, provision an installation, open PRs or authorize
+model calls. A trusted server provisioner must independently verify the GitHub
+App, installation, account, selected repository and permissions. It records
+the verified IDs with the intended owner, space and automation in
+`automation_connection_offers` and gives the owner the opaque offer ID.
+Use the actual verification time. An offer expires within 15 minutes.
+The controller provides no API for issuing offers. A provisioner can withdraw
+an unused offer by setting its `revoked_at`.
+
+All connection endpoints require an interactive user session, write access
+to the active space, ownership of both space and private prompt automation,
+and an owner-only thread for Support. Runtime tokens and service credentials
+cannot manage connections. Keep the automation paused during enrollment.
+
+- `GET /automations/{automationId}/connections/offers/{offerId}` previews
+  the offer's `id`, `action`, `appId`, `installationId`, `accountId`,
+  `repositoryId`, `verifiedAt` and `expiresAt`. Compare the target and
+  permission before accepting. A preview grants no access.
+- `POST /automations/{automationId}/connections/offers/{offerId}/accept`
+  with the empty JSON object `{}` records the owner's consent. The
+  controller copies the verified fields and consumes the offer in one
+  transaction. The response contains the new binding's `id` and `grantedAt`.
+  Acceptance leaves the automation paused and preserves route settings.
+  Expired, withdrawn, superseded or used offers cannot enroll a connection.
+  Retiring a Support destination also prevents new offers and invalidates
+  outstanding ones. The owner can still inspect or revoke an existing grant.
+  If the response is lost, check the owner's list before taking further action.
+
+In Studio and the API, only the interactive owner can edit or manually
+run an automation with a connection, subject to its usual restrictions.
+A [controller pause after completion](#pause-a-completed-single-submission)
+requires the owner's separate authorization for that submission. Revoke
+connections before sharing results with the team or deleting the automation.
+Pausing leaves the binding in place and blocks ordinary connection actions.
+
+In Studio, open **Automations**, then **Edit** on the paused private
+automation. If you have an offer ID and no current connection, choose
+**Review repository connection**. Enter only the offer ID, never a token.
+Choose **Preview connection** and check the GitHub repository, account,
+installation and app IDs, verification time and expiry. **Allow metadata
+access** takes effect immediately and leaves the automation paused. It
+does not allow reading code or opening pull requests. Studio checks the
+returned receipt against the updated list and never retries consent
+automatically. If confirmation fails, use **Refresh access** to recheck
+the list.
+
+Under **Repository access**, check the GitHub repository ID and
+grant date. Choose **Revoke access** and confirm to stop new requests
+immediately. Canceling the editor afterward does not undo revocation.
+If the result is uncertain, choose **Refresh access** to check again.
+The section stays hidden when there is no connection or the controller
+does not support it.
+
+- `GET /automations/{automationId}/connections` lists unrevoked bindings.
+  Each entry contains `id`, `action`, `appId`, `installationId`, `accountId`,
+  `repositoryId` and `grantedAt`. IDs are strings. An entry can remain visible
+  while paused. Listing it does not prove that the installation is still active.
+- `DELETE /automations/{automationId}/connections/{connectionId}` revokes that
+  specific binding. An obsolete ID cannot revoke a replacement. Revocation
+  stops admission of new actions. Reconnecting requires fresh consent and a
+  new ID. Uninstalling the app at GitHub is a separate operation.
+
+At action time the controller must independently verify provider access, the
+source event, its original timestamp, the task and any source-specific policy.
+For example, a Support action still needs a private thread and its current
+assignment. The database predicate `automation_connection_current` compares
+that evidence with the exact connection inside the transaction admitting the
+action. It rejects events from before or at enrollment, mismatched identities,
+paused tasks, expired spaces and concurrent withdrawal. Never reuse an earlier
+positive result for a later request. The predicate alone supplies no external
+authority.
+
+### Allow pull request proposals
+
+Apply `20261223182400_automation_proposal_permissions.sql` after the offer
+migration. Existing connections stay metadata-only. Older controllers
+keep the same connection list and Studio hides the extra controls.
+
+On the paused private automation, open **Repository access** and choose
+**Review permission**. Check the space, automation, repository, account,
+installation and app IDs. **Cancel** leaves access unchanged.
+**Allow proposals** takes effect immediately and leaves the automation
+paused. Only events after both decisions qualify.
+
+For each eligible completed run, a separate protected publisher can create
+one branch and one draft pull request, label it, mark it ready and request
+auto-merge under repository rules. The decision adds no GitHub permissions,
+credentials or deployment access. The publisher needs its own repository
+access and must [check each Support write](#check-each-support-proposal-write).
+
+To stop proposals while keeping metadata access, choose **Revoke proposals**.
+This works even while the automation is active. **Revoke access** stops both.
+Neither action undoes completed writes. Re-enabling proposals requires a
+new connection and fresh consent. Canceling editor changes cannot undo a
+confirmed decision. If the result is uncertain, choose **Refresh permission**
+before taking further action.
+
+The owner endpoint is
+`/automations/{automationId}/connections/{connectionId}/proposal-permission`.
+
+- `GET` returns `state` as `available`, `granted` or `revoked`. Only a grant
+  includes the permission `id` and `grantedAt`.
+- `POST` accepts exactly `{"action":"github.pull_request.propose"}` once
+  while paused and unlocked. It returns the grant.
+- `DELETE` with `/{permissionId}` appended revokes that grant and returns
+  `{"state":"revoked"}`. Read back the decision after a lost response.
+
+### Issue a GitHub metadata offer on the controller
+
+The deployment operator can prepare an offer for a paused private prompt
+automation. The owner still reviews and accepts it in Studio. Nothing here
+enables a run or permits reading source code or publishing a change.
+
+1. Select the destination owner, project and automation from trusted controller
+   records. Independently confirm the organization, app, installation and
+   repository IDs. Save a fresh request UUID for reconciliation.
+2. Use a dedicated organization-owned [private GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app)
+   with only repository metadata read permission and no webhook subscriptions.
+   Install it on just the selected public, active, non-fork repository in that
+   organization. Verify private distribution in the organization settings.
+3. Run the controller binary once in a trusted server process. Supply its
+   existing direct `DATABASE_URL` and inject the app's PEM signing key as
+   `INSTAFY_AUTOMATION_GITHUB_APP_PRIVATE_KEY` for this process only. Keep both
+   out of Studio, runtime environments, command arguments, logs and Git.
+   The database role must see the complete connection history and have access
+   to the offer table. Never grant that access to clients.
+4. Send one JSON object on standard input. The following example uses inert
+   IDs. Encode GitHub IDs as positive integer literals without rounding.
+
+```sh
+runtime-controller --issue-github-metadata-offer <<'JSON'
+{
+  "requestId": "c1fd9179-fffb-46d4-bd55-95f8a716fee8",
+  "automationId": "e1f3a5cd-f504-4d4b-847a-c99e76eee806",
+  "projectId": "a1763f4a-0513-4481-81d5-fd93ca08b93f",
+  "ownerId": "f877680e-49db-4890-a2fc-b7a1bb16f0e2",
+  "github": {
+    "organization": "example-org",
+    "repository": "example-repo",
+    "appId": 11,
+    "installationId": 12,
+    "accountId": 13,
+    "repositoryId": 14
+  }
+}
+JSON
+```
+
+The command starts no listener or scheduler. It checks the destination, verifies
+the app and selected installation, requests a temporary installation token
+without narrowing its repository list, checks the complete inventory and
+repository, rechecks the installation and revokes the token. Token cleanup must
+succeed before an offer can be issued. Verify provider state separately if the
+request was interrupted. The database rechecks the owner and automation after
+the network calls. Evidence older than 30 seconds cannot create an offer.
+
+Success prints only `{"offerId":"<request UUID>"}`. Give the ID privately to
+the intended owner. The offer expires ten minutes after the initial check.
+A current grant or unexpired offer for the same action blocks another one.
+If the response is lost, check the original request ID with the owner preview
+and connection list before taking further action. Never retry under a fresh
+ID to work around an uncertain commit. Revoking a grant requires fresh
+verification and another owner decision to reconnect.
+
 ## Space review mode
 
 Create a review schedule explicitly; no schedule is enabled automatically:
@@ -78,6 +255,11 @@ updating the controller.
 2. `20261213150000_private_support_automation_events.sql`
 3. `20261213163000_support_automation_reproductions.sql`
 4. `20261214091412_support_automation_account_scope.sql`
+5. `20261222191250_support_automation_route_retirement.sql`
+6. `20261222191412_automation_connections.sql`
+7. `20261222195010_automation_connection_offers.sql`
+8. `20261223171700_support_automation_deliveries.sql`
+9. `20261223182400_automation_proposal_permissions.sql`
 
 Wait until all old controllers and schedulers have retired before adding or
 broadening a route. Existing routes retain their exact source scope on upgrade.
@@ -231,15 +413,92 @@ exactly these four fields.
 Use synthetic steps agreed in advance. The ordinary description and private
 diagnostics are never inputs to this check. Only a new submission with those
 explicitly shared steps can start a job. Other reports and replies still reach
-Support. Older reports are never backfilled. A committed job consumes the
-authorization, including when that job later fails. A failed launch before
-commit leaves the event pending. A worker can renew its own active lease.
+Support. Older reports are never backfilled. If two distinct submissions
+share the approved steps before dispatch, hold both for reconciliation.
+A reply superseding one of them cannot transfer approval to the other.
+The scheduler rechecks this rule when binding the job. A duplicate delivery
+of the same submission still identifies only one event.
+
+A committed job consumes the authorization, even if it later fails.
+Later activity on the route does not cancel the original lease by itself,
+but it blocks publication under the single-submission policy.
+A failed launch before commit leaves the event pending. A worker can
+renew its own active lease.
 
 Verify the current controller and scheduler versions and the credential
 before enabling the route. An older scheduler expecting a UUID string cannot
-dispatch with the object. Leave a used destination paused and disable its
-route. Removing the restriction or changing it back to a UUID can release
-other pending events.
+dispatch with the object. Pause the destination once the job finishes.
+Keep the restricted route enabled during publication and delivery checks.
+Disable it after reconciliation, or immediately to stop the handoff.
+Removing the restriction or changing it back to a UUID can release other
+pending events.
+
+### Run on each new submission with shared steps
+
+Use this option for an ongoing private automation. Each new report needs its
+own **Steps for private AI automation**. Reports without those steps, replies
+and reopened cases still reach Support. They never start a job under this
+policy. A reply before dispatch supersedes the pending submission. The card
+for the latest message can show **Steps received** without starting another
+job or displaying an earlier fix. Pausing retains eligible submissions for
+the same enrollment.
+
+Deploy the matching controller and scheduler everywhere first. Verify the
+owner's default connection and Ultra access as above. Choose a new, paused,
+private prompt automation with an unused conversation and no outstanding
+leases. Never convert a UUID or single-submission pin in place. A disabled
+route still reserves its reporter. [Retire the old route](#pausing-and-retiring-a-route)
+when replacing it. The new destination needs its own authorization.
+
+A trusted administrator can use this statement in a transaction. Bind the
+verified automation, owner, destination project, conversation, reporter and
+connection UUIDs as `$1` through `$6`. Bind the all-spaces boolean as `$7`
+and the optional source project UUID as `$8` using the scope table above.
+The statement creates a disabled route and saves the exact version 2 policy
+with its new ID and a database timestamp in Unix microseconds.
+
+```sql
+with destination as (
+    select a.id, a.user_id, a.project_id, a.conversation_id
+      from automations a
+      join user_credentials c on c.id=$6 and c.user_id=a.user_id
+       and c.kind='codex_auth_json' and c.is_default and c.revoked_at is null
+     where a.id=$1 and a.user_id=$2 and a.project_id=$3 and a.conversation_id=$4
+       and a.status='paused' and a.mode='prompt' and a.result_visibility='private'
+       and a.last_run_at is null and a.locked_until is null
+       and not (a.metadata ? 'supportSubscription')
+       and not exists (select from runs where conversation_id=a.conversation_id)
+       and not exists (select from agent_jobs where conversation_id=a.conversation_id)
+       and not exists (select from workspace_leases where project_id=a.project_id and status='active')
+     for update of a for share of c
+), enrolled as (
+    insert into support_automation_routes
+        (automation_id,owner_id,project_id,conversation_id,reporter_id,
+         all_source_projects,source_project_id,enabled)
+    select id,user_id,project_id,conversation_id,$5,$7,$8,false from destination
+     where $5::uuid is not null
+    returning id,automation_id,reporter_id
+)
+update automations a
+   set metadata=jsonb_set(a.metadata,'{supportSubscription}',jsonb_build_object(
+       'schemaVersion',2,'credentialId',$6::uuid,'reporterId',e.reporter_id,
+       'routeId',e.id,'requireSharedSteps',true,
+       'enrolledAtMicros',(extract(epoch from clock_timestamp())*1000000)::bigint))
+  from enrolled e where a.id=e.automation_id
+returning e.id;
+```
+
+Require exactly one new route. Roll back on a conflict, missing result or
+mismatch. Verify the private owner-only conversation, policy, disabled route
+and empty event history before enabling intake and resuming separately.
+The scheduler accepts only submissions strictly after the enrollment time.
+It rechecks the policy at dispatch and on the live job. If the policy changes
+or shared steps are removed, the controller refuses further leases, claims,
+settings requests and proxy token renewals for the affected job. An issued
+proxy token can remain valid until it expires. Disable intake, pause the
+automation and drain existing jobs before any policy change. Never clear or
+downgrade the pin to release pending work. This permission covers investigation
+only.
 
 ### Sharing reproduction steps
 
@@ -247,7 +506,8 @@ The report form checks `GET /support/automation-availability` for the
 signed-in reporter and the current project. Only a matching enrollment
 shows **Steps for private AI automation (optional)**. Leave this blank to
 keep all report text out of the automation. An enrolled report still queues
-an event. The worker must stop if it cannot obtain shared steps.
+an event. Version 2 skips that event without starting a job if no steps were
+shared. A worker that cannot obtain shared steps must stop.
 
 If the reporter fills in this field, the client includes
 `automationReproduction` with `expectedUserId` and `clientRequestId` on
@@ -297,11 +557,294 @@ Retry the command only from that same live job. If it has ended, reconcile
 the case privately before taking further action. A committed job is never
 automatically replaced.
 
-To retire a route, disable intake, pause the automation, reconcile open work
-and remove the dedicated automation. Deleting the automation removes its
-route, event receipts and shared steps. Preserve required private audit
-evidence first.
-Retire the binding before reverting to a controller without event support.
+To free the reporter for a fresh enrollment, disable intake, pause the old
+automation and reconcile open work. Drain jobs, leases and outstanding tokens.
+Revoke any access granted just for the old workflow. Check the exact route,
+scope, destination and subscription against the original authorization.
+
+A trusted administrator can permanently retire the disabled route by setting
+its `retired_at` column. PostgreSQL records the time. This keeps the original
+reporter, private destination, policy and event history in place. The route
+cannot be re-enabled. Only the reporter can be enrolled again. The old
+automation and conversation stay reserved. The migration itself changes no
+enrollments.
+
+For example, to replace an unused version 1 test with version 2, run the
+following statement in a serializable transaction. Bind the **original**
+values in the [enrollment order](#run-on-each-new-submission-with-shared-steps)
+for `$1` through `$8`, the original route ID as `$9` and the original
+`oneSubmissionSha256` as `$10`. This example refuses any previous event or run.
+
+```sql
+with prior as (
+    select r.id from support_automation_routes r join automations a on a.id=r.automation_id
+     where r.id=$9 and not r.enabled and r.retired_at is null
+       and r.automation_id=$1 and r.owner_id=$2 and r.project_id=$3 and r.conversation_id=$4
+       and r.reporter_id=$5 and r.all_source_projects=$7 and r.source_project_id is not distinct from $8
+       and a.metadata->'supportSubscription'=jsonb_build_object(
+           'schemaVersion',1,'credentialId',$6::uuid,'reporterId',r.reporter_id,
+           'oneSubmissionSha256',$10::text)
+       and $10::text ~ '^[0-9a-f]{64}$' and a.last_run_at is null
+       and not exists (select from support_automation_events where route_id=r.id)
+       and not exists (select from runs where conversation_id=r.conversation_id)
+       and not exists (select from agent_jobs where conversation_id=r.conversation_id)
+       and not exists (select from workspace_leases where project_id=r.project_id and status='active')
+     for update of r,a nowait
+)
+update support_automation_routes r set retired_at=clock_timestamp()
+  from prior where r.id=prior.id returning r.id;
+```
+
+Require one exact match. In the same transaction run the version 2 enrollment
+statement with a **new** automation and conversation. Verify one new disabled
+route, its new policy and no events before committing. Roll back both steps
+on a conflict, missing row or mismatch. After a lost response inspect both
+records before acting. Enabling intake and resuming are separate decisions.
+No old events or shared steps transfer to the new route.
+
+Deleting an automation still removes its route, event receipts and shared
+steps. Preserve required audit evidence first. Remove reserved automations
+before reverting to a controller without event support.
+
+### Check a paused Support destination
+
+A trusted operator can check an isolated single-submission destination with
+`runtime-controller --check-support-destination` on the controller. Use
+the primary database through its existing `DATABASE_URL`. Keep that
+connection and the command outside the worker. Pipe one JSON object of at
+most 8192 bytes on standard input. Supply the selection independently of
+any report or proposed change.
+
+| Field | Expected value |
+| --- | --- |
+| `ownerId`, `projectId`, `conversationId`, `automationId` | UUIDs of the private destination |
+| `reporterId`, `credentialId` | A separate reporter and the owner's selected personal default login |
+| `promptSha256`, `oneSubmissionSha256` | Lowercase SHA-256 digests of the exact UTF-8 prompt and approved shared steps |
+| `route` | `"unbound"`, `{"disabled":"<route UUID>"}` or `{"enabled":"<route UUID>"}` |
+
+Require a successful exit and exactly `{"current":true}` followed by a
+newline. Stop on any other result. Every phase requires a paused one-time
+automation scheduled in the future, a private owner-only destination with
+no prior work, the expected prompt and a personal login without a known
+active usage limit. Unbound checks for the absence of a route and policy.
+The steps digest can only be verified once bound. Disabled and enabled
+checks require the exact version 1 policy, a single matching all-spaces route
+in the requested state and no prior event. Earlier unrelated reports by
+the reporter do not trigger work or prevent this check.
+
+After one submission while paused, replace only `route` with
+`{"waiting":{"routeId":"<route UUID>","reportId":"<report UUID>","createdAt":"<UTC time>"}}`.
+Use `id` and the unrounded `createdAt` from the reporter's creation response.
+This phase requires the same enabled route and policy, with exactly one
+event in place of the empty queue. The original open report, reporter,
+shared steps and current customer activity must match. A new message,
+assignment, second event or existing job invalidates the check.
+
+The command reads a single snapshot and starts no scheduler or job. It
+does not reserve a route, confirm model entitlement or grant permission.
+Verify the connection, runtime and model separately. Recheck after each
+authorized setup change. Before resuming, verify the waiting receipt.
+After dispatch follow the same event with the assignment checks below.
+Never resubmit to recover a failed check.
+
+#### Verify the connected repository before intake
+
+On a bound destination, run `runtime-controller --check-support-connection`
+before enabling the route, before asking for a report and again before
+resuming the waiting automation. Supply `DATABASE_URL` and
+`INSTAFY_AUTOMATION_GITHUB_APP_PRIVATE_KEY` only to the trusted controller.
+Send one JSON object of at most 8192 bytes on standard input.
+
+| Field | Required value |
+| --- | --- |
+| `destination` | Exact destination object above with a disabled, enabled or waiting route |
+| `connectionId`, `permissionId` | UUIDs from the accepted metadata connection and its separate proposal grant |
+| `github` | The [original offer target](#issue-a-github-metadata-offer-on-the-controller) with numeric IDs |
+
+Require exit zero and exactly `{"current":true}` followed by a newline.
+The controller checks the destination and both grants before and after
+verifying the live metadata installation. The waiting check requires the
+grant to predate the report. Leave the automation paused on failure or
+if the check takes 30 seconds or longer. Let the controller finish revoking
+its temporary metadata token. A successful result grants no write access.
+Check the publisher independently and [verify each proposed write](#check-each-support-proposal-write).
+Never request another report to recover a failed check.
+
+### Check a completed Support assignment
+
+A worker must lose access when its lease ends. A trusted controller process
+can still check whether the original assignment and its saved proposal
+match the current case. The command starts no listener, scheduler or AI job.
+It reads the primary database in a short transaction, taking row locks and
+rolling back before it returns.
+
+Run `runtime-controller --check-support-assignment` on the controller with
+its direct `DATABASE_URL`. Pipe one JSON object of at most 8192 bytes to
+standard input. Keep this command and its inputs outside the worker. Use
+the protected route, controller receipts and independent origin evidence
+for the following fields. Never take the selection from the proposed change.
+
+| Field | Required evidence |
+| --- | --- |
+| `eventId`, `reportId`, `routeId`, `reporterId` | Original submission and exact reporter on an enabled all-spaces route |
+| `ownerId`, `automationId`, `credentialId`, `runtimeId` | Private destination owner, active automation, pinned personal login and leasing runtime |
+| `binding` | An object containing `projectId`, `conversationId`, `runId`, `jobId`, `originId` and the released workspace `leaseId`. All IDs are UUIDs. The runtime generation lease is a different record. |
+| `activityAt`, `claimedVersion` | Exact UTC timestamp string from the event receipt and the database version recorded on the claim, preserving up to six fractional digits |
+| `enrollment` | The approved version 1 or 2 `supportSubscription` object, including its original fields |
+| `checkpoint` | Lowercase SHA-256 of the UTF-8 bytes of `JSON.stringify([eventId, "submitted", "investigate", activityAt, sharedSteps])`. Keep the original timestamp spelling. Do not send the steps. |
+| `privateBase`, `savedRevision`, `proposalPath` | Full lowercase Git IDs of the parent and saved commit, plus the single expected relative file path |
+
+Only an exit status of zero and exactly `{"current":true}` indicate a match.
+Treat a false result, an error, missing history or a busy case as unavailable.
+A reply, changed enrollment, pause or withdrawal invalidates the check. The
+controller requires the original workspace write grant record. Check promptly
+after completion, before old records are pruned. No GitHub key is needed.
+
+This is a point-in-time observation. It does not validate the proposed file,
+prove model usage, grant repository access or authorize publication. Check
+the actual Git objects, provider permission and current case independently
+when admitting any external action. Never cache a positive result.
+
+#### Verify a single submission without a database login on the observer
+
+For a version 1 enrollment, the trusted controller can recover the original
+event ID, activity timestamp, database claim version and leasing runtime
+internally. The observer never needs those values from the worker. Use
+`runtime-controller --check-support-submission` with the same controller
+environment, size limit and exact boolean response as above.
+
+Supply `reportId` from the authorized submission, the selected `routeId`,
+`reporterId`, `ownerId`, `automationId` and `credentialId`, and the approved
+`oneSubmissionSha256` from the original enrollment. Include the same
+`binding`, `privateBase`, `savedRevision`, `proposalPath` and `checkpoint`
+as in the table. Omit `eventId`, `activityAt`, `claimedVersion`, `runtimeId`
+and `enrollment`. Extra fields fail the request.
+
+Take the job and run from the controller and verify the workspace lease,
+origin and Git objects independently. Treat a checkpoint in the saved file
+as an untrusted digest to compare. Never let the file select the report,
+route, enrollment, job or save. The controller checks the checkpoint against
+the stored submission using the original receipt's UTC spelling and separately
+matches the shared steps to the approved digest. It does this in the same
+transaction as the completed assignment check. The result is valid only for
+that observation while the automation is active. It cannot authorize a
+write, extend a lease or verify a later paused handoff.
+
+#### Identify the writer of a completed save
+
+The runtime can acquire its workspace lease after dispatch. To identify the
+writer, verify the saved Git revision, its parent and the proposed change in
+a trusted mirror. Run `runtime-controller --resolve-support-save` in the
+same private controller environment. Supply the single-submission input
+above, omitting only `binding.leaseId` and `binding.originId`. Keep the job,
+run, conversation and project from the original controller dispatch.
+
+The controller requires exactly one released lease and origin pair with a
+write grant for that job attempt. Renewals for the same pair are allowed.
+It checks the stored claim, checkpoint and save against the current active
+or paused assignment before returning one line of JSON with `leaseId` and
+`originId`. A missing, ambiguous or stale match returns `null`. Stop on
+any error or missing match. This lookup leaves the assignment unchanged.
+Recheck the full binding in the appropriate phase before acting.
+
+#### Pause a completed single submission
+
+When the owner authorizes a pause for one completed version 1 submission,
+the trusted controller can run `runtime-controller --pause-support-submission`
+once. Use the same private controller environment and exact single-submission
+input as above. Keep the command outside the worker. It needs no GitHub key.
+
+The controller locks and verifies the active assignment and workspace save.
+It requires an unlocked automation with no scheduled run and no edits since
+dispatch. A later owner edit, including a resume, prevents a stale pause.
+It changes only the automation status to `paused`, keeps the route enabled
+and rechecks the paused assignment before committing. A second request or a
+recurring enrollment cannot perform this transition.
+
+Only exit zero and exactly `{"current":true}` followed by a newline confirm
+the commit. On false, error or uncertain output, stop and never repeat the
+write. Reconcile the state independently with
+`runtime-controller --check-paused-support-submission` using the original
+input. Recheck before any handoff. The pause leaves the owner's connection
+and any proposal permission unchanged. It grants no permission to publish.
+
+#### Check each Support proposal write
+
+Obtain [proposal consent](#allow-pull-request-proposals) before the report.
+After the version 1 job finishes, pause the automation, wait for its lock
+to clear and keep the route enabled. Immediately before **each** GitHub
+write, have the trusted controller run
+`runtime-controller --check-support-proposal`. Supply `DATABASE_URL` and
+`INSTAFY_AUTOMATION_GITHUB_APP_PRIVATE_KEY` as for the metadata offer.
+Send one JSON object of at most 8192 bytes on stdin, with no extra fields.
+
+| Field | Required value |
+| --- | --- |
+| `submission` | Exact version 1 input to `--check-support-submission` above |
+| `connectionId`, `permissionId` | Distinct UUIDs of the accepted connection and proposal grant |
+| `github`, `repository` | The `github` object from the [offer command](#issue-a-github-metadata-offer-on-the-controller) with numeric IDs, and the matching `organization/repository` string |
+| `base`, `red`, `head` | Public base, failing regression test and fix commits, each a distinct nonzero 40-digit lowercase hex ID |
+| `action`, `number` | `push` or `draft` with explicit `null`, then `label`, `ready` or `arm` (request protected auto-merge) with the exact PR number from 1 to 9007199254740991 |
+
+The controller checks the paused assignment and both grants before and
+after live verification of the metadata-only installation. Verification
+includes issuing and revoking a temporary metadata token. Proceed only on
+exit zero and exactly `{"current":true}`. A reply, revocation, conflict or
+check taking 30 seconds or more stops publication. Allow verification to
+finish revoking the temporary token even when the observation is stale.
+If interrupted, verify token cleanup independently.
+
+The check neither reserves a write nor verifies public Git contents or PR
+state. The protected publisher must independently verify its own GitHub
+access, sanitized changes, commit chain, branch rules and remote state
+against its operation journal each time. After an uncertain write, reconcile
+the branch and PR before continuing. Never replay a write or reuse a check.
+Revocation blocks subsequent checks. Canceling a pending auto-merge requires
+separate authority on GitHub.
+
+#### Record a verified merge and wait for release
+
+For a single submission, a trusted registrar can link an independently
+verified GitHub pull request after the job finishes. Pause the automation
+and leave the route enabled. Use `runtime-controller --check-paused-support-submission`
+to recheck the original claim before each external action. It accepts the
+same single-submission input and returns the same boolean shape as the
+active check. It requires an unlocked, paused automation and the original
+unlinked report. These observations confer no provider permission. After
+linkage use only the delivery check below.
+
+Verify the approved repository, proposal, publication journal, protected
+checks and exact squash on the protected branch before invoking the
+controller. The merge and delivery commands make no GitHub calls.
+Keep the registrar and its database access separate from workers. Never
+forward a request from a report, workspace file or webhook to these commands.
+
+Run `runtime-controller --record-support-merge` once with the same private
+controller environment and size limit. Send one JSON object on stdin with
+these fields.
+
+| Field | Verified value |
+| --- | --- |
+| `submission` | Exact version 1 input to `--check-support-submission` above |
+| `repository` | GitHub owner and repository in `owner/name` form |
+| `number` | Positive pull request number |
+| `head` | Reviewed pull request head, 40 lowercase hex digits |
+| `mergeCommit` | Distinct protected squash commit, 40 lowercase hex digits |
+
+The controller rechecks the original claim, enrollment and completed save.
+In one serializable transaction it links the change, releases the claim
+and records a private receipt. The report stays open. The reporter sees
+**Awaiting release**. No message is sent and no job starts.
+
+Keep the exact `linkedVersion` from the JSON response, including all six
+fractional digits and the UTC suffix. After commit or a lost response, reconcile in a fresh transaction using
+`runtime-controller --check-support-delivery` with the same input. Never
+repeat the write. A matching version confirms the link only for that
+observation. A null result, error or mismatch must stop further action.
+For example, a new reply, a disabled route or revoked subscription can
+invalidate the check. Pruning expired workspace grant history after linkage
+does not invalidate the receipt. Verify delivery to the reporter's channel
+and recheck the case independently before any follow-up or resolution.
 
 ### Test the job binding locally
 
@@ -407,7 +950,11 @@ picked in Machines.
 
 Automations is a primary space navigation item. Each row separates its schedule state, next run,
 last launch attempt and launch error from the latest attributable turn. **View thread** opens
-and activates the result chat, updating browser history so Back returns to Automations.
+and activates the result chat, updating browser history so Back returns to Automations. It does so
+for an automation made a moment ago too, before the chat list has its thread.
+
+The thread is a chat of its own. It never takes the place of a chat you have open and haven't sent
+anything in yet, such as a new space's first one, and it isn't the chat a space opens on by itself.
 
 The panel loads one shared page of up to 100 recent runs per account and space. Live updates
 only enrich runs returned by that authorized query. If access is denied, history is unavailable,
@@ -484,16 +1031,29 @@ instafy automations create \
   --silent-when-nothing-to-report
 ```
 
-When the option is enabled, a run is silent only when it succeeds and the agent explicitly emits
-exactly `NO_RESPONSE` as its decline signal. The controller does not persist that sentinel, so the
+When the option is enabled, a run is silent only when it succeeds and the agent answers with
+exactly `NO_RESPONSE`, its decline signal. The controller does not persist that sentinel, so the
 conversation receives no completion result message and no result push notification is sent for
 it. The scheduled prompt and any execution telemetry remain observable. The sentinel contract is
 shared with [group conversation participation](Group-Conversation-Participation.md), but silence
 remains scoped to the opted-in automation.
 
+An agent works before it answers. What it says on the way ("I'll check the versions first.", which
+both engines mark with the phase `commentary`), its steps and its to-do list are no result: they
+notify nobody, add no reply to Home and leave the thread's place and preview in the lists as they
+were.
+
+The run's own thread shows it like any other automation's: at work, or waiting for its person's
+computer, with **Stop** or **Start**. It ends there with "Nothing to report." in place of an
+answer, also when the agent declined at once. That line is a status message with
+`presentation.hidden` and `details.kind: "nothing_to_report"`. Whatever counts, previews or
+searches messages leaves it out, so it is never unread, and the next run's agent does not read it
+as an answer it gave. Studio shows it only as the end of its turn.
+
 Silence never applies to these cases:
 
-- The agent produces a real summary or other visible output.
+- The agent answers with a real summary or other text, even when `NO_RESPONSE` follows it. A model
+  that does not mark what it says on the way has answered with the first text it writes.
 - The run fails or returns an error.
 - The agent produces empty or absent output without the explicit sentinel; the controller keeps
   the normal completion placeholder so unexpected breakage remains visible.
@@ -503,6 +1063,8 @@ Silence never applies to these cases:
 
 Quiet affects conversation delivery, not execution records. The automation still records its last
 attempt and error state, and the associated run and job still reach their normal terminal status.
-The explicit decline bookkeeping is also retained. Operators can therefore distinguish a
+The explicit decline bookkeeping is also retained: the job and the run are marked as declined and
+the job's summary keeps the sentinel, while the Automations page reads "Nothing to report." as the
+run's latest update. Operators can therefore distinguish a
 successful run with nothing to report from a run that failed, even though the successful decline
 created no completion chat message.

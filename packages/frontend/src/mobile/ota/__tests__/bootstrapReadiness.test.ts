@@ -72,6 +72,37 @@ describe("native OTA startup acknowledgment ordering", () => {
     expect(mocks.addListener).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { currentBundleId: "ota-v123456abcdef", rollback: false },
+    { currentBundleId: null, rollback: true },
+    { currentBundleId: null, rollback: false },
+  ])("retains the first native result through a later check ($currentBundleId, rollback $rollback)", async first => {
+    const { triggerNativeOtaCheck } = await import("../bootstrap");
+    const { markNativeOtaAppMounted } = await import("../appReady");
+    const { readNativeOtaStartup } = await import("../startup");
+    mocks.ready.mockResolvedValueOnce({ ...first, previousBundleId: "old" });
+    markNativeOtaAppMounted();
+    await triggerNativeOtaCheck();
+    expect(readNativeOtaStartup()).toEqual(first);
+    mocks.ready.mockResolvedValueOnce({ currentBundleId: "other", rollback: false });
+    await triggerNativeOtaCheck();
+    expect(readNativeOtaStartup()).toEqual(first);
+    expect(mocks.ready).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["failure", "missing ID", "missing rollback"])("keeps unavailable startup evidence after %s", async reason => {
+    const { triggerNativeOtaCheck } = await import("../bootstrap");
+    const { markNativeOtaAppMounted } = await import("../appReady");
+    const { readNativeOtaStartup } = await import("../startup");
+    if (reason === "failure") mocks.ready.mockRejectedValueOnce(new Error("not ready"));
+    else mocks.ready.mockResolvedValueOnce(reason === "missing ID" ? { rollback: false } : { currentBundleId: null });
+    markNativeOtaAppMounted();
+    await triggerNativeOtaCheck();
+    await triggerNativeOtaCheck();
+    expect(readNativeOtaStartup()).toBeNull();
+    expect(mocks.check).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["query", "iOS UI test", "Android debug"])("respects the %s guard on a manual check", async (guard) => {
     if (guard === "query") window.location.search = "?disableNativeOta=1";
     if (guard === "iOS UI test") Object.assign(window, { __INSTAFY_UI_TEST_DISABLE_NATIVE_OTA__: true });

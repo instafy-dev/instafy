@@ -272,7 +272,7 @@ test("triggers are nightly, manual and pull requests that change image inputs", 
   const paths = pathFilter();
   for (const required of ["docker/**", ".github/workflows/image-scan.yml", ".github/workflows/publish-runtime-agent.yml",
     ".github/workflows/publish-runtime-agent-multiarch.yml", ".github/workflows/publish-production-services.yml",
-    "scripts/check-production-image-inputs.test.mjs", "scripts/check-image-scan-workflow.test.mjs"]) {
+    "scripts/install-pinned-buildx.sh", "scripts/check-production-image-inputs.test.mjs", "scripts/check-image-scan-workflow.test.mjs"]) {
     assert.ok(paths.includes(required), required);
   }
   // Every published Dockerfile, every script a Dockerfile copies, and every
@@ -473,25 +473,26 @@ test("each cell builds the publisher's exact Dockerfile, target, platform and ar
 
   // Disk preparation matches the publishers on hosted runners.
   const disk = runBlock(step(scan.runtime, "Require sufficient free disk for the audited image"));
-  const buildx = (section) => withInputs(step(section, "Set up Docker Buildx")).version;
+  for (const section of [scan.runtime, scan.services, ...runtimePublishers, publisher.services]) {
+    assert.equal(runLine(step(section, "Install pinned Buildx")), "bash scripts/install-pinned-buildx.sh");
+    assert.equal(withInputs(step(section, "Set up Docker Buildx")).version, undefined);
+  }
   for (const section of runtimePublishers) {
     assert.equal(runBlock(step(scan.runtime, "Reclaim hosted-runner disk for the audited image")),
       runBlock(step(section, "Reclaim hosted-runner disk for the audited image")));
     const publisherDisk = runBlock(step(section, "Require sufficient free disk for the audited image"));
     for (const line of publisherDisk.split("\n").filter((value) => !value.includes("::error::"))) assert.ok(disk.includes(line), line);
-    assert.equal(buildx(scan.runtime), buildx(section));
   }
-  assert.equal(buildx(scan.services), buildx(publisher.services));
 });
 
 test("steps run in the publisher's order and every action is a publisher's exact pin", () => {
   const names = (section) => steps(section).map((value) => value.match(/^ {6}- name: (.+)$/mu)[1]);
   assert.deepEqual(names(scan.runtime), ["Checkout", "Reclaim hosted-runner disk for the audited image",
-    "Require sufficient free disk for the audited image", "Resolve the BuildKit image", "Set up Docker Buildx", "Install pinned Trivy",
+    "Require sufficient free disk for the audited image", "Install pinned Buildx", "Resolve the BuildKit image", "Set up Docker Buildx", "Install pinned Trivy",
     "Build audit image", "Scan audit image", "List the findings that failed the scan",
     "Prove the webdev image starts the Shared Browser", "Prove the image starts the browser host on demand",
     "Summarize this image", "Upload the failure record"]);
-  assert.deepEqual(names(scan.services), ["Checkout", "Resolve the BuildKit image", "Set up Docker Buildx", "Install pinned Trivy", "Build amd64 image",
+  assert.deepEqual(names(scan.services), ["Checkout", "Install pinned Buildx", "Resolve the BuildKit image", "Set up Docker Buildx", "Install pinned Trivy", "Build amd64 image",
     "Scan amd64 image", "List the findings that failed the scan", "Summarize this image", "Upload the failure record"]);
   for (const section of [scan.runtime, scan.services]) {
     for (const name of ["Summarize this image", "Upload the failure record"]) {

@@ -37,9 +37,40 @@ when the device provides them. **Show details** lists the web build, channel, bu
 recorded check. A check from before the running web build remains in those details for diagnosis.
 Use **Check now** for a fresh result.
 
+On iOS and Android, **Git** shows the full web build commit when available.
+**Startup bundle** and **Startup rollback** show what the native updater reported
+the first time the app acknowledged this launch. **Built-in** means it loaded the
+bundle shipped with the app. **Unavailable** means there was no usable reading.
+Checking again leaves those two rows unchanged. They are kept in memory for
+this launch and are not added to bug reports.
+
 **Up to date** means the controller confirmed the current bundle or the offered bundle is
 already running. **Update unavailable** explains a compatibility or rollout decision. A failed
 check can be retried. **Restart to update** appears once a new bundle is staged.
+
+## Foreground navigation on iOS
+
+The iOS shell can keep the screen on for [active navigation in a site preview](Previews.md#location).
+Only the bundled Studio main frame can request or release the hold. Studio sends the native handler
+only `hold` or `release`. It renews a hold every 20 seconds while needed. If the web process stops
+responding, the native timeout releases the hold after 60 seconds. Inactive apps release immediately.
+This feature requires a native build that includes the handler. It does not enable background location.
+
+To check the idle timer in the simulator, leave `INSTAFY_UI_TEST_SESSION` unset. That flag keeps
+the screen awake for the entire test. Start a navigation watch with simulated movement and check
+`UIApplication.shared.isIdleTimerDisabled` before and after the first position, while switching
+to chat, on returning, in the background and after stopping.
+
+## Foreground location on Android
+
+When a visible preview requests location through Studio, the Android WebView requests
+coarse and fine location together. On Android 12 and later, you can
+[choose approximate location](https://developer.android.com/develop/sensors-and-location/location/permissions/runtime).
+Studio skips group updates when the reported accuracy exceeds 100 metres. Granting location
+access never starts group sharing automatically. Choose **Share location** separately.
+
+The app declares foreground location only. Rebuild and install the native Android app to
+pick up the manifest change. An over-the-air web update cannot change Android permissions.
 
 ## Iteration
 
@@ -188,8 +219,12 @@ and Google) and the attempt events listed in `packages/runtime-controller/src/te
 
 ## Push notifications (iOS)
 
-The native iOS build defers the system notification prompt until you opt in (Studio top bar) or
-after a few chat messages (toast nudge).
+Turn on **Notifications on this device** in Settings → Notifications. Granting OS permission
+starts registration. The iOS app delegate forwards the device token or error to Capacitor.
+Studio waits up to 20 seconds for the callback and controller acknowledgement. A failed
+registration leaves the switch off so you can retry. The native build selects the APNs
+environment. Debug uses sandbox and Release uses production, including when both use a
+production web bundle. Existing iOS builds without the delegate callbacks need a native update.
 
 To send native push notifications from the runtime controller, configure APNs on the controller:
 
@@ -200,8 +235,9 @@ To send native push notifications from the runtime controller, configure APNs on
 See `.env.apns.example` (or `.env.supabase.example`) for the full list.
 
 Notes:
-- Real APNs delivery requires a physical device + provisioning with Push Notifications enabled.
-- You can still test delivery on the iOS simulator via `xcrun simctl push`.
+- Use a provisioned physical device with Push Notifications enabled to verify real APNs delivery.
+- `xcrun simctl push` injects the payload locally. This exercises the iOS lock screen and
+  app routing while bypassing Apple’s token issuance and network delivery.
 - Android push token registration is disabled until an FCM transport is available;
   the Android in-app notification center still works.
 - See [Notifications](Notifications.md) for the durable outbox, account-scoped

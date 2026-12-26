@@ -15,6 +15,7 @@ use crate::active_job_auth::{
     authorize_active_job_if_scoped, payload_plan_group_id, ActiveJobAuthorization,
     ActiveJobProjectAccess,
 };
+use crate::agent::before_speaking::NOT_HELD_BACK_SQL;
 use crate::auth::{authenticate_request, RequestContext};
 use crate::dispatch::{
     process_dispatch_prompt, process_dispatch_prompt_timed, DispatchPhaseTimings,
@@ -134,6 +135,32 @@ pub(crate) struct ProjectConversationsQuery {
     pub(crate) root_conversation_id: Option<String>,
     #[serde(default, alias = "thread_kind")]
     pub(crate) thread_kind: Option<String>,
+    /// Comma-separated ids of conversations to return also when `limit` leaves
+    /// them out, such as an open chat older than the newest ones. The other
+    /// filters and the access checks apply to them as well, so one that is not
+    /// returned is not there for this caller.
+    #[serde(default, alias = "include_ids")]
+    pub(crate) include_ids: Option<String>,
+}
+
+/// The most conversations one list request can name in `includeIds`.
+const MAX_INCLUDED_CONVERSATIONS: usize = 20;
+
+fn parse_included_conversation_ids(
+    raw: Option<&str>,
+) -> Result<Vec<Uuid>, (StatusCode, Json<ApiError>)> {
+    let ids = raw
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(Uuid::from_str)
+        .collect::<Result<Vec<Uuid>, _>>()
+        .map_err(|_| bad_request("includeIds must be comma-separated UUIDs"))?;
+    if ids.len() > MAX_INCLUDED_CONVERSATIONS {
+        return Err(bad_request("includeIds names too many conversations"));
+    }
+    Ok(ids)
 }
 
 #[derive(Debug, Serialize)]
@@ -262,6 +289,14 @@ pub(crate) fn normalize_thread_kind(raw: &str) -> Option<String> {
     }
     Some(normalized)
 }
+
+/// SQL for what the chat shows for a message `m` in a person's name: its
+/// `displayContent`, else its text. The text is what the agent gets, which for
+/// a `/goal` command is Instafy's.
+pub(crate) const SHOWN_CONTENT_SQL: &str = "coalesce(
+    nullif(btrim(m.metadata #>> '{prompt_metadata,displayContent}'), ''),
+    nullif(btrim(m.metadata ->> 'displayContent'), ''),
+    m.content)";
 
 pub(crate) fn build_conversation_last_message_preview(content: &str) -> String {
     let max_body_len = LAST_MESSAGE_PREVIEW_MAX_LEN.saturating_sub(1);
@@ -441,12 +476,12 @@ pub(crate) async fn ensure_conversation_access(
     }
 
     let participant = transaction
-        .query_opt(
+        .query_typed_opt(
             "select user_id
              from conversation_participants
              where conversation_id = $1 and user_id = $2
              limit 1",
-            &[&conversation.id, &user_id],
+            typed![&conversation.id, &user_id],
         )
         .await
         .map_err(|error| {
@@ -570,6 +605,7 @@ pub(crate) async fn list_project_conversations(
 
     let project_id = Uuid::from_str(project_id_raw.trim())
         .map_err(|_| bad_request("projectId must be a valid UUID"))?;
+    let included_ids = parse_included_conversation_ids(params.include_ids.as_deref())?;
 
     let mut connection = state
         .pool
@@ -735,20 +771,44 @@ pub(crate) async fn list_project_conversations(
         param_index += 1;
     }
 
-    let limit_param = param_index;
-    query_params.push(&limit);
-    let query = format!(
-        "{select}
-         where {}
-         order by c.updated_at desc, c.id desc
-         limit ${limit_param}",
-        where_clauses.join(" and ")
-    );
-
-    let rows = transaction
-        .query(&query, &query_params)
+    let filter = where_clauses.join(" and ");
+    let mut newest_params = query_params.clone();
+    newest_params.push(&limit);
+    let mut rows = transaction
+        .query(
+            &format!(
+                "{select}
+                 where {filter}
+                 order by c.updated_at desc, c.id desc
+                 limit ${param_index}"
+            ),
+            &newest_params,
+        )
         .await
         .map_err(|error| internal_error(format!("failed to list conversations: {error}")))?;
+
+    let left_out: Vec<Uuid> = included_ids
+        .into_iter()
+        .filter(|id| !rows.iter().any(|row| row.get::<_, Uuid>("id") == *id))
+        .collect();
+    if !left_out.is_empty() {
+        query_params.push(&left_out);
+        rows.extend(
+            transaction
+                .query(
+                    &format!(
+                        "{select}
+                         where {filter} and c.id = any(${param_index})
+                         order by c.updated_at desc, c.id desc"
+                    ),
+                    &query_params,
+                )
+                .await
+                .map_err(|error| {
+                    internal_error(format!("failed to list included conversations: {error}"))
+                })?,
+        );
+    }
 
     transaction.commit().await.map_err(|error| {
         internal_error(format!(
@@ -1213,6 +1273,10 @@ pub(crate) async fn update_conversation_metadata(
         None,
         payload,
     );
+    if metadata_value.get("instafyGoal").is_some() {
+        crate::send_queue::drop_outdated_goal_turns(&state, &*connection, updated.id).await;
+    }
+    drop(connection);
 
     Ok(Json(ProjectConversationPayload {
         id: updated.id,
@@ -3117,11 +3181,21 @@ async fn send_conversation_message(
     } else {
         None
     };
-    let client_send_id = body
+    let client_message_id = body
         .metadata
         .as_ref()
-        .and_then(extract_client_message_id_from_metadata)
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
+        .and_then(extract_client_message_id_from_metadata);
+    // A person's own message for the people in the chat goes out even when
+    // their agents have work there. What is left, asking those agents whether
+    // to join in, finds the message by its id.
+    let ask_agents_later = queued_message.clone().filter(|_| {
+        client_message_id.is_some()
+            && placement.is_none()
+            && research_agent_id.is_none()
+            && active_job.is_none()
+            && crate::auth::require_user_session(&context).is_ok()
+    });
+    let client_send_id = client_message_id.unwrap_or_else(|| Uuid::new_v4().to_string());
 
     let dispatch_request = build_dispatch_request_from_conversation(
         &conversation.project_id,
@@ -3140,6 +3214,7 @@ async fn send_conversation_message(
     request.research_agent_id = research_agent_id;
     request.research_partner = research_partner;
     request.expected_lane_idle = expected_lane_idle;
+    request.ask_agents_later = ask_agents_later;
     request.delegating_job = active_job.as_ref().map(ActiveJobAuthorization::lease);
     // From the caller's own credential, never `access_context`: a job token
     // acts as its subject there, but is no person typing.
@@ -3340,7 +3415,8 @@ pub(crate) async fn list_conversation_messages(
             return Err(not_found("cursor message not found"));
         };
         let cursor_created_at: DateTime<Utc> = row.get("created_at");
-        let query = "select id,
+        let query = format!(
+            "select id,
                             conversation_id,
                             project_id,
                             session_id,
@@ -3354,11 +3430,13 @@ pub(crate) async fn list_conversation_messages(
                      from conversation_messages
                      where conversation_id = $1
                        and (created_at < $2 or (created_at = $2 and id < $3))
+                       and {NOT_HELD_BACK_SQL}
                      order by created_at desc, id desc
-                     limit $4";
+                     limit $4"
+        );
         let rows = transaction
             .query(
-                query,
+                &query,
                 &[
                     &conversation_id,
                     &cursor_created_at,
@@ -3373,7 +3451,8 @@ pub(crate) async fn list_conversation_messages(
         let has_more = rows.len() as i64 > limit;
         (rows, has_more)
     } else {
-        let query = "select id,
+        let query = format!(
+            "select id,
                             conversation_id,
                             project_id,
                             session_id,
@@ -3386,10 +3465,12 @@ pub(crate) async fn list_conversation_messages(
                             created_at
                      from conversation_messages
                      where conversation_id = $1
+                       and {NOT_HELD_BACK_SQL}
                      order by created_at desc, id desc
-                     limit $2";
+                     limit $2"
+        );
         let rows = transaction
-            .query(query, &[&conversation_id, &fetch_limit])
+            .query(&query, &[&conversation_id, &fetch_limit])
             .await
             .map_err(|error| {
                 internal_error(format!("failed to list conversation messages: {error}"))
@@ -4778,6 +4859,10 @@ fn build_conversation_message_metadata(request: &DispatchPromptNormalized) -> Js
 
     JsonValue::Object(map)
 }
+
+#[cfg(test)]
+#[path = "conversation_list_tests.rs"]
+mod conversation_list_tests;
 
 #[cfg(test)]
 mod conversation_notification_metadata_tests {

@@ -54,6 +54,26 @@ export function formatDurationShort(milliseconds: number): string {
   return `${totalMinutes}m`;
 }
 
+/** How long ago something was, as a row says it: "just now", "12m", "5h", "3d". */
+export function formatRelativeTimestamp(at: number | null, now = Date.now()): string | null {
+  if (at === null || !Number.isFinite(at)) {
+    return null;
+  }
+  const diffMinutes = Math.max(0, Math.round((now - at) / 60000));
+  if (diffMinutes < 1) {
+    return "just now";
+  }
+  if (diffMinutes < 60) {
+    return `${diffMinutes}m`;
+  }
+  const diffHours = Math.round(diffMinutes / 60);
+  if (diffHours < 24) {
+    return `${diffHours}h`;
+  }
+  const diffDays = Math.round(diffHours / 24);
+  return `${diffDays}d`;
+}
+
 /** Whether two moments fall on the same day of the viewer's calendar. */
 export function isSameLocalDay(left: Date, right: Date): boolean {
   return (

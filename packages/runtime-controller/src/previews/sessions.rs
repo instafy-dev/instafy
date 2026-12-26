@@ -336,8 +336,26 @@ pub(super) fn parse_viewer_host(host: &str) -> Option<(String, Uuid)> {
 #[serde(rename_all = "camelCase")]
 pub(super) struct PreviewViewResponse {
     viewer_url: String,
+    preview_generation: String,
     idle_timeout_seconds: i64,
     expires_at: String,
+}
+
+/// A non-secret version for Studio to compare with the pane it opened.
+/// The tunnel ID alone can survive replacements or wakes. No viewer URL
+/// or capability enters this value, and it confers no permissions.
+pub(super) fn preview_generation(grant: &PreviewGrant) -> String {
+    let version = serde_json::json!([
+        grant.record.id,
+        grant.record.runtime_id,
+        grant.record.runtime_lease_id,
+        grant.record.expires_at,
+        grant.preview_str("generationId"),
+        grant.preview_str("wakeId"),
+        grant.title(),
+        grant.path(),
+    ]);
+    hex::encode(Sha256::digest(version.to_string().as_bytes()))
 }
 
 /// `POST …/view?tab=true`: a viewer URL for a separate browser tab.
@@ -468,6 +486,7 @@ pub(super) async fn post_preview_view(
         .min(grant.record.expires_at);
     Ok(Json(PreviewViewResponse {
         viewer_url: origin.viewer_url(&label, &tunnel_id, &path),
+        preview_generation: preview_generation(&grant),
         idle_timeout_seconds: SESSION_IDLE_SECONDS,
         expires_at: expires_at.to_rfc3339(),
     }))

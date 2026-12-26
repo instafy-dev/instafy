@@ -55,6 +55,7 @@ use uuid::Uuid;
 use crate::auth::RequestContext;
 use crate::config::{AppConfig, CLAUDE_CODE_LANE_MAX_PROMPT_CHARS};
 use crate::dispatch::DispatchPromptNormalized;
+use crate::typed_sql::typed;
 use crate::{internal_error, runtime, workspace, ApiError, AppState};
 
 type Refusal = (StatusCode, Json<ApiError>);
@@ -112,10 +113,12 @@ const SELF_HOSTED_ACCESS_KEY: &str = "_instafySelfHostedAccess";
 pub(crate) const TURN_NOT_ALLOWED: &str = "claude_code_turn_not_allowed";
 /// L2, L3: a turn a Claude Code agent cannot take (11.4, 11.6).
 pub(crate) const TURN_UNSUPPORTED: &str = "claude_code_turn_unsupported";
-/// The run metadata key of an ambient evaluation that no computer of its
-/// person's could take when it was sent (11.7): `{"reason": "computer_away"}`.
+/// The run metadata key of an ambient evaluation that a Claude Code agent sat
+/// out (11.7): `{"reason": …}`, [`COMPUTER_AWAY`] or the reason L1-L3 refused
+/// its turn for ([`refusal_reason`]).
 pub(crate) const SKIPPED_KEY: &str = "claudeCodeSkipped";
-/// [`SKIPPED_KEY`]'s one reason.
+/// [`SKIPPED_KEY`]'s reason when no computer of its person's could take the
+/// evaluation when it was sent.
 pub(crate) const COMPUTER_AWAY: &str = "computer_away";
 
 /// A steer into a running lane turn: nothing can deliver words into a running
@@ -313,6 +316,16 @@ pub(crate) fn check_target(
     // L3.
     check_turn_shape(request, target.uses_browser)?;
     check_prompt_text(target.prompt_text)
+}
+
+/// The reason a refusal of [`check_target`]'s names.
+pub(crate) fn refusal_reason((_, Json(error)): &Refusal) -> String {
+    error
+        .details
+        .as_ref()
+        .and_then(|details| details["reason"].as_str())
+        .unwrap_or("unsupported")
+        .to_string()
 }
 
 /// Whether L1-L3 would refuse `request` on Claude Code for one of its targets
@@ -546,6 +559,36 @@ pub(crate) async fn a_computer_is_ready(
     }))
 }
 
+/// Whether the lane turn `job`, which waits for one of its person's
+/// computers, waits for one that is away: none of them could take it now, on
+/// the login its lease would give it ([`a_computer_is_ready`]). Its agent then
+/// sits out what is said in the chat meanwhile, as an idle one would (11.7).
+pub(crate) async fn waits_for_a_computer_that_is_away(
+    state: &AppState,
+    transaction: &Transaction<'_>,
+    project_id: &Uuid,
+    person: Uuid,
+    job: Uuid,
+) -> Result<bool, Refusal> {
+    let login = transaction
+        .query_opt(
+            concat!(
+                "select job_login.lane_login_id from agent_jobs aj ",
+                crate::claude_code_lane::lane_job_login!(),
+                " where aj.id = $1"
+            ),
+            &[&job],
+        )
+        .await
+        .map_err(|error| {
+            internal_error(format!(
+                "failed to read a waiting turn's Claude Code login: {error}"
+            ))
+        })?
+        .and_then(|row| row.get::<_, Option<Uuid>>(0));
+    Ok(!a_computer_is_ready(state, transaction, project_id, person, login).await?)
+}
+
 /// The lease clause's runtime conditions over a runtime row, apart from
 /// readiness to take jobs: private self-hosted, its attested owner `person`
 /// and never the service runtime user, no Personal Browser, and an attested
@@ -678,10 +721,20 @@ pub(crate) fn workspace_mode(execution_mode: &str) -> &'static str {
     }
 }
 
-/// The run metadata of an ambient evaluation no computer of its person's
-/// could take (11.7), which dispatch closes without a job.
-pub(crate) fn skipped_run_metadata() -> JsonValue {
-    json!({ SKIPPED_KEY: { "reason": COMPUTER_AWAY } })
+/// The run metadata of an ambient evaluation a Claude Code agent sat out for
+/// `reason` (11.7), which dispatch closes without a job.
+pub(crate) fn skipped_run_metadata(reason: &str) -> JsonValue {
+    json!({ SKIPPED_KEY: { "reason": reason } })
+}
+
+/// What such a run says.
+pub(crate) fn skipped_run_message(reason: &str) -> &'static str {
+    if reason == COMPUTER_AWAY {
+        "None of this person's computers could run Claude Code for this message, so their agent \
+         sat it out."
+    } else {
+        "Claude Code can't take this message, so this person's agent sat it out."
+    }
 }
 
 /// Whether a lane turn of `person`'s waits in `conversation_id`, queued for
@@ -897,6 +950,84 @@ macro_rules! holds_a_lane_turn {
     };
 }
 pub(crate) use holds_a_lane_turn;
+
+/// The Claude Code logins `capabilities` attests as held at their Claude
+/// plan's limit (docs/Local-Engine-Turns.md 11.11).
+fn logins_held_at_their_limit(capabilities: &JsonValue) -> Vec<Uuid> {
+    capabilities
+        .get(CAPABILITY_KEY)
+        .and_then(|capability| capability.get(CAPABILITY_LOGINS_KEY))
+        .and_then(JsonValue::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(_, login)| {
+            login.get("reason").and_then(JsonValue::as_str) == Some(crate::sign_in_room::PLAN_LIMIT)
+        })
+        .filter_map(|(id, _)| Uuid::parse_str(id).ok())
+        .collect()
+}
+
+/// The Claude Code logins the runtime `runtime_id`, which attests
+/// `capabilities`, still holds at their plan's limit though their person asked
+/// for them to be tried again (docs/Local-Engine-Turns.md 11.11, 11.20). A
+/// runtime holds a login in memory from the turn that reached the limit to its
+/// reset, and says so in its capability, so no turn is leased to it on that
+/// login even once the controller's own record is gone. When the person clears
+/// that record before the reset (`claude_code_logins`' `clear-limit` route),
+/// the answer to the runtime's idle lease poll names the login
+/// (`agent::AgentLeaseResponse`), and the runtime probes it and registers again
+/// with what it finds.
+///
+/// Only the logins of the runtime's own person count, and none that the
+/// runtime still runs a turn on: one that reached the limit makes its runtime
+/// say so before its completion records it, which ends what the person asked.
+/// What they asked counts for an hour, which a computer that is on answers in
+/// seconds. Without an end, one press would also end any later hold the
+/// controller has no limit for, and each would cost the turns that wait.
+/// A runtime that holds no login costs no query, and a failed read names none:
+/// the next poll asks again.
+pub(crate) async fn logins_to_try_again(
+    client: &tokio_postgres::Client,
+    runtime_id: &Uuid,
+    capabilities: &JsonValue,
+) -> Vec<Uuid> {
+    let held = logins_held_at_their_limit(capabilities);
+    if held.is_empty() {
+        return Vec::new();
+    }
+    let Some(owner) = runtime::self_hosted_owner_user_id(capabilities) else {
+        return Vec::new();
+    };
+    match client
+        .query_typed(
+            "select login.id
+               from claude_code_logins login
+              where login.user_id = $1
+                and login.id = any($2)
+                and login.limit_cleared_at > now() - interval '1 hour'
+                and not exists (
+                    select 1 from agent_jobs lane_turn
+                     where lane_turn.engine = 'claude-code'
+                       and lane_turn.status = 'leased'
+                       and lane_turn.leased_by_runtime_id = $3
+                       and lane_turn.claude_code_login_id = login.id
+                )
+              order by login.created_at, login.id",
+            typed![&owner, &held, runtime_id],
+        )
+        .await
+    {
+        Ok(rows) => rows.iter().map(|row| row.get("id")).collect(),
+        Err(error) => {
+            tracing::warn!(
+                ?error,
+                %runtime_id,
+                "failed to read which Claude Code logins to try again"
+            );
+            Vec::new()
+        }
+    }
+}
 
 /// The refusal of a steer into a running lane turn, for everyone, its author
 /// included: nothing can deliver words into a running `claude -p`. Queueing a
@@ -1707,10 +1838,21 @@ mod tests {
 
     #[test]
     fn a_skipped_evaluations_run_names_its_reason() {
-        assert_eq!(
-            skipped_run_metadata(),
-            json!({ "claudeCodeSkipped": { "reason": "computer_away" } })
-        );
+        for (reason, says) in [
+            (COMPUTER_AWAY.to_string(), "computers"),
+            (
+                refusal_reason(&unsupported("attachments", "No pictures.")),
+                "can't take",
+            ),
+            (refusal_reason(&not_allowed()), "can't take"),
+        ] {
+            assert_eq!(
+                skipped_run_metadata(&reason),
+                json!({ "claudeCodeSkipped": { "reason": reason } })
+            );
+            assert!(skipped_run_message(&reason).contains(says), "{reason}");
+        }
+        assert_eq!(refusal_reason(&not_allowed()), "not_allowed");
     }
 
     /// Each refusal of the rest of a lane job's life has its status and code.

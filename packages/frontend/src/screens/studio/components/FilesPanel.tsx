@@ -4,7 +4,6 @@ import { createPortal } from "react-dom";
 import { MenuTrigger } from "react-aria-components";
 import { StudioMenu, StudioMenuItem } from "../../../components/aria/StudioMenu";
 import { StudioPopover } from "../../../components/aria/StudioPopover";
-import Editor from "@monaco-editor/react";
 import type { Monaco, OnMount } from "@monaco-editor/react";
 import { HistoryControls } from "../../../components/HistoryControls";
 import { Badge } from "../../../components/Badge";
@@ -57,6 +56,7 @@ import {
 } from "iconoir-react";
 import { useRuntime } from "../../../runtime/useRuntime";
 import { useTheme } from "../../../theme/ThemeProvider";
+import { CodeEditor } from "./CodeEditor";
 import { registerProxyInlineCompletionProviders } from "./editorInlineCompletions";
 import { ensureStudioMonacoThemes, STUDIO_MONACO_DARK_THEME, STUDIO_MONACO_LIGHT_THEME } from "./monacoThemes";
 import {
@@ -1209,6 +1209,8 @@ export function FilesPanel({
   const embeddedOpenRef = useRef({ openFileFromEvent, onMissingFile });
   embeddedOpenRef.current = { openFileFromEvent, onMissingFile: originReady ? onMissingFile : undefined };
   const retryEmbedded = useRef<(() => void) | null>(null);
+  const recheckPart = useRef<(() => void) | null>(null);
+  const recheckingLink = useRef<OpenWorkspaceFileEventDetail | null>(null);
   useEffect(() => {
     if (!embeddedOpenRequest) return;
     const abort = new AbortController();
@@ -1218,8 +1220,15 @@ export function FilesPanel({
         current.onMissingFile);
     };
     retryEmbedded.current = open;
-    open();
-    return () => { abort.abort(); retryEmbedded.current = null; };
+    if (recheckPart.current) {
+      recheckingLink.current = embeddedOpenRequest;
+      recheckPart.current();
+    } else open();
+    return () => {
+      abort.abort();
+      retryEmbedded.current = null;
+      recheckingLink.current = null;
+    };
   }, [embeddedOpenRequest, effectiveRuntimeId, workspaceOwnerKey]);
   // A probe can switch the listing route mid-open. Retry an inconclusive
   // lookup, without remounting an already loaded editor and losing edits.
@@ -1628,7 +1637,9 @@ export function FilesPanel({
           );
         }
 
-        if (result?.conflict) {
+        if (result?.errorInfo?.code === "write_unconfirmed") {
+          showStatus(result.errorInfo.message, "warning", 6500);
+        } else if (result?.conflict) {
           showStatus(detail ? `Conflicts detected. ${detail}` : "Conflicts detected while saving a version.", "error", 8000);
         } else {
           showStatus(detail ? `Unable to save version. ${detail}` : "Unable to save version.", "error", 6500);
@@ -1884,6 +1895,18 @@ export function FilesPanel({
   useLayoutEffect(() => {
     if (activePick && !selectedPart) changePart?.(activePick.path, "invalidate");
   }, [activePick, changePart, selectedPart]);
+  // Following a link back to a picked GLB must not tear down the canvas
+  // before we know whether the file changed. Recheck the rendered bytes
+  // against the working and saved file through the normal selection check.
+  useLayoutEffect(() => {
+    recheckPart.current = selectedPart && activePick && changePart
+      ? () => changePart(activePick.path, activePick) : null;
+  }, [selectedPart, activePick, changePart]);
+  useLayoutEffect(() => {
+    if (!recheckingLink.current || recheckingLink.current !== embeddedOpenRequest || partFocus?.prompt === "checking") return;
+    recheckingLink.current = null;
+    if (partFocus?.prompt === "reselect" && readyBlob) retryEmbedded.current?.();
+  }, [embeddedOpenRequest, partFocus?.prompt, readyBlob]);
   const pickPart = useCallback<NonNullable<ARWorkspaceProps["onPickPart"]>>((part, blob) => {
     if (!partPath || !partOrigin || !changePart) return;
     if (part === null) changePart(partPath, null);
@@ -2611,7 +2634,7 @@ export function FilesPanel({
     }
     const editorKey = activeFile.path ?? "files-editor";
     return (
-      <Editor
+      <CodeEditor
         key={editorKey}
         loading={
           <div className="flex h-full items-center justify-center">
@@ -2630,7 +2653,8 @@ export function FilesPanel({
           fontFamily: "'JetBrains Mono', ui-monospace, SFMono-Regular",
           fontSize: 14,
           lineNumbers: shouldShowEditorLineNumbers(activeFile.path) ? "on" : "off",
-          inlineSuggest: { enabled: true },
+          // In syntax colours, a suggestion would look like text that is already in the file.
+          inlineSuggest: { enabled: true, syntaxHighlightingEnabled: false },
           quickSuggestions: { other: true, comments: true, strings: true },
           suggestOnTriggerCharacters: true,
           wordBasedSuggestions: "off",
@@ -2648,7 +2672,11 @@ export function FilesPanel({
           },
           automaticLayout: true,
           smoothScrolling: true,
-          scrollBeyondLastLine: false
+          scrollBeyondLastLine: false,
+          // Not every #123 is a colour. Style sheets still mark theirs.
+          defaultColorDecorators: "never",
+          // Studio recognises a focused text field by its textarea, for the phone keyboard among others.
+          editContext: false
         }}
         beforeMount={handleEditorWillMount}
         onMount={handleEditorDidMount}
@@ -2863,7 +2891,7 @@ export function FilesPanel({
       if (embeddedOpenRequest !== undefined && (current.mode !== "text" ||
           current.entry?.path !== embeddedOpenRequest?.path)) return current;
       if (!activeFile) {
-        return resolveViewerStateWithoutActiveFile(current);
+        return resolveViewerStateWithoutActiveFile(current, viewerStateBridgeRef.current);
       }
       if (current.mode === "loading" && current.entry?.path === activeFile.path) {
         return current;

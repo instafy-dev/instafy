@@ -482,9 +482,9 @@ async fn effective_project_access(
     let mut effective_access: Option<ProjectAccess> = None;
 
     let project_membership = client
-        .query_opt(
+        .query_typed_opt(
             "select role from project_memberships where project_id = $1 and user_id = $2 limit 1",
-            &[&project.id, &user_id],
+            typed![&project.id, &user_id],
         )
         .await
         .map_err(|error| internal_error(format!("failed to verify project access: {error}")))?;
@@ -505,9 +505,9 @@ async fn effective_project_access(
 
     if let Some(org_id) = project.org_id {
         let membership = client
-            .query_opt(
+            .query_typed_opt(
                 "select role from org_memberships where org_id = $1 and user_id = $2 limit 1",
-                &[&org_id, &user_id],
+                typed![&org_id, &user_id],
             )
             .await
             .map_err(|error| internal_error(format!("failed to verify project access: {error}")))?;
@@ -2430,11 +2430,11 @@ async fn list_project_members(
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct HumanProfileResponse {
-    user_id: Uuid,
-    display_name: Option<String>,
-    avatar_url: Option<String>,
-    bio: Option<String>,
+pub(crate) struct HumanProfileResponse {
+    pub(crate) user_id: Uuid,
+    pub(crate) display_name: Option<String>,
+    pub(crate) avatar_url: Option<String>,
+    pub(crate) bio: Option<String>,
 }
 
 // Match the browser profile defaults' JavaScript trim()/\s normalization,

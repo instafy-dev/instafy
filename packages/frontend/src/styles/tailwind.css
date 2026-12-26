@@ -354,8 +354,9 @@ html.marketing-canvas body {
   background-color: var(--marketing-canvas);
 }
 
-/* Prevent iOS/WebKit from auto-zooming focused text-entry controls on mobile. */
-@media (max-width: 639px) {
+/* Prevent iOS/WebKit from auto-zooming focused text-entry controls on touch screens,
+   where a phone in landscape is wider than 639px. */
+@media (max-width: 639px), (pointer: coarse) {
   input:not([type="button"]):not([type="checkbox"]):not([type="color"]):not([type="file"]):not([type="hidden"]):not([type="image"]):not([type="radio"]):not([type="range"]):not([type="reset"]):not([type="submit"]),
   textarea,
   select,
@@ -417,54 +418,6 @@ html.marketing-canvas body {
   }
   100% {
     background-position: -180% 0;
-  }
-}
-
-@keyframes compact-event-pill-in {
-  0% {
-    opacity: 0;
-    transform: translateX(8px) scale(0.88);
-    filter: saturate(0.92);
-  }
-  70% {
-    opacity: 1;
-    transform: translateX(-1px) scale(1.03);
-  }
-  100% {
-    opacity: 1;
-    transform: translateX(0) scale(1);
-    filter: saturate(1);
-  }
-}
-
-@keyframes compact-overflow-pill-in {
-  0% {
-    opacity: 0;
-    transform: translateX(10px) scale(0.8);
-  }
-  60% {
-    opacity: 1;
-    transform: translateX(-1px) scale(1.04);
-  }
-  100% {
-    opacity: 1;
-    transform: translateX(0) scale(1);
-  }
-}
-
-@keyframes compact-event-pill-live {
-  0%,
-  100% {
-    box-shadow:
-      0 0 0 1px color-mix(in oklch, var(--color-primary-500), transparent 72%),
-      0 10px 22px -18px color-mix(in oklch, var(--color-primary-500), transparent 28%);
-    filter: saturate(1) brightness(1);
-  }
-  50% {
-    box-shadow:
-      0 0 0 2px color-mix(in oklch, var(--color-primary-500), transparent 52%),
-      0 14px 28px -16px color-mix(in oklch, var(--color-primary-500), transparent 12%);
-    filter: saturate(1.08) brightness(1.08);
   }
 }
 
@@ -543,23 +496,6 @@ html.marketing-canvas body {
   .chat-reply-tail { opacity: 0.8; }
 }
 
-.instafy-compact-event-pill {
-  animation: compact-event-pill-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
-  will-change: transform, opacity;
-}
-
-.instafy-compact-overflow-pill {
-  animation: compact-overflow-pill-in 250ms cubic-bezier(0.22, 1, 0.36, 1) both;
-  will-change: transform, opacity;
-}
-
-.instafy-compact-event-pill-live {
-  animation:
-    compact-event-pill-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both,
-    compact-event-pill-live 2.2s ease-in-out 220ms infinite;
-  will-change: box-shadow, filter;
-}
-
 .dark .instafy-status-sweep {
   color: color-mix(in oklch, var(--color-slate-300), var(--color-slate-600) 42%);
 }
@@ -582,12 +518,8 @@ html.marketing-canvas body {
 @media (prefers-reduced-motion: reduce) {
   .animate-spin,
   .animate-pulse,
-  .animate-ping,
-  .instafy-compact-event-pill,
-  .instafy-compact-overflow-pill,
-  .instafy-compact-event-pill-live {
+  .animate-ping {
     animation: none;
-    will-change: auto;
   }
 
   .instafy-status-sweep::after {

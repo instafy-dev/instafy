@@ -19,6 +19,7 @@
     "test": "pnpm build && install-electron && node --test test/*.test.mjs",
     "stage:runtime-agent": "node scripts/stage-runtime-agent.mjs",
     "dist": "pnpm build && pnpm stage:runtime-agent && electron-builder --publish never",
+    "postdist": "node scripts/finalize-mac-update.mjs",
     "verify:packaged-runtime-agent": "node scripts/verify-packaged-runtime-agent.mjs",
     "verify:release-artifacts": "node scripts/verify-release-artifacts.mjs",
     "lint": "eslint src --ext .ts"
@@ -35,7 +36,7 @@
   "devDependencies": {
     "@electron/notarize": "^3.1.1",
     "@types/node": "^22.18.0",
-    "electron": "^43.8.3",
+    "electron": "^45.8.2",
     "electron-builder": "^26.15.3",
     "eslint": "^8.57.0",
     "jsdom": "26.1.0",
@@ -86,6 +87,13 @@
       }
     ],
     "mac": {
+      "minimumSystemVersion": "13.0",
+      "extraFiles": [
+        {
+          "from": "build/instafy-reopen",
+          "to": "Helpers/instafy-reopen"
+        }
+      ],
       "artifactName": "instafy-${version}-mac-${arch}.${ext}",
       "category": "public.app-category.developer-tools",
       "icon": "assets/icon.icns",

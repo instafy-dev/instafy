@@ -28,7 +28,8 @@ Verified behavior includes:
   retain the legacy claim fallback.
 - Six initial producer types work, including human conversation replies,
   failed-run deduplication, and quiet-automation suppression. A quiet sentinel
-  after earlier visible automation output still produces completion.
+  after an earlier answer still produces completion; after words along the way,
+  a to-do list and a hidden line it produces nothing.
 - Selected human mentions reach authorized shared-conversation nonparticipants;
   participant/mention overlap deduplicates and the sender is excluded. Wrong-project
   and private nonparticipants are filtered, revoked access hides existing entries

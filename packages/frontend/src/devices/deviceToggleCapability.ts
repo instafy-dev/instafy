@@ -5,6 +5,7 @@ import type {
   CapabilityExecutor,
   CapabilityInvocation,
 } from "@instafy/sdk/capabilities";
+import { plainRequest } from "../capabilities/plainRequest";
 import {
   DEVICE_TOGGLE_ACTIONS,
   DEVICE_TOGGLE_CAPABILITY_ID,
@@ -57,6 +58,10 @@ function normalizePrompt(prompt: string) {
   return stripLeadingMention(prompt).toLowerCase().replace(/\s+/gu, " ").trim();
 }
 
+/** The whole message but for its courtesies: a "light/dark theme toggle" is work for the agent. */
+const DEVICE_REQUEST =
+  /^(?:(?:turn|switch) (?:on|off)|activate|deactivate|toggle) (?:(?:the|my|our|that|this) )?(?:desk lamp|lamp|lights?)$/u;
+
 function resolveDeviceId(normalizedPrompt: string): SimulatedDeviceId | null {
   if (/\b(desk lamp|lamp|light|lights)\b/u.test(normalizedPrompt)) {
     return "desk_lamp";
@@ -81,7 +86,7 @@ export function resolveDeviceTogglePrompt(
   prompt: string,
 ): ResolvedDeviceToggleAction | null {
   const normalizedPrompt = normalizePrompt(prompt);
-  if (!normalizedPrompt) {
+  if (!DEVICE_REQUEST.test(plainRequest(normalizedPrompt) ?? "")) {
     return null;
   }
 

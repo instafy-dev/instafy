@@ -398,6 +398,42 @@ describe("HomePanel activity states", () => {
     expect(container.textContent?.match(/Recent work/g)).toHaveLength(1);
   });
 
+  // A notification holds no words. Its row said "There is a new reply in your
+  // conversation." beside an older answer's row, or that answer's own words.
+  it("says nothing of a new message it has no words of", async () => {
+    mocks.projects = [{ id: PROJECT, name: "My space", orgId: null, orgName: "Personal" }];
+    mocks.activeProjectId = PROJECT;
+    mocks.activity.activityItems = [activityItem({
+      at: "2026-09-05T12:00:00Z", project: { id: PROJECT, name: "My space" }, preview: "The update is ready.",
+      conversation: { id: CONVERSATION, title: "Recent work", visibility: "public", threadKind: null },
+    })];
+    const reply = notification({ eventName: "conversation.reply", category: "conversations", resourceId: CONVERSATION,
+      body: "There is a new reply in your conversation.",
+      url: `/studio?projectId=${PROJECT}&conversationControllerId=${CONVERSATION}` });
+    await render({ notifications: notificationState([reply]) });
+    const unread = query("home-attention-section")!;
+    expect(unread.textContent).toContain("Recent work");
+    expect(unread.textContent).not.toContain("The update is ready.");
+    expect(unread.textContent).not.toContain("There is a new reply");
+  });
+
+  it("shows a teammate's new message in their words, with their face", async () => {
+    mocks.projects = [{ id: PROJECT, name: "My space", orgId: null, orgName: "Personal" }];
+    mocks.activeProjectId = PROJECT;
+    mocks.conversationsProjectKey = PROJECT;
+    mocks.conversations = [localConversation({ unreadCount: 0, messages: [
+      { id: MESSAGE, role: "user", authorId: "dana", content: "Are you around?", timestamp: Date.parse("2026-09-06T12:30:00Z") },
+    ] })];
+    const reply = notification({ eventName: "conversation.reply", category: "conversations", resourceId: CONVERSATION,
+      body: "There is a new reply in your conversation.",
+      url: `/studio?projectId=${PROJECT}&conversationControllerId=${CONVERSATION}` });
+    await render({ notifications: notificationState([reply]) });
+    const unread = query("home-attention-section")!;
+    expect(unread.textContent).toContain("Are you around?");
+    expect(unread.querySelector("[data-human-avatar]")).not.toBeNull();
+    expect(unread.querySelector('[data-testid="chat-avatar-assistant"]')).toBeNull();
+  });
+
   it("leaves the chats listed above it out of Recent activity", async () => {
     mocks.recentChatKeys = [JSON.stringify(["project-personal", "conversation-recent"])];
     mocks.activity.activityItems = [activityItem(), activityItem({

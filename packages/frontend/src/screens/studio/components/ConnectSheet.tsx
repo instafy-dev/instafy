@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { NavArrowLeft } from "iconoir-react";
+import { humanizeSkillName } from "../../../conversations/skillCommands";
+import type { ControllerRuntimeSkillPack } from "../../../services/runtimeController/runtimes";
 import { Badge } from "../../../components/Badge";
 import { Button, IconButton } from "../../../components/Button";
 import { Input } from "../../../components/Input";
@@ -9,14 +11,17 @@ import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import {
   AVAILABLE_FEATURED_CONNECTORS,
   CONNECTOR_CATEGORIES,
+  CUSTOM_SKILL_IMPORT,
   FEATURED_CONNECTOR_LIMIT,
   connectorCategoryLabel,
   filterConnectors,
   isConnectorAvailable,
-  type ProductConnector,
+  type Connector,
   type SkillConnector,
 } from "./connectors";
+import type { ToolSetupBlocker } from "./chatInputAiIntent";
 import type { ConnectSheetStage } from "./useConnectSheetState";
+import type { ConnectorSkillState } from "./useInstalledSkillNames";
 
 // The one Connect dialog. Stage "browse" (from "More tools" on the card or
 // "Browse all tools" in the composer menu) is a search box, a curated
@@ -35,19 +40,25 @@ type ConnectSheetProps = {
   target: SkillConnector | null;
   /** True when the confirm stage was reached from the browse stage. */
   showBack: boolean;
-  installedSkillNames: ReadonlySet<string>;
+  skillStates: ReadonlyMap<string, ConnectorSkillState>;
+  includedPacks?: readonly ControllerRuntimeSkillPack[];
+  checkingSkills: boolean;
+  /** The agent here that can't run a tool's setup: the confirm stage says so in its place. */
+  setupBlocker?: ToolSetupBlocker | null;
   pending: boolean;
-  /** A browse row or Popular mark press; the host routes it (skill or GitHub). */
-  onSelect: (connector: ProductConnector) => void;
+  /** The host routes every choice, including the custom import footer. */
+  onSelect: (connector: Connector) => void;
   onBack: () => void;
-  /** "Import custom skill" in the browse footer: closes and opens the import modal. */
-  onPasteLink: () => void;
   onConnect: (connector: SkillConnector) => void;
   onSetUpAgain: (connector: SkillConnector) => void;
+  onManageSkills: () => void;
+  /** Opens the blocking agent's settings, where its AI is chosen. */
+  onChooseAi: () => void;
+  onRetry: () => void;
   onClose: () => void;
 };
 
-const CODE_CLASS = "break-all rounded bg-slate-100 px-1 py-0.5 text-xxs dark:bg-slate-800";
+const CODE_CLASS = "inline-block max-w-full break-all rounded bg-slate-100 px-1 py-0.5 text-xxs dark:bg-slate-800";
 const MARK_CLASS = "h-4 w-4 flex-none";
 // The same hairline as StudioDialogHeader, so both stages match the header in
 // the dark theme (a raw slate step would not).
@@ -67,37 +78,12 @@ export const POPULAR_MIN_AVAILABLE = 2;
 // disabled Button has pointer-events none, so the pointer reaches the item.
 const SOON_TITLE = "Coming soon";
 
-// The confirm stage answers three questions and no others: what is installed
-// and from where, what setup will ask of the person, and whether anything in
-// their account changes without them.
-//
-// It is deliberately generic about the values. This sheet renders BEFORE the
-// pack is installed, so there is no SKILL.md here to read: any list of values
-// printed here would be a claim about a file we have not fetched, and it was
-// right about Notion's "Installation access token" only until Notion renamed
-// it. Fetching one at sheet time would put untrusted remote prose into the
-// exact surface where the person is deciding whether to trust the tool at all,
-// which inverts the order of trust. Caching the declaration beside the
-// catalogue entry is the thing this change exists to undo, wearing a different
-// name. So the sheet says what we know without the pack, and the specifics
-// arrive seconds later in the setup conversation, from the pack itself.
-
-// The person pressing Connect is deciding whether they want the tool, so the
-// first line answers what they get and where it happens, and the source follows
-// it. Leading with a GitHub org handle and the word "skill" describes the shape
-// of the thing rather than the point of it, and it is the only line the sheet
-// has left for the point.
+// Describe setup from reviewed catalog metadata. The pack's own prompts
+// become available in chat only after an explicit import.
 function installLine(connector: SkillConnector): ReactNode {
   const category = connectorCategoryLabel(connector.category).toLowerCase();
-  if (connector.app) {
-    return (
-      <>
-        Setup runs here, in this chat, and Instafy then works with your {category} in{" "}
-        {connector.name}. It installs the {connector.name} skill from {connector.sourceLabel}{" "}
-        into this space and opens {connector.name} in the shared display; you sign in there
-        once, and Instafy then works in that session.
-      </>
-    );
+  if (!connector.secretNames.length) {
+    return `Installs the ${connector.name} skill from ${connector.sourceLabel} into this space. Setup runs here in chat.`;
   }
   return (
     <>
@@ -119,10 +105,6 @@ function needsLine(connector: SkillConnector): ReactNode {
       never goes into a chat message.
     </>
   );
-}
-
-function isConnected(connector: ProductConnector, installedSkillNames: ReadonlySet<string>): boolean {
-  return connector.kind === "skill" && installedSkillNames.has(connector.skillName);
 }
 
 // Phones must not pop the keyboard when the sheet opens; only a fine pointer
@@ -149,18 +131,18 @@ function BrowseStage({
   query,
   onQueryChange,
   focusOnMount,
-  installedSkillNames,
+  skillStates,
+  includedPacks = [],
   onSelect,
-  onPasteLink,
   onClose,
 }: {
   query: string;
   onQueryChange: (value: string) => void;
   /** True when Back brought the list back; the root takes focus unless the search box does. */
   focusOnMount: boolean;
-  installedSkillNames: ReadonlySet<string>;
-  onSelect: (connector: ProductConnector) => void;
-  onPasteLink: () => void;
+  skillStates: ReadonlyMap<string, ConnectorSkillState>;
+  includedPacks?: readonly ControllerRuntimeSkillPack[];
+  onSelect: (connector: Connector) => void;
   onClose: () => void;
 }) {
   const [autoFocusSearch] = useState(prefersSearchAutoFocus);
@@ -172,6 +154,11 @@ function BrowseStage({
   }, [autoFocusSearch, focusOnMount]);
   const trimmedQuery = query.trim();
   const matches = useMemo(() => filterConnectors(query), [query]);
+  const terms = trimmedQuery.toLowerCase().split(/\s+/);
+  const included = trimmedQuery ? includedPacks.filter((pack) => {
+    const text = [pack.name, pack.title, pack.summary].join(" ").toLowerCase();
+    return terms.every((term) => text.includes(term));
+  }) : [];
   const sections = useMemo(
     () =>
       CONNECTOR_CATEGORIES.map((category) => ({
@@ -199,7 +186,7 @@ function BrowseStage({
       />
       {/* The list re-renders silently as the query narrows it; this voices the count. */}
       <p role="status" aria-live="polite" className="sr-only" data-testid="connect-search-status">
-        {searchStatus(trimmedQuery, matches.length)}
+        {searchStatus(trimmedQuery, matches.length + included.length)}
       </p>
       {showPopular ? (
         <div data-testid="connect-popular">
@@ -255,8 +242,8 @@ function BrowseStage({
                   // The name keeps the primary tone; the disabled Button's
                   // opacity greys the whole row, as on the chip and menu row,
                   // and a muted tone on top would blend the name too far.
-                  const connected = !soon && isConnected(connector, installedSkillNames);
-                  const meta = soon ? null : connected ? "connected" : connector.region ?? null;
+                  const state = connector.kind === "skill" ? skillStates.get(connector.skillName) : null;
+                  const meta = state === "conflict" || state === "unavailable" ? "Check files" : state ?? connector.region;
                   const metaTestId = `connect-row-${connector.id}-meta`;
                   return (
                     <li key={connector.id} title={soon ? SOON_TITLE : undefined}>
@@ -307,23 +294,47 @@ function BrowseStage({
             </div>
           ))}
         </div>
-      ) : (
+      ) : null}
+      {included.length > 0 ? (
+        <div data-testid="connect-included">
+          <Text as="p" variant="caption" tone="muted" id="connect-included-label">
+            Included with Instafy
+          </Text>
+          <ul aria-labelledby="connect-included-label" className="mt-1 space-y-2">
+            {included.map((pack) => (
+              <li key={pack.name} className="break-words">
+                <Text as="p" variant="body" tone="primary">
+                  {pack.title ?? humanizeSkillName(pack.name)}
+                </Text>
+                {pack.summary ? <Text as="p" variant="caption" tone="secondary">{pack.summary}</Text> : null}
+              </li>
+            ))}
+          </ul>
+          <Text as="p" variant="body" tone="secondary" className="mt-2">
+            Ask in chat to use {included.length === 1 ? "this skill" : "these skills"}.
+          </Text>
+        </div>
+      ) : null}
+      {sections.length === 0 && included.length === 0 ? (
         <div className="space-y-2 py-1" data-testid="connect-empty">
           <Text as="p" variant="body" tone="secondary">
             No available tool matches &quot;{trimmedQuery}&quot;.
           </Text>
+          <Text as="p" variant="caption" tone="muted">
+            Check Skills for more options once your machine is running.
+          </Text>
         </div>
-      )}
+      ) : null}
       <div className={FOOTER_CLASS}>
         <Button
           variant="text"
           tone="muted"
           size="sm"
           radius="xl"
-          onPress={onPasteLink}
+          onPress={() => onSelect(CUSTOM_SKILL_IMPORT)}
           data-testid="connect-paste-link"
         >
-          Import custom skill
+          {CUSTOM_SKILL_IMPORT.name}
         </Button>
         <Button
           variant="outline"
@@ -341,21 +352,31 @@ function BrowseStage({
 
 function ConfirmStage({
   connector,
-  connected,
+  state,
+  checkingSkills,
+  setupBlocker,
   showBack,
   pending,
   onBack,
   onConnect,
   onSetUpAgain,
+  onManageSkills,
+  onChooseAi,
+  onRetry,
   onClose,
 }: {
   connector: SkillConnector;
-  connected: boolean;
+  state: ConnectorSkillState | undefined;
+  checkingSkills: boolean;
+  setupBlocker: ToolSetupBlocker | null;
   showBack: boolean;
   pending: boolean;
   onBack: () => void;
   onConnect: (connector: SkillConnector) => void;
   onSetUpAgain: (connector: SkillConnector) => void;
+  onManageSkills: () => void;
+  onChooseAi: () => void;
+  onRetry: () => void;
   onClose: () => void;
 }) {
   const skillPath = `.agents/skills/${connector.skillName}`;
@@ -369,9 +390,37 @@ function ConfirmStage({
   }, [showBack]);
   return (
     <div ref={rootRef} tabIndex={-1} className={STAGE_ROOT_CLASS} data-testid="connect-confirm-stage">
-      {connected ? (
+      {setupBlocker ? (
+        // Before anything about the files: no answer about those changes it.
+        <Text as="p" variant="body" tone="secondary" data-testid="connect-confirm-blocked-line">
+          {setupBlocker.agentName} uses {setupBlocker.aiLabel}, which can’t set up tools yet. Choose
+          another AI for {setupBlocker.agentName} in Your AI, then connect {connector.name}.
+        </Text>
+      ) : checkingSkills ? (
+        <Text as="p" variant="body" tone="secondary" role="status">Checking skill files…</Text>
+      ) : state === "unavailable" ? (
+        <Text as="p" variant="body" tone="secondary" role="status">
+          Couldn’t check the skill files in this space. Make sure your machine is running, then try again.
+        </Text>
+      ) : state === "conflict" ? (
+        <Text as="p" variant="body" tone="secondary">
+          The folder <code className={CODE_CLASS}>{skillPath}</code> contains files but has no SKILL.md.
+          Move the folder somewhere safe before installing, then try again.
+        </Text>
+      ) : state === "disabled" ? (
+        <Text as="p" variant="body" tone="secondary">
+          Turn on {connector.name} in Skills, then come back here to run setup.
+        </Text>
+      ) : state === "incomplete" ? (
+        <Text as="p" variant="body" tone="secondary">
+          The {connector.name} skill is missing <code className={CODE_CLASS}>{connector.clientFile}</code>.
+          Save a copy of any edits before uninstalling in Skills. Uninstalling removes the whole
+          skill folder. Then choose Connect a tool to install it again.
+        </Text>
+      ) : state === "installed" ? (
         <Text as="p" variant="body" tone="secondary" data-testid="connect-confirm-install-line">
-          The {connector.name} skill is in this space at <code className={CODE_CLASS}>{skillPath}</code>.
+          Installed in <code className={CODE_CLASS}>{skillPath}</code>.{" "}
+          {connector.secretNames.length ? "Run setup in chat to check account access." : needsLine(connector)}
         </Text>
       ) : (
         <>
@@ -382,8 +431,9 @@ function ConfirmStage({
             {needsLine(connector)}
           </Text>
           <Text as="p" variant="caption" tone="muted" data-testid="connect-confirm-safety-line">
-            Instafy never changes anything in {connector.name} without asking you first,
-            every time.
+            {connector.secretNames.length
+              ? `Instafy never changes anything in ${connector.name} without asking you first, every time.`
+              : "Review the files created by setup in this space."}
           </Text>
         </>
       )}
@@ -413,7 +463,19 @@ function ConfirmStage({
           >
             Cancel
           </Button>
-          {connected ? (
+          {setupBlocker ? (
+            <Button variant="primary" size="sm" radius="xl" onPress={onChooseAi} data-testid="connect-choose-ai">
+              Choose another AI
+            </Button>
+          ) : checkingSkills ? null : state === "unavailable" || state === "conflict" ? (
+            <Button variant="primary" size="sm" radius="xl" onPress={onRetry} data-testid="connect-confirm-retry">
+              Try again
+            </Button>
+          ) : state === "disabled" || state === "incomplete" ? (
+            <Button variant="primary" size="sm" radius="xl" onPress={onManageSkills} data-testid="connect-manage-skills">
+              Manage skills
+            </Button>
+          ) : state === "installed" ? (
             <Button
               variant="primary"
               size="sm"
@@ -452,13 +514,18 @@ export function ConnectSheet({
   stage,
   target,
   showBack,
-  installedSkillNames,
+  skillStates,
+  includedPacks = [],
+  checkingSkills,
+  setupBlocker = null,
   pending,
   onSelect,
   onBack,
-  onPasteLink,
   onConnect,
   onSetUpAgain,
+  onManageSkills,
+  onChooseAi,
+  onRetry,
   onClose,
 }: ConnectSheetProps) {
   // The query lives on the sheet, not the stage, so Back returns to the list
@@ -479,12 +546,12 @@ export function ConnectSheet({
   };
 
   const confirming = stage === "confirm" && target !== null;
-  const connected = target ? installedSkillNames.has(target.skillName) : false;
+  const state = target && !setupBlocker ? skillStates.get(target.skillName) : undefined;
   const Mark = confirming && target ? target.mark : null;
   const title = confirming && target
-    ? connected
-      ? `${target.name} is connected`
-      : `Connect ${target.name}`
+    ? state === "conflict" || state === "unavailable"
+      ? `Check ${target.name} files`
+      : state ? `${target.name} skill is ${state}` : `Connect ${target.name}`
     : "Connect a tool";
 
   return (
@@ -517,12 +584,17 @@ export function ConnectSheet({
       {confirming && target ? (
         <ConfirmStage
           connector={target}
-          connected={connected}
+          state={state}
+          checkingSkills={checkingSkills}
+          setupBlocker={setupBlocker}
           showBack={showBack}
           pending={pending}
           onBack={handleBack}
           onConnect={onConnect}
           onSetUpAgain={onSetUpAgain}
+          onManageSkills={onManageSkills}
+          onChooseAi={onChooseAi}
+          onRetry={onRetry}
           onClose={onClose}
         />
       ) : (
@@ -530,9 +602,9 @@ export function ConnectSheet({
           query={query}
           onQueryChange={setQuery}
           focusOnMount={returnedFromConfirm}
-          installedSkillNames={installedSkillNames}
+          skillStates={skillStates}
+          includedPacks={includedPacks}
           onSelect={onSelect}
-          onPasteLink={onPasteLink}
           onClose={onClose}
         />
       )}

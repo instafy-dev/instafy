@@ -13,6 +13,7 @@ use serde_json::{json, Value as JsonValue};
 use tokio::sync::Mutex as TokioMutex;
 use tokio::time::MissedTickBehavior;
 use tokio_postgres::types::Json as PgJson;
+use tokio_postgres::Transaction;
 use tracing::warn;
 use uuid::Uuid;
 
@@ -20,19 +21,32 @@ use crate::agent_write_scopes::normalize_agent_handle;
 use crate::auth::{authenticate_request, require_user_session, RequestContext};
 use crate::conversations::{
     build_dispatch_request_from_conversation, ensure_conversation_access,
-    inject_conversation_metadata, load_conversation_record, ConversationPromptBody,
+    extract_client_message_id_from_metadata, inject_conversation_metadata,
+    load_conversation_record, ConversationPromptBody, ConversationRecord,
 };
 use crate::dispatch::{
     ensure_project_prompt_access, normalize_dispatch_request, process_dispatch_prompt,
-    DispatchPromptResponse,
+    DispatchPromptNormalized, DispatchPromptResponse,
 };
 use crate::job_trigger::JobTrigger;
 use crate::state::ControllerEvent;
+use crate::typed_sql::typed;
 use crate::{bad_request, ensure_project_access, internal_error, not_found, ApiError, AppState};
 
 const SEND_QUEUE_CLAIM_RECLAIM_AFTER: Duration = Duration::from_secs(10 * 60);
 const SEND_QUEUE_RECOVERY_BATCH_SIZE: i64 = 20;
 const SEND_QUEUE_RETRY_GRACE: Duration = Duration::from_millis(100);
+
+/// Marks a queued message that everyone in the chat reads already: one for
+/// the people there, whose sender's agents had work when it was sent
+/// (docs/Group-Conversation-Participation.md). All that waits is asking those
+/// agents whether to join in, so no client is shown the entry, and nothing its
+/// person sends waits behind it. Only [`ask_agents_later`] sets it.
+pub(crate) const IN_THE_CHAT_KEY: &str = "inTheChat";
+
+fn is_in_the_chat(message: &JsonValue) -> bool {
+    message.get(IN_THE_CHAT_KEY) == Some(&JsonValue::Bool(true))
+}
 
 /// One expiry timer per conversation is enough inside a controller process.
 /// Cross-process duplicate recovery remains fenced by the database advisory
@@ -198,6 +212,10 @@ const ENTRY_COLUMNS: &str = "id, conversation_id, user_id, client_send_id, statu
                              target_agent_handles, request, error_message, created_at, \
                              dispatched_at, queue_position, updated_at";
 
+/// Whether an entry's message is the turn a `/goal` command starts
+/// (`crate::conversation_goals::state::require_goal_command_snapshot`).
+const IS_A_GOALS_TURN: &str = "request #>> '{metadata,command,type}' = 'goal'";
+
 fn publish_send_queue_event(
     state: &AppState,
     project_id: Uuid,
@@ -207,6 +225,9 @@ fn publish_send_queue_event(
     action: &str,
     entry: JsonValue,
 ) {
+    if is_in_the_chat(&entry["message"]) {
+        return;
+    }
     let Some(target_user_id) = target_user_id else {
         // Legacy service-authored entries have no human audience. Never turn
         // an absent owner into a project-wide leak of a private prompt.
@@ -334,6 +355,61 @@ pub(crate) async fn enqueue_prompt_with_context(
     .await
 }
 
+/// Queues asking the agents of a message for the people in the chat whether to
+/// join in, once the work they have there is over ([`IN_THE_CHAT_KEY`]). It
+/// goes in the transaction that writes the message, which everyone reads from
+/// then on: whatever ends the request next, a closed app or a restart, the
+/// question is stored too. The message's own id is what joins the turn to it,
+/// and what keeps one sent again from being asked about twice.
+pub(crate) async fn ask_agents_later(
+    transaction: &Transaction<'_>,
+    context: &RequestContext,
+    conversation: &ConversationRecord,
+    request: &DispatchPromptNormalized,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    let owner_user_id = require_user_session(context)?;
+    let (Some(mut message), Some(client_message_id)) = (
+        request.ask_agents_later.clone(),
+        extract_client_message_id_from_metadata(&request.metadata),
+    ) else {
+        return Ok(());
+    };
+    // The message goes out all the same with an id too long for the queue.
+    let Ok(client_send_id) = normalize_client_send_id(&client_message_id) else {
+        warn!(conversation_id = %conversation.id, "no agent is asked about a message whose id the queue can't keep");
+        return Ok(());
+    };
+    let handles = canonical_target_handles_from_value(&message)?;
+    message[IN_THE_CHAT_KEY] = json!(true);
+    // Of an ask from a site, the checked copy, as `prepare_queue_message` keeps.
+    if let Some(checked) = request.metadata.get(crate::site_intent::SITE_INTENT_KEY) {
+        crate::site_intent::take_site_intent_claim(&mut message["metadata"]);
+        message["metadata"][crate::site_intent::SITE_INTENT_KEY] = checked.clone();
+    }
+    transaction
+        .execute_typed(
+            "insert into conversation_send_queue (
+                 project_id, conversation_id, session_id, user_id,
+                 client_send_id, target_agent_handles, request
+             ) values ($1, $2, $3, $4, $5, $6, $7)
+             on conflict (conversation_id, user_id, client_send_id)
+                 where user_id is not null and client_send_id is not null
+                 do nothing",
+            typed![
+                &conversation.project_id,
+                &conversation.id,
+                &conversation.session_id,
+                &owner_user_id,
+                &client_send_id,
+                &handles,
+                &message
+            ],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to queue asking busy agents: {error}")))?;
+    Ok(())
+}
+
 // Enqueue and edit restoration accept the same prompt envelope and target lanes.
 async fn prepare_queue_message(
     state: &AppState,
@@ -353,6 +429,9 @@ async fn prepare_queue_message(
     // queued, and only the checked copy is stored: the drain re-checks it
     // without counting it again.
     let mut message_value = message_value;
+    if let Some(message) = message_value.as_object_mut() {
+        message.remove(IN_THE_CHAT_KEY);
+    }
     // A hand-back from a browser turn resumes an idle lane or is refused; it
     // never waits in the queue (crate::browser_hand_back).
     if let Some(metadata) = message_value.get_mut("metadata") {
@@ -582,6 +661,7 @@ pub(crate) async fn list_send_queue(
                  where conversation_id = $1
                    and user_id = $2
                    and status in ('queued','failed')
+                   and not (request ? 'inTheChat')
                  order by queue_position asc, id asc"
             ),
             &[&conversation_id, &owner_user_id],
@@ -664,6 +744,7 @@ async fn reorder_owned_send_queue_entry(
              where conversation_id = $1
                and user_id = $2
                and status in ('queued','failed')
+               and not (request ? 'inTheChat')
              order by queue_position asc, id asc
              for update",
             &[&conversation_id, &owner_user_id],
@@ -723,6 +804,7 @@ async fn reorder_owned_send_queue_entry(
                  where conversation_id = $1
                    and user_id = $2
                    and status in ('queued','failed')
+                   and not (request ? 'inTheChat')
                  order by queue_position asc, id asc"
             ),
             &[&conversation_id, &owner_user_id],
@@ -808,12 +890,43 @@ pub(crate) async fn cancel_send_queue_entry(
     let entry_id = Uuid::from_str(entry_id_raw.trim())
         .map_err(|_| bad_request("entryId must be a valid UUID"))?;
     let actor_user_id = require_user_session(&context)?;
-    let connection = state
+    let mut connection = state
         .pool
         .get()
         .await
         .map_err(|error| internal_error(format!("failed to get connection: {error}")))?;
-    let row = connection
+    let transaction = connection
+        .transaction()
+        .await
+        .map_err(|error| internal_error(format!("failed to start queue removal: {error}")))?;
+    // Without the turn that was to start it, nothing works on a goal.
+    let goal_turn = transaction
+        .query_opt(
+            &format!(
+                "select request -> 'metadata' as metadata from conversation_send_queue
+                 where id = $1
+                   and conversation_id = $2
+                   and status in ('queued','failed')
+                   and user_id = $3
+                   and {IS_A_GOALS_TURN}"
+            ),
+            &[&entry_id, &conversation_id, &actor_user_id],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to load queued message: {error}")))?;
+    let paused_goal = match goal_turn {
+        Some(row) => {
+            crate::conversation_goals::state::pause_for_removed_turn(
+                &transaction,
+                conversation_id,
+                actor_user_id,
+                &row.get::<_, PgJson<JsonValue>>("metadata").0,
+            )
+            .await?
+        }
+        None => None,
+    };
+    let row = transaction
         .query_opt(
             &format!(
                 "update conversation_send_queue
@@ -831,7 +944,15 @@ pub(crate) async fn cancel_send_queue_entry(
     let Some(row) = row else {
         return Err(not_found("queued message not found"));
     };
+    transaction
+        .commit()
+        .await
+        .map_err(|error| internal_error(format!("failed to commit queue removal: {error}")))?;
+    drop(connection);
 
+    if let Some(conversation) = paused_goal.as_ref() {
+        crate::conversation_goals::state::publish_update(&state, conversation);
+    }
     let entry = entry_row_to_json(&row);
     publish_send_queue_event(
         &state,
@@ -1036,6 +1157,27 @@ pub(crate) async fn dispatch_send_queue_entry_now(
         authorize_conversation(&state, &headers, conversation_id_raw.as_str(), true).await?;
     let entry_id = Uuid::from_str(entry_id_raw.trim())
         .map_err(|_| bad_request("entryId must be a valid UUID"))?;
+    // In a task of its own, so a page that closes meanwhile cannot leave the
+    // message claimed and unsent: in neither the queue nor the chat, with its
+    // agents held from everyone there until the claim ends.
+    tokio::spawn(claim_and_dispatch_entry_now(
+        state,
+        context,
+        conversation_id,
+        access,
+        entry_id,
+    ))
+    .await
+    .unwrap_or_else(|error| Err(internal_error(format!("send now task failed: {error}"))))
+}
+
+async fn claim_and_dispatch_entry_now(
+    state: AppState,
+    context: RequestContext,
+    conversation_id: Uuid,
+    access: ConversationAccess,
+    entry_id: Uuid,
+) -> Result<Json<JsonValue>, (StatusCode, Json<ApiError>)> {
     let actor_user_id = require_user_session(&context)?;
 
     let connection = state
@@ -1133,29 +1275,7 @@ pub(crate) async fn dispatch_send_queue_entry_now(
             Ok(Json(json!({ "ok": false, "queued": true })))
         }
         Err(error) => {
-            mark_entry_failed(&state, entry_id, &error).await;
-            let connection = state.pool.get().await.ok();
-            if let Some(connection) = connection {
-                if let Ok(Some(row)) = connection
-                    .query_opt(
-                        &format!(
-                            "select {ENTRY_COLUMNS} from conversation_send_queue where id = $1"
-                        ),
-                        &[&entry_id],
-                    )
-                    .await
-                {
-                    publish_send_queue_event(
-                        &state,
-                        access.project_id,
-                        access.session_id,
-                        conversation_id,
-                        Some(actor_user_id),
-                        "failed",
-                        entry_row_to_json(&row),
-                    );
-                }
-            }
+            end_refused_claim(&state, &claim, &error).await;
             Err(error)
         }
     }
@@ -1200,34 +1320,138 @@ async fn record_dispatch_outcome(
     }
 }
 
-async fn mark_entry_failed(state: &AppState, entry_id: Uuid, error: &(StatusCode, Json<ApiError>)) {
-    let Ok(mut connection) = state.pool.get().await else {
-        warn!(entry_id = %entry_id, "failed to get connection to mark send-queue entry failed");
+/// Ends a claim whose dispatch was refused with `error`: its owner sees why
+/// beside the message, and can send it now or remove it. A goal's turn whose
+/// goal has changed leaves the queue instead ([`drop_outdated_goal_turns`]):
+/// nothing went wrong, and it can never go out.
+async fn end_refused_claim(
+    state: &AppState,
+    claim: &ClaimedSendQueueEntry,
+    error: &(StatusCode, Json<ApiError>),
+) {
+    let entry_id = claim.entry_id;
+    let (status, Json(api_error)) = error;
+    let goal_changed =
+        api_error.code.as_deref() == Some(crate::conversation_goals::state::GOAL_CHANGED_CODE);
+    let (outcome, message) = if goal_changed {
+        ("canceled", None)
+    } else {
+        let message = format!("{} ({})", api_error.message, status.as_u16());
+        ("failed", Some(message))
+    };
+    let Ok(connection) = state.pool.get().await else {
+        warn!(entry_id = %entry_id, outcome, "failed to get connection to end a refused queue claim");
         return;
     };
-    mark_entry_failed_with(&mut *connection, entry_id, error).await;
-}
-
-async fn mark_entry_failed_with<C>(
-    connection: &mut C,
-    entry_id: Uuid,
-    error: &(StatusCode, Json<ApiError>),
-) where
-    C: tokio_postgres::GenericClient + Send,
-{
-    let (status, Json(api_error)) = error;
-    let message = format!("{} ({})", api_error.message, status.as_u16());
-    if let Err(db_error) = connection
-        .execute(
-            "update conversation_send_queue
-             set status = 'failed', error_message = $2, updated_at = now()
-             where id = $1",
-            &[&entry_id, &message],
+    match connection
+        .query_opt(
+            &format!(
+                "update conversation_send_queue
+                 set status = $2, error_message = $3, updated_at = now()
+                 where id = $1
+                 returning {ENTRY_COLUMNS}"
+            ),
+            &[&entry_id, &outcome, &message],
         )
         .await
     {
-        warn!(entry_id = %entry_id, error = %db_error, "failed to mark send-queue entry failed");
+        Ok(Some(row)) => publish_send_queue_event(
+            state,
+            claim.project_id,
+            claim.session_id,
+            row.get("conversation_id"),
+            row.get("user_id"),
+            outcome,
+            entry_row_to_json(&row),
+        ),
+        Ok(None) => {}
+        Err(db_error) => {
+            warn!(entry_id = %entry_id, outcome, error = %db_error, "failed to end a refused queue claim");
+        }
     }
+}
+
+/// The turn of a `/goal` command that waits for a busy agent starts the goal
+/// as it was then. Once the chat's goal is another one (paused, cleared, set
+/// anew or stopped), that turn could only be refused, so it leaves the queue
+/// now, as if its owner had removed it. One this misses leaves when it is
+/// refused ([`end_refused_claim`]).
+pub(crate) async fn drop_outdated_goal_turns<C>(
+    state: &AppState,
+    connection: &C,
+    conversation_id: Uuid,
+) where
+    C: tokio_postgres::GenericClient + Sync,
+{
+    if let Err(error) = try_drop_outdated_goal_turns(state, connection, conversation_id).await {
+        warn!(%conversation_id, %error, "failed to take a changed goal's turns out of the queue");
+    }
+}
+
+async fn try_drop_outdated_goal_turns<C>(
+    state: &AppState,
+    connection: &C,
+    conversation_id: Uuid,
+) -> Result<(), tokio_postgres::Error>
+where
+    C: tokio_postgres::GenericClient + Sync,
+{
+    // Read together, so that a newer goal's turn is never held to the goal
+    // before it.
+    let turns = connection
+        .query(
+            &format!(
+                "select queue.id, queue.request -> 'metadata' as asked, chat.metadata,
+                        chat.project_id, chat.session_id
+                 from conversation_send_queue queue
+                 join conversations chat on chat.id = queue.conversation_id
+                 where queue.conversation_id = $1
+                   and queue.status in ('queued','failed')
+                   and {IS_A_GOALS_TURN}"
+            ),
+            &[&conversation_id],
+        )
+        .await?;
+    let outdated: Vec<Uuid> = turns
+        .iter()
+        .filter(|row| {
+            crate::conversation_goals::state::require_goal_command_snapshot(
+                &row.get::<_, PgJson<JsonValue>>("asked").0,
+                row.get::<_, Option<PgJson<JsonValue>>>("metadata")
+                    .map(|metadata| metadata.0)
+                    .as_ref(),
+            )
+            .is_err()
+        })
+        .map(|row| row.get("id"))
+        .collect();
+    let Some(chat) = turns.first().filter(|_| !outdated.is_empty()) else {
+        return Ok(());
+    };
+    let dropped = connection
+        .query(
+            &format!(
+                "update conversation_send_queue
+                 set status = 'canceled', error_message = null, updated_at = now()
+                 where id = any($1)
+                   and status in ('queued','failed')
+                 returning {ENTRY_COLUMNS}"
+            ),
+            &[&outdated],
+        )
+        .await?;
+    for row in &dropped {
+        publish_send_queue_event(
+            state,
+            chat.get("project_id"),
+            chat.get("session_id"),
+            conversation_id,
+            row.get("user_id"),
+            "canceled",
+            entry_row_to_json(row),
+        );
+    }
+    Ok(())
 }
 
 /// Entries [`fail_queued_entries_queued_by`] failed in a caller's transaction,
@@ -1569,31 +1793,7 @@ async fn drain_send_queue_with_reclaim_after(
                 restore_queue_claim_after_busy(state, &claim).await?;
                 return Ok(());
             }
-            Err(error) => {
-                mark_entry_failed(state, claim.entry_id, &error).await;
-                if let Ok(connection) = state.pool.get().await {
-                    if let Ok(Some(updated)) = connection
-                        .query_opt(
-                            &format!(
-                                "select {ENTRY_COLUMNS} from conversation_send_queue where id = $1"
-                            ),
-                            &[&claim.entry_id],
-                        )
-                        .await
-                    {
-                        let owner_user_id: Option<Uuid> = updated.get("user_id");
-                        publish_send_queue_event(
-                            state,
-                            claim.project_id,
-                            claim.session_id,
-                            conversation_id,
-                            owner_user_id,
-                            "failed",
-                            entry_row_to_json(&updated),
-                        );
-                    }
-                }
-            }
+            Err(error) => end_refused_claim(state, &claim, &error).await,
         }
     }
 }
@@ -1797,7 +1997,9 @@ async fn claim_next_send_queue_entry_with_reclaim_after(
     let mut candidate_id = None;
     if !has_untargeted_active {
         // Failed entries are owner-private dead letters and never invisible
-        // lane locks. FIFO applies among queued entries per canonical target.
+        // lane locks. FIFO applies among queued entries per canonical target,
+        // and among those for the chat's people, which come after every
+        // message sent to an agent (IN_THE_CHAT_KEY).
         let entries = transaction
             .query(
                 &format!(
@@ -1805,7 +2007,7 @@ async fn claim_next_send_queue_entry_with_reclaim_after(
                      from conversation_send_queue
                      where conversation_id = $1
                        and status = 'queued'
-                     order by queue_position asc, id asc"
+                     order by request ? 'inTheChat', queue_position asc, id asc"
                 ),
                 &[&conversation_id],
             )
@@ -3547,6 +3749,114 @@ mod tests {
             .execute("delete from projects where id = $1", &[&project_id])
             .await?;
         Ok(())
+    }
+
+    /// Send now, on a page that closes while the message is on its way out.
+    #[tokio::test]
+    async fn send_now_goes_out_though_its_page_closes_on_the_way() -> anyhow::Result<()> {
+        let Some(pool) = crate::tests::setup_origin_test_pool().await? else {
+            eprintln!("skipping send now test: TEST_DATABASE_URL not set");
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let conversation_id = Uuid::new_v4();
+        let owner_user_id = Uuid::new_v4();
+        let entry_id = Uuid::new_v4();
+        insert_queue_test_user(&pool, owner_user_id).await?;
+        insert_service_queue_fixture(&pool, project_id, conversation_id).await?;
+        let connection = pool.get().await?;
+        connection
+            .execute(
+                "update projects set owner_user_id = $2 where id = $1",
+                &[&project_id, &owner_user_id],
+            )
+            .await?;
+        // A command needs no AI connection. This one failed before: no drain
+        // takes it, so only Send now can.
+        let mut message = prompt_with_metadata(json!({}));
+        message["intent"] = json!("terminal_command");
+        connection
+            .execute(
+                "insert into conversation_send_queue (
+                     id, project_id, conversation_id, user_id, status, request
+                 ) values ($1, $2, $3, $4, 'failed', $5)",
+                &[
+                    &entry_id,
+                    &project_id,
+                    &conversation_id,
+                    &owner_user_id,
+                    &PgJson(message),
+                ],
+            )
+            .await?;
+        let state = crate::tests::build_test_state(
+            pool.clone(),
+            crate::tests::build_app_config(
+                crate::tests::test_origin_private_key(),
+                crate::tests::test_origin_public_key(),
+                "queue-send-now-page-closes",
+            ),
+        );
+        let token = crate::auth::issue_controller_token(&state.config, &owner_user_id)
+            .map_err(|(_, error)| anyhow::anyhow!(error.0.message))?
+            .token;
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", format!("Bearer {token}").parse()?);
+        let entry = || async {
+            let row = pool
+                .get()
+                .await?
+                .query_one(
+                    "select status, dispatched_run_id from conversation_send_queue where id = $1",
+                    &[&entry_id],
+                )
+                .await?;
+            anyhow::Ok((row.get::<_, String>(0), row.get::<_, Option<Uuid>>(1)))
+        };
+
+        // Holds the lock that every dispatch of this chat takes, so that the
+        // page closes while this one is on its way.
+        let fence = format!("conversation-dispatch:{conversation_id}");
+        connection
+            .query_one(
+                "select pg_advisory_lock(hashtextextended($1, 0))",
+                &[&fence],
+            )
+            .await?;
+        let request = dispatch_send_queue_entry_now(
+            axum::extract::State(state),
+            headers,
+            AxumPath((conversation_id.to_string(), entry_id.to_string())),
+        );
+        // What axum does with a request whose client has gone: it drops it.
+        tokio::select! {
+            answer = request => panic!("answered before the page closed: {:?}",
+                answer.map(|Json(body)| body).map_err(|(status, Json(error))| (status, error.message))),
+            claimed = crate::tests::eventually("the message to be claimed", || async {
+                Ok((entry().await?.0 == "dispatched").then_some(()))
+            }) => claimed?,
+        }
+        connection
+            .query_one(
+                "select pg_advisory_unlock(hashtextextended($1, 0))",
+                &[&fence],
+            )
+            .await?;
+
+        let run_id =
+            crate::tests::eventually("the message to go out", || async { Ok(entry().await?.1) })
+                .await?;
+        let message_run_id: Option<Uuid> = connection
+            .query_one(
+                "select run_id from conversation_messages
+                 where conversation_id = $1 and role = 'user'",
+                &[&conversation_id],
+            )
+            .await?
+            .get(0);
+        assert_eq!(message_run_id, Some(run_id));
+        drop(connection);
+        cleanup_owned_queue_fixture(&pool, project_id, &[owner_user_id]).await
     }
 
     #[tokio::test]

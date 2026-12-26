@@ -1055,9 +1055,9 @@ The workflow runs at 03:17 UTC every night, on manual dispatch, and on pull
 requests that change Dockerfiles, `docker/**`, `.dockerignore`, the files those
 builds pin, the Shared Browser smoke, any of the three publishers, or this
 workflow and its tests. The pinned files are every dependency manifest and
-lockfile a Dockerfile copies (the root `package.json`, `pnpm-lock.yaml` and
-`pnpm-workspace.yaml` and the CLI package manifests, whose production
-dependencies ship in the runtime image; the Rust `Cargo.toml`/`Cargo.lock`
+lockfile a Dockerfile copies (the root `package.json`, `pnpm-lock.yaml`,
+`pnpm-workspace.yaml` and `patches/`, and the CLI package manifests, whose
+production dependencies ship in the runtime image; the Rust `Cargo.toml`/`Cargo.lock`
 files; the browser helpers' Go modules), the `codex` submodule and
 `scripts/fetch-rusty-v8.sh`. Other source changes to the copied packages are
 left to the nightly run. Pull request runs get a read-only token and report
@@ -1130,9 +1130,10 @@ reason. The rules:
   `paths` lists the exact files Trivy reports the finding in, without
   wildcards, so the same package anywhere else in an image still fails the
   scan. `expired_at` is a date. `statement` gives the reason and the tracking
-  issue. The file holds the `vulnerabilities` list and nothing else. Trivy
-  ignores a key it does not know, so a misspelt `paths` would cover every file
-  and a misspelt `expired_at` would never expire.
+  issue. That is an issue of its own, not "Nightly image scan failing", which the
+  nightly scan closes as soon as it passes. The file holds the `vulnerabilities`
+  list and nothing else. Trivy ignores a key it does not know, so a misspelt
+  `paths` would cover every file and a misspelt `expired_at` would never expire.
 - **Expiry.** Trivy itself stops honouring an entry when its `expired_at` date
   begins (00:00 UTC). From then on the nightly scan and the publishers fail on
   the finding again, until it is fixed or a new pull request decides again.
@@ -1147,19 +1148,19 @@ next one ends.
 
 The mechanism was proven when the first entries were added, with the pinned
 Trivy 0.72.0 on a hosted runner and fixture images that hold tar 7.5.22 at the
-two listed `usr/local/lib` paths. With an empty ignore file the scan failed on
-all 38 findings (19 advisories in two copies). With the entries it passed. An
-image with a third copy at a path the entries do not list still failed, on
-that copy's 19 findings. With `expired_at` set to a past date all 38 findings
-failed again. With one id left out, that advisory's two findings failed. The
-fixtures did not hold the `usr/lib` copies of the webdev image; those two paths
-come from the scan's own report of that image.
+two `usr/local/lib` paths listed then, npm's and pnpm's. With an empty ignore
+file the scan failed on all 38 findings (19 advisories in two copies). With the
+entries it passed. An image with a third copy at a path the entries do not list
+still failed, on that copy's 19 findings. With `expired_at` set to a past date
+all 38 findings failed again. With one id left out, that advisory's two findings
+failed. The fixtures did not hold the `usr/lib` copies of the webdev image;
+those two paths come from the scan's own report of that image.
 
 `node --test scripts/check-image-scan-exceptions.test.mjs` checks the file's
 shape and rules, that every Trivy command in the workflows reads this file and
 has no other flag or `TRIVY_` variable that changes what a scan reports, that
 each scanning job takes the file from one checkout of the commit it scans, and
-that the entries for the tar copies npm and pnpm vendor last only while
+that the entries for the tar copy npm vendors last only while
 `docker/runtime/Dockerfile` still installs the tar version they cover.
 `node --test scripts/check-runtime-multiarch-workflow.test.mjs` runs the
 publishers' scan steps against a stub `trivy`, with and without the file.
@@ -1341,6 +1342,16 @@ Docker Hub as the fallback.
   finished by the next daily run or a manual dispatch. The job summary lists each image's
   state, unpinned references and skipped registries. Only `GITHUB_TOKEN` with
   `packages: write` is used.
+- Both image scans and the three publisher build jobs install Buildx from
+  its exact GitHub release with [the pinned installer](../scripts/install-pinned-buildx.sh).
+  The installer verifies the Linux runner's binary before execution, then
+  checks the Docker plugin in a fresh job-local directory. Leave the setup
+  action's version input unset so it uses this plugin without a separate
+  release list request. When updating Buildx, verify both architecture
+  checksums and the release commit, and update the installer and its tests
+  together with the mirror jobs' version pins. The runtime manifest jobs
+  run an inline copy before any checkout. The workflow tests require both
+  copies to match the installer exactly.
 - Every docker-container Buildx builder that builds images (both image scan
   jobs and the three publishers) sets `buildkitd-config-inline` to
   `[registry."docker.io"] mirrors = ["ghcr.io/instafy-dev/dockerhub"]`. BuildKit
@@ -1787,7 +1798,7 @@ responses are disposable fixtures; they do not prove operating-system push deliv
 | Lane | What it proves | Local requirements |
 | --- | --- | --- |
 | `personal` | Real Electron profile/cookie persistence across restarts and projects, per-user isolation, clear, kill switch, renderer ownership revocation, and native form-owner/type descriptors (4 tests) | Installed workspace dependencies and compiled Desktop fixture; no Docker or database |
-| `browser-ui` | Real Chromium rendering of browser chrome, cursor overlay, routine approval, expansion/takeover sequencing, rendered-frame checks, full Shared modal safe-area/keyboard geometry, focused-editable reveal, phone session/resume/save-status controls, retained-editor Unicode input isolation, mobile drawer safe-area/focused-search geometry and Escape drill-in dismissal, Studio history/scroll navigation, focused-chat header/overview dock/picker navigation with simulated keyboard geometry and a synthetic retained input, Octo's hatchlings on the AI tile in one ink, clear of its corners at every face size in light and dark, and a plan's helper chips: on touch nothing visible under Workstreams' or Cancel group's 44px targets, a tap anywhere on a chip opening its run trace and a long-press its menu, with a mouse or keyboard the menu button taking the status slot without moving anything, and in a job-thread preview no focus ring or touch target cut by the card's clip (with an explicit required test inventory) | Installed workspace dependencies and Playwright Chromium; no Docker, database, or controller |
+| `browser-ui` | Real Chromium rendering of browser chrome, cursor overlay, routine approval, expansion/takeover sequencing, rendered-frame checks, full Shared modal safe-area/keyboard geometry, focused-editable reveal, phone session/resume/save-status controls, the code editor opening, checking and saving files with every other host blocked, retained-editor Unicode input isolation, mobile drawer safe-area/focused-search geometry and Escape drill-in dismissal, Studio history/scroll navigation, focused-chat header/overview dock/picker navigation with simulated keyboard geometry and a synthetic retained input, Octo's hatchlings on the AI tile in one ink, clear of its corners at every face size in light and dark, and a plan's helper chips: on touch nothing visible under Workstreams' or Cancel group's 44px targets, a tap anywhere on a chip opening its run trace and a long-press its menu, with a mouse or keyboard the menu button taking the status slot without moving anything, and in a job-thread preview no focus ring or touch target cut by the card's clip (with an explicit required test inventory) | Installed workspace dependencies and Playwright Chromium; no Docker, database, or controller |
 | Shared co-browsing tool fixture | Production browser tools in real Chromium: one routine grant across two sites, highlighted manual fields, fresh continuation observation, and local action timings | Installed workspace dependencies and locked Playwright Chromium; no Docker, database, controller, model or real accounts |
 | Shared profile fixture | Real Chromium HttpOnly/JS cookies, localStorage and server cookie echo; production runtime save/restore; controller authorization, encrypted database storage, stale-writer rejection, and clear/no-resurrection | Disposable Linux, Xvfb, Chromium, Go, Rust, and fully migrated loopback Postgres |
 | Shared Studio fixture | Real signed-in application, authorized project creation, Shared launch, CDP pixels/input, periodic snapshot, acknowledged provider stop, replacement login restoration, and UI clear | Disposable Linux, Xvfb, Chromium, Go, Rust, `x11-utils`, `sqlite3`, `psql`, and fresh local Supabase including GoTrue |

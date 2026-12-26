@@ -9,6 +9,8 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { createBinder } from "../src/server.mjs";
+import { testFormViews } from "./forms.browser.mjs";
+import { testExampleViews } from "./examples.browser.mjs";
 import { initSite } from "../src/init.mjs";
 import { serveStatic } from "../src/static.mjs";
 
@@ -92,9 +94,14 @@ try {
   staticServer = http.createServer((req, res) => serveStatic(req, res, dir, new URL(req.url, "http://x").pathname));
   staticServer.on("request", () => {});
   await new Promise((resolve) => staticServer.listen(0, "127.0.0.1", resolve));
-  // the static server cannot serve __bind/client.js, so inline it
-  const html = fs.readFileSync(path.join(dir, "index.html"), "utf8").replace('<script src="__bind/client.js"></script>', () => `<script>${fs.readFileSync(new URL("../client/bind-client.js", import.meta.url), "utf8")}</script>`);
-  fs.writeFileSync(path.join(dir, "static.html"), html);
+  // A static export includes its client and optional browser modules. The
+  // same fetches work without any binder endpoints or running site process.
+  const staticClient = path.join(dir, "__bind");
+  fs.mkdirSync(staticClient, { recursive: true });
+  for (const file of ["bind-client.js", "forms.mjs", "presentation.mjs", "location.mjs"]) {
+    fs.copyFileSync(new URL("../client/" + file, import.meta.url), path.join(staticClient, file === "bind-client.js" ? "client.js" : file));
+  }
+  fs.copyFileSync(path.join(dir, "index.html"), path.join(dir, "static.html"));
   const d = await context.newPage();
   d.on("pageerror", (e) => console.log("static pageerror:", e.message));
   d.on("console", (m) => process.env.E2E_DEBUG && console.log("static page:", m.text()));
@@ -149,6 +156,17 @@ f.addEventListener("load", () => f.contentWindow.postMessage({ source: "instafy-
   await h.goto(`http://localhost:${hostServer.address().port}/`);
   const frame = h.frames().find((fr) => fr.url().startsWith(site));
   await frame.waitForFunction(() => window.instafyBind && window.instafyBind.hostLayout);
+  // Stop a watch before its optional module arrives. No location request
+  // should escape, even though a subsequent one-shot request can proceed.
+  let releaseGPS;
+  const delayedGPS = new Promise(resolve => { releaseGPS = resolve; });
+  await h.route("**/__bind/location.mjs", async route => { await delayedGPS; await route.continue(); });
+  const fetchingGPS = h.waitForRequest("**/__bind/location.mjs");
+  await frame.evaluate(() => { window.w = instafyBind.location({ watch: true }); });
+  await fetchingGPS;
+  await frame.evaluate(() => window.w.stop());
+  releaseGPS();
+  assert.deepEqual(await frame.evaluate(() => window.w.next()), { done: true });
   const located = await frame.evaluate(() => instafyBind.location().then((p) => ({ via: p.via, lat: p.coords.latitude })));
   assert.deepEqual(located, { via: "host", lat: 59.33 });
   const asked = await h.evaluate(() => window.got.map((m) => m.type));
@@ -173,7 +191,8 @@ addEventListener("message", (e) => {
   reply("sent");
   setTimeout(() => reply("done", "Octo answered in the chat"), 50);
 });
-f.addEventListener("load", () => f.contentWindow.postMessage({ source: "instafy-host", v: 1, type: "layout", caps: { ask: true }, theme: "light" }, SITE));
+window.allowAsk = ask => f.contentWindow.postMessage({ source: "instafy-host", v: 1, type: "layout", caps: { ask }, theme: "light" }, SITE);
+f.addEventListener("load", () => allowAsk(false));
 </script>`);
   });
   await new Promise((resolve) => askServer.listen(0, "127.0.0.1", resolve));
@@ -185,6 +204,30 @@ f.addEventListener("load", () => f.contentWindow.postMessage({ source: "instafy-
   k.on("pageerror", (e) => errors.push(e.message));
   await k.goto(`http://localhost:${askServer.address().port}/`);
   const askFrame = k.frames().find((fr) => fr.url().startsWith(askSite));
+  await askFrame.evaluate(async () => {
+    const form = document.createElement("form");
+    form.id = "late";
+    form.dataset.instafyAction = "ask_octo";
+    const mixed = form.cloneNode();
+    mixed.id = "mixed";
+    mixed.innerHTML = '<div data-instafy-field="name"></div><button>Ask</button><output data-instafy-status>Enter a name</output>';
+    document.body.append(form, mixed);
+    await instafyBind.forms(document.body);
+  });
+  const mixed = askFrame.locator("#mixed");
+  const late = askFrame.locator("#late");
+  await late.getByText("This action is unavailable here.").waitFor();
+  await k.evaluate(() => window.allowAsk(true));
+  await late.locator("[name=name]").fill("Ada");
+  await mixed.locator("[name=name]").fill("Lin");
+  await k.evaluate(() => window.allowAsk("Read only"));
+  await late.getByText("Read only").waitFor();
+  await mixed.getByText("Read only").waitFor();
+  await k.evaluate(() => window.allowAsk(true));
+  await late.getByText("Read only").waitFor({ state: "hidden" });
+  assert.equal(await late.locator("[name=name]").inputValue(), "Ada");
+  assert.equal(await mixed.locator("[name=name]").inputValue(), "Lin");
+  assert.equal(await mixed.getByRole("status").textContent(), "Enter a name");
   await askFrame.waitForFunction(() => window.instafyBind && window.instafyBind.names.includes("ask_octo"), null, { timeout: 5000 });
   const asked2 = await askFrame.evaluate(() => new Promise((resolve) => {
     const seen = [];
@@ -201,9 +244,7 @@ f.addEventListener("load", () => f.contentWindow.postMessage({ source: "instafy-
   fs.rmSync(askDir, { recursive: true, force: true });
 
   // follow mode: a phone presents the sample table, a desktop follows (the parent relays like Studio)
-  const client = fs.readFileSync(new URL("../client/bind-client.js", import.meta.url), "utf8");
-  fs.writeFileSync(path.join(dir, "follow.html"), fs.readFileSync(new URL("../examples/follow-table/index.html", import.meta.url), "utf8")
-    .replace('<script src="__bind/client.js"></script>', () => `<script>${client}</script>`));
+  fs.copyFileSync(new URL("../examples/follow-table/index.html", import.meta.url), path.join(dir, "follow.html"));
   followServer = http.createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     res.end(`<!doctype html><style>iframe{border:0;position:absolute;top:0}#a{left:0;width:390px;height:700px}#b{left:400px;width:900px;height:600px}</style>
@@ -234,6 +275,28 @@ window.present = (on) => to(A, { type: "present", on, share: { location: false }
   const fa = await (await fp.waitForSelector("#a")).contentFrame(), fb = await (await fp.waitForSelector("#b")).contentFrame();
   await fp.waitForFunction(() => window.acks.a && window.acks.b);
   assert.deepEqual(await fp.evaluate(() => window.acks.a.supports), ["view", "tap"]);
+  // A fast stop during the first presentation download must take effect
+  // before the module reads any view state.
+  let releaseView;
+  const delayedView = new Promise(resolve => { releaseView = resolve; });
+  await fp.route("**/__bind/presentation.mjs", async route => { await delayedView; await route.continue(); });
+  const fetchingView = fp.waitForRequest("**/__bind/presentation.mjs");
+  await fp.evaluate(() => window.present(true));
+  await fetchingView;
+  await fa.evaluate(() => {
+    window.stopped = new Promise(resolve => addEventListener("message", event => {
+      if (event.data?.type === "present" && event.data.on === false) resolve();
+    }));
+  });
+  await fp.evaluate(() => window.present(false));
+  await fa.evaluate(() => window.stopped);
+  releaseView();
+  await fa.evaluate(async () => {
+    await import("/__bind/presentation.mjs");
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  assert.equal(await fa.evaluate(() => instafyBind.view.presenting), false);
+  assert.deepEqual(await fp.evaluate(() => window.views), []);
   await fp.evaluate(() => window.present(true));
   await fp.waitForFunction(() => window.views.length > 0);
   await fa.click("#sort-price");
@@ -269,6 +332,8 @@ window.present = (on) => to(A, { type: "present", on, share: { location: false }
   await fp.waitForTimeout(400);
   assert.equal(await fb.evaluate(() => new URLSearchParams(location.search).get("sort")), "price");
   assert.deepEqual(errors, []);
+  await testFormViews(browser);
+  await testExampleViews(browser);
   console.log("browser e2e: ok");
 } finally {
   await browser.close();

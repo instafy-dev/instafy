@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -47,10 +50,88 @@ test("production services are exact-main, fixed-namespace, amd64 releases", () =
   assert.match(source, /REQUESTED_COMMIT" != "\$GITHUB_SHA"/u);
   assert.match(source, /environment: ghcr-release/u);
   assert.match(source, /packages: write/u);
-  assert.match(source, /version: v0\.35\.0/u);
+  assert.match(source, /run: bash scripts\/install-pinned-buildx\.sh/u);
   assert.doesNotMatch(source, /image_namespace/u);
   assert.doesNotMatch(source, /platform linux\/arm64/u);
   assert.match(source, /--platform linux\/amd64/u);
+});
+
+test("all publisher builds use the verified local Buildx plugin without a release list lookup", () => {
+  for (const source of [readWorkflow(), readRuntimeWorkflow(), readMultiarchWorkflow()]) {
+    const build = source.split("      - name: Install pinned Trivy")[0];
+    assertOrdered(build, "uses: actions/checkout@", "- name: Install pinned Buildx\n        run: bash scripts/install-pinned-buildx.sh",
+      "- name: Resolve the BuildKit image", "- name: Set up Docker Buildx",
+      "uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f", "driver-opts: image=");
+    assert.doesNotMatch(build.slice(build.indexOf("- name: Set up Docker Buildx")), /^ +version:/mu);
+  }
+});
+
+test("runtime manifest jobs install the same verified Buildx without a checkout or release list", () => {
+  const script = fs.readFileSync(path.join(repositoryRoot, "scripts/install-pinned-buildx.sh"), "utf8");
+  for (const source of [readRuntimeWorkflow(), readMultiarchWorkflow()]) {
+    const end = source.indexOf("          driver: docker\n");
+    const manifest = source.slice(source.lastIndexOf("    steps:\n", end), end);
+    const installer = manifest.match(/- name: Install pinned Buildx for imagetools\n        run: \|\n((?:          .+\n|\n)+)/u);
+    assert.ok(installer);
+    assert.equal(installer[1].replace(/^ {10}/gmu, "").trim(), script.trim());
+    assert.doesNotMatch(manifest, /actions\/checkout|^ +version:/mu);
+    assertOrdered(manifest, "- name: Install pinned Buildx for imagetools", "- name: Set up Docker Buildx");
+  }
+});
+
+test("Buildx checks the runner's asset before Docker can use it and exports only a verified plugin", (t) => {
+  const script = fs.readFileSync(path.join(repositoryRoot, "scripts/install-pinned-buildx.sh"), "utf8");
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "buildx test-"));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const bin = (name, body) => fs.writeFileSync(path.join(temp, name), "#!/bin/bash\nset -eu\n" + body, { mode: 0o700 });
+  bin("curl", `printf '%s\\n' "$@" > "$RUNNER_TEMP/args"
+while [[ $1 != --output ]]; do shift; done
+printf '%s' "$DOWNLOAD" > "$2"
+exit "$CURL_STATUS"`);
+  bin("docker", `test -x "$DOCKER_CONFIG/cli-plugins/docker-buildx"
+echo "$*" >> "$RUNNER_TEMP/calls"
+case "$*" in
+  buildx) exit "$PROBE_STATUS" ;;
+  "buildx version") echo "github.com/docker/buildx $VERSION a319e5b15052cf6557ceb666eb8ff6e32380b782" ;;
+  *) exit 1 ;;
+esac`);
+  const run = (arch, overrides = {}) => {
+    const dir = fs.mkdtempSync(path.join(temp, "run-"));
+    const env = { PATH: temp + path.delimiter + process.env.PATH, GITHUB_ENV: path.join(dir, "env"), RUNNER_TEMP: dir,
+      RUNNER_OS: "Linux", RUNNER_ARCH: arch, VERSION: "v0.35.0", DOWNLOAD: arch, CURL_STATUS: "0", PROBE_STATUS: "0", ...overrides };
+    const fixture = script
+      .replace("d41ece72044243b4f58b343441ae37446d9c29a7d6b5e11c61847bbcf8f7dfda", createHash("sha256").update("X64").digest("hex"))
+      .replace("c4248d6cbc4a619a7e0b4609c11e509ad4ac0b475e1c64817c0ac20c5d90c766", createHash("sha256").update("ARM64").digest("hex"));
+    const result = spawnSync("bash", ["-c", fixture], { env, encoding: "utf8" });
+    const read = name => fs.existsSync(path.join(dir, name)) ? fs.readFileSync(path.join(dir, name), "utf8") : "";
+    return { ...result, dir, args: read("args"), calls: read("calls"), exported: read("env") };
+  };
+  for (const [arch, suffix] of [["X64", "amd64"], ["ARM64", "arm64"]]) {
+    const ok = run(arch);
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.deepEqual(ok.args.split("\n").filter(value => value.startsWith("https:")),
+      ["https://github.com/docker/buildx/releases/download/v0.35.0/buildx-v0.35.0.linux-" + suffix]);
+    assert.match(ok.exported, /^DOCKER_CONFIG=[^\n]+\n$/u);
+    const config = ok.exported.trim().slice("DOCKER_CONFIG=".length);
+    assert.equal(path.dirname(config), ok.dir);
+    assert.deepEqual(fs.readdirSync(config), ["cli-plugins"]);
+    assert.equal(fs.readFileSync(path.join(config, "cli-plugins/docker-buildx"), "utf8"), arch);
+    for (const overrides of [{ DOWNLOAD: "" }, { DOWNLOAD: "corrupt" }, { CURL_STATUS: "22" }, { RUNNER_OS: "Windows" }]) {
+      const bad = run(arch, overrides);
+      assert.notEqual(bad.status, 0);
+      assert.equal(bad.calls, "");
+      assert.equal(bad.exported, "");
+    }
+    for (const overrides of [{ VERSION: "v0.35.1" }, { PROBE_STATUS: "1" }]) {
+      const bad = run(arch, overrides);
+      assert.notEqual(bad.status, 0);
+      assert.equal(bad.exported, "");
+    }
+  }
+  const unknown = run("PPC64");
+  assert.notEqual(unknown.status, 0);
+  assert.equal(unknown.args, "");
+  assert.equal(unknown.exported, "");
 });
 
 test("one protected approval covers the whole exact-SHA service release", () => {

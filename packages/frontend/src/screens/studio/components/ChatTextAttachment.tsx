@@ -7,8 +7,8 @@ import { LoadingStatus } from "../../../components/LoadingStatus";
 import { Text } from "../../../components/Text";
 import { StudioDialogBody, StudioDialogFooter, StudioDialogHeader } from "../../../components/aria/StudioDialogLayout";
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
+import { onSignedInPersonChange } from "../../../auth/session";
 import { downloadChatAttachment } from "../../../lib/chatAttachments";
-import { hasSupabaseConfig, supabase } from "../../../lib/supabaseClient";
 import { readTextAttachmentPage, TEXT_ATTACHMENT_PAGE_BYTES } from "./textAttachmentPage";
 
 type TextAttachmentState =
@@ -147,14 +147,8 @@ function TextAttachmentPreview({ blob, fileName }: { blob: Blob; fileName: strin
 export function ChatTextAttachment({ storagePath, fileName }: { storagePath: string; fileName: string }) {
   const [open, setOpen] = useState(false);
   useEffect(() => {
-    if (!open || !hasSupabaseConfig) return;
-    let userId: string | null | undefined;
-    const { data } = supabase.auth.onAuthStateChange((event, session) => {
-      const nextUserId = session?.user.id ?? null;
-      if (event === "SIGNED_OUT" || (userId !== undefined && userId !== nextUserId)) setOpen(false);
-      userId = nextUserId;
-    });
-    return () => data.subscription.unsubscribe();
+    if (!open) return;
+    return onSignedInPersonChange(() => setOpen(false));
   }, [open]);
   return (
     <>

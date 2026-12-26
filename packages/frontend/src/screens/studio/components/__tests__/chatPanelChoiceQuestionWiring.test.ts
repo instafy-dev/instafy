@@ -32,12 +32,22 @@ describe("ChatPanel's wiring for a question with buttons", () => {
 
   it("goes to the chat's newest messages when an answer is pressed in a chat opened at a found message", () => {
     // That view shows a fixed stretch of the chat, where the sent answer never comes.
-    expect(chatPanel).toContain("if (messageTargetActive) returnToLatestMessages();\n      shouldAutoScrollRef.current = true;");
+    expect(chatPanel).toContain("leaveOpenedMessage();\n      shouldAutoScrollRef.current = true;");
   });
 
   it('shows "Connect AI" for a press that found none, whatever is in the message box', () => {
-    expect(chatPanel).toContain("inputRequiresAi: inputRequiresAi || answerNeedsAi,");
-    expect(chatPanel).toContain("credentialGateForAnswer={answerNeedsAi}");
+    expect(chatPanel).toContain("inputRequiresAi: inputNeedsAiAccess || answerNeedsAi || pressNeedsAi,");
+    // Also over a draft for teammates, which has no gate of its own.
+    expect(chatPanel).toContain("pressNeedsAi: answerNeedsAi || pressNeedsAi,");
+    expect(chatPanel).toContain("const draftShowsAiGate = inputNeedsAiAccess && !deferAiGatesForAmbientParticipation;");
+    expect(chatPanel).toContain(
+      'credentialGateFor={answerNeedsAi ? "answer" : pressNeedsAi && !draftShowsAiGate ? "press" : "message"}',
+    );
+    // Every button that sends for the person goes through this one submit.
+    const submit = chatPanel.slice(chatPanel.indexOf("const invokeSubmitMessage = useCallback<SubmitMessageFn>("));
+    expect(submit.slice(0, submit.indexOf("submitMessageRef.current("))).toContain(
+      "const options = watchSend(sendOptions, Boolean(override));",
+    );
   });
 
   it("offers the buttons in the chat, and leaves a run's trace its words", () => {

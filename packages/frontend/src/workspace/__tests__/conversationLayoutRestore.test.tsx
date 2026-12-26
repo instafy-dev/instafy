@@ -3,6 +3,9 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  conversationsReducer, createInitialConversation, createInitialState,
+} from "../../conversations/conversationState";
+import {
   DEFAULT_CONVERSATION_SURFACES as empty, chooseConversationArtifact, closeConversationFile,
   conversationSurfaceScope, openConversationFile, openConversationPreview, selectConversationView,
   showPromptView, updatePreviewPageTitle, useConversationSurfacesOwner,
@@ -21,15 +24,20 @@ const account = { userId: "user", projectId: "space", conversations: [chat] };
 const scope = conversationSurfaceScope("user", "space", "local")!;
 const saved = "controller:" + conversationSurfaceScope("user", "space", "saved");
 type History = NonNullable<Parameters<typeof useConversationSurfacesOwner>[0]>;
+/** What the reducer leaves of the chat once the controller refuses it. */
+const refused = conversationsReducer(
+  { ...createInitialState("space"), conversations: [createInitialConversation(chat)] },
+  { type: "SET_CONTROLLER", id: chat.localId, controllerId: null },
+).conversations[0];
 
 describe("returning to a saved conversation", () => {
   let root: Root;
   let owner: ReturnType<typeof useConversationSurfacesOwner>;
-  function Owner({ history }: { history: History }) {
+  function Owner({ history }: { history: History | null }) {
     owner = useConversationSurfacesOwner(history);
     return null;
   }
-  function render(history: History = account) {
+  function render(history: History | null = account) {
     act(() => root.render(<Owner history={history} />));
   }
   function newWindow(history: History = account) {
@@ -144,9 +152,9 @@ describe("returning to a saved conversation", () => {
     { ...chat, lifecycleStatus: "deleted" as const },
     { ...chat, lifecycleStatus: "hidden" as const },
     { ...chat, controllerId: null, lifecycleStatus: "deleted" as const },
-    { ...chat, controllerId: null, createdAt: 123 },
+    refused,
   ])("purges a confirmed lifecycle change or history denial ($lifecycleStatus, $controllerId)", lost => {
-    render({ ...account, conversations: [{ ...chat, createdAt: 123 }] });
+    render();
     act(() => owner.update(scope, () => views));
     const late = owner;
     sessionStorage.setItem(pendingConversationLayoutKey(saved), "1");
@@ -160,10 +168,72 @@ describe("returning to a saved conversation", () => {
     expect(owner.read(scope)).toBe(empty);
   });
 
-  it("does not mistake a replacement placeholder or pending draft for revocation", () => {
-    render({ ...account, conversations: [{ ...chat, createdAt: 123 }] });
+  it.each([
+    ["while it is on screen", { ...account, conversations: [refused], historyResolved: false }],
+    // Nothing is known of a space's chats for that moment.
+    ["while the page changes spaces", null],
+  ])("forgets what an earlier window saved of a chat refused before the list is in, %s", (_case, meanwhile) => {
+    render();
     act(() => owner.update(scope, () => views));
-    render({ ...account, conversations: [{ ...chat, controllerId: null, createdAt: 456 }] });
+    newWindow({ ...account, conversations: [{ ...chat, remoteSummaryPending: true }], historyResolved: false });
+    expect(loadConversationLayout(saved)).toContain("marker.glb");
+    render(meanwhile);
+    if (!meanwhile) render({ ...account, conversations: [refused] });
+    expect(loadConversationLayout(saved)).toBeNull();
+    expect(JSON.stringify({ ...sessionStorage, ...localStorage })).not.toContain("marker.glb");
+  });
+
+  it.each([
+    ["hidden", { ...chat, lifecycleStatus: "hidden" as const }],
+    ["not in the list yet", { ...chat, remoteSummaryPending: true }],
+  ])("closes what was open beside a chat that was %s once it is refused", (_case, open) => {
+    let shown = "";
+    function Shown({ conversations }: Pick<History, "conversations">) {
+      owner = useConversationSurfacesOwner({ ...account, conversations });
+      shown = owner.read(scope).files.map(file => file.path).join();
+      return null;
+    }
+    act(() => root.render(<Shown conversations={[open]} />));
+    act(() => owner.update(scope, () => views));
+    expect(shown).toContain("marker.glb");
+    act(() => root.render(<Shown conversations={[refused]} />));
+    expect(shown).toBe("");
+    expect(JSON.stringify({ ...sessionStorage, ...localStorage })).not.toContain("marker.glb");
+    // What is opened beside the new chat in its place is that chat's own.
+    act(() => owner.update(scope, state => openConversationFile(state, notes)));
+    act(() => root.render(<Shown conversations={[refused]} />));
+    expect(shown).toBe(notes.path);
+  });
+
+  it("keeps the views of a chat refused while the page changes spaces that the list has after all", () => {
+    render();
+    act(() => owner.update(scope, () => views));
+    newWindow({ ...account, conversations: [{ ...chat, remoteSummaryPending: true }], historyResolved: false });
+    render(null);
+    render({ ...account, conversations: [refused, { ...chat, localId: "again" }] });
+    expect(owner.read(conversationSurfaceScope("user", "space", "again")).files).toEqual(files.files);
+  });
+
+  it("keeps the views of a chat that can be read again, next to the one left in its place", () => {
+    const again = conversationSurfaceScope("user", "space", "again");
+    const both = { ...account, conversations: [refused, { ...chat, localId: "again" }] };
+    render();
+    render({ ...account, conversations: [refused] });
+    render(both);
+    act(() => owner.update(again, () => views));
+    // Another space and back, then a new window with only the draft of the lost chat, until the other is found.
+    render({ ...account, projectId: "other", conversations: [] });
+    render(both);
+    expect(owner.read(again).files).toEqual(files.files);
+    newWindow({ ...account, conversations: [refused] });
+    render(both);
+    expect(owner.read(again).files).toEqual(files.files);
+  });
+
+  it("does not mistake a replacement placeholder or pending draft for revocation", () => {
+    render();
+    act(() => owner.update(scope, () => views));
+    render({ ...account, conversations: [{ ...chat, controllerId: null }] });
     render({ ...account, conversations: [{ ...chat, lifecycleStatus: "hidden", remoteSummaryPending: true }] });
     newWindow();
     expect(owner.read(scope).files).toEqual(files.files);

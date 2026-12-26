@@ -7,7 +7,8 @@ import { BrowserToolsOverlayContext, BrowserToolsPopover } from "./BrowserToolsP
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import { StudioDialogBody } from "../../../components/aria/StudioDialogLayout";
 import { SharedLocalTabViewer } from "./SharedLocalTabViewer";
-import { Checkbox } from "../../../components/Checkbox";
+import { ParticipantAvatar } from "./ParticipantAvatar";
+import { AudienceChecklist, type AudiencePerson } from "./AudienceChecklist";
 import { Select } from "../../../components/Select";
 import { Input } from "../../../components/Input";
 import { Button, IconButton } from "../../../components/Button";
@@ -26,8 +27,8 @@ function personLabel(person: BrowserSharePerson) {
 function ShareAudiencePicker({ projectId, onShare, onCancel }: { projectId: string; onShare: (audience: BrowserShareAudience) => void; onCancel: () => void }) {
   const [audience, setAudience] = useState<"selected" | "space">("selected");
   const [query, setQuery] = useState("");
-  const [people, setPeople] = useState<BrowserSharePerson[]>([]);
-  const [selected, setSelected] = useState<BrowserSharePerson[]>([]);
+  const [people, setPeople] = useState<AudiencePerson[]>([]);
+  const [selected, setSelected] = useState<AudiencePerson[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -36,23 +37,22 @@ function ShareAudiencePicker({ projectId, onShare, onCancel }: { projectId: stri
     setLoading(true); setError(null);
     const timer = window.setTimeout(() => {
       void browserShareClient(projectId).then(client => client.people(query)).then(result => {
-        if (!disposed) { setPeople(result.people); setHasMore(result.hasMore); setLoading(false); }
+        if (!disposed) { setPeople(result.people.map(person => ({
+          userId: person.userId, name: personLabel(person), description: person.fullName ? person.email : null,
+        }))); setHasMore(result.hasMore); setLoading(false); }
       }).catch(() => { if (!disposed) { setPeople([]); setLoading(false); setError("Could not load people. Try searching again."); } });
     }, 200);
     return () => { disposed = true; window.clearTimeout(timer); };
   }, [projectId, query]);
-  function toggle(person: BrowserSharePerson, checked: boolean) {
-    setSelected(current => checked ? [...current.filter(p => p.userId !== person.userId), person] : current.filter(p => p.userId !== person.userId));
-  }
   return <section aria-label="Choose tab audience" className="space-y-3">
     <Select aria-label="Share tab with" value={audience} onChange={event => setAudience(event.target.value as "selected" | "space")}>
       <option value="selected">Selected people</option><option value="space">Everyone with space access</option>
     </Select>
     {audience === "selected" ? <>
       <Input size="sm" aria-label="Find people with space access" value={query} onChange={event => setQuery(event.target.value)} maxLength={200} placeholder="Find people…" />
-      {selected.length ? <div className="flex max-h-24 flex-wrap gap-2 overflow-y-auto">{selected.map(person => <Button key={person.userId} preset="inline" variant="ghost" aria-label={`Deselect ${personLabel(person)}`} onPress={() => toggle(person, false)}>{personLabel(person)} ×</Button>)}</div> : null}
+      {selected.length ? <div className="flex max-h-24 flex-wrap gap-2 overflow-y-auto">{selected.map(person => <Button key={person.userId} preset="inline" variant="ghost" aria-label={`Deselect ${person.name}`} onPress={() => setSelected(selected.filter(item => item !== person))}>{person.name} ×</Button>)}</div> : null}
       <div className="max-h-40 space-y-2 overflow-y-auto">
-        {loading ? <Text variant="caption" tone="muted" role="status">Loading people…</Text> : people.map(person => <Checkbox key={person.userId} label={personLabel(person)} description={person.fullName ? person.email : undefined} isSelected={selected.some(p => p.userId === person.userId)} isDisabled={selected.length >= 32 && !selected.some(p => p.userId === person.userId)} onChange={checked => toggle(person, checked)} />)}
+        {loading ? <Text variant="caption" tone="muted" role="status">Loading people…</Text> : <AudienceChecklist people={people} selected={selected} limit={32} onChange={setSelected} />}
         {!loading && !people.length && !error ? <Text variant="caption" tone="muted">No people found with space access.</Text> : null}
       </div>
       {hasMore ? <Text variant="caption" tone="muted">Search by name or email to find more people.</Text> : null}
@@ -63,6 +63,8 @@ function ShareAudiencePicker({ projectId, onShare, onCancel }: { projectId: stri
   </section>;
 }
 
+const AUDIENCE_REFRESH_ERROR = "Could not refresh the audience.";
+
 function ShareParticipants({ projectId, share, controlState, exploreState, onStop }: {
   onStop: () => void;
   projectId: string;
@@ -71,7 +73,9 @@ function ShareParticipants({ projectId, share, controlState, exploreState, onSto
   exploreState: LocalExploreState | null;
 }) {
   const [viewers, setViewers] = useState<BrowserShareViewer[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [audience, setAudience] = useState<"loading" | "ready" | "stale">("loading");
+  const [actionError, setActionError] = useState<string | null>(null);
+  const error = actionError ?? (audience === "stale" ? AUDIENCE_REFRESH_ERROR : null);
   const [busy, setBusy] = useState<string | null>(null);
   const removed = useRef(new Set<string>());
   // One audience snapshot supplies both the People panel and approval labels.
@@ -83,29 +87,32 @@ function ShareParticipants({ projectId, share, controlState, exploreState, onSto
     async function refresh() {
       try {
         const result = await (await browserShareClient(projectId)).viewers(share.id);
-        if (!disposed) setViewers(result.map(viewer => removed.current.has(viewer.userId) ? { ...viewer, removed: true, active: false } : viewer).sort((a, b) => personLabel(a).localeCompare(personLabel(b)) || a.userId.localeCompare(b.userId)));
-      } catch { if (!disposed) setError("Could not refresh the audience."); }
+        if (disposed) return;
+        setAudience("ready");
+        setViewers(result.map(viewer => removed.current.has(viewer.userId) ? { ...viewer, removed: true, active: false } : viewer)
+          .sort((a, b) => personLabel(a).localeCompare(personLabel(b)) || a.userId.localeCompare(b.userId)));
+      } catch { if (!disposed) setAudience("stale"); }
       if (!disposed) timer = window.setTimeout(() => void refresh(), 3000);
     }
     void refresh();
     return () => { disposed = true; window.clearTimeout(timer); };
   }, [projectId, share.id, requestIds, controlUserId]);
   async function remove(userId: string) {
-    setBusy(userId); setError(null);
+    setBusy(userId); setActionError(null);
     try {
       await (await browserShareClient(projectId)).removeViewer(share.id, userId);
       removed.current.add(userId);
       setViewers(current => current.map(viewer => viewer.userId === userId ? { ...viewer, removed: true, active: false } : viewer));
-    } catch { setError("Could not remove this person. Try again or stop sharing."); }
+    } catch { setActionError("Could not remove this person. Try again or stop sharing."); }
     finally { setBusy(null); }
   }
   async function endBrowsing(userId: string) {
-    setBusy(userId); setError(null);
+    setBusy(userId); setActionError(null);
     try {
       for (const view of exploreState?.views ?? []) {
         if (view.userId === userId) await share.explore?.close(view.viewId);
       }
-    } catch { setError("Could not end browsing. Try again or stop sharing."); }
+    } catch { setActionError("Could not end browsing. Try again or stop sharing."); }
     finally { setBusy(null); }
   }
   // Keep active participants manageable even if the audience lookup is delayed.
@@ -129,7 +136,11 @@ function ShareParticipants({ projectId, share, controlState, exploreState, onSto
       {!participants.length ? <Text variant="caption" tone="muted">{share.audience === "space" ? "No other viewers connected." : "Loading audience…"}</Text> : null}
       <div className="max-h-64 overflow-y-auto">{participants.map((viewer, index) => <div key={viewer.userId} data-testid="local-browser-share-person">
         {index ? <StudioMenuSeparator /> : null}
-        <Text variant="bodyCompact" tone="primary" className="min-w-0 break-words">{personLabel(viewer)} · {viewer.removed ? "Removed from this share" : controlUserId === viewer.userId ? "Controlling your tab" : exploreState?.views?.some(view => view.userId === viewer.userId) ? "Browsing independently" : viewer.active ? "Following" : "Can view"}{viewer.fullName && viewer.email ? <Text as="span" variant="caption" tone="muted" className="block">{viewer.email}</Text> : null}</Text>
+        <div className="flex items-center gap-2">
+          {viewer.active && !viewer.removed && audience === "ready" && <ParticipantAvatar projectId={projectId}
+            viewerId={share.ownerUserId} userId={viewer.userId} name={personLabel(viewer)} />}
+          <Text variant="bodyCompact" tone="primary" className="min-w-0 break-words">{personLabel(viewer)} · {viewer.removed ? "Removed from this share" : controlUserId === viewer.userId ? "Controlling your tab" : exploreState?.views?.some(view => view.userId === viewer.userId) ? "Browsing independently" : viewer.active ? "Following" : "Can view"}{viewer.fullName && viewer.email ? <Text as="span" variant="caption" tone="muted" className="block">{viewer.email}</Text> : null}</Text>
+        </div>
         {!viewer.removed ? <div className="mt-1 flex flex-wrap gap-2">
           {share.explore && exploreState?.views?.some(view => view.userId === viewer.userId) ? <Button preset="inline" variant="secondary" data-testid="local-tab-end-explore" aria-label={`End browsing for ${personLabel(viewer)}`} isDisabled={busy !== null} onPress={() => void endBrowsing(viewer.userId)}>End browsing</Button> : null}
           <Button preset="inline" variant="ghost" isDisabled={busy !== null} aria-label={`Remove ${personLabel(viewer)}`} onPress={() => void remove(viewer.userId)}>Remove</Button>
@@ -202,7 +213,7 @@ export function LocalBrowserTabPublisher({ projectId, userId, ownerId, canShare,
     {sharing ? <>
       {activeShare ? <ShareParticipants key={activeShare.id} projectId={projectId} share={activeShare} controlState={controlState} exploreState={exploreState} onStop={() => publisher.current?.abort()} /> : <Text as="span" variant="caption" tone="muted" role="status">Sharing…</Text>}
       {activeShare?.control && controlState?.grant ? <Button preset="inline" data-testid="local-tab-take-back" aria-label="Take back control" onPress={() => void activeShare.control!.revoke().catch(() => setError("Could not take back control. Try again or stop sharing."))}>Take back</Button> : null}
-      {activeShare?.control ? <ParticipantTakeBack key={activeShare.id} requestId={takeoverRequestId} controlId={canShare ? controlState?.grant?.id ?? null : null} revoke={activeShare.control.revoke} /> : null}
+      {activeShare?.control ? <ParticipantTakeBack key={`take-back:${activeShare.id}`} requestId={takeoverRequestId} controlId={canShare ? controlState?.grant?.id ?? null : null} revoke={activeShare.control.revoke} /> : null}
       {!activeShare ? <Button preset="inline" variant="ghost" onPress={() => publisher.current?.abort()}>Cancel</Button> : null}
     </> : canShare ? <BrowserToolsPopover label="Share this tab" isOpen={choosing} onOpenChange={setChoosing} trigger={
       <Button data-testid="local-browser-share-start" preset="toolbar" variant="ghost" aria-label="Private tab — change who can view" title="Only you can see this tab"><Lock className="h-3.5 w-3.5" aria-hidden="true" />Private</Button>

@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 
+import type { ControllerRuntimeSkillPack } from "../../../../services/runtimeController/runtimes";
 import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import type { ToolSetupBlocker } from "../chatInputAiIntent";
 import { ConnectSheet, POPULAR_MIN_AVAILABLE } from "../ConnectSheet";
 import { routeConnectorSelection } from "../connectorRouting";
 import {
@@ -12,17 +14,17 @@ import {
   PRODUCT_CONNECTORS,
   isConnectorAvailable,
   type Connector,
-  type ProductConnector,
   type SkillConnector,
 } from "../connectors";
 import { useConnectSheetState, type ConnectSheetState } from "../useConnectSheetState";
+import type { ConnectorSkillState } from "../useInstalledSkillNames";
 
 // Escaped so the first-run copy gate, which reads this file, does not find
 // the character it is here to forbid.
 const EM_DASH = "\u2014";
 
-// Notion is the one shipped skill whose pack is published, so its row and
-// Popular mark are the pressable path. Slack and Discord are still "soon"
+// Notion is published, so its row and Popular mark can be pressed.
+// Slack and Discord are still "soon"
 // (their packs are not published); the confirm-stage copy tests use this
 // available copy of Slack so a flip of its availability changes no wording.
 const soonSlack = CONNECTORS.find(
@@ -39,6 +41,9 @@ const SOON_IDS = PRODUCT_CONNECTORS.filter((entry) => !isConnectorAvailable(entr
 type HarnessSpies = {
   onConnect: Mock;
   onSetUpAgain: Mock;
+  onManageSkills: Mock;
+  onChooseAi: Mock;
+  onRetry: Mock;
   onClose: Mock;
   openImportModal: Mock;
   beginGithubImport: Mock;
@@ -49,6 +54,9 @@ function spies(): HarnessSpies {
   return {
     onConnect: vi.fn(),
     onSetUpAgain: vi.fn(),
+    onManageSkills: vi.fn(),
+    onChooseAi: vi.fn(),
+    onRetry: vi.fn(),
     onClose: vi.fn(),
     openImportModal: vi.fn(),
     beginGithubImport: vi.fn(),
@@ -57,18 +65,24 @@ function spies(): HarnessSpies {
 }
 
 // The harness wires the sheet exactly like ChatPanel: one state hook, one
-// router, and the same close-then-hand-off pair for custom imports. `initial` picks the stage the sheet opens in; a new `openKey`
+// router for every choice. `initial` picks the stage the sheet opens in; a new `openKey`
 // opens it again on the same instance (what a chip or menu row does).
 function Harness({
   initial,
   openKey,
-  installedSkillNames = new Set<string>(),
+  skillStates = new Map<string, ConnectorSkillState>(),
+  checkingSkills = false,
+  setupBlocker,
+  includedPacks,
   pending = false,
   spies: s,
 }: {
   initial: "browse" | SkillConnector | null;
   openKey: number;
-  installedSkillNames?: ReadonlySet<string>;
+  skillStates?: ReadonlyMap<string, ConnectorSkillState>;
+  checkingSkills?: boolean;
+  setupBlocker?: ToolSetupBlocker | null;
+  includedPacks?: ControllerRuntimeSkillPack[];
   pending?: boolean;
   spies: HarnessSpies;
 }) {
@@ -106,14 +120,16 @@ function Harness({
       stage={state?.stage ?? "browse"}
       target={state?.target ?? null}
       showBack={state?.openedFromBrowse ?? false}
-      installedSkillNames={installedSkillNames}
+      skillStates={skillStates}
+      checkingSkills={checkingSkills}
+      setupBlocker={setupBlocker}
+      includedPacks={includedPacks}
+      onManageSkills={s.onManageSkills}
+      onChooseAi={s.onChooseAi}
+      onRetry={s.onRetry}
       pending={pending}
-      onSelect={(connector: ProductConnector) => route(connector)}
+      onSelect={route}
       onBack={back}
-      onPasteLink={() => {
-        close();
-        s.openImportModal();
-      }}
       onConnect={s.onConnect}
       onSetUpAgain={s.onSetUpAgain}
       onClose={() => {
@@ -350,22 +366,22 @@ describe("ConnectSheet", () => {
 
     it("keeps a soon row soon even when its skill folder is installed", async () => {
       // An installed folder does not make an unpublished pack selectable: the
-      // Soon Badge wins over the connected meta and the row stays disabled.
+      // Soon Badge wins over the installed meta and the row stays disabled.
       const s = spies();
       await render({
         initial: "browse",
-        installedSkillNames: new Set(["freefinance", "slack", "notion"]),
+        skillStates: new Map([["freefinance", "installed"], ["slack", "installed"], ["notion", "installed"]]),
         spies: s,
       });
 
-      expect(query('[data-testid="connect-row-freefinance-meta"]')?.textContent).toBe("connected");
+      expect(query('[data-testid="connect-row-freefinance-meta"]')?.textContent).toBe("installed");
       expect(query('[data-testid="connect-row-slack-meta"]')?.textContent).toBe("Soon");
       const slackRow = query<HTMLButtonElement>('[data-testid="connect-row-slack"]');
       expect(slackRow?.disabled).toBe(true);
       expect(slackRow?.getAttribute("aria-label")).toBeNull();
       expect(accessibleText(slackRow)).toBe("Slack Soon");
-      // A published skill's installed folder reads as connected and stays selectable.
-      expect(query('[data-testid="connect-row-notion-meta"]')?.textContent).toBe("connected");
+      // A published skill's installed folder reads as installed and stays selectable.
+      expect(query('[data-testid="connect-row-notion-meta"]')?.textContent).toBe("installed");
       expect(query<HTMLButtonElement>('[data-testid="connect-row-notion"]')?.disabled).toBe(false);
       expect(query('[data-testid="connect-row-github-meta"]')).toBeNull();
     });
@@ -438,6 +454,36 @@ describe("ConnectSheet", () => {
       expect(query('[data-testid="connect-row-slack"]')).not.toBeNull();
       expect(query('[data-testid="connect-row-freefinance"]')).not.toBeNull();
       expect(s.onConnect).not.toHaveBeenCalled();
+    });
+
+    it("finds included skills only while searching and explains how to use them without importing", async () => {
+      const s = spies();
+      await render({
+        initial: "browse", spies: s,
+        includedPacks: [
+          { name: "interactive-map", title: "Interactive map sites", summary: "Plan a trip.", version: "1" },
+          { name: "instafy-blender", title: "Instafy Blender", summary: "Create editable models.", version: "2" },
+        ],
+      });
+      const included = () => query('[data-testid="connect-included"]');
+      expect(included()).toBeNull();
+      await typeQuery(" MaP ");
+      expect(included()?.textContent).toContain("Interactive map sites");
+      expect(included()?.textContent).toContain("Ask in chat");
+      expect(included()?.querySelector("button")).toBeNull();
+      expect(query('[data-testid="connect-empty"]')).toBeNull();
+      expect(query('[data-testid="connect-search-status"]')?.textContent).toBe("1 tool");
+      await typeQuery("trip map");
+      expect(included()?.textContent).toContain("Interactive map sites");
+      await typeQuery("editable blender");
+      expect(included()?.textContent).toContain("Instafy Blender");
+      expect(included()?.textContent).not.toContain("Interactive map sites");
+      expect(included()?.querySelector("a, button")).toBeNull();
+      await typeQuery("unrelated");
+      expect(included()).toBeNull();
+      expect(query('[data-testid="connect-empty"]')).not.toBeNull();
+      expect(s.onConnect).not.toHaveBeenCalled();
+      expect(s.onSetUpAgain).not.toHaveBeenCalled();
     });
 
     it("keeps an unmatched search in the chooser with explicit custom import available", async () => {
@@ -795,37 +841,73 @@ describe("ConnectSheet", () => {
       expect(query('[data-testid="connect-confirm-safety-line"]')).not.toBeNull();
     });
 
-    it("swaps the first line for the shared-display wording when a connector carries an app", async () => {
-      // Fixture only: no shipped entry sets `app` today.
+    it("keeps local model setup independent of accounts and websites", async () => {
+      const ar = CONNECTORS.find((entry): entry is SkillConnector => entry.kind === "skill" && entry.id === "instafy-ar")!;
       const s = spies();
-      const appConnector: SkillConnector = {
-        ...slack,
-        id: "fixture-app",
-        name: "Fixture",
-        skillName: "fixture",
-        secretNames: ["FIXTURE_TOKEN"],
-        app: { url: "https://fixture.example/app" },
-      };
-      await render({ initial: appConnector, spies: s });
+      await render({ initial: ar, skillStates: new Map([[ar.skillName, "installed"]]), spies: s });
+      expect(query('[data-testid="connect-confirm-install-line"]')?.textContent)
+        .toBe("Installed in .agents/skills/instafy-ar. No account or API key is required.");
+      await act(async () => query<HTMLButtonElement>('[data-testid="connect-confirm-set-up-again"]')?.click());
+      expect(s.onSetUpAgain).toHaveBeenCalledWith(ar);
+      expect(s.onConnect).not.toHaveBeenCalled();
+    });
 
-      expect(query('[data-testid="connect-confirm-install-line"]')?.textContent).toBe(
-        "Setup runs here, in this chat, and Instafy then works with your chat and community in Fixture. It installs the Fixture skill from instafy-dev/skills into this space and opens Fixture in the shared display; you sign in there once, and Instafy then works in that session.",
-      );
-      expect(query('[data-testid="connect-confirm-needs-line"]')).not.toBeNull();
-      expect(query('[data-testid="connect-confirm-safety-line"]')?.textContent).toBe(
-        "Instafy never changes anything in Fixture without asking you first, every time.",
-      );
-      expect(document.body.textContent).not.toContain("https://fixture.example/app");
+    it.each(["disabled", "incomplete"] as const)("routes a %s skill to Skills without sending", async (state) => {
+      const s = spies();
+      await render({ initial: "browse", skillStates: new Map([["notion", state]]), spies: s });
+      expect(query('[data-testid="connect-row-notion-meta"]')?.textContent).toBe(state);
+      await act(async () => query<HTMLButtonElement>('[data-testid="connect-row-notion"]')!.click());
+      expect(query('[role="dialog"]')?.getAttribute("aria-label")).toBe(`Notion skill is ${state}`);
+      const text = query('[role="dialog"]')?.textContent;
+      if (state === "disabled") {
+        expect(text).toContain("Turn on Notion");
+      } else {
+        expect(text).toContain("missing notion.mjs");
+        expect(text).toContain("Save a copy");
+        expect(text).toContain("Uninstalling removes the whole skill folder");
+      }
+      expect(query('[data-testid="connect-confirm-set-up-again"]')).toBeNull();
+      expect(query('[data-testid="connect-confirm-submit"]')).toBeNull();
+      await act(async () => query<HTMLButtonElement>('[data-testid="connect-manage-skills"]')!.click());
+      expect(s.onManageSkills).toHaveBeenCalledTimes(1);
+      expect(s.onSetUpAgain).not.toHaveBeenCalled();
+      expect(s.onConnect).not.toHaveBeenCalled();
+    });
+
+    it("offers a retry instead of a second import while the files cannot be checked", async () => {
+      const s = spies();
+      await render({ initial: notion, checkingSkills: true, spies: s });
+      expect(query('[data-testid="connect-confirm-submit"]')).toBeNull();
+      await render({ initial: notion, skillStates: new Map([["notion", "unavailable"]]), spies: s });
+      expect(query('[role="dialog"]')?.textContent).toContain("Make sure your machine is running");
+      expect(query('[data-testid="connect-confirm-submit"]')).toBeNull();
+      await act(async () => query<HTMLButtonElement>('[data-testid="connect-confirm-retry"]')!.click());
+      expect(s.onRetry).toHaveBeenCalledTimes(1);
+      expect(s.onConnect).not.toHaveBeenCalled();
+    });
+
+    it("protects a folder of existing files until it has been checked again", async () => {
+      const s = spies();
+      await render({ initial: "browse", skillStates: new Map([["notion", "conflict"]]), spies: s });
+      expect(query('[data-testid="connect-row-notion-meta"]')?.textContent).toBe("Check files");
+      await act(async () => query<HTMLButtonElement>('[data-testid="connect-row-notion"]')!.click());
+      expect(query('[role="dialog"]')?.textContent).toContain(".agents/skills/notion");
+      expect(query('[role="dialog"]')?.textContent).toContain("Move the folder somewhere safe");
+      expect(query('[data-testid="connect-confirm-submit"]')).toBeNull();
+      await act(async () => query<HTMLButtonElement>('[data-testid="connect-confirm-retry"]')!.click());
+      expect(s.onRetry).toHaveBeenCalledTimes(1);
+      expect(s.onConnect).not.toHaveBeenCalled();
+      await render({ initial: notion, skillStates: new Map(), spies: s });
       expect(query('[data-testid="connect-confirm-submit"]')).not.toBeNull();
     });
 
-    it("offers Set up again for a connected product and never sends", async () => {
+    it("offers Set up again for an installed skill without claiming account access", async () => {
       const s = spies();
-      await render({ initial: slack, installedSkillNames: new Set(["slack"]), spies: s });
+      await render({ initial: slack, skillStates: new Map([["slack", "installed"]]), spies: s });
 
-      expect(query('[role="dialog"]')?.getAttribute("aria-label")).toBe("Slack is connected");
+      expect(query('[role="dialog"]')?.getAttribute("aria-label")).toBe("Slack skill is installed");
       expect(query('[data-testid="connect-confirm-install-line"]')?.textContent).toBe(
-        "The Slack skill is in this space at .agents/skills/slack.",
+        "Installed in .agents/skills/slack. Run setup in chat to check account access.",
       );
       expect(query('[data-testid="connect-confirm-needs-line"]')).toBeNull();
       expect(query('[data-testid="connect-confirm-safety-line"]')).toBeNull();
@@ -837,6 +919,41 @@ describe("ConnectSheet", () => {
       expect(s.onSetUpAgain).toHaveBeenCalledTimes(1);
       expect(s.onSetUpAgain).toHaveBeenCalledWith(slack);
       expect(s.onConnect).not.toHaveBeenCalled();
+    });
+
+    // Connect sent a line that the controller refused for an agent on Claude
+    // Code, and the sheet stayed open and said nothing about it.
+    it.each<[string, { state?: ConnectorSkillState; checking?: boolean }]>([
+      ["a new tool", {}],
+      ["files still being checked", { checking: true }],
+      ["files that can't be checked", { state: "unavailable" }],
+      ["an installed skill", { state: "installed" }],
+      ["a skill that is turned off", { state: "disabled" }],
+    ])("says the agent can't set up tools and leads to its AI instead of sending: %s", async (_name, { state, checking }) => {
+      const s = spies();
+      await render({
+        initial: notion,
+        setupBlocker: { handle: "octo", agentName: "Octo", aiLabel: "Claude Code" },
+        skillStates: state ? new Map([["notion", state]]) : undefined,
+        checkingSkills: checking,
+        spies: s,
+      });
+
+      expect(query('[role="dialog"]')?.getAttribute("aria-label")).toBe("Connect Notion");
+      expect(query('[data-testid="connect-confirm-blocked-line"]')?.textContent).toBe(
+        "Octo uses Claude Code, which can’t set up tools yet. Choose another AI for Octo in Your AI, then connect Notion.",
+      );
+      expect(query('[data-testid="connect-confirm-stage"]')?.textContent).not.toMatch(
+        /Installs|Installed in|Setup will ask|Checking|Couldn’t check|Turn on/,
+      );
+      expect(
+        queryAll<HTMLButtonElement>('[data-testid="connect-confirm-stage"] button').map((button) => button.textContent?.trim()),
+      ).toEqual(["Cancel", "Choose another AI"]);
+
+      await act(async () => query<HTMLButtonElement>('[data-testid="connect-choose-ai"]')?.click());
+      expect(s.onChooseAi).toHaveBeenCalledTimes(1);
+      expect(s.onConnect).not.toHaveBeenCalled();
+      expect(s.onSetUpAgain).not.toHaveBeenCalled();
     });
 
     it("disables only the sending control while a send is pending", async () => {

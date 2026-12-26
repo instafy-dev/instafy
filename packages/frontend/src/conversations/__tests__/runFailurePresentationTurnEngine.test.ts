@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 // Registers the application's turn engines, as the application does when it
 // builds its feature composition at startup (features/turnEngineRegistry.ts).
 import "../../features/applicationFrontendFeatureComposition";
+import { registeredTurnEngines } from "../../features/turnEngineRegistry";
 import type { ChatMessage } from "../../screens/studio/types";
 import type {
   ControllerRuntimeClaudeCode,
   ControllerRuntimeClaudeCodeLogin,
   ControllerRuntimeStatusEntry,
 } from "../../services/runtimeController/runtimes";
+import type { ViewerSignIns } from "../aiSignIns";
 import {
   describeTurnEngineSendRefusal,
   describeTurnEngineSteerRefusal,
@@ -45,14 +47,14 @@ function laneFailure(code: string | null, extra: Record<string, unknown> = {}) {
 const WORK_LOGIN = "6f1c2a43-7b7e-4c51-9a0e-2d4b1f6a8c01";
 const OTHER_LOGIN = "0b8e5d27-91a4-4f6c-b3d2-5e7a9c1f4e02";
 
-/** One of the person's computers here, its program ready, with these logins. */
+/** One of the person's computers running the space, its program ready, with these logins. */
 function computerWith(logins: Record<string, ControllerRuntimeClaudeCodeLogin>): ControllerRuntimeStatusEntry {
   const claudeCode: ControllerRuntimeClaudeCode = { ready: true, reason: null, cli: "2.1.325", verified: true, logins };
-  return { runtimeId: "runtime-1", claudeCode } as ControllerRuntimeStatusEntry;
+  return { runtimeId: "runtime-1", status: "ready", health: "online", claudeCode } as ControllerRuntimeStatusEntry;
 }
 
 const NOT_SIGNED_IN =
-  "Claude Code isn't signed in on the computer running this space. Open a terminal there, run claude and sign in, then send your message again.";
+  "Claude Code isn't signed in on the computer running this space. In a terminal there, run claude and sign in with /login, then send your message again.";
 
 describe("a failed turn-engine turn", () => {
   it("knows the Claude Code engine from the application's feature modules", () => {
@@ -347,6 +349,21 @@ describe("a turn-engine turn's start", () => {
     });
     expect(line).toMatch(/^Waiting for your Claude plan's limit to reset at .+…$/u);
     expect(line).toContain(new Intl.DateTimeFormat(undefined, { minute: "2-digit" }).format(resetsAt));
+
+    // A runtime that stopped stays listed with what it last attested. The one
+    // Desktop replaced still says the login is ready, from before the limit:
+    // it takes no turn, so the limit holds this one all the same.
+    const replaced: ControllerRuntimeStatusEntry = {
+      ...computerWith({ [WORK_LOGIN]: { ...held, ready: true, reason: null, resetsAt: null } }),
+      runtimeId: "runtime-0",
+      status: "stopped",
+      health: "offline",
+    };
+    const waiting = (runtimes: ControllerRuntimeStatusEntry[]) =>
+      turnEngineStartingLine({ runMetadata: { ...STAMP, jobId: "job-1" }, runStatus: "queued", owner: PERSON, runtimes });
+    expect(waiting([replaced, holding])).toBe(line);
+    // And a hold only a stopped one attests holds nothing: the turn waits for a computer.
+    expect(waiting([{ ...holding, status: "stopped", health: "offline" }])).toBe("Waiting for your computer…");
   });
 
   // docs/Local-Engine-Turns.md 11.19: the line reads by the login the run's
@@ -377,6 +394,38 @@ describe("a turn-engine turn's start", () => {
     expect(
       waiting({ runMetadata: { ...stamped(OTHER_LOGIN), jobId: "job-1" }, promptMetadata: stamped(WORK_LOGIN) }),
     ).toBe("Waiting for your computer…");
+  });
+
+  // 11.20: what the controller holds, only the engine's own sign-ins say.
+  it("waits for the limit the controller recorded on the turn's sign-in, by the engine's own list", () => {
+    const limitResetsAt = new Date(Date.now() + 2 * 60 * 60_000).toISOString();
+    const ready: ControllerRuntimeClaudeCodeLogin = { ready: true, reason: null, resetsAt: null, planSignIn: true, signedIn: true };
+    const engine = registeredTurnEngines().find((entry) => entry.id === "claude-code")!;
+    const listed = (limited: boolean): ViewerSignIns => ({
+      connections: null,
+      engines: [{ engine, signIns: [{ id: WORK_LOGIN, label: "Work", ...(limited ? { limitResetsAt } : {}) }] }],
+    });
+    const run = { ...STAMP, claudeCode: { version: 1, loginId: WORK_LOGIN }, jobId: "job-1", initiatingUserId: "user-sam" };
+    const waiting = (signIns: ViewerSignIns | null, owner = PERSON) =>
+      turnEngineStartingLine({
+        runMetadata: run,
+        runStatus: "queued",
+        owner,
+        runtimes: [computerWith({ [WORK_LOGIN]: ready })],
+        signIns,
+      });
+    expect(waiting(listed(true))).toMatch(/^Waiting for your Claude plan's limit to reset at .+…$/u);
+    expect(waiting(listed(false))).toBe("Waiting for your computer…");
+    expect(waiting(null)).toBe("Waiting for your computer…");
+    expect(waiting(listed(true), TEAMMATE_VIEWS)).toBe("Waiting for Sam's computer…");
+    // The typing row reads them from the viewer it is worded for.
+    expect(
+      newestTurnEngineStartingLine({
+        conversationMessages: [],
+        run: { id: "run-1", status: "queued", metadata: run },
+        viewer: { currentUserId: "user-sam", signIns: listed(true) },
+      }),
+    ).toMatch(/^Waiting for your Claude plan's limit to reset at .+…$/u);
   });
 
   it("is worded by its prompt until the page has the run's metadata", () => {

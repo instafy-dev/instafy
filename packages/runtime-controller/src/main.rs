@@ -19,6 +19,7 @@ mod ai_agents;
 mod ai_metering;
 mod auth;
 mod author_identity;
+mod automation_github;
 mod automations;
 mod background_loops;
 mod billing;
@@ -71,6 +72,7 @@ mod message_turns;
 mod model_defaults;
 mod multi_agent_plan;
 mod multi_agent_settings;
+mod my_profile;
 mod notification_platform;
 mod notifications;
 mod operator_admin;
@@ -165,6 +167,8 @@ mod tests_runtime_stop_fence;
 #[cfg(test)]
 mod tests_stopped_turn_report;
 #[cfg(test)]
+mod tests_tables_in_migrations;
+#[cfg(test)]
 mod tests_user_credential_policies;
 #[cfg(test)]
 mod tests_workspace_lease_after_stop;
@@ -220,6 +224,40 @@ async fn lookup_service_runtime_user_id(
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let command = std::env::args_os().nth(1);
+    if command.as_deref() == Some(std::ffi::OsStr::new("--record-support-merge")) {
+        return automations::command::record_merge().await;
+    }
+    if command.as_deref() == Some(std::ffi::OsStr::new("--check-support-delivery")) {
+        return automations::command::check_delivery().await;
+    }
+    if command.as_deref() == Some(std::ffi::OsStr::new("--check-support-proposal")) {
+        return automations::command::check_proposal().await;
+    }
+    if command.as_deref() == Some(std::ffi::OsStr::new("--check-paused-support-submission")) {
+        return automations::command::check_paused_submission().await;
+    }
+    if command.as_deref() == Some(std::ffi::OsStr::new("--pause-support-submission")) {
+        return automations::command::pause_submission().await;
+    }
+    if command.as_deref() == Some(std::ffi::OsStr::new("--resolve-support-save")) {
+        return automations::command::resolve_save().await;
+    }
+    if command.as_deref() == Some(std::ffi::OsStr::new("--check-support-submission")) {
+        return automations::command::check_submission().await;
+    }
+    if command.as_deref() == Some(std::ffi::OsStr::new("--check-support-connection")) {
+        return automations::command::check_connection().await;
+    }
+    if command.as_deref() == Some(std::ffi::OsStr::new("--check-support-destination")) {
+        return automations::command::check_destination().await;
+    }
+    if command.as_deref() == Some(std::ffi::OsStr::new("--check-support-assignment")) {
+        return automations::command::check_assignment().await;
+    }
+    if command.as_deref() == Some(std::ffi::OsStr::new("--issue-github-metadata-offer")) {
+        return automations::offer::command().await;
+    }
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_target(false)
@@ -571,6 +609,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(recommendations::router())
         .merge(projects::router())
         .merge(multi_agent_settings::router())
+        .merge(my_profile::router())
         .merge(research_settings::router())
         .merge(research_budget::router())
         .merge(managed_web_search::router())

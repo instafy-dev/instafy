@@ -129,30 +129,27 @@ test("the rules reject a vague id, a pattern or directory path, a bad date and a
   })) assert.throws(() => assertRules(entries), assert.AssertionError, label);
 });
 
-// The copies of tar that npm and pnpm carry inside themselves, in the global
-// node_modules of the base runtime image and of the webdev runtime image.
-const globalModules = ["usr/local/lib/node_modules", "usr/lib/node_modules"];
-const npmTar = globalModules.map((prefix) => `${prefix}/npm/node_modules/tar/package.json`);
-const pnpmTar = globalModules.map((prefix) => `${prefix}/pnpm/dist/node_modules/tar/package.json`);
+// The copy of tar that npm carries inside itself, in the global node_modules of
+// the base runtime image and of the webdev runtime image. pnpm ships tar 8.
+const npmTar = ["usr/local/lib", "usr/lib"].map((prefix) => `${prefix}/node_modules/npm/node_modules/tar/package.json`);
 // Advisories Trivy reports as fixed in a tar 7 release; every other tar entry
 // needs tar 8. NPM_TAR_VERSION in the Dockerfile replaces npm's copy, so from
-// the fixed version on such an entry may cover pnpm's copy at most.
+// the fixed version on such an advisory may have no entry.
 const fixedInTar7 = { "CVE-2026-140242": [7, 5, 24] };
 
-test("the tar entries cover only the vendored copies, and only while the runtime image installs the tar they cover", () => {
+test("the tar entries cover only npm's vendored copy, and only while the runtime image installs the tar they cover", () => {
   const tar = exceptions(read(SCAN_EXCEPTIONS_FILE)).filter((entry) => entry.paths.some((file) => /(?:^|\/)tar\/package\.json$/u.test(file)));
   const installed = read("docker/runtime/Dockerfile").match(/^ARG NPM_TAR_VERSION=(\d+)\.(\d+)\.(\d+)$/mu)?.slice(1).map(Number);
   for (const entry of tar) {
     // The same package anywhere else in an image still fails the scan.
-    assert.deepEqual(entry.paths.filter((file) => !npmTar.includes(file) && !pnpmTar.includes(file)), [],
-      `${entry.id}: a tar entry covers only the copies npm and pnpm vendor`);
+    assert.deepEqual(entry.paths.filter((file) => !npmTar.includes(file)), [],
+      `${entry.id}: a tar entry covers only the copy npm vendors`);
     assert.ok(installed, `${entry.id}: docker/runtime/Dockerfile no longer pins NPM_TAR_VERSION; remove the tar entries`);
     assert.equal(installed[0], 7, `${entry.id}: the image installs tar ${installed.join(".")}; remove the tar entries`);
     const fixed = fixedInTar7[entry.id];
     if (!fixed) continue;
     const behind = (installed.map((part, index) => part - fixed[index]).find((difference) => difference !== 0) ?? 0) < 0;
-    assert.ok(behind || !entry.paths.some((file) => npmTar.includes(file)),
-      `${entry.id} is fixed in tar ${fixed.join(".")}, which npm in the image now has; remove npm's copy from its entry`);
+    assert.ok(behind, `${entry.id} is fixed in tar ${fixed.join(".")}, which npm in the image now has; remove its entry`);
   }
 });
 

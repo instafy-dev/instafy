@@ -21,10 +21,10 @@ function resolveDirectoryLabel(member: HumanLabelDirectoryEntry): string {
   return fullName || "Teammate";
 }
 
-function resolveParticipantFallback(
-  participant: ControllerConversationParticipant,
-): string {
-  return participant.role.trim().toLowerCase() === "owner" ? "Owner" : "Teammate";
+/** What the chat calls someone in it. */
+export function resolveParticipantLabel(participant: ControllerConversationParticipant): string {
+  return normalizeText(participant.displayName) ||
+    (participant.role.trim().toLowerCase() === "owner" ? "Owner" : "Teammate");
 }
 
 export function buildHumanLabelByUserId({
@@ -46,14 +46,10 @@ export function buildHumanLabelByUserId({
 
   for (const participant of conversationParticipants) {
     const userId = normalizeText(participant.userId);
-    const displayName = normalizeText(participant.displayName);
     if (!userId) {
       continue;
     }
-    labels.set(
-      userId,
-      displayName || resolveParticipantFallback(participant),
-    );
+    labels.set(userId, resolveParticipantLabel(participant));
   }
 
   return labels;

@@ -429,6 +429,17 @@ describe("agent routing before send", () => {
     expect(onDraft).toHaveBeenCalledWith("@build what changed?", undefined);
   });
 
+  it("says that an agent can't take an attachment before any words are typed", () => {
+    render("", undefined, "review", reviewer);
+    expect(host.textContent).toBe("");
+    render("", undefined, "review", { ...reviewer, issue: "attachments", blocked: true });
+    expect(host.textContent).toContain(
+      "@review runs on Claude Code, which can’t take attachments yet. Remove it or change AI.",
+    );
+    press("Change AI");
+    expect(onManage).toHaveBeenCalledWith("review");
+  });
+
   it("previews the backup and opens only the limited agent's settings", () => {
     render("@build fix, then @review test", undefined, undefined, {
       ...reviewer, resetsAt: Date.now() + 60000, backup: true, engine: false, provider: "Codex",

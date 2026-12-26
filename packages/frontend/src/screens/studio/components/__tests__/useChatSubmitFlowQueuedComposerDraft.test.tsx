@@ -92,6 +92,7 @@ function createOptions(overrides: Partial<HookOptions> = {}): HookOptions {
     inputValue: TYPED_DRAFT,
     interruptConversationRuns: vi.fn(async () => []),
     invitePrompt: null,
+    leaveOpenedMessage: vi.fn(),
     listConversationParticipants: vi.fn(async () => []),
     localTypingStateRef: { current: { isTyping: false, lastSentAt: 0 } },
     onMaybeAutoTitleConversation: vi.fn(),
@@ -164,6 +165,22 @@ describe("useChatSubmitFlow queued composer draft", () => {
     inputValue: "@octo Which claims in the report have supporting evidence?",
     resolvePromptAgentTargets: () => ({ ...OCTO_SELECTION, explicitMentionedHandles: ["octo"], mentionedHandles: ["octo"] }),
   };
+
+  it("requests a sleeping machine on the first permitted send, without needing a prior composer wake", async () => {
+    const options = createOptions({ ...direct, runtimeReady: false, credentialsReady: false });
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    await act(async () => { await resultRef.current?.submitMessage(); });
+    expect(options.requestRuntimeRecovery).not.toHaveBeenCalled();
+    expect(options.performSubmit).not.toHaveBeenCalled();
+
+    await act(async () => root.render(<Harness options={{ ...options, credentialsReady: true }} resultRef={resultRef} />));
+    expect(options.requestRuntimeRecovery).not.toHaveBeenCalled();
+    await act(async () => { await resultRef.current?.submitMessage(); });
+    expect(options.requestRuntimeRecovery).toHaveBeenCalledExactlyOnceWith({ hostedMachine: true });
+    expect(options.performSubmit).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(options.performSubmit).mock.calls[0]?.[0].message).toBe(direct.inputValue);
+  });
 
   it("offers help on this direct human send without changing the prompt or a follow-up", async () => {
     const options = createOptions(direct);
@@ -283,7 +300,7 @@ describe("useChatSubmitFlow queued composer draft", () => {
       await act(async () => {
         await expect(resultRef.current?.submitMessage()).resolves.toBe(false);
       });
-      expect(options.showStatus).toHaveBeenCalledWith(expect.stringContaining("/learn collect"), "info", 5000);
+      expect(options.showStatus).toHaveBeenCalledWith(expect.stringContaining("/learn collect"), "warning", 5000);
       expect(options.performSubmit).not.toHaveBeenCalled();
       expect(options.enqueueServerSendQueueItem).not.toHaveBeenCalled();
       expect(options.enqueueChatSendQueueItem).not.toHaveBeenCalled();
@@ -303,7 +320,7 @@ describe("useChatSubmitFlow queued composer draft", () => {
       await act(async () => {
         await expect(resultRef.current?.submitMessage()).resolves.toBe(false);
       });
-      expect(options.showStatus).toHaveBeenCalledWith("Choose one agent for /learn.", "info", 4500);
+      expect(options.showStatus).toHaveBeenCalledWith("Choose one agent for /learn.", "warning", 4500);
       expect(options.enqueueServerSendQueueItem).not.toHaveBeenCalled();
       expect(options.performSubmit).not.toHaveBeenCalled();
       expect(options.clearComposerIfUnchanged).not.toHaveBeenCalled();
@@ -503,6 +520,10 @@ describe("useChatSubmitFlow queued composer draft", () => {
       expect.objectContaining({ message: UNDO_REQUEST }),
     );
     expect(composer.draft).toBe(TYPED_DRAFT);
+    // The server's queue may have it although its answer was lost, so both copies go out under one id.
+    const { id } = vi.mocked(options.enqueueChatSendQueueItem).mock.calls[0][0];
+    expect(id).toEqual(expect.any(String));
+    expect(vi.mocked(options.enqueueServerSendQueueItem).mock.calls[0][0].metadata?.clientMessageId).toBe(id);
   });
 
   it("keeps the typed draft when an explicit Queue send carries its own text", async () => {
@@ -529,6 +550,193 @@ describe("useChatSubmitFlow queued composer draft", () => {
       expect.objectContaining({ mode: "queue" }),
     );
     expect(composer.draft).toBe(TYPED_DRAFT);
+  });
+});
+
+// A chat opened at an old message shows a fixed stretch of itself, where nothing
+// sent ever comes: the box emptied, and the view stayed as it was.
+describe("useChatSubmitFlow in a chat opened at an old message", () => {
+  const IDLE = { isAssistantTyping: false } satisfies Partial<HookOptions>;
+  const NO_AI = { ...IDLE, credentialsReady: false } satisfies Partial<HookOptions>;
+  const UNDO = { message: "@octo Please undo the change", editorState: null, metadata: { undoOfMessageId: "change-1" } };
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  async function send(overrides: Partial<HookOptions>, ...args: Parameters<HookResult["submitMessage"]>) {
+    const options = createOptions(overrides);
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    await act(async () => { await resultRef.current!.submitMessage(...args); });
+    return options;
+  }
+
+  it.each<[string, Partial<HookOptions>, ...Parameters<HookResult["submitMessage"]>]>([
+    ["a typed message", IDLE],
+    ["a button's, such as Undo", IDLE, UNDO],
+    ["Try again", IDLE, { message: "Fix the header", editorState: null, metadata: { retryOfMessageId: "failure-1" } }],
+    ["one that waits for a busy agent", {}],
+    ["one added to the running reply", {}, undefined, { intent: "steer", expectedActiveJobId: "busy-job" }],
+    // The words stay in the box, and "Connect AI" shows at the chat's end.
+    ["a typed one that finds no AI", NO_AI],
+    ["a button's that finds no AI", NO_AI, UNDO],
+  ])("goes to the newest messages for %s", async (_sent, overrides, ...args) => {
+    const options = await send(overrides, ...args);
+    expect(options.leaveOpenedMessage).toHaveBeenCalledOnce();
+  });
+
+  it.each<[string, Partial<HookOptions>, ...Parameters<HookResult["submitMessage"]>]>([
+    ["the app's own retry", IDLE, { message: "Fix the header", editorState: null }, { automatic: true }],
+    ["a queued message going out by itself", IDLE,
+      { message: "Fix the header", editorState: null, metadata: { input: null } }, { allowWhileBusy: true }],
+    ["Enter in an empty box", { ...IDLE, inputValue: " " }],
+  ])("stays at the old message for %s", async (_sent, overrides, ...args) => {
+    const options = await send(overrides, ...args);
+    expect(options.leaveOpenedMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe("useChatSubmitFlow and /goal commands", () => {
+  const START = "/goal Tidy up the header";
+  const STEER = { intent: "steer", expectedActiveJobId: "busy-job" } as const;
+  const QUEUE = { intent: "queue" } as const;
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  async function send(overrides: Partial<HookOptions>, ...args: Parameters<HookResult["submitMessage"]>) {
+    const options = createOptions(overrides);
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    let sent: boolean | undefined;
+    await act(async () => { sent = await resultRef.current!.submitMessage(...args); });
+    return { options, sent };
+  }
+
+  function expectNotSentAsWords(options: HookOptions) {
+    expect(options.enqueueServerSendQueueItem).not.toHaveBeenCalled();
+    expect(options.enqueueChatSendQueueItem).not.toHaveBeenCalled();
+    expect(options.submitSendIntent).not.toHaveBeenCalled();
+  }
+
+  // While an agent worked, "/goal pause" waited in the send queue, or was
+  // steered into the running turn, as plain words: the goal went on.
+  it.each([
+    ["/goal pause", undefined], ["/goal pause", STEER], ["/goal pause", QUEUE],
+    ["/goal", STEER],
+    [START, undefined], [START, STEER], [START, QUEUE],
+  ] as const)("carries out %s at once while an agent works (%o)", async (inputValue, sendOptions) => {
+    const { options, sent } = await send({ inputValue }, undefined, sendOptions);
+    expect(sent).toBe(true);
+    expect(options.performSubmit).toHaveBeenCalledExactlyOnceWith(
+      // The turn it starts still waits for the running one, at the controller.
+      expect.objectContaining({ message: inputValue, expectedLaneIdle: true }),
+    );
+    expectNotSentAsWords(options);
+  });
+
+  it("has the turn Resume starts wait for the one still running", async () => {
+    // The goal bar's button. Its turn ran beside the paused goal's last one.
+    const { options } = await send({}, { message: "/goal resume", editorState: null }, { allowWhileBusy: true });
+    expect(options.performSubmit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: "/goal resume", expectedLaneIdle: true }),
+    );
+  });
+
+  it("does not hold a command for the last message's images", async () => {
+    const { options } = await send({ inputValue: "/goal pause", sendingAttachment: true });
+    expect(options.performSubmit).toHaveBeenCalledTimes(1);
+    expectNotSentAsWords(options);
+  });
+
+  it.each(["/goal", "/goal pause", "/goal clear", "/goal done"])(
+    "asks for no AI, credits, machine or browser before %s, which starts no turn",
+    async (inputValue) => {
+      const { options, sent } = await send({
+        inputValue, isAssistantTyping: false,
+        credentialsReady: false, outOfCredits: true, runtimeReady: false,
+        sharedBrowserActive: true, sharedBrowserRuntimeId: null,
+      });
+      expect(sent).toBe(true);
+      expect(options.performSubmit).toHaveBeenCalledTimes(1);
+      expect(options.showCredentialsGate).not.toHaveBeenCalled();
+      expect(options.openPanelTab).not.toHaveBeenCalled();
+      expect(options.requestRuntimeRecovery).not.toHaveBeenCalled();
+      expect(options.showStatus).not.toHaveBeenCalled();
+    },
+  );
+
+  it("still needs an AI to start a goal", async () => {
+    const { options, sent } = await send({ inputValue: START, isAssistantTyping: false, credentialsReady: false });
+    expect(sent).toBe(false);
+    expect(options.showCredentialsGate).toHaveBeenCalledTimes(1);
+    expect(options.performSubmit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [START, "No agent is in this chat. Name one, like /goal @octo fix the header."],
+    ["/goal resume", "No agent is in this chat. Name one, like /goal resume @octo."],
+  ])("asks for an agent before %s in a chat without one", async (inputValue, notice) => {
+    const nobody = () => ({ ...OCTO_SELECTION, activeHandles: [], targetHandles: [], usesDefaultAssistantOnly: false });
+    const { options, sent } = await send({ inputValue, resolvePromptAgentTargets: nobody });
+    expect(sent).toBe(false);
+    expect(options.showStatus).toHaveBeenCalledExactlyOnceWith(notice, "warning", 6000);
+    expect(options.performSubmit).not.toHaveBeenCalled();
+    expect(options.clearComposerIfUnchanged).not.toHaveBeenCalled();
+
+    const pause = await send({ inputValue: "/goal pause", resolvePromptAgentTargets: nobody });
+    expect(pause.sent).toBe(true);
+    // An agent's own thread needs no name: a goal there is that agent's.
+    const ownThread = await send({
+      inputValue, resolvePromptAgentTargets: nobody,
+      activeConversationEntry: { controllerId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", threadKind: "agent" },
+    });
+    expect(ownThread.sent).toBe(true);
+  });
+
+  it("keeps the images and the words when a goal can't take them", async () => {
+    const imageFiles = [new File(["png"], "mockup.png", { type: "image/png" })];
+    // They were dropped without a word, and the goal started without them.
+    const { options, sent } = await send({ inputValue: START, imageFiles, isAssistantTyping: false });
+    expect(sent).toBe(false);
+    expect(options.showStatus).toHaveBeenCalledExactlyOnceWith(
+      "A goal can't take images yet. Send them in a message of their own first.", "warning", 5000,
+    );
+    expect(options.performSubmit).not.toHaveBeenCalled();
+    expect(options.clearComposerIfUnchanged).not.toHaveBeenCalled();
+  });
+
+  it("leaves the images in the tray to a command that starts no turn, and to the goal bar", async () => {
+    const imageFiles = [new File(["png"], "mockup.png", { type: "image/png" })];
+    const typed = await send({ inputValue: "/goal pause", imageFiles });
+    expect(typed.options.performSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ imageFiles: [] }));
+    const pressed = await send({ imageFiles }, { message: "/goal resume", editorState: null }, { allowWhileBusy: true });
+    expect(pressed.options.performSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ imageFiles: [] }));
+    expect(pressed.options.showStatus).not.toHaveBeenCalled();
   });
 });
 
@@ -588,16 +796,178 @@ describe("useChatSubmitFlow and the images in the tray", () => {
     },
   );
 
+  it.each([
+    { what: "a retried turn", metadata: { continuedStopMessageId: "stop" }, named: ["octo"], keeps: true },
+    { what: "a restored stash", metadata: null, named: [], keeps: true },
+    { what: "a restored stash whose words name someone now", metadata: null, named: ["octo"], keeps: false },
+  ])("keeps whom $what is for: $keeps", async ({ metadata, named, keeps }) => {
+    const options = createOptions({
+      isAssistantTyping: false,
+      resolvePromptAgentTargets: () => ({ ...OCTO_SELECTION, explicitMentionedHandles: named, mentionedHandles: named }),
+    });
+    const resultRef = await mount(options);
+    await act(async () => {
+      await resultRef.current!.submitMessage(
+        { message: "And which candles?", editorState: null, targetAgentHandles: ["claude"], metadata },
+        metadata ? { automatic: true } : FROM_COMPOSER,
+      );
+    });
+    const [sent] = vi.mocked(options.performSubmit).mock.calls[0];
+    expect(sent.targetAgentHandles).toEqual(keeps ? ["claude"] : undefined);
+  });
+
+  it("returns the exact released text if the panel closes during participation", async () => {
+    let finish!: () => void;
+    const recoverDraft = vi.fn();
+    const inputValue = "  Move it  ";
+    const options = createOptions({
+      isAssistantTyping: false,
+      inputValue, inputEditorState: "rich", recoverDraft,
+      resolveGroupParticipationBeforeSubmit: ({ metadata }) => new Promise(resolve => {
+        finish = () => resolve({ mode: "unchanged", metadata: metadata ?? null });
+      }),
+    });
+    const resultRef = await mount(options);
+    let pending!: Promise<boolean>;
+    await act(async () => { pending = resultRef.current!.submitMessage(); });
+    expect(options.clearComposerIfUnchanged).toHaveBeenCalledOnce();
+    await act(async () => root.render(null));
+    await act(async () => {
+      finish();
+      await expect(pending).resolves.toBe(false);
+    });
+    expect(recoverDraft).toHaveBeenCalledExactlyOnceWith("conversation-local", {
+      draft: inputValue, draftEditorState: "rich",
+    });
+    expect(options.performSubmit).not.toHaveBeenCalled();
+  });
+
+  it("does not enqueue a new busy message if the sender leaves during the runtime check", async () => {
+    let finish!: () => void;
+    const options = createOptions({
+      isAssistantTyping: true,
+      activeProjectId: "project-1",
+      fetchRuntimeStatus: () => new Promise(resolve => { finish = () => resolve(null); }),
+    });
+    const resultRef = await mount(options);
+    let pending!: Promise<boolean>;
+    await act(async () => { pending = resultRef.current!.submitMessage(); });
+    expect(finish).toBeTypeOf("function");
+    await act(async () => root.render(null));
+    await act(async () => {
+      finish();
+      await expect(pending).resolves.toBe(false);
+    });
+    expect(options.enqueueServerSendQueueItem).not.toHaveBeenCalled();
+    expect(options.enqueueChatSendQueueItem).not.toHaveBeenCalled();
+    expect(options.clearComposerAfterQueue).not.toHaveBeenCalled();
+  });
+
+  it.each(["unmount", "switch"])("stops a waiting send if its sender leaves during preflight (%s)", async mode => {
+    let finish!: () => void;
+    const onNotSent = vi.fn();
+    const options = createOptions({
+      isAssistantTyping: false,
+      activeProjectId: "project-1",
+      fetchRuntimeStatus: () => new Promise(resolve => { finish = () => resolve(null); }),
+    });
+    const resultRef = await mount(options);
+    let pending!: Promise<boolean>;
+    await act(async () => {
+      pending = resultRef.current!.submitMessage(
+        { message: "Move it", editorState: null, clientMessageId: "waited-1" },
+        { allowWhileBusy: true, preserveComposer: true, onNotSent },
+      );
+    });
+    expect(finish).toBeTypeOf("function");
+    if (mode === "unmount") await act(async () => root.render(null));
+    else await mount({ ...options, currentUserId: "user-2" });
+    await act(async () => {
+      finish();
+      await expect(pending).resolves.toBe(false);
+    });
+    expect(options.performSubmit).not.toHaveBeenCalled();
+    expect(onNotSent).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("says why the AI check held a waiting message back (allowance used up: %s)", async exhausted => {
+    const onNotSent = vi.fn();
+    const options = createOptions({ isAssistantTyping: false, credentialsReady: false, managedAiAllowanceUsedUp: exhausted });
+    const resultRef = await mount(options);
+    await act(async () => {
+      expect(await resultRef.current!.submitMessage(
+        { message: "Move it", editorState: null, clientMessageId: "waited-1" },
+        { allowWhileBusy: true, onNotSent },
+      )).toBe(false);
+    });
+    expect(onNotSent).toHaveBeenCalledExactlyOnceWith(exhausted ? "allowance" : "ai");
+    expect(options.performSubmit).not.toHaveBeenCalled();
+  });
+
+  it("says that a waiting message lacks credits, and opens no tab", async () => {
+    const onNotSent = vi.fn();
+    const options = createOptions({ isAssistantTyping: false, outOfCredits: true });
+    const resultRef = await mount(options);
+    await act(async () => {
+      expect(await resultRef.current!.submitMessage(
+        { message: "Move it", editorState: null, clientMessageId: "waited-1" }, { allowWhileBusy: true, onNotSent },
+      )).toBe(false);
+    });
+    expect(onNotSent).toHaveBeenCalledExactlyOnceWith("credits");
+    expect(options.openPanelTab).not.toHaveBeenCalled();
+  });
+
+  it.each(["in the queue", "being edited"])("says what stops a waiting message where it is (%s)", async (where) => {
+    const onNotSent = vi.fn();
+    const options = createOptions({ isAssistantTyping: false });
+    const resultRef = await mount(options);
+    await act(async () => {
+      expect(await resultRef.current!.submitMessage(
+        { message: "/learn everything", editorState: null, clientMessageId: "waited-1" },
+        { allowWhileBusy: true, onNotSent, ...(where === "being edited" ? { onInviteSent: vi.fn() } : {}) },
+      )).toBe(false);
+    });
+    const words = "Use /learn to update space memory or /learn collect to show recent messages.";
+    expect(onNotSent.mock.calls).toEqual(where === "in the queue" ? [[{ reason: words }]] : []);
+    expect(vi.mocked(options.showStatus).mock.calls.map(([text]) => text)).toEqual(where === "in the queue" ? [] : [words]);
+  });
+
+  it.each([
+    ["Shared Browser still connects", { sharedBrowserActive: true, sharedBrowserRuntimeId: null }],
+    ["Personal Browser is paused", { personalBrowserActive: true, personalBrowserAgentSurfaceReady: true }],
+  ])("sends a waiting message as the chat's, though the %s in front", async (_what, browser) => {
+    const onNotSent = vi.fn();
+    const options = createOptions({ isAssistantTyping: false, inputValue: "Move it", ...browser });
+    const resultRef = await mount(options);
+    await act(async () => {
+      expect(await resultRef.current!.submitMessage(
+        { message: "Move it", editorState: null, clientMessageId: "waited-1" }, { allowWhileBusy: true, onNotSent },
+      )).toBe(true);
+    });
+    expect(options.performSubmit).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(options.performSubmit).mock.calls[0][0].metadata?.browserTransport).toBeUndefined();
+    expect(onNotSent).not.toHaveBeenCalled();
+    // What the person sends there goes to that browser.
+    await act(async () => { expect(await resultRef.current!.submitMessage()).toBe(false); });
+    expect(options.showStatus).toHaveBeenCalledTimes(1);
+  });
+
   it("only requests text recovery for the composer, never for a local queue drain", async () => {
     const options = createOptions({ isAssistantTyping: false });
     const resultRef = await mount(options);
     await act(async () => {
       await resultRef.current!.submitMessage();
-      await resultRef.current!.submitMessage({ message: "continue", editorState: null }, { allowWhileBusy: true });
+      await resultRef.current!.submitMessage(
+        { message: "continue", editorState: null, clientMessageId: "waited-1" }, { allowWhileBusy: true, preserveComposer: true, onNotSent: vi.fn() },
+      );
     });
     const [typed, queued] = vi.mocked(options.performSubmit).mock.calls;
     expect(typed[0].recoverDraft).toBe(true);
     expect(queued[0].recoverDraft).toBeFalsy();
+    expect(queued[0].preserveComposer).toBe(true);
+    expect(queued[0].onNotSent).toEqual(expect.any(Function));
+    // The drain's message keeps the id it waited under. A typed one gets its own.
+    expect([typed[0].clientMessageId, queued[0].clientMessageId]).toEqual([undefined, "waited-1"]);
   });
 
   it("does not start the machine for a programmatic send because of the tray's image", async () => {
@@ -619,6 +989,26 @@ describe("useChatSubmitFlow and the images in the tray", () => {
 
     expect(options.requestRuntimeRecovery).not.toHaveBeenCalled();
     expect(vi.mocked(options.performSubmit).mock.calls[0]?.[0].imageFiles).toEqual([]);
+  });
+
+  it("passes the start requested by this send with its account and space", async () => {
+    const requested = Promise.resolve("hosted");
+    const options = createOptions({
+      activeProjectId: "space",
+      preferredRuntimeId: "hosted",
+      effectiveRuntimeId: "hosted",
+      runtimeReady: false,
+      isAssistantTyping: false,
+      requestRuntimeRecovery: vi.fn(() => requested),
+    });
+    const resultRef = await mount(options);
+
+    await act(async () => {
+      await resultRef.current!.submitMessage({ message: UNDO_REQUEST, editorState: null });
+    });
+    expect(vi.mocked(options.performSubmit).mock.calls[0]?.[0].runtimeRecovery).toEqual({
+      projectId: "space", userId: "user-1", requested,
+    });
   });
 
   it("sends a programmatic message to Octo while the machine starts, whatever waits in the tray", async () => {
@@ -724,8 +1114,19 @@ describe("useChatSubmitFlow and the images in the tray", () => {
       await expect(resultRef.current?.submitMessage(RESTORED_STASH, FROM_COMPOSER)).resolves.toBe(true);
     });
 
-    expect(vi.mocked(options.performSubmit).mock.calls[0]?.[0].imageFiles).toEqual([IMAGE]);
-    expect(vi.mocked(options.performSubmit).mock.calls[0]?.[0].recoverDraft).toBeFalsy();
+    expect(vi.mocked(options.performSubmit).mock.calls[0]?.[0]).toMatchObject({
+      imageFiles: [IMAGE], recoverDraft: true, composerMessage: TYPED_DRAFT,
+    });
+  });
+
+  it("preserves the exact composer input for recovery while sending the trimmed prompt", async () => {
+    const inputValue = "  Round the corners\nplease   ";
+    const options = createOptions({ imageFiles: [IMAGE], isAssistantTyping: false, inputValue });
+    const resultRef = await mount(options);
+    await act(async () => { await resultRef.current?.submitMessage(); });
+    expect(vi.mocked(options.performSubmit).mock.calls[0]?.[0]).toMatchObject({
+      message: inputValue.trim(), composerMessage: inputValue, imageFiles: [IMAGE], recoverDraft: true,
+    });
   });
 
   it("holds a restored stash with an image back while Octo is replying, draft and image kept", async () => {
@@ -739,7 +1140,7 @@ describe("useChatSubmitFlow and the images in the tray", () => {
 
     expect(options.showStatus).toHaveBeenCalledWith(
       "Wait for the current reply before sending images.",
-      "info",
+      "warning",
       4000,
     );
     expect(options.enqueueServerSendQueueItem).not.toHaveBeenCalled();
@@ -748,12 +1149,9 @@ describe("useChatSubmitFlow and the images in the tray", () => {
     expect(composer.draft).toBe(TYPED_DRAFT);
   });
 
-  it.each([
-    ["queue", "Queue currently supports text only. Remove image attachments first."],
-    ["steer", "Steer currently supports text only. Remove image attachments first."],
-  ] as const)(
+  it.each(["queue", "steer"] as const)(
     "does not %s a restored stash without the image the person attached to it",
-    async (intent, refusal) => {
+    async (intent) => {
       const { composer, clearComposerAfterQueue, clearComposerIfUnchanged } = createComposer(TYPED_DRAFT);
       const options = createOptions({ imageFiles: [IMAGE], clearComposerAfterQueue, clearComposerIfUnchanged });
       const resultRef = await mount(options);
@@ -764,39 +1162,69 @@ describe("useChatSubmitFlow and the images in the tray", () => {
         ).resolves.toBe(false);
       });
 
-      expect(options.showStatus).toHaveBeenCalledWith(refusal, "info", 4500);
+      expect(options.showStatus).toHaveBeenCalledWith(
+        "Wait for the current reply before sending images.",
+        "warning",
+        4000,
+      );
       expect(options.submitSendIntent).not.toHaveBeenCalled();
       expect(composer.draft).toBe(TYPED_DRAFT);
     },
   );
 
-  it("says why a restored stash with an image waits when the machine is not ready", async () => {
-    const { composer, clearComposerAfterQueue, clearComposerIfUnchanged } = createComposer(TYPED_DRAFT);
+  it.each([
+    ["a typed message", undefined, undefined],
+    ["a restored stash", RESTORED_STASH, FROM_COMPOSER],
+  ])("sends %s with its image while the machine is asleep, and starts it", async (_label, message, sendOptions) => {
+    const options = createOptions({ imageFiles: [IMAGE], isAssistantTyping: false, runtimeReady: false });
+    const resultRef = await mount(options);
+
+    await act(async () => {
+      await expect(resultRef.current?.submitMessage(message, sendOptions)).resolves.toBe(true);
+    });
+
+    expect(options.performSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ imageFiles: [IMAGE] }));
+    expect(options.requestRuntimeRecovery).toHaveBeenCalledTimes(1);
+    expect(options.showStatus).not.toHaveBeenCalled();
+  });
+
+  it("starts no machine for an image that only people get", async () => {
     const options = createOptions({
       imageFiles: [IMAGE],
       isAssistantTyping: false,
+      resolvePromptAgentTargets: vi.fn(() => NO_AGENT),
       runtimeReady: false,
-      clearComposerAfterQueue,
-      clearComposerIfUnchanged,
     });
     const resultRef = await mount(options);
 
     await act(async () => {
-      await expect(resultRef.current?.submitMessage(RESTORED_STASH, FROM_COMPOSER)).resolves.toBe(false);
+      await expect(resultRef.current?.submitMessage()).resolves.toBe(true);
     });
 
-    expect(options.showStatus).toHaveBeenCalledWith(
-      "This space's machine isn't ready yet. Send images once it is.",
-      "info",
-      4000,
-    );
+    expect(options.performSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ imageFiles: [IMAGE] }));
+    expect(options.requestRuntimeRecovery).not.toHaveBeenCalled();
+  });
+
+  it("keeps the typed draft through the private invitation decision", async () => {
+    const mention = queuedMentionComposer(" please check this  ");
+    const options = createOptions({
+      activeConversationEntry: { controllerId: "chat", visibility: "private" },
+      inputEditorState: mention.editorState, inputValue: mention.message,
+      imageFiles: [IMAGE], isAssistantTyping: false,
+    });
+    const result = await mount(options);
+    await act(async () => { await result.current!.submitMessage(); });
+    expect(options.openInvitePrompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      composerDraft: mention.message, editorState: mention.editorState, imageFiles: [IMAGE],
+    }));
     expect(options.performSubmit).not.toHaveBeenCalled();
-    expect(composer.draft).toBe(TYPED_DRAFT);
   });
 
   it.each([
     ["the tray's image for a restored stash", FROM_COMPOSER, [IMAGE]],
     ["no image for a programmatic send", undefined, []],
+    ["a waiting message", { allowWhileBusy: true, onNotSent: vi.fn() }, []],
+    ["a waiting edit", { allowWhileBusy: true, onNotSent: vi.fn(), onInviteSent: vi.fn() }, []],
   ] as const)(
     "asks about a person who is not in a private chat with %s",
     async (_label, sendOptions, carried) => {
@@ -824,7 +1252,7 @@ describe("useChatSubmitFlow and the images in the tray", () => {
       await act(async () => {
         await expect(
           resultRef.current?.submitMessage(
-            { message: mention.message, editorState: mention.editorState, targetAgentHandles: ["octo"], metadata: workspaceMetadata },
+            { message: mention.message, editorState: mention.editorState, targetAgentHandles: ["octo"], metadata: workspaceMetadata, clientMessageId: "waited-1" },
             sendOptions,
           ),
         ).resolves.toBe(false);
@@ -834,7 +1262,16 @@ describe("useChatSubmitFlow and the images in the tray", () => {
       const prompt = vi.mocked(options.openInvitePrompt).mock.calls[0][0];
       expect(prompt.missingUsers.map((user) => user.userId)).toEqual([QUEUED_MENTION_USER_ID]);
       expect(prompt.imageFiles).toEqual(carried);
+      expect(prompt.composerDraft).toBe(sendOptions === FROM_COMPOSER ? mention.message : undefined);
       expect(prompt.workspaceMetadata).toEqual(workspaceMetadata);
+      expect(prompt.clientMessageId).toBe("waited-1");
+      expect(prompt.targetAgentHandles).toEqual(["octo"]);
+      if (sendOptions && "onInviteSent" in sendOptions) expect(prompt.onInviteSent).toBe(sendOptions.onInviteSent);
+      // A message in the queue is held as the question opens, so that it comes back only with Send now.
+      if (sendOptions && "onNotSent" in sendOptions) {
+        expect(prompt.onNotSent).toBe(sendOptions.onNotSent);
+        expect(sendOptions.onNotSent).toHaveBeenCalledTimes("onInviteSent" in sendOptions ? 0 : 1);
+      }
       expect(options.performSubmit).not.toHaveBeenCalled();
     },
   );

@@ -78,7 +78,7 @@ describe("useStudioSearchRecords", () => {
 
   it("scopes authenticated summary reads to space, team and all spaces without navigating", async () => {
     await render();
-    expect(discover).toHaveBeenCalledWith({ orgId: "team-a", signal: expect.any(AbortSignal) });
+    expect(discover).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) });
     expect(listChats.mock.calls.map(([params]) => params.projectId)).toEqual(["space-a"]);
     await render({ scope: "org", orgId: "team-b" });
     expect(current.records.every((record) => record.orgId === "team-b")).toBe(true);
@@ -87,6 +87,28 @@ describe("useStudioSearchRecords", () => {
     expect(discover).toHaveBeenLastCalledWith({ signal: expect.any(AbortSignal) });
     expect(current.records.filter((record) => record.group === "Chats")).toHaveLength(2);
     expect(options.onActivate).not.toHaveBeenCalled();
+  });
+
+  it("searches a space for someone who is not in its team", async () => {
+    discover.mockImplementation(async ({ orgId }) => orgId
+      ? { status: "error" }
+      : { status: "success", projects: [project("space-a")] });
+    await render();
+    expect(current.error).toBeNull();
+    expect(current.records.filter((record) => record.group === "Chats").map((record) => record.title)).toEqual(["remote-space-a"]);
+    await render({ scope: "org" });
+    expect(current.error).toBeNull();
+    expect(current.records.filter((record) => record.group === "Chats")).toHaveLength(1);
+  });
+
+  it("asks an older controller for the team's spaces", async () => {
+    discover.mockImplementation(async ({ orgId }) => orgId
+      ? { status: "success", projects: [project("space-a")] }
+      : { status: "unsupported" });
+    await render();
+    expect(discover).toHaveBeenLastCalledWith({ orgId: "team-a", signal: expect.any(AbortSignal) });
+    expect(current.error).toBeNull();
+    expect(current.records.filter((record) => record.group === "Chats").map((record) => record.title)).toEqual(["remote-space-a"]);
   });
 
   it("orders initial chat titles across spaces by message activity with timestamp fallbacks", async () => {

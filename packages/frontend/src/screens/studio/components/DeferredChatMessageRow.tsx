@@ -9,6 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 import type { ChatMessage } from "../types";
 import "./DeferredChatMessageRow.css";
 
@@ -33,6 +34,22 @@ type RowObserver = {
 function createRowObserver(enabled: boolean): RowObserver {
   const rows = new Map<Element, { update: (visible: boolean) => void; measure: () => void }>();
   let intersection: IntersectionObserver | null = null;
+  let scroller: HTMLElement | null = null;
+  let previousTop = 0;
+  const revealJump = () => {
+    if (!scroller) return;
+    const distance = Math.abs(scroller.scrollTop - previousTop);
+    previousTop = scroller.scrollTop;
+    if (distance < OVERSCAN_PX / 2) return;
+    const viewport = scroller.getBoundingClientRect();
+    flushSync(() => {
+      for (const [node, row] of rows) {
+        if (!node.hasAttribute("data-chat-row-deferred")) continue;
+        const rect = node.getBoundingClientRect();
+        if (rect.bottom > viewport.top && rect.top < viewport.bottom) row.update(true);
+      }
+    });
+  };
   let resize: ResizeObserver | null = null;
   let observingWindowResize = false;
   let measurementFrame: number | null = null;
@@ -51,12 +68,15 @@ function createRowObserver(enabled: boolean): RowObserver {
   return {
     measureAll: measureRows,
     observe(node, update, measure) {
-      const root = node.closest('[data-testid="chat-message-scroll"]');
+      const root = node.closest<HTMLElement>('[data-testid="chat-message-scroll"]');
       if (!observingWindowResize) {
         window.addEventListener("resize", handleWindowResize);
         observingWindowResize = true;
       }
       if (enabled && root && !intersection) {
+        scroller = root;
+        previousTop = root.scrollTop;
+        root.addEventListener("scroll", revealJump);
         intersection = new IntersectionObserver((entries) => {
           for (const entry of entries) {
             // Keep an offscreen action/menu trigger mounted while it owns focus.
@@ -93,6 +113,8 @@ function createRowObserver(enabled: boolean): RowObserver {
       };
     },
     disconnect() {
+      scroller?.removeEventListener("scroll", revealJump);
+      scroller = null;
       intersection?.disconnect();
       resize?.disconnect();
       intersection = null;

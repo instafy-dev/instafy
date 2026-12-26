@@ -12,6 +12,7 @@ import {
   mapControllerMessageToChat,
   mergeAndSortMessages,
 } from "../conversationMessageUtils";
+import { storedGoalStep } from "./storedGoalStepFixture";
 
 function createMessage(overrides: Partial<ChatMessage>): ChatMessage {
   return {
@@ -519,6 +520,17 @@ describe("mergeAndSortMessages", () => {
     expect(merged.map((message) => message.id)).toEqual([first.id, second.id]);
   });
 
+  it("keeps a message sent again where the controller has it, above its answer", () => {
+    const metadata = { clientMessageId: "waited-1" };
+    const stored = createMessage({
+      id: "aaaaaaaa-0000-4000-8000-000000000001", role: "user", content: "Pack the tent", timestamp: 1, metadata,
+    });
+    const answer = createMessage({ id: "aaaaaaaa-0000-4000-8000-000000000002", content: "Packed.", timestamp: 2 });
+    const sentAgain = createMessage({ id: "user-sent-again", role: "user", content: "Pack the tent", timestamp: 3, metadata });
+    const shown = mergeAndSortMessages([stored, answer, sentAgain]);
+    expect(shown.map(({ id, timestamp }) => [id, timestamp])).toEqual([[stored.id, 1], [answer.id, 2]]);
+  });
+
   it("reconciles a local capability assistant placeholder with the controller copy by client message id", () => {
     const local = createMessage({
       id: "local-assistant-placeholder",
@@ -748,6 +760,34 @@ describe("mapControllerMessageToChat", () => {
 
     expect(mapped.content).toBe("I see this window kind of?");
     expect(mapped.metadata?.["dispatchContent"]).toBe("augmented browser prompt");
+  });
+
+  // A goal goes on by itself up to 100 times. Each time the chat showed the
+  // whole prompt Instafy wrote for the agent, as the person's own message.
+  it("reads a goal's next step as one short line, never as the prompt the agent got", () => {
+    expect(mapControllerMessageToChat(storedGoalStep()).content).toBe("Continuing the goal: Tidy up the site header");
+    expect(mapControllerMessageToChat(storedGoalStep({ promptMetadata: { goal: null } })).content).toBe("Continuing the goal");
+    // The words the controller gives it, when it gives them.
+    expect(mapControllerMessageToChat(storedGoalStep({
+      promptMetadata: { displayContent: "Continuing the goal: Header" },
+    })).content).toBe("Continuing the goal: Header");
+  });
+
+  it("keeps every step of a goal, though they all read the same", () => {
+    const steps = [1, 2, 3].map((turn) => mapControllerMessageToChat(storedGoalStep({
+      id: `335842bd-9555-4162-82dd-b2a1a97e2e5${turn}`,
+      createdAt: `2026-12-24T04:2${turn}:00.000Z`,
+    })));
+    expect(mergeAndSortMessages(steps).map((message) => message.id)).toEqual(steps.map((message) => message.id));
+  });
+
+  it("keeps the words of a person's own /goal resume", () => {
+    expect(mapControllerMessageToChat(storedGoalStep({
+      promptMetadata: {
+        displayContent: "/goal resume",
+        goalContinuation: { source: "manual_resume", turn: 2 },
+      },
+    })).content).toBe("/goal resume");
   });
 
   it("strips the known browser-session dispatch prelude for older user messages", () => {

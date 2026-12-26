@@ -546,13 +546,21 @@ async fn conversation_notification_http_rows_kept_out_of_the_transcript_never_no
 ) -> anyhow::Result<()> {
     // What the Studio never shows never notifies: a hidden presentation hint
     // at either path, whoever wrote the row, and a plan helper's own message.
-    // A helper's question to a person (an id the Studio's isUUID accepts), the
-    // lead's reply and a hint that is not JSON true still notify.
+    // Nor does what nobody wrote, though it is stored in a person's name: a
+    // goal's next step, a scheduled run's prompt, and what Studio sends for
+    // Octo's browser. A helper's question to a person (an id the Studio's
+    // isUUID accepts), the lead's reply, a hint that is not JSON true, a goal
+    // its person goes on with by hand and words sent while a goal is active
+    // still notify.
     let f = ConversationNotificationFixture::new().await?;
     let conversation = f.create(true, &[f.users[1]]).await?;
     let question = |id: String| {
         json!({"messageType":"action_request","multiAgentPlan":{"role":"worker"},
             "details":{"userInputRequestId":id}})
+    };
+    let goal_goes_on = |source: &str| {
+        json!({"prompt_metadata":{"goal":{"id":"goal-1","status":"active"},
+            "goalContinuation":{"goalId":"goal-1","turn":2,"source":source}}})
     };
     let cases = [
         (
@@ -566,6 +574,28 @@ async fn conversation_notification_http_rows_kept_out_of_the_transcript_never_no
             false,
         ),
         ("user", json!({"presentation":{"hidden":true}}), false),
+        ("user", goal_goes_on("controller"), false),
+        ("user", goal_goes_on("manual_resume"), true),
+        (
+            "user",
+            json!({"prompt_metadata":{"goal":{"id":"goal-1","status":"active"}}}),
+            true,
+        ),
+        (
+            "user",
+            json!({"prompt_metadata":{"automation":{"id":"1","name":"Morning news"}}}),
+            false,
+        ),
+        (
+            "user",
+            json!({"prompt_metadata":{"browserRequestOf":"job:1","browserAutoStarted":true}}),
+            false,
+        ),
+        (
+            "user",
+            json!({"prompt_metadata":{"browserHandBack":{"browserJobId":"1"}}}),
+            false,
+        ),
         (
             "assistant",
             json!({"outcome":"succeeded","multiAgentPlan":{"role":"worker"}}),

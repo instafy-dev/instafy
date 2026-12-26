@@ -856,8 +856,9 @@ A passed-on stream keeps what the client finally gets as before:
   short](#responses-the-upstream-cuts-short) describes.
 - **ChatGPT logins.** A ChatGPT login's client gets the same items as before: assistant
   messages, the tool calls Codex runs and compaction. Reasoning items, the backend's own tool
-  items and their events are left out. Text that streams with no message announced around it
-  goes on inside a message the proxy announces and finishes.
+  items and their events are left out, so the proxy asks for no reasoning summary there. Text
+  that streams with no message announced around it goes on inside a message the proxy announces
+  and finishes.
 
 Usage is unchanged: the upstream's terminal event carries it, and a ChatGPT login's
 subscription-usage report comes from the response headers, which arrive first.

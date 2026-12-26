@@ -5,7 +5,7 @@
  * relay, the location guard, and the state each pane is in. Nothing here
  * knows what the site is; a view is opaque JSON the site describes itself.
  */
-import { HOST_MESSAGE_SOURCE, HOST_MESSAGE_VERSION } from "./hostMessages";
+import { HOST_MESSAGE_SOURCE, HOST_MESSAGE_VERSION, siteParticipantName } from "./hostMessages";
 
 /** A view or tap payload, as UTF-8 JSON, may be at most this long. */
 export const FOLLOW_PAYLOAD_MAX_BYTES = 2048;
@@ -33,12 +33,18 @@ export type { FollowPerson, FollowPresence };
 export type HostPresentMessage = {
   source: typeof HOST_MESSAGE_SOURCE; v: typeof HOST_MESSAGE_VERSION; type: "present"; on: boolean; share: { location: false };
 };
+
+// Only one person presents at a time. Keep the v1 shape without exposing an account ID.
+function sitePresenter(from: FollowPerson) {
+  return { id: "presenter", name: siteParticipantName(from.name, from.id) } as const;
+}
+
 export type HostApplyViewMessage = {
   source: typeof HOST_MESSAGE_SOURCE; v: typeof HOST_MESSAGE_VERSION; type: "apply-view";
-  seq: number; payload: unknown; from: { id: string; name: string }; smooth: boolean;
+  seq: number; payload: unknown; from: ReturnType<typeof sitePresenter>; smooth: boolean;
 };
 export type HostApplyTapMessage = {
-  source: typeof HOST_MESSAGE_SOURCE; v: typeof HOST_MESSAGE_VERSION; type: "apply-tap"; payload: FollowTap; from: { id: string; name: string };
+  source: typeof HOST_MESSAGE_SOURCE; v: typeof HOST_MESSAGE_VERSION; type: "apply-tap"; payload: FollowTap; from: ReturnType<typeof sitePresenter>;
 };
 
 /** `share.location` is false: the person's position is never part of what followers get. */
@@ -49,12 +55,12 @@ export function buildPresentMessage(on: boolean): HostPresentMessage {
 export function buildApplyViewMessage(input: { seq: number; payload: unknown; from: FollowPerson; smooth: boolean }): HostApplyViewMessage {
   return {
     source: HOST_MESSAGE_SOURCE, v: HOST_MESSAGE_VERSION, type: "apply-view",
-    seq: input.seq, payload: input.payload, from: { id: input.from.id, name: input.from.name }, smooth: input.smooth,
+    seq: input.seq, payload: input.payload, from: sitePresenter(input.from), smooth: input.smooth,
   };
 }
 
 export function buildApplyTapMessage(payload: FollowTap, from: FollowPerson): HostApplyTapMessage {
-  return { source: HOST_MESSAGE_SOURCE, v: HOST_MESSAGE_VERSION, type: "apply-tap", payload, from: { id: from.id, name: from.name } };
+  return { source: HOST_MESSAGE_SOURCE, v: HOST_MESSAGE_VERSION, type: "apply-tap", payload, from: sitePresenter(from) };
 }
 
 // ---------------------------------------------------------------------------

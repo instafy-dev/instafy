@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 
-const SOURCE = fs.readFileSync(new URL("../client/bind-client.js", import.meta.url), "utf8");
+import { SOURCE } from "./vm-client.mjs";
 const SITE = "https://p-site.example";
 const STUDIO = "https://studio.example";
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -76,7 +76,7 @@ function page({ search = "?instafy_host=studio", innerHeight = 800, rowH = 40, c
     body: { scrollHeight: 0, appendChild: (n) => appended.push(n) },
     head: { appendChild() {} },
     addEventListener(type, fn) { (docListeners[type] ||= []).push(fn); },
-    querySelectorAll: () => [...(sticky ? [filter()] : []), el("top", 0, 200), ...rows.map((r) => row(r.id, r.top))],
+    querySelectorAll: selector => selector === "form[data-instafy-action]" ? [] : [...(sticky ? [filter()] : []), el("top", 0, 200), ...rows.map((r) => row(r.id, r.top))],
     getElementById(id) { if (id === "top") return el("top", 0, 200); if (sticky && id === "city-filter") return filter(); const r = rows.find((x) => x.id === id); return r ? row(r.id, r.top) : null; },
     createElement(tag) {
       const node = { tag, children: [], style: {}, textContent: "", className: "", attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, appendChild(c) { this.children.push(c); }, remove() { node.removed = true; } };

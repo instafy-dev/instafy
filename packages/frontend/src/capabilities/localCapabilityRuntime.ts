@@ -62,6 +62,7 @@ export type {
 
 function canHandleDeviceTogglePrompt(options: LocalCapabilityRouteMatcherOptions) {
   return (
+    !options.carriesAttachments &&
     localCapabilityAssistantHasCapability(options.handle, DEVICE_TOGGLE_CAPABILITY.id) &&
     resolveDeviceTogglePrompt(options.prompt) !== null
   );
@@ -243,6 +244,8 @@ async function executeDeviceToggleLocalCapabilityPrompt(
 
 function canHandleCameraObservationPrompt(options: LocalCapabilityRouteMatcherOptions) {
   return (
+    // "What do you see?" with a screenshot asks the agent about the screenshot.
+    !options.carriesAttachments &&
     localCapabilityAssistantHasCapability(options.handle, CAMERA_OBSERVATION_CAPABILITY.id) &&
     (resolveCameraObservationPrompt(options.prompt) !== null ||
       resolveVisualQuestionPrompt(options.prompt) !== null)
@@ -1036,6 +1039,7 @@ const LOCAL_CAPABILITY_ROUTE_DEFINITIONS: LocalCapabilityRouteDefinition[] = [
     id: "instafy.camera-observation",
     capabilityId: CAMERA_OBSERVATION_CAPABILITY.id,
     requiresLocalProvider: true,
+    providerTitle: "Camera",
     matches: canHandleCameraObservationPrompt,
     execute: executeCameraObservationLocalCapabilityPrompt,
   },
@@ -1043,6 +1047,7 @@ const LOCAL_CAPABILITY_ROUTE_DEFINITIONS: LocalCapabilityRouteDefinition[] = [
     id: "instafy.device-toggle",
     capabilityId: DEVICE_TOGGLE_CAPABILITY.id,
     requiresLocalProvider: true,
+    providerTitle: "Simulated devices",
     matches: canHandleDeviceTogglePrompt,
     execute: executeDeviceToggleLocalCapabilityPrompt,
   },
@@ -1107,6 +1112,7 @@ export function resolveSingleLocalCapabilityHandleForPrompt(
       resolveMatchingLocalCapabilityRoute({
         handle,
         prompt: options.prompt,
+        carriesAttachments: options.carriesAttachments,
         conversationMessages: options.conversationMessages,
       })
     ) {
@@ -1161,7 +1167,10 @@ export async function executeLocalCapabilityPrompt(
     });
     if (!providerAccess.allowed) {
       const providerLabel =
-        providerAccess.provider?.title?.trim() || providerAccess.providerId?.trim() || "Local provider";
+        providerAccess.provider?.title?.trim() ||
+        route.providerTitle ||
+        providerAccess.providerId?.trim() ||
+        "Local provider";
       const responseText =
         providerAccess.unavailableReason === "attached_on_other_device"
           ? `${assistantDefinition.displayName} cannot reach ${providerLabel} from this device yet. It is attached on another device, and phone-backed extensions currently run only from that same device.`

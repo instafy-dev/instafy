@@ -1,5 +1,5 @@
 import type { Ref } from "react";
-import { NumberedListLeft } from "iconoir-react";
+import { NumberedListLeft, WarningTriangle } from "iconoir-react";
 import { Button } from "../../../components/Button";
 import { Text } from "../../../components/Text";
 import { ToolbarCountButton } from "../../../components/ToolbarCountButton";
@@ -21,6 +21,7 @@ type EditingQueuedChatItemLike = {
 export type ChatSendQueueSurfaceProps = {
   totalQueuedCount: number;
   editingQueuedItem: EditingQueuedChatItemLike | null;
+  editingRetry?: QueuedChatPrompt["manualSend"];
   chatSendQueueExpanded: boolean;
   collapsedQueuedMessageSummary: CollapsedQueuedMessageSummary | null;
   queueCanSendNow: boolean;
@@ -43,12 +44,14 @@ export type ChatSendQueueSurfaceProps = {
 
 export function ChatSendQueueTrigger({
   totalQueuedCount,
+  chatSendQueueDisplay,
   collapsedQueuedMessageSummary,
   expanded,
   onToggleExpanded,
   triggerRef,
 }: {
   totalQueuedCount: number;
+  chatSendQueueDisplay: QueuedChatPrompt[];
   collapsedQueuedMessageSummary: CollapsedQueuedMessageSummary | null;
   expanded: boolean;
   onToggleExpanded: () => void;
@@ -58,10 +61,11 @@ export function ChatSendQueueTrigger({
     return null;
   }
 
+  const needsAttention = chatSendQueueDisplay.some(item => item.errorMessage);
   const preview = buildQueuedMessageAccessiblePreview(collapsedQueuedMessageSummary?.message);
-  const title = preview
-    ? `Queued messages (${totalQueuedCount}): ${preview}`
-    : `Queued messages (${totalQueuedCount})`;
+  const held = chatSendQueueDisplay.some(item => item.manualSend);
+  const label = `Queued messages (${totalQueuedCount})${needsAttention ? ", action needed" : held ? ", manual send required" : ""}`;
+  const title = preview ? `${label}: ${preview}` : label;
 
   return (
     <ToolbarCountButton
@@ -74,7 +78,11 @@ export function ChatSendQueueTrigger({
       onPress={onToggleExpanded}
       data-testid="chat-send-queue-agent-summary"
     >
-      <NumberedListLeft aria-hidden="true" className="h-4 w-4" data-testid="chat-send-queue-icon" />
+      {needsAttention ? (
+        <WarningTriangle aria-hidden="true" className="h-4 w-4 text-amber-700 dark:text-amber-300" data-testid="chat-send-queue-warning" />
+      ) : (
+        <NumberedListLeft aria-hidden="true" className="h-4 w-4" data-testid="chat-send-queue-icon" />
+      )}
     </ToolbarCountButton>
   );
 }
@@ -82,6 +90,7 @@ export function ChatSendQueueTrigger({
 export function ChatSendQueuePanel({
   totalQueuedCount,
   editingQueuedItem,
+  editingRetry,
   chatSendQueueExpanded,
   queueCanSendNow,
   chatSendQueueDisplay,
@@ -127,6 +136,14 @@ export function ChatSendQueuePanel({
                   ? editingQueuedItem.targetAgentHandles.map((handle) => `@${handle}`).join(" ")
                   : "No explicit agent targets"}
               </Text>
+              {editingRetry?.waitReason && !editingQueuedItem.restoreOnly ? (
+                <>
+                  <Text variant="caption" tone="muted" role="status">{editingRetry.waitReason}</Text>
+                  {editingRetry.checkAgain ? (
+                    <Button variant="text" tone="accent" size="sm" onPress={editingRetry.checkAgain}>Check again</Button>
+                  ) : null}
+                </>
+              ) : null}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Button
@@ -147,7 +164,7 @@ export function ChatSendQueuePanel({
               >
                 Save queue
               </Button>
-              <Button
+              {!editingRetry?.waitReason ? <Button
                 type="button"
                 variant="primary"
                 preset="inline"
@@ -157,7 +174,7 @@ export function ChatSendQueuePanel({
                 isDisabled={!canSaveEditedMessage}
               >
                 Send now
-              </Button>
+              </Button> : null}
               </> : null}
             </div>
           </div>
@@ -172,7 +189,7 @@ export function ChatSendQueuePanel({
           onSendNow={queueCanSendNow ? onSendQueuedMessageNow : undefined}
           editDisabled={sendingAttachment || mutationDisabled}
           sendNowDisabled={!queueCanSendNow || mutationDisabled}
-          removeDisabled={mutationDisabled}
+          removeDisabled={sendingAttachment || mutationDisabled}
           reorderDisabled={mutationDisabled || reorderDisabled}
           onDraggingChange={onDraggingChange}
         />
@@ -201,6 +218,7 @@ export function ChatSendQueueSurface(props: ChatSendQueueSurfaceProps) {
       {totalQueuedCount > 0 && !editingQueuedItem ? (
         <ChatSendQueueTrigger
           totalQueuedCount={totalQueuedCount}
+          chatSendQueueDisplay={props.chatSendQueueDisplay}
           collapsedQueuedMessageSummary={collapsedQueuedMessageSummary}
           expanded={chatSendQueueExpanded}
           onToggleExpanded={onToggleExpanded}

@@ -100,6 +100,7 @@ function submitOptions(overrides: Partial<SubmitOptions>): SubmitOptions {
     inputValue: "",
     interruptConversationRuns: vi.fn(async () => []),
     invitePrompt: null,
+    leaveOpenedMessage: vi.fn(),
     listConversationParticipants: vi.fn(async () => []),
     localTypingStateRef: { current: { isTyping: false, lastSentAt: 0 } },
     onMaybeAutoTitleConversation: vi.fn(),

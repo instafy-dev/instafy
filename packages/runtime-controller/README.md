@@ -51,7 +51,7 @@ This document explains how the Instafy runtime controller is structured and how 
 | POST | `/runtime/ensure` | Guarantee a runtime record exists (creates idle agents when missing). |
 | POST | `/auth/session` | Exchanges a signed-in user's Supabase access token for a controller session token, `{ token, tokenType, expiresIn, expiresAt }`. Any other credential, a controller session token included, gets 401. See [Controller sessions](#controller-sessions). |
 | POST | `/agent/login` | Exchange shared key for agent token, lease/heartbeat URLs, and proxy envelope. |
-| POST | `/agent/lease` | Claim work with a signed runtime ID bound to an eligible registered runtime and its current generation, including when `STRICT_MODE=false`. A held poll returns no jobs. Events and periodic rechecks still check the queue. A short provider retry waits for both its turn and worker holds to end, if present. When only retries are waiting, the controller schedules a recheck for the first one due, allowing one polling interval before the first timer response. It may end a wait early to renew the poll before a retry falls due. The next fresh request must still pass all lease checks. At the final timeout the controller checks for deletion with the current runtime binding and leaves the queue search to the next request. |
+| POST | `/agent/lease` | Claim work with a signed runtime ID bound to an eligible registered runtime and its current generation, including when `STRICT_MODE=false`. A held poll returns no jobs. Events and periodic rechecks still check the queue. A short provider retry waits for both its turn and worker holds to end, if present. When only retries are waiting, the controller schedules a recheck for the first one due, allowing one polling interval before the first timer response. It may end a wait early to renew the poll before a retry falls due. The next fresh request must still pass all lease checks. At the final timeout the controller checks for deletion with the current runtime binding and leaves the queue search to the next request. An empty answer to a person's own runtime that holds one of their Claude Code logins at its plan's limit names it in `claude_code_try_again` once they asked for it to be tried again ([Local-engine turns](../../docs/Local-Engine-Turns.md), 11.11). |
 | POST | `/agent/heartbeat` | Renew the signed runtime's job lease. Both this route and a full lease poll send a runtime update only when `last_seen_at` is missing or more than 30 seconds old. A lease poll that already saw an overdue timestamp requests a writer lock directly. If a shared check finds an update due, the controller releases the shared lock before requesting the writer lock. Both paths recheck the runtime, generation and timestamp under the writer lock before updating. Job renewal and capacity checks still run on every valid heartbeat. |
 | POST | `/agent/message` | Post a step or reply of a job. Only the runtime that leased the job, while it is `leased`, for every job and including when `STRICT_MODE=false`: a token with no runtime ID gets 401; another runtime, or any runtime for a queued or requeued job, gets 404 (403 in strict mode) and writes nothing. |
 | POST | `/agent/complete` | End a job with its outcome, under the same rule as `/agent/message`. There is no lease-expiry check: a runtime whose lease lapsed while nothing requeued the job still ends it. A completion that matches no job its runtime holds is logged with the job's status. |
@@ -69,10 +69,11 @@ This document explains how the Instafy runtime controller is structured and how 
 
 Refer to `src/main.rs` for the complete list, including agent callbacks and admin endpoints (`/runtime/stop`).
 
-Project Secrets requests initialize missing controller-owned secret and grant tables
-after checking project access, in the same database transaction as the request.
-Fresh installations do not need an initial failed request followed by Retry.
-Concurrent initialization is serialized; existing tables and secret values are preserved.
+The migrations make all of the controller's own tables, so on a migrated database it
+changes no schema, and its database role needs no right to change one. For one release, a
+controller that starts before `20261225153200` to `20261225153208` ran still makes a missing
+table for signing keys, sign-in events or project secrets itself, and logs a warning that
+names the migration. Apply them before the next release, whose controller no longer does this.
 
 Conversation Stop acknowledges committed controller cancellation, not executor shutdown.
 Runtimes observe lease loss on heartbeat or rejected output, then request local shutdown;
@@ -133,6 +134,44 @@ their clients drop the space from their lists and leave it if it is open. Deleti
 each space it deleted that way, then, once the team's row is deleted, sends
 `{ "reason": "team_deleted", "orgId": "<team id>" }` the same way to each user who could see the
 team or one of its spaces.
+
+### Shared preview sessions
+
+Studio users with write access can invite up to eight people to one live private
+preview. The controller takes the conversation from the preview grant or its job.
+It checks each person's project, conversation and runtime access on every read and
+write. Reopening or replacing the preview requires a fresh invitation.
+
+- `GET /projects/:projectId/conversations/:conversationId/shared-sessions` lists the
+  caller's invitations and groups without positions. A targeted `preview.session`
+  event tells Studio to refresh that list. Clients also poll to handle missed events.
+- `GET /projects/:projectId/previews/:previewId/shared-session` returns the visible
+  session and, for joined members, other members' current shared positions.
+  The optional `expiredPeerIds` array identifies joined peers whose last position
+  expired while sharing. This lets a viewer keep a label without any position.
+  A new fix, a replacement grant, pause or departure clears that status. The
+  conversation list and notifications omit it.
+- `POST` to the same preview route with `op: "invite"`, `inviteeUserIds`, the pane's
+  `conversationId` and the non-secret `previewGeneration` returned by `POST …/view`
+  starts the group. A stale pane gets 409. Compare this generation with the session
+  summary before displaying positions. Keep the viewer URL out of sharing requests.
+  Subsequent requests include the `sessionId`. Invited members can
+  `join`, `decline` or later `leave`. The organizer can `end` the session or
+  `reinvite` people from the original group who declined or left.
+
+Joining leaves location sharing off. Once two people have joined, each member
+can explicitly `share` to get an individual `shareId` for subsequent `fix`
+requests. A `pause` with that same ID invalidates it and clears the position.
+An older device's delayed pause cannot cancel a newer share. Falling below
+two joined members stops all sharing. The controller keeps just the latest
+position for up to eight seconds in memory. Positions stay out of chat, events
+and Redis.
+
+Apply `20261219204000_preview_session_alerts.sql` before updating the controller.
+Route discovery and all participants' updates to one process. Its delivery
+worker must also handle [group alerts](../../docs/Notifications.md#live-preview-groups).
+A different worker cannot verify membership and cancels the alert. Sessions
+expire after four hours at most and disappear on controller restart.
 
 ### Conversation recipients
 
@@ -322,6 +361,7 @@ Key environment variables (see `AppConfig::from_env` for defaults):
 - `DATABASE_URL` — Postgres connection for controller state (required).
 - `DATABASE_POOL_SIZE` — max Postgres connection pool size (defaults to `4`). Keep this low when using the Supabase session pooler.
   `/healthz` reports the pool as `x-instafy-db-pool-size`, `-connections` and `-idle`, plus bb8's counters since the last restart: gets served at once (`-get-direct`), gets that waited for a connection, including while a new one opened (`-get-waited`), gets that gave up (`-get-timed-out`) and the approximate total wait in microseconds (`-get-wait-micros`, a lower bound that includes opening a connection and the checkout test). Judge waits from two samples a few minutes apart: average wait = Δ`get-wait-micros` / Δ(`get-waited` + `get-timed-out`). A few long waits after a quiet period are cold connections, not queuing. Without `min_idle`, connections closed after bb8's 30-minute lifetime are reopened only on demand, so `-connections` below `-size` on a quiet controller is expected. The periodic database loops start their ticks at fixed, distinct offsets (`src/background_loops.rs`) so they do not queue behind each other.
+- `TMPDIR`: where a proxied upload over 1 MiB waits until all of it has arrived (`/tmp` by default). It must be writable, with room for the uploads that arrive at the same time.
 - `SUPABASE_PROJECT_URL` — base URL for the Supabase project; we derive the JWKS endpoint from this unless `SUPABASE_JWKS_URL` is provided.
 - Tunnels:
   - `TUNNEL_BROKER_BASE_URL`, `TUNNEL_BROKER_TOKEN` — self-hosted tunnel broker (Hetzner/PDNS). When `TUNNEL_BROKER_HOOK_SECRET` is set, credits are burned via the broker ACL hook and the controller skips the pre-burn for self-hosted tunnels.
@@ -530,7 +570,7 @@ cargo test --locked --manifest-path packages/runtime-controller/Cargo.toml --tes
 
 ### Running the controller
 
-1. Ensure Postgres + Supabase stack are running locally with the expected schema (see `packages/runtime-controller/migrations/`).
+1. Ensure Postgres + Supabase stack are running locally with the expected schema (see `supabase/migrations/`).
 2. Set the required env vars (at minimum `DATABASE_URL`, `SUPABASE_PROJECT_URL`, `CONTROLLER_INTERNAL_TOKEN`, `WORKSPACE_ROOT`, and an Ed25519 keypair via `RUNTIME_SIGNING_PRIVATE_KEY` / `RUNTIME_SIGNING_PUBLIC_KEY`). Outside `DEV_MODE`, also set `USER_TOKEN_SECRET` and `CREDENTIAL_ENCRYPTION_KEY`; a bare `cargo run` for local work needs both values, or `DEV_MODE=1` on a machine nobody else can reach, because `DEV_MODE` signs sessions with the published development value.
 3. Use the provided scripts: `pnpm controller:up` to boot Supabase + the controller, and the matching `*:down` command when finished. It generates a per-checkout `USER_TOKEN_SECRET` (`tmp/user-token-secret`) and `CREDENTIAL_ENCRYPTION_KEY` (`tmp/credential-encryption-key.b64`) unless you export your own. Avoid backgrounding the controller manually; orphaned listeners block Playwright.
 4. Run `cargo test` inside `packages/runtime-controller` for unit coverage.

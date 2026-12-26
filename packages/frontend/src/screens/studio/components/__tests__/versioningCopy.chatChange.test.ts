@@ -75,7 +75,7 @@ describe("describeChangeRevertOutcome", () => {
   it("offers the agent when later changes conflict", () => {
     expect(describeChangeRevertOutcome(failure(409, "revert_conflict", { paths: ["a.md"] }))).toMatchObject({
       intent: "warning",
-      message: "Later changes touch the same lines, so this can't be reverted automatically.",
+      message: "Couldn't undo this without overwriting later edits to a.md.",
       reverted: false,
       offerAgentUndo: true,
     });

@@ -2,6 +2,7 @@ import { organizationChatId, useOrganizationChatTabs } from "../workspace/useOrg
 import { ConversationWorkspaceViews } from "../workspace/ConversationWorkspaceViews";
 import { chatListDestination, type StudioDestination } from "../navigation/studioNavigation";
 import { openChat } from "../workspace/openChat";
+import { conversationSurfaceScope, selectConversationView } from "../workspace/conversationSurfaces";
 import { DEFAULT_HOME_LIST_STATE, StudioListNavigationProvider, useStudioListNavigation } from "../navigation/StudioListNavigation";
 import { StudioDraftsProvider, StudioDraftPanel } from "../workspace/StudioDrafts";
 import { StudioDraftNavigationGuard } from "../navigation/StudioDraftNavigationGuard";
@@ -21,10 +22,10 @@ import { resolveSettingsRoute } from "./studio/settingsRoute";
 import { getStudioVisitKey } from "../navigation/studioVisit";
 import { useStudioHistory } from "../navigation/useStudioHistory";
 import { useHomeReturn } from "../navigation/useHomeReturn";
+import { useRequestedChatLookup } from "./useRequestedChatLookup";
 import { useRouteOwnedWorkspaceDrawer } from "./useRouteOwnedWorkspaceDrawer";
 import { ChatLines, Clock, Coins, Cpu, Cube, GitBranch, Globe, Group, Lock, Page, Puzzle, Search, SidebarCollapse, SidebarExpand, User, Xmark } from "iconoir-react";
 import { fetchCreditPolicy } from "../credits/creditService";
-import { useComposerIntentWake } from "../runtime/hooks/useComposerIntentWake";
 import { useRuntimeStopNotice } from "../runtime/hooks/useRuntimeStopNotice";
 import { isHostedRuntime, runtimeEntryIsReady } from "../runtime/utils/runtimeEntry";
 import { Button, IconButton } from "../components/Button";
@@ -107,6 +108,7 @@ import { HomePanel } from "./studio/components/HomePanel";
 import { useStudioBugReportController } from "./studio/components/useStudioBugReportController";
 import { StudioDiagnostics } from "./studio/components/StudioDiagnostics";
 import { Status } from "../status/Status";
+import { StatusDock } from "../status/StatusDock";
 import { useToastAreaRef } from "../status/toastClearance";
 import type { SettingsTab, StudioNavItem, StudioPanel } from "./studio/types";
 import { useAuth } from "../providers/AuthProvider";
@@ -164,7 +166,7 @@ import { writePendingProjectSwitch } from "./pendingProjectSwitch";
 import { controllerBaseUrl } from "../services/runtimeController/core";
 import { useAutoDesktopSpeechTunnel } from "../desktop/voiceTunnel/useAutoDesktopSpeechTunnel";
 import { useStudioLayoutChromeState } from "./useStudioLayoutChromeState";
-import { useStudioLayoutWorkspaceRouting } from "./useStudioLayoutWorkspaceRouting";
+import { useStudioLayoutWorkspaceRouting, workspaceRouteScopeReady } from "./useStudioLayoutWorkspaceRouting";
 import { useWorkspaceVersioningBadge } from "./useWorkspaceVersioningBadge";
 import { sourceControlTitle as resolveSourceControlTitle, useActiveWorkspaceVersioning } from "../workspace/useActiveWorkspaceVersioning";
 import { canRememberTeamWorkspace, resolveActiveTeamName, resolveSpaceIndependentPanel, resolveStudioSearchContext, resolveTeamNavigationScope, usesGlobalNavigationContext } from "./studio/teamNavigation";
@@ -231,11 +233,15 @@ function StudioLayoutInner() {
   const authLoading = auth.loading;
   const user = auth.user;
   const signOut = auth.signOut;
-  const { isLargeScreen, showTouchBottomDock } = useStudioNavigationPosture();
+  const { isLargeScreen, showTouchBottomDock, touchLikeInput } = useStudioNavigationPosture();
   const location = useLocation();
   const [searchRequest, setSearchRequest] = useState<StudioSearchRequest & { key: string } | null>(null);
   const navigate = useNavigate();
-  const { viewportHeightPx, keyboardOpen } = useStudioViewportState({ trackKeyboard: showTouchBottomDock });
+  const { viewportHeightPx, keyboardOpen, previewKeyboardOpen } = useStudioViewportState({
+    trackKeyboard: showTouchBottomDock,
+    // A wide landscape phone can already show the view tabs in its header.
+    trackPreviewKeyboard: touchLikeInput,
+  });
   // Keep one chronological history owner across responsive header changes.
   const mobileHistory = useStudioHistory();
   const viewportHeightStyle = useMemo(
@@ -367,8 +373,10 @@ function StudioLayoutInner() {
     projectKey: conversationsProjectKey,
     conversations,
     activeConversationId,
+    remoteConversationHistoryResolved,
     remoteConversationHistoryError,
     retryRemoteConversationHistory,
+    findConversation,
     createConversation,
     selectConversation,
     setConversationControllerId
@@ -377,7 +385,7 @@ function StudioLayoutInner() {
     userId: currentUserId, orgKey: navigationScope.orgKey, projects: projectList, projectId: activeProjectId,
     ready: conversationTabsRestored && projectReadyForWorkspace && !controllerProjectMissing && conversationsProjectKey === activeProjectId
       && (!new URLSearchParams(location.search).get("projectId") || new URLSearchParams(location.search).get("projectId") === activeProjectId),
-    tabs: workspaceTabs, conversations, activeTab: activeWorkspaceTab,
+    tabs: workspaceTabs, conversations, runs, activeTab: activeWorkspaceTab,
   });
   const activeWorkspaceTabId = activeWorkspaceTab?.id ?? null;
   const activeWorkspaceTabKind = activeWorkspaceTab?.kind ?? null;
@@ -477,8 +485,23 @@ function StudioLayoutInner() {
     const title = chatNamesRef.current.find(conversation => conversation.controllerId?.trim().toLowerCase() === id)?.title.trim();
     return title && !isDefaultConversationTitle(title) ? title : null;
   }, []);
+  const updateConversationSurfaces = conversationSurfaces.update;
+  const showNotificationChat = useCallback((params: URLSearchParams) => {
+    const conversationId = params.get("conversationControllerId");
+    if (!conversationId || params.get("projectId") !== activeProjectId || conversationsProjectKey !== activeProjectId) return;
+    const chat = chatNamesRef.current.find(item => item.controllerId === conversationId);
+    if (!chat) return;
+    // The last view may be a file, browser or site. A notification opens the
+    // transcript, where the person can choose to join or share separately.
+    const scope = conversationSurfaceScope(currentUserId, activeProjectId, chat.localId);
+    updateConversationSurfaces(scope, state => selectConversationView(state, "chat"));
+  }, [activeProjectId, conversationsProjectKey, currentUserId, updateConversationSurfaces]);
+  const navigateFromNotification = useCallback((url: string) => {
+    showNotificationChat(new URL(url, "https://instafy.invalid").searchParams);
+    navigate(url);
+  }, [navigate, showNotificationChat]);
   const notificationCenter = useNotificationCenter({
-    userId: currentUserId, accessToken: auth.session?.access_token ?? null, navigate, chatName: notificationChatName,
+    userId: currentUserId, accessToken: auth.session?.access_token ?? null, navigate: navigateFromNotification, chatName: notificationChatName, activeProjectId,
   });
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const openDiagnostics = useCallback(() => setDiagnosticsOpen(true), []);
@@ -493,53 +516,42 @@ function StudioLayoutInner() {
     controllerProjectMissing,
   });
   const openSupportReport = bugReportController.onOpenBugReportInbox;
-  const notificationDestinationIdentity = useRef({ userId: currentUserId, accessToken: auth.session?.access_token ?? null });
-  if (notificationDestinationIdentity.current.userId !== currentUserId ||
-    notificationDestinationIdentity.current.accessToken !== (auth.session?.access_token ?? null)) {
-    notificationDestinationIdentity.current = { userId: currentUserId, accessToken: auth.session?.access_token ?? null };
-  }
-  const notificationDestinationUrl = `${location.pathname}${location.search}`;
-  const notificationDestinationUrlRef = useRef(notificationDestinationUrl);
-  notificationDestinationUrlRef.current = notificationDestinationUrl;
-  const notificationDestinationRequest = useRef<{ key: string; active: boolean } | null>(null);
+  // Pin a click to one visit and account through auth and chat hydration.
+  const notificationDestination = useMemo(() => {
+    const url = location.pathname + location.search;
+    return parseNotificationClickUrl(url) && { url, userId: currentUserId, accessToken: auth.session?.access_token ?? null };
+  }, [auth.session?.access_token, currentUserId, location.pathname, location.search]);
+  const currentDestination = useRef(notificationDestination);
+  currentDestination.current = notificationDestination;
+  const waitingForNotificationChat = searchRoute.has("conversationControllerId") &&
+    searchRoute.get("notificationAccountId")?.toLowerCase() === currentUserId && (
+      !conversationTabsReady || conversationsProjectKey !== activeProjectId || searchRoute.get("projectId") !== activeProjectId ||
+      searchRoute.get("conversationControllerId") !== activeConversation?.controllerId
+    );
   useEffect(() => {
-    const click = parseNotificationClickUrl(notificationDestinationUrl);
-    const identity = notificationDestinationIdentity.current;
-    if (!click || !identity.userId || !identity.accessToken) return;
-    const key = `${identity.userId}:${notificationDestinationUrl}`;
-    if (notificationDestinationRequest.current?.key === key && notificationDestinationRequest.current.active) return;
-    const request = { key, active: true };
-    notificationDestinationRequest.current = request;
-    const isCurrent = () => request.active && notificationDestinationIdentity.current === identity;
+    if (!notificationDestination || waitingForNotificationChat) return;
+    let active = true;
+    const isCurrent = () => active && currentDestination.current === notificationDestination;
     void processNotificationClickDestination({
-      url: notificationDestinationUrl,
-      userId: identity.userId,
-      accessToken: identity.accessToken,
-      isCurrent,
+      ...notificationDestination, isCurrent,
       openResource: (resourceUrl) => {
-        const reportId = new URL(resourceUrl, "https://instafy.invalid").searchParams.get("supportReportId");
+        const params = new URL(resourceUrl, "https://instafy.invalid").searchParams;
+        const reportId = params.get("supportReportId");
         if (reportId) openSupportReport(reportId);
-        // Conversation/project routing already consumes this URL in Studio.
-        // Retain click metadata until acknowledgement succeeds, so reload retries.
+        else showNotificationChat(params);
       },
     }).then((result) => {
-      if (result.status === "pending" || !result.resourceUrl || !isCurrent() ||
-        notificationDestinationUrlRef.current !== notificationDestinationUrl) return;
+      if (result.status === "pending" || !result.resourceUrl || !isCurrent()) return;
       const target = new URL(result.status === "ignored" ? "/studio" : result.resourceUrl, "https://instafy.invalid");
       target.searchParams.delete("supportReportId");
       navigate(`${target.pathname}${target.search}`, { replace: true });
     }).catch(() => {
       // Keep IDs-only metadata in the URL for an authenticated reload retry.
-    }).finally(() => {
-      if (notificationDestinationRequest.current === request) notificationDestinationRequest.current = null;
     });
-    return () => {
-      request.active = false;
-      if (notificationDestinationRequest.current === request) notificationDestinationRequest.current = null;
-    };
-  }, [auth.session?.access_token, currentUserId, navigate, notificationDestinationUrl, openSupportReport]);
+    return () => { active = false; };
+  }, [navigate, notificationDestination, openSupportReport, showNotificationChat, waitingForNotificationChat]);
   useEffect(() => {
-    if (!currentUserId || parseNotificationClickUrl(`${location.pathname}${location.search}`)) return;
+    if (!currentUserId || notificationDestination) return;
     const params = new URLSearchParams(location.search);
     const reportId = params.get("supportReportId");
     if (!reportId || !UUID_PATTERN.test(reportId)) return;
@@ -548,7 +560,7 @@ function StudioLayoutInner() {
     params.delete("notificationEventId");
     params.delete("notificationAccountId");
     navigate({ pathname: location.pathname, search: params.toString() }, { replace: true });
-  }, [currentUserId, location.pathname, location.search, navigate, openSupportReport]);
+  }, [currentUserId, location.pathname, location.search, navigate, notificationDestination, openSupportReport]);
   const [projectPickerSearchTerm, setProjectPickerSearchTerm] = useState("");
   const [preferredFilesMobileView, setPreferredFilesMobileView] =
     useState<FilesPanelMobileView>("tree");
@@ -580,7 +592,7 @@ function StudioLayoutInner() {
 
   const homeAttentionFeed = useMemo(() => buildHomeFeed({
     attentionEntries: buildHomeAttentionEntries({
-      conversations, inboxItems: visibleHomeAttentionInboxItems,
+      conversations, runs, inboxItems: visibleHomeAttentionInboxItems,
       currentSpaceName: (activeProjectName ?? "").trim() || NO_SPACE_OPEN_NAME,
       visibleConversationLocalId, visibleConversationControllerId,
     }),
@@ -593,7 +605,7 @@ function StudioLayoutInner() {
     activeProject: projectList.find(project => project.id === activeProjectId) ?? null,
     conversations, teamFilter: "all", lastSeenAt: null,
   }), [activeProjectId, activeProjectName, bugReportController.supportUnreadReports, conversations, notificationCenter.page.items, projectList,
-    visibleConversationControllerId, visibleConversationLocalId, visibleHomeAttentionInboxItems]);
+    runs, visibleConversationControllerId, visibleConversationLocalId, visibleHomeAttentionInboxItems]);
   const homeAttentionCount = homeAttentionFeed.needs.length;
   const { homeAttentionByProject, homeAttentionByOrg } = useMemo(() => {
     const byProject: Record<string, number> = {};
@@ -665,7 +677,8 @@ function StudioLayoutInner() {
     setSidebarCollapsed,
     toggleSidebar: handleToggleSidebar,
     sidebarCollapsed,
-  } = useStudioLayoutChromeState({ isLargeScreen, conversationWorkspace, scopeKey: currentUserId ? `${currentUserId}:${activeProjectId ?? "no-project"}` : null });
+  } = useStudioLayoutChromeState({ isLargeScreen, conversationWorkspace, lostChatId: activeConversation?.unavailableControllerId,
+    scopeKey: currentUserId ? `${currentUserId}:${activeProjectId ?? "no-project"}` : null });
   useEffect(() => {
     if (mobileSidebarNavigation.error) showStatus(mobileSidebarNavigation.error, "error", 5000);
   }, [mobileSidebarNavigation.error, showStatus]);
@@ -693,6 +706,20 @@ function StudioLayoutInner() {
     }),
   }, options), [activeProjectId, conversations, conversationsProjectKey, navigateToDestination, openConversationTab,
     requestHistoryPush, runStudioNavigation]);
+  useRequestedChatLookup({
+    search: location.search,
+    ready: remoteConversationHistoryResolved && workspaceRouteScopeReady({
+      search: location.search, projectReady: projectReadyForWorkspace, activeProjectId, conversationsProjectKey }),
+    conversations,
+    findConversation,
+    onUnavailable: () => {
+      showStatus("That chat isn't available. It may have been deleted, or you may not have access to it.", "warning", 10_000);
+      if (!activeProjectId || !activeConversation) return;
+      // The chat on screen stayed there: the address names it again.
+      navigateToDestination({ kind: "conversation", projectId: activeProjectId, conversationId: activeConversation.localId,
+        conversationControllerId: activeConversation.controllerId }, { replace: true });
+    },
+  });
   // The chats where a prompt of the person's browser turn waits, off screen
   // (WaitingBrowserPrompts): their tabs say Approve.
   const [chatsAwaitingOk, setChatsAwaitingOk] = useState<ReadonlySet<string>>(() => new Set());
@@ -704,7 +731,6 @@ function StudioLayoutInner() {
     activeProjectId && !controllerProjectMissing ? (activeProjectName ?? "").trim() : "",
     chatsAwaitingOk.size > 0 || (chatOnScreen !== null && conversationBrowser.attention),
   );
-  const updateConversationSurfaces = conversationSurfaces.update;
   const viewChatAwaitingOk = useCallback((chat: { conversationId: string; localId: string | null }) => {
     if (!activeProjectId) return;
     // Its prompt shows in its Chat or Browser view, never a file or a site.
@@ -858,12 +884,6 @@ function StudioLayoutInner() {
     showStatus,
     openPanelTab,
   });
-
-  // Clicking into or typing in the composer is what starts a held or paused
-  // machine. Clicks in the navigation (choosing another space, the Machines
-  // rail, the team menu) do not count, or leaving would start the machine
-  // being left.
-  useComposerIntentWake(activeProjectId);
 
   // T-30 runway warning: while a hosted machine is online, warn once when the
   // remaining balance covers less than ~30 minutes of runtime, so the pause
@@ -1630,10 +1650,14 @@ function StudioLayoutInner() {
     onSwitchSpace: () => openMobileContextDirectory("spaces"),
   } : undefined;
   const hideMobileContextWhileTyping = shouldHideContextWhileTyping({
-    isTouchConversation: showTouchBottomDock && isChatSurfaceVisible && !showMobileLeftDrawerOverlay,
-    keyboardOpen,
+    isTouchConversation: touchLikeInput && isChatSurfaceVisible && !showMobileLeftDrawerOverlay,
+    keyboardOpen: keyboardOpen || !!previewKeyboardOpen,
     viewportHeightPx,
   });
+  const shortPreview = previewKeyboardOpen && hideMobileContextWhileTyping;
+  // Landscape Safari can leave just 29px. If even a 46px tab row and a
+  // 44px field with 10px insets cannot coexist, restore tabs on keyboard dismissal.
+  const previewFieldOnly = shortPreview && viewportHeightPx !== null && viewportHeightPx < 110;
   if (!isChatSurfaceVisible || projectAccessBlocked) {
     workspaceContent = (
       <StudioPanelPerformance
@@ -1780,6 +1804,8 @@ function StudioLayoutInner() {
     <ControllerNoticeActionsProvider value={controllerNoticeActionsValue}>
       <div
         className="studio-context-layout relative flex h-screen min-h-screen overflow-hidden bg-slate-50 dark:bg-[var(--color-studio-dark-canvas)]"
+        data-preview-keyboard={previewKeyboardOpen ? (shortPreview ? "short" : "open") : undefined}
+        data-preview-field-only={previewFieldOnly || undefined}
         data-conversation-workspace={conversationWorkspace}
         data-search-open={search.open}
         data-wide={isLargeScreen}
@@ -1955,12 +1981,14 @@ function StudioLayoutInner() {
           <div
             ref={workspaceToastArea}
             className="studio-context-workspace flex flex-1 min-h-0 min-w-0 flex-col"
+            data-typing-compact={(!isLargeScreen && keyboardOpen && viewportHeightPx !== null && viewportHeightPx < 480) || undefined}
+            data-short-keyboard={(!isLargeScreen && hideMobileContextWhileTyping) || undefined}
             hidden={search.open}
             aria-hidden={search.open || showMobileLeftDrawerOverlay || undefined}
             inert={search.open || showMobileLeftDrawerOverlay || undefined}
           >
             {!isLargeScreen && !hideMobileContextWhileTyping && (accountOverview || !conversationWorkspace || navigationScope.page !== "workspace" && !compactMobileSettingsHeader) ? mobileContextHeader() : null}
-            {!isLargeScreen && !homeOverview && !accountOverview ? compactMobileSettingsHeader ? renderMobileWorkspaceHeader({ title: mobilePageTitle, actions: null }) : navigationScope.page === "workspace" ? shouldShowFilesWorkspace && filesMobileView === "tree" ? null : renderMobileWorkspaceHeader(!showMobileLeftDrawerOverlay && filesMobileView === "tree" ? mobileDrawerPageHeader : undefined) : <div className={`flex min-h-14 shrink-0 items-center gap-2 border-b border-slate-200/70 bg-slate-50 px-1 py-1 ${DARK_RAIL_SURFACE_CLASS}`}>
+            {!isLargeScreen && !shortPreview && !homeOverview && !accountOverview ? compactMobileSettingsHeader ? renderMobileWorkspaceHeader({ title: mobilePageTitle, actions: null }) : navigationScope.page === "workspace" ? shouldShowFilesWorkspace && filesMobileView === "tree" ? null : renderMobileWorkspaceHeader(!showMobileLeftDrawerOverlay && filesMobileView === "tree" ? mobileDrawerPageHeader : undefined) : <div className={`flex min-h-14 shrink-0 items-center gap-2 border-b border-slate-200/70 bg-slate-50 px-1 py-1 ${DARK_RAIL_SURFACE_CLASS}`}>
               <IconButton variant="ghost" aria-label="Open navigation" data-testid="topbar-sidebar-toggle" onPress={handleToggleSidebar} className="!min-h-12 !min-w-12"><SidebarExpand className="h-[18px] w-[18px]" aria-hidden="true" /></IconButton>
               <MobileStudioHistoryControls history={mobileHistory} />
               <h1 className="min-w-0 flex-1 truncate text-sm font-semibold text-slate-700 dark:text-slate-200">{mobilePageTitle}</h1>
@@ -2108,6 +2136,9 @@ function StudioLayoutInner() {
                   />
                 ) : null}
               </div>
+              {leftDrawer === "history" ? (
+                <StatusDock active={!search.open && !mobileSidebarOpen} ownerKey="mobile-chat-history" />
+              ) : null}
               {mobileOverviewDock}
             </div>
           ) : null}

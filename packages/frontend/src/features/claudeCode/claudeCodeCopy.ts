@@ -45,10 +45,14 @@ export const CLAUDE_CODE_COPY = {
     showSetup: "Show setup steps",
     setupSteps:
       "Sign in to Claude Code on your Mac. In Instafy Desktop, open Your AI → Connections, choose Use Claude Code on this computer and start this space there.",
+    // Also read in Instafy Desktop on Windows or Linux, so it says which one.
     existingLoginSteps:
-      "In Instafy Desktop, open Your AI → Connections → Claude Code on this computer → Manage. Check this login and choose Set up on this computer if needed.",
+      "In Instafy Desktop on your Mac, open Your AI → Connections → Claude Code on this computer → Manage. Check this login and choose Set up on this computer if needed.",
     signInSteps:
       "On that Mac, open Instafy Desktop → Your AI → Connections → Claude Code on this computer → Manage. Follow the sign-in instructions for this login.",
+    /** The same, in Instafy Desktop on that very Mac. */
+    signInStepsHere:
+      "Open Your AI → Connections → Claude Code on this computer → Manage. Follow the sign-in instructions for this login.",
     /** A save the controller refused because the switch doesn't cover the person (11.3). */
     notAllowed: "Claude Code turns aren't on for your account.",
     /** A save naming a login that is no longer the person's, such as one just deleted (11.19). */
@@ -64,7 +68,8 @@ export const CLAUDE_CODE_COPY = {
     startHere: "Start this space on this computer to run it.",
     startAction: "Start",
     startingAction: "Starting…",
-    elsewhere: "It runs when Instafy Desktop runs this space on your computer.",
+    /** Outside Instafy Desktop, and in one that can't run Claude Code: only a Mac's can (D18). */
+    elsewhere: "It runs when Instafy Desktop on your Mac runs this space.",
     setUpHere: "Set up Claude Code on this computer in Your AI to run it here.",
     /** Claude Code is set up here, but not the login the turn runs on (11.19). */
     loginNotHere:
@@ -79,6 +84,8 @@ export const CLAUDE_CODE_COPY = {
     title: "Claude Code on this computer",
     foundAt: "Found at",
     notFound: "Not found",
+    /** Under Manage, off, before any Find or Locate: nothing was looked for, so nothing is "not found". */
+    notLookedFor: "Not looked for yet",
     find: "Find",
     locate: "Locate…",
     enable: "Use Claude Code on this computer",
@@ -90,10 +97,22 @@ export const CLAUDE_CODE_COPY = {
     off: "Claude Code found. Allow your agents to use it here.",
     /**
      * Off, while Desktop has no find to offer and no problem to report: before
-     * any Find or Locate, or after Turn off when it holds none. After one that
-     * turned up nothing it can use, the row gives Desktop's reason instead.
+     * any Find or Locate, or after Turn off when it holds none. Nothing was
+     * looked for, so the row says what its button does, which looks first as
+     * Find does. After a Find or Locate that turned up nothing Desktop can
+     * use, the row gives Desktop's reason instead.
      */
-    offNotFound: "Claude Code not found. Open Manage to find or locate it.",
+    notSetUp:
+      "Not set up yet. Choose Use Claude Code on this computer to find the claude program and allow your agents to use it.",
+    /**
+     * The same, to anyone but a person known to have no login: they set it up
+     * once, and turned it off here, are asked for consent again, or are on
+     * another computer. "Not set up yet" would deny that.
+     */
+    offHere:
+      "Off on this computer. Choose Use Claude Code on this computer to find the claude program and allow your agents to use it.",
+    /** Off, under Desktop's reason for a Find or Locate that turned up nothing it can use: where the actions it names are. */
+    underManage: "Find and Locate… are under Manage.",
     /** While Desktop replaces this computer's runtime after a change that leaves it on (4.3). */
     checking: "Checking this computer…",
     ready: "Ready on this computer.",
@@ -149,9 +168,12 @@ export const CLAUDE_CODE_COPY = {
     /**
      * The one-time note once it is on (5.3). It is left out while this
      * computer's runtime reports a Claude plan sign-in, the one kind of
-     * sign-in a runtime reports, and while the row checks a new runtime.
+     * sign-in a runtime reports, and while the row checks a new runtime. It
+     * shows before this computer has said whether the person is signed in,
+     * so it is a tip for someone who has never run claude, never a claim
+     * that they are not signed in.
      */
-    firstUse: "Sign in to Claude Code on this computer first: run claude in a terminal once.",
+    firstUse: "If you've never run claude on this computer, run it in a terminal once and sign in.",
     firstUseDismiss: "Got it",
     /**
      * The person's Claude Code logins (11.19): each a Claude Code folder they
@@ -172,6 +194,16 @@ export const CLAUDE_CODE_COPY = {
       notSignedInUsualFolder: "Not signed in yet. In a terminal, run claude and sign in with /login.",
       planLimitBefore: "Reached its Claude plan's limit. Ready again at",
       planLimitNoTime: "Reached its Claude plan's limit. Ready again once it resets.",
+      /** Beside a login at its limit, for a person whose plan has room again before the reset (11.20). */
+      tryNow: "Try now",
+      tryingNow: "Trying…",
+      tryNowHint:
+        "If this login works again, such as after an upgrade, try it now. Its waiting turns will run, and any that still reach the limit will stop and have to be sent again.",
+      /** In the hint's place once Try now was pressed and a turn on the login reached the limit again. */
+      limitAgain: "It was still at its limit when tried. Any other waiting turns run once it resets.",
+      /** In the hint's place once Try now was pressed, while this computer itself still waits for the reset. */
+      stillHeldHere:
+        "This computer hasn't tried it yet. It does once its current work ends, or when Instafy Desktop restarts.",
       /** Desktop or this computer's checks refuse the folder (its owner, its mode, where it is). */
       folderUnusable:
         "Instafy Desktop can't use this folder. It must be a folder that only you can change, outside the folders Instafy uses. Fix it, or remove this login from this computer and set it up again.",

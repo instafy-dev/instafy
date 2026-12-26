@@ -13,7 +13,11 @@ change scope, move into results or close search.
 Results include chats, matching messages, known file names, settings and actions.
 Message search uses a case-insensitive literal substring of 2–200 characters. It
 searches persisted user and assistant text, including older history, and returns
-the newest matches first. It does not perform semantic search, search attachment
+the newest matches first. A message is found by, and quoted in, the words the
+chat shows for it: a `/goal` command by what the person typed, not by the
+instructions its agent gets. A goal's automatic steps, which nobody wrote, and
+lines the chat never shows (`presentation.hidden`), such as the one an Undo
+leaves for the agents, are left out. It does not perform semantic search, search attachment
 contents or index file contents. File-name discovery remains limited to paths
 known to the current workspace.
 
@@ -35,7 +39,9 @@ and ignore additional presses until that request settles.
 
 Selecting a chat in the **Chats** explorer opens or focuses its conversation
 workspace, including after the last tab was closed. Closing a tab keeps the chat
-and its draft available for reopening.
+and its draft available for reopening. A message or a chat found by search opens
+also when its chat is older than those that explorer lists
+([Product](Product.md)).
 
 The **Chats** drawer is for browsing and managing chats in the current space.
 The team/space breadcrumb supplies the scope on every screen size.
@@ -56,6 +62,9 @@ the field or reopening the keyboard. The mobile Chats page has no drawer Close
 button; use navigation Back, the bottom destinations or a chat row. Desktop keeps
 the persistent filter field and drawer Close button.
 
+Accessible spaces are those a person owns, those of their teams, and those shared
+with them alone: someone who is in a space but not in its team searches it too,
+and with the team's scope finds the spaces of that team they are in.
 Chat-title discovery reads up to 200 recent titles per space, initially covering
 40 accessible spaces. **Search more spaces** reads the next group of spaces;
 already loaded spaces are retained until scope, account or access changes.
@@ -64,8 +73,16 @@ already covers the complete selected scope and has its own result pagination.
 
 Each message result shows its chat, organization/space, role, date and a plain-text
 excerpt with highlighted matches. Selecting it opens a contiguous history window
-around that exact message and briefly highlights the message. Earlier and later
-history can be loaded from that window. When result selection leaves keyboard
+around that exact message and briefly highlights the message. The answer of an
+agent's turn is highlighted where the chat always shows it: in the turn's own row,
+with its steps, changed files and buttons. A step or a note, which that row keeps
+in **Details**, and a failure, which it words itself, get a highlighted row of
+their own. Earlier and later history can be loaded from that window. It does not
+end inside an agent's turn:
+Studio reads on, at most ten more pages, until each turn it shows has ended, so a
+finished turn shows its answer. Scrolling up meanwhile loads earlier history once
+that is done. A window that reaches the newest message follows
+the chat as it goes on. When result selection leaves keyboard
 focus empty, the message becomes the focus destination; an already focused
 composer or other control is preserved. The temporary tint fades after three
 seconds, while keyboard focus remains visible until it moves. The outline has
@@ -134,6 +151,12 @@ screen. Direct message links offer the same history controls without inventing a
 search to return to. These checkpoints live only in the current Studio session and are
 cleared on reload or account change. Results are fetched again when returning,
 so a checkpoint does not bypass authorization.
+
+What you send while reading an older window, typed or by a button such as **Undo**
+or **Retry**, also goes to the latest messages, where it shows. So does a message
+that finds no AI: **Connect AI** shows there, and typed words stay in the composer.
+Back returns to the search as it does after **Latest ↓**. What Studio sends by
+itself, such as a queued message or an automatic retry, leaves you where you are.
 
 When you scroll up while the assistant is writing, **Reply in progress ↓**
 appears in a clear row above the composer. A saved reply or a teammate's

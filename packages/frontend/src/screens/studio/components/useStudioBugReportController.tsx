@@ -265,7 +265,7 @@ export function useStudioBugReportController({
           ? error.message
           : "Opened the issue report, but could not capture the current screen.";
       logAppWarn(`Shake issue report could not capture the current screen. ${nextMessage}`);
-      showStatus(nextMessage, "info", 4000);
+      showStatus(nextMessage, "warning", 4000);
     } finally {
       clearTimeout(captureTimeout);
     }
@@ -308,7 +308,7 @@ export function useStudioBugReportController({
         logAppWarn("Motion access denied for shake to report. Relying on native shake bridge only.");
         showStatus(
           "Motion access is denied. Instafy will still rely on the native shake bridge on iPhone.",
-          "info",
+          "warning",
           4500,
         );
       } else {

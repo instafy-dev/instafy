@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CodeFile } from "../../../../types";
 import { FilesPanel } from "../FilesPanel";
+import { useModelPartFocus } from "../useModelPartFocus";
 import * as fileHistory from "../fileVersionHistory";
 import * as modelHistory from "../modelVersionHistory";
 import { ConversationFileContext } from "../../../../workspace/ConversationFileContext";
@@ -92,7 +93,7 @@ vi.mock("../../../../ar/ARWorkspace", () => ({
   ),
 }));
 
-vi.mock("@monaco-editor/react", async () => {
+vi.mock("../CodeEditor", async () => {
   const React = await import("react");
   function EditorMock(props: { value?: string; onMount?: (editor: unknown, monaco: unknown) => void }) {
     const ref = React.useRef<HTMLDivElement | null>(null);
@@ -117,7 +118,7 @@ vi.mock("@monaco-editor/react", async () => {
     }, [onMount]);
     return React.createElement("div", { ref, "data-testid": "monaco-mock" });
   }
-  return { default: EditorMock };
+  return { CodeEditor: EditorMock };
 });
 vi.mock("../editorInlineCompletions", () => ({ registerProxyInlineCompletionProviders: () => undefined }));
 vi.mock("../../../../sdk/instafy", () => ({
@@ -460,6 +461,72 @@ describe("FilesPanel one Save", () => {
     await show(false);
     expect(report).toHaveBeenLastCalledWith(null);
     expect(JSON.stringify(report.mock.calls)).not.toContain("private");
+  });
+
+  it.each(["changed", "denied", "late"])("rechecks same-model chat links in place and handles a %s response", async result => {
+    const path = "table.glb";
+    let blobOid = BLOB_A;
+    const link = () => ({ path, projectId: "space-a" });
+    mocks.getRawUrl.mockResolvedValue("https://origin.test/raw/table.glb");
+    mocks.listAt.mockImplementation(async () => ({
+      ok: true, entries: [{ path, name: path, kind: "file", blobOid, size: 2048 }],
+      rev: REV_1, originId: "origin-1", originMode: "hosted",
+    }));
+    function Chat({ request }: { request: ReturnType<typeof link> }) {
+      const focus = useModelPartFocus("space-a", "chat", path, new Set());
+      return <TestCodeProvider initial={{ files: [], activeFileId: null }}>
+        <FilesPanel previewOwnerId="chat" embeddedOpenRequest={request} modelPartViewer={focus.viewer} />
+        <output data-testid="target">{focus.target?.details.selection.state}</output>
+      </TestCodeProvider>;
+    }
+    const reopen = async () => {
+      await act(async () => root.render(<Chat request={link()} />));
+      await settle();
+    };
+    await reopen();
+    await act(async () => query("model-loaded")!.click());
+    await act(async () => query("model-part")!.click());
+    const viewer = query("model-viewer");
+    expect(query("target")?.textContent).toBe("verified");
+    mocks.listAt.mockClear();
+    await reopen();
+    expect(query("model-viewer")).toBe(viewer);
+    expect(query("model-part")?.textContent).toBe("Foot");
+    expect(query("target")?.textContent).toBe("verified");
+    expect(mocks.listAt).toHaveBeenCalledWith(expect.objectContaining({ path, syncMode: "blocking" }));
+    expect(mocks.getRawUrl).toHaveBeenCalledTimes(1);
+
+    const pending = deferred<unknown>();
+    mocks.listAt.mockReturnValueOnce(pending.promise);
+    await reopen();
+    expect(query("target")?.textContent).toBe("reselect");
+    expect(query("model-part")?.getAttribute("data-prompt")).toBe("checking");
+    if (result === "late") {
+      // A newer tap wins even if the previous check eventually fails.
+      await act(async () => query("model-part")!.click());
+      await act(async () => pending.resolve(null));
+      await settle();
+      expect(query("target")?.textContent).toBe("verified");
+      expect(query("model-viewer")).toBe(viewer);
+      expect(mocks.getRawUrl).toHaveBeenCalledTimes(1);
+      return;
+    }
+    blobOid = "b".repeat(40);
+    if (result === "denied") mocks.listAt.mockResolvedValue(null);
+    await act(async () => pending.resolve(result === "denied" ? null : {
+      ok: true, entries: [{ path, name: path, kind: "file", blobOid, size: 2048 }],
+      rev: REV_2, originId: "origin-1", originMode: "hosted",
+    }));
+    await settle();
+    expect(query("target")?.textContent).toBe("reselect");
+    if (result === "denied") {
+      expect(query("model-viewer")).toBeNull();
+      expect(container.textContent).toContain("Unable to check this file");
+      expect(mocks.getRawUrl).toHaveBeenCalledTimes(1);
+      return;
+    }
+    expect(query("model-part")?.textContent).toBe("");
+    expect(mocks.getRawUrl).toHaveBeenCalledTimes(2);
   });
 
   it.each(["model-dirty", "model-replaced"])("uses only the active clean GLB and clears the highlight on %s", async event => {
@@ -1046,6 +1113,22 @@ describe("FilesPanel one Save", () => {
     expect(save.getAttribute("aria-disabled")).toBe("true");
     expect(document.activeElement).toBe(save);
     expect(container.querySelector('[data-testid="files-save-status"]')?.textContent).toBe("Saved");
+  });
+
+  it("keeps a legacy draft pending when the version reply was lost", async () => {
+    mocks.versioning.mode = "legacy";
+    mocks.runtime.runtimeReady = true;
+    mocks.fetchStatus.mockResolvedValue({ supported: true, dirtyPaths: [] });
+    mocks.write.mockResolvedValue({ ok: true, path: "README.md", size: 6, rev: null });
+    const message = "Couldn't confirm the change. Check the files and History before trying again.";
+    mocks.syncToRemote.mockResolvedValueOnce({ ok: false, error: message, errorInfo: { code: "write_unconfirmed", message } });
+    await render([buffer({ baseRev: undefined, blobOid: undefined, originId: undefined })]);
+    await settle();
+    await act(async () => query("code-save-button")!.click());
+    await settle();
+    expect(mocks.syncToRemote).toHaveBeenCalledOnce();
+    expect(mocks.showStatus).toHaveBeenCalledWith(message, "warning", 6500);
+    expect(container.querySelector('[data-testid="files-save-status"]')?.textContent).toBe("Draft saved · version pending");
   });
 
   it("reports a legacy Save version conflict to the chat card without opening the source-control drawer", async () => {

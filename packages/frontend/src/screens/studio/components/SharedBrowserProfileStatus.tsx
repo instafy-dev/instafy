@@ -1,3 +1,4 @@
+import { isAppForeground, subscribeForeground } from "../../../mobile/appForeground";
 import { useEffect, useState } from "react";
 import { InlineNotice } from "../../../components/InlineNotice";
 import { Text } from "../../../components/Text";
@@ -29,7 +30,7 @@ export function SharedBrowserProfileStatus({
     let cancelled = false;
     let pending = false;
     const refresh = async () => {
-      if (cancelled || pending || document.visibilityState === "hidden") return;
+      if (cancelled || pending || !isAppForeground()) return;
       pending = true;
       let result: SharedBrowserProfileStatusResult;
       try {
@@ -42,12 +43,11 @@ export function SharedBrowserProfileStatus({
     };
     void refresh();
     const interval = window.setInterval(() => void refresh(), REFRESH_INTERVAL_MS);
-    const onVisibility = () => void refresh();
-    document.addEventListener("visibilitychange", onVisibility);
+    const unsubscribe = subscribeForeground(refresh);
     return () => {
       cancelled = true;
       window.clearInterval(interval);
-      document.removeEventListener("visibilitychange", onVisibility);
+      unsubscribe();
     };
   }, [active, currentUserId, projectId]);
 

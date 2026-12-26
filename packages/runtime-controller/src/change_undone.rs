@@ -46,7 +46,7 @@ use crate::auth::authenticate_request;
 use crate::conversations::{
     ensure_conversation_access, ensure_not_internal_conversation, load_conversation_record,
     map_conversation_message_row, message_row_to_payload, publish_conversation_message_event,
-    ConversationMessagePayload, ConversationMessageRow,
+    ConversationMessagePayload, ConversationMessageRow, SHOWN_CONTENT_SQL,
 };
 use crate::{
     bad_request, ensure_project_write_access, internal_error, not_found, ApiError, AppState,
@@ -373,13 +373,6 @@ pub(crate) async fn record_taken_back(
     Ok((map_conversation_message_row(&row), true))
 }
 
-/// What a message in the person's role shows: its `displayContent`, else its
-/// text.
-const SHOWN_REQUEST: &str = "coalesce(
-    nullif(btrim(m.metadata #>> '{prompt_metadata,displayContent}'), ''),
-    nullif(btrim(m.metadata ->> 'displayContent'), ''),
-    m.content)";
-
 /// The person's request that made `changed`: the message of its run in the
 /// person's role, as the chat showed it. A hand-back (`browserHandBack`) is
 /// Octo carrying on a browser turn, in the person's role but in Octo's words
@@ -402,7 +395,7 @@ async fn request_of_change(
         let own = transaction
             .query_opt(
                 &format!(
-                    "select {SHOWN_REQUEST} as request,
+                    "select {SHOWN_CONTENT_SQL} as request,
                             coalesce(m.metadata #>> '{{browserHandBack,cardJobId}}',
                                      m.metadata #>> '{{prompt_metadata,browserHandBack,cardJobId}}')
                               as card_job_id,
@@ -431,7 +424,7 @@ async fn request_of_change(
                 let card_turn = transaction
                     .query_opt(
                         &format!(
-                            "select {SHOWN_REQUEST} as request
+                            "select {SHOWN_CONTENT_SQL} as request
                                from agent_jobs j
                                join conversation_messages m
                                  on m.run_id = j.run_id and m.conversation_id = j.conversation_id
@@ -456,7 +449,7 @@ async fn request_of_change(
     let last = transaction
         .query_opt(
             &format!(
-                "select {SHOWN_REQUEST} as request
+                "select {SHOWN_CONTENT_SQL} as request
                    from conversation_messages m
                   where m.conversation_id = $1
                     and lower(m.role) = 'user'

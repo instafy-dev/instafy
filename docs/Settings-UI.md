@@ -290,7 +290,7 @@ menus contain actions only, including Replace. Selecting Test closes the menu an
 returns focus to its trigger. Testing progress and results stay in the connection row;
 failure guidance wraps instead of relying on a hover tooltip. A sign-in or key that no
 longer works reads "Needs reconnect" and says what the row's own button does about it
-(sign in again, reconnect or replace), never the server's text. Any other failure of the
+(sign in again or replace), never the server's text. Any other failure of the
 AI service reads as it does in a chat (`describeFailedCredentialTest`), also when a new
 key fails its check. The Default badge also belongs to the row, rather than a disabled
 menu item.
@@ -651,9 +651,9 @@ Keep account identity in the avatar menu. Personal settings should not repeat an
 their categories. Team and space settings retain their scope because it identifies whose
 configuration is being changed.
 
-On first use, a missing personal profile is initialized from the sign-in provider's
-nonempty name, falling back to its username, plus its photo when supplied. Email addresses
-are not turned into default public names. Initialization inserts without replacing an
+On the first `GET /me/profile`, a missing personal profile is initialized from the sign-in
+provider's nonempty name, falling back to its username, plus its photo when supplied. Email
+addresses are not turned into default public names. Initialization inserts without replacing an
 existing row and rereads the saved result, so another tab's edit wins. Existing profiles,
 including deliberately cleared fields, are never reseeded by login or provider changes.
 Accounts with no supplied name keep an empty, editable Display name field.
@@ -823,6 +823,14 @@ the row says why in plain words (today's prompts are used and when more come, th
 set up to run it, or it cannot be reached). Make default is offered while it can run turns or only
 today's prompts are used.
 
+Chat and Connections check the allowance again when the person returns, after a run starts
+on the included plan and at the controller's next available time. If another tab used the last
+prompt before Send, the chat keeps the draft and its images for the person to send again.
+The text of an image send stays editable alongside its images until the controller answers.
+Only an unchanged draft clears on acceptance. An uncertain delivery keeps its uploaded
+images on the original message. When a full-width artifact hides chat, the composer shows
+the next available time in place of the transcript notice.
+
 When Instafy AI is available and the controller confirms there have been no personal
 connections, **Use ChatGPT as my default AI** starts checked in ChatGPT setup from
 Connections or chat. Uncheck it to keep Instafy AI. The choice applies to new prompts
@@ -851,10 +859,10 @@ changes, since people mention agents by them (`PATCH /me/credentials/:id`).
 A new ChatGPT sign-in is named "ChatGPT", or the lowest free number ("ChatGPT 2", then "ChatGPT 3")
 while a live connection or an agent of the person's that is not deleted is named that, so two plans
 read apart. A device sign-in takes no typed name: its name is that, or the one it replaces below.
-The row of a ChatGPT sign-in made with a device code also has **Sign in again** (Sign in again… in
+The row of any ChatGPT or Codex login, an imported one too, has **Sign in again** (Sign in again… in
 its menu), which opens the ChatGPT step to replace it with the device sign-in alone, with no
 Desktop import, auth.json or name there; **Reconnect**, which uploads an auth.json in its place,
-stays as it was. The sign-in says which one it replaces (`replacesCredentialId`), and the controller
+stays, as below. The sign-in says which one it replaces (`replacesCredentialId`), and the controller
 settles it when the sign-in finishes, in the transaction that saves it. When both name a ChatGPT
 account and it is the same (the new one's from its tokens, the old one's from its metadata or, for
 one saved before sign-ins stored it, from its own saved auth.json), the new sign-in replaces it in
@@ -865,8 +873,51 @@ and the old one stays, which Studio says. One whose old sign-in was removed mean
 second Sign in again of the same row, is a new sign-in like any other. Studio retires nothing on
 this path, takes the default for none of these, and only reports the new sign-in's test: closing the
 dialog before the sign-in finishes cancels it, and one that finishes after Studio has gone is
-settled all the same. Every device sign-in stores its ChatGPT account in its metadata, which the
+settled all the same. A dialog that comes back after the code has expired, as on a phone that froze
+its page, asks the controller before it says the code timed out, so a sign-in approved meanwhile
+still finishes there. Every device sign-in stores its ChatGPT account in its metadata, which the
 row's account hint shows.
+
+**Reconnect** is on every ChatGPT sign-in's row (Reconnect auth.json… in its menu). The upload says
+which sign-in it replaces too (`replacesCredentialId` on `POST /me/credentials/codex`), and the
+controller settles it in the transaction that saves it. Of the same ChatGPT account (the upload's
+from its `tokens.account_id`, else from its ID token), it replaces the sign-in in place: it keeps
+whether it is the default, its agents and their backups, no agent is made for it, and the old one
+is retired as a revoke retires one; Studio retires nothing and says "Credential reconnected.". Of
+another account, or when either account cannot be read (a file that holds an API key is of none),
+the controller saves it as a new connection with an agent of its own and says which, and a
+controller from before this does the same and says nothing. Studio then retires the old one itself,
+as Reconnect always did, which moves the old one's agents to the default and clears their backups,
+and its toast says so: "Credential reconnected. Agents pinned to the old one now use the default.
+Their backups were cleared.", or "Credential reconnected with a different ChatGPT account. …" when
+that is why. A row that is no longer one of the person's live ChatGPT sign-ins, such as one removed
+in another tab, is none to replace: the controller saves nothing (422 `credential_replace_unknown`),
+and Studio shows its sentence, retires nothing and reloads the list.
+
+**Replace** is on every API key's row. Its dialog names the key it replaces, says what the new one
+keeps and suggests the name it takes unless another is typed, and Back returns to the row. The new
+key is saved beside the old one, not as the default and with no agent of its own (`makeAgent: false`
+on `POST /me/credentials/codex`), until it passes its test. Studio then makes it the default if the
+old one is, and removes the old one by naming the new one (`replacementId` on
+`DELETE /me/credentials/:id`): in the transaction that retires the old key, the controller gives the
+new one its agents, every backup entry that names it and, if it is still that, its place as the
+default. Both have to be live connections of the person's, two different ones of the same kind and
+provider, else it answers 400 and changes nothing. While that cannot be done the old key stays and
+its agents use it, which the toast says with **Try again**: removing the old key by hand would move
+them to the default. A controller from before this ignores both fields, so the new key gets an agent
+of its own and the old one's agents move to the default without their backups, which the toast says.
+
+A new key that fails its test leaves nothing behind: Studio removes the connection, and then the
+agent that was made with it.
+
+Removing a connection asks first. The question says that the agents that use it switch to the
+default AI, or to Instafy AI when it is the default itself, and lose their backups, and that work
+running on it will fail.
+
+An imported or uploaded login is the one Codex goes on using on the computer it came from, and
+either of the two can stop working when the other renews it. Reconnect uploads that shared login
+again, while Sign in again gives Instafy a sign-in of its own, so the row of a login that no longer
+works says to sign in again.
 
 When saved connections share a name, the agent editor and the default connection
 picker put a short account hint first so it stays visible on narrow screens.
@@ -888,10 +939,29 @@ In Instafy Desktop on macOS, Connections shows **Claude Code on this computer** 
 `CLAUDE_CODE_LANE_USER_IDS` covers the viewer and the space reports `claudeCodeLane`.
 It appears after saved connections. Claude Code runs locally for agents whose owner chooses it
 ([Local-engine turns](Local-Engine-Turns.md)). It has no Make default action and stays out of
-the hosted connection chooser. **Use Claude Code on this computer** opens Desktop's consent
-dialog. Under **Manage**, the person can see the local program path, turn Claude Code off or
-manage logins. **Find** searches the login shell and usual install folders. **Locate…** opens
-a file picker. While Claude Code is on, Manage shows the active path. A separate line shows
+the hosted connection chooser.
+
+Setting it up takes one press. Before anything has looked for Claude Code on this computer, the row
+reads "Not set up yet. Choose Use Claude Code on this computer to find the claude program and allow
+your agents to use it.", and never that Claude Code was not found. To a person who has a login it
+reads "Off on this computer. Choose Use Claude Code on this computer to find the claude program and
+allow your agents to use it.": they set it up once, and turned it off here, are asked for consent
+again or are on another computer. **Use Claude Code on this computer** then looks for it as **Find**
+does and, with a copy Desktop can use, goes straight on to Desktop's consent dialog. When that
+search turns up nothing, or only a copy Desktop won't use, nothing is asked: the row gives Desktop's
+reason, such as "Instafy Desktop didn't find Claude Code. Install it, or Locate the claude
+program.", with "Find and Locate… are under Manage." below it.
+After a search that turned up nothing, the button looks again when pressed. While Desktop names a
+copy it won't use, the button waits. Under Manage, a login's **Set up on this computer** and **Add a
+login** look first and wait the same way. Once a copy is found, the row reads "Claude Code found.
+Allow your agents to use it here." and the button opens the dialog at once. The program in use until
+Turn off, or until Desktop asks for consent again, still counts as found while Desktop can use it, so
+nobody looks for it or locates it again (after Turn off, until Desktop quits).
+
+Under **Manage**, the person can see the local program path ("Not looked for yet" before any Find
+or Locate), turn Claude Code off or manage logins. **Find** searches the login shell and usual
+install folders. **Locate…** opens a file picker. While Claude Code is on, Manage shows the active
+path. A separate line shows
 what Find or Locate… found, such as "Also found at …" with "Choose Use Claude Code on
 this computer to use it instead." or why Desktop won't use that copy; "Find didn't turn up any other
 copy, so this one stays in use."; or, when the settings in use no longer pass and Find read ones
@@ -914,9 +984,15 @@ Anthropic's current terms." only when this computer's Claude Code reports a Clau
 otherwise "Uses your own Claude Code sign-in, under Anthropic's current terms."; nothing on the row
 says included, free or unlimited, or mentions credits.
 
-The collapsed row reports a single status. A working program with a signed-out login shows how
+The collapsed row reports a single status. Once Claude Code is on and this computer runs no space,
+it reads "Start this space on this computer to check it here." with **Start**, which starts the
+space open in Studio on this computer as a waiting turn's Start does and reports how that went the
+same way. With no space open, the sentence shows without the action. A working program with a
+signed-out login shows how
 to sign in. With multiple local logins, it shows the number ready. **Manage** gives each login's
-status and actions. Until Desktop can verify a login, a one-time note can explain how to sign in.
+status and actions. Until this computer has checked a login, a one-time note reads "If you've never
+run claude on this computer, run it in a terminal once and sign in." with **Got it**. It is a tip
+for a person who has never run Claude Code, and never says they are not signed in.
 The web, phones and Desktop on other systems omit this local management row.
 
 When Claude Code is enabled, a single login shows its agent handles and **New agent**
@@ -925,24 +1001,40 @@ under the login you want. Creating an agent there preselects that login.
 
 **Manage** lists the person's **Claude Code logins**
 ([Local-engine turns](Local-Engine-Turns.md) 11.19): each a Claude Code folder they signed in to
-themselves with Claude Code's own `/login`, one subscription each. The first login is made by
-**Use Claude Code on this computer**, named "Claude Code" unless the person names it, with the folder
-the login shell's `CLAUDE_CONFIG_DIR` names or Claude Code's usual folder. Each login shows its name,
-its folder on this computer ("Claude Code's usual folder" for the usual one) and what this
+themselves with Claude Code's own `/login`, one subscription each. **Use Claude Code on this
+computer** sets up the login the person has, as after Turn off, when Desktop asks for consent again
+or on another computer. With several, a **Login** choice above it says which one, since each
+computer may have its own. It starts from the one in use here until Turn off, or from their first.
+The button makes a login, named "Claude Code", only for a person who has none; when Studio can't
+load their logins it says so and asks nothing. The first login set up on a computer gets the folder
+the login shell's `CLAUDE_CONFIG_DIR` names or Claude Code's usual folder, and one that was set up
+here until Turn off, or until Desktop asked for consent again, the folder it had. Each login shows
+its name, its folder on this computer ("Claude Code's usual folder" for the usual one) and what this
 computer's runtime says of it: "Ready.", "Not signed in yet. In a terminal, run claude with
 CLAUDE_CONFIG_DIR set to this folder and sign in with /login." ("run claude and sign in with /login"
 for the usual folder), "Reached its Claude plan's limit. Ready again at {time}.", or the row's own
-sentence for the program. A login the person added on another computer shows "Not set up on this
+sentence for the program. The limit shows also while only the controller holds the login for it, as
+after Instafy Desktop restarted, since no turn runs on it before then on any computer. Beside it,
+**Try now** is for a plan that has room again before that, as after an upgrade or once the folder is
+signed in to another account: it reads "If this login works again, such as after an upgrade, try it
+now. Its waiting turns will run, and any that still reach the limit will stop and have to be sent
+again." The button reads "Trying…" until this computer, which can hold the login itself, has let go
+of it, a few seconds. When a turn reaches the limit again in the first 30 s or so, the row says "It
+was still at its limit when tried. Any other waiting turns run once it resets." Where this computer
+has not let go by then, it says "This computer hasn't tried it yet. It does once its current work
+ends, or when Instafy Desktop restarts." With one login set up here, the connection row says the
+limit and offers Try now too. A login the person added on another computer shows "Not set up on this
 computer" with **Set up on this computer**. **Add a login** opens a small form, a name (1-60
 characters, unique among the person's logins) and the folder (Claude Code's usual folder, or **Choose
 a folder…**, Desktop's native picker), and then Desktop's consent dialog for that login, which names
 it, its folder, the program and the login-shell values. Desktop refuses a folder another login on
-this computer already uses. Each login has **Rename**, **Remove from this computer**, which removes
-its consent here and leaves it on other computers, and **Delete**, which removes it everywhere after
-"Agents that use it switch to your first login." A person has at most 10 logins; the row says so
-in place of Add a login once they have them. Removing the last login on this computer turns Claude
-Code off here, as **Turn off** does. The row never shows a login's folder anywhere but on its own
-computer, and never shows another person's logins.
+this computer already uses. While Claude Code is off here, a person who has a login can still add a
+new one for this computer: the form then asks for its name alone. Each login has **Rename**, **Remove
+from this computer**, which removes its consent here and leaves it on other computers, and
+**Delete**, which removes it everywhere after "Agents that use it switch to your first login." A
+person has at most 10 logins; the row says so in place of Add a login once they have them. Removing
+the last login on this computer turns Claude Code off here, as **Turn off** does. The row never shows
+a login's folder anywhere but on its own computer, and never shows another person's logins.
 
 Show the supported sign-in methods under **Connect an account**. After the first saved login,
 collapse the list under **Connect another account**. The page and connection chooser share
@@ -950,13 +1042,14 @@ collapse the list under **Connect another account**. The page and connection cho
 to the same page.
 
 On computers, the ChatGPT or Codex step offers **Import auth.json** alongside login and explains
-that Instafy stores the imported login with the person's account on this server for hosted runs.
+that Instafy stores the imported login with the person's account on this server for hosted runs,
+and that Codex keeps using the same login, so either one may need signing in again.
 For a first import, find the optional label in **Advanced options**. When adding another
 ChatGPT login, the label appears beside the import action so you can distinguish the accounts.
 Choose a name you can share, as teammates may see it on the new agent.
 Desktop can also import the detected local login
 through its native bridge. Phones offer device-code login and **Set up on your computer**.
-**Sign in again** stays restricted to device-code login.
+**Sign in again** offers device-code login alone, on the row of an imported login too.
 Both the link and device code have a **Copy** button. If the browser blocks copying, the card
 selects the value when possible and shows how to copy it by keyboard or touch. **Selected** means
 you still need to copy it. **Copied** means the browser reported a successful copy.
@@ -1110,6 +1203,10 @@ Style guidance in a separate Bot behavior section. Changing a public profile mus
 change inherited runtime defaults. While an agent follows the default connection, show
 **Use this connection for Octo** or **Use this connection for this agent** next to its credential.
 Choosing it pins the displayed login in the draft and reveals Backups. The pin takes effect on Save.
+While Instafy AI is the default and a connection is saved, an agent with no AI of its own follows
+Instafy AI, not the connection its picker shows: the hint reads "Following Instafy AI, your
+default.", Octo's header "Powered by Instafy AI." and Model shows Instafy AI's model. The same
+button gives the agent that connection.
 
 For a person `CLAUDE_CODE_LANE_USER_IDS` covers (the open space's runtime status carries
 `claudeCodeLane`), the Provider choice of every agent, @octo included, also offers **Claude Code**
@@ -1128,9 +1225,11 @@ reasoning.
 
 The agent can be saved before Claude Code is ready. With no logins, **Show setup steps** explains
 how to enable Claude Code and start the space on Desktop. If the selected login is signed out,
-show the name of the user's computer only when the controller reports it for that login. A ready
-login on another computer takes precedence. On a phone, if no Mac is running the space with
-the saved login, start it in Instafy Desktop. To add the existing login to that Mac, open
+show the name of the user's computer only when the controller reports it for that login: "this
+computer" in Instafy Desktop on that computer, and never "Instafy Desktop", which names the app. A
+ready login on another computer takes precedence. When no Mac is running the space with the saved
+login, a phone, the web and Instafy Desktop on Windows or Linux, which can't run Claude Code, say to
+start it in Instafy Desktop on the Mac. To add the existing login to that Mac, open
 **Your AI → Connections → Claude Code on this computer → Manage → Set up on this computer**.
 A pending list is distinct from an empty one.
 

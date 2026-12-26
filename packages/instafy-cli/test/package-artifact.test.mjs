@@ -90,9 +90,11 @@ test("npm artifact installs and runs without workspace dependencies", () => {
     // The bound-sites binder ships inside the CLI (zero dependencies, copied at build time).
     // `instafy bind init <dir> --starter <name>` copies its pages from dist/bind/src/starters.
     for (const required of [
-      "dist/bind/bin/instafy-bind.mjs", "dist/bind/src/server.mjs", "dist/bind/client/bind-client.js", "dist/bind/LICENSE",
+      "dist/bind/bin/instafy-bind.mjs", "dist/bind/src/server.mjs", "dist/bind/client/bind-client.js", "dist/bind/client/forms.mjs",
+      "dist/bind/client/location.mjs", "dist/bind/client/presentation.mjs", "dist/bind/LICENSE",
       "dist/bind/src/starters/theme.css", "dist/bind/src/starters/site.js", "dist/bind/src/starters/compare/index.html",
       "dist/bind/src/starters/checklist/data.json", "dist/bind/src/starters/handlers/read_offer.mjs",
+      "dist/bind/src/template.mjs",
     ]) {
       assert.ok(packedFiles.includes(required), `${required} is packed`);
     }
@@ -176,6 +178,11 @@ test("npm artifact installs and runs without workspace dependencies", () => {
     // `instafy bind` runs the bundled binder from the installed package (what an Octo runtime has).
     assert.match(run(process.execPath, [installedCli, "bind", "--help"], installDirectory), /instafy-bind serve <dir\|gallery>/);
     run(process.execPath, [installedCli, "bind", "init", "site"], installDirectory);
+    const actions = JSON.parse(run(process.execPath, [installedCli, "bind", "actions", "site"], installDirectory));
+    assert.deepEqual(actions.map(action => action.name), ["hello", "ask_octo"]);
+    const generated = readFileSync(path.join(installDirectory, "site", "index.html"), "utf8");
+    assert.match(generated, /data-instafy-action="hello"/);
+    assert.equal(actions[0].params.properties.name.type, "string");
     assert.match(
       run(process.execPath, [installedCli, "bind", "doctor", "site"], installDirectory),
       /site: hello -> script handlers\/hello\.mjs/,

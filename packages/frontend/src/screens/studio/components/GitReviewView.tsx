@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { GitBranch, NavArrowDown, NavArrowLeft, NavArrowRight, Refresh } from "iconoir-react";
+import { Expand, Eye, GitBranch, NavArrowDown, NavArrowLeft, NavArrowRight, Refresh } from "iconoir-react";
 import { Button, IconButton } from "../../../components/Button";
 import { Heading } from "../../../components/Heading";
 import { useBreakpoint } from "../../../hooks/useBreakpoint";
@@ -12,6 +12,8 @@ import { useStatus } from "../../../status/useStatus";
 import { SEMANTIC_TONE_CLASSES } from "../../../theme/semanticTones";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
 import type { GitReviewMode, WorkspaceGitReviewEntry, WorkspaceGitReviewSource } from "../../../workspace/gitReviewTypes";
+import { HistoryArtifact } from "./HistoryArtifact";
+import { historyArtifact } from "./savedArtifactReview";
 import { WorkspaceGitDiffPanel } from "./WorkspaceGitDiffPanel";
 import { WorkspaceGitRollingDiffPanel } from "./WorkspaceGitRollingDiffPanel";
 import { WorkspaceGitReviewPathList, formatRelativeCommitTime } from "./workspaceGitReviewShared";
@@ -63,18 +65,27 @@ function reviewDiffSource(review: WorkspaceGitReviewSource): {
   return { commit: null, base: null, gitRef: null, routing: undefined, originId: null };
 }
 
-export function GitReviewView({
-  review,
-  presentation = "full",
-  onOpenFullReview,
-  onRequestClose,
-}: {
+interface GitReviewProps {
   review: WorkspaceGitReviewSource;
   presentation?: "full" | "sheet";
   onOpenFullReview?: (() => void) | null;
   onRequestClose?: (() => void) | null;
-}) {
+}
+
+export function GitReviewView(props: GitReviewProps) {
   const { activeProjectId } = useProject();
+  const { review } = props;
+  // A slow origin may finish after another version opens in this slot.
+  // Never combine its file list with another project's or revision's reads.
+  const key = review.kind === "savedVersion"
+    ? JSON.stringify([activeProjectId, review.routing, review.originId, review.commit, review.firstParent])
+    : review.kind;
+  return <ReviewContent key={key} activeProjectId={activeProjectId} {...props} />;
+}
+
+function ReviewContent({
+  review, presentation = "full", onOpenFullReview, onRequestClose, activeProjectId,
+}: GitReviewProps & { activeProjectId: string | null }) {
   const { effectiveRuntimeId, runtimeReady } = useRuntime();
   const { showStatus } = useStatus();
   const { openPanelTab, requestUrlPush } = useWorkspaceTabs();
@@ -164,6 +175,25 @@ export function GitReviewView({
       return entries[0]?.path ?? null;
     });
   }, [entries, review.initialPath]);
+
+  const [technical, setTechnical] = useState(false);
+  const artifact = useMemo(() => loading || error ? null : historyArtifact(activeProjectId, review, entries),
+    [activeProjectId, entries, error, loading, review]);
+  const preview = artifact && !technical ? <HistoryArtifact key={artifact.key} artifact={artifact} /> : null;
+  const fileCount = entries.length + (entries.length === 1 ? " file" : " files");
+  const artifactControls = artifact ? (
+    <div role="group" aria-label="Review view" className={reviewModeRailClassName()}>
+      <Button variant="ghost" size="sm" radius="full" aria-pressed={!technical}
+        className={reviewModeButtonClassName(!technical)} onPress={() => setTechnical(false)}>
+        Preview
+      </Button>
+      <Button variant="ghost" size="sm" radius="full" aria-pressed={technical}
+        aria-label={`Technical changes · ${fileCount}`} className={reviewModeButtonClassName(technical)}
+        onPress={() => setTechnical(true)}>
+        {fileCount}
+      </Button>
+    </div>
+  ) : null;
 
   const paths = useMemo(() => entries.map((entry) => entry.path), [entries]);
   const diffSource = useMemo(() => reviewDiffSource(review), [review]);
@@ -261,12 +291,29 @@ export function GitReviewView({
   const title = review.kind === "workingTree" ? review.title ?? "Review changes" : review.title;
   const reviewLabel =
     review.kind === "savedVersion"
-      ? "Saved version review"
+      ? artifact ? "Saved version" : "Saved version review"
       : review.kind === "unsavedWork"
         ? "Unsaved work"
         : hasSyntheticEntries
           ? "Batch review"
           : "Working tree review";
+
+  const metadata = (
+    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400"
+      data-testid={presentation === "sheet" ? "git-review-sheet-meta" : "git-review-meta"}>
+      {artifactControls ?? <span>{fileCount}</span>}
+      {review.kind === "savedVersion" ? (
+        <>
+          {!preview && <span className="rounded-full border border-slate-200 px-1.5 py-0.5 font-mono dark:border-slate-700">
+            {review.shortCommit}
+          </span>}
+          <span>{formatRelativeCommitTime(review.committedAt)}</span>
+        </>
+      ) : review.kind === "unsavedWork" && review.date ? (
+        <span>{formatRelativeCommitTime(review.date)}</span>
+      ) : null}
+    </div>
+  );
 
   if (presentation === "sheet") {
     return (
@@ -274,29 +321,18 @@ export function GitReviewView({
         <div className="flex items-center justify-center px-4 pt-3">
           <span className="h-1.5 w-14 rounded-full bg-slate-300 dark:bg-slate-700" aria-hidden="true" />
         </div>
-        <div className="flex items-start justify-between gap-3 px-4 pb-3 pt-3">
+        <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-start gap-x-2 px-4 py-3">
           <div className="min-w-0">
-            <Text variant="caption" tone="secondary" className="text-xxs font-medium tracking-[0.02em]">
+            <Text variant="caption" tone="secondary" className="truncate text-xxs font-medium tracking-[0.02em]">
               {reviewLabel}
             </Text>
-            <Heading level={3} className="truncate leading-tight" data-testid="git-review-sheet-title">
+            <Heading level={3} className="truncate leading-tight" title={title} data-testid="git-review-sheet-title">
               {title}
             </Heading>
-            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400" data-testid="git-review-sheet-meta">
-              <span>{entries.length} {entries.length === 1 ? "file" : "files"}</span>
-              {review.kind === "savedVersion" ? (
-                <>
-                  <span className="rounded-full border border-slate-200 px-1.5 py-0.5 font-mono dark:border-slate-700">
-                    {review.shortCommit}
-                  </span>
-                  <span>{formatRelativeCommitTime(review.committedAt)}</span>
-                </>
-              ) : review.kind === "unsavedWork" && review.date ? (
-                <span>{formatRelativeCommitTime(review.date)}</span>
-              ) : null}
-            </div>
+            {!artifact && metadata}
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          {artifact && <div className="order-last col-span-3 sm:order-none sm:col-span-1">{metadata}</div>}
+          <div className="col-start-3 flex shrink-0 items-center gap-2">
             {onOpenFullReview ? (
               <Button
                 variant="ghost"
@@ -304,8 +340,9 @@ export function GitReviewView({
                 radius="xl"
                 onPress={onOpenFullReview}
                 data-testid="git-review-sheet-open-full"
+                aria-label="Open full review"
               >
-                Open full review
+                {artifact ? <Expand className="h-4 w-4" aria-hidden="true" /> : "Open full review"}
               </Button>
             ) : null}
             {onRequestClose ? (
@@ -322,13 +359,13 @@ export function GitReviewView({
             ) : null}
           </div>
         </div>
-        <div className="min-h-0 flex-1 overflow-hidden border-t border-slate-200/70 dark:border-slate-800">
-          {loading ? (
+        <div className={`min-h-0 flex-1 border-t border-slate-200/70 dark:border-slate-800 ${preview ? "overflow-auto" : "overflow-hidden"}`}>
+          {preview ?? (loading ? (
             <div className="flex h-full items-center justify-center gap-2 px-4 py-6 text-sm text-slate-500 dark:text-slate-400">
               <Spinner aria-hidden="true" tone="slate" size="sm" />
               <span>Loading review…</span>
             </div>
-          ) : error && entries.length === 0 ? (
+          ) : error ? (
             <div className={`px-4 py-6 text-sm ${SEMANTIC_TONE_CLASSES.danger.text}`}>{error}</div>
           ) : (
             <WorkspaceGitRollingDiffPanel
@@ -351,7 +388,7 @@ export function GitReviewView({
               testIdPrefix="git-review-sheet-rolling-diff"
               emptyState={<Text tone="secondary">No changed files to review.</Text>}
             />
-          )}
+          ))}
         </div>
       </div>
     );
@@ -364,10 +401,10 @@ export function GitReviewView({
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-slate-500 dark:bg-slate-900 dark:text-slate-300">
-                <GitBranch className="h-4 w-4" aria-hidden="true" />
+                {preview ? <Eye className="h-4 w-4" aria-hidden="true" /> : <GitBranch className="h-4 w-4" aria-hidden="true" />}
               </span>
               <div className="min-w-0">
-                <Text variant="caption" tone="secondary" className="text-xxs font-medium tracking-[0.02em]">
+                <Text variant="caption" tone="secondary" className="truncate text-xxs font-medium tracking-[0.02em]">
                   {reviewLabel}
                 </Text>
                 <Heading level={3} className="truncate leading-tight" data-testid="git-review-title">
@@ -375,23 +412,11 @@ export function GitReviewView({
                 </Heading>
               </div>
             </div>
-            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400" data-testid="git-review-meta">
-              <span>{entries.length} {entries.length === 1 ? "file" : "files"}</span>
-              {review.kind === "savedVersion" ? (
-                <>
-                  <span className="rounded-full border border-slate-200 px-1.5 py-0.5 font-mono dark:border-slate-700">
-                    {review.shortCommit}
-                  </span>
-                  <span>{formatRelativeCommitTime(review.committedAt)}</span>
-                </>
-              ) : review.kind === "unsavedWork" && review.date ? (
-                <span>{formatRelativeCommitTime(review.date)}</span>
-              ) : null}
-            </div>
+            {metadata}
           </div>
 
           <div className="flex flex-wrap items-center justify-end gap-2">
-            {entries.length > 0 ? (
+            {!preview && entries.length > 0 ? (
               <>
                 <div className={reviewModeRailClassName()}>
                   <Button
@@ -458,8 +483,8 @@ export function GitReviewView({
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 overflow-hidden px-4 py-4">
-        {loading ? (
+      <div className={preview ? "min-h-0 flex-1 overflow-auto" : "flex-1 min-h-0 overflow-hidden px-4 py-4"}>
+        {preview ?? (loading ? (
           <div className="flex h-full items-center justify-center gap-2 text-slate-500 dark:text-slate-400" data-testid="git-review-loading">
             <Refresh className="h-4 w-4 animate-spin" aria-hidden="true" />
             <span>Loading review…</span>
@@ -537,7 +562,7 @@ export function GitReviewView({
               />
             </div>
           </div>
-        )}
+        ))}
       </div>
     </div>
   );

@@ -1,7 +1,8 @@
+import { isAutomaticGoalStep } from "../../../conversations/conversationGoals";
 import { isReplyDraftMessage } from "../../../conversations/replyDrafts";
 import { showsTurnEngineSpeakerLine } from "../../../conversations/runFailurePresentation";
 import { useChatTextSize } from "../../../theme/ThemeProvider";
-import { useEffect, useMemo, type JSX, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useMemo, type JSX, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import type { ChatMessage } from "../types";
 import { isCurrentUserChatMessage } from "./chatMessageDetailHelpers";
 import { repeatedHandoffQuote } from "./agentHandoffDraft";
@@ -26,6 +27,7 @@ import {
   AssistantMessageEntry,
   NotchedMessageShell,
   BrowserRequestNoticeRow,
+  GoalStepNoticeRow,
   extractChatAttachments,
   UserMessageBubble,
 } from "./ChatMessageEntries";
@@ -56,6 +58,16 @@ import { ChatTimeDivider } from "./ChatTimeDivider";
 import { buildChatTimeDividers } from "./chatTimeDividers";
 import { useChatTimelineClock } from "./useChatTimelineClock";
 import { isRecord } from "../../../utils/isRecord";
+
+/**
+ * The message beside one, for grouping a speaker's messages; null where a line
+ * across the chat stands between the two (a goal's next step, Instafy's browser
+ * opened). That line is nobody's bubble, though its prompt names a person.
+ */
+function neighborInGroup(neighbor: ChatMessage | undefined): ChatMessage | null {
+  if (!neighbor || isAutomaticGoalStep(neighbor)) return null;
+  return isBrowserNoticePrompt(neighbor) && !isUnsentBrowserNoticePrompt(neighbor) ? null : neighbor;
+}
 
 function stringField(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
@@ -312,15 +324,28 @@ export function ConversationMessageRows({
           lastAssistantHandle = null;
           rows.push(<ChatTimeDivider key={`time-divider:${message.id}`} timestamp={dividerTimestamp} now={timelineNow} messageId={message.id} />);
         }
+        // A one-line notice has a row of its own too, so that a chat can be
+        // opened at it and keep its place by it.
+        const pushNotice = (notice: ReactNode) => rows.push(
+          <DeferredChatMessageRow key={message.id} message={message} layoutKey="notice" eager eligible={false}
+            targeted={message.id === targetedMessageId} highlighted={message.id === highlightedMessageId}>
+            {notice}
+          </DeferredChatMessageRow>,
+        );
         // A continuation sent to Instafy's browser for a card reads as a
         // one-line notice, not as a message the person wrote. One whose
         // dispatch failed shows nothing; a card keeps its button with the
-        // error. A hand-back of what the browser found never comes here: its
-        // turn is part of the browser turn's row (routedBrowserFold.ts).
+        // error. A chat opened at one shows it all the same: it was stored. A
+        // hand-back of what the browser found never comes here: its turn is
+        // part of the browser turn's row (routedBrowserFold.ts).
         if (message.role === "user" && isBrowserNoticePrompt(message)) {
-          if (!isUnsentBrowserNoticePrompt(message)) {
-            rows.push(<BrowserRequestNoticeRow key={message.id} message={message} />);
+          if (!isUnsentBrowserNoticePrompt(message) || message.id === targetedMessageId) {
+            pushNotice(<BrowserRequestNoticeRow message={message} />);
           }
+          continue;
+        }
+        if (isAutomaticGoalStep(message)) {
+          pushNotice(<GoalStepNoticeRow message={message} />);
           continue;
         }
         const normalizedCurrentUserId = typeof currentUserId === "string" ? currentUserId.trim() : "";
@@ -363,7 +388,7 @@ export function ConversationMessageRows({
               ? "user:self"
               : humanIdentity?.groupIdentity ?? "user:teammate";
         const groupKey = `${isLeftAligned ? "left" : "right"}:${groupIdentity}`;
-        const previousMessage = startsTimePeriod ? null : messages[messageIndex - 1] ?? null;
+        const previousMessage = startsTimePeriod ? null : neighborInGroup(messages[messageIndex - 1]);
         const previousIsOwnUserMessage = previousMessage
           ? isCurrentUserChatMessage(previousMessage, normalizedCurrentUserId, chatClientSessionId)
           : false;
@@ -392,7 +417,7 @@ export function ConversationMessageRows({
           );
         const isGroupHead = !(previousIsSameOwnUserGroup || previousIsSameLeftHumanGroup);
         let isGroupTail = true;
-        const nextMessage = messages[messageIndex + 1] ?? null;
+        const nextMessage = neighborInGroup(messages[messageIndex + 1]);
         if (nextMessage && !timeDividers.has(nextMessage.id)) {
           const nextIsOwnUserMessage = isCurrentUserChatMessage(
             nextMessage,
@@ -430,6 +455,9 @@ export function ConversationMessageRows({
             ? activeAssistantAvatarMotion.motion
             : "idle";
         const isAgentJobThreadMessage = normalizedMessageType === "agent_job_thread";
+        // A chat opened at a turn's answer shows it in the turn's own row, as ever.
+        // Any other message it is opened at says who wrote it, and all its words.
+        const isOpenedMessage = message.id === targetedMessageId && !isAgentJobThreadMessage;
         const workflowSpineKey = workflowSpineKeys[messageIndex] ?? null;
         const previousWorkflowSpineKey = messageIndex > 0 ? workflowSpineKeys[messageIndex - 1] ?? null : null;
         const nextWorkflowSpineKey = workflowSpineKeys[messageIndex + 1] ?? null;
@@ -463,8 +491,8 @@ export function ConversationMessageRows({
           assistantHandleForMessage.length > 0 &&
           isSameSpeakerAsPrevious;
         const suppressDesktopAssistantAvatar = suppressOuterAssistantAvatar || isRepeatedAssistantSpeaker;
-        const usesAssistantAvatarRail = message.role === "assistant" && Boolean(workflowSpineKey) && message.id !== targetedMessageId;
-        const showSpeakerIdentity = message.id === targetedMessageId || shouldShowSpeakerIdentityForMessage(message);
+        const usesAssistantAvatarRail = message.role === "assistant" && Boolean(workflowSpineKey) && !isOpenedMessage;
+        const showSpeakerIdentity = isOpenedMessage || shouldShowSpeakerIdentityForMessage(message);
         const showRuntimeNoticeIdentity =
           message.role === "assistant" &&
           normalizedMessageType === "runtime_alert" &&
@@ -476,9 +504,9 @@ export function ConversationMessageRows({
         const quietSoloReply = identityLayout === "solo" && message.role === "assistant" &&
           ["", "message", "text", "assistant_message"].includes(normalizedMessageType) &&
           (messageRunStatus === null || ["completed", "success", "succeeded"].includes(messageRunStatus)) &&
-          message.id !== targetedMessageId && activeAssistantAvatarMotion?.messageId !== message.id;
+          !isOpenedMessage && activeAssistantAvatarMotion?.messageId !== message.id;
         const showInlineNarrowSpeakerIdentity =
-          (message.role === "assistant" && message.id === targetedMessageId) ||
+          (message.role === "assistant" && isOpenedMessage) ||
           showRuntimeNoticeIdentity ||
           (showSpeakerIdentity && !isSameSpeakerAsPrevious);
         const threadTerminalStatusMarker = showInlineNarrowSpeakerIdentity
@@ -500,7 +528,7 @@ export function ConversationMessageRows({
           message.role === "user" ? (
             <UserMessageBubble
               message={message}
-              repeatedQuote={isOwnUserMessage && message.id !== targetedMessageId
+              repeatedQuote={isOwnUserMessage && !isOpenedMessage
                 ? repeatedHandoffQuote(message, previousMessage) : undefined}
               projectId={projectId}
               runtimeId={runtimeId}
@@ -516,8 +544,8 @@ export function ConversationMessageRows({
                 <MessageContent isReplyDraft content={message.content} metadata={null} projectId={projectId} mentionableAgentHandles={mentionableAgentHandles} />
               </div>
             </NotchedMessageShell>
-          ) : message.id === targetedMessageId ? (
-            <div className="min-w-0 py-2" data-testid="chat-matched-message-content">
+          ) : isOpenedMessage ? (
+            <div className="min-w-0 py-2" data-chat-message-id={message.id} data-testid="chat-matched-message-content">
               <MessageContent content={message.content} metadata={message.metadata} projectId={projectId} mentionableAgentHandles={mentionableAgentHandles} />
             </div>
           ) : (

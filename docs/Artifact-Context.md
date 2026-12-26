@@ -4,6 +4,10 @@ Open a map and a document of addresses in the same conversation. Return to the m
 
 The context button beside the message field shows an icon for the current view. Wider composers also show its name. Open the menu to see which view **Automatic** follows and how many others are included. When you select a part, a place, lines of text or a specific version, the selection stays visible above the input.
 
+Hover over a text file link in Chat or press and hold it to preview the file. A click or tap opens the file directly and dismisses any pending preview.
+
+On touch screens, the view arrows move the tabs immediately. Opening a file from a chat message brings its tab and close button into view, even if the file was already open.
+
 ## What Instafy can use
 
 | View | Example | Context for the workspace agent |
@@ -35,7 +39,7 @@ If someone moves or removes an open document in a versioned space, Studio keeps 
 
 If a saved GLB moves or disappears, Studio keeps the model, camera view and note in the open viewer. **Save copy** writes a separate file when you have write access. **Download GLB** keeps a local copy. **Retry** checks the original location again. If a different model returns while you have a local note, open **More model options**, save a copy to keep your note and choose **Clear note** to load the new version. After recovery, select the part again before asking for a change.
 
-While the path is unavailable, Studio leaves the live file out of **Automatic**, the picker and other open views sent with a message. An earlier version you deliberately chose in History stays selected. For a restored message that needs the live file, retry in the viewer or choose **Remove file reference** to keep the wording without that file.
+While the path is unavailable, Studio leaves the live file out of **Automatic**, the picker and other open views sent with a message. An earlier version you deliberately chose in History stays selected. If you had a part selected, Studio holds your draft so the agent cannot mistake “this” for a different part. Retry in the viewer and select the part again, or choose **Remove file reference** to keep the wording without that file. These options also apply to a restored draft that needs the live file.
 
 ## Point to a place
 
@@ -87,6 +91,12 @@ Choose **Open file** to open the current workspace file. Use **History** to
 choose a particular saved version for the next message.
 
 Chat and History use the same built-in comparison views. Drag linked models together, inspect the added, removed and changed features on a map, or switch between highlighted edits and full text in a document. CSV and TSV files show cell changes. History supplies its own verified revisions to these views, so changing a selector never changes the saved pair shown on a chat turn. **Use in chat** and restore apply to the selected version.
+
+Opening a saved change from space **History** also starts with the artifact when
+Studio can identify a model, map or document. A first save shows the saved
+output. An edit compares it with its parent, including a copy when the plugin
+verifies the source. Select the file count to inspect all technical changes,
+then **Preview** to return. Unsaved work and ordinary files keep their file view.
 
 Studio accepts `artifactChangeReviews` from trusted, compiled `FrontendFeatureModule`
 contributions. Each provider has a unique ID, a synchronous `resolve(files)` and

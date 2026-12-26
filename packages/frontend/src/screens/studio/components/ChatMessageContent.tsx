@@ -25,6 +25,7 @@ import "./ChatReplyTable.css";
 import { formatSelectionReplyComposerText } from "./messageSelectionReply";
 import { requestAgentProfile } from "./agentProfileOpen";
 import { useConversationMessageMetadata } from "../../../conversations/ConversationMessageMetadata";
+import { isUUID } from "../../../utils/uuid";
 import {
   getDefaultAssistantMentionToken,
   listBuiltInAssistantHandles,
@@ -221,7 +222,8 @@ function extractSelectionReply(
   const messageId = readTrimmedString(replyContextValue.messageId ?? replyContextValue.message_id);
   const selectedText = readTrimmedString(replyContextValue.selectedText ?? replyContextValue.selected_text);
   return {
-    reference: conversationId && messageId ? {
+    // Only a saved message can be opened, and those have UUIDs.
+    reference: conversationId && isUUID(messageId) ? {
       kind: "message",
       raw: "",
       conversationId,
@@ -1130,13 +1132,15 @@ function WorkspaceFileReferenceChip({
   }, [clearTimer]);
 
   const handleClick = useCallback(() => {
+    // A tap can also fire mouseenter. Chat stays mounted behind the opened file.
+    clearTimer(hoverTimerRef);
     if (suppressNextClickRef.current) {
       suppressNextClickRef.current = false;
       return;
     }
     setPreviewOpen(false);
     onOpen(reference);
-  }, [onOpen, reference]);
+  }, [clearTimer, onOpen, reference]);
 
   const openActionMenu = useCallback(() => {
     if (!canNavigate) return;
@@ -1916,7 +1920,10 @@ const MessageContentBody = memo(function MessageContentBody({
 
   const bodyClass = className ?? `${textVariants[bodyVariant]} break-words [overflow-wrap:anywhere]`;
   return (
-    <div className={`min-w-0 max-w-full ${bodyClass}`}>
+    <div
+      data-chat-reply-body={isAssistantReply || undefined}
+      className={`min-w-0 max-w-full ${bodyClass}`}
+    >
       {contentBlocks.map((block, blockIndex) => {
         const blockSpacingClassName = blockIndex > 0 ? "mt-2" : block.kind === "list" ? "mt-1" : "";
         const paragraph = block.kind === "paragraph" ? block.line : "";

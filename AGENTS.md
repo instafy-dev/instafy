@@ -15,6 +15,11 @@ release signing and deployment configuration do not belong here.
   arbitrary IPC, filesystem plugin discovery or a marketplace without a concrete requirement.
 - The controller is the authority for workspace access, credentials, leases and policy.
   Runtimes and browser clients should receive only the minimum scoped data they need.
+- Studio reads and writes through the controller. It uses Supabase directly only to sign people in
+  (`packages/frontend/src/auth/session.ts` has the session), to store files, and in a few files
+  that still have to move. The lint rule in `.eslintrc.cjs` lists the files that may import the
+  Supabase client. Add a controller route instead of a file to that list, and say why in the pull
+  request when a change makes the app ask another outside host.
 - All model traffic goes through the configured Instafy proxy. Do not call model providers
   directly from the browser or runtime agent. The one exception is a local-engine turn
   ([docs/Local-Engine-Turns.md](docs/Local-Engine-Turns.md)): a turn of an agent whose owner

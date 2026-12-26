@@ -31,9 +31,12 @@ export default defineConfig({
     // react-aria-components, so optimize that package boundary as a unit.
     // The icon barrel otherwise loads over 1,600 individual modules on each
     // fixture navigation, exhausting the serial suite's budget on CI. Its
-    // solid set is a separate entry point, so it is listed as well.
+    // solid set is a separate entry point, so it is listed as well. The code
+    // editor is large as well. The Files panel's Markdown packages and zustand
+    // reach CommonJS modules too.
     entries: [],
-    include: ["react", "react-dom/client", "react-aria-components", "@react-aria/overlays", "react-router-dom", "iconoir-react", "iconoir-react/solid"],
+    include: ["react", "react-dom/client", "react-aria-components", "@react-aria/overlays", "react-router-dom", "iconoir-react", "iconoir-react/solid",
+      "monaco-editor", "@monaco-editor/react", "react-markdown", "remark-gfm", "zustand"],
     noDiscovery: true,
   },
   server: {

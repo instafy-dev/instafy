@@ -44,6 +44,7 @@ it.each(["a".repeat(40), null])("binds keyboard and canvas picks to the loaded b
     const select = container.querySelector<HTMLSelectElement>('select[aria-label="Model part"]')!;
     expect([...select.options].map(option => option.label)).toEqual(["Whole model", part.label]);
     expect(select.value).toBe("");
+    expect(container.querySelector('[aria-label="Clear selected part"]')).toBeNull();
     expect(gitBlobOid).toHaveBeenCalledExactlyOnceWith(triangle());
     await act(async () => {
       select.value = "0";
@@ -63,6 +64,10 @@ it.each(["a".repeat(40), null])("binds keyboard and canvas picks to the loaded b
       select.dispatchEvent(new Event("change", { bubbles: true }));
     });
     expect(next).toHaveBeenLastCalledWith(null, oid);
+    next.mockClear();
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Clear selected part"]')!.click());
+    expect(next).toHaveBeenCalledExactlyOnceWith(null, oid);
+    expect(mountView).toHaveBeenCalledOnce();
     await act(async () => root.render(<ARWorkspace source={source} />));
     expect(container.querySelector("select")).toBeNull();
     expect(view.setPartPicker).toHaveBeenLastCalledWith(undefined);
@@ -153,6 +158,41 @@ it("protects local notes and pending copies without requiring a source hash", as
     vi.unstubAllGlobals();
   }
   expect(protect.mock.calls).toEqual([[false], [true], [false], [true], [false], [true], [false]]);
+});
+
+it("reveals the desktop copy in a short pane without assuming how sync ended or offering a duplicate", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const save = vi.fn(async () => ({ localPath: "designs/room 2/part.glb" }));
+  const bounds = vi.spyOn(HTMLDivElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLDivElement) {
+    if (this === container.firstElementChild) return new DOMRect(0, 100, 390, 370);
+    if (this.firstElementChild?.getAttribute("role") === "alert") return new DOMRect(0, 466, 390, 76);
+    return new DOMRect();
+  });
+  try {
+    await act(async () => root.render(
+      <ARWorkspace source={{ format: "glb", url: "model.glb" }} saveCopy={save} onUseSavedCopy={vi.fn()} />,
+    ));
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="More model options"]')!.click());
+    const copy = Array.from(container.querySelectorAll("button")).find(button => button.textContent === "Save copy")!;
+    await act(async () => copy.click());
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      "Saved designs/room 2/part.glb on the desktop. Couldn't confirm sync. Check Files and History before making another copy.",
+    );
+    expect(container.textContent).not.toContain("Use saved copy in chat");
+    expect(container.firstElementChild?.scrollTop).toBe(72);
+    expect(container.scrollTop).toBe(0);
+    expect(copy.disabled).toBe(true);
+    await act(async () => copy.click());
+    expect(save).toHaveBeenCalledOnce();
+  } finally {
+    bounds.mockRestore();
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
 });
 
 it("rebuilds only a fresh scan, retaining the previous model and saved handoff if reversal fails", async () => {

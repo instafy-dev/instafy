@@ -398,6 +398,16 @@ describe("Status toast presentations", () => {
     expect(disconnect).toHaveBeenCalledOnce();
   });
 
+  it.each(["pointerenter", "pointerover"])("ignores an emulated mouse %s on a touch-only screen", async type => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    await act(async () => statusContext?.showStatus("New reply", "info", 10_000, { behavior: statusBehavior.informational }));
+    const notice = document.querySelector<HTMLElement>('[data-testid="status-toast"]')!;
+    const event = Object.assign(new MouseEvent(type, { bubbles: true }), { pointerType: "mouse" });
+    await act(async () => notice.dispatchEvent(event));
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(document.querySelector('[data-testid="status-toast"]')).toBeNull();
+  });
+
   it("pauses for mouse hover at the primitive DOM boundary", async () => {
     await act(async () => statusContext?.showStatus("Hover information", "info", 2000, { behavior: statusBehavior.informational }));
     const notice = document.querySelector<HTMLElement>('[data-testid="status-toast"]')!;

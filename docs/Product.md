@@ -295,9 +295,25 @@ messages that mention a password, PIN, login, secret, token or key, or hold a kn
 a long run of letters and digits, stay **New chat**. When the person has a default AI credential
 of their own, the controller's model title then replaces that name once, unless someone renamed
 the chat meanwhile. Names come only from the opening message, never a later reply, so a chat whose
-earlier messages are not loaded stays **New chat** until they are. A chat this tab learns of from
-a single incoming message, or rebuilds from a saved draft, is not titled until the chat list has
-confirmed its title.
+earlier messages are not loaded stays **New chat** until they are. A chat this tab opens by its
+address, learns of from a single incoming message, or rebuilds from a saved draft, is not titled
+until the chat list has confirmed its title.
+
+**Chats** lists the space's 50 most recently active chats. An older one still opens, with its own
+name, agents and goal, from a search result, a link or a reload: the list request names it
+(`includeIds` on the controller's `GET /projects/:id/conversations`, at most 20), as it does for as
+long as that chat is on screen. When a chat is gone, or the person cannot read it, Studio says that
+it isn't available. Opened from inside its space, it leaves the chat on screen as it was. Opened by a
+link, or lost while on screen (deleted, or made private), it becomes a **New chat** in its place that
+keeps the unsent text with the options chosen for it, and stays private if it was. The words the lost
+chat never got come back too, and none of them goes out by itself: a message that was on its way or had
+failed, what waited on this device to go out there, and a queued message that was being edited return to
+the message box, or to **Next draft** beside other unsent text. No other chat takes its place or the text
+in it, and this device forgets which files and previews were open beside the lost one. An address that
+still names the lost chat does not bring it back.
+
+A chat started on another device or with a tool never takes the place of one here that holds unsent
+text: it is added beside it.
 
 ## Scoped search
 
@@ -403,6 +419,8 @@ picker through `workspaceTab=workspaces`.
 
 Open conversation tabs are remembered per space in the current browser. Reopening Studio
 without a chat link resumes the selected tab, including a preview or an unsent draft.
+The composer waits until Studio knows which chat to reopen. You can type while its messages load.
+An unsent draft in another tab stays there while the selected chat loads.
 If that chat is unavailable, the usual selection applies. Previously loaded chat
 history stays visible while refreshing, including when a refresh fails; transient failures retry
 without replacing saved messages with an empty conversation. Recent history is cached in memory
@@ -411,6 +429,11 @@ estimated serialized payload, with at most 20 pages (about 1,000 messages) retai
 The least recently visited entries are released first. The active transcript can load additional
 pages while being read; leaving it applies the inactive budget. This is a payload budget, not a
 cap on total browser memory, and histories are not persisted to disk by this cache.
+
+When hidden activity leaves too few messages to fill the first screen of a saved chat,
+Studio keeps showing the loading pill while it fetches earlier messages and positions the
+view. It shows the available messages if the request stalls for three seconds, fails, or a
+new turn starts. Loading earlier history never hides a chat that is already open.
 
 Rapid revisits reuse cached data immediately. While visible, the selected chat refreshes its
 newest page every 10 seconds. When a full page of messages has arrived, Studio reads one more
@@ -431,6 +454,10 @@ resizing the sidebar or trimming cached pages. When text wraps at a new width, S
 the same relative position within a long reply. If the message is no longer loaded, the view
 starts at the oldest available message, where earlier history can be requested. Conversations
 left at the bottom keep following new messages until the reader scrolls up.
+
+When you quit Desktop while reading a saved reply, reopening the same tab returns to
+that place if the message is still available. A reply grouped with an agent’s work uses
+the saved message ID and the offset within the turn. Desktop stores no reply text for this.
 
 ## Conversation views
 
@@ -489,6 +516,10 @@ Open reviews and runs are retained across chat and space switching for the lifet
 Studio session, scoped to the signed-in user and space. Closing an active review or run returns
 to a view in the same chat. After a reload, a review or run can reopen via its URL. The saved
 conversation layout excludes reviews and runs.
+They close with their chat when it is lost while on screen (deleted, or made private), and so do its
+diffs and the sheet in which compact screens show a review. If one of them was in front, the
+**New chat** in its place is shown; someone on another page stays there. Back, or an old link, does
+not open them again.
 
 The expanded desktop navigation is 224px wide so the team/space picker remains readable,
 with a resizable Chats/Files/Changes pane
@@ -698,7 +729,8 @@ Home separates **Unread** conversations from **Recent activity**, using flat row
 shared panel surface. Failed runs retain a warning icon and a concise failure label while
 remaining markable as read. A run someone stopped reads **Stopped**, with no check mark: the
 controller records the stop (`run.stopped`), so the chat's row never shows an earlier run's
-**Run finished** in its place. A completion, failure or stop retires the matching running entry. A failed
+**Run finished** in its place. A completion, failure or stop retires the matching running entry, and
+so does the end of a run that had nothing to tell (`run.quiet`), which has no row of its own. A failed
 run is read with its chat: its notification names the row's status but never keeps the chat under
 **Unread** once the chat itself is read, and a failed run in no chat is not listed. Nor is a read
 update about a chat Home cannot name, unless it shares that chat's row. A row from a
@@ -714,6 +746,11 @@ the chat shows them. Past rows that follow each other for different
 chats that would read exactly the same (the same name, space and last update) show as one row that
 counts the chats and opens the newest; the others stay in Chats. A row never calls an update new:
 only **Unread** lists what is unread.
+
+An unread chat's row quotes the newest thing said in it, with the face of the person or agent that
+said it, when the page has the chat. Where it does not, the row leaves the words out: a notification
+carries none, and an older reply is never quoted under a newer message's time. An agent's steps and
+a goal's or an automation's own prompts are not things said.
 
 Narrow panels initially show four unread rows with **View all**; wide panels show up to
 eight. Previews can wrap to two lines in narrow panels. When team filters are available,
@@ -814,6 +851,12 @@ status line above **Start with a tool you already use** names what will answer (
 API key" or "Using Instafy AI · uses credits") followed by **Change AI**, which reopens the AI
 step for Instafy AI and opens the AI panel for a saved connection.
 
+A person whose agents run on their own Claude Code has no AI to connect, so the card skips that step
+and reads "Using Claude Code", with **Change AI** opening that agent's settings. It offers only
+**GitHub** there: Claude Code can't set up the other tools yet, which the connect sheet says when one
+is picked elsewhere, with **Choose another AI**
+([The agent's AI](Local-Engine-Turns.md#52-the-agents-ai)).
+
 Typing or sending with no AI connected shows one sentence in the chat, "Connect AI to send this.
 Your message is kept.", with a primary **Connect AI** that opens the Add AI connection modal and,
 while Instafy AI is available, **Use Instafy AI** ("Use Instafy AI (20 a day)" when there is a daily
@@ -821,9 +864,14 @@ cap), never "free", as on the card. "Just chatting with
 teammates? Turn the assistant off." appears as a quiet caption below only when the space has
 more than one member. The draft stays in the composer. A press on an answer to Octo's question has
 no draft to keep, so there the sentence is "Connect AI to send your answer, then pick it again.",
-without that caption ([A question with buttons](Chat-Activity.md#a-question-with-buttons)).
-Switching the assistant on with no AI connected, or an expired connection, shows the same hand-off
-in the chat: no provider list is drawn there, **Connect AI** opens the modal.
+without that caption ([A question with buttons](Chat-Activity.md#a-question-with-buttons)). Any
+other button that sends something for the person (Retry, Undo, Resume on the goal bar) shows
+"Connect AI to do this, then try again." the same way (`usePressNeedsAi`).
+Switching the assistant on with no AI connected shows the same hand-off in the chat: no provider
+list is drawn there, **Connect AI** opens the modal. A connection that needs signing in again is
+named where a turn failed on it, with **Manage AI**, and nothing else opens for it. An Octo that uses
+Claude Code needs no connection, so it switches on at once
+([Local-engine turns](Local-Engine-Turns.md)).
 
 The workspace step is four lines: the AI status line, the heading **Start with a tool you
 already use**, one wrapping row of the tools that can be picked today, and the closing line
@@ -870,29 +918,43 @@ a phone; anything past the cap stays in the sheet. Should no featured tool be av
 menu shows **Browse all tools** alone under GitHub. Both open the Connect sheet: a
 **Search tools** box, a **Popular** row of bare marks (a curated list, not a measurement), and
 every first-party tool grouped by category (Chat and community, Docs and notes, Code, Finance
-and bookkeeping, and so on), with **connected** or a region such as Austria as the row's meta.
+and bookkeeping, and so on). Rows show the local installation state or a region such as Austria.
+**Installed** means the space has an enabled `SKILL.md` and any required entry point.
+Setup in chat checks account access for tools that need it. Instafy AR runs locally
+and saves GLB files. For a disabled skill, open **Manage skills** and turn it on.
+An ordinary import leaves disabled skills and their files alone. Using `--overwrite` replaces
+the entire folder, including any edits.
+For an incomplete copy, save any edits before uninstalling the skill and connecting it again.
+If the listing fails, the sheet offers a retry. If the folder contains other files but no
+instructions, move it to safety before retrying so the installation keeps your edits intact.
 Tools whose skill pack is not published yet are listed only in the sheet, where they show a
 **Soon** badge and cannot be selected; the Popular row appears only once at least two of its
 tools are available. FreeFinance is available and featured alongside Notion and GitHub.
-Typing filters the rows by name, keyword, category or region and hides the Popular row; when
-nothing matches, the sheet shows an empty result without widening the search to external
-catalogs. **Import custom skill** lives in the sheet's footer. Choosing a skill opens the confirm stage, which says which skill is added
+Typing filters the rows by name, keyword, category or region and hides the Popular row.
+Matching packs reported by the space's machine also appear under **Included with Instafy**.
+Ask for those skills in chat. Search uses the pack name, title and summary and stays local.
+**Import custom skill** lives in the sheet's footer. Choosing a skill opens the confirm stage, which says which skill is added
 and from which repo, what its setup will ask for, and where the files land
 (`.agents/skills/<skill>`), with **Back** when it was reached from the list; **Connect** then
 sends one line, `/skills import <source> --name <skill> --start`, into the current chat as a
-new turn (queued behind an active reply when there is one). Nothing is sent by a chip, a menu
+new turn (queued behind an active reply when there is one). If the controller neither starts
+nor queues it, the sheet stays open and reports the failure. Nothing is sent by a chip, a menu
 row, a search, a Popular mark or a category row: **Connect** is the only sending control.
 GitHub is reached through its chip on the card, through **Import GitHub repo** in the menu and
 through the GitHub row in the sheet, all of which lead to the same repo import and device
-login; it installs no skill, so it never shows as connected. **Import custom skill** opens a dialog for any GitHub repo
+login. It installs no skill and never shows an Installed badge. **Import custom skill** opens a dialog for any GitHub repo
 or skill folder link, a `SKILL.md` link, or a workspace path, whose **Add and start** sends
-`/skills import <source> --start` the same way. The runtime
-copies every folder in the
+`/skills import <source> --start` the same way. If GitHub cannot deliver a folder, the
+import fails before installation. Retry with the folder link so the skill gets its companion
+files. An explicit link to `SKILL.md` can still import the instructions alone.
+The runtime copies every folder in the
 source that contains a `SKILL.md` into `.agents/skills/`, reports what it wrote in one
 message, and then continues the same turn by following each skill's `## Getting started`
 section: questions are asked in chat, secrets are requested by name through the secrets card
-and never pasted into the conversation, dependencies are installed inside the skill folder,
-and schedules are created through the normal automation flow. When a skill declares the
+and never pasted into the conversation, and schedules use the normal automation flow.
+Setup skips a separate install when a skill says its command manages dependencies on first
+use. Otherwise it installs declared npm dependencies inside the skill folder before running
+a companion script. A plain import only copies the skill. When a skill declares the
 address where the person signs in to the provider, the setup also offers once, beside the
 secret cards, the **Open browser and continue** card: pressing it opens Instafy's browser for
 that address, and the agent goes there and walks to the screen that lists the value. Studio
@@ -941,7 +1003,8 @@ automation verbs that carry those declarations out. There is no marketplace, no 
 registry, and no remote code loading beyond files written into the workspace.
 
 The **Skills** page manages the same `.agents/skills` files used by Connect. Installed
-skills are its sole list, with enable/disable, file inspection and explicit custom import.
+skills have enable/disable, file inspection and explicit custom import. The page also lists
+included packs and their versions when the machine reports them.
 Its primary **Connect a tool** action opens the existing chat's Connect sheet, with no
 message sent until the user confirms. The Skills page and Connect sheet do not fetch or
 advertise external skill catalogs: repository discovery does not establish compatibility
@@ -993,6 +1056,18 @@ that overlay without moving the input. The existing Edit, Send now, Remove and d
 reorder controls remain available. These are pending messages, not sent transcript bubbles.
 Each queued send has its own ID so repeating a prompt counts as a separate request even
 when Studio has to check whether the controller saved it.
+A message the controller could not queue waits on this device instead, for the person who wrote
+it and in its own chat, wherever they go meanwhile. It goes out when that chat is open, no agent is
+at work there and its message box is empty. It leaves the queue only once the controller has it.
+While the controller is away, no AI is connected or no credits are left, Studio tries again by
+itself, at most 30 seconds apart, and soon after that has changed. A message waits for
+**Send now** if the controller refused it, Studio can't send it as it is, or its question about
+inviting someone was closed. The reason shows beside it, and it holds up no other message.
+If Instafy AI refuses a message because the prompt allowance ran out, it and those behind it
+stay queued until you choose **Send now**. The queue shows when more prompts are due. If the
+time or availability is unknown, **Check again**
+refreshes the status without sending anything. Once the controller confirms availability,
+**Send now** appears. Returning to chat and saving an edit both leave the message queued.
 Stashed drafts remain a separate, private collection.
 Escape closes the queue or stash overlay and returns focus to its trigger, unless focus has
 already moved elsewhere, for example into the composer to keep typing.
@@ -1000,7 +1075,8 @@ already moved elsewhere, for example into the composer to keep typing.
 Editing a queued message requires an empty composer without image attachments; an existing
 draft must be stashed or cleared first. Save and Cancel restore the message's original place
 among the remaining queue entries. While editing, the main composer action and desktop Enter
-save the queue edit; only the explicit **Send now** action dispatches it immediately.
+save the queue edit; only the explicit **Send now** action dispatches it immediately. If it
+can't go out yet, the message returns to its place in the queue with its new words.
 The controller restores server entries atomically using
 their original ID and position, so an edited message cannot briefly dispatch from the tail.
 If restoration fails, the edit remains available for retry rather than creating a second entry.

@@ -13,6 +13,7 @@ import {
   conversationsReducer,
   createInitialConversation,
   createInitialState,
+  type ConversationState,
   type ConversationsAction,
   type ConversationsState,
 } from "../conversationState";
@@ -717,6 +718,297 @@ describe("conversation routing during controller attachment", () => {
       conversation: expect.objectContaining({ controllerId: CONTROLLER_ID, toolSource: null }) });
     expect(dispatch).toHaveBeenCalledWith({ type: "SELECT", id: CONTROLLER_ID });
     expect(dispatch).not.toHaveBeenCalledWith({ type: "SELECT", id: toolThreadId });
+  });
+
+  // A new space, live, Dec 25: a draft typed into its first chat, then an
+  // automation made. 30 s later the chat was the automation's private thread.
+  it.each<[string, Pick<ControllerProjectConversation, "threadKind" | "parentConversationId">, Record<string, unknown>]>([
+    ["an automation's thread", { threadKind: "automation" }, { title: "Weekly digest", automationId: "a" }],
+    ["an agent's thread", { threadKind: "delegated", parentConversationId: "77777777-6666-4555-8444-333333333333" }, { title: "Check the links" }],
+    ["a tool's own thread", {}, { title: "Site work: orders", source: "example-tool" }],
+  ])("keeps the blank chat, and the draft in it, when the list brings %s", async (_name, thread, metadata) => {
+    const initial = buildState();
+    initial.conversations[0].draft = "Plan the launch page";
+    let state = initial;
+    const updateMetadata = vi.fn();
+    const dispatch = (action: ConversationsAction) => { state = conversationsReducer(state, action); };
+    await act(async () => root.render(<ControllerSyncHarness state={initial} dispatch={dispatch} updateMetadata={updateMetadata}
+      fetchProjectConversations={async () => [{ ...buildRemoteConversation(metadata), ...thread }]} />));
+
+    expect(state.activeId).toBe(LOCAL_ID);
+    expect(state.conversations.map(({ localId, controllerId, title, draft, threadKind }) => ({ localId, controllerId, title, draft, threadKind }))).toEqual([
+      { localId: LOCAL_ID, controllerId: null, title: "New chat", draft: "Plan the launch page", threadKind: null },
+      { localId: CONTROLLER_ID, controllerId: CONTROLLER_ID, title: metadata.title, draft: "", threadKind: thread.threadKind ?? null },
+    ]);
+    // Nor is the thread told that it goes by the blank chat's ID.
+    expect(updateMetadata).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the person's newest chat, not a newer automation's thread", true],
+    ["the blank chat when the space has only an automation's thread", false],
+  ])("lands in %s", async (_name, hasChat) => {
+    const threadId = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+    let state = buildState();
+    const initial = state;
+    const dispatch = (action: ConversationsAction) => { state = conversationsReducer(state, action); };
+    await act(async () => root.render(<ControllerSyncHarness state={initial} dispatch={dispatch}
+      fetchProjectConversations={async () => [
+        { ...buildRemoteConversation({ title: "Weekly digest", automationId: "a" }), id: threadId, threadKind: "automation",
+          createdAt: "2026-07-14T20:00:00.000Z" },
+        ...(hasChat ? [buildRemoteConversation({ localId: "launch", title: "Launch page" })] : []),
+      ]} />));
+    expect(state.activeId).toBe(hasChat ? "launch" : LOCAL_ID);
+    expect(state.conversations.map((chat) => chat.title)).toEqual(hasChat ? ["Weekly digest", "Launch page"] : ["New chat", "Weekly digest"]);
+  });
+
+  // Run now on an automation made seconds ago: the first the page hears of its
+  // thread is the message that the run sends there.
+  it("gives an automation's first run a chat of its own, named and marked at once", async () => {
+    const initial = buildState();
+    let state = initial;
+    const dispatch = (action: ConversationsAction) => { state = conversationsReducer(state, action); };
+    await act(async () => root.render(<PendingCreationHarness state={initial} dispatch={dispatch} messages={[{
+      id: "77777777-6666-4555-8444-333333333333", conversationId: CONTROLLER_ID, projectId: PROJECT_ID, sessionId: null,
+      createdBy: USER_ID, promptId: null, runId: null, role: "user", content: "Write one line about the week.",
+      metadata: { conversation_metadata: { title: "Weekly digest", visibility: "private", automationId: "a" } },
+      createdAt: "2026-07-13T20:00:00.000Z",
+    }]} />));
+
+    expect(state.activeId).toBe(LOCAL_ID);
+    expect(state.conversations).toHaveLength(2);
+    expect(state.conversations[0]).toMatchObject({ localId: LOCAL_ID, controllerId: null, title: "New chat", messages: [] });
+    expect(state.conversations[1]).toMatchObject({ controllerId: CONTROLLER_ID, title: "Weekly digest", visibility: "private",
+      threadKind: "automation", remoteSummaryPending: true, messages: [expect.objectContaining({ content: "Write one line about the week." })] });
+  });
+
+  /** A chat of theirs, and the one left in place of a private chat that the controller said is gone, or not theirs to read. */
+  const leftByARefusal = (left: Partial<ConversationState>, active: boolean, otherControllerId: string | null = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff") => {
+    const mine = createInitialConversation({ localId: LOCAL_ID, controllerId: "cccccccc-dddd-4eee-8fff-aaaaaaaaaaaa" });
+    const state = conversationsReducer(
+      { ...buildState(), activeId: active ? LOCAL_ID : "other", conversations: [{ ...mine, visibility: "private" },
+        { ...createInitialConversation({ localId: "other", controllerId: otherControllerId }), draft: "For later" }] },
+      { type: "SET_CONTROLLER", id: LOCAL_ID, controllerId: null },
+    );
+    return { ...state, conversations: [{ ...state.conversations[0], ...left }, state.conversations[1]] };
+  };
+
+  it.each([
+    ["on screen", true, undefined],
+    ["on screen, beside another one not sent yet", true, null],
+    ["in the background", false, undefined],
+  ])("keeps what the person wrote in a chat they lost out of one they start elsewhere (%s)", async (_where, active, other) => {
+    const initial = leftByARefusal({ draft: "Between us" }, active, other);
+    let state: ConversationsState = initial;
+    const dispatch = (action: ConversationsAction) => { state = conversationsReducer(state, action); };
+    await act(async () => root.render(<PendingCreationHarness state={initial} dispatch={dispatch}
+      creation={buildConversationCreated({ title: "New chat", localId: "made-on-the-phone" })} />));
+
+    expect(state.conversations.slice(0, 2)).toEqual(initial.conversations);
+    expect(state.conversations.slice(2)).toEqual([expect.objectContaining(
+      { localId: "made-on-the-phone", controllerId: CONTROLLER_ID, visibility: "public", draft: "" })]);
+  });
+
+  const sent: ConversationState["messages"][number] = { id: "sent-just-now", role: "user", authorId: USER_ID, content: "Thanks!",
+    timestamp: 1, files: null, messageType: "user", metadata: null };
+  it.each<[string, Partial<ConversationState>, boolean, Partial<ControllerConversationMessage>]>([
+    ["any message, while it is empty", {}, true, { role: "assistant", content: "The menu is set." }],
+    ["the same words, while its own are on their way", { messages: [sent] }, true, { content: "Thanks!" }],
+    ["the same words, in the background", { messages: [sent] }, false, { content: "Thanks!" }],
+    ["one that names the local ID it kept", { draft: "Between us" }, true, { metadata: { conversation_metadata: { localId: LOCAL_ID } } }],
+  ])("gives the chat left in place of a lost one no message of another chat: %s", async (_case, left, active, message) => {
+    const initial = leftByARefusal(left, active);
+    let state: ConversationsState = initial;
+    const dispatch = (action: ConversationsAction) => { state = conversationsReducer(state, action); };
+    await act(async () => root.render(<PendingCreationHarness state={initial} dispatch={dispatch} messages={[{
+      id: "77777777-6666-4555-8444-333333333333", conversationId: CONTROLLER_ID, projectId: PROJECT_ID, sessionId: null,
+      createdBy: "someone-else", promptId: null, runId: null, role: "user", content: "The menu is set.", metadata: null,
+      createdAt: "2026-07-13T20:00:00.000Z", ...message,
+    }]} />));
+
+    expect(state.conversations.slice(0, 2)).toEqual(initial.conversations);
+    expect(state.conversations.slice(2)).toEqual([expect.objectContaining({ controllerId: CONTROLLER_ID, remoteSummaryPending: true,
+      messages: [expect.objectContaining({ content: message.content ?? "The menu is set." })] })]);
+  });
+
+  it.each([true, false])("keeps both drafts when a public chat reuses a private chat's local ID (active: %s)", async (active) => {
+    const initial = leftByARefusal({ draft: "Between us" }, active, null);
+    let state: ConversationsState = initial;
+    const dispatch = (action: ConversationsAction) => { state = conversationsReducer(state, action); };
+    await act(async () => root.render(<PendingCreationHarness state={initial} dispatch={dispatch}
+      creation={buildConversationCreated({ title: "New chat", localId: LOCAL_ID, visibility: "public" })} />));
+
+    expect(state.conversations.slice(0, 2)).toEqual(initial.conversations);
+    expect(state.conversations[2]).toMatchObject({ controllerId: CONTROLLER_ID, visibility: "public", draft: "" });
+    expect(state.conversations[2].localId).not.toBe(LOCAL_ID);
+  });
+
+  it("links the chat left in place of a lost one to the chat that is made for its first message", async () => {
+    const initial = leftByARefusal({ messages: [sent] }, true);
+    let state: ConversationsState = initial;
+    const dispatch = (action: ConversationsAction) => { state = conversationsReducer(state, action); };
+    await act(async () => root.render(<PendingCreationHarness state={initial} dispatch={dispatch}
+      creation={buildConversationCreated({ title: "New chat", localId: LOCAL_ID, visibility: "private" })} />));
+
+    expect(state.conversations).toEqual([expect.objectContaining(
+      { localId: LOCAL_ID, controllerId: CONTROLLER_ID, visibility: "private", unavailableControllerId: undefined, messages: [sent] }), initial.conversations[1]]);
+  });
+
+  it("shows a lost chat in its place again when a message of it arrives and nothing was written there", async () => {
+    const initial = leftByARefusal({}, true);
+    const conversationId = initial.conversations[0].unavailableControllerId!;
+    let state: ConversationsState = initial;
+    const dispatch = (action: ConversationsAction) => { state = conversationsReducer(state, action); };
+    await act(async () => root.render(<PendingCreationHarness state={initial} dispatch={dispatch} messages={[{
+      id: "77777777-6666-4555-8444-333333333333", conversationId, projectId: PROJECT_ID, sessionId: null,
+      createdBy: "someone-else", promptId: null, runId: null, role: "user", content: "The menu is set.", metadata: null,
+      createdAt: "2026-07-13T20:00:00.000Z",
+    }]} />));
+
+    expect(state.conversations).toEqual([expect.objectContaining({ localId: LOCAL_ID, controllerId: conversationId,
+      unavailableControllerId: undefined, messages: [expect.objectContaining({ content: "The menu is set." })] }), initial.conversations[1]]);
+  });
+
+  /** What the page holds once live events have come in, all of them in one piece. */
+  const afterEvents = async (
+    initial: ConversationsState,
+    events: { creation?: ControllerConversationCreated; messages?: Partial<ControllerConversationMessage>[] },
+  ) => {
+    let state = initial;
+    const dispatch = (action: ConversationsAction) => { state = conversationsReducer(state, action); };
+    await act(async () => root.render(<PendingCreationHarness state={initial} dispatch={dispatch} creation={events.creation}
+      messages={events.messages?.map((message, index) => ({
+        id: `77777777-6666-4555-8444-33333333333${index}`, conversationId: CONTROLLER_ID, projectId: PROJECT_ID, sessionId: null,
+        createdBy: USER_ID, promptId: null, runId: null, role: "user", content: "Milk", metadata: null,
+        createdAt: "2026-07-13T20:00:01.000Z", ...message,
+      }))} />));
+    return state;
+  };
+
+  /** A new chat that is not sent yet, private unless said otherwise, and a chat of theirs beside it. */
+  const besideAnUnsentChat = (unsent: Partial<ConversationState>, active = true): ConversationsState => ({
+    ...buildState(), activeId: active ? LOCAL_ID : "other",
+    conversations: [
+      { ...createInitialConversation({ localId: LOCAL_ID }), visibility: "private", ...unsent },
+      { ...createInitialConversation({ localId: "other", controllerId: "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff" }), title: "Invoices" },
+    ],
+  });
+  const shoppingList = { title: "Shopping list", visibility: "public" };
+
+  // Dec 25: private words typed on the computer stood in the message box of the
+  // public chat that the person had just started on the phone.
+  it.each([
+    ["on screen", { draft: "Between us" }, true, { localId: "made-on-the-phone" }],
+    ["in the background", { draft: "Between us" }, false, { localId: "made-on-the-phone" }],
+    ["still blank", {}, true, { localId: "made-on-the-phone" }],
+    ["on its way", { messages: [sent] }, false, { localId: "made-on-the-phone" }],
+    ["on screen, next to one a tool made", { draft: "Between us" }, true, {}],
+    ["in the background, next to one a tool made", { nextDraft: "Between us" }, false, {}],
+    ["on its way, next to one a tool made", { messages: [sent] }, true, {}],
+  ])("leaves an unsent chat alone when the person starts another one elsewhere: %s", async (_case, unsent, active, metadata) => {
+    const initial = besideAnUnsentChat(unsent, active);
+    const state = await afterEvents(initial, { creation: buildConversationCreated({ ...shoppingList, ...metadata }) });
+
+    expect(state.activeId).toBe(initial.activeId);
+    expect(state.conversations.slice(0, 2)).toEqual(initial.conversations);
+    expect(state.conversations.slice(2)).toEqual([expect.objectContaining({
+      ...metadata, controllerId: CONTROLLER_ID, title: "Shopping list", visibility: "public", draft: "", messages: [] })]);
+  });
+
+  it.each([["on screen", LOCAL_ID], ["in the background", "other"]])("still finds the chat the page has just started, %s, beside another unsent one", async (_where, activeId) => {
+    const unsent = { ...createInitialConversation({ localId: "unsent" }), visibility: "private" as const, draft: "Between us" };
+    const initial = besideAnUnsentChat({ visibility: "public", messages: [sent] });
+    const state = await afterEvents({ ...initial, activeId, conversations: [unsent, ...initial.conversations] }, {
+      creation: buildConversationCreated({ ...shoppingList, localId: LOCAL_ID }),
+    });
+    expect(state.conversations).toEqual([unsent,
+      { ...initial.conversations[0], controllerId: CONTROLLER_ID, title: "Shopping list" }, initial.conversations[1]]);
+  });
+
+  // Both live events can arrive before the page has drawn either.
+  it.each<[string, Partial<ConversationState>, string]>([
+    ["elsewhere, beside a blank one", {}, "made-on-the-phone"],
+    ["elsewhere, beside an unsent one", { draft: "Between us" }, "made-on-the-phone"],
+    ["here", { visibility: "public", messages: [sent] }, LOCAL_ID],
+  ])("holds a chat once when it comes together with its first message: started %s", async (_where, unsent, localId) => {
+    const initial = besideAnUnsentChat(unsent);
+    const state = await afterEvents(initial, {
+      creation: buildConversationCreated({ ...shoppingList, localId }),
+      messages: [{ role: "assistant", content: "Anything else?" }],
+    });
+    const started = localId === LOCAL_ID;
+    expect(state.conversations.filter((chat) => chat.controllerId === CONTROLLER_ID)).toEqual([expect.objectContaining({
+      localId, title: "Shopping list", visibility: "public",
+      messages: [...(started ? [sent] : []), expect.objectContaining({ content: "Anything else?" })] })]);
+    expect(state.conversations).toHaveLength(started ? 2 : 3);
+    if (!started) expect(state.conversations.slice(0, 2)).toEqual(initial.conversations);
+  });
+
+  it.each([
+    ["on screen", true], ["in the background", false],
+  ])("links a first message on its way to the chat with the same words only if they are this person's (%s)", async (_where, active) => {
+    const initial = besideAnUnsentChat({ messages: [sent] }, active);
+    const theirs = await afterEvents(initial, { messages: [{ createdBy: "someone-else", content: "Thanks!" }] });
+    expect(theirs.conversations.slice(0, 2)).toEqual(initial.conversations);
+    expect(theirs.conversations.slice(2)).toEqual([expect.objectContaining({ controllerId: CONTROLLER_ID })]);
+
+    await act(async () => root.render(null));
+    const own = await afterEvents(initial, { messages: [{ createdBy: USER_ID, content: "Thanks!" }] });
+    expect(own.conversations).toEqual([expect.objectContaining({ localId: LOCAL_ID, controllerId: CONTROLLER_ID }), initial.conversations[1]]);
+  });
+
+  /** What the page holds once the chat list has come in. */
+  const afterList = async (initial: ConversationsState, metadata: Record<string, unknown>) => {
+    let state = initial;
+    const dispatch = (action: ConversationsAction) => { state = conversationsReducer(state, action); };
+    await act(async () => root.render(<ControllerSyncHarness state={initial} dispatch={dispatch}
+      fetchProjectConversations={async () => [buildRemoteConversation(metadata)]} />));
+    return state;
+  };
+
+  it.each<[string, Partial<ConversationState>]>([
+    ["its first message is on its way", { messages: [sent] }],
+    ["its first run has started", { messages: [sent], pendingRunIds: ["run-1"], awaitingLeaseRunIds: ["run-1"] }],
+  ])("finds a chat the page has just started when the chat list is the first to name it, while %s", async (_case, started) => {
+    const initial = besideAnUnsentChat({ visibility: "public", ...started });
+    const state = await afterList(initial, { ...shoppingList, localId: LOCAL_ID });
+    expect(state.conversations).toEqual([
+      expect.objectContaining({ ...started, localId: LOCAL_ID, controllerId: CONTROLLER_ID, title: "Shopping list" }),
+      initial.conversations[1],
+    ]);
+  });
+
+  it.each<[string, Partial<ConversationState>, number]>([
+    ["back in its place when nothing was sent from there", { draft: "Between us" }, 2],
+    ["beside its place while a message sent from there is on its way", { messages: [sent] }, 3],
+  ])("puts a lost chat that the chat list has again %s", async (_case, left, chats) => {
+    const initial = leftByARefusal({ unavailableControllerId: CONTROLLER_ID, ...left }, true);
+    const state = await afterList(initial, { localId: LOCAL_ID, visibility: "private" });
+    expect(state.conversations).toHaveLength(chats);
+    expect(state.conversations[0]).toMatchObject({ localId: LOCAL_ID, controllerId: chats === 2 ? CONTROLLER_ID : null, ...left });
+    expect(state.conversations.filter((chat) => chat.controllerId === CONTROLLER_ID)).toHaveLength(1);
+  });
+
+  it.each<[string, Partial<ConversationState>, Record<string, unknown>, boolean]>([
+    ["on screen", { draft: "For the team" }, {}, true],
+    ["of the same name, in the background", { draft: "For the team" }, { title: "New chat" }, false],
+    ["the only one", { nextDraft: "For the team" }, { title: "Shopping list" }, false],
+    ["private and still blank", { visibility: "private" }, {}, true],
+    ["left in place of a lost one", { unavailableControllerId: "cccccccc-dddd-4eee-8fff-aaaaaaaaaaaa" }, {}, true],
+  ])("leaves an unsent chat alone when the chat list brings one that a tool made: %s", async (_case, unsent, metadata, active) => {
+    const initial = besideAnUnsentChat({ visibility: "public", ...unsent }, active);
+    const state = await afterList(initial, metadata);
+    expect(state.conversations.slice(0, 2)).toEqual([initial.conversations[0], expect.objectContaining({ localId: "other" })]);
+    expect(state.conversations.slice(2)).toEqual([expect.objectContaining({ controllerId: CONTROLLER_ID, draft: "" })]);
+  });
+
+  it("keeps the blank chat when a tool of the person's own starts a thread live", async () => {
+    const dispatch = vi.fn<(action: ConversationsAction) => void>();
+    await act(async () => root.render(<PendingCreationHarness state={buildState()} dispatch={dispatch}
+      creation={buildConversationCreated({ title: "Site work: orders", source: "example-tool" })} />));
+    expect(dispatch.mock.calls.map(([action]) => action.type)).not.toContain("SET_CONTROLLER");
+    expect(dispatch).toHaveBeenCalledWith({ type: "CREATE", select: false,
+      conversation: expect.objectContaining({ controllerId: CONTROLLER_ID, toolSource: "example-tool" }) });
   });
 
   it("marks a tool's work thread created live", async () => {

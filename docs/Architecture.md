@@ -179,8 +179,11 @@ in the row of the browser turn it went on from, which is its row too. A turn who
 ended its run on the approval lane shows no draft, since the runtime replaces its reply. A draft
 whose turn shows no row yet is a row of its own.
 
-The runtime coalesces snapshots at 200 ms and caps their display text at 128 KiB. These are
-presentation limits: they do not limit model execution or truncate the durable final reply.
+The runtime sends the first snapshot immediately. It can send the next two after 16 ms and
+32 ms respectively, then at most once every 200 ms. Each send takes the newest text available,
+so a fast reply can grow beyond its first few characters before the final message arrives.
+The controller counts those two early updates per job, then requires at least 100 ms between
+publications. The 128 KiB draft cap does not truncate the durable final reply.
 The controller rechecks the runtime scope/generation and exact active job lease attempt on every
 request, then checks lease expiry against the database clock after locking the job. It publishes
 while holding that lock to order drafts before completion or cancellation. Old controllers that
@@ -206,13 +209,36 @@ explicit start or resume is admitted only against the saved goal snapshot; a
 delayed dispatch cannot overwrite a newer edit or pause. A failed initial dispatch shows an error without changing
 the saved goal or creating a continuation; retry or resume remains explicit.
 
-The controller binds a user turn to a private goal revision. User edits, new user
-turns and Stop invalidate older continuations; Stop pauses the goal even between
-jobs. Runtime goal updates require the source job's authenticated owner and exact
-revision. Only a fresh user turn may reactivate an inactive goal through a goal
-update; automatic continuations cannot resume themselves. Workers cannot change
-the parent goal. Verified automatic retries and browser hand-backs do not count
-as new user input. A final team checkpoint can
+Studio carries out a `/goal` command at once, also while an agent works. The send
+queue and a steer only pass words on, so a command never goes into either. A
+command that starts a turn (a new goal, `edit`, `resume`) needs an agent with its
+AI and a machine, and takes no images. Its turn waits in the controller's send
+queue while that agent has another one, and the queue shows the command, not what
+the agent is told. Every other command changes only what is saved, so it needs
+none of these.
+
+A goal goes to whom an ordinary message would reach: the agents the command
+names, else the one the person is talking to, else the chat's own. The page
+remembers whom they are talking to. When it is new to a chat of their own it reads
+that from their latest message or run there (`agentTalkedTo`). The turn names
+them (`agentSelection`), and the goal's next steps stay with the agent that
+finished it. A plain `/goal resume`, which the goal bar sends, goes to the agent
+of the goal's latest turn (`latestGoalAgentHandle`). What a blocked or canceled
+goal said of its end is told to the turn that sets it going and cleared from the
+goal, so later steps don't take it for progress.
+
+The controller binds a user turn to a private goal revision. User edits, new
+user turns and Stop invalidate older continuations; Stop pauses the goal even
+between jobs. Runtime goal updates require the source job's authenticated owner
+and exact revision. Only a fresh user turn may reactivate an inactive goal
+through a goal update; automatic continuations cannot resume themselves. Workers
+cannot change the parent goal. A message for the people in the chat is no user
+turn here: it only asks its sender's agents whether to join in ([Group
+conversation participation](Group-Conversation-Participation.md)). It leaves the
+revision alone, and they aren't told of the goal. An agent that joins in and
+updates the goal takes it over for its person with that update, unless the
+revision has changed since the agent was asked. Verified automatic retries and
+browser hand-backs do not count as new user input. A final team checkpoint can
 inherit its planning job's binding; a planning receipt cannot continue the goal
 before that checkpoint. A team without an early checkpoint also holds the goal's
 next turn from the moment its workers end until its final checkpoint is queued,
@@ -225,14 +251,22 @@ question holds it until it is handed back to its worker or expires. If the final
 lead is refused, or a lost checkpoint is given up, while the planning job still
 holds the goal, the goal is blocked with the reason.
 
+A goal's turn that waits in the send queue for a busy agent goes with its goal.
+Once the goal is paused, cleared, set anew or stopped, the turn leaves its
+person's queue. One that was already on its way out is refused (`goal_changed`)
+and leaves the same way, not as a failed message. Taking the turn out of the
+queue pauses the goal, unless another turn works on it by then.
+
 A successful goal turn records one durable wakeup in
 `conversation_goal_continuations`, in the completion transaction. Completion
 normally wakes it immediately; a staggered 30-second sweep recovers interrupted
-work. Claims expire after five minutes. Ordinary dispatch rechecks conversation
-and project access, credits, current goal revision, pending user questions and
-queued work. It commits the successor and wakeup result together. Stable message
-IDs and claim tokens prevent replayed callbacks or controller restarts from
-creating duplicate turns. No controller pool connection is held across dispatch.
+work. A step that finds the chat busy runs once the turn it waited for
+completes, or with the sweep. Claims expire after five minutes. Ordinary
+dispatch rechecks conversation and project access, credits, current goal
+revision, pending user questions and queued work. It commits the successor and
+wakeup result together. Stable message IDs and claim tokens prevent replayed
+callbacks or controller restarts from creating duplicate turns. No controller
+pool connection is held across dispatch.
 
 A continuation retains the source's write scope, tool limits and runtime
 configuration, and selects its agent profile through normal dispatch. Current
@@ -241,6 +275,15 @@ one-turn approvals or the previous turn's mandatory edit/tool observations.
 Routing determines what evidence the next step needs. Browser-control goals require an explicit resume from the
 browser so the current page and permissions can be selected. Device grants retain
 their existing rule that only the person's own input starts a turn.
+
+A continuation is stored as a message in the name of the goal's owner, and its
+text is all the agent is told. Nobody said it, so Studio shows one quiet line in
+its place, "Continuing the goal: <objective>" (`automaticGoalStepLine`), which
+names nobody. The message carries that line as its `displayContent`, for what
+quotes it elsewhere: the record of an Undo, a saved version's name. Message
+search never finds one, and it is never unread. There is no Retry under a
+stopped one, since Stop paused the goal and the goal bar resumes it. Try again
+under a failed one sends `/goal resume`.
 
 Stopping policy remains deliberately simple: an explicit terminal goal update,
 a failed or canceled run, the existing 100-continuation limit, or repeated final
@@ -481,7 +524,11 @@ The controller is authoritative for explicit composer delivery intent:
 
 - A **queue** intent resolves the target agent lane on the server, persists an idempotent entry,
   and attempts a drain immediately. Busy lanes retain FIFO ordering; an idle lane must not leave
-  the entry stranded.
+  the entry stranded. **Send now** claims the entry and dispatches it in a task of its own, so a page
+  that closes meanwhile does not stop it. A claim left unfinished, as by a controller that stopped
+  midway, ends after ten minutes: the message goes back in the queue, and out by itself.
+  A message Studio cannot hand over waits in the browser's storage, by person and chat. Each try to
+  send it from there carries the same client message id, so the controller stores it once.
 - A **steer** intent is bound to one expected active job. The controller persists an ordered job
   input and the owning runtime acknowledges it only after submitting the input to that same active
   model turn. Steering never aliases to conversation-wide cancellation. Only the person whose
@@ -489,8 +536,9 @@ The controller is authoritative for explicit composer delivery intent:
   (`browser_turn_steer_forbidden` for anyone else); see
   [Shared-Browser-Authorization.md](Shared-Browser-Authorization.md#steering-an-active-browser-turn).
 - A **stash** is owner-private draft state. It is not conversation history and cannot enter the
-  job or send-queue state machines. Per-owner/conversation row and serialized-byte quotas bound
-  both storage and list responses.
+  job or send-queue state machines. It keeps whom it was written to, and goes to them unless its
+  words name someone by the time it is sent. Per-owner/conversation row and serialized-byte quotas
+  bound both storage and list responses.
 
 Client-generated send and stash IDs make retries idempotent. Target lane identity, active-job
 checks, queue ownership, and stash ownership are controller decisions; browser-supplied handles
@@ -565,10 +613,10 @@ Runtimes can be provisioned with different runtime-agent container images (for e
   of its newest own launch; a tenant lease is never read.
 - A `/runtime/ensure` that names its runtime and no `runtimeFlavor` keeps the
   webdev image and the browser settings of the runtime's newest own launch in
-  the same way, with its own settings on top. The Studio sends such requests
-  for Start in Machines, when a person types and before it sends a message;
-  all three send the size chosen for the space, and a request that reuses a
-  live lease keeps that lease's size. If a runtime launched with the webdev
+  the same way, with its own settings on top. Studio requests the size chosen
+  for the space when someone presses Start in Machines or sends a message that
+  needs the machine. Editing a draft leaves a paused machine asleep. A request
+  that reuses a live lease keeps that lease's size. If a runtime launched with the webdev
   image is up or starting by then, the request gets that launch as it is.
 - Custom and self-hosted providers retain their explicit metadata. A
   self-hosted runtime is started outside Instafy, so no allocator reads its

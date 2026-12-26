@@ -372,7 +372,20 @@ describe("AiCredentialsStatusBubble", () => {
     expect(usedUpLine()).toBeNull();
   });
 
-  it("says what became of a pressed answer, which is kept nowhere but on its button", async () => {
+  it.each([
+    {
+      gateFor: "answer" as const,
+      missing: "Connect AI to send your answer, then pick it again.",
+      usedUp: "You've used today's Instafy AI messages. Your answer wasn't sent.",
+      now: "Connect your own AI to send it now.",
+    },
+    {
+      gateFor: "press" as const,
+      missing: "Connect AI to do this, then try again.",
+      usedUp: "You've used today's Instafy AI messages. Nothing was sent.",
+      now: "Connect your own AI to do it now.",
+    },
+  ])("says what became of a pressed button, which keeps no message ($gateFor)", async ({ gateFor, missing, usedUp, now }) => {
     const render = async (managedAi: Parameters<typeof AiCredentialsStatusBubble>[0]["managedAi"]) => {
       await act(async () => {
         root.render(
@@ -382,7 +395,7 @@ describe("AiCredentialsStatusBubble", () => {
             isBusy={false}
             managedAi={managedAi}
             hasTeammates
-            forAnswer
+            gateFor={gateFor}
             onChatWithoutAi={() => undefined}
             onConnectAi={() => undefined}
           />,
@@ -393,13 +406,14 @@ describe("AiCredentialsStatusBubble", () => {
       Array.from(container.querySelectorAll<HTMLButtonElement>("button")).map((button) => button.textContent);
 
     await render(null);
-    expect(container.textContent).toContain("Connect AI to send your answer, then pick it again.");
+    expect(container.textContent).toContain(missing);
     expect(container.textContent).not.toContain("Your message is kept.");
-    // The answer is for the assistant: no "just chatting with teammates".
+    // It is for the assistant: no "just chatting with teammates".
     expect(buttons()).toEqual(["Connect AI"]);
 
     await render({ ...managedAiFixture({ remainingPrompts: 0 }), available: false, dailyPromptsUsed: 20 });
-    expect(container.textContent).toContain("You've used today's Instafy AI messages. Your answer wasn't sent.");
+    expect(container.textContent).toContain(usedUp);
+    expect(container.textContent).toContain(now);
     expect(container.textContent).not.toContain("Your message is kept.");
     expect(buttons()).toEqual(["Connect your own AI"]);
   });

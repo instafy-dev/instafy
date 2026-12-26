@@ -79,6 +79,19 @@ export function isHiddenByPresentation(message: ChatMessage): boolean {
   return isRecord(nestedPresentation) && nestedPresentation.hidden === true;
 }
 
+/**
+ * The line that ends an automation's run with nothing to report
+ * (runtime-controller `end_quiet_run_with`). It is hidden by presentation, so
+ * it is never unread, a preview or found by search, but the run's own thread
+ * shows it, as the end of the turn (docs/Automations.md).
+ */
+export function isNothingToReportLine(message: ChatMessage): boolean {
+  return (
+    message.role === "assistant" &&
+    extractMessageDetails(isRecord(message.metadata) ? message.metadata : null)?.kind === "nothing_to_report"
+  );
+}
+
 /** Where a runtime places a status note of the turn that belongs under its reply. */
 export const REPLY_NOTE_PLACEMENT = "reply_note";
 

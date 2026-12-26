@@ -7,14 +7,6 @@ import { ChatGettingStartedCard } from "../ChatGettingStartedCard";
 import { CARD_TOOL_CONNECTORS } from "../connectors";
 import type { GettingStartedManagedAiOffer } from "../gettingStartedAiChoices";
 
-vi.mock("../../../../sdk/instafy", () => ({
-  controllerClient: {
-    projects: {
-      deriveGithubImportTargetPath: (value: string) => `repos/${value.replaceAll("/", "-")}`,
-    },
-  },
-}));
-
 type GettingStartedCardProps = ComponentProps<typeof ChatGettingStartedCard>;
 
 const EM_DASH = "\u2014";
@@ -339,7 +331,7 @@ describe("ChatGettingStartedCard", () => {
     expect(onSelectMode).toHaveBeenCalledTimes(1);
   });
 
-  it("shows no chip for a soon skill even when its folder is installed, and marks the published one connected", async () => {
+  it("shows no chip for a soon skill even when its folder is installed, and marks the published one installed", async () => {
     await act(async () => {
       root.render(
         <ChatGettingStartedCard
@@ -356,7 +348,7 @@ describe("ChatGettingStartedCard", () => {
     expect(container.querySelector('[data-testid="connect-chip-notion-connected"]')).not.toBeNull();
     const notionChip = container.querySelector<HTMLButtonElement>('[data-testid="connect-chip-notion"]');
     expect(notionChip?.disabled).toBe(false);
-    expect(notionChip?.getAttribute("aria-label")).toBe("Notion, connected");
+    expect(notionChip?.getAttribute("aria-label")).toBe("Notion, skill installed");
     // GitHub installs nothing, so it never carries the glyph, whatever is in
     // .agents/skills.
     expect(container.querySelector('[data-testid="connect-chip-github-connected"]')).toBeNull();
@@ -364,6 +356,14 @@ describe("ChatGettingStartedCard", () => {
       container.querySelector('[data-testid="connect-chip-github"]')?.getAttribute("aria-label"),
     ).toBe("Import from GitHub");
     expect(container.querySelector('[data-testid="connect-coming-soon"]')).toBeNull();
+  });
+
+  it("previews the same repository destination as the GitHub import without contacting a controller", async () => {
+    await act(async () => {
+      root.render(<ChatGettingStartedCard {...baseProps({ mode: "github", githubRepoDraft: "https://github.com/TestOrg/Hello.git" })} />);
+    });
+    expect(container.textContent).toContain("repos/testorg-hello");
+    expect(container.querySelector("iframe")).toBeNull();
   });
 
   it("keeps the GitHub mode free of em-dashes", async () => {

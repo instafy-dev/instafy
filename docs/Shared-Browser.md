@@ -202,6 +202,11 @@ bounded action labels, URLs, target labels, and key names for the visible cursor
 and ticker, masked like the agent's observations, but never typed values,
 clipboard contents, or full page content.
 
+When the native app enters the background, Studio disconnects its browser
+surface and releases its driver session. A hidden web tab keeps the existing
+transport. A page unload sends Leave to the active participant, including
+while a replacement connection is still waiting for its welcome.
+
 The origin owns one driver lease for the entire browser runtime because tab
 focus, navigation, viewport, and keyboard focus are shared Chromium state. The
 first Builder-or-higher participant acquires it; another eligible participant
@@ -1225,16 +1230,16 @@ didn't find, never its own words), and, of the building turns, only the
 person's own messages that still stand, in their words: never Octo's replies
 there, files, command output or the lines that describe what the person
 attached, nor Studio's words for a Continue, a site's Ask Octo (whose words the
-page chose), an answer to Octo's question (written from its header) or a
-message the person stopped or whose change they undid. A restored one is given
-the person's messages since its own last turn after its restore note, the
-newest 8. A chat's first browser part once read only "Fill in what's still
-missing.", with a summary that named no laptop, though the person's first
-message there named both (a local test, Nov 8). After them it is given which
-of the requests the browser turns were asked the person stopped, or undid the
-change of, since the first of those turns; a
-restored one is given those since its own last turn, and one that read a
-message of the person's they then stopped, or whose change they undid, starts
+page chose), an answer to Octo's question (written from its header), a goal's
+next turn (which quotes Octo's replies) or a message the person stopped or
+whose change they undid. A restored one is given the person's messages since
+its own last turn after its restore note, the newest 8. A chat's first browser
+part once read only "Fill in what's still missing.", with a summary that named
+no laptop, though the person's first message there named both (a local test,
+Nov 8). After them it is given which of the requests the browser turns were
+asked the person stopped, or undid the change of, since the first of those
+turns; a restored one is given those since its own last turn, and one that read
+a message of the person's they then stopped, or whose change they undid, starts
 again from the replay, which leaves it out
 ([Chat activity](Chat-Activity.md#a-stopped-turns-changes)). The browser part
 of a new message the routing step sent to the browser starts again from the
@@ -2210,14 +2215,15 @@ carries on: the run carries on the card the routing step posted for the
 sender's own message, and the chat's history holds those words as a message of
 theirs that still stands. Never another message of the chat (the history
 doesn't say who wrote each, and in a shared chat a teammate's address is not
-the person's OK), a site's Ask Octo, Octo's replies, a card a turn wrote, the
-routing step's summary, a page or a tool's output. runtime-agent writes those
-addresses into the same record, apart (`typed`, the first 32 hex digits of the
-SHA-256 of each address's site, path, query and fragment, at most 256), and
-the controller script never adds one. The address check of risky addresses
-(files, sign-out, exports, one-time links, action addresses) still judges every
-address, and a form's submit still asks. The address the person typed,
-`httpbin.org/forms/post`, asked before anything else for its "post".
+the person's OK), a site's Ask Octo, a goal's next turn, Octo's replies, a card
+a turn wrote, the routing step's summary, a page or a tool's output.
+runtime-agent writes those addresses into the same record, apart (`typed`, the
+first 32 hex digits of the SHA-256 of each address's site, path, query and
+fragment, at most 256), and the controller script never adds one. The address
+check of risky addresses (files, sign-out, exports, one-time links, action
+addresses) still judges every address, and a form's submit still asks. The
+address the person typed, `httpbin.org/forms/post`, asked before anything else
+for its "post".
 
 Each read of a page finds its controls with one query and describes them all in
 one call to the page, so the describer's source (over 50 KB with the rules it

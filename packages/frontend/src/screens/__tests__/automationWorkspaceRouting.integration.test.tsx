@@ -24,6 +24,7 @@ const fixture = vi.hoisted(() => ({
   threadId: "automation-thread",
   controllerId: "33333333-3333-4333-8333-333333333333",
   newControllerId: "55555555-5555-4555-8555-555555555555",
+  unlistedControllerId: "66666666-6666-4666-8666-666666666666",
   listAutomations: vi.fn(),
   createBlank: vi.fn(),
 }));
@@ -54,6 +55,7 @@ type Data = {
     setConversationControllerId: (id: string, controllerId: string | null) => void;
     markConversationRead: () => void;
     createConversation: (options?: Partial<ConversationState> & { select?: boolean }) => ConversationState;
+    resolveConversationByController: (controllerId: string) => ConversationState | null;
   };
 };
 const DataContext = createContext<Data | null>(null);
@@ -78,7 +80,8 @@ function DataProvider({ children }: { children: ReactNode }) {
     workspace: { activePanel, setActivePanel },
     conversations: { conversations, activeConversationId, projectKey: fixture.projectId,
       remoteConversationHistoryResolved: true, selectConversation, setConversationControllerId,
-      markConversationRead: () => {}, createConversation },
+      markConversationRead: () => {}, createConversation,
+      resolveConversationByController: (id) => conversations.find((conversation) => conversation.controllerId === id) ?? null },
   }), [activeConversationId, activePanel, conversations, createConversation, setConversationControllerId]);
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>;
 }
@@ -218,13 +221,17 @@ describe("automation workspace navigation", () => {
     window.localStorage.clear(); window.sessionStorage.clear();
     window.history.replaceState(null, "", `/studio?projectId=${fixture.projectId}&panel=automations`);
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} }));
-    fixture.listAutomations.mockReset().mockResolvedValue([{
+    const automation = {
       id: "automation-a", projectId: fixture.projectId, userId: "test-user", name: "Autofix worker", promptText: "Fix bugs",
       metadata: {}, scheduleKind: "hourly", runAt: null, intervalHours: 1, byDay: [], byHour: null, byMinute: null,
-      timezone: "UTC", runtimeMode: "auto", runtimeProvider: null, conversationId: fixture.threadId,
+      timezone: "UTC", runtimeMode: "auto", runtimeProvider: null, conversationId: fixture.controllerId,
       silentWhenNothingToReport: false, status: "active", lockedUntil: null, lastRunAt: null, nextRunAt: null,
       lastError: null, createdAt: "2026-09-08", updatedAt: "2026-09-08",
-    }]);
+    };
+    fixture.listAutomations.mockReset().mockResolvedValue([
+      automation,
+      { ...automation, id: "automation-new", name: "Evening notes", conversationId: fixture.unlistedControllerId },
+    ]);
     fixture.createBlank.mockReset().mockResolvedValue({ conversationId: fixture.newControllerId });
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     container = document.createElement("div"); document.body.append(container); root = createRoot(container);
@@ -303,6 +310,23 @@ describe("automation workspace navigation", () => {
     expect(new URLSearchParams(window.location.search).get("panel")).toBe("automations");
     expect(container.querySelector('[data-testid="automations-panel"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="visible-chat"]')).toBeNull();
+  });
+  // Made seconds ago: the chat list does not have its thread yet. The press
+  // did nothing; by the address alone it would have shown the chat open before.
+  it("opens the thread of a new automation that the chat list does not have yet", async () => {
+    await render();
+    await click("automation-open-thread-automation-new");
+    expect(container.querySelector('[data-testid="visible-chat"]')?.textContent).toBe("Evening notes");
+    expect(Object.fromEntries(new URLSearchParams(window.location.search))).toEqual({
+      projectId: fixture.projectId,
+      conversationId: fixture.unlistedControllerId, conversationControllerId: fixture.unlistedControllerId,
+    });
+    await back();
+    expect(container.querySelector('[data-testid="automations-panel"]')).not.toBeNull();
+    // Pressed again it is the same chat, not a second one.
+    await click("automation-open-thread-automation-new");
+    expect(container.querySelector('[data-testid="visible-chat"]')?.textContent).toBe("Evening notes");
+    expect(container.querySelector('[data-testid="workspace-tab-ids"]')?.textContent?.split(fixture.unlistedControllerId)).toHaveLength(2);
   });
   // New chat on Machines, live, Dec 11: the chat was made and the page stayed
   // on Machines. The chat was selected a render before its tab opened, so the

@@ -32,6 +32,25 @@ it("lists only the open space's chats, and brings a space's chats back with it",
   await visit("a"); expect(ids()).toEqual([organizationChatId("a", "same")]);
   expect(result.tabs[0].spaceName).toBe("Autofix");
 });
+it("reflects only this space's live drafts without copying them into saved shortcuts", async () => {
+  props.conversations = [{ ...chat(), draft: "Keep these words private" }];
+  await render();
+  expect(result.tabs[0].dirty).toBe(true);
+  expect(JSON.stringify(result.tabs)).not.toContain("Keep these words private");
+  expect(sessionStorage.getItem("instafy:organization-chat-tabs:v1:user")).not.toMatch(/Keep these words private|dirty/);
+
+  props.ready = false;
+  await render();
+  expect(result.tabs[0].dirty).toBe(false);
+  props.ready = true;
+  props.conversations = [{ ...chat(), draft: "   ", nextDraft: "Recovered text" }];
+  await render();
+  expect(result.tabs[0].dirty).toBe(true);
+  props.conversations = [{ ...chat(), draft: "   " }];
+  await render();
+  expect(result.tabs[0].dirty).toBe(false);
+});
+
 it("lists no chats when no space is open", async () => {
   await render();
   props = { ...props, projectId: null, ready: false, tabs: [], conversations: [] }; await render();
@@ -70,4 +89,54 @@ it("recovers from malformed session storage without trusting stored IDs or extra
   sessionStorage.setItem("instafy:organization-chat-tabs:v1:user", JSON.stringify({ a: [{ id: "bad", projectId: "a", orgKey: "one", conversationId: "same", title: "Saved", content: "not a navigation reference" }, null] }));
   props.ready = false; await render();
   expect(ids()).toEqual([organizationChatId("a", "same")]); expect(JSON.stringify(result.tabs)).not.toContain("content");
+});
+
+const run = { id: "job", conversationId: "remote", projectId: "a", status: "in_progress", runType: "prompt",
+  sessionId: null, promptId: null, progress: 0, progressStage: null, previewUrl: null, lastMessage: null,
+  metadata: {}, createdAt: null, updatedAt: new Date().toISOString() } as const;
+
+it("derives tab activity from live runs in the current space without saving it", async () => {
+  props.runs = { job: run };
+  await render();
+  expect(result.tabs[0].running).toBe(true);
+  expect(sessionStorage.getItem("instafy:organization-chat-tabs:v1:user")).not.toContain("running");
+  await visit("b");
+  expect(result.tabs[0].running).toBe(false);
+  await visit("a");
+  for (const status of ["success", "awaiting_approval", "failed"] as const) {
+    props.runs = { job: { ...run, status } };
+    await render();
+    expect(result.tabs[0].running).toBe(false);
+  }
+});
+
+// A local test: a teammate's "Lunch at noon?" kept a background tab spinning for an agent that said nothing.
+it("shows no activity for an agent that may stay silent until it speaks", async () => {
+  const evaluation = { ...run, metadata: { groupParticipation: { decision: "agent_evaluation" } } };
+  for (const metadata of [evaluation.metadata, null]) {
+    props.runs = { job: { ...run, metadata } };
+    await render();
+    expect(result.tabs[0].running).toBe(false);
+  }
+  props.runs = { job: evaluation };
+  props.conversations = [{ ...chat(), messages: [{ id: "reply", role: "assistant", content: "Noon works.", timestamp: 0,
+    metadata: { runId: "job" } } as unknown as ReturnType<typeof chat>["messages"][number]] }];
+  await render();
+  expect(result.tabs[0].running).toBe(true);
+});
+
+it("shows a turn behind another through that one, and for itself once that one ended", async () => {
+  const earlier = new Date(Date.now() - 6 * 60_000).toISOString();
+  const first = { ...run, id: "first", status: "queued", createdAt: earlier, updatedAt: earlier } as const;
+  const behind = { ...run, status: "queued", createdAt: earlier, updatedAt: earlier,
+    metadata: { takesTurns: { version: 1, after: [{ runId: "first", agent: "claudy" }] } } } as const;
+  // Both have waited past the limit, as when a computer is off: nobody is replying.
+  props.runs = { first, job: behind };
+  await render();
+  expect(result.tabs[0].running).toBe(false);
+  for (const status of ["in_progress", "success"] as const) {
+    props.runs = { first: { ...first, status, updatedAt: new Date().toISOString() }, job: behind };
+    await render();
+    expect(result.tabs[0].running).toBe(true);
+  }
 });

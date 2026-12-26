@@ -136,12 +136,15 @@ export interface FrontendTurnEnginePresentation {
    * places. `runtimes` are the space's status entries the viewer has, of which
    * only the viewer's own say anything about the engine. `metadata` is the
    * metadata that carries the controller's stamp: the run's, or until the page
-   * has it, its prompt's.
+   * has it, its prompt's. `signIns` are the viewer's own the engine runs turns
+   * on, as the chat watches them while a turn of theirs waits; without them
+   * the engine reads its own last list.
    */
   describeWaiting(
     owner: TurnEngineTurnOwner | null,
     runtimes: readonly ControllerRuntimeStatusEntry[],
     metadata?: Readonly<Record<string, unknown>> | null,
+    signIns?: readonly TurnEngineSignIn[] | null,
   ): string;
   /** The sentence the person whose turn failed reads. */
   describeTurnFailure(failure: TurnEngineFailureInput): string;
@@ -154,9 +157,9 @@ export interface FrontendTurnEnginePresentation {
   /**
    * The sentence for a send the controller refused with `code`, before it
    * recorded anything, because a turn it would start runs on this engine; null
-   * when the engine does not word that code.
+   * when the engine does not word that code. `text` is the message's own.
    */
-  describeSendRefusal(refusal: { code: string; details: unknown }): string | null;
+  describeSendRefusal(refusal: { code: string; details: unknown; text?: string }): string | null;
   /** The sentence for a refused Steer into one of the engine's turns, or null. */
   describeSteerRefusal(code: string): string | null;
   /**
@@ -173,9 +176,10 @@ export interface FrontendTurnEnginePresentation {
   ): string;
   /**
    * For words that read what the engine loads for the viewer, such as their
-   * own sign-ins: called while a line of the engine's shows, with `onChange`
-   * for when its lines may read differently. Returns the call that stops it.
-   * Without it, a line reads the same until what it is given changes.
+   * own sign-ins: called while a line of the engine's, or a failed turn's
+   * sentence to its own person, shows, with `onChange` for when its words may
+   * read differently. Returns the call that stops it. Without it, they read
+   * the same until what they are given changes.
    */
   subscribe?(onChange: () => void): () => void;
 }
@@ -311,6 +315,11 @@ export interface TurnEngineSignIn {
   id: string;
   /** The name its owner gave it; Studio shows it only to them. */
   label: string;
+  /**
+   * Until when the controller runs no turn on it, since it reached its plan's
+   * limit (11.20), as an ISO time; absent while it has room.
+   */
+  limitResetsAt?: string;
 }
 
 /**

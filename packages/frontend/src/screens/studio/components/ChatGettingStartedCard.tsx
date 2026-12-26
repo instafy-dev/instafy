@@ -5,13 +5,14 @@ import { Input } from "../../../components/Input";
 import { Spinner } from "../../../components/Spinner";
 import { Surface } from "../../../components/Surface";
 import { Text } from "../../../components/Text";
-import { controllerClient } from "../../../sdk/instafy";
+import { deriveGithubImportTargetPath } from "../../../services/runtimeController/githubImportPath";
 import { openExternalUrl } from "../../../utils/openExternalUrl";
 import { CHAT_BUBBLE_MAX_WIDTH } from "./chatBubbleWidth";
-import { ConnectChipStrip, connectChipAccessibleName, isConnectorConnected } from "./ConnectChipStrip";
+import { ConnectChipStrip, connectChipAccessibleName } from "./ConnectChipStrip";
 import {
   CARD_READ_ONLY_TOOL_CONNECTORS,
   CARD_TOOL_CONNECTORS,
+  isConnectorInstalled,
   type ProductConnector,
   type SkillConnector,
 } from "./connectors";
@@ -32,8 +33,6 @@ function collapsedToolTestId(connector: ProductConnector): string {
     ? "onboarding-collapsed-import-github-repo"
     : `onboarding-collapsed-${connector.id}`;
 }
-
-const { deriveGithubImportTargetPath } = controllerClient.projects;
 
 type GithubDeviceAuthSession = {
   sessionId: string;
@@ -61,14 +60,18 @@ interface ChatGettingStartedCardProps {
   onBrowseConnectors: () => void;
   installedSkillNames: ReadonlySet<string>;
   /**
-   * False for a member without write access. It drops every control whose
-   * press ends in a line being sent into the conversation: the skill chips
-   * and "More tools". The repo import sends nothing, so it stays.
+   * False for a member without write access, and while an agent here can't run
+   * a tool's setup, as on Claude Code. It drops every control whose press ends
+   * in a line being sent into the conversation: the skill chips and "More
+   * tools". The repo import sends nothing, so it stays.
    */
   showConnectTools: boolean;
   managedAiOffer: GettingStartedManagedAiOffer | null;
   selectedAi: "managed" | "connected" | null;
-  /** Label of the saved connection in use, once hydrated; null until then. */
+  /**
+   * Label of the saved connection in use, once hydrated; null until then. Or
+   * what the chat's agents run on instead of one, such as Claude Code.
+   */
   connectedAiLabel: string | null;
   aiViewState: GettingStartedAiViewState;
   canChangeAiChoice: boolean;
@@ -271,7 +274,7 @@ export function ChatGettingStartedCard({
                 label={connector.name}
                 accessibleName={connectChipAccessibleName(
                   connector,
-                  isConnectorConnected(connector, installedSkillNames),
+                  isConnectorInstalled(connector, installedSkillNames),
                 )}
                 onPress={() => handleSelectTool(connector)}
                 testId={collapsedToolTestId(connector)}

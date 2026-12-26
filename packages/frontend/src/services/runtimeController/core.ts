@@ -1,4 +1,4 @@
-import { supabase } from "../../lib/supabaseClient";
+import { currentSession, refreshSession } from "../../auth/session";
 import { Capacitor } from "@capacitor/core";
 
 const controllerUrlRaw = (import.meta.env.VITE_CONTROLLER_URL ?? "").trim();
@@ -351,6 +351,13 @@ export function controllerRequestContextUserId(
     : null;
 }
 
+/** A delayed send must not borrow a different signed-in person's session.
+ * Explicit controller credentials have their own scope and may be opaque. */
+export function controllerSenderChanged(context: ControllerRequestContext, expectedUserId?: string | null): boolean {
+  return !!expectedUserId && context.credentialSource === "ambient" &&
+    controllerRequestContextUserId(context) !== expectedUserId.toLowerCase();
+}
+
 function setInjectedControllerOverrides(
   token: string | null | undefined,
   baseUrl: string | null | undefined,
@@ -680,14 +687,12 @@ export async function emitControllerAuthErrorForRequest(
     return true;
   }
 
-  // Supabase may refresh the browser session while a controller request is
-  // in flight. Re-read it before allowing a 401 to sign out the current user;
+  // The browser session may be refreshed while a controller request is in
+  // flight. Re-read it before allowing a 401 to sign out the current user;
   // a response for token A must not invalidate a newer token B.
   try {
-    const result = await supabase.auth.getSession();
-    const currentSessionToken = normalizeInjectedToken(
-      result.data.session?.access_token ?? null,
-    );
+    const session = await currentSession();
+    const currentSessionToken = normalizeInjectedToken(session?.accessToken);
     if (
       currentSessionToken !== requestContext.accessToken ||
       !controllerRequestContextIsCurrent(requestContext)
@@ -894,43 +899,21 @@ export async function resolveControllerRequestContext(
     return createControllerRequestContext(null, null);
   }
 
-  const authClient = (
-    supabase as {
-      auth?: {
-        getSession?: () => Promise<{
-          data: { session: { access_token: string | null; expires_at?: number | null } | null };
-        }>;
-        refreshSession?: () => Promise<{
-          data: { session: { access_token: string | null; expires_at?: number | null } | null };
-        }>;
-      };
-    }
-  ).auth;
-
   try {
-    if (authClient && typeof authClient.getSession === "function") {
-      let result = await authClient.getSession();
+    let session = await currentSession();
+    if (controllerReloadPending) {
+      return createControllerRequestContext(null, null);
+    }
+    if (session?.expiresAt && session.expiresAt * 1000 - Date.now() < 30_000) {
+      const refreshed = await refreshSession().catch(() => null);
       if (controllerReloadPending) {
         return createControllerRequestContext(null, null);
       }
-      const expiresAt = result.data.session?.expires_at
-        ? result.data.session.expires_at * 1000
-        : null;
-      const tokenStale =
-        typeof expiresAt === "number" ? expiresAt - Date.now() < 30_000 : false;
-      if (tokenStale && typeof authClient.refreshSession === "function") {
-        const refreshed = await authClient.refreshSession().catch(() => null);
-        if (controllerReloadPending) {
-          return createControllerRequestContext(null, null);
-        }
-        if (refreshed?.data?.session) {
-          result = refreshed;
-        }
-      }
-      const sessionToken = normalizeInjectedToken(result.data.session?.access_token ?? null);
-      if (sessionToken) {
-        return createControllerRequestContext(sessionToken, "ambient");
-      }
+      session = refreshed ?? session;
+    }
+    const sessionToken = normalizeInjectedToken(session?.accessToken);
+    if (sessionToken) {
+      return createControllerRequestContext(sessionToken, "ambient");
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

@@ -41,7 +41,7 @@ describe("useChatSubmitDispatch", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  it("forwards an explicit Personal Browser runtime override", async () => {
+  it("forwards an explicit Personal Browser runtime override, whom the send is for and who has the goal", async () => {
     const onSubmit = vi.fn(async () => undefined);
     const options: HookOptions = {
       activeConversationId: "conversation-1",
@@ -50,6 +50,8 @@ describe("useChatSubmitDispatch", () => {
       isChatInputFocused: vi.fn(() => false),
       latestInputValueRef: { current: "Use this browser" },
       mentionableAgentHandles: ["octo"],
+      goalAgentHandle: "claude",
+      clearDraft: vi.fn(), recoverDraft: vi.fn(),
       onInputChange: vi.fn(),
       onSubmit,
       scrollToBottom: vi.fn(),
@@ -67,6 +69,8 @@ describe("useChatSubmitDispatch", () => {
         editorState: null,
         imageFiles: [],
         metadata: { browserTransport: "desktop-personal" },
+        targetAgentHandles: ["claude"],
+        clientMessageId: "waited-1",
         runtimeOverride: {
           runtimeId: "desktop-personal-project-1",
           runtimeDisplayName: "Personal Browser on this device",
@@ -79,6 +83,9 @@ describe("useChatSubmitDispatch", () => {
       "conversation-1",
       "Use this browser",
       expect.objectContaining({
+        goalAgentHandle: "claude",
+        targetAgentHandles: ["claude"],
+        clientMessageId: "waited-1",
         metadata: { browserTransport: "desktop-personal" },
         runtimeOverride: {
           runtimeId: "desktop-personal-project-1",
@@ -93,6 +100,7 @@ describe("useChatSubmitDispatch", () => {
       activeConversationId: "chat", removeSentImageAttachments: vi.fn(),
       focusInput: vi.fn(), isChatInputFocused: () => true,
       latestInputValueRef: { current: "Hi" }, mentionableAgentHandles: [],
+      clearDraft: vi.fn(), recoverDraft: vi.fn(),
       onInputChange: vi.fn(), onSubmit: vi.fn(async () => {}),
       scrollToBottom: vi.fn(), setSendingAttachment: vi.fn(), shouldAutoScrollRef: { current: false },
     };
@@ -105,6 +113,26 @@ describe("useChatSubmitDispatch", () => {
     expect(options.shouldAutoScrollRef.current).toBe(false);
   });
 
+  it.each(["another chat", "another tab"])("empties the box of the chat a queued message left, by its own words, with the person in %s", async where => {
+    const options: HookOptions = {
+      activeConversationId: "chat", removeSentImageAttachments: vi.fn(),
+      focusInput: vi.fn(), isChatInputFocused: () => true,
+      latestInputValueRef: { current: "Hi" }, mentionableAgentHandles: [],
+      onInputChange: vi.fn(), clearInputEditor: vi.fn(), clearDraft: vi.fn(), recoverDraft: vi.fn(), onSubmit: vi.fn(async () => {}),
+      scrollToBottom: vi.fn(), setSendingAttachment: vi.fn(), shouldAutoScrollRef: { current: false },
+    };
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    const { clearComposerIfUnchanged } = resultRef.current!;
+    // A tab has its own panel. The one left behind knows only the words it had.
+    await act(async () => root.render(where === "another tab" ? null
+      : <Harness options={{ ...options, activeConversationId: "another" }} resultRef={resultRef} />));
+    clearComposerIfUnchanged("chat", "Hi");
+    expect(options.clearDraft).toHaveBeenCalledExactlyOnceWith("chat", "Hi");
+    expect(options.onInputChange).not.toHaveBeenCalled();
+    expect(options.clearInputEditor).not.toHaveBeenCalled();
+  });
+
   it.each(["scrolled up", "changed chats", "still following"])("respects the reader after sending if they %s", async change => {
     let finish!: () => void;
     let frame!: FrameRequestCallback;
@@ -113,6 +141,7 @@ describe("useChatSubmitDispatch", () => {
       activeConversationId: "chat", removeSentImageAttachments: vi.fn(),
       focusInput: vi.fn(), isChatInputFocused: () => true,
       latestInputValueRef: { current: "Hi" }, mentionableAgentHandles: [],
+      clearDraft: vi.fn(), recoverDraft: vi.fn(),
       onInputChange: vi.fn(), onSubmit: () => new Promise(resolve => { finish = resolve; }),
       scrollToBottom: vi.fn(), setSendingAttachment: vi.fn(), shouldAutoScrollRef: { current: false },
     };
@@ -147,6 +176,7 @@ describe("useChatSubmitDispatch", () => {
       isChatInputFocused: vi.fn(() => true),
       latestInputValueRef,
       mentionableAgentHandles: ["octo"],
+      clearDraft: vi.fn(), recoverDraft: vi.fn(),
       onInputChange: vi.fn(),
       onSubmit,
       scrollToBottom: vi.fn(),
@@ -193,6 +223,7 @@ describe("useChatSubmitDispatch", () => {
         isChatInputFocused: vi.fn(() => false),
         latestInputValueRef: { current: "What is in this screenshot?" },
         mentionableAgentHandles: ["octo"],
+        clearDraft: vi.fn(), recoverDraft: vi.fn(),
         onInputChange: vi.fn(),
         onSubmit: vi.fn(async () => {
           throw new ChatAttachmentUploadError("Couldn't reach storage. Check your connection and try again.");
@@ -258,7 +289,7 @@ describe("useChatSubmitDispatch", () => {
       );
     });
 
-    it("gives the draft back to the chat it was sent from after the person moved to another", async () => {
+    it.each(["another chat", "another tab"])("gives the draft back to the chat it was sent from after the person moved to %s", async where => {
       // A slow upload: the person sends in one chat, opens another, and the
       // upload fails there. The first chat's composer was emptied for the send.
       const latestInputValueRef = { current: "What is in this screenshot?" };
@@ -285,12 +316,13 @@ describe("useChatSubmitDispatch", () => {
           imageFiles: [image],
         });
       });
-      // The other chat has its own draft in the composer now.
-      latestInputValueRef.current = "Notes for the other chat";
+      // The other chat has its own draft in the composer now. A tab has its
+      // own panel, and the one left behind still knows the words it had.
+      const left = where === "another tab" ? "What is in this screenshot?" : "Notes for the other chat";
+      latestInputValueRef.current = left;
       await act(async () => {
-        root.render(
-          <Harness options={{ ...options, activeConversationId: "conversation-2" }} resultRef={resultRef} />,
-        );
+        root.render(where === "another tab" ? null
+          : <Harness options={{ ...options, activeConversationId: "conversation-2" }} resultRef={resultRef} />);
       });
       onInputChange.mockClear();
       await act(async () => {
@@ -298,13 +330,12 @@ describe("useChatSubmitDispatch", () => {
         await expect(sending).resolves.toBe(false);
       });
 
-      expect(onInputChange).toHaveBeenCalledExactlyOnceWith(
-        "conversation-1",
-        "What is in this screenshot?",
-        "{\"root\":{}}",
-      );
+      expect(options.recoverDraft).toHaveBeenCalledExactlyOnceWith("conversation-1", {
+        draft: "What is in this screenshot?", draftEditorState: "{\"root\":{}}",
+      });
       // The chat on screen keeps its own draft, and its tray is not touched.
-      expect(latestInputValueRef.current).toBe("Notes for the other chat");
+      expect(onInputChange).not.toHaveBeenCalled();
+      expect(latestInputValueRef.current).toBe(left);
       expect(removeSentImageAttachments).not.toHaveBeenCalled();
     });
 
@@ -328,7 +359,7 @@ describe("useChatSubmitDispatch", () => {
   it("restores a failed first send without losing the next draft", async () => {
     const latestInputValueRef = { current: "First question" };
     const options: HookOptions = {
-      activeConversationId: "chat", latestInputValueRef, onInputChange: vi.fn(),
+      activeConversationId: "chat", latestInputValueRef, clearDraft: vi.fn(), recoverDraft: vi.fn(), onInputChange: vi.fn(),
       removeSentImageAttachments: vi.fn(), focusInput: vi.fn(), isChatInputFocused: () => false,
       mentionableAgentHandles: [], scrollToBottom: vi.fn(), setSendingAttachment: vi.fn(),
       shouldAutoScrollRef: { current: false },
@@ -354,6 +385,7 @@ describe("useChatSubmitDispatch", () => {
     const options: HookOptions = {
       activeConversationId: "chat", clearInputEditor: vi.fn(), focusInput: vi.fn(),
       isChatInputFocused: () => false, latestInputValueRef, mentionableAgentHandles: ["sky"],
+      clearDraft: vi.fn(), recoverDraft: vi.fn(),
       onInputChange: vi.fn(), removeSentImageAttachments: vi.fn(), scrollToBottom: vi.fn(),
       setSendingAttachment: vi.fn(), shouldAutoScrollRef: { current: false },
       onSubmit: vi.fn(async () => {}).mockRejectedValueOnce(new ReviewRefused("Choose another reviewer.")),
@@ -400,6 +432,7 @@ describe("useChatSubmitDispatch", () => {
         isChatInputFocused: vi.fn(() => false),
         latestInputValueRef,
         mentionableAgentHandles: ["octo"],
+        clearDraft: vi.fn(), recoverDraft: vi.fn(),
         onInputChange: vi.fn(),
         onSubmit: vi.fn(async () => {
           throw refused;
@@ -466,6 +499,7 @@ describe("useChatSubmitDispatch", () => {
         isChatInputFocused: vi.fn(() => false),
         latestInputValueRef: { current: "Look" },
         mentionableAgentHandles: ["octo"],
+        clearDraft: vi.fn(), recoverDraft: vi.fn(),
         onInputChange: vi.fn(),
         onSubmit,
         scrollToBottom: vi.fn(),
@@ -489,7 +523,9 @@ describe("useChatSubmitDispatch", () => {
     function Composer({
       onSubmit,
       resultRef,
+      draft,
     }: {
+      draft?: MutableRefObject<string>;
       onSubmit: HookOptions["onSubmit"];
       resultRef: MutableRefObject<{
         attachments: ReturnType<typeof useChatComposerAttachments>;
@@ -507,9 +543,10 @@ describe("useChatSubmitDispatch", () => {
         removeSentImageAttachments: attachments.removeSentImageAttachments,
         focusInput: vi.fn(),
         isChatInputFocused: () => false,
-        latestInputValueRef: { current: "" },
+        latestInputValueRef: draft ?? { current: "" },
         mentionableAgentHandles: [],
-        onInputChange: vi.fn(),
+        clearDraft: vi.fn(), recoverDraft: vi.fn(),
+        onInputChange: (_id, value) => { if (draft) draft.current = value; },
         onSubmit,
         scrollToBottom: vi.fn(),
         setSendingAttachment: vi.fn(),
@@ -519,7 +556,7 @@ describe("useChatSubmitDispatch", () => {
       return null;
     }
 
-    async function mountComposer(onSubmit: HookOptions["onSubmit"]) {
+    async function mountComposer(onSubmit: HookOptions["onSubmit"], draft?: MutableRefObject<string>) {
       vi.stubGlobal("URL", class extends URL {
         static createObjectURL(file: File) { return `blob:${file.name}`; }
         static revokeObjectURL() {}
@@ -529,7 +566,7 @@ describe("useChatSubmitDispatch", () => {
         dispatch: HookResult;
       } | null> = { current: null };
       await act(async () => {
-        root.render(<Composer onSubmit={onSubmit} resultRef={resultRef} />);
+        root.render(<Composer onSubmit={onSubmit} resultRef={resultRef} draft={draft} />);
       });
       return resultRef;
     }
@@ -574,6 +611,109 @@ describe("useChatSubmitDispatch", () => {
       });
       expect(composer.current!.attachments.imageAttachments.map((item) => [item.file.name, item.sending ?? false]))
         .toEqual([["second.png", false]]);
+    });
+
+    it.each([true, false])("keeps one visible draft through a slow send and respects edits and later images (refused %s)", async refused => {
+      const draft = { current: "Make the table wider" };
+      let finish!: () => void;
+      const composer = await mountComposer((_id, _text, options) => new Promise(resolve => {
+        finish = () => {
+          if (refused) options?.onDispatchFailed?.();
+          resolve();
+        };
+      }), draft);
+      await act(async () => composer.current!.attachments.attachImageFiles([first]));
+      let pending!: Promise<boolean>;
+      act(() => {
+        pending = composer.current!.dispatch.performSubmit({
+          message: draft.current, editorState: null, imageFiles: [first], recoverDraft: true,
+        });
+      });
+      expect(draft.current).toBe("Make the table wider");
+      const second = new File(["b"], "second.png", { type: "image/png" });
+      draft.current = "Make the table wider and taller";
+      await act(async () => composer.current!.attachments.attachImageFiles([second]));
+      await act(async () => { finish(); await expect(pending).resolves.toBe(!refused); });
+      expect(draft.current).toBe("Make the table wider and taller");
+      expect(composer.current!.attachments.imageAttachments.map(item => item.file.name))
+        .toEqual(refused ? ["first.png", "second.png"] : ["second.png"]);
+      expect(composer.current!.attachments.hasSendingAttachments).toBe(false);
+    });
+
+    it.each([true, false])("settles only the original image draft after a tab switch (refused %s)", async refused => {
+      let finish!: () => void;
+      const original: HookOptions = {
+        activeConversationId: "chat-a", latestInputValueRef: { current: "Resize" }, clearDraft: vi.fn(), recoverDraft: vi.fn(), onInputChange: vi.fn(),
+        clearAcceptedImageDraft: vi.fn(), removeSentImageAttachments: vi.fn(), focusInput: vi.fn(),
+        isChatInputFocused: () => false, mentionableAgentHandles: [], scrollToBottom: vi.fn(),
+        setSendingAttachment: vi.fn(), shouldAutoScrollRef: { current: false },
+        onSubmit: (_id, _text, options) => new Promise(resolve => {
+          finish = () => { if (refused) options?.onDispatchFailed?.(); resolve(); };
+        }),
+      };
+      const other = { ...original, activeConversationId: "chat-b", latestInputValueRef: { current: "Resize" },
+        onInputChange: vi.fn(), clearAcceptedImageDraft: vi.fn(), removeSentImageAttachments: vi.fn() };
+      const resultRef: MutableRefObject<HookResult | null> = { current: null };
+      await act(async () => root.render(<Harness options={original} resultRef={resultRef} />));
+      let pending!: Promise<boolean>;
+      act(() => {
+        pending = resultRef.current!.performSubmit({ message: "Resize", editorState: "rich", imageFiles: [first], recoverDraft: true });
+      });
+      await act(async () => root.render(<Harness options={other} resultRef={resultRef} />));
+      await act(async () => { finish(); await expect(pending).resolves.toBe(!refused); });
+      expect(original.onInputChange).not.toHaveBeenCalled();
+      expect(original.clearAcceptedImageDraft).toHaveBeenCalledTimes(refused ? 0 : 1);
+      if (!refused) expect(original.clearAcceptedImageDraft).toHaveBeenCalledWith("chat-a", "Resize", "rich");
+      expect(original.removeSentImageAttachments).toHaveBeenCalledTimes(refused ? 0 : 1);
+      expect(other.onInputChange).not.toHaveBeenCalled();
+      expect(other.clearAcceptedImageDraft).not.toHaveBeenCalled();
+      expect(other.removeSentImageAttachments).not.toHaveBeenCalled();
+      expect(other.latestInputValueRef.current).toBe("Resize");
+    });
+
+    it("leaves a matching draft typed while a waiting message is in flight alone", async () => {
+      const draft = { current: "" };
+      const composer = await mountComposer(async () => {
+        await Promise.resolve();
+        draft.current = "Move it";
+      }, draft);
+      await act(async () => {
+        await expect(composer.current!.dispatch.performSubmit({
+          message: "Move it", editorState: null, imageFiles: [], clientMessageId: "waited-1",
+          preserveComposer: true, onNotSent: vi.fn(),
+        })).resolves.toBe(true);
+      });
+      expect(draft.current).toBe("Move it");
+    });
+
+    it.each(["allowance", "not-sent", { reason: "No." }] as const)("returns false and says why when a waiting message was not sent, and leaves the visible draft alone (%j)", async reason => {
+      const draft = { current: "Move it" };
+      const onNotSent = vi.fn();
+      const composer = await mountComposer(async (_id, _text, options) => {
+        options?.onWaitingMessageNotSent?.(reason);
+      }, draft);
+      await act(async () => {
+        await expect(composer.current!.dispatch.performSubmit({
+          message: "Move it", editorState: "rich", imageFiles: [], clientMessageId: "waited-1", onNotSent, preserveComposer: true,
+        })).resolves.toBe(false);
+      });
+      expect(onNotSent).toHaveBeenCalledExactlyOnceWith(reason);
+      expect(draft.current).toBe("Move it");
+    });
+
+    it("keeps a stored image staged for a composer send refused at the managed AI limit", async () => {
+      const composer = await mountComposer(async (_id, _text, options) => {
+        options?.onAttachmentsStored?.();
+        options?.onDispatchFailed?.();
+      });
+      await act(async () => composer.current!.attachments.attachImageFiles([first]));
+      const preview = composer.current!.attachments.imageAttachments[0];
+      await act(async () => {
+        await expect(composer.current!.dispatch.performSubmit({
+          message: "Look", editorState: null, imageFiles: [first], recoverDraft: true,
+        })).resolves.toBe(false);
+      });
+      expect(composer.current!.attachments.imageAttachments).toEqual([{ ...preview, sending: false }]);
     });
 
     it("can be removed again once a send has failed", async () => {

@@ -33,9 +33,11 @@ import {
   isEmptyConversationPlaceholder,
   makeConversationId,
   NEW_CHAT_TITLE,
+  type ConversationsAction,
   type ConversationState,
   type ConversationsState,
   type CreateConversationOptions,
+  type ExpectedDraft,
   type RecoveredDraft,
 } from "./conversationState";
 import { normalizeCustomAgentHandle } from "../assistants/localBuiltInAssistantCatalog";
@@ -48,7 +50,7 @@ import {
 import { ConversationMessageMetadataProvider } from "./ConversationMessageMetadata";
 import { studioPerformance } from "../telemetry/studioPerformance";
 import { savedChatForStartup } from "../workspace/workspaceTabPersistence";
-import { restoreConversationDrafts, saveConversationDrafts } from "./conversationDraftStorage";
+import { recoverSavedConversationDraft, restoreConversationDrafts, saveConversationDrafts } from "./conversationDraftStorage";
 
 const {
   listForProject: fetchProjectConversationsFromController,
@@ -92,6 +94,8 @@ interface ConversationsContextValue {
   remoteConversationHistoryResolved: boolean;
   remoteConversationHistoryError: string | null;
   retryRemoteConversationHistory: () => void;
+  /** Adds a chat this page does not hold, by its controller ID; resolves to whether this person can open it. */
+  findConversation: (controllerId: string) => Promise<boolean>;
   conversations: ConversationState[];
   activeConversationId: string | null;
   activeConversation: ConversationState | null;
@@ -99,7 +103,7 @@ interface ConversationsContextValue {
   selectConversation: (conversationId: string) => void;
   closeConversation: (conversationId: string) => void;
   setConversationLifecycleStatus: (conversationId: string, status: ConversationLifecycleStatus) => void;
-  setConversationDraft: (conversationId: string, draft: string, editorState?: string | null) => void;
+  setConversationDraft: (conversationId: string, draft: string, editorState?: string | null, expected?: ExpectedDraft) => void;
   setReviewDraft: (conversationId: string, reviewDraft?: import("./agentReview").AgentReview) => void;
   setNextDraft: (conversationId: string, nextDraft?: string) => void;
   setConversationAssistantEnabled: (conversationId: string, enabled: boolean) => void;
@@ -115,7 +119,8 @@ interface ConversationsContextValue {
     messageId: string,
     updater: (message: ChatMessage) => ChatMessage
   ) => void;
-  setConversationControllerId: (conversationId: string, controllerId: string | null) => void;
+  /** Without a controller ID the chat is lost: a new one takes its place, with the words it never got (`unsent`). */
+  setConversationControllerId: (conversationId: string, controllerId: string | null, unsent?: RecoveredDraft[]) => void;
   setConversationTitle: (conversationId: string, title: string) => void;
   setConversationGoal: (conversationId: string, goal: ConversationGoal | null, expectedGoal?: ConversationGoal | null) => void;
   markConversationRead: (conversationId: string) => void;
@@ -138,6 +143,16 @@ declare global {
 }
 
 const normalizeExtraAgentHandle = (handle: string) => normalizeCustomAgentHandle(handle);
+
+type DraftReceiver = {
+  userId: string | null;
+  recover: (projectKey: string, chat: ConversationState, draft: RecoveredDraft) => boolean;
+};
+
+// RequireAuth unmounts the entire Studio on sign-out. Keep only the live
+// receiver in this window. A late send checks its account before handing
+// back any text, including when its sender has already signed back in.
+let liveDraftReceiver: DraftReceiver | null = null;
 
 export const ConversationsProvider = ({ children }: PropsWithChildren) => {
   const { user } = useAuth();
@@ -185,6 +200,31 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
   useLayoutEffect(() => {
     latestStateRef.current = state;
   }, [state]);
+
+  // The sender may already be back in a fresh provider. Merge into its live
+  // draft so its next edit also saves the words that came back.
+  const receiveDraft = useCallback<DraftReceiver["recover"]>((space, original, recover) => {
+    const active = latestStateRef.current;
+    if (active.projectKey !== space) return false;
+    const chat = active.conversations.find(c => c.localId === original.localId ||
+      (original.controllerId && c.controllerId === original.controllerId));
+    if (!chat) return false;
+    // A deleted or replaced chat must not be revived from storage either.
+    if (chat.lifecycleStatus === "deleted" ||
+        (chat.controllerId && original.controllerId && chat.controllerId !== original.controllerId)) return true;
+    dispatch({ type: "RECOVER_DRAFT", id: chat.localId, recover });
+    return true;
+  }, []);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    const receiver = { userId: currentUserId, recover: receiveDraft };
+    mounted.current = true;
+    liveDraftReceiver = receiver;
+    return () => {
+      mounted.current = false;
+      if (liveDraftReceiver === receiver) liveDraftReceiver = null;
+    };
+  }, [currentUserId, receiveDraft]);
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof document === "undefined") {
@@ -270,6 +310,7 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
     remoteConversationHistoryResolved,
     remoteConversationHistoryError,
     retryRemoteConversationHistory,
+    findConversation,
   } = useConversationControllerSync({
     state,
     currentUserId,
@@ -382,9 +423,37 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
     dispatch({ type: "SET_NEXT_DRAFT", id, nextDraft });
   }, []);
 
-  const setConversationDraft = useCallback((conversationId: string, draft: string, editorState: string | null = null) => {
-    dispatch({ type: "SET_DRAFT", id: conversationId, draft, editorState });
-  }, []);
+  // A send can settle once its sender is in another space. The one they left
+  // waits in projectStatesRef, and its chat gives up or takes back the words there.
+  const updateLeftSpace = useCallback((id: string, ...actions: ConversationsAction[]): boolean => {
+    const holdsChat = (space: ConversationsState) => space.conversations.some(chat => chat.localId === id);
+    const left = holdsChat(latestStateRef.current) ? undefined : Object.values(projectStatesRef.current).find(holdsChat);
+    if (!mounted.current) {
+      const active = liveDraftReceiver;
+      // The keyed account closed. Its reducer no longer runs, and its snapshot
+      // can be stale. Only put back unsent words, never replay a clear or a row.
+      const recovery = actions.find(action => action.type === "RECOVER_DRAFT");
+      if (!currentUserId || !recovery) return true;
+      const space = left ?? latestStateRef.current;
+      const chat = space.conversations.find(c => c.localId === id);
+      if (!chat || chat.lifecycleStatus === "deleted") return true;
+      if (active?.userId === currentUserId && active.recover(space.projectKey, chat, recovery.recover)) return true;
+      recoverSavedConversationDraft(currentUserId, space, chat, recovery.recover);
+      return true;
+    }
+    if (!left) return false;
+    const updated = projectStatesRef.current[left.projectKey] = actions.reduce(conversationsReducer, left);
+    if (currentUserId) saveConversationDrafts(currentUserId, updated);
+    return true;
+  }, [currentUserId]);
+
+  const setConversationDraft = useCallback((
+    conversationId: string, draft: string, editorState: string | null = null, expected?: ExpectedDraft,
+  ) => {
+    const action = { type: "SET_DRAFT" as const, id: conversationId, draft, editorState, expected };
+    // Only a send that settled names what it expects to find.
+    if (!expected || !updateLeftSpace(conversationId, action)) dispatch(action);
+  }, [updateLeftSpace]);
 
   const setConversationAssistantEnabled = useCallback((conversationId: string, enabled: boolean) => {
     const conversation =
@@ -439,12 +508,16 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
   }, []);
 
   const recoverDraft = useCallback((id: string, recover: RecoveredDraft) => {
-    dispatch({ type: "RECOVER_DRAFT", id, recover });
-  }, []);
+    const action = { type: "RECOVER_DRAFT" as const, id, recover };
+    if (!updateLeftSpace(id, action)) dispatch(action);
+  }, [updateLeftSpace]);
 
   const removeUnsentMessage = useCallback((conversationId: string, clientMessageId: string, recover?: RecoveredDraft) => {
-    dispatch({ type: "REMOVE_UNSENT_MESSAGE", id: conversationId, clientMessageId, recover });
-  }, []);
+    const remove = { type: "REMOVE_UNSENT_MESSAGE" as const, id: conversationId, clientMessageId };
+    // The space can have been left before the message showed in it, so its words come back either way.
+    if (updateLeftSpace(conversationId, remove, ...(recover ? [{ type: "RECOVER_DRAFT" as const, id: conversationId, recover }] : []))) return;
+    dispatch({ ...remove, recover });
+  }, [updateLeftSpace]);
 
   const updateMessage = useCallback(
     (conversationId: string, messageId: string, updater: (message: ChatMessage) => ChatMessage) => {
@@ -453,9 +526,11 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
     []
   );
 
-  const setConversationControllerId = useCallback((conversationId: string, controllerId: string | null) => {
-    dispatch({ type: "SET_CONTROLLER", id: conversationId, controllerId });
-  }, []);
+  const setConversationControllerId = useCallback((conversationId: string, controllerId: string | null, unsent?: RecoveredDraft[]) => {
+    // The space can have been left while the controller was making the chat.
+    const action = { type: "SET_CONTROLLER" as const, id: conversationId, controllerId, unsent };
+    if (!updateLeftSpace(conversationId, action)) dispatch(action);
+  }, [updateLeftSpace]);
 
   const setConversationTitle = useCallback((conversationId: string, title: string) => {
     dispatch({ type: "SET_TITLE", id: conversationId, title });
@@ -561,6 +636,7 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
       remoteConversationHistoryResolved,
       remoteConversationHistoryError,
       retryRemoteConversationHistory,
+      findConversation,
       conversations: state.conversations,
       activeConversationId: state.activeId,
       activeConversation,
@@ -595,6 +671,7 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
       remoteConversationHistoryResolved,
       remoteConversationHistoryError,
       retryRemoteConversationHistory,
+      findConversation,
       state.conversations,
       state.activeId,
       activeConversation,

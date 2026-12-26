@@ -101,7 +101,7 @@ describe("skills writes as versions", () => {
   });
 
   it("keeps today's runtime-first reads in legacy mode and pins reads otherwise", async () => {
-    const legacy = skillsWorkspaceReads({ mode: "legacy", originId: "origin-1" }, false, "runtime-1");
+    const legacy = skillsWorkspaceReads({ mode: "legacy", originId: "origin-1" }, "runtime-1");
     await legacy.list("space-a", ".agents/skills");
     await legacy.readText("space-a", "a/SKILL.md");
     await legacy.rawUrl("space-a", "a/icon.png");
@@ -110,7 +110,7 @@ describe("skills writes as versions", () => {
     expect(files.getRawUrl).toHaveBeenCalledWith({ projectId: "space-a", path: "a/icon.png", runtimeId: "runtime-1" });
 
     vi.mocked(files.listAt).mockResolvedValue({ ok: true, entries: [], rev: REV, originId: "origin-1", originMode: "hosted" } as never);
-    const pinned = skillsWorkspaceReads(stateless, true, "runtime-1");
+    const pinned = skillsWorkspaceReads(stateless, "runtime-1");
     await pinned.list("space-a", ".agents/skills");
     expect(files.listAt).toHaveBeenCalledWith({
       projectId: "space-a", path: ".agents/skills", routing: "default", originId: "origin-1",

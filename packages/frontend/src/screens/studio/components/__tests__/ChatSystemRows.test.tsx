@@ -63,19 +63,19 @@ describe("buildTimedSyntheticChatRows", () => {
 });
 
 describe("the AI connection row", () => {
-  it("says which the person tried to send, a message or an answer to a question", () => {
-    const row = (credentialGateForAnswer: boolean) => {
-      const props = {
-        credentialGateStateForBubble: "missing",
-        credentialGateForAnswer,
-        activeAiCredentials: [],
-        managedAi: null,
-        renderAssistantAvatar: () => null,
-      } as unknown as Parameters<typeof ChatPostTranscriptAuxiliaryRows>[0];
-      return renderToStaticMarkup(<ChatPostTranscriptAuxiliaryRows {...props} />);
-    };
-    expect(row(false)).toContain("Connect AI to send this. Your message is kept.");
-    expect(row(true)).toContain("Connect AI to send your answer, then pick it again.");
+  it.each([
+    ["message", "Connect AI to send this. Your message is kept."],
+    ["answer", "Connect AI to send your answer, then pick it again."],
+    ["press", "Connect AI to do this, then try again."],
+  ] as const)("says what the person tried to send: %s", (credentialGateFor, words) => {
+    const props = {
+      credentialGateStateForBubble: "missing",
+      credentialGateFor,
+      activeAiCredentials: [],
+      managedAi: null,
+      renderAssistantAvatar: () => null,
+    } as unknown as Parameters<typeof ChatPostTranscriptAuxiliaryRows>[0];
+    expect(renderToStaticMarkup(<ChatPostTranscriptAuxiliaryRows {...props} />)).toContain(words);
   });
 });
 

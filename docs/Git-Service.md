@@ -349,6 +349,12 @@ Studio picks how the Files editor saves from the space's default origin (the con
   inside the Desktop app they do not block closing the window or quitting, because they stay on
   this device.
 
+If a Git write returns a success status but the response is cut off or unreadable,
+Studio cannot confirm which changes reached the space. Check the files and History
+before trying again. Studio does not repeat the write automatically. If a Desktop
+save already wrote the file locally, the editor keeps the edit pending until the
+save can be confirmed.
+
 ### Embedded repositories and protected checkpoints
 
 A model turn may edit a repository nested inside the canonical workspace. The model-facing job token must not mint origin write tokens or run `instafy git sync`. After the turn, the trusted runtime hands changed path descriptors to the protected checkpoint. The origin temporarily excludes nested `.git` metadata while staging those paths, restores it on every success/error path, then commits and pushes through the normal canonical credentials. It stages a path inside a nested repository even when nothing of that repository was saved before, though `git status` lists only the repository's folder until then.
@@ -677,6 +683,15 @@ sending. See [Work from a saved version](Artifact-Context.md#work-from-a-saved-v
 - **History**: saved versions read from the default origin, 20 per page with Show more where
   the origin pages history. Each version can be reviewed or reverted; Revert saves a new version
   that undoes it (`POST /git/revert-commit {commit, base}`) and never rewrites history.
+  After Revert, Restore or Use this version saves a new version, Studio asks
+  the single ready machine serving the hosted space to follow that version.
+  This updates the current folder even when another machine saved the work
+  being restored. A stopped machine stays stopped. The refresh preserves local
+  edits. If it is blocked or cannot be confirmed, History distinguishes the
+  saved version from the folder update. If the origin reports success but
+  Studio cannot read the restore response, it checks saved versions and Unsaved
+  work again. It does not repeat the write or ask the machine to follow an
+  unconfirmed version.
   On a phone, reviewing a saved version or unsaved work replaces History with the
   same review sheet used in chat. Desktop reviews open in a workspace tab.
   A version is titled by what it did. A turn's save takes the person's request, as the chat

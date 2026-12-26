@@ -65,7 +65,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Component, Path};
 
-use origin_http_server::workspace_fs::WorkspaceDir;
+use origin_http_server::workspace_fs::{WorkspaceDir, WorkspaceEntryKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 use tracing::{info, warn};
@@ -84,8 +84,9 @@ const PAGES_RECORD_DIR: &str = ".instafy/pages";
 const PAGES_RECORD_IGNORE: &[u8] = b"*\n";
 /// At most this many pages are listed, the most recently opened first.
 const MAX_PAGES: usize = 12;
-/// At most this many pages are kept in the record.
-const MAX_RECORDED: usize = 100;
+/// Keep the controller's full lease (`previews/pages.rs`), as the CLI does. Even a page
+/// outside the short list in the prompt needs its owner for write checks.
+const MAX_RECORDED: usize = 200;
 /// The longest title the CLI records (its `MAX_TITLE_LENGTH`).
 const MAX_TITLE_CHARS: usize = 120;
 /// The job payload's key for the space's pages as the controller holds them (its
@@ -133,9 +134,7 @@ pub(crate) fn space_pages_lines(
         return String::new();
     };
     forget_gone_pages(workspace_dir, &record);
-    pages_lines(&record, conversation_id, page_commands, |folder| {
-        workspace_dir.join(folder).is_dir()
-    })
+    pages_lines(&record, conversation_id, page_commands, workspace_dir)
 }
 
 /// A page whose folder is gone (an Undo took away the turn that made it) leaves the record, so a
@@ -166,21 +165,119 @@ fn forget_gone_pages(workspace_dir: &Path, record: &JsonValue) {
     }
 }
 
+fn commands_of(pack: &crate::skill_packs::InstalledPack) -> impl Iterator<Item = &str> {
+    let launcher = pack
+        .cli
+        .as_ref()
+        .and_then(|cli| Path::new(&cli.space_path).file_name())
+        .and_then(|name| name.to_str());
+    pack.bin.iter().map(|bin| bin.name.as_str()).chain(launcher)
+}
+
 /// The commands installed skills provide on this runtime: a site one of them serves is a page.
 pub(crate) fn installed_page_commands() -> Vec<String> {
-    let mut commands = Vec::new();
-    for pack in crate::skill_packs::installed_packs() {
-        commands.extend(pack.bin.iter().map(|bin| bin.name.clone()));
-        if let Some(name) = pack
-            .cli
-            .as_ref()
-            .and_then(|cli| Path::new(&cli.space_path).file_name())
-            .and_then(|name| name.to_str())
-        {
-            commands.push(name.to_string());
-        }
+    crate::skill_packs::installed_packs()
+        .iter()
+        .flat_map(commands_of)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn command_owner<'a>(
+    program: &str,
+    packs: &'a [crate::skill_packs::InstalledPack],
+) -> Option<&'a crate::skill_packs::InstalledPack> {
+    let mut owners = packs
+        .iter()
+        .filter(|pack| commands_of(pack).any(|command| command == program));
+    let pack = owners.next()?;
+    owners.next().is_none().then_some(pack)
+}
+
+/// Opening a listening port records the child of a managed pack shim: `node <absolute entry>`.
+/// Resolve only an exact, unambiguous installed bin. Keep the saved launch command intact.
+fn pack_page_command<'a>(
+    server: &[&'a str],
+    packs: &'a [crate::skill_packs::InstalledPack],
+) -> Option<&'a str> {
+    let target = match server {
+        ["node", script] if script.starts_with('/') => *script,
+        ["node", ..] => return None,
+        _ => return server.first().copied(),
+    };
+    // A lease from the runtime image can reach a machine with a different install directory.
+    let image_entry = target
+        .strip_prefix(crate::skill_packs::IMAGE_SKILL_PACKS_DIR)
+        .and_then(|path| path.strip_prefix('/'))
+        .and_then(|path| path.split_once('/'));
+    let mut names = packs.iter().flat_map(|pack| {
+        pack.bin.iter().filter_map(move |bin| {
+            (image_entry == Some((pack.name.as_str(), bin.entry.as_str()))
+                || pack.dir.join(&bin.entry).to_str() == Some(target))
+            .then_some(bin.name.as_str())
+        })
+    });
+    let name = names.next()?;
+    if names.next().is_some() {
+        return None;
     }
-    commands
+    command_owner(name, packs)?;
+    Some(name)
+}
+
+/// Only name a guide when one pack owns this command and its workspace guide is enabled.
+fn pack_page_guide(
+    workspace_dir: &Path,
+    program: &str,
+    packs: &[crate::skill_packs::InstalledPack],
+) -> Option<String> {
+    let pack = command_owner(program, packs)?;
+    let skill = super::workspace_memory_io::enabled_skill(workspace_dir, &pack.name)?;
+    // A user import can take over the same folder. Link only this pack's exact managed guide.
+    let expected = super::runtime_pack_files::space_skill(pack)?;
+    let (actual, truncated) =
+        super::workspace_memory_io::file_prefix(skill.open_file("SKILL.md").ok()?, expected.len())
+            .ok()?;
+    if truncated || actual != expected.as_bytes() {
+        return None;
+    }
+    Some(format!(
+        "{}/{}/SKILL.md",
+        super::learn::SKILLS_ROOT_RELATIVE_PATH,
+        pack.name
+    ))
+}
+
+/// The first entry for each folder still here, in the order the record gives them.
+fn present_pages<'a>(workspace_dir: &Path, pages: &'a [JsonValue]) -> Vec<(String, &'a JsonValue)> {
+    let mut seen = HashSet::new();
+    pages
+        .iter()
+        .filter_map(|page| {
+            let folder = entry_folder(page)?;
+            (seen.insert(folder.clone()) && workspace_dir.join(&folder).is_dir())
+                .then_some((folder, page))
+        })
+        .take(MAX_RECORDED)
+        .collect()
+}
+
+fn page_chat(page: &JsonValue) -> Option<Uuid> {
+    page.get("conversationId")
+        .and_then(JsonValue::as_str)
+        .and_then(|chat| Uuid::parse_str(chat.trim()).ok())
+}
+
+/// A wake or a restored row can displace the oldest page without a chat, never a current owner.
+fn make_room_for_page(pages: &mut Vec<JsonValue>) -> bool {
+    if pages.len() < MAX_RECORDED {
+        return true;
+    }
+    let Some(oldest) = pages.iter().rposition(|page| page_chat(page).is_none()) else {
+        return false;
+    };
+    pages.remove(oldest);
+    true
 }
 
 /// Writes down the page in `folder` (`serve.cwd`) a wake started again, when the record does not
@@ -196,15 +293,23 @@ pub(crate) fn record_woken_page(
         return Ok(());
     };
     let record = read_record(workspace_dir).unwrap_or_else(|| json!({ "version": 1 }));
-    let mut pages = record
+    let entries = record
         .get("pages")
         .and_then(JsonValue::as_array)
-        .cloned()
+        .map(Vec::as_slice)
         .unwrap_or_default();
-    if pages
-        .iter()
-        .any(|page| entry_folder(page).as_deref() == Some(folder.as_str()))
+    if !workspace_dir.join(&folder).is_dir()
+        || entries
+            .iter()
+            .any(|page| entry_folder(page).as_ref() == Some(&folder))
     {
+        return Ok(());
+    }
+    let mut pages: Vec<_> = present_pages(workspace_dir, entries)
+        .into_iter()
+        .map(|(_, page)| page.clone())
+        .collect();
+    if !make_room_for_page(&mut pages) {
         return Ok(());
     }
     pages.insert(
@@ -216,7 +321,6 @@ pub(crate) fn record_woken_page(
             "openedAt": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
         }),
     );
-    pages.truncate(MAX_RECORDED);
     let workspace = WorkspaceDir::open(workspace_dir)?;
     let dir = workspace.create_dir_all(PAGES_RECORD_DIR)?;
     if dir.entry_kind(".gitignore").is_err() {
@@ -247,17 +351,22 @@ pub(crate) fn take_the_controllers_pages(workspace_dir: &Path, payload: &JsonVal
     else {
         return;
     };
-    let chat_of = |page: &JsonValue| {
-        page.get("conversationId")
-            .and_then(JsonValue::as_str)
-            .and_then(|chat| Uuid::parse_str(chat.trim()).ok())
-    };
-    let mut held: HashMap<String, &JsonValue> = HashMap::new();
-    for page in theirs {
-        if let Some(folder) = entry_folder(page) {
-            held.entry(folder).or_insert(page);
+    let server_of_page = |page: &JsonValue| {
+        let mut server = recorded_server(page);
+        server.truncate(2);
+        // A skill may serve with just its command. The CLI and Node both need
+        // a second word to identify the server.
+        match server.as_slice() {
+            [] | ["instafy" | "instafy-bind" | "instafy-bind.mjs" | "node"] => None,
+            words if words.iter().any(|word| word.trim().is_empty()) => None,
+            _ => Some(json!(server)),
         }
-    }
+    };
+    let leased = present_pages(workspace_dir, theirs);
+    let mut pending: HashMap<_, _> = leased.iter().cloned().collect();
+    // Reserve room for every leased folder. Keep the local order, including recent
+    // local-only pages where there is room, then append newly learned pages in lease order.
+    let mut local_slots = MAX_RECORDED - leased.len();
     let record = read_record(workspace_dir);
     let ours = record
         .as_ref()
@@ -266,48 +375,43 @@ pub(crate) fn take_the_controllers_pages(workspace_dir: &Path, payload: &JsonVal
         .cloned()
         .unwrap_or_default();
     let mut next = Vec::with_capacity(ours.len());
-    let mut written: HashSet<String> = HashSet::new();
-    for mut entry in ours.iter().cloned() {
-        if let Some(folder) = entry_folder(&entry) {
-            written.insert(folder.clone());
-            if let Some(entry) = entry.as_object_mut() {
-                match held.get(&folder).and_then(|page| chat_of(page)) {
-                    Some(chat) => {
-                        entry.insert("conversationId".to_string(), json!(chat.to_string()));
-                    }
-                    None => {
-                        entry.remove("conversationId");
-                    }
-                }
+    for (folder, local) in present_pages(workspace_dir, &ours) {
+        let page = pending.remove(&folder);
+        if page.is_none() {
+            if local_slots == 0 {
+                continue;
             }
+            local_slots -= 1;
+        }
+        let mut entry = local.clone();
+        entry["folder"] = json!(folder);
+        // A stale local server (e.g. npm run) can hide a Bind page from the write guard.
+        // An absent or malformed command must not erase a known server.
+        if let Some(server) = page.and_then(server_of_page) {
+            entry["server"] = server;
+        }
+        if let Some(chat) = page.and_then(page_chat) {
+            entry["conversationId"] = json!(chat.to_string());
+        } else if let Some(entry) = entry.as_object_mut() {
+            entry.remove("conversationId");
         }
         next.push(entry);
     }
-    for page in theirs {
-        let Some(folder) = entry_folder(page) else {
-            continue;
-        };
-        if written.contains(&folder) || !workspace_dir.join(&folder).is_dir() {
+    for (folder, page) in leased {
+        if !pending.contains_key(&folder) {
             continue;
         }
-        let server: Vec<&str> = page
-            .get("server")
-            .and_then(JsonValue::as_array)
-            .map(|words| words.iter().filter_map(JsonValue::as_str).take(2).collect())
-            .unwrap_or_default();
         let mut entry = json!({
             "folder": folder,
             "title": plain_title(page.get("title").and_then(JsonValue::as_str).unwrap_or_default()),
-            "server": server,
+            "server": server_of_page(page).unwrap_or_else(|| json!([])),
             "openedAt": page.get("openedAt").and_then(JsonValue::as_str).unwrap_or_default(),
         });
-        if let Some(chat) = chat_of(page) {
+        if let Some(chat) = page_chat(page) {
             entry["conversationId"] = json!(chat.to_string());
         }
-        written.insert(folder);
         next.push(entry);
     }
-    next.truncate(MAX_RECORDED);
     if next == ours {
         return;
     }
@@ -485,14 +589,83 @@ fn server_of(argv: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// A port inspection sees the Node child spawned by the CLI. Match the two
+/// locations in resolveBindBin, never just the script's basename.
+fn packaged_bind_bin(bin: &str) -> bool {
+    let Some(path) = bin.strip_prefix('/') else {
+        return false;
+    };
+    !path.split('/').any(|part| matches!(part, "" | "." | ".."))
+        && (bin.ends_with("/dist/bind/bin/instafy-bind.mjs")
+            || bin.ends_with("/packages/instafy-bind/bin/instafy-bind.mjs"))
+}
+
 /// A site Instafy's page server serves (`instafy bind serve`), or a command an installed skill
 /// provides: a page made for the person, not the person's own app.
 fn is_page_server(server: &[&str], page_commands: &[String]) -> bool {
     match server {
         ["instafy", "bind", ..] => true,
-        [program, ..] => !program.is_empty() && page_commands.iter().any(|name| name == program),
-        [] => false,
+        ["instafy-bind" | "instafy-bind.mjs", "serve"] => true,
+        ["node", bin] if packaged_bind_bin(bin) => true,
+        _ => pack_page_command(server, crate::skill_packs::installed_packs()).is_some_and(
+            |program| !program.is_empty() && page_commands.iter().any(|name| name == program),
+        ),
     }
+}
+
+/// A skill can serve a page without a command on PATH. The record identifies the owner even
+/// after disabling or removing that skill. The guide and script are checked separately below.
+fn imported_page_script<'a>(folder: &str, server: &[&'a str]) -> Option<(&'a str, &'a str)> {
+    let [program, script] = server else {
+        return None;
+    };
+    if !runs_script_files(program) {
+        return None;
+    }
+    let mut path = *script;
+    for _ in Path::new(folder).components() {
+        path = path.strip_prefix("../")?;
+    }
+    let root = super::learn::SKILLS_ROOT_RELATIVE_PATH;
+    let (id, file) = path
+        .strip_prefix(root)?
+        .strip_prefix('/')?
+        .split_once('/')?;
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        || file.contains(['/', '\\'])
+        || !is_script_name(file)
+    {
+        return None;
+    }
+    Some((id, file))
+}
+
+fn recorded_server(entry: &JsonValue) -> Vec<&str> {
+    entry
+        .get("server")
+        .and_then(JsonValue::as_array)
+        .and_then(|words| words.iter().map(JsonValue::as_str).collect::<Option<_>>())
+        .unwrap_or_default()
+}
+
+/// Only a guide path goes into the prompt. A saved server is neither a live preview ID nor a
+/// command to run. Do this lookup for the visible list only, never for a write guard.
+fn page_guide(workspace_dir: &Path, page: &RecordedPage) -> Option<String> {
+    let server = recorded_server(&page.entry);
+    if let Some((id, file)) = imported_page_script(&page.folder, &server) {
+        WorkspaceDir::open(workspace_dir)
+            .ok()?
+            .open_dir(&page.folder)
+            .ok()?;
+        let skill = super::workspace_memory_io::enabled_skill(workspace_dir, id)?;
+        return (skill.entry_kind(file).ok()? == WorkspaceEntryKind::File)
+            .then(|| format!("{}/{id}/SKILL.md", super::learn::SKILLS_ROOT_RELATIVE_PATH));
+    }
+    let packs = crate::skill_packs::installed_packs();
+    pack_page_guide(workspace_dir, pack_page_command(&server, packs)?, packs)
 }
 
 fn entry_folder(entry: &JsonValue) -> Option<String> {
@@ -520,12 +693,12 @@ impl RecordedPage {
     }
 }
 
-/// The record's pages made for the person whose folder is still there (`exists`), the most
+/// The record's pages made for the person whose folder is still there, the most
 /// recently opened first, each folder once.
 fn recorded_pages(
     record: &JsonValue,
     page_commands: &[String],
-    exists: impl Fn(&str) -> bool,
+    workspace_dir: &Path,
 ) -> Vec<RecordedPage> {
     let Some(entries) = record.get("pages").and_then(JsonValue::as_array) else {
         return Vec::new();
@@ -535,21 +708,14 @@ fn recorded_pages(
         let Some(folder) = entry_folder(entry) else {
             continue;
         };
-        let server: Vec<&str> = entry
-            .get("server")
-            .and_then(JsonValue::as_array)
-            .map(|words| words.iter().filter_map(JsonValue::as_str).collect())
-            .unwrap_or_default();
+        let server = recorded_server(entry);
         if pages.iter().any(|page| page.folder == folder)
-            || !is_page_server(&server, page_commands)
-            || !exists(&folder)
+            || !(is_page_server(&server, page_commands)
+                || imported_page_script(&folder, &server).is_some())
+            || !workspace_dir.join(&folder).is_dir()
         {
             continue;
         }
-        let chat = entry
-            .get("conversationId")
-            .and_then(JsonValue::as_str)
-            .and_then(|value| Uuid::parse_str(value.trim()).ok());
         let title = entry
             .get("title")
             .and_then(JsonValue::as_str)
@@ -558,7 +724,7 @@ fn recorded_pages(
         pages.push(RecordedPage {
             folder,
             title,
-            chat,
+            chat: page_chat(entry),
             index,
             entry: entry.clone(),
         });
@@ -566,17 +732,18 @@ fn recorded_pages(
     pages
 }
 
-/// The record's pages made for the person whose folder is still there (`exists`), each by its
+/// The record's pages made for the person whose folder is still there, each by its
 /// title and folder: made in this chat (`conversation_id`), or in another one and read-only here,
 /// or with no chat recorded.
 fn pages_lines(
     record: &JsonValue,
     conversation_id: Option<&Uuid>,
     page_commands: &[String],
-    exists: impl Fn(&str) -> bool,
+    workspace_dir: &Path,
 ) -> String {
     let mut lines = String::new();
-    for page in recorded_pages(record, page_commands, exists)
+    let mut has_guide = false;
+    for page in recorded_pages(record, page_commands, workspace_dir)
         .into_iter()
         .take(MAX_PAGES)
     {
@@ -592,7 +759,15 @@ fn pages_lines(
         } else {
             "which chat made it isn't known"
         };
-        lines.push_str(&format!("  - {named}: {made}.\n"));
+        lines.push_str(&format!("  - {named}: {made}."));
+        if let Some(guide) = page_guide(workspace_dir, &page) {
+            has_guide = true;
+            lines.push_str(&format!(" See `{guide}`."));
+        }
+        lines.push('\n');
+    }
+    if has_guide {
+        lines.push_str("- For an existing page, use its folder and guide. Check the current preview before starting another. Ask which page if unclear. A saved page alone gives no edit permission.\n");
     }
     if lines.is_empty() {
         lines
@@ -1634,11 +1809,7 @@ impl HeldPages {
             return Self::default();
         }
         let pages = read_record(workspace_dir)
-            .map(|record| {
-                recorded_pages(&record, page_commands, |folder| {
-                    workspace_dir.join(folder).is_dir()
-                })
-            })
+            .map(|record| recorded_pages(&record, page_commands, workspace_dir))
             .unwrap_or_default()
             .into_iter()
             .map(|page| {
@@ -1895,6 +2066,7 @@ impl HeldPages {
             .cloned()
             .unwrap_or_default();
         let mut changed = false;
+        let mut missing = Vec::new();
         for (page, _) in self.pages.iter().filter(|(_, held)| *held) {
             match entries
                 .iter()
@@ -1905,11 +2077,18 @@ impl HeldPages {
                     entries[at] = page.entry.clone();
                     changed = true;
                 }
-                None => {
-                    entries.insert(page.index.min(entries.len()), page.entry.clone());
-                    changed = true;
-                }
+                None => missing.push(page),
             }
+        }
+        // Restore changed owners first, so none looks unowned when making room. The CLI
+        // may have opened a new owned page at capacity. The turn still holds the old page
+        // in memory, but it must not push another owner out of the record.
+        for page in missing {
+            if !make_room_for_page(&mut entries) {
+                break;
+            }
+            entries.insert(page.index.min(entries.len()), page.entry.clone());
+            changed = true;
         }
         if !changed {
             return;
@@ -2341,15 +2520,23 @@ mod tests {
             // from before chats were recorded
             page("seville-3-days", "Seville\tin 3\n days", None, &["uw", "host"]),
         ]});
+        let workspace = tempfile::tempdir().unwrap();
+        for folder in [
+            "sites/framework-13-16",
+            "sites/framework-laptops",
+            "seville-3-days",
+        ] {
+            std::fs::create_dir_all(workspace.path().join(folder)).unwrap();
+        }
         let commands = vec!["uw".to_string()];
         assert_eq!(
-            pages_lines(&record, Some(&this), &commands, |_| true),
+            pages_lines(&record, Some(&this), &commands, workspace.path()),
             "- The space's pages:\n\
              \x20 - \"Framework Laptop 13 vs 16\", in `sites/framework-13-16/`: made in this chat.\n\
              \x20 - \"Framework laptops\", in `sites/framework-laptops/`: made in another chat, read-only here.\n\
              \x20 - \"Seville in 3 days\", in `seville-3-days/`: which chat made it isn't known.\n"
         );
-        let other_chat = pages_lines(&record, Some(&other), &commands, |_| true);
+        let other_chat = pages_lines(&record, Some(&other), &commands, workspace.path());
         assert!(
             other_chat.contains(
                 "\"Framework Laptop 13 vs 16\", in `sites/framework-13-16/`: made in another chat, read-only here."
@@ -2358,7 +2545,7 @@ mod tests {
             ),
             "{other_chat}"
         );
-        let no_chat = pages_lines(&record, None, &commands, |_| true);
+        let no_chat = pages_lines(&record, None, &commands, workspace.path());
         assert_eq!(
             no_chat
                 .matches("made in another chat, read-only here.")
@@ -2380,6 +2567,10 @@ mod tests {
     #[test]
     fn only_pages_made_for_the_person_are_listed() {
         let chat = Uuid::new_v4();
+        let workspace = tempfile::tempdir().unwrap();
+        for folder in ["repos/acme-shop", "web", "trip", "sites/y"] {
+            std::fs::create_dir_all(workspace.path().join(folder)).unwrap();
+        }
         let mut no_folder = page("sites/x", "No folder", Some(&chat), &PAGE_SERVER);
         no_folder.as_object_mut().unwrap().remove("folder");
         let mut no_server = page("sites/y", "No server", Some(&chat), &PAGE_SERVER);
@@ -2395,11 +2586,14 @@ mod tests {
             no_folder,
             no_server,
         ]});
-        assert_eq!(pages_lines(&record, Some(&chat), &[], |_| true), "");
-        assert_eq!(pages_lines(&json!({}), Some(&chat), &[], |_| true), "");
+        assert_eq!(pages_lines(&record, Some(&chat), &[], workspace.path()), "");
+        assert_eq!(
+            pages_lines(&json!({}), Some(&chat), &[], workspace.path()),
+            ""
+        );
         // a map's host is a page server where the skill that provides it is installed
         assert_eq!(
-            pages_lines(&record, Some(&chat), &["uw".to_string()], |_| true),
+            pages_lines(&record, Some(&chat), &["uw".to_string()], workspace.path()),
             "- The space's pages:\n  - \"A map\", in `trip/`: made in this chat.\n"
         );
         let nowhere = Path::new("/nonexistent");
@@ -2488,7 +2682,16 @@ mod tests {
         let pages: Vec<JsonValue> = (0..20)
             .map(|n| page(&format!("sites/page-{n}"), &long, Some(&chat), &PAGE_SERVER))
             .collect();
-        let lines = pages_lines(&json!({ "pages": pages }), Some(&chat), &[], |_| true);
+        let workspace = tempfile::tempdir().unwrap();
+        for n in 0..20 {
+            std::fs::create_dir_all(workspace.path().join(format!("sites/page-{n}"))).unwrap();
+        }
+        let lines = pages_lines(
+            &json!({ "pages": pages }),
+            Some(&chat),
+            &[],
+            workspace.path(),
+        );
         assert_eq!(lines.lines().count(), 1 + MAX_PAGES, "{lines}");
         assert!(lines.contains(&format!("\"{}\"", "A".repeat(MAX_TITLE_CHARS))));
         assert!(!lines.contains(&"A".repeat(MAX_TITLE_CHARS + 1)));
@@ -2555,6 +2758,222 @@ mod tests {
             space_pages_lines(fresh.path(), Some(&maker), &[]),
             "- The space's pages:\n  - \"Porto\", in `sites/porto/`: which chat made it isn't known.\n"
         );
+    }
+
+    #[test]
+    fn imported_page_guides_follow_the_creating_chat_after_a_cold_start() {
+        let workspace = tempfile::tempdir().unwrap();
+        let ws = workspace.path();
+        let (maker, other) = (Uuid::new_v4(), Uuid::new_v4());
+        for folder in ["sites/gallery", "sites/second", "sites/trip", "sites/app"] {
+            std::fs::create_dir_all(ws.join(folder)).unwrap();
+        }
+        let skill = ws.join(".agents/skills/room-tools");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "# Rooms").unwrap();
+        std::fs::write(skill.join("view.mjs"), "throw new Error()").unwrap();
+        let served = ["node", "../../.agents/skills/room-tools/view.mjs"];
+        take_the_controllers_pages(
+            ws,
+            &leased_with(vec![
+                page("sites/gallery", "Gallery", Some(&maker), &served),
+                page("sites/second", "Second", Some(&other), &served),
+                page("sites/trip", "Trip", Some(&maker), &["uw", "host"]),
+                page("sites/app", "App", Some(&other), &["node", "./server.mjs"]),
+            ]),
+        );
+        let commands = ["uw".to_string()];
+        let lines = space_pages_lines(ws, Some(&maker), &commands);
+        assert_eq!(
+            lines.matches(".agents/skills/room-tools/SKILL.md").count(),
+            2,
+            "{lines}"
+        );
+        assert!(lines.contains("sites/gallery/`: made in this chat"));
+        assert!(lines.contains("sites/second/`: made in another chat, read-only here"));
+        assert!(lines.contains("sites/trip/`: made in this chat"));
+        assert!(!lines.contains("sites/app") && !lines.contains("view.mjs"));
+        let held = HeldPages::of_turn_when(true, ws, Some(&maker), &commands, None);
+        assert!(held.holds("sites/second/asset.glb"));
+        assert!(!held.holds("sites/gallery/scene.json"));
+        assert!(!held.holds("sites/app/data"));
+        let other_turn = HeldPages::of_turn_when(true, ws, Some(&other), &commands, None);
+        assert!(other_turn.holds("sites/gallery/scene.json"));
+        assert!(other_turn.holds("sites/trip/map.json"));
+        assert!(!other_turn.holds("sites/second/asset.glb"));
+
+        let check_owner = || {
+            let lines = space_pages_lines(ws, Some(&other), &commands);
+            assert!(lines.contains("sites/gallery/`: made in another chat, read-only here"));
+            assert!(!lines.contains("room-tools/SKILL.md"));
+            let held = HeldPages::of_turn_when(true, ws, Some(&other), &commands, None);
+            assert!(held.holds("sites/gallery/scene.json"));
+            assert!(!held.holds("sites/second/asset.glb"));
+        };
+        std::fs::rename(skill.join("SKILL.md"), skill.join("SKILL.disabled.md")).unwrap();
+        check_owner();
+        std::fs::write(skill.join("SKILL.md"), "Conflicting copy").unwrap();
+        check_owner();
+        std::fs::remove_dir_all(&skill).unwrap();
+        check_owner();
+    }
+
+    #[test]
+    fn a_pack_listener_must_name_one_installed_command() {
+        let root = tempfile::tempdir().unwrap();
+        let pack = crate::skill_packs::tests::pack_with_command(root.path(), "demo", "show");
+        let script = pack.dir.join("scripts/run.mjs");
+        let server = ["node", script.to_str().unwrap()];
+        let image = ["node", "/opt/instafy/skill-packs/demo/scripts/run.mjs"];
+        let packs = std::slice::from_ref(&pack);
+        assert_eq!(pack_page_command(&server, packs), Some("show"));
+        assert_eq!(pack_page_command(&image, packs), Some("show"));
+        for other in [
+            "scripts/run.mjs",
+            "/app/demo/scripts/run.mjs",
+            "/app/server.mjs",
+            "/tmp/opt/instafy/skill-packs/demo/scripts/run.mjs",
+            "/opt/instafy/skill-packs/other/scripts/run.mjs",
+            "/opt/instafy/skill-packs/demo/./scripts/run.mjs",
+            "/opt/instafy/skill-packs/demo/scripts/run.mjs.bak",
+        ] {
+            assert_eq!(pack_page_command(&["node", other], packs), None);
+        }
+        assert_ne!(
+            pack_page_command(&["python", server[1]], packs),
+            Some("show")
+        );
+        assert_eq!(
+            pack_page_command(&["node", server[1], "extra"], packs),
+            None
+        );
+        let conflict = crate::skill_packs::tests::pack_with_command(root.path(), "other", "show");
+        let conflicts = [pack.clone(), conflict];
+        let mut aliases = pack;
+        aliases.bin.push(crate::skill_packs::PackBin {
+            name: "another".into(),
+            entry: "scripts/run.mjs".into(),
+        });
+        for saved in [server, image] {
+            assert_eq!(pack_page_command(&saved, &[]), None);
+            assert_eq!(pack_page_command(&saved, &conflicts), None);
+            assert_eq!(
+                pack_page_command(&saved, std::slice::from_ref(&aliases)),
+                None
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the installed interactive-map pack"]
+    fn a_map_reopened_by_port_is_still_the_makers_page() {
+        let workspace = tempfile::tempdir().unwrap();
+        let ws = workspace.path();
+        let (maker, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let pack = crate::skill_packs::installed_packs()
+            .iter()
+            .find(|pack| pack.name == "interactive-map")
+            .unwrap();
+        let commands = installed_page_commands();
+        let folder = "sites/trip";
+        std::fs::create_dir_all(ws.join(folder)).unwrap();
+        crate::jobs::runtime_pack_files::keep_current(
+            ws,
+            std::slice::from_ref(pack),
+            Some((24, 0, 0)),
+        );
+        write_record(
+            ws,
+            vec![page(folder, "Trip", Some(&maker), &["uw", "host"])],
+        );
+        // The lease was recorded by the Linux image. A desktop runtime installs the same pack elsewhere.
+        let server = [
+            "node",
+            "/opt/instafy/skill-packs/interactive-map/scripts/uw.mjs",
+        ];
+        take_the_controllers_pages(
+            ws,
+            &leased_with(vec![page(folder, "Trip", Some(&maker), &server)]),
+        );
+        assert_eq!(
+            recorded_server(&read_record(ws).unwrap()["pages"][0]),
+            server
+        );
+        let held = HeldPages::of_turn_when(true, ws, Some(&other), &commands, None);
+        assert!(held.holds("sites/trip/index.html"));
+        let own = HeldPages::of_turn_when(true, ws, Some(&maker), &commands, None);
+        assert!(!own.holds("sites/trip/index.html"));
+        let lines = space_pages_lines(ws, Some(&maker), &commands);
+        assert!(lines.contains("sites/trip/`: made in this chat"), "{lines}");
+        assert!(
+            lines.contains(".agents/skills/interactive-map/SKILL.md"),
+            "{lines}"
+        );
+        assert!(!lines.contains("uw.mjs"));
+    }
+
+    #[test]
+    fn pack_page_guide_needs_one_matching_managed_copy() {
+        let packs = tempfile::tempdir().unwrap();
+        let dir = crate::skill_packs::tests::make_pack(packs.path(), "demo", true);
+        let pack = crate::skill_packs::load_pack(&dir).unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let ws = workspace.path();
+        let program = commands_of(&pack).next().unwrap();
+        let guide = || pack_page_guide(ws, program, std::slice::from_ref(&pack));
+        let path = ".agents/skills/demo/SKILL.md";
+        assert!(guide().is_none());
+        crate::jobs::runtime_pack_files::keep_current(
+            ws,
+            std::slice::from_ref(&pack),
+            Some((22, 11, 0)),
+        );
+        assert_eq!(guide().as_deref(), Some(path));
+        assert!(pack_page_guide(ws, program, &[pack.clone(), pack.clone()]).is_none());
+        std::fs::write(ws.join(path), "# Different imported skill").unwrap();
+        assert!(guide().is_none());
+    }
+
+    #[test]
+    fn imported_page_needs_a_direct_script_and_one_enabled_guide() {
+        let workspace = tempfile::tempdir().unwrap();
+        let ws = workspace.path();
+        let site = "sites/studio";
+        std::fs::create_dir_all(ws.join(site)).unwrap();
+        let dir = ws.join(".agents/skills/room-tools");
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("view.mjs");
+        let guide = dir.join("SKILL.md");
+        let disabled = dir.join("SKILL.disabled.md");
+        let server = ["node", "../../.agents/skills/room-tools/view.mjs"];
+        let listed = |words: &[&str]| {
+            write_record(ws, vec![page(site, "Room", None, words)]);
+            space_pages_lines(ws, None, &[]).contains("room-tools/SKILL.md")
+        };
+        std::fs::write(&guide, "# Rooms").unwrap();
+        assert!(!listed(&server));
+        std::fs::write(&script, "").unwrap();
+        assert!(listed(&server));
+        for words in [
+            ["node", "../../../.agents/skills/room-tools/view.mjs"],
+            ["node", "other/../../../.agents/skills/room-tools/view.mjs"],
+            ["anything", server[1]],
+        ] {
+            assert!(!listed(&words), "{words:?}");
+        }
+        std::fs::write(&disabled, "# Disabled").unwrap();
+        assert!(!listed(&server));
+        std::fs::remove_file(&guide).unwrap();
+        assert!(!listed(&server));
+        std::fs::remove_file(&disabled).unwrap();
+        assert!(!listed(&server));
+        std::os::unix::fs::symlink(&script, &guide).unwrap();
+        assert!(!listed(&server));
+        std::fs::remove_file(&guide).unwrap();
+        std::fs::write(&guide, "# Rooms").unwrap();
+        std::fs::remove_file(&script).unwrap();
+        std::os::unix::fs::symlink(&guide, &script).unwrap();
+        assert!(!listed(&server));
     }
 
     /// A leased job's payload with the space's pages as the controller holds them.
@@ -2634,6 +3053,141 @@ mod tests {
         let before = std::fs::read(ws.join(PAGES_RECORD)).unwrap();
         take_the_controllers_pages(ws, &leased);
         assert_eq!(std::fs::read(ws.join(PAGES_RECORD)).unwrap(), before);
+    }
+
+    #[test]
+    fn a_full_lease_keeps_every_page_even_outside_the_prompt() {
+        let workspace = tempfile::tempdir().unwrap();
+        let ws = workspace.path();
+        let (maker, other) = (Uuid::new_v4(), Uuid::new_v4());
+        // The controller leases up to 200 rows. A local entry or a duplicate must not
+        // cost the oldest leased page its protection, even on the first turn.
+        let pages: Vec<_> = (1..=200)
+            .map(|i| {
+                let folder = format!("sites/page-{i}");
+                std::fs::create_dir_all(ws.join(&folder)).unwrap();
+                page(&folder, "Page", Some(&maker), &PAGE_SERVER)
+            })
+            .collect();
+        let leased = leased_with(pages.clone());
+        std::fs::create_dir_all(ws.join("sites/local")).unwrap();
+        for local in [
+            vec![],
+            vec![
+                page("sites/gone", "Gone", None, &PAGE_SERVER),
+                page("sites/local", "Local", None, &PAGE_SERVER),
+                pages[0].clone(),
+                pages[0].clone(),
+            ],
+        ] {
+            write_record(ws, local);
+            take_the_controllers_pages(ws, &leased);
+            assert_eq!(read_record(ws).unwrap()["pages"], json!(pages));
+            let lines = space_pages_lines(ws, Some(&other), &[]);
+            assert_eq!(lines.lines().count(), 13);
+            assert!(!lines.contains("page-200"));
+            let held = HeldPages::of_turn_when(true, ws, Some(&other), &[], None);
+            assert!(held.holds("sites/page-200/index.html"));
+        }
+    }
+
+    #[test]
+    fn a_bind_listener_is_still_the_makers_page_after_a_wake() {
+        let workspace = tempfile::tempdir().unwrap();
+        let ws = workspace.path();
+        let (maker, other) = (Uuid::new_v4(), Uuid::new_v4());
+        std::fs::create_dir_all(ws.join("sites/brief")).unwrap();
+        // A port inspection sees the actual listener rather than its parent CLI.
+        for server in [
+            ["node", "/opt/instafy/dist/bind/bin/instafy-bind.mjs"],
+            ["node", "/repo/packages/instafy-bind/bin/instafy-bind.mjs"],
+            ["instafy-bind", "serve"],
+            ["instafy-bind.mjs", "serve"],
+        ] {
+            let leased = leased_with(vec![page("sites/brief", "Brief", Some(&maker), &server)]);
+            for local in [
+                vec![],
+                vec![page("sites/brief", "Brief", None, &PAGE_SERVER)],
+            ] {
+                write_record(ws, local);
+                take_the_controllers_pages(ws, &leased);
+                let held = HeldPages::of_turn_when(true, ws, Some(&other), &[], None);
+                assert!(held.holds("sites/brief/index.html"), "{server:?}");
+                let own = HeldPages::of_turn_when(true, ws, Some(&maker), &[], None);
+                assert!(!own.holds("sites/brief/index.html"));
+            }
+        }
+        for server in [
+            ["node", "./server.mjs"],
+            ["node", "/repo/bin/instafy-bind.mjs"],
+            ["node", "../dist/bind/bin/instafy-bind.mjs"],
+            ["node", "/app/../dist/bind/bin/instafy-bind.mjs"],
+            ["instafy-bind", "check"],
+            ["npm", "run"],
+        ] {
+            assert!(!is_page_server(&server, &[]), "{server:?}");
+        }
+    }
+
+    #[test]
+    fn the_leased_server_identifies_a_page_even_when_the_local_command_is_stale() {
+        let workspace = tempfile::tempdir().unwrap();
+        let ws = workspace.path();
+        let (maker, other) = (Uuid::new_v4(), Uuid::new_v4());
+        for folder in ["sites/room", "sites/board"] {
+            std::fs::create_dir_all(ws.join(folder)).unwrap();
+        }
+        for missing in [&[][..], &["instafy"], &["instafy", " "], &["node", ""]] {
+            write_record(
+                ws,
+                vec![
+                    page("sites/room", "Room", None, &["npm", "run"]),
+                    page("sites/board", "Board", Some(&maker), &PAGE_SERVER),
+                ],
+            );
+            let leased = leased_with(vec![
+                page("sites/room", "Room", Some(&maker), &PAGE_SERVER),
+                page("sites/board", "Board", Some(&maker), missing),
+            ]);
+            take_the_controllers_pages(ws, &leased);
+            let held = HeldPages::of_turn_when(true, ws, Some(&other), &[], None);
+            assert!(held.holds("sites/room/index.html"));
+            assert!(held.holds("sites/board/index.html"), "{missing:?}");
+        }
+    }
+
+    #[test]
+    fn a_wake_without_a_chat_cannot_evict_a_page_with_a_chat() {
+        let workspace = tempfile::tempdir().unwrap();
+        let ws = workspace.path();
+        let maker = Uuid::new_v4();
+        let mut pages: Vec<_> = (0..MAX_RECORDED)
+            .map(|i| {
+                let folder = format!("sites/page-{i}");
+                std::fs::create_dir_all(ws.join(&folder)).unwrap();
+                page(&folder, "Page", Some(&maker), &PAGE_SERVER)
+            })
+            .collect();
+        std::fs::create_dir_all(ws.join("sites/older")).unwrap();
+        let wake = || {
+            record_woken_page(
+                ws,
+                "sites/older",
+                "Older",
+                &["instafy".into(), "bind".into()],
+            )
+            .unwrap()
+        };
+        write_record(ws, pages.clone());
+        wake();
+        assert_eq!(read_record(ws).unwrap()["pages"], json!(pages));
+        pages[0].as_object_mut().unwrap().remove("conversationId");
+        write_record(ws, pages);
+        wake();
+        let folders = record_folders(ws);
+        assert_eq!(folders.len(), MAX_RECORDED);
+        assert_eq!(folders[0], ("sites/older".to_string(), None));
+        assert!(folders[1..].iter().all(|(_, chat)| chat.is_some()));
     }
 
     /// The record names a chat that is gone for the person the turn runs for: it no longer
@@ -3254,6 +3808,45 @@ mod tests {
             super::super::git_status_delta_paths(&start, &now).is_empty(),
             "{now:?}"
         );
+    }
+
+    #[test]
+    fn restoring_held_rows_respects_a_full_record() {
+        let workspace = tempfile::tempdir().unwrap();
+        let ws = workspace.path();
+        let (maker, this) = (Uuid::new_v4(), Uuid::new_v4());
+        let pages: Vec<_> = (1..=MAX_RECORDED)
+            .map(|i| {
+                let folder = format!("sites/page-{i}");
+                std::fs::create_dir_all(ws.join(&folder)).unwrap();
+                page(&folder, "Page", Some(&maker), &PAGE_SERVER)
+            })
+            .collect();
+        take_the_controllers_pages(ws, &leased_with(pages.clone()));
+        let held = HeldPages::of_turn_when(true, ws, Some(&this), &[], None);
+        // The CLI opened a new page in this chat, dropping the oldest row.
+        std::fs::create_dir_all(ws.join("sites/new")).unwrap();
+        let mut opened = pages.clone();
+        opened.pop();
+        opened.insert(0, page("sites/new", "New", Some(&this), &PAGE_SERVER));
+        write_record(ws, opened.clone());
+        held.keep_rows(ws);
+        assert_eq!(read_record(ws).unwrap()["pages"], json!(opened));
+        assert!(held.holds("sites/page-200/index.html"));
+
+        // A missing held row can still replace an anonymous page. A changed held row
+        // whose chat was erased is restored in place, not mistaken for an anonymous one.
+        let mut altered = pages.clone();
+        altered[0] = page("sites/new", "New", None, &PAGE_SERVER);
+        altered
+            .last_mut()
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("conversationId");
+        write_record(ws, altered);
+        held.keep_rows(ws);
+        assert_eq!(read_record(ws).unwrap()["pages"], json!(pages));
     }
 
     /// A turn's card writes the space's record again without a page whose folder was gone at that

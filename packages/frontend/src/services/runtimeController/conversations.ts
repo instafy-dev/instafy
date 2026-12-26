@@ -1,5 +1,6 @@
 import {
   coerceControllerRuntimeIdleTtlSeconds,
+  controllerSenderChanged,
   ControllerApiError,
   readControllerApiError,
   readControllerError,
@@ -35,12 +36,16 @@ export interface ControllerConversationParams
 
 export interface ControllerConversationMessageParams
   extends ControllerConversationParams {
+  expectedUserId?: string | null;
   conversationId: string;
   expectedLaneIdle?: boolean;
   signal?: AbortSignal;
 }
 
 export interface RecordControllerConversationMessageParams {
+  /** It was not stored, for certain: its sender is not signed in here, or `refusal` says why. A missing answer is not certain. */
+  onNotStored?: (refusal?: string) => void;
+  expectedUserId?: string | null;
   conversationId: string;
   projectId: string;
   content: string;
@@ -69,6 +74,7 @@ export type ControllerGroupParticipationDomain =
   | "ambiguous";
 
 export interface ResolveControllerConversationParticipationParams {
+  expectedUserId?: string | null;
   conversationId: string;
   content: string;
   metadata?: Record<string, unknown> | null;
@@ -227,6 +233,8 @@ export interface FetchProjectConversationsParams {
   parentConversationId?: string | null;
   rootConversationId?: string | null;
   threadKind?: string | null;
+  /** Conversations to return also when `limit` leaves them out, at most 20. An older controller ignores them. */
+  includeIds?: readonly string[];
   accessToken?: string | null;
   signal?: AbortSignal;
 }
@@ -287,6 +295,14 @@ function withClientMessageIdMetadata(
   };
 }
 
+/**
+ * Whether the controller answered that it won't take a send as it is. An
+ * expired sign-in, a timeout or too many requests can pass by themselves.
+ */
+export function refusesSend(status: number): boolean {
+  return status >= 400 && status < 500 && ![401, 408, 429].includes(status);
+}
+
 function isRetryableConversationRecordStatus(status: number): boolean {
   // 500 is retryable here because /messages/record is idempotent: the client
   // always sends a clientMessageId and the controller dedupes it under an
@@ -345,6 +361,13 @@ function buildBlankConversationRequestKey(params: {
     return null;
   }
   return JSON.stringify([projectId, localId, [...(params.initialParticipantUserIds ?? [])].sort()]);
+}
+
+/** The controller refuses this chat: whoever asks for one in its place gets another. */
+function forgetBlankConversation(conversationId: string) {
+  for (const [key, made] of cachedBlankConversations) {
+    if (made.conversationId === conversationId) cachedBlankConversations.delete(key);
+  }
 }
 
 export async function updateControllerConversationMetadata(params: {
@@ -707,10 +730,8 @@ export async function recordControllerConversationMessage(
   );
   const sessionToken = requestContext.accessToken;
 
-  if (!sessionToken) {
-    console.warn(
-      "[runtime-controller] No access token available; skipping conversation message record.",
-    );
+  if (!sessionToken || (params.expectedUserId && controllerSenderChanged(requestContext, params.expectedUserId))) {
+    params.onNotStored?.();
     return null;
   }
 
@@ -749,13 +770,13 @@ export async function recordControllerConversationMessage(
           await sleep(CONTROLLER_MESSAGE_RECORD_RETRY_DELAYS_MS[attempt] ?? 0);
           continue;
         }
-        throw new Error(
-          await readControllerError(
-            response,
-            "record conversation message failed",
-            requestContext,
-          ),
+        const refusal = await readControllerError(
+          response,
+          "record conversation message failed",
+          requestContext,
         );
+        if (refusesSend(response.status)) params.onNotStored?.(refusal);
+        throw new Error(refusal);
       }
 
       const data = (await response.json()) as ControllerConversationMessage;
@@ -795,6 +816,7 @@ export async function resolveControllerConversationParticipation(
     params.accessToken ?? null,
   );
   const sessionToken = requestContext.accessToken;
+  if (params.expectedUserId && controllerSenderChanged(requestContext, params.expectedUserId)) return null;
   if (!sessionToken) {
     console.warn(
       "[runtime-controller] No access token available; skipping conversation participation resolution.",
@@ -946,6 +968,7 @@ export async function sendControllerConversationMessage(
   );
   const sessionToken = requestContext.accessToken;
 
+  if (params.expectedUserId && controllerSenderChanged(requestContext, params.expectedUserId)) return null;
   if (!sessionToken) {
     console.warn(
       "[runtime-controller] No access token available; skipping conversation message.",
@@ -1083,10 +1106,12 @@ export async function fetchConversationMessagesFromController(
     budget.signal.throwIfAborted();
 
     if (response.status === 404) {
+      forgetBlankConversation(params.conversationId);
       return "not_found";
     }
 
     if (response.status === 403) {
+      forgetBlankConversation(params.conversationId);
       // Revoked permission is terminal. A 401 still uses the auth-recovery
       // path below, which can discard an expired override and retry the live session.
       // Do not wait for an error body to clear cached, now-inaccessible history.
@@ -1172,6 +1197,9 @@ export async function fetchProjectConversationsFromController(
     }
     if (params.threadKind) {
       search.set("threadKind", params.threadKind);
+    }
+    if (params.includeIds?.length) {
+      search.set("includeIds", params.includeIds.join(","));
     }
 
     const response = await budget.wait(() => fetch(

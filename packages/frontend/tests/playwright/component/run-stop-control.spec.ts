@@ -272,6 +272,18 @@ test("wide review drafts keep their side controls", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+test.describe("phone in landscape", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 874, height: 402 } });
+
+  test("keeps message text at 16px, which iOS does not zoom in on", async ({ page }) => {
+    await openFixture(page, "ordinary");
+    const input = page.getByTestId("chat-input");
+    await expect(input).toHaveCSS("font-size", "16px");
+    await input.fill("Which trail has shade?");
+    await expect(input).toHaveCSS("font-size", "16px");
+  });
+});
+
 test.describe("compact review composer", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 

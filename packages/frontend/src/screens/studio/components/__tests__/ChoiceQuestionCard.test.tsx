@@ -290,6 +290,10 @@ describe("a question with buttons", () => {
     await render({ queuedSends: [{ ...left, status: "queued", errorMessage: null }] as ServerQueuedChatSendItem[] });
     expect(names()[0]).toBe("Every hour, recommended, picked");
     expect(isOff()).toBe(true);
+    for (const held of [{ needsManualSend: true }, { reason: "You can only read this space." }]) {
+      await render({ queuedSends: [{ ...queued("Every hour"), ...held }] });
+      expect(isOpen()).toBe(true);
+    }
   });
 
   it("can be answered again once the message that answered it failed to send", async () => {

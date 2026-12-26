@@ -97,6 +97,7 @@ describe("SitePreviewPane location", () => {
   afterEach(async () => {
     await act(async () => root.unmount()); container.remove(); vi.useRealTimers(); vi.unstubAllGlobals();
     Reflect.deleteProperty(navigator, "geolocation");
+    Reflect.deleteProperty(navigator, "userActivation");
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
@@ -107,6 +108,115 @@ describe("SitePreviewPane location", () => {
     expect(frame().getAttribute("allow")).toBe(SITE_PREVIEW_FRAME_ALLOW);
     expect(frame().getAttribute("allow")).not.toContain("geolocation");
     expect(frame().getAttribute("src")).toContain("instafy_host=studio");
+  });
+
+  it("keeps iOS awake only for a visible, answered navigation watch and renews it without coordinates", async () => {
+    const postMessage = vi.fn();
+    vi.stubGlobal("webkit", { messageHandlers: { instafyNavigationScreen: { postMessage } } });
+    await renderFramed();
+    await post(request("single", { keepScreenAwake: true }));
+    await post(request("watch", { watch: true, keepScreenAwake: true }));
+    expect(postMessage).not.toHaveBeenCalled();
+    await act(async () => { [...geo.watchers.values()][0](POSITION); });
+    expect(postMessage.mock.calls).toEqual([["hold"]]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(postMessage.mock.calls).toEqual([["hold"], ["hold"]]);
+    await render(false);
+    expect(postMessage).toHaveBeenLastCalledWith("release");
+    await render(true);
+    expect(postMessage).toHaveBeenCalledTimes(3);
+    await act(async () => { [...geo.watchers.values()][0](POSITION); });
+    expect(postMessage).toHaveBeenLastCalledWith("hold");
+    await menu("stop");
+    expect(postMessage).toHaveBeenLastCalledWith("release");
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(postMessage).toHaveBeenCalledTimes(5);
+  });
+
+  it("expands on a real navigation gesture without covering the directions, replacing the frame or restarting GPS", async () => {
+    await renderFramed();
+    const original = frame();
+    Object.defineProperty(navigator, "userActivation", { value: { isActive: true }, configurable: true });
+    original.focus();
+    await post(request("ride", { watch: true, navigation: true, keepScreenAwake: true }));
+    const bar = () => container.querySelector("[data-testid=site-navigation-bar]");
+    expect(bar()).toBeNull();
+    await act(async () => { [...geo.watchers.values()][0](POSITION); });
+    expect(bar()?.textContent).toContain("can see your location");
+    expect(container.querySelector("[data-testid=site-preview-chrome]")).toBeNull();
+    expect(container.querySelector("[data-testid=preview-location-toast]")).toBeNull();
+    expect(document.activeElement).toBe(container.querySelector("[role=dialog][aria-modal=true]"));
+    await click("[data-testid=site-navigation-back]");
+    expect(bar()).toBeNull();
+    expect(container.querySelector("[data-testid=preview-location-toast]")).toBeNull();
+    expect(marker()?.dataset.watching).toBe("true");
+    await act(async () => { [...geo.watchers.values()][0](POSITION); });
+    expect(bar()).toBeNull();
+    await click("[data-testid=site-navigation-expand]");
+    expect(bar()).not.toBeNull();
+    await act(async () => { document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(bar()).toBeNull();
+    await click("[data-testid=site-navigation-expand]");
+    expect(frame()).toBe(original);
+    expect(geo.watchPosition).toHaveBeenCalledTimes(1);
+    await post({ source: "example-site", v: 1, type: "location-stop", payload: { id: "ride" } });
+    expect(bar()).toBeNull();
+    expect(container.querySelector("[data-testid=site-navigation-expand]")).toBeNull();
+    expect(geo.watchers.size).toBe(0);
+    expect(frame()).toBe(original);
+  });
+
+  function tapBeforeWebKitMessage() {
+    const activation = { isActive: true };
+    Object.defineProperty(navigator, "userActivation", { value: activation, configurable: true });
+    frame().focus();
+    window.dispatchEvent(new Event("blur"));
+    // WebKit can lose activation before the cross-origin message reaches Studio.
+    activation.isActive = false;
+  }
+
+  it("keeps a navigation tap across slow permission prompts but only for its first request", async () => {
+    await renderFramed();
+    tapBeforeWebKitMessage();
+    const bar = () => container.querySelector("[data-testid=site-navigation-bar]");
+    await act(async () => { await vi.advanceTimersByTimeAsync(30); });
+    await post(request("ride", { watch: true, navigation: true }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(bar()).toBeNull();
+    await act(async () => { [...geo.watchers.values()][0](POSITION); });
+    expect(bar()).not.toBeNull();
+    await post({ source: "example-site", v: 1, type: "location-stop", payload: { id: "ride" } });
+    expect(bar()).toBeNull();
+  });
+
+  it.each(["consumed", "expired", "hidden"] as const)("ignores a %s navigation tap", async (reason) => {
+    await renderFramed();
+    tapBeforeWebKitMessage();
+    if (reason === "consumed") {
+      await post(request("first", { watch: true, navigation: true }));
+      await post({ source: "example-site", v: 1, type: "location-stop", payload: { id: "first" } });
+    } else if (reason === "expired") {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_100); });
+    } else {
+      document.dispatchEvent(new Event("visibilitychange"));
+    }
+    await post(request("later", { watch: true, navigation: true }));
+    await act(async () => { [...geo.watchers.values()][0](POSITION); });
+    expect(container.querySelector("[data-testid=site-navigation-bar]")).toBeNull();
+    expect(container.querySelector("[data-testid=site-navigation-expand]")).not.toBeNull();
+  });
+
+  it("offers manual expansion without a gesture and always keeps Studio's location stop accessible", async () => {
+    await renderFramed();
+    await post(request("trip", { watch: true, navigation: true }));
+    await act(async () => { [...geo.watchers.values()][0](POSITION); });
+    expect(container.querySelector("[data-testid=site-navigation-bar]")).toBeNull();
+    await click("[data-testid=site-navigation-expand]");
+    await click("[data-testid=site-navigation-stop]");
+    expect(geo.watchers.size).toBe(0);
+    expect(answers().at(-1)?.type).toBe("location-error");
+    expect(container.querySelector("[data-testid=site-navigation-bar]")).toBeNull();
+    expect(container.querySelector("[data-testid=site-preview-location]")?.getAttribute("data-stopped")).toBe("true");
   });
 
   it("answers the frame on screen through Studio, then shows 📍 in the bar and a one-time toast", async () => {
@@ -158,6 +268,53 @@ describe("SitePreviewPane location", () => {
     await act(async () => root.unmount());
     root = createRoot(container);
     expect(geo.watchers.size).toBe(0);
+  });
+
+  it("pauses GPS on phone lock, and waits for a new personal fix before holding the screen again", async () => {
+    const postMessage = vi.fn();
+    vi.stubGlobal("webkit", { messageHandlers: { instafyNavigationScreen: { postMessage } } });
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const change = async (value: DocumentVisibilityState) => {
+      visibility.mockReturnValue(value);
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    };
+    try {
+      await renderFramed();
+      await post(request("ride", { watch: true, navigation: true, keepScreenAwake: true }));
+      const old = [...geo.watchers.values()][0];
+      await act(async () => old(POSITION));
+      await change("hidden");
+      expect(geo.watchers.size).toBe(0);
+      expect(postMessage.mock.calls).toEqual([["hold"], ["release"]]);
+      await post(request("other"));
+      expect(answers().at(-1)).toMatchObject({ type: "location-error", payload: { id: "other", code: "hidden" } });
+      await render(false);
+      await change("visible");
+      expect(geo.watchers.size).toBe(0);
+      await render(true);
+      expect(geo.watchers.size).toBe(1);
+      await act(async () => old(POSITION));
+      expect(postMessage).toHaveBeenCalledTimes(2);
+      expect(answers()).toHaveLength(2);
+      await act(async () => [...geo.watchers.values()][0]({ ...POSITION, timestamp: Date.now() }));
+      expect(postMessage).toHaveBeenLastCalledWith("hold");
+      expect(answers().at(-1)).toMatchObject({ type: "location", payload: { id: "ride" } });
+    } finally { visibility.mockRestore(); }
+  });
+
+  it("does not restore GPS from a revoked page when returning from the back-forward cache", async () => {
+    await renderFramed();
+    await post(request("ride", { watch: true, navigation: true }));
+    const old = [...geo.watchers.values()][0];
+    await act(async () => { window.dispatchEvent(new Event("pagehide")); });
+    expect(geo.watchers.size).toBe(0);
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await act(async () => { window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true })); });
+    await flush();
+    await act(async () => old(POSITION));
+    expect(geo.watchPosition).toHaveBeenCalledOnce();
+    expect(geo.watchers.size).toBe(0);
+    expect(answers().some(answer => answer.type === "location")).toBe(false);
   });
 
   it("ends the watch and drops pending answers when the site moves to another page in the frame", async () => {

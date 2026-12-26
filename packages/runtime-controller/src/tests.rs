@@ -97,10 +97,14 @@ mod org_accent_tests;
 mod participation_billing_tests;
 #[path = "project_identity_tests.rs"]
 mod project_identity_tests;
+#[path = "quiet_automation_tests.rs"]
+mod quiet_automation_tests;
 #[path = "research_budget_tests.rs"]
 mod research_budget_tests;
 #[path = "self_hosted_platform_lane_tests.rs"]
 mod self_hosted_platform_lane_tests;
+#[path = "unasked_agent_tests.rs"]
+mod unasked_agent_tests;
 
 #[path = "human_profile_http_tests.rs"]
 mod human_profile_http_tests;
@@ -119,6 +123,9 @@ pub(crate) mod controller_event_fanout_tests;
 
 #[path = "event_stream_burst_tests.rs"]
 mod event_stream_burst_tests;
+
+#[path = "shared_chat_event_tests.rs"]
+mod shared_chat_event_tests;
 
 struct TestOriginKeyPair {
     private_pem: String,
@@ -20355,7 +20362,10 @@ async fn automation_silence_is_opt_in_success_only_and_keeps_runs_observable() -
                 .get("payload");
             assert_eq!(
                 declined_job.0["metadata"]["groupParticipation"],
-                crate::group_participation::agent_declined_marker(),
+                crate::group_participation::agent_stayed_out_marker(
+                    crate::group_participation::AGENT_DECLINED_REASON,
+                    Some(crate::group_participation::AUTOMATION_NOTHING_TO_REPORT_REASON)
+                ),
                 "streamed decline must be recorded on the job for {}",
                 case.name
             );
@@ -20365,7 +20375,10 @@ async fn automation_silence_is_opt_in_success_only_and_keeps_runs_observable() -
                 .get("metadata");
             assert_eq!(
                 declined_run.0["groupParticipation"],
-                crate::group_participation::agent_declined_marker(),
+                crate::group_participation::agent_stayed_out_marker(
+                    crate::group_participation::AGENT_DECLINED_REASON,
+                    Some(crate::group_participation::AUTOMATION_NOTHING_TO_REPORT_REASON)
+                ),
                 "streamed decline must be recorded on the run for {}",
                 case.name
             );
@@ -20413,9 +20426,13 @@ async fn automation_silence_is_opt_in_success_only_and_keeps_runs_observable() -
         );
 
         let connection = pool.get().await?;
-        let assistant_contents: Vec<String> = connection
+        // A quiet run ends in its thread with a line kept out of the
+        // transcript (quiet_automation_tests), every other one with a message.
+        let results: Vec<(String, bool)> = connection
             .query(
-                "select content from conversation_messages
+                "select content,
+                        metadata #> '{presentation,hidden}' is not distinct from 'true'::jsonb
+                 from conversation_messages
                  where conversation_id = $1
                    and role = 'assistant'
                    and coalesce(metadata ->> 'kind', '') <> 'runtime_alert'
@@ -20425,29 +20442,24 @@ async fn automation_silence_is_opt_in_success_only_and_keeps_runs_observable() -
             )
             .await?
             .into_iter()
-            .map(|row| row.get("content"))
+            .map(|row| (row.get(0), row.get(1)))
             .collect();
-        match case.expected_content {
-            Some(expected) => {
-                assert_eq!(
-                    assistant_contents.len(),
-                    1,
-                    "{} must stay visible",
-                    case.name
-                );
-                assert!(
-                    assistant_contents[0].contains(expected),
-                    "unexpected message for {}: {:?}",
-                    case.name,
-                    assistant_contents
-                );
-            }
-            None => assert!(
-                assistant_contents.is_empty(),
-                "{} must not persist a completion message",
-                case.name
+        assert_eq!(results.len(), 1, "{}: {results:?}", case.name);
+        let (content, hidden) = &results[0];
+        assert!(
+            content.contains(
+                case.expected_content
+                    .unwrap_or(crate::group_participation::NOTHING_TO_REPORT)
             ),
-        }
+            "unexpected message for {}: {content}",
+            case.name
+        );
+        assert_eq!(
+            *hidden,
+            case.expected_content.is_none(),
+            "only a quiet run's line is hidden: {}",
+            case.name
+        );
 
         let job = connection
             .query_one(
@@ -21617,6 +21629,122 @@ async fn skill_mode_ambient_turn_dispatches_evaluation_and_swallows_decline() ->
     Ok(())
 }
 
+/// A reply goes straight to Octo when it quotes Octo. The words of another
+/// agent may be a teammate's agent's, which the sender cannot ask, and the
+/// message names nobody: it is for the chat, as any other.
+#[tokio::test]
+async fn only_a_quote_of_octo_sends_a_group_message_straight_to_octo() -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping quoted reply test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let owner_user_id = Uuid::new_v4();
+    let other_user_id = Uuid::new_v4();
+    let org_id = Uuid::new_v4();
+    let project_id = Uuid::new_v4();
+    ensure_test_user(&pool, &owner_user_id).await?;
+    ensure_test_user(&pool, &other_user_id).await?;
+    seed_group_participation_project(
+        &pool,
+        &org_id,
+        &project_id,
+        &owner_user_id,
+        &other_user_id,
+        "Quoted reply test",
+    )
+    .await?;
+    let connection = pool.get().await?;
+    connection
+        .execute(
+            "insert into org_credit_ledger (org_id, project_id, delta, reason, metadata)
+             values ($1, $2, 20, 'test_seed', '{}'::jsonb)",
+            &[&org_id, &project_id],
+        )
+        .await?;
+    // Octo has an AI to answer on; no provider is started to use the key.
+    connection
+        .execute(
+            "insert into user_credentials (
+                 id, user_id, kind, label, nonce_b64, ciphertext_b64, metadata, is_default
+             ) values ($1, $2, 'openai_api_key', 'Quoted reply', 'test-nonce', 'test-ciphertext',
+                 '{}'::jsonb, true)",
+            &[&Uuid::new_v4(), &owner_user_id],
+        )
+        .await?;
+    let state = build_test_state(
+        pool.clone(),
+        build_app_config(
+            test_origin_private_key(),
+            test_origin_public_key(),
+            "quoted-reply",
+        ),
+    );
+
+    for (quoted, decision, reason) in [
+        ("octo", "respond", "reply_to_octo"),
+        ("reviewer", "agent_evaluation", "skill_mode_ambient"),
+    ] {
+        let conversation_id = Uuid::new_v4();
+        let quoted_message_id = Uuid::new_v4();
+        connection
+            .execute(
+                "insert into conversations (id, project_id, created_by, metadata, visibility)
+                 values ($1, $2, $3, '{}'::jsonb, 'public')",
+                &[&conversation_id, &project_id, &owner_user_id],
+            )
+            .await?;
+        connection
+            .execute(
+                "insert into conversation_messages (
+                     id, conversation_id, project_id, role, content, metadata
+                 ) values ($1, $2, $3, 'assistant', 'The blue version is live.', $4::jsonb)",
+                &[
+                    &quoted_message_id,
+                    &conversation_id,
+                    &project_id,
+                    &PgJson(json!({ "agent": { "handle": quoted } })),
+                ],
+            )
+            .await?;
+        let mut request = ambient_group_dispatch_request(&project_id, &conversation_id)?;
+        request.metadata["replyContext"] =
+            json!({ "kind": "message_selection", "messageId": quoted_message_id });
+        dispatch::process_dispatch_prompt(
+            &state,
+            &RequestContext {
+                user_id: Some(owner_user_id),
+                is_service_role: false,
+                scoped_claims: None,
+            },
+            request,
+        )
+        .await
+        .map_err(|error| controller_error("process quoted reply", error))?;
+
+        let metadata: PgJson<serde_json::Value> = connection
+            .query_one(
+                "select payload->'metadata' from agent_jobs where conversation_id = $1",
+                &[&conversation_id],
+            )
+            .await?
+            .get(0);
+        let participation = &metadata.0["groupParticipation"];
+        assert_eq!(
+            participation["decision"],
+            json!(decision),
+            "quoting @{quoted}"
+        );
+        assert_eq!(participation["reason"], json!(reason), "quoting @{quoted}");
+    }
+
+    drop(connection);
+    cleanup_origin_project(&pool, &project_id).await?;
+    cleanup_org(&pool, &org_id).await?;
+    cleanup_test_user(&pool, &owner_user_id).await?;
+    cleanup_test_user(&pool, &other_user_id).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn skill_mode_answered_evaluation_bills_on_first_visible_message() -> anyhow::Result<()> {
     let Some(pool) = setup_origin_test_pool().await? else {
@@ -22035,7 +22163,9 @@ async fn skill_mode_multi_ai_ambient_turn_evaluates_every_agent_and_swallows_cus
         plan_seed: None,
         metadata: Some(json!({
             "clientMessageId": Uuid::new_v4().to_string(),
-            "agentSelection": { "active": ["octo", "reviewer"], "mentions": [] }
+            "agentSelection": { "active": ["octo", "reviewer"], "mentions": [] },
+            // What Studio sends with an ordinary message.
+            "writeIntent": true
         })),
         conversation_metadata: Some(json!({ "visibility": "public" })),
         parent_conversation_id: None,
@@ -22099,6 +22229,11 @@ async fn skill_mode_multi_ai_ambient_turn_evaluates_every_agent_and_swallows_cus
         assert_eq!(
             payload["metadata"]["groupParticipation"]["reason"],
             json!("skill_mode_ambient")
+        );
+        assert_eq!(
+            payload["metadata"]["writeScope"]["mode"],
+            json!("read_only"),
+            "agents asked at once answer without changing files, rather than stop to coordinate"
         );
         let participants = payload["metadata"]["groupAiParticipants"]
             .as_array()

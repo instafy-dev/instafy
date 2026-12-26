@@ -2,7 +2,7 @@
 
 > **Status.** Package `packages/instafy-bind` (zero dependencies, Node 18+, no build), CLI `instafy-bind` and
 > `instafy bind` (the binder is bundled into the CLI's `dist/bind`), skill `instafy-bound-sites`, page starters and
-> example sites (`hello`, `shoes`, `follow-table`). Outside the package: the origin server keeps `.bind/` private
+> example sites (`hello`, `shoes`, `follow-table`, `group-order`). The origin server keeps `.bind/` private
 > (§4), the controller names Studio's origin when a preview opens (§4, Frames) and checks where an ask came from
 > (§2a), the runtime seeds the skill and shows Octo an ask's site intent (§2a), and Studio is the page's host frame.
 >
@@ -73,13 +73,85 @@ the site's own data files and pushes it to every open page. So:
   TTL) are the only thing an executor can change. That is what makes a script and an Octo turn interchangeable, and
   what keeps an agent's answer from rewriting the page.
 - **How Octo generates one.** The `instafy-bound-sites` skill: write the page against `__bind/client.js`, write
-  `bound.json`, add handlers for anything deterministic, `doctor`, `try` each script intent once (it runs the handler
+  `bound.json`, add handlers for anything deterministic, `doctor`, `try` each local script that needs no confirmation (it runs the handler
   exactly as a click would and fails on a crash, an error or only rejected records), `serve`, share the printed URL
   (tunnel with consent). A failed click shows as a toast when the page does not handle `error` events itself. Octo never writes server code, so the security properties (tokens, SSRF checks, schema validation,
   cooldowns) come with every site.
 - **Later transports, same protocol.** The client already accepts `postMessage` from a parent frame (`instafy-host`,
   only from the origins the binder lists: `bound.json` `parentOrigins`, and in a preview the Studio that opened it),
   so a Studio pane can replace the local binder's SSE without the page changing.
+
+## Building a plugin view
+
+A plugin can provide skills, tools, data connections or views independently. Start with the smallest interface needed for the task.
+
+- A skill can run without a view. Keep account setup and privileged operations in the authorized connector or trusted host. A site cannot give itself access by naming a tool.
+- A generated artifact lives in the workspace. Its creator can use multiple tools to prepare shareable data without installing the artifact as another plugin. Give it its own folder and edit that folder when asked for changes.
+- A standalone website needs no Instafy client. In Studio a plain page served by the binder gets the host bridge automatically. Sites using actions load `__bind/client.js` explicitly. Location and presentation are optional downloads.
+- Use the existing model viewer for saved 3D files and native capabilities for hardware. The [skill pack guide](Skill-Packs.md) covers discovery, installation and setup.
+
+### One declaration, three interfaces
+
+Declare a local action once under `intents` in `bound.json`. Its `params` schema describes input and the server validates every script request. Inspect a site's declarations with `instafy bind actions <dir>`. The JSON includes labels, parameter schemas, executor kinds and confirmation flags. Availability for the current browser is determined at runtime by `instafyBind.ready` and the trusted host.
+
+The [group lunch example](../packages/instafy-bind/examples/group-order/README.md) defines a `choose` action. To generate a form from its schema, use an empty form.
+
+```html
+<form method="dialog" data-instafy-action="choose"></form>
+<script src="__bind/client.js"></script>
+```
+
+To customize one part at a time, put an empty `data-instafy-field` element where a generated control belongs. The binder fills in the label and control from that parameter's schema. You supply the submit button and can put the live status output anywhere inside the form.
+
+```html
+<form method="dialog" data-instafy-action="choose">
+  <div data-instafy-field="seat"></div>
+  <button name="bowl" value="Ginger tofu">Choose tofu</button>
+  <output data-instafy-status></output>
+</form>
+<script src="__bind/client.js"></script>
+```
+
+Replace the placeholder with your own named input when you want to customize that field too. The binder leaves existing content and named controls in place. A placeholder must name a scalar field of the form's action. A missing or unsupported field shows an error and stops submission.
+
+A named submit button contributes its value. Use `method="dialog"` on these action-only forms so a failed script load cannot turn the input into a query string.
+
+```html
+<form method="dialog" data-instafy-action="choose">
+  <label>Seat <input name="seat" type="number" min="1" max="4" required></label>
+  <button name="bowl" value="Ginger tofu">Choose tofu</button>
+  <output data-instafy-status></output>
+</form>
+<script src="__bind/client.js"></script>
+```
+
+Use JavaScript when building your own controls or sending complex values.
+
+```js
+const bind = window.instafyBind;
+const { names } = await bind.ready;
+if (names.includes("choose")) {
+  bind.intent("choose", { seat: 3, bowl: "Ginger tofu", lime: true }, {
+    onStatus(message) { console.log(message.type, message.status); }
+  });
+}
+```
+
+Forms support flat strings, numbers, integers, booleans, choices and constant fields. Optional blank fields are omitted. An unchecked boolean checkbox sends false, including when its `form` attribute links it to a form elsewhere on the page. Controls with undeclared names are ignored. Unsupported complex inputs need the JavaScript path. The server remains the authority for validation, defaults, permissions and confirmation. A `ref` is a public record key, visible to other viewers. Sites declaring `ref` in `private_params` must rename that input before upgrading. For action names like `map` or `length`, use `(await instafyBind.ready).byName` to look them up. After inserting forms dynamically, call `await instafyBind.forms(container)`. A submit button may select another declared action with `data-instafy-action`.
+
+A page can show its read-only content while the action forms load. If the optional module fails to load, call `await instafyBind.forms()` again from a retry button. Controls already attached to actions keep their values.
+
+For a live binder, use `await instafyBind.refresh({ ifNeeded: true })` after `ready` to wait for the initial records. This shares the initial request or its successful result. A false result means the snapshot is unavailable. Show a retry option instead of an empty list. An explicit `await instafyBind.refresh()` reads again, merges records using the usual rules and reports whether the read succeeded. Retrying a read never resubmits the action. Older binders lack this method. Check for it when a site must also run on an older CLI.
+
+Studio-routed Ask Octo requests are chat messages. The binder does not run its script checks, apply defaults or enforce owner approvals on that route. Studio checks chat access and handles the request as the person who clicked. Never use a chat message as authorization to purchase or disclose private data.
+
+For a safe local script, `instafy bind try <dir> <name> '<params>'` exercises the handler. Add `--save` to write the records. Both `try` and the live binder reject parameters over 4,096 bytes of UTF-8 JSON after applying defaults. The command refuses agent actions and scripts marked `confirm: true`. Test those through their actual approval flow. A site-owner confirmation in the binder controls only its local job. Service access, purchases, identity, presentation and each person's GPS consent are separate decisions.
+
+### Editing and upgrading
+
+Keep existing site data, saved links and handlers. Client 0.3.0 still uses version 2 intent messages and version 1 Studio layout messages. New form support comes with the binder, so serve the site with an updated CLI. Existing sites using `intent()` continue to work. A static export that copies the client must also copy the optional `forms.mjs`, `location.mjs` and `presentation.mjs` beside `client.js` for the features it uses. A static export can show saved records without running actions.
+
+The five starters contain editable files. Compare a fresh starter in a separate directory and carry changes into an existing page deliberately. Avoid overwriting a customized site with `init --force`. Keep transient positions, participant photos, pending requests and derived group camera views out of records, URLs, saved selections and chat. Studio handles participant photos in its own controls.
 
 ## 1. Parts
 
@@ -110,11 +182,13 @@ Every endpoint is under `__bind/`, relative to the site (a gallery's site at `/<
     `cancel` intent needs it;
   - `GET events` → SSE, all viewers get all events (one event per intent id, also for coalesced jobs),
     `Last-Event-ID` replay from a ring buffer. It also takes the token as `?k=`, because EventSource cannot send a
-    header and a page framed by another site may not get its cookie;
+    header and a page framed by another site may not get its cookie.
+    The authenticated health reply includes `lastEventId`. The client sends that cursor on its first stream
+    to catch actions completed during startup. The browser's `Last-Event-ID` takes precedence on reconnect.
   - `GET jobs`, `GET records` (viewer token);
   - `POST session` (trades the header token for the HttpOnly site cookie);
   - `POST command`, `POST confirm` (admin token);
-  - `GET client.js`.
+  - `GET client.js` and optional `GET forms.mjs`, `GET location.mjs` and `GET presentation.mjs`.
 - **Limits and extras**: the intent body may be 8 KB (params stay ≤ 4 KB); SSE also carries `hello` and `command`,
   and every host message carries `name` (and `ref`); error codes are `not_found`, `timeout`, `policy`, `upstream`,
   `unavailable`, `invalid`, `cancelled`, `dry_run`, `internal`; records files say `writer.cmd: "instafy-bind"`.

@@ -21,10 +21,10 @@ The binder is generic, so a site never needs its own backend code. The per-site 
 optional handler scripts. The design is in [docs/Bound-Sites.md](../../docs/Bound-Sites.md); every endpoint is
 served under `__bind/`.
 
-**Studio's side is not built yet.** Ask Octo, location and follow mode need messages from the frame that shows the
-page (a `layout`, then asks, location answers and present/follow). Studio sends none of them today, so in Studio's
-preview card asks are hidden, `location()` says location is not available there, and nobody can present or follow.
-Script intents work everywhere.
+Studio can offer Ask Octo, location and follow mode through the preview frame. Check the host's advertised
+capabilities. The binder handles local scripts independently. A site can use the same declaration for a
+[generated form, HTML controls or JavaScript](../../docs/Bound-Sites.md#one-declaration-three-interfaces).
+See [Lunch club](examples/group-order/README.md) for a shared example with owner confirmation.
 
 Zero dependencies, Node 18 or later, no build step. The Instafy CLI bundles it (`dist/bind`), so `instafy bind ...`
 works wherever the CLI is installed.
@@ -47,6 +47,8 @@ endpoints, token, jobs and event stream.
 | `init <dir>` | Writes a starter `bound.json`, `index.html` and `handlers/hello.mjs`. Keeps existing files unless `--force` |
 | `init <dir> --starter <name>` | A themed page instead: `compare`, `ranked`, `timeline`, `checklist` or `blank`, with the shared `theme.css` and `site.js` (sources in `src/starters`; `npm run test:starters` checks them in Chrome) |
 | `card <dir> [--json]` | In a space, the card step a check that passes takes, without the check: for a page whose card was never opened (the space's record of its pages doesn't hold it), while no preview shows it, serves the page and posts its card, titled from the page. As for a check, none for a page that loads files from outside its folder, or that says "checked &lt;date&gt;" or "seen &lt;date&gt;" in typed words (it answers with the check's lines for them, `typed` in `--json`). Exit 0 posted, 1 the card's command failed, 2 no card to post. Instafy's runtime runs it for a page a turn made and left without a card |
+| `actions <dir>` | Lists the site's validated action schemas, labels, executor kinds and confirmation flags as JSON |
+| `try <dir> <name> <json> [--save]` | Tests local scripts without confirmation. Use `--save` to persist accepted records. Use the normal approval flow for actions requiring confirmation |
 | `command <dir> <name> [json-args]` | Pushes `select`, `highlight`, `toast` or `reload` to every open viewer |
 | `confirm <dir> <job\|all> [--no]` | Approves or declines jobs waiting in `needs_confirm` (also: type `y <job>` in the `serve` terminal; the job id is required there) |
 | `doctor [dir]` | Checks Node, `bound.json`, handlers, the controller settings (with `--agent-executor`), and lints the site: client not loaded, quoted `{{placeholders}}`, free-text params in agent prompts, URL params without `allowed_origins`, agent intents without a `ref` param, `www.` sources, records files missing from `results.files`, credential-like `env` names. Never prints tokens |
@@ -69,10 +71,11 @@ From the Instafy CLI the same commands run as `instafy bind <command> ...`.
 
 | API | |
 |---|---|
-| `ready` | Promise of `{connected, intents, byName, names, site, executors}`. `intents` is an array of catalog entries (`name`, `label`, `emoji`, `params`, `ui`, `pending`, ...) and is also indexed by name (`intents.hello`). Without a binder it resolves with `connected: false` and the saved records still load from `data/records/` |
-| `intent(name, params, {ref, ui, attr, state})` | Sends an intent, returns its id (`int_<base36>_<rand>`). A rejection comes back as `ack` with `status: "rejected"` and a `reason` |
+| `ready` | Promise of `{connected, intents, byName, names, site, executors}`. `intents` is an array of catalog entries (`name`, `label`, `emoji`, `params`, `ui`, `pending`, ...) with a `byName` lookup. Names that do not overlap array properties also work as `intents.hello`. Without a binder it resolves with `connected: false` and the saved records still load from `data/records/` |
+| `forms(root)` | Attaches the HTML adapter once per action form. Called automatically on initial load. Call again for dynamically inserted forms |
+| `intent(name, params, {ref, ui, attr, state, onStatus})` | Calls an optional `onStatus(message)` for the submitted action and returns its id (`int_<base36>_<rand>`). A rejection comes back as `ack` with `status: "rejected"` and a `reason` |
 | `cancel(id)` | Cancels one of this page's intents (the binder accepts it only with the cancel key it returned to this page) |
-| `on(type, fn)` | Returns `off()`. Types: `hello`, `ack`, `progress`, `results`, `done`, `error`, `command`, `records` (store changed), `intent` (local), `*` (`fn(type, payload)`) |
+| `on(type, fn)` | Returns `off()`. Messages with intent IDs include `mine` for local submissions. Types: `hello`, `ack`, `progress`, `results`, `done`, `error`, `command`, `records` (store changed), `intent` (local), `*` (`fn(type, payload)`) |
 | `records(ref?)` | The merged records store (instafy.records@1 merge rules) |
 | `pending()` | Ids of this page's intents that have not finished |
 | `active()` | Every viewer's running intents: `[{id, name, ref, status, mine}]` |
@@ -96,10 +99,10 @@ own origin, and where the browser names the parent (`ancestorOrigins`) it must b
 host, and clears a click no host answered after 5 s. It fires every event as a window `CustomEvent` named
 `bind:<type>`. `location()` asks the host when its layout says `caps.location: "host"`, with `{source:
 "instafy-bind", v: 1, type: "location-request", payload: {id, watch?, highAccuracy?}}` posted to the host's origin
-only; the host (Studio, once its side is built) asks the browser once for Instafy, shows which site got the position
+only; the host asks the browser once for Instafy, shows which site got the position
 (📍) and answers `location`, `location-error` or `location-stop` for that id. A page of its own asks
 `navigator.geolocation`; a framed page asks it only when the host's layout says `caps.geolocation: true`. Framed with
-no host that offers either (Studio's card today), `location()` rejects with code `unavailable` and "Location is not
+no host that offers either, `location()` rejects with code `unavailable` and "Location is not
 available in this preview yet.", never a message about browser settings. A page framed with `?instafy_host=` waits up
 to 2 s for a first layout. `toast` and `reload` commands have
 built-in behaviour; set `window.instafyBindConfig = { builtins: false }` before loading the client to handle them
@@ -194,7 +197,7 @@ kit.done("Read 1 price");
 
 `kit.offers(htmlOrResponse)` returns the prices a product page states in its schema.org JSON-LD offers
 (`[{ amount, high?, currency, availability?, name? }]`); given a `kit.fetch` response it throws code `policy` for a bot wall and `upstream` for an HTTP error, so the
-handler can answer with `kit.uncertain`. `instafy bind try <dir> <intent> '<params>' --save` runs a script intent as
+handler can answer with `kit.uncertain`. `instafy bind try <dir> <intent> '<params>' --save` runs a script without a confirmation requirement as
 a click would and keeps its accepted records in the site (same checks, provenance and version bump), so a new page
 opens with its values. `instafy bind check <dir> --expect "<item>,<item>"` then says whether the page shows every
 item the request named (from its HTML text, its data files, and in its own scripts the text they pass to `site.h` and
@@ -355,6 +358,7 @@ All relative to the site root, under `__bind/`:
 |---|---|---|
 | `GET health` | none | `{ok, host: "instafy-bind", v: 2, intents, catalog, site, token, viewer, parentOrigins, executors}` |
 | `GET client.js` | none | The bind client |
+| `GET forms.mjs`, `GET location.mjs`, `GET presentation.mjs` | none | Optional modules loaded when used |
 | `POST session` | viewer token (header) | Sets the `HttpOnly; SameSite=Lax` site cookie (also `Secure` on HTTPS, named `__Host-...` for a site at the root) |
 | `POST intent` | viewer token | `202 {status: queued\|needs_confirm, id, job, cancel_key}`, `400` (envelope, params, `params_too_large`, `policy`), `401`, `403` (foreign Origin for a cookie-only request; a cancel without the key), `404` (unknown or unavailable intent), `409` (duplicate id), `413` (body over 8 KB), `415`, `429` (`cooldown`, `rate`, `busy` or `budget`, with `retry_after_s`). The reserved `cancel` intent with `{id, key}` cancels the caller's own intent |
 | `GET events` | viewer token (cookie, header or `?k=`: EventSource sends no header, and a page framed by another site may not get its cookie) | SSE. A per-connection `hello`, then `ack`, `progress`, `results`, `done`, `error`, `command`, one event per intent id. Every viewer gets every event; `Last-Event-ID` replays from a ring buffer (200 events, 2 MB); a ping comment every 15 s; at most 50 streams per site and 8 per source (503 past either). A stream ends after 60 s and EventSource reconnects, so whatever checks the viewer in front of the binder checks again |
@@ -453,10 +457,30 @@ saved-login refresh after a 401.
 
 ## Not here yet
 
-- Studio's side of Ask Octo (the client posts the ask; Studio does not take it yet, so asks stay hidden), and of
-  location, follow mode and the `layout` message.
 - Attribution of the person who clicked: the binder knows the token, not the person.
 - A run against a real Octo turn (only the mock so far).
 - A controller-enforced tool profile and a structured result channel for the owner executor (see
   docs/Bound-Sites.md §5).
 - Durable hosting.
+
+## Updating a generated site
+
+The bundled `src/template.mjs` exposes `updateTemplate` to installed generators. The generator supplies the workspace
+root, an explicit site in it, its own source folder, a fixed list of relative files, a generator ID and a list of
+known version digests with the current one last. Keep the same file list across compatible versions. Keep data,
+assets and other authored output outside that list.
+
+At creation, save a private `.template.json` with `schema` 1, `generator`, `hashes` and `version`. Each hash is the
+lowercase SHA-256 of the exact copied file. The version is the same digest of UTF-8 JSON.stringify of the hashes
+object with keys inserted in default JS sort order. A site with missing or unknown provenance needs human review.
+The generator must explicitly recognize the source and baseline versions.
+
+1. Call with `action: "plan"`. Show the proposed updates, preserved files and conflicts. A plan writes nothing.
+2. After confirmation and a normal save, use `action: "apply"` with the returned `planId`. A stale review fails.
+   The updater checks the recorded page owner in Studio. Run it in the original chat with the generator installed.
+3. If interrupted, stop other edits and call `action: "recover"` with the same ID and generator to restore the
+   previous files. Review any later changes before retrying. Keep the private `.template-update/plan.json` until
+   recovery succeeds. Use ordinary version history to undo a completed update.
+
+The journal reserves one update at a time. Each replacement is verified separately. Concurrent external writes
+are unsupported. The operation does not guarantee atomic display of the whole page while files are changing.

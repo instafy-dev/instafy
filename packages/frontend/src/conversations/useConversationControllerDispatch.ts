@@ -6,11 +6,13 @@ import {
 import { getRuntimeSizePreference } from "../runtime/runtimeSizePreference";
 import { runtimeEntryIsReady } from "../runtime/utils/runtimeEntry";
 import { getDefaultRuntimeMetadata } from "../runtime/utils/webdevRuntime";
+import { refusesSend } from "../services/runtimeController/conversations";
 import { ControllerApiError } from "../services/runtimeController/core";
 import { createControllerRequestBudget } from "../services/runtimeController/readBudget";
 import { generateUUID, isUUID } from "../utils/uuid";
 import { readPromptAgentReview } from "./agentReview";
 import { mapControllerMessageToChat, resolveClientMessageIdFromMetadata } from "./conversationMessageUtils";
+import { notifyManagedAiDispatch } from "./managedAiAllowanceRefresh";
 import { watchConversationDelivery } from "./conversationSendConfirmation";
 import { STALE_DISPATCHING_SEND_TIMEOUT_MS } from "./runLiveness";
 import { createConversationTaskQueue } from "./conversationTaskQueue";
@@ -26,6 +28,7 @@ import {
 } from "./groupParticipation";
 import type { ConversationState } from "./conversationState";
 import type {
+  SubmitConversationOptions,
   SubmitConversationRuntimeOverride,
   UseConversationSubmitFlowArgs,
 } from "./conversationSubmitTypes";
@@ -39,13 +42,18 @@ const runtimeControllerEnabled = controllerClient.core.enabled;
  * turn engine that cannot take it (docs/Local-Engine-Turns.md 11.6), as that
  * engine words it, or null for any other error.
  */
-export function readTurnEngineSendRefusal(error: unknown): TurnEngineSendRefusal | null {
+export function readTurnEngineSendRefusal(error: unknown, text: string): TurnEngineSendRefusal | null {
   if (!(error instanceof ControllerApiError) || !error.code) {
     return null;
   }
-  const refusal = describeTurnEngineSendRefusal({ code: error.code, details: error.details });
+  const refusal = describeTurnEngineSendRefusal({ code: error.code, details: error.details, text });
   return refusal ? { ...refusal, code: error.code } : null;
 }
+
+/** Whether the controller won't take a send as it is. Used-up credits come back, and Studio soon sees them gone. */
+const isRefusal = (error: unknown): boolean =>
+  error instanceof ControllerApiError && refusesSend(error.status) && !/^insufficient credits/.test(error.message);
+
 const {
   createBlank: createBlankControllerConversation,
   recordMessage: recordControllerConversationMessage,
@@ -55,10 +63,14 @@ const { ensure: ensureRuntime, fetchStatus: fetchRuntimeStatus } = controllerCli
 
 type RuntimeDispatchOverride = SubmitConversationRuntimeOverride | null;
 
+/**
+ * The controller ID that the page's address has for this chat. Only for a chat
+ * that the address names: the one on screen can be another, while the chat of a
+ * link pressed there is still being looked up.
+ */
 function resolveControllerConversationIdFromRoute(
   projectId: string,
   conversationId: string,
-  allowControllerOnlyActiveRoute = false,
 ): string | null {
   if (typeof window === "undefined") {
     return null;
@@ -70,8 +82,7 @@ function resolveControllerConversationIdFromRoute(
     const routeControllerId = params.get("conversationControllerId")?.trim() ?? "";
     const targetsRouteConversation =
       conversationId === routeControllerId ||
-      (routeLocalId.length > 0 && conversationId === routeLocalId) ||
-      (routeLocalId.length === 0 && allowControllerOnlyActiveRoute);
+      (routeLocalId.length > 0 && conversationId === routeLocalId);
     if (
       routeProjectId !== projectId ||
       !isUUID(routeControllerId) ||
@@ -337,6 +348,9 @@ export function useConversationControllerDispatch({
         assertCurrent?: () => void;
         /** The caller says what became of a refused send: no error row. */
         callerReportsErrors?: boolean;
+        /** The chat gate explains a refused prompt while the composer restores its draft. */
+        recoverManagedAiDraft?: boolean;
+        runtimeRecovery?: SubmitConversationOptions["runtimeRecovery"];
       },
     ) => {
       const projectId = resolveProjectId();
@@ -377,6 +391,7 @@ export function useConversationControllerDispatch({
       const budget = createControllerRequestBudget(
         STALE_DISPATCHING_SEND_TIMEOUT_MS, unconfirmed, delivered.signal,
       );
+      let messageAttempted = false;
       const dispatchToken = sendShowsTypingWhileDispatching(metadata, intent) ? generateUUID() : null;
       if (dispatchToken) {
         beginConversationDispatch?.(conversation.localId, dispatchToken);
@@ -399,7 +414,14 @@ export function useConversationControllerDispatch({
           const isCloudProvider = provider === "instafy-cloud" || provider === "instafy_cloud";
           const canEnsure = isCloudProvider || preferredEntry?.isLocal === false;
 
-          if (canEnsure && !runtimeEntryIsReady(preferredEntry)) {
+          // Preflight may already have started the picked machine for this
+          // send, even before a mention confirmation. Compare the actual target.
+          const needsStart = canEnsure && !runtimeEntryIsReady(preferredEntry);
+          const recovery = requirements?.runtimeRecovery;
+          const requested = needsStart && recovery?.projectId === projectId && recovery.userId === currentUserId
+            ? await budget.wait(() => recovery.requested)
+            : null;
+          if (needsStart && requested !== runtimeId) {
             await budget.wait(() => ensureRuntime({
               projectId,
               signal: budget.signal,
@@ -446,34 +468,49 @@ export function useConversationControllerDispatch({
           projectId, controllerId, currentUserId, resolveClientMessageIdFromMetadata(metadata), prompt,
           () => delivered.abort(),
         );
-        const response = await budget.wait(() => sendControllerConversationMessage({
-          conversationId: controllerId,
-          signal: budget.signal,
-          projectId,
-          promptText: prompt,
-          intent,
-          metadata: dispatchMetadata,
-          idleTtlSeconds: runtimeIdleTtlSeconds,
-          runtimeId,
-          runtimeDisplayName,
-          preferRuntime,
-          expectedLaneIdle,
-        })).catch(async (error: unknown): ReturnType<typeof sendControllerConversationMessage> => {
+        const response = await budget.wait(() => {
+          messageAttempted = true;
+          return sendControllerConversationMessage({
+            conversationId: controllerId,
+            signal: budget.signal,
+            projectId,
+            expectedUserId: currentUserId,
+            promptText: prompt,
+            intent,
+            metadata: dispatchMetadata,
+            idleTtlSeconds: runtimeIdleTtlSeconds,
+            runtimeId,
+            runtimeDisplayName,
+            preferRuntime,
+            expectedLaneIdle,
+          });
+        }).catch(async (error: unknown): ReturnType<typeof sendControllerConversationMessage> => {
           if (!delivery || (error instanceof ControllerApiError && error.status < 500)) throw error;
-          const runId = await delivery.check();
-          if (runId) return { runId, status: "queued" };
+          const sent = await delivery.check();
+          if (sent?.runId) return { runId: sent.runId, status: "queued" };
+          if (sent && !requirements?.requireRun) return { status: "recorded" };
           throw requirements?.requireRun ? error : new Error(unconfirmed);
         }).finally(() => delivery?.dispose());
         if (!response) {
+          // A null reply means the client never attempted the POST.
+          if (requirements?.recoverManagedAiDraft) {
+            return { ok: false, errorMessage: "Message not sent.", notSubmitted: true };
+          }
           throw new Error("Controller unavailable. Try again shortly.");
         }
         // A prompt the controller put in the conversation's send queue, behind
         // a run that took the lane first, is sent: it runs next.
         if (requirements?.requireRun && resolveRunIds(response).length === 0 && response.status !== "queued") {
-          throw new Error("The controller did not start a browser turn. Your manual input remains on the page; try again when ready.");
+          throw new Error(metadata?.browserTransport
+            ? "The controller did not start a browser turn. Your manual input remains on the page; try again when ready."
+            : "Your request did not start or enter the queue. Try again.");
         }
         const isAgentEvaluationDispatch = isSkillModeAmbientDispatchMetadata(metadata);
-        resolveRunIds(response).forEach((runId) => {
+        const runIds = resolveRunIds(response);
+        if (intent !== "terminal_command" && runIds.length > 0) {
+          notifyManagedAiDispatch(currentUserId, "started");
+        }
+        runIds.forEach((runId) => {
           if (isAgentEvaluationDispatch) {
             markPendingAgentEvaluationRun(
               pendingAgentEvaluationRunIdsRef.current,
@@ -487,10 +524,17 @@ export function useConversationControllerDispatch({
         // them to tell which prompt a failure belongs to.
         return {
           ok: true,
-          runIds: resolveRunIds(response),
+          runIds,
           jobIds: resolveIds(response.jobIds, response.jobId),
         };
       } catch (error) {
+        // A slow machine lookup or new chat can use up the deadline before
+        // the message ever leaves. Only then is it safe to offer the draft again.
+        if (requirements?.recoverManagedAiDraft && !messageAttempted && budget.signal.aborted) {
+          const errorMessage = "Message not sent. Setup took too long. Try again.";
+          if (!requirements.callerReportsErrors) showStatus(errorMessage, "error", 5000);
+          return { ok: false, errorMessage, notSubmitted: true };
+        }
         // A turn engine's refusal shows its engine's sentence, never the
         // controller's raw text, which can name the plumbing
         // (docs/Local-Engine-Turns.md 5.5, 11.6).
@@ -505,7 +549,17 @@ export function useConversationControllerDispatch({
               : "Choose one agent for this request, then try again.",
           };
         }
-        const turnEngineRefusal = readTurnEngineSendRefusal(error);
+        // dispatch.rs returns this uncoded 400 before accepting the message.
+        // Never treat provider limits, busy lanes or lost replies as proof
+        // that an upload has no stored message referring to it.
+        if (error instanceof ControllerApiError && error.status === 400 && error.code === null &&
+            /^Connect your own AI to continue\. You have used all [1-9]\d* Instafy AI prompts available today\.$/.test(error.message)) {
+          notifyManagedAiDispatch(currentUserId, "refused");
+          if (requirements?.recoverManagedAiDraft) {
+            return { ok: false, errorMessage: error.message, managedAiRefused: true };
+          }
+        }
+        const turnEngineRefusal = readTurnEngineSendRefusal(error, prompt);
         if (metadata?.agentReview && !turnEngineRefusal && !budget.signal.aborted) {
           return { ok: false, errorMessage: "Couldn’t send this request. Check your connection and try again." };
         }
@@ -538,7 +592,7 @@ export function useConversationControllerDispatch({
         }
         return turnEngineRefusal
           ? { ok: false, errorMessage: message, turnEngineRefusal }
-          : { ok: false, errorMessage: message };
+          : { ok: false, errorMessage: message, refused: isRefusal(error) || undefined };
       } finally {
         budget.dispose();
         if (dispatchToken) {
@@ -568,6 +622,7 @@ export function useConversationControllerDispatch({
       metadata: Record<string, unknown> | null = null,
       role: "assistant" | "user" = "user",
       conversationOverride?: ConversationState | null,
+      onNotStored?: (refusal?: string) => void,
     ) => {
       const projectId = resolveProjectId();
       if (!projectId) {
@@ -592,18 +647,13 @@ export function useConversationControllerDispatch({
               entry.controllerId === normalizedConversationId,
           ) ??
           (activeMatches ? activeConversation : null);
-        const isActiveLocalConversation = Boolean(
-          conversation &&
-            activeConversation &&
-            conversation.localId === activeConversation.localId,
-        );
         const routeControllerId = resolveControllerConversationIdFromRoute(
           projectId,
           normalizedConversationId,
-          isActiveLocalConversation && !conversation?.controllerId,
         );
         const canUseRouteControllerId = Boolean(
           routeControllerId &&
+            !conversation?.unavailableControllerId &&
             (!conversation?.controllerId || conversation.controllerId === routeControllerId),
         );
         const shouldAttachValidatedRoute = Boolean(
@@ -624,6 +674,8 @@ export function useConversationControllerDispatch({
           const result = await recordControllerConversationMessage({
             conversationId: controllerId,
             projectId,
+            expectedUserId: currentUserId,
+            onNotStored,
             content,
             metadata,
             role,
@@ -642,13 +694,15 @@ export function useConversationControllerDispatch({
         });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        showStatus(`Message error: ${message}`, "error", 4000);
+        // One that went out by itself still waits in its queue, which says so.
+        if (metadata?.input !== null) showStatus(`Message error: ${message}`, "error", 4000);
         return null;
       }
     },
     [
       activeConversation,
       conversations,
+      currentUserId,
       ensureControllerConversationId,
       resolveProjectId,
       setConversationControllerId,

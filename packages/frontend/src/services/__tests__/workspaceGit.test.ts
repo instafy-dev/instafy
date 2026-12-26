@@ -110,6 +110,41 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("incomplete Git write responses", () => {
+  const request = { projectId: "p", routing: "default" } as const;
+
+  it.each([
+    ["sync", () => syncWorkspaceGitToRemoteFromController(request)],
+    ["path undo", () => revertWorkspaceGitPathsFromController({ ...request, paths: ["file"] })],
+    ["version undo", () => revertWorkspaceGitCommitFromController({ ...request, commit: "abc" })],
+    ["restore", () => restoreWorkspaceRecoveryFromController({ ...request, ref: "refs/instafy/recovery/o/x" })],
+    ["dismiss", () => dismissWorkspaceRecoveryFromController({ ...request, ref: "refs/instafy/recovery/o/x", rev: "r" })],
+  ] as const)("never confirms or replays %s after truncated JSON", async (_operation, run) => {
+    fetchMock().mockResolvedValueOnce(new Response('{"rev":"abc","conflictedPaths":['));
+    const result = await run();
+    expect(result?.ok).toBe(false);
+    const error = result && !result.ok && ("errorInfo" in result ? result.errorInfo : result.error);
+    expect(error).toMatchObject({ status: 200, code: "write_unconfirmed", routeUnavailable: false });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(mocks.release).toHaveBeenCalledOnce();
+    expect(mocks.signal).not.toHaveBeenCalled();
+  });
+
+  it.each(["", "null", "[]", "true"])("does not confirm a revert from %j", async body => {
+    fetchMock().mockResolvedValueOnce(new Response(body));
+    const result = await revertWorkspaceGitCommitFromController({ ...request, commit: "abc" });
+    expect(result).toMatchObject({ ok: false, code: "write_unconfirmed", conflict: false });
+  });
+
+  it("preserves HTTP conflicts even when their body cannot be read", async () => {
+    const response = new Response("conflict", { status: 409 });
+    await response.text();
+    fetchMock().mockResolvedValueOnce(response);
+    const result = await revertWorkspaceGitCommitFromController({ ...request, commit: "abc" });
+    expect(result).toMatchObject({ ok: false, conflict: true, errorInfo: { status: 409 } });
+  });
+});
+
 describe("legacy requests are unchanged apart from X-Instafy-Client", () => {
   it("status", async () => {
     fetchMock().mockResolvedValue(json(200, { supported: true, dirtyCount: 0, dirtyPaths: [] }));
@@ -233,6 +268,19 @@ describe("default routing", () => {
     expect((await fetchWorkspaceGitHistoryFromController({ projectId: "p", limit: 1, routing: "default" }))?.hasMore).toBe(false);
     fetchMock().mockResolvedValue(json(200, { supported: true, entries: [historyEntry(1)], has_more: true }));
     expect((await fetchWorkspaceGitHistoryFromController({ projectId: "p", limit: 20, routing: "default" }))?.hasMore).toBe(true);
+  });
+
+  it("never relabels a different revision as a pinned saved version", async () => {
+    const query = { projectId: "p", originId: "origin", commit: "a".repeat(40), routing: "default" } as const;
+    const entries = [{ path: "shelf.glb", code: "M" }];
+    for (const commit of ["b".repeat(40), undefined]) {
+      fetchMock().mockResolvedValueOnce(json(200, { supported: true, entries, commit }));
+      expect(await fetchWorkspaceGitHistoryReviewFromController(query)).toMatchObject({
+        entries: [], error: expect.stringContaining("verify"),
+      });
+    }
+    fetchMock().mockResolvedValueOnce(json(200, { supported: true, entries, commit: query.commit }));
+    expect(await fetchWorkspaceGitHistoryReviewFromController(query)).toMatchObject({ entries, error: null });
   });
 
   it("diff and review read from a recovery ref", async () => {

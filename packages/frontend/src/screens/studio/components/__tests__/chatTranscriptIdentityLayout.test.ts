@@ -192,6 +192,15 @@ describe("resolveChatTranscriptIdentityLayout", () => {
     ] }))).toBe("solo");
   });
 
+  it("does not treat a goal's next step as another person's message", () => {
+    expect(resolveChatTranscriptIdentityLayout(input({ messages: [
+      message({ role: "user", authorId: "teammate", metadata: { prompt_metadata: {
+        goalContinuation: { goalId: "goal-1", turn: 1, source: "controller" },
+      } } }),
+      message(),
+    ] }))).toBe("solo");
+  });
+
   it.each([
     { handle: "reviewer", avatarSeed: "reviewer" },
     // The rail's handle on an id the rail does not list: another member's Octo.

@@ -2,8 +2,11 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { fetchHumanProfile } from "../../../../profile/humanProfileService";
+import { setFollowAccount } from "../previewHost/followStore";
 import { INCOMING_SHARES_SHOW_MIN_GAP_MS, LocalBrowserSharing, LocalBrowserTabPublisher } from "../LocalBrowserSharing";
 import { browserShareClient, publishLocalBrowserTab } from "../../../../services/runtimeController/browserShares";
+vi.mock("../../../../profile/humanProfileService", () => ({ fetchHumanProfile: vi.fn() }));
 vi.mock("../../../../services/runtimeController/browserShares", () => ({ browserShareClient: vi.fn(), publishLocalBrowserTab: vi.fn() }));
 let container: HTMLDivElement; let root: Root;
 const share = { id: "share", projectId: "project", ownerUserId: "owner", audience: "space", mode: "view" };
@@ -22,7 +25,7 @@ beforeEach(() => {
   vi.mocked(publishLocalBrowserTab).mockImplementation(async (_p, _o, signal, ended, audience) => { signal.addEventListener("abort", () => ended()); return { ...share, audience: audience!.audience, mode: "view" }; });
   vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: vi.fn(() => "blob:frame"), revokeObjectURL: vi.fn() }));
 });
-afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.clearAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+afterEach(async () => { await act(async () => root.unmount()); setFollowAccount(null); container.remove(); vi.clearAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 const render = (canShare: boolean, userId = "viewer", takeoverRequestId?: string) => act(async () => root.render(<><LocalBrowserTabPublisher projectId="project" userId={userId} ownerId="binding" canShare={canShare} takeoverRequestId={takeoverRequestId} /><LocalBrowserSharing projectId="project" userId={userId} /></>));
 const click = (id: string) => act(async () => (document.querySelector(`[data-testid=${id}]`) as HTMLElement).click());
 
@@ -49,7 +52,33 @@ it("defaults to selected people and never captures until a nonempty audience is 
   await render(false, "owner"); expect(signal.aborted).toBe(true);
 });
 
+it("retains tab viewers outside the search results and allows removing them before confirming", async () => {
+  const client = await browserShareClient("project");
+  vi.mocked(client.people).mockResolvedValueOnce({ people: [people[0]], hasMore: true })
+    .mockResolvedValueOnce({ people: [people[1]], hasMore: false });
+  await render(true, "owner");
+  await click("local-browser-share-start");
+  const selectVisible = async () => {
+    await act(async () => vi.advanceTimersByTimeAsync(200));
+    await act(async () => document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+  };
+  await selectVisible();
+  const search = document.querySelector<HTMLInputElement>('[aria-label="Find people with space access"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "Bob");
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await selectVisible();
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Deselect Alice"]')!.click());
+  await click("local-browser-share-confirm");
+  expect(vi.mocked(publishLocalBrowserTab).mock.calls[0][4]).toEqual({ audience: "selected", viewerUserIds: ["bob"] });
+});
+
 it("requires an explicit choice for space-wide sharing and removes one viewer without stopping others", async () => {
+  setFollowAccount("owner");
+  vi.mocked(fetchHumanProfile).mockImplementation(async ({ userId }) => ({
+    userId, displayName: null, bio: null, avatarUrl: "https://images.example.test/" + userId,
+  }));
   await render(true, "owner"); await click("local-browser-share-start");
   await act(async () => {
     const select = document.querySelector("select")!;
@@ -59,6 +88,8 @@ it("requires an explicit choice for space-wide sharing and removes one viewer wi
   expect(publishLocalBrowserTab).toHaveBeenCalledWith("project", "binding", expect.any(AbortSignal), expect.any(Function), { audience: "space" }, expect.any(Function), expect.any(Function));
   await click("local-browser-share-people");
   expect(document.body.textContent).toContain("Everyone in this space");
+  const photos = () => [...document.querySelectorAll<HTMLImageElement>('[data-testid="local-browser-share-person"] img')].map(img => img.src);
+  expect(photos()).toEqual(["https://images.example.test/alice", "https://images.example.test/bob"]);
   await act(async () => (document.querySelector('[aria-label="Remove Alice"]') as HTMLElement).click());
   expect(removeViewer).toHaveBeenCalledWith("share", "alice");
   expect(document.body.textContent).toContain("Alice · Removed from this share");
@@ -66,6 +97,21 @@ it("requires an explicit choice for space-wide sharing and removes one viewer wi
   // A stale audience poll must not undo an acknowledged removal.
   await act(async () => vi.advanceTimersByTimeAsync(3000));
   expect(document.querySelector('[aria-label="Remove Alice"]')).toBeNull();
+  expect(photos()).toEqual(["https://images.example.test/bob"]);
+  viewers.mockRejectedValueOnce(new Error("offline"));
+  await act(async () => vi.advanceTimersByTimeAsync(3000));
+  expect(photos()).toEqual([]);
+  // A separate action error cannot re-verify a stale audience.
+  const profileReads = vi.mocked(fetchHumanProfile).mock.calls.length;
+  removeViewer.mockRejectedValueOnce(new Error("offline"));
+  await act(async () => (document.querySelector('[aria-label="Remove Bob"]') as HTMLElement).click());
+  expect(document.body.textContent).toContain("Could not remove this person");
+  expect(fetchHumanProfile).toHaveBeenCalledTimes(profileReads);
+  expect(photos()).toEqual([]);
+  await act(async () => vi.advanceTimersByTimeAsync(3000));
+  expect(photos()).toEqual(["https://images.example.test/bob"]);
+  await act(async () => setFollowAccount("other"));
+  expect(photos()).toEqual([]);
   expect(vi.mocked(publishLocalBrowserTab).mock.calls[0][2].aborted).toBe(false);
 });
 

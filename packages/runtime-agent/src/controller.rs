@@ -301,6 +301,8 @@ struct LeaseResponse {
     jobs: Vec<LeaseJob>,
     #[serde(default)]
     waited: bool,
+    #[serde(default)]
+    claude_code_try_again: Vec<Uuid>,
 }
 
 /// One lease poll's answer.
@@ -310,6 +312,10 @@ pub struct LeasedJobs {
     /// The controller held the poll open waiting for work. Controllers that
     /// predate waiting answer at once and never set it.
     pub waited: bool,
+    /// Claude Code logins that this runtime says it holds at their plan's limit and that their
+    /// person asked to have tried again before it resets: this runtime ends those holds
+    /// ([`crate::claude_code::Lane::end_plan_limit_holds`]). Older controllers never name any.
+    pub claude_code_try_again: Vec<Uuid>,
 }
 
 /// A leased job carries tokens and signed attachment URLs, so no part of a
@@ -320,6 +326,7 @@ fn parse_lease_response(text: &str) -> Result<LeasedJobs, LeaseError> {
         .map(|parsed| LeasedJobs {
             jobs: parsed.jobs,
             waited: parsed.waited,
+            claude_code_try_again: parsed.claude_code_try_again,
         })
         .map_err(|error| {
             LeaseError::Other(anyhow!(
@@ -2091,6 +2098,17 @@ mod tests {
             parse_lease_response(r#"{"jobs":[],"waited":true}"#)
                 .unwrap()
                 .waited
+        );
+        // Nor does one that predates asking for a held Claude Code login to be tried again.
+        assert!(empty.claude_code_try_again.is_empty());
+        let login = Uuid::new_v4();
+        assert_eq!(
+            parse_lease_response(&format!(
+                r#"{{"jobs":[],"claude_code_try_again":["{login}"]}}"#
+            ))
+            .unwrap()
+            .claude_code_try_again,
+            [login]
         );
     }
 

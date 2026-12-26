@@ -105,6 +105,11 @@ pub(crate) fn preserve_unchanged_goal_revision(patch: &mut Value, existing: Opti
     }
 }
 
+/// The code of the refusal of a `/goal` command's turn whose goal is no longer
+/// the one saved with it. Nothing failed: the send queue lets such a turn go
+/// (`crate::send_queue`).
+pub(crate) const GOAL_CHANGED_CODE: &str = "goal_changed";
+
 /// An explicit goal command is saved before its first dispatch. Reject a late
 /// callback if a newer edit changed that saved goal. Check under the conversation
 /// row lock after resolving idempotent retries; inline dispatch metadata cannot
@@ -136,8 +141,14 @@ pub(crate) fn require_goal_command_snapshot(
         .is_none_or(|goal| goal.status != GoalStatus::Active)
         || requested != current
     {
-        return Err(super::conflict(
-            "The goal changed before this turn started. Resume the current goal to continue.",
+        return Err((
+            StatusCode::CONFLICT,
+            Json(ApiError {
+                message: "The goal changed before this turn started. Resume the current goal to continue."
+                    .to_string(),
+                code: Some(GOAL_CHANGED_CODE.to_string()),
+                details: None,
+            }),
         ));
     }
     Ok(())
@@ -185,11 +196,16 @@ struct BoundGoal {
 /// lock would also wait for every transaction that inserted a row referencing
 /// the conversation, so a teammate writing its message (that insert, then the
 /// same update) would deadlock with them.
+///
+/// `changes_it`: the job is about to change the goal. One whose agent was only
+/// asked whether to join in (`super::bind_dispatch`) takes the goal over with
+/// that change, while it is still whose it was when the agent was asked.
 async fn load_bound_goal(
     transaction: &Transaction<'_>,
     job_id: Uuid,
     payload: &Value,
     conversation_id: Uuid,
+    changes_it: bool,
 ) -> StateResult<Option<BoundGoal>> {
     let Some((revision, owner)) = binding(payload) else {
         return Ok(None);
@@ -216,9 +232,15 @@ async fn load_bound_goal(
     let source_payload: Value = row.get::<_, PgJson<Value>>("payload").0;
     let role: Option<String> = row.get("agent_role");
     let prompt_owner: Option<Uuid> = row.get("user_id");
-    let metadata: Value = row
+    let mut metadata: Value = row
         .get::<_, Option<Value>>("metadata")
         .unwrap_or_else(|| json!({}));
+    let current = uuid_at(&metadata, "/_goalController/revision");
+    if changes_it
+        && source_payload.pointer("/metadata/_controllerGoal/takesOver") == Some(&json!(current))
+    {
+        metadata["_goalController"] = json!({"revision": revision, "ownerUserId": owner});
+    }
     if binding(&source_payload) != Some((revision, owner))
         || prompt_owner != Some(owner)
         || role.as_deref() == Some("worker")
@@ -283,7 +305,8 @@ pub(crate) async fn apply_runtime_update(
     metadata: &Value,
     content: &str,
 ) -> StateResult<Option<ConversationRecord>> {
-    let Some(bound) = load_bound_goal(transaction, job_id, payload, conversation_id).await? else {
+    let Some(bound) = load_bound_goal(transaction, job_id, payload, conversation_id, true).await?
+    else {
         return Ok(None);
     };
     if bound.job_status != "leased" {
@@ -347,7 +370,8 @@ pub(crate) async fn settle_job(
     outcome: &str,
     goes_on_another_ai: bool,
 ) -> StateResult<Option<ConversationRecord>> {
-    let Some(bound) = load_bound_goal(transaction, job_id, payload, conversation_id).await? else {
+    let Some(bound) = load_bound_goal(transaction, job_id, payload, conversation_id, false).await?
+    else {
         return Ok(None);
     };
     let Some(mut goal) = bound.goal else {
@@ -454,6 +478,65 @@ pub(crate) async fn pause_for_user_stop(
         .map(Some)
 }
 
+/// Whether a turn works on the goal in the conversation's `metadata`, or its
+/// next step is due.
+async fn is_worked_on(
+    transaction: &Transaction<'_>,
+    conversation_id: Uuid,
+    metadata: &Value,
+) -> StateResult<bool> {
+    let Some(revision) = uuid_at(metadata, "/_goalController/revision") else {
+        return Ok(false);
+    };
+    transaction
+        .query_one(
+            "select exists (select 1 from agent_jobs
+                             where conversation_id = $1
+                               and status in ('queued', 'leased')
+                               and payload #>> '{metadata,_controllerGoal,revision}' = $2::uuid::text)
+                 or exists (select 1 from conversation_goal_continuations
+                             where conversation_id = $1
+                               and status in ('pending', 'claimed')
+                               and goal_revision = $2)
+                    as worked_on",
+            &[&conversation_id, &revision],
+        )
+        .await
+        .map(|row| row.get("worked_on"))
+        .map_err(|error| internal_error(format!("failed to look for a goal's turns: {error}")))
+}
+
+/// A person takes the turn of a `/goal` command out of the send queue before it
+/// starts. The goal it was to start, the one in its `request_metadata`, pauses
+/// as a Stop would pause it, unless another turn works on that goal. One that
+/// has changed since stays as it is.
+///
+/// Locks the conversation, so the caller changes the queue after this: every
+/// transaction that writes both takes them in that order.
+pub(crate) async fn pause_for_removed_turn(
+    transaction: &Transaction<'_>,
+    conversation_id: Uuid,
+    actor_id: Uuid,
+    request_metadata: &Value,
+) -> StateResult<Option<ConversationRecord>> {
+    let row = transaction
+        .query_one(
+            "select metadata from conversations where id = $1 for no key update",
+            &[&conversation_id],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to lock a queued goal: {error}")))?;
+    let metadata = row
+        .get::<_, Option<Value>>("metadata")
+        .unwrap_or_else(|| json!({}));
+    if require_goal_command_snapshot(request_metadata, Some(&metadata)).is_err()
+        || is_worked_on(transaction, conversation_id, &metadata).await?
+    {
+        return Ok(None);
+    }
+    pause_for_user_stop(transaction, conversation_id, actor_id).await
+}
+
 pub(crate) fn publish_update(state: &AppState, conversation: &ConversationRecord) {
     crate::publish_controller_event_with_conversation(
         &state.events,
@@ -506,8 +589,14 @@ pub(crate) async fn block_for_unstarted_team_lead(
         return Ok(None);
     };
     let payload: Value = row.get::<_, PgJson<Value>>("payload").0;
-    let Some(bound) =
-        load_bound_goal(transaction, planning_job_id, &payload, conversation_id).await?
+    let Some(bound) = load_bound_goal(
+        transaction,
+        planning_job_id,
+        &payload,
+        conversation_id,
+        false,
+    )
+    .await?
     else {
         return Ok(None);
     };

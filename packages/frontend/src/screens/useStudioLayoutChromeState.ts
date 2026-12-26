@@ -47,6 +47,8 @@ function clampLeftDrawerWidth(value: number): number {
 interface UseStudioLayoutChromeStateParams {
   conversationWorkspace?: boolean;
   isLargeScreen: boolean;
+  /** Which server chat the open one was, once the controller has refused it. */
+  lostChatId?: string;
   scopeKey?: string | null;
 }
 
@@ -59,6 +61,7 @@ export function shouldDismissLeftDrawerForKeydown(
 export function useStudioLayoutChromeState({
   isLargeScreen,
   conversationWorkspace = false,
+  lostChatId,
   scopeKey = null,
 }: UseStudioLayoutChromeStateParams) {
   const { mobileSidebarOpen, setMobileSidebarOpen, mobileSidebarNavigation, runAfterSidebarClose } =
@@ -99,6 +102,11 @@ export function useStudioLayoutChromeState({
     setLeftDrawer(null);
     setMobileGitReviewSheet(review);
   }, []);
+  // Compact screens show a review in this sheet, not in a tab. It goes with a
+  // lost chat like the tabs beside it do (WorkspaceTabsProvider).
+  useEffect(() => {
+    if (lostChatId) setMobileGitReviewSheet(null);
+  }, [lostChatId]);
   const drawerWidthStorageName = conversationWorkspace ? "instafy.conversationWorkspace.drawerWidth" : LEFT_DRAWER_WIDTH_STORAGE_NAME;
   const defaultDrawerWidth = conversationWorkspace ? 280 : LEFT_DRAWER_DEFAULT_WIDTH;
   const [leftDrawerWidth, setLeftDrawerWidth] = useState<number>(() => {

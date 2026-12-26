@@ -144,9 +144,12 @@ impl Machine {
     }
 
     /// The `auth status` answer of the login whose folder is `folder` (the fake's
-    /// `fake-claude-auth`), in place of `FAKE_CLAUDE_AUTH`.
+    /// `fake-claude-auth`), in place of `FAKE_CLAUDE_AUTH`. A rename replaces any, so a probe
+    /// that runs meanwhile reads one answer or the other.
     fn answer_for(&self, folder: &Path, answer: &str) {
-        std::fs::write(folder.join("fake-claude-auth"), answer).unwrap();
+        let next = folder.join("fake-claude-auth.next");
+        std::fs::write(&next, answer).unwrap();
+        std::fs::rename(&next, folder.join("fake-claude-auth")).unwrap();
     }
 
     /// Writes a wrapper at `path`, replacing any by a rename, so nothing ever executes a file
@@ -827,6 +830,106 @@ async fn the_timed_probe_checks_a_failing_folder_alone_until_it_passes_and_probe
     let settled = machine.calls().len();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(machine.calls().len(), settled);
+    reprobes.abort();
+}
+
+/// A login that is not signed in is asked again on the timer (3.2, 11.19): Studio tells the
+/// person to sign in before they send to it, so no turn's probe runs to notice that they did.
+/// Each interval probes that login alone, `--version` and `auth status` with no `--help`, while
+/// the person's other login, signed in, is left to its turns, and nothing is published while the
+/// answer stays the same. Once the person signs in, the timer publishes the login signed in,
+/// which registers again, and then leaves the probing to the turns.
+#[tokio::test]
+async fn the_timed_probe_asks_a_login_that_is_not_signed_in_again_until_the_person_signs_in() {
+    let machine = Machine::new();
+    machine.answer_for(&machine.work_folder(), "signed-out");
+    let lane = Arc::new(machine.lane());
+    assert!(lane.probe_and_publish_all().await);
+    let mut signed_out = ready_capability();
+    signed_out["logins"][WORK] = json!({ "ready": true, "planSignIn": false, "signedIn": false });
+    assert_eq!(lane.capability(), Some(signed_out));
+    let mut updates = lane.subscribe();
+    updates.borrow_and_update();
+    let started = machine.calls().len();
+    let reprobes = tokio::spawn({
+        let lane = lane.clone();
+        async move {
+            lane.reprobe_while_not_ready(Duration::from_millis(50))
+                .await
+        }
+    });
+
+    // Still signed out: that login alone is asked, interval after interval, and nothing is
+    // published.
+    let asked = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let asked = machine.calls().split_off(started);
+            let sign_ins = asked.iter().filter(|call| call.argv == ["auth", "status"]);
+            if sign_ins.count() >= 2 {
+                break asked;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the timer asked the login that is not signed in again");
+    let work = machine.work_folder().display().to_string();
+    assert!(
+        asked
+            .iter()
+            .all(|call| call.argv != ["--help"] && call.config_dir() == Some(work.as_str())),
+        "{asked:?}"
+    );
+    assert!(!updates.has_changed().unwrap());
+
+    // The person signs in.
+    machine.answer_for(&machine.work_folder(), "claude-ai");
+    tokio::time::timeout(Duration::from_secs(10), updates.changed())
+        .await
+        .expect("the timer published the login that is signed in now")
+        .unwrap();
+    assert_eq!(
+        updates.borrow_and_update().clone(),
+        Some(ready_capability())
+    );
+
+    // Then the timer leaves the probing to the turns.
+    let settled = machine.calls().len();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(machine.calls().len(), settled);
+    reprobes.abort();
+}
+
+/// While a plan limit holds a login, the timer asks it nothing, though it is not signed in
+/// (11.11): the limit keeps its turns from running whatever its sign-in, and its reset time
+/// brings its next probe.
+#[tokio::test]
+async fn the_timed_probe_asks_nothing_of_a_login_a_plan_limit_holds_though_it_is_not_signed_in() {
+    let machine = Machine::new();
+    machine.answer_for(&machine.work_folder(), "signed-out");
+    let lane = Arc::new(machine.lane());
+    assert!(lane.probe_and_publish_all().await);
+    lane.hold_for_plan_limit(id(WORK), Some(chrono::Utc::now().timestamp() + 3_600))
+        .expect("a hold");
+    let held = lane.capability().unwrap()["logins"][WORK].clone();
+    assert_eq!(held["reason"], "plan_limit");
+    assert_eq!(held["signedIn"], false);
+    let mut updates = lane.subscribe();
+    updates.borrow_and_update();
+    let started = machine.calls().len();
+    let reprobes = tokio::spawn({
+        let lane = lane.clone();
+        async move {
+            lane.reprobe_while_not_ready(Duration::from_millis(50))
+                .await
+        }
+    });
+
+    // A dozen intervals: nothing runs, and nothing is published.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let calls = machine.calls();
+    assert_eq!(calls.len(), started, "{:?}", &calls[started..]);
+    assert!(!updates.has_changed().unwrap());
     reprobes.abort();
 }
 

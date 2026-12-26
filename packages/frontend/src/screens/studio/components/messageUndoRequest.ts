@@ -1,3 +1,15 @@
+import { getBuiltInAssistantDisplayName } from "../../../assistants/localBuiltInAssistantCatalog";
+import { isSameLocalDay } from "../../../utils/time";
+import type { ChatMessage } from "../types";
+import { agentToAsk, type AskableAgents } from "./agentToAsk";
+import {
+  extractAgentIdentityFromMetadata,
+  extractRunIdFromMetadata,
+  type AssistantAgentIdentity,
+} from "./chatAssistantIdentity";
+import { isHiddenByPresentation } from "./chatMessageMetadata";
+import { isPersonsMessage } from "./choiceQuestion";
+
 // Conversational undo (#165). Undo on an agent message is an *action* undo, not
 // a file revert: the turn may have opened a door, posted a message, or created a
 // PR, and reverting the workspace would silently imply those were undone too.
@@ -52,26 +64,93 @@ export function parseMessageUndoRequestDetail(value: unknown): MessageUndoReques
   return { messageId, messageTimestamp, onSettled };
 }
 
+/** The change an Undo names, as the chat holds it. */
+export type UndoTarget = {
+  /** The agent whose change it is. */
+  author: AssistantAgentIdentity | null;
+  /** What the person who asked for the change wrote, ready to quote. */
+  request: string | null;
+};
+
+/** What the Undo's message goes by, as the chat is at the press. */
+export type UndoRequestContext = UndoTarget & AskableAgents & {
+  /** The id of this person's own agent of that name. */
+  agentId: (handle: string) => string | null | undefined;
+  /** Whether that agent reads a message's words and nothing else, as one on Claude Code does. */
+  readsOnlyTheWords: (handle: string) => boolean;
+};
+
+/** As long as the line that an Undo without an agent leaves (runtime-controller `change_undone.rs`). */
+const REQUEST_QUOTE_MAX_CHARS = 140;
+
+/**
+ * A request on one line, in its own words: without what it quotes, or the name
+ * of the agent it opens with. The names left in it lose their "@", or the
+ * message that quotes it would go to them as well.
+ */
+function quotableRequest(content: string, author: string | null): string | null {
+  const line = content.replace(/^\s*>.*$/gmu, " ").replace(/\s+/gu, " ").trim();
+  const [first = "", ...rest] = line.split(" ");
+  const called = author !== null && first.toLowerCase().replace(/[,:]+$/u, "") === `@${author}`;
+  const words = (called ? rest.join(" ") : line).replace(/(?<![\p{L}\p{N}_.-])@(?=[\p{L}\p{N}])/gu, "");
+  const characters = Array.from(words);
+  return characters.length > REQUEST_QUOTE_MAX_CHARS
+    ? `${characters.slice(0, REQUEST_QUOTE_MAX_CHARS - 1).join("").trimEnd()}…`
+    : words || null;
+}
+
+/** Whose change `messageId` reports, and the message a person asked for it with. */
+export function findUndoTarget(messages: readonly ChatMessage[], messageId: string): UndoTarget {
+  const reply = messages.find((message) => message.id === messageId);
+  if (!reply) return { author: null, request: null };
+  const author = extractAgentIdentityFromMetadata(reply.metadata);
+  const runId = extractRunIdFromMetadata(reply.metadata);
+  const request = messages.find((message) =>
+    isPersonsMessage(message) && !isHiddenByPresentation(message) && (reply.promptId
+      ? message.promptId === reply.promptId
+      : runId !== null && extractRunIdFromMetadata(message.metadata) === runId));
+  return { author, request: request ? quotableRequest(request.content, author?.handle ?? null) : null };
+}
+
+function changeTime(timestamp: number, now: number): string {
+  const date = new Date(timestamp);
+  const today = new Date(now);
+  const clock = date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  if (isSameLocalDay(date, today)) return ` at ${clock}`;
+  const day = date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    ...(date.getFullYear() !== today.getFullYear() ? { year: "numeric" as const } : {}),
+  });
+  return ` on ${day} at ${clock}`;
+}
+
 /**
  * The structured reference is the metadata (the message-create path passes
  * metadata through to the controller verbatim, like replyContext does). The
  * text is the person's own message in the chat, so it names the change in
- * their words, by its time, never by an id.
+ * their words, by its time, never by an id. It asks the agent whose change it
+ * is, if this person can use it (`agentToAsk`).
+ *
+ * An agent looks its own message up by the id. One that can't is also told
+ * what was asked for: an agent on Claude Code gets a message's words alone
+ * and reads no times, and another agent never saw that message.
  */
 export function buildUndoRequestSubmission(
   detail: MessageUndoRequestDetail,
+  { author, request, agentId, readsOnlyTheWords, ...agents }: UndoRequestContext,
+  now: number = Date.now(),
 ): MessageUndoRequestSubmission {
-  const timestamp =
-    typeof detail.messageTimestamp === "number" &&
-    Number.isFinite(detail.messageTimestamp) &&
-    detail.messageTimestamp > 0
-      ? new Date(detail.messageTimestamp)
-      : null;
-  const timeReference = timestamp
-    ? ` at ${timestamp.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`
-    : "";
+  const asked = agentToAsk(author?.handle, agents);
+  // Another member's @claude is not this person's @claude.
+  const askedId = agentId(asked.handle);
+  const itsOwn = !author || (author.handle === asked.handle && (!author.id || !askedId || author.id === askedId));
+  const looksItUp = itsOwn && !readsOnlyTheWords(asked.handle);
+  const whose = itsOwn ? "your" : `${getBuiltInAssistantDisplayName(author.handle) ?? author.handle}’s`;
+  const time = detail.messageTimestamp ? changeTime(detail.messageTimestamp, now) : "";
+  const about = request && !looksItUp ? `, for “${request}”` : "";
   return {
-    message: `Please undo the change from your message${timeReference}.`,
+    message: `${asked.mention}Please undo the change from ${whose} message${time}${about}.`,
     metadata: { undoTargetMessageId: detail.messageId },
   };
 }
@@ -87,6 +166,7 @@ export function buildUndoRequestSubmission(
  */
 export function createMessageUndoRequestHandler(
   submit: (submission: MessageUndoRequestSubmission) => Promise<boolean>,
+  contextOf: (messageId: string) => UndoRequestContext,
 ): (event: Event) => void {
   let chain: Promise<unknown> = Promise.resolve();
   return (event: Event) => {
@@ -94,7 +174,7 @@ export function createMessageUndoRequestHandler(
     if (!detail) {
       return;
     }
-    const submission = buildUndoRequestSubmission(detail);
+    const submission = buildUndoRequestSubmission(detail, contextOf(detail.messageId));
     chain = chain
       .then(() => submit(submission))
       .catch(() => false)

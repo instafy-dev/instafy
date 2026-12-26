@@ -631,13 +631,17 @@ async fn ensure_event_access_inner(
         )
         .await
         {
-            // Runtime privacy must not strand a conversation's run as queued.
-            // Only this payload-level denial can use a basic lifecycle view;
+            // Runtime privacy must not strand a conversation's run as queued,
+            // nor keep a chat's message from the people in it. Only this
+            // payload-level denial can use a view that leaves the runtime out;
             // project/conversation denials and database failures still fail closed.
             if error.0 != StatusCode::FORBIDDEN {
                 return Err(error);
             }
-            projected = project_run_lifecycle(&mut transaction, project_id, event).await?;
+            projected = match private_runtime_visibility::chat_event_without_runtimes(event) {
+                Some(chat_event) => Some(chat_event),
+                None => project_run_lifecycle(&mut transaction, project_id, event).await?,
+            };
             if projected.is_none() {
                 return Err(error);
             }

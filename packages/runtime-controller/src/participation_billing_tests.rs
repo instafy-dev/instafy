@@ -379,7 +379,10 @@ async fn assert_ambient_telemetry_for_access_mode(
         let expected_participation = if streamed_answer_seen {
             initial_participation.clone()
         } else {
-            crate::group_participation::agent_declined_marker()
+            crate::group_participation::agent_stayed_out_marker(
+                crate::group_participation::AGENT_DECLINED_REASON,
+                initial_participation["reason"].as_str(),
+            )
         };
         let row = pool
             .get()
@@ -519,7 +522,10 @@ async fn assert_ambient_telemetry_for_access_mode(
     let expected_participation = if expects_answer {
         initial_participation.clone()
     } else {
-        crate::group_participation::agent_declined_marker()
+        crate::group_participation::agent_stayed_out_marker(
+            crate::group_participation::AGENT_DECLINED_REASON,
+            initial_participation["reason"].as_str(),
+        )
     };
     assert_eq!(
         payload.0["metadata"]["groupParticipation"], expected_participation,

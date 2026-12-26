@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT};
 use reqwest::{StatusCode, Url};
+use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::{Map as JsonMap, Value, json};
 use uuid::Uuid;
 
@@ -782,7 +783,7 @@ impl CodexClient {
             .post(request_url)
             .headers(headers.clone())
             .bearer_auth(self.credentials.bearer())
-            .json(payload);
+            .json(&UpstreamBody::of(payload));
 
         if let Some(account_id) = self.credentials.chatgpt_account_id() {
             request = request.header("ChatGPT-Account-Id", account_id);
@@ -835,8 +836,58 @@ fn debug_http_request(endpoint: &str, headers: &HeaderMap, payload: &Value) {
             "--> POST {}\nHeaders: {:?}\nBody: {}",
             endpoint,
             headers,
-            serde_json::to_string_pretty(payload).unwrap_or_default()
+            serde_json::to_string_pretty(&UpstreamBody::of(payload)).unwrap_or_default()
         );
+    }
+}
+
+/// A request's body as it goes upstream, a reply's words first. The provider writes a structured
+/// answer in its schema's order, and maps here are sorted, so a reply's `actions`, `code` and
+/// `files` came before its `summary`, the only part shown while it is written. Every other object
+/// stays sorted: what a provider reads and caches is as it was, and the routing step's answer
+/// keeps the order it has always been written in.
+struct UpstreamBody<'a> {
+    value: &'a Value,
+    /// The keys that lead from `value` to the schema's fields.
+    to_fields: &'static [&'static str],
+}
+
+impl<'a> UpstreamBody<'a> {
+    fn of(value: &'a Value) -> Self {
+        Self {
+            value,
+            to_fields: &["text", "format", "schema", "properties"],
+        }
+    }
+}
+
+impl Serialize for UpstreamBody<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let Value::Object(map) = self.value else {
+            return self.value.serialize(serializer);
+        };
+        let mut object = serializer.serialize_map(Some(map.len()))?;
+        if let Some((step, to_fields)) = self.to_fields.split_first() {
+            for (key, value) in map {
+                if key == step {
+                    object.serialize_entry(key, &UpstreamBody { value, to_fields })?;
+                } else {
+                    object.serialize_entry(key, value)?;
+                }
+            }
+        } else {
+            // Only a reply has `code`; a plan's and a routing answer's fields stay sorted.
+            let words = map.get("summary").filter(|_| map.contains_key("code"));
+            if let Some(words) = words {
+                object.serialize_entry("summary", words)?;
+            }
+            for (key, value) in map {
+                if words.is_none() || key != "summary" {
+                    object.serialize_entry(key, value)?;
+                }
+            }
+        }
+        object.end()
     }
 }
 
@@ -1116,14 +1167,13 @@ fn build_chatgpt_payload(
         .or_else(|| global_reasoning_effort())
         .unwrap_or("medium");
 
+    // No reasoning summary: this lane's client gets no reasoning items
+    // (`chatgpt_relays_item`), so one would be written only to be dropped here.
     let mut payload = json!({
         "model": model,
         "instructions": instructions.trim(),
         "input": input_items,
-        "reasoning": {
-            "effort": reasoning_effort,
-            "summary": "auto"
-        },
+        "reasoning": { "effort": reasoning_effort },
         "store": false,
         "stream": true,
         "include": [],
@@ -2893,11 +2943,53 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        StreamedOutputItem, UpstreamWireApi, backfill_chatgpt_completed_output,
+        StreamedOutputItem, UpstreamBody, UpstreamWireApi, backfill_chatgpt_completed_output,
         build_chatgpt_payload, build_gemini_code_assist_payload, build_openai_payload,
         detect_upstream_wire_api, gemini_code_assist_request_url, gemini_code_assist_to_responses,
         parse_completion, read_chatgpt_stream_text,
     };
+
+    /// `payload` as it goes upstream, with these fields in its answer's schema.
+    fn upstream_text(fields: Value) -> String {
+        serde_json::to_string(&UpstreamBody::of(&json!({
+            "model": "gpt-5.5",
+            "input": [{"type": "message", "role": "user"}],
+            "text": {"format": {"type": "json_schema", "schema": {"type": "object", "properties": fields}}}
+        })))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_replys_words_go_first_in_its_schema_and_every_other_key_stays_sorted() {
+        assert_eq!(
+            upstream_text(
+                json!({"summary": 1, "code": 2, "files": 3, "actions": {"b": 4, "a": 5}})
+            ),
+            r#"{"input":[{"role":"user","type":"message"}],"model":"gpt-5.5","text":{"format":{"schema":{"properties":{"summary":1,"actions":{"a":5,"b":4},"code":2,"files":3},"type":"object"},"type":"json_schema"}}}"#
+        );
+    }
+
+    #[test]
+    fn a_routing_answers_and_a_plans_fields_stay_sorted() {
+        for (fields, sorted) in [
+            (
+                json!({"summary": 1, "route": 2, "reason": 3}),
+                r#""properties":{"reason":3,"route":2,"summary":1}"#,
+            ),
+            (
+                json!({"summary": 1, "files": 2, "actions": 3}),
+                r#""properties":{"actions":3,"files":2,"summary":1}"#,
+            ),
+        ] {
+            let body = upstream_text(fields);
+            assert!(body.contains(sorted), "{body}");
+        }
+        let without_a_schema = json!({"model": "gpt-5.5", "text": null, "input": []});
+        assert_eq!(
+            serde_json::to_string(&UpstreamBody::of(&without_a_schema)).unwrap(),
+            without_a_schema.to_string()
+        );
+    }
 
     #[test]
     fn chatgpt_payload_uses_requested_reasoning_effort_without_output_budget() {
@@ -2926,6 +3018,44 @@ mod tests {
             Some("low")
         );
         assert!(payload.get("max_output_tokens").is_none());
+    }
+
+    #[test]
+    fn a_reasoning_summary_is_asked_for_only_where_the_client_gets_it() {
+        let input = [json!({"role": "user", "content": [{"type": "input_text", "text": "Hi"}]})];
+        let chatgpt = build_chatgpt_payload(
+            "gpt-5.5",
+            "You are Codex.",
+            &input,
+            None,
+            None,
+            Some("low"),
+            false,
+            None,
+            None,
+            false,
+            None,
+            None,
+        );
+        assert_eq!(chatgpt["reasoning"], json!({"effort": "low"}));
+        let api_key = build_openai_payload(
+            "gpt-5.5",
+            "You are Codex.",
+            &input,
+            None,
+            None,
+            Some("low"),
+            false,
+            None,
+            None,
+            false,
+            None,
+            None,
+        );
+        assert_eq!(
+            api_key["reasoning"],
+            json!({"effort": "low", "summary": "auto"})
+        );
     }
 
     #[test]

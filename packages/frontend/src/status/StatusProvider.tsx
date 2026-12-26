@@ -61,6 +61,11 @@ export interface StatusToastOptions {
 
 export interface StatusContextValue {
   queue: UNSTABLE_ToastQueue<StatusToast> | null;
+  /**
+   * `info` and `success` alone show nothing: they are for progress the screen
+   * shows by itself. Use `warning` to say why a press did nothing, `error` for
+   * a failure, and a `behavior` for a result shown nowhere else.
+   */
   showStatus: (
     message: string,
     intent?: StatusIntent,

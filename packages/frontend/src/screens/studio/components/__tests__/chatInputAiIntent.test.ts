@@ -37,6 +37,31 @@ describe("resolveChatInputRequiresAi", () => {
     ).toBe(true);
   });
 
+  it("gates words a camera takes once the message brings its own picture", () => {
+    const requiresAi = (hasImageAttachments: boolean) =>
+      resolveChatInputRequiresAi({
+        activeConversationMessages: [],
+        inputValue: "What do you see?",
+        hasImageAttachments,
+        resolvePromptAgentTargets: () => ({ targetHandles: ["octo"], explicitMentionedHandles: [] }),
+      });
+    expect(requiresAi(false)).toBe(false);
+    expect(requiresAi(true)).toBe(true);
+  });
+
+  it.each([
+    ["/goal", false], ["/goal pause", false], ["/goal clear", false], ["/goal done", false],
+    ["/goal Tidy up the header", true], ["/goal resume", true],
+    ["/goal What do you see?", true], ["/goal Fix https://github.com/octocat/Hello-World", true],
+  ])("knows whether %s needs AI (%s)", (inputValue, needsAi) => {
+    for (const hasImageAttachments of [false, true]) {
+      expect(resolveChatInputRequiresAi({
+        activeConversationMessages: [], inputValue, hasImageAttachments,
+        resolvePromptAgentTargets: () => ({ targetHandles: ["octo"], explicitMentionedHandles: [] }),
+      })).toBe(needsAi);
+    }
+  });
+
   it("keeps image-only teammate sharing available when the assistant is off", () => {
     expect(
       resolveChatInputRequiresAi({
@@ -161,6 +186,13 @@ describe("resolveChatInputCanRunAmbientParticipationPreflight", () => {
     expect(resolveCandidate()).toBe(true);
   });
 
+  it("lets an image for the people there reach it too, with or without words", () => {
+    expect(resolveCandidate({ hasImageAttachments: true })).toBe(true);
+    expect(resolveCandidate({ hasImageAttachments: true, inputValue: "" })).toBe(true);
+    expect(resolveCandidate({ inputValue: "" })).toBe(false);
+    expect(resolveCandidate({ hasImageAttachments: true, inputValue: "@octo what is this?" })).toBe(false);
+  });
+
   it("keeps normal synchronous AI gates for a solo conversation", () => {
     expect(resolveCandidate({ conversationHasHumanPeer: false })).toBe(false);
   });
@@ -200,7 +232,6 @@ describe("resolveChatInputCanRunAmbientParticipationPreflight", () => {
     ["an unsynced conversation", { activeConversationControllerId: null }],
     ["an explicit Octo mention", { inputValue: "@octo answer this" }],
     ["a browser task", { hasBrowserTask: true }],
-    ["an image attachment", { hasImageAttachments: true }],
     ["a slash command", { inputValue: "/terminal pnpm test" }],
     ["a reply to Octo", { replyToOcto: true }],
     ["an agent thread", { threadKind: "agent" }],

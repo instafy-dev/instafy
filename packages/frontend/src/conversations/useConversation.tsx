@@ -42,6 +42,13 @@ interface UseConversationResult {
   onAssistantEnabledChange: (conversationId: string | null, enabled: boolean) => void;
   onAddAgentHandle: (conversationId: string | null, handle: string) => void;
   onRemoveAgentHandle: (conversationId: string | null, handle: string) => void;
+  /**
+   * A reply is on its way in this chat, the viewer's or a teammate's. An image,
+   * a browser card and an automatic retry wait for it, so a queued turn counts
+   * for five minutes at most, one that waits for an earlier turn too: that can
+   * take days, and only the typing row goes on counting it (ChatPanel's
+   * typingRowRuns, docs/Local-Engine-Turns.md 11.22).
+   */
   isAssistantTyping: boolean;
   /**
    * A send of this chat that starts the agent is still on its way to the
@@ -77,6 +84,7 @@ interface UseConversationResult {
 
 export function useConversation(): UseConversationResult {
   const {
+    projectKey,
     conversations,
     activeConversationId,
     activeConversation,
@@ -88,7 +96,6 @@ export function useConversation(): UseConversationResult {
     addConversationAgentHandle,
     removeConversationAgentHandle,
     appendMessages,
-    replaceMessages,
     removeUnsentMessage,
     updateMessage,
     markConversationRead,
@@ -123,10 +130,10 @@ export function useConversation(): UseConversationResult {
     loadOlderMessages,
   } = useConversationHistoryState({
     activeConversation,
+    projectId: projectKey,
     currentUserId,
     runs,
     setConversationControllerId,
-    replaceMessages,
   });
 
   const {

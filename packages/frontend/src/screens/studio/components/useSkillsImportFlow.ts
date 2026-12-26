@@ -40,20 +40,14 @@ type UseSkillsImportFlowParams = {
 // `/skills import <source>[ --name <name>][ --overwrite] --start` with
 // `expectedLaneIdle: true`. The hook never creates a conversation, opens a
 // tab, switches panels or pushes a URL.
-export function useSkillsImportFlow({
-  activeConversationId,
-  assistantEnabled,
-  onSubmit,
-  showStatus,
-  loadSkills,
-  onOpenChat,
-}: UseSkillsImportFlowParams) {
+export function useSkillsImportFlow(options: UseSkillsImportFlowParams) {
+  const { showStatus } = options;
   const [importSource, setImportSource] = useState("");
   const [importName, setImportName] = useState("");
   const [importOverwrite, setImportOverwrite] = useState(false);
   const [importPending, setImportPending] = useState(false);
   const [addSkillModalOpen, setAddSkillModalOpen] = useState(false);
-  const discardImport = useCallback(() => {
+  const resetImport = useCallback(() => {
     setAddSkillModalOpen(false);
     setImportSource("");
     setImportName("");
@@ -64,7 +58,7 @@ export function useSkillsImportFlow({
     isDirty: Boolean(importSource || importName || importOverwrite),
     isPending: importPending,
     label: "skill import",
-    onDiscard: discardImport,
+    onDiscard: resetImport,
   });
   const changeAddSkillModalOpen = useCallback((open: boolean) => {
     if (open) setAddSkillModalOpen(true);
@@ -72,31 +66,11 @@ export function useSkillsImportFlow({
   }, [dismissImport]);
 
   const refreshTimeoutRef = useRef<number[]>([]);
-  const activeConversationIdRef = useRef(activeConversationId);
-  const assistantEnabledRef = useRef(assistantEnabled);
-  const onSubmitRef = useRef(onSubmit);
-  const loadSkillsRef = useRef(loadSkills);
-  const onOpenChatRef = useRef(onOpenChat);
-
+  // Read the chat, permission and submit handler from a single committed render.
+  const latest = useRef(options);
   useEffect(() => {
-    activeConversationIdRef.current = activeConversationId;
-  }, [activeConversationId]);
-
-  useEffect(() => {
-    assistantEnabledRef.current = assistantEnabled;
-  }, [assistantEnabled]);
-
-  useEffect(() => {
-    onSubmitRef.current = onSubmit;
-  }, [onSubmit]);
-
-  useEffect(() => {
-    loadSkillsRef.current = loadSkills;
-  }, [loadSkills]);
-
-  useEffect(() => {
-    onOpenChatRef.current = onOpenChat;
-  }, [onOpenChat]);
+    latest.current = options;
+  }, [options]);
 
   const clearRefreshTimeouts = useCallback(() => {
     if (typeof window === "undefined") {
@@ -108,11 +82,7 @@ export function useSkillsImportFlow({
     refreshTimeoutRef.current = [];
   }, []);
 
-  useEffect(() => {
-    return () => {
-      clearRefreshTimeouts();
-    };
-  }, [clearRefreshTimeouts]);
+  useEffect(() => clearRefreshTimeouts, [clearRefreshTimeouts]);
 
   const queueSkillImportTask = useCallback(
     async (params: ImportTaskParams) => {
@@ -120,7 +90,8 @@ export function useSkillsImportFlow({
       if (!source) {
         return false;
       }
-      if (!assistantEnabledRef.current) {
+      const { activeConversationId, assistantEnabled, onSubmit } = latest.current;
+      if (!assistantEnabled) {
         showStatus("Turn on AI for this chat, then add skills.", "warning", 4000);
         return false;
       }
@@ -133,22 +104,19 @@ export function useSkillsImportFlow({
           overwrite: params.overwrite,
           start: true,
         });
-        await onSubmitRef.current(activeConversationIdRef.current, text, {
+        await onSubmit(activeConversationId, text, {
           expectedLaneIdle: true,
+          requireDispatch: true,
         });
         clearRefreshTimeouts();
-        const refresh = loadSkillsRef.current;
-        if (refresh && typeof window !== "undefined") {
-          refreshTimeoutRef.current = [
-            window.setTimeout(() => {
-              void refresh();
-            }, 2000),
-            window.setTimeout(() => {
-              void refresh();
-            }, 7000),
-          ];
+        // The user can change spaces while an import waits in the send queue.
+        // Never let an old timer overwrite the new space's listing.
+        if (latest.current.loadSkills && typeof window !== "undefined") {
+          refreshTimeoutRef.current = [2000, 7000].map(delay =>
+            window.setTimeout(() => void latest.current.loadSkills?.(), delay),
+          );
         }
-        const openChat = onOpenChatRef.current;
+        const openChat = latest.current.onOpenChat;
         showStatus(
           params.label
             ? `Connecting ${params.label}.`
@@ -169,32 +137,15 @@ export function useSkillsImportFlow({
     [clearRefreshTimeouts, showStatus],
   );
 
-  const handleSubmitImport = useCallback(
-    async (options?: { closeModalOnSuccess?: boolean }) => {
-      const source = importSource.trim();
-      if (!source) {
-        showStatus("Enter a skill source URL or path.", "warning", 3000);
-        return;
-      }
-
-      const queued = await queueSkillImportTask({
-        source,
-        skillName: importName,
-        overwrite: importOverwrite,
-      });
-      if (!queued) {
-        return;
-      }
-
-      setImportSource("");
-      setImportName("");
-      setImportOverwrite(false);
-      if (options?.closeModalOnSuccess) {
-        setAddSkillModalOpen(false);
-      }
-    },
-    [importName, importOverwrite, importSource, queueSkillImportTask, showStatus],
-  );
+  const onSubmitImport = useCallback(async () => {
+    const source = importSource.trim();
+    if (!source) {
+      showStatus("Enter a skill source URL or path.", "warning", 3000);
+      return;
+    }
+    const queued = await queueSkillImportTask({ source, skillName: importName, overwrite: importOverwrite });
+    if (queued) resetImport();
+  }, [importName, importOverwrite, importSource, queueSkillImportTask, resetImport, showStatus]);
 
   const handleOpenAddSkillModal = useCallback((prefill?: { source?: string; name?: string }) => {
     if (prefill?.source != null) {
@@ -207,17 +158,19 @@ export function useSkillsImportFlow({
   }, []);
 
   return {
-    importSource,
-    setImportSource,
-    importName,
-    setImportName,
-    importOverwrite,
-    setImportOverwrite,
-    importPending,
-    addSkillModalOpen,
-    setAddSkillModalOpen: changeAddSkillModalOpen,
+    modalProps: {
+      isOpen: addSkillModalOpen,
+      onOpenChange: changeAddSkillModalOpen,
+      importPending,
+      importSource,
+      onImportSourceChange: setImportSource,
+      importName,
+      onImportNameChange: setImportName,
+      importOverwrite,
+      onImportOverwriteChange: setImportOverwrite,
+      onSubmitImport,
+    },
     queueSkillImportTask,
-    handleSubmitImport,
     handleOpenAddSkillModal,
   };
 }

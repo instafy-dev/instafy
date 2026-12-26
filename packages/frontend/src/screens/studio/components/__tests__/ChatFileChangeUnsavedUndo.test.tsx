@@ -367,16 +367,16 @@ describe("Undo of a change a Stop left unsaved", () => {
     expect(syncToRemote).not.toHaveBeenCalled();
   });
 
-  it("never redirects an offline save to the selected machine or marks a partial response saved", async () => {
+  it.each(["partial", "unconfirmed"])("keeps the original machine and leaves a %s save pending", async status => {
     runtimeState.runtimeStatuses.push({ ...saveMachine, health: "offline" });
     await renderCard([failedSave], failedSave);
     expect(container.textContent).toContain("Reconnect Studio Mac");
     expect(retrySave()).toBeNull();
     runtimeState.runtimeStatuses = [saveMachine];
-    syncToRemote.mockResolvedValue({
+    syncToRemote.mockResolvedValue(status === "partial" ? {
       ok: true, committed: true, rev: retryHead, baseRev: retryBase,
       report: { rejectedPaths: [], conflictedPaths: [APP], gitSyncStatus: "partial" },
-    });
+    } : { ok: false, errorInfo: { code: "write_unconfirmed" } });
     await renderCard([failedSave], failedSave);
     await act(async () => retrySave()?.click());
     await settle();
@@ -384,6 +384,9 @@ describe("Undo of a change a Stop left unsaved", () => {
     await settle();
     expect(syncToRemote).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain("Not saved");
+    expect(showStatus).toHaveBeenCalledWith(
+      "Couldn't confirm that all these changes were saved. Check the files in History.", "warning", 6000,
+    );
     expect(retrySave()).not.toBeNull();
   });
 

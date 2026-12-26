@@ -94,6 +94,44 @@ describe("buildChatSubmitPlan page targeting by words", () => {
   });
 });
 
+describe("buildChatSubmitPlan for words a camera takes", () => {
+  const plan = (imageAttachmentCount: number) => buildChatSubmitPlan({
+    activeConversationMessages: [],
+    browserTargetingEnabled: false,
+    browserSessionOpen: false,
+    hasHiddenBrowserSession: false,
+    imageAttachmentCount,
+    inputValue: "What do you see?",
+    pendingBrowserLaunchMode: null,
+    preferredBrowserPage: null,
+    resolvePromptAgentTargets: () => ({ ...assistantSelection, targetHandles: ["octo"] }),
+  });
+
+  it("needs no AI for the camera, and the AI once the message brings its own picture", () => {
+    expect(plan(0).messageRequiresAi).toBe(false);
+    expect(plan(1).messageRequiresAi).toBe(true);
+  });
+});
+
+describe("buildChatSubmitPlan for a message with a picture", () => {
+  const needsMachine = (targetHandles: string[]) => buildChatSubmitPlan({
+    activeConversationMessages: [],
+    browserTargetingEnabled: false,
+    browserSessionOpen: false,
+    hasHiddenBrowserSession: false,
+    imageAttachmentCount: 1,
+    inputValue: "Look at this one",
+    pendingBrowserLaunchMode: null,
+    preferredBrowserPage: null,
+    resolvePromptAgentTargets: () => ({ ...assistantSelection, targetHandles }),
+  }).messageRequiresRuntime;
+
+  it("needs a machine for the agent that answers, never for the picture", () => {
+    expect(needsMachine(["octo"])).toBe(true);
+    expect(needsMachine([])).toBe(false);
+  });
+});
+
 describe("buildChatSubmitPlan for a press on a question's button", () => {
   const plan = (metadata?: Record<string, unknown>) => {
     const resolvePromptAgentTargets = vi.fn(() => ({ ...assistantSelection, targetHandles: ["octo"] }));
@@ -125,4 +163,33 @@ describe("buildChatSubmitPlan for a press on a question's button", () => {
     expect(plan().messageRequiresAi).toBe(false);
     expect(plan(choiceAnswerMetadata("octo")).messageRequiresAi).toBe(true);
   });
+});
+
+describe("buildChatSubmitPlan for /goal commands", () => {
+  const plan = (inputValue: string) => buildChatSubmitPlan({
+    activeConversationMessages: [],
+    browserTargetingEnabled: false,
+    browserSessionOpen: false,
+    hasHiddenBrowserSession: false,
+    imageAttachmentCount: 0,
+    inputValue,
+    pendingBrowserLaunchMode: null,
+    preferredBrowserPage: null,
+    resolvePromptAgentTargets: () => ({ ...assistantSelection, targetHandles: ["octo"] }),
+  });
+
+  it.each(["/goal", "/goal pause", "/goal clear", "/goal done all checked"])(
+    "needs neither AI nor a machine for %s, which starts no turn",
+    (words) => {
+      expect(plan(words)).toMatchObject({ messageRequiresAi: false, messageRequiresRuntime: false });
+    },
+  );
+
+  // "What do you see?" alone is for this device's camera. A goal never is.
+  it.each(["/goal Tidy up the header", "/goal resume", "/goal edit Tidy up the footer", "/goal What do you see?"])(
+    "needs both for %s",
+    (words) => {
+      expect(plan(words)).toMatchObject({ messageRequiresAi: true, messageRequiresRuntime: true });
+    },
+  );
 });

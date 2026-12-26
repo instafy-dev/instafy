@@ -109,6 +109,14 @@ for (const file of [source, hostSource]) {
 
 fs.rmSync(outputDir, { recursive: true, force: true });
 fs.mkdirSync(outputDir, { recursive: true });
+if (process.platform === "darwin") {
+  const arch = process.arch === "arm64" ? "arm64" : "x86_64";
+  run("xcrun", [
+    "swiftc", "-O", "-target", `${arch}-apple-macosx13.0`,
+    path.join(packageRoot, "scripts", "reopen-after-quit.swift"),
+    "-o", path.join(packageRoot, "build", "instafy-reopen"),
+  ]);
+}
 const destination = path.join(outputDir, filename);
 const hostDestination = path.join(outputDir, codeModeHostFilename);
 fs.copyFileSync(source, destination);

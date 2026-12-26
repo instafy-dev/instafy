@@ -1,6 +1,7 @@
 import { focusChatAfterClick } from "./focusChatComposer";
 import { useLayoutEffect, useRef } from "react";
 import { ChatBubble, NavArrowLeft, NavArrowRight, Pin, Plus } from "iconoir-react";
+import { Spinner } from "../components/Spinner";
 import { IconButton } from "../components/Button";
 import { HorizontalTabStrip } from "../components/tabs/HorizontalTabStrip";
 import { TabCloseButton, TAB_FOCUS_CLASS } from "../components/tabs/TabPresentation";
@@ -9,6 +10,7 @@ export type ConversationQuickTab = {
   title: string;
   preview?: boolean;
   dirty?: boolean;
+  running?: boolean;
   badge?: string | null;
   spaceName?: string;
   projectId?: string;
@@ -32,6 +34,8 @@ export function ConversationQuickTabs({ tabs, activeId, scopeName, onSelect, onC
   const multipleSpaces = new Set(tabs.map(tab => tab.projectId).filter(Boolean)).size > 1;
   // A tab names its space only beside another space's tab.
   const named = (tab: ConversationQuickTab) => `${tab.title}${multipleSpaces && tab.spaceName ? ` · ${tab.spaceName}` : ""}`;
+  const replying = (tab: ConversationQuickTab) => tab.id !== activeId && tab.running && !tab.attention;
+  const hasDraft = (tab: ConversationQuickTab) => tab.id !== activeId && tab.dirty;
   useLayoutEffect(() => {
     if (!restoreFocus.current) return;
     restoreFocus.current = false;
@@ -53,7 +57,7 @@ export function ConversationQuickTabs({ tabs, activeId, scopeName, onSelect, onC
         className="conversation-quick-tab">
         <button type="button" ref={node => { if (node) buttons.current.set(tab.id, node); else buttons.current.delete(tab.id); }}
           aria-current={tab.id === activeId ? "page" : undefined}
-          aria-label={tab.attention ? `${named(tab)}, approval needed` : named(tab)}
+          aria-label={`${named(tab)}${tab.attention ? ", approval needed" : ""}${replying(tab) ? ", reply in progress" : ""}${hasDraft(tab) ? ", unsent draft" : ""}`}
           title={`${named(tab)}${tab.preview ? " — preview; double-click to keep open" : ""}`}
           className={`flex h-11 min-w-0 items-center gap-2 px-3 text-sm ${tab.preview ? "italic" : "font-medium"} ${TAB_FOCUS_CLASS}`}
           onClick={event => { if (event.detail) focusChatAfterClick(); onSelect(tab.id); }} onDoubleClick={() => onKeep(tab.id)}
@@ -63,11 +67,14 @@ export function ConversationQuickTabs({ tabs, activeId, scopeName, onSelect, onC
             event.preventDefault();
             buttons.current.get(tabs[next].id)?.focus();
           }}>
-          <ChatBubble className="h-4 w-4 shrink-0" aria-hidden="true" /><span className="flex min-w-0 max-w-44 flex-col items-start text-left leading-4"><span className="w-full truncate">{tab.title}</span>
+          {replying(tab)
+            ? <Spinner size="md" tone="primary" className="motion-reduce:animate-none" title="Reply in progress" aria-hidden="true" />
+            : <ChatBubble className="h-4 w-4 shrink-0" aria-hidden="true" />}
+          <span className="flex min-w-0 max-w-44 flex-col items-start text-left leading-4"><span className="w-full truncate">{tab.title}</span>
             {multipleSpaces && tab.spaceName ? <span className="w-full truncate text-[10px] font-normal not-italic opacity-75">{tab.spaceName}</span> : null}</span>
           {tab.attention ? <span className="shrink-0 text-xs font-normal not-italic text-amber-600" data-testid="conversation-quick-tab-approve">Approve</span> : null}
           {tab.badge ? <span className="text-[10px] not-italic" aria-label={`${tab.badge} unread`}>{tab.badge}</span> : null}
-          {tab.dirty ? <span aria-label="Unsaved draft" className="h-1.5 w-1.5 shrink-0 rounded-full bg-current" /> : null}
+          {hasDraft(tab) ? <span aria-hidden="true" title="Unsent draft" className="absolute left-1 h-1.5 w-1.5 rounded-full bg-current" /> : null}
         </button>
         {tab.preview ? <IconButton variant="ghost" size="xs" radius="full" aria-label={`Keep ${named(tab)} open`} title="Keep chat open" onPress={() => onKeep(tab.id)} className="shrink-0"><Pin className="h-3.5 w-3.5" /></IconButton> : null}
         <TabCloseButton label={`Close ${named(tab)} tab`} className="mr-1 shrink-0 text-inherit" onClose={() => { restoreFocus.current = true; onClose(tab.id); }} />

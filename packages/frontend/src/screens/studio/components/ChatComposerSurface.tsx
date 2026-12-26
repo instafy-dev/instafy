@@ -622,14 +622,15 @@ export function ChatComposerSurface({
     (!artifactPicker.selected || (artifactPicker.awareness?.mode === "auto" && !artifactPicker.selected.detail));
   const picker = artifactPicker && <ComposerArtifactPicker key={artifactPicker.scope} {...artifactPicker} compact={inlinePicker} />;
   const artifactControl = inlinePicker ? null : picker ?? restoredArtifactNotice;
+  const showSavedMessageControls = Boolean(stashTrayProps?.stashes.length || queuedMessageCount > 0 || queueEditingItem);
   const compactLayout = useCompactComposerLayout(
     formRef, composerOverlayRef, compactBrowserViewport && composerInlineControlsInTextRow && !draftExpanded, visibleViewport.height,
   );
-  // A restored draft can move the controls below the text during mount.
-  // Reserve that space before the first paint of the transcript.
+  // Reserve space for a restored draft or queue before ResizeObserver runs.
+  // Changing transcript padding inside its callback can trigger another resize.
   useLayoutEffect(() => {
     onCompactLayoutChange?.();
-  }, [compactLayout, onCompactLayoutChange]);
+  }, [compactLayout, onCompactLayoutChange, showSavedMessageControls]);
   const mobileChatsNavigation = showComposerNavigationButton && composerNavigationDestination === "chats";
   const compactNavigationLayout = showComposerNavigationButton && composerNavigationDestination !== "drawer";
   const foldSuggestionIntoMenu = showMobileGhostSuggestionAcceptButton;
@@ -1447,18 +1448,18 @@ export function ChatComposerSurface({
               style={{ "--chat-composer-viewport-height": `${visibleViewport.height}px` } as CSSProperties}
               data-testid="chat-composer-surface"
             >
-              {contextToken || viewNavigation || artifactControl || stashTrayProps?.stashes.length || queuedMessageCount > 0 || queueEditingItem ? (
+              {contextToken || viewNavigation || artifactControl || showSavedMessageControls ? (
                 <div
                   ref={joinedToolbarRef}
-                  className="flex min-w-0 flex-wrap items-center gap-2 px-1 pb-1"
+                  className="chat-composer-toolbar flex min-w-0 flex-wrap items-center gap-2 px-1 pb-1"
                   data-testid="chat-composer-joined-toolbar"
                 >
                   {contextToken}
                   {artifactControl}
                   {/* Wrap the saved controls before squeezing the view labels into
                       an overflowing strip (font metrics vary across platforms). */}
-                  {viewNavigation ? <div className="min-w-0 max-w-full flex-auto">{viewNavigation}</div> : null}
-                  {stashTrayProps?.stashes.length || queuedMessageCount > 0 || queueEditingItem ? (
+                  {viewNavigation ? <div className="chat-composer-views min-w-0 max-w-full flex-auto">{viewNavigation}</div> : null}
+                  {showSavedMessageControls ? (
                     <div
                       role="group"
                       aria-label="Saved messages"
@@ -1479,6 +1480,7 @@ export function ChatComposerSurface({
                         <div className="contents" data-testid="chat-send-queue">
                           <ChatSendQueueTrigger
                             totalQueuedCount={queuedMessageCount}
+                            chatSendQueueDisplay={queueSurfaceProps.chatSendQueueDisplay}
                             collapsedQueuedMessageSummary={queueSurfaceProps.collapsedQueuedMessageSummary}
                             expanded={openSavedMessagePanel === "queue"}
                             onToggleExpanded={handleQueuePanelToggle}

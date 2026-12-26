@@ -7,7 +7,6 @@ import type { AgentJobThreadPreviewLayoutProps } from "./AgentJobThreadPreviewLa
 import { readTurnSave } from "./agentHandoffDraft";
 import {
   extractAgentJobId,
-  isAgentStatusMessage,
   newestTurnMessages,
   readHandBackRunId,
   readPendingHandBack,
@@ -36,6 +35,7 @@ import {
 import { resolveThreadPreviewSafeInsetPx } from "./threadPreviewGeometry";
 import { resolveSpineToneFromStatus } from "./ThreadSpine";
 import { readTurnStepsRecord, summarizeTurnActivity, THINKING_LINE, type TurnActivityPhase } from "./turnActivity";
+import { CARD_MESSAGE_TYPES, findTurnReply, isSucceededReply } from "./turnReply";
 import { skillSetupProgress } from "./skillSetupProgress";
 import { ChatRuntimeActivityContext } from "./chatRuntimeActivityContext";
 import { useTurnBrowserApproval } from "./turnBrowserApproval";
@@ -43,10 +43,12 @@ import { isAutomaticRetryPending, readEarlierAttempts, readPendingRetry } from "
 import type { EarlierAttemptDetails } from "./AgentJobThreadPreviewLayout";
 import {
   hasFailedRunMetadata,
+  resolveLinkedRunPrompt,
   resolveRunFailurePresentation,
   resolveRunFailureRetrySource,
   turnEngineStartingLine,
 } from "../../../conversations/runFailurePresentation";
+import { wasRunStartedByPromptSentFromThisPage } from "../../../conversations/sentPromptRegistry";
 import { isInProgressRunStale, isQueuedRunStale } from "../../../conversations/runLiveness";
 import { earlierTurnWaitingLine } from "../../../conversations/messageTurns";
 import { readTurnReplyDraft } from "../../../conversations/replyDrafts";
@@ -58,16 +60,20 @@ import { useWaitingForAnotherChat } from "./useWaitingForAnotherChat";
 const CHAT_SPINE_GUTTER_PX = 26;
 // Steps are the activity line's and Details'; they are never update rows.
 const STEP_MESSAGE_TYPES = new Set(["command_execution", "mcp_tool_call", "web_search", "file_change"]);
-// Cards ask the person for something or show what the turn made: they stay in
-// the turn's default view, never behind Details.
-const CARD_MESSAGE_TYPES = new Set([...THREAD_ACTION_CARD_TYPES, "multi_agent_plan"]);
 const CANCELLED_STATUSES = new Set(["canceled", "cancelled"]);
 
 type ConversationMessagesLike = { messages?: readonly ChatMessage[] } | null | undefined;
 
-/** The chats a row reads its Stops from: the open chat, and the thread's own when it is another. */
-function conversationsToRead(active: ConversationMessagesLike, thread: ConversationMessagesLike): ConversationMessagesLike[] {
-  return thread && thread !== active ? [active, thread] : [active];
+/**
+ * Where a row reads its Stops from: the open chat, the thread's own when it is
+ * another, and the notice folded into the row itself. The first two keep only
+ * the chat's newest messages, so an older turn has just the last.
+ */
+function conversationsToRead(
+  active: ConversationMessagesLike, thread: ConversationMessagesLike, row: ChatMessage,
+): ConversationMessagesLike[] {
+  const held = readRowStopNotice(row);
+  return [active, ...(thread && thread !== active ? [thread] : []), ...(held ? [{ messages: [held] }] : [])];
 }
 
 /**
@@ -164,12 +170,6 @@ function isRequestRetry(message: ChatMessage): boolean {
 function answersReplacedByRetry(threadMessages: readonly ChatMessage[]): ChatMessage[] {
   const lastRetry = threadMessages.findLastIndex(isRequestRetry);
   return threadMessages.slice(0, Math.max(lastRetry, 0)).filter(isAnswerDraft);
-}
-
-/** A reply the turn ended with: not a failure, a stop or a status. */
-function isSucceededReply(message: ChatMessage): boolean {
-  const outcome = isRecord(message.metadata) ? message.metadata.outcome : null;
-  return typeof outcome === "string" && ["succeeded", "success"].includes(outcome.trim().toLowerCase());
 }
 
 function jobIdOf(message: ChatMessage): string | null {
@@ -288,8 +288,8 @@ export function useAgentJobThreadPreviewState({
   const pendingRetryJobId = pendingRetry?.jobId ?? null;
   const retryStopped = useMemo(
     () => stoppedByAnyone({ runId: pendingRetryRunId, jobId: pendingRetryJobId }, runs,
-      conversationsToRead(activeConversation, threadConversation)),
-    [activeConversation, pendingRetryJobId, pendingRetryRunId, runs, threadConversation],
+      conversationsToRead(activeConversation, threadConversation, message)),
+    [activeConversation, message, pendingRetryJobId, pendingRetryRunId, runs, threadConversation],
   );
   // The row's run is its newest turn's: the reply a browser turn ended on
   // never ends the building turn that went on from it, nor stands for its
@@ -376,6 +376,10 @@ export function useAgentJobThreadPreviewState({
       if (candidate.id === message.id) {
         return false;
       }
+      // Details can collapse several updates into one step. Earlier messages
+      // from the same job still belong to this row and leave its sweep running.
+      const candidateJobId = candidate.role === "assistant" ? extractAgentJobId(candidate) : null;
+      if (candidateJobId && turnJobIds.includes(candidateJobId)) return false;
       return shouldDisplayChatMessage(candidate);
     };
 
@@ -402,7 +406,7 @@ export function useAgentJobThreadPreviewState({
           : Number.NEGATIVE_INFINITY;
       return candidateTimestamp > messageTimestamp;
     });
-  }, [activeConversation?.messages, message.id, message.timestamp]);
+  }, [activeConversation?.messages, message.id, message.timestamp, turnJobIds]);
 
   const runStatus = useMemo(
     () =>
@@ -432,6 +436,7 @@ export function useAgentJobThreadPreviewState({
       pendingRunSubmittedAt,
       runs,
       conversationControllerId: owningConversation?.controllerId ?? null,
+      messages: owningConversation?.messages ?? [],
       matchesRunToJobId: runMatchesThreadJobId,
     });
   }, [
@@ -439,6 +444,7 @@ export function useAgentJobThreadPreviewState({
     jobId,
     owningConversation?.awaitingLeaseRunIds,
     owningConversation?.controllerId,
+    owningConversation?.messages,
     owningConversation?.pendingRunIds,
     owningConversation?.pendingRunSubmittedAt,
     pendingHandBackRunId,
@@ -515,7 +521,7 @@ export function useAgentJobThreadPreviewState({
     if (retryStopped) {
       return true;
     }
-    const conversations = conversationsToRead(activeConversation, threadConversation);
+    const conversations = conversationsToRead(activeConversation, threadConversation, message);
     if (endedHandBackRunId && stoppedByAnyone({ runId: endedHandBackRunId, jobId: null }, runs, conversations)) {
       return true;
     }
@@ -532,6 +538,7 @@ export function useAgentJobThreadPreviewState({
     endedHandBackRunId,
     handBackPending,
     jobId,
+    message,
     pendingHandBackRunId,
     retryStopped,
     runStatus.phase,
@@ -568,61 +575,10 @@ export function useAgentJobThreadPreviewState({
     ? (resolveSpineToneFromStatus(runStatus.status) ?? "primary")
     : "neutral";
 
-  const finalSummaryMessage = useMemo(() => {
-    if (terminalProxyErrorMessage) {
-      return terminalProxyErrorMessage;
-    }
-    if (runMessages.length === 0) {
-      return null;
-    }
-    const excluded = new Set([
-      "command_execution",
-      "mcp_tool_call",
-      "todo_list",
-      "file_change",
-      "web_search",
-      "token_usage",
-      "runtime_switch",
-      "reasoning",
-    ]);
-    for (let index = runMessages.length - 1; index >= 0; index -= 1) {
-      const candidate = runMessages[index];
-      if (candidate.role !== "assistant") {
-        continue;
-      }
-      const content = candidate.content.trim();
-      if (!content) {
-        continue;
-      }
-      const type = messageType(candidate);
-      // A card is not the reply. Taken for one, the newest card of a running
-      // turn stayed hidden until the reply arrived and the turn ended on its
-      // raw text instead of the card.
-      if (type && (excluded.has(type) || CARD_MESSAGE_TYPES.has(type))) {
-        continue;
-      }
-      if (type === "status") {
-        const candidateMetadata = candidate.metadata && isRecord(candidate.metadata) ? candidate.metadata : null;
-        const outcome =
-          candidateMetadata && typeof candidateMetadata.outcome === "string"
-            ? candidateMetadata.outcome.trim().toLowerCase()
-            : "";
-        if (outcome === "in_progress") {
-          continue;
-        }
-        if (isAgentStatusMessage(candidate)) {
-          const normalized = normalizeAssistantStatusText(candidate.content).toLowerCase();
-          const looksLikeDrafting = normalized.includes("drafting response");
-          const looksLikeSummary = normalized.includes("response summary") && normalized.includes("prepar");
-          if (looksLikeDrafting || looksLikeSummary) {
-            continue;
-          }
-        }
-      }
-      return candidate;
-    }
-    return null;
-  }, [runMessages, terminalProxyErrorMessage]);
+  const finalSummaryMessage = useMemo(
+    () => terminalProxyErrorMessage ?? findTurnReply(runMessages),
+    [runMessages, terminalProxyErrorMessage],
+  );
 
   const [expandedUpdateIds, setExpandedUpdateIds] = useState<Record<string, boolean>>({});
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -735,10 +691,11 @@ export function useAgentJobThreadPreviewState({
   // is worded for whoever views it, by whose turn it is, as its reply's line
   // is: it waits for, and starts on, its person's computer, not a teammate's.
   const turnStarting = activityPhase === "starting" || activityPhase === "running";
-  // Whether the space's machine is still starting, as the typing row reads it
-  // (ChatPanel), so the turn's line and that row say the same word.
-  const { workspaceStarting } = useContext(ChatRuntimeActivityContext);
-  const owningConversationMessages = owningConversation?.messages;
+  // Whether the space's machine is still starting, and the viewer's sign-ins
+  // while a turn of theirs waits, as the typing row reads them (ChatPanel), so
+  // the turn's line and that row say the same word.
+  const { workspaceStarting, waitingTurnSignIns } = useContext(ChatRuntimeActivityContext);
+  const owningConversationMessages = turnStarting ? owningConversation?.messages : undefined;
   const turnEngineOwnerOf = useRunFailureRetry()?.turnEngineOwnerOf;
   const turnRun = useMemo(
     () =>
@@ -776,6 +733,7 @@ export function useAgentJobThreadPreviewState({
         promptMetadata: prompt?.metadata ?? null,
         owner: firstMessage ? turnEngineOwnerOf?.(firstMessage) ?? null : null,
         runtimes: runtimeStatuses,
+        signIns: waitingTurnSignIns,
       }) ?? (waitingForAnotherChat ? WAITING_FOR_ANOTHER_CHAT_LINE : null)
     );
   }, [
@@ -788,6 +746,7 @@ export function useAgentJobThreadPreviewState({
     turnRun,
     turnStarting,
     waitingForAnotherChat,
+    waitingTurnSignIns,
   ]);
   const activity = useMemo(() => {
     const options = {
@@ -806,7 +765,17 @@ export function useAgentJobThreadPreviewState({
     const loaded = summarizeTurnActivity(threadMessages, options);
     // Keep the setup visible between steps once the turn takes over from the typing row.
     if (loaded.live === THINKING_LINE) {
-      const setupLabel = skillSetupProgress(runMessages);
+      // Set up again has no import receipt. Only the prompt that started this
+      // run can stand in for it, even when another message arrived nearby.
+      const first = runMessages[0];
+      const prompt = first && owningConversationMessages?.length
+        ? resolveLinkedRunPrompt(
+            owningConversationMessages,
+            { ...first, promptId: first.promptId ?? turnRun?.promptId },
+            wasRunStartedByPromptSentFromThisPage,
+          )
+        : null;
+      const setupLabel = skillSetupProgress(prompt ? [prompt, ...runMessages] : runMessages);
       if (setupLabel) return { ...loaded, live: setupLabel };
     }
     if (!recordedSteps || (activityPhase !== "completed" && activityPhase !== "cancelled")) {
@@ -823,12 +792,14 @@ export function useAgentJobThreadPreviewState({
     detailUpdates,
     handBackPending,
     jobId,
+    owningConversationMessages,
     recordedSteps,
     runMessages,
     startingLine,
     startsAgain,
     threadMessages,
     turnJobIds,
+    turnRun?.promptId,
     workspaceStarting,
   ]);
   // A browser step that ended the run on its approval lane (the person said
@@ -952,7 +923,8 @@ export function useAgentJobThreadPreviewState({
   }
 
   const isLiveTurn = isRunning || isThreadUnresolved;
-  const threadPreviewBodyInsetPx = Math.max(4, threadPreviewSafeInsetPx - 24);
+  // Keep the text aligned with standalone answers when their older steps load.
+  const threadPreviewBodyInsetPx = Math.max(0, threadPreviewSafeInsetPx - 24);
   const threadPreviewHeaderInsetPx = CHAT_SPINE_GUTTER_PX + threadPreviewBodyInsetPx + 16;
   const threadSpineJunctionOffsetClass = "left-[var(--thread-spine-left)]";
   const threadSpineHeaderOffsetClass = "left-[var(--thread-header-left)]";

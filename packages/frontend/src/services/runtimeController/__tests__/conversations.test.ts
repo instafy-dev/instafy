@@ -79,6 +79,20 @@ describe("bounded project conversation discovery", () => {
     await expect(createBlankControllerConversation(params)).resolves.toEqual({ conversationId: "created" });
   });
 
+  it.each([404, 403])("makes another chat for the same place once the one it made answers %i", async (status) => {
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ conversationId: "lost" })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ messages: [], hasMore: false })))
+      .mockResolvedValueOnce(new Response(null, { status }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ conversationId: "next" }))));
+    const params = { projectId: "project-1", metadata: { localId: `lost-with-${status}` } };
+    await expect(createBlankControllerConversation(params)).resolves.toEqual({ conversationId: "lost" });
+    await fetchConversationMessagesFromController({ conversationId: "lost" });
+    await expect(createBlankControllerConversation(params)).resolves.toEqual({ conversationId: "lost" });
+    await fetchConversationMessagesFromController({ conversationId: "lost" });
+    await expect(createBlankControllerConversation(params)).resolves.toEqual({ conversationId: "next" });
+  });
+
   it("requests internal roots separately and preserves the controller-derived purpose", async () => {
     const record = { id: "anchor", internalPurpose: "space_review", metadata: {} };
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify([record])));
@@ -86,6 +100,14 @@ describe("bounded project conversation discovery", () => {
     await expect(fetchProjectConversationsFromController({ projectId: "project-1", internalOnly: true, rootsOnly: true, limit: 200 }))
       .resolves.toEqual([record]);
     expect(fetchMock.mock.calls[0][0]).toBe("http://controller.test/projects/project-1/conversations?limit=200&internalOnly=true&rootsOnly=true");
+  });
+
+  it("names the chats the list is to hold whatever their age", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => new Response("[]"));
+    vi.stubGlobal("fetch", fetchMock);
+    await fetchProjectConversationsFromController({ projectId: "project-1", limit: 50, includeIds: ["chat-1", "chat-2"] });
+    await fetchProjectConversationsFromController({ projectId: "project-1", limit: 50, includeIds: [] });
+    expect(fetchMock.mock.calls.map(([url]) => new URL(url).search)).toEqual(["?limit=50&includeIds=chat-1%2Cchat-2", "?limit=50"]);
   });
 
   it.each(["credentials", "headers", "body"])("bounds stalled %s to ten seconds", async (stage) => {
@@ -493,23 +515,28 @@ describe("recordControllerConversationMessage", () => {
     expect(secondRequest.metadata).toEqual(firstRequest.metadata);
   });
 
-  it("does not retry non-transient failures", async () => {
+  // An expired sign-in passes, so it is no refusal.
+  it.each([400, 401])("does not retry non-transient failures (%i)", async (status) => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: false,
-      status: 400,
+      status,
       text: vi.fn().mockResolvedValue("bad request"),
     });
     vi.stubGlobal("fetch", fetchMock);
+    vi.mocked(readControllerError).mockResolvedValueOnce("You can only read this space.");
+    const onNotStored = vi.fn();
 
     await expect(
       recordControllerConversationMessage({
         conversationId: "22222222-2222-2222-2222-222222222222",
         projectId: "33333333-3333-3333-3333-333333333333",
         content: "hello",
+        onNotStored,
       }),
     ).resolves.toBeNull();
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(onNotStored.mock.calls).toEqual(status === 400 ? [["You can only read this space."]] : []);
   });
 });
 

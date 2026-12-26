@@ -1,6 +1,7 @@
 import type {
   FrontendTurnEnginePresentation,
   TurnEngineFailureInput,
+  TurnEngineSignIn,
   TurnEngineSpeakerSignIn,
   TurnEngineTurnOwner,
 } from "../frontendFeatureModule";
@@ -9,13 +10,17 @@ import type {
   ControllerRuntimeClaudeCodeLogin,
   ControllerRuntimeStatusEntry,
 } from "../../services/runtimeController/runtimes";
+import { leadingChatSlashCommand } from "../../conversations/slashCommands";
 import {
   formatUsageLimitResetTime,
   usageLimitResetTimeForReader,
 } from "../../conversations/usageLimitReset";
+import { runtimeEntryIsReady } from "../../runtime/utils/runtimeEntry";
+import { claudeCodeRuntimeIsHere, subscribeClaudeCodeRuntimesHere } from "./claudeCodeDesktop";
 import {
   claudeCodeLoginLabel,
   claudeCodeLoginsSnapshot,
+  claudeCodeTurnLimitResetsAt,
   subscribeClaudeCodeLogins,
   type ClaudeCodeLogin,
 } from "./claudeCodeLoginsStore";
@@ -68,8 +73,22 @@ const SUBSCRIPTION_UNUSABLE_FIX =
   "Check this agent’s login in Your AI, then retry your original message.";
 
 const TURN_COMPUTER = "the computer running this space";
+/** The computer the person reading is at. */
+export const THIS_COMPUTER = "this computer";
+/**
+ * What Studio names every runtime Instafy Desktop starts
+ * (runtime/desktopSpaceStart.ts): the app they are all in, which tells
+ * nobody on which computer to open a terminal.
+ */
+const DESKTOP_RUNTIME_NAME = "Instafy Desktop";
+// The remedy Your AI gives for the same state (claudeCodeCopy.ts), in its
+// words: run claude in a terminal, and sign in with /login.
 const signInOn = (computer: string) =>
-  `Claude Code isn't signed in on ${computer}. Open a terminal there, run claude and sign in, then send your message again.`;
+  `Claude Code isn't signed in on ${computer}. In a terminal${computer === THIS_COMPUTER ? "" : " there"}, run claude and sign in with /login, then send your message again.`;
+// A plain `claude` opens one login's folder, and the failure doesn't say
+// whether it is this one's: Manage shows this one's, and how to sign in there.
+const signInToLoginOn = (label: string, computer: string) =>
+  `Claude Code isn't signed in to your “${label}” login on ${computer}. ${computer === THIS_COMPUTER ? "Open" : "In Instafy Desktop there, open"} Your AI → Connections → Claude Code on this computer → Manage to see this login's folder, sign in to it in a terminal with /login, then send your message again.`;
 const missingOn = (computer: string) =>
   `Instafy Desktop can't find Claude Code on ${computer}. Set it up again in Your AI, then send your message again.`;
 
@@ -166,6 +185,15 @@ export const CLAUDE_CODE_UNSUPPORTED_SENTENCES: Readonly<Record<ClaudeCodeUnsupp
   delegated: "Claude Code takes turns only from its own person, never from another agent's job.",
 });
 
+/**
+ * The same for one of Instafy's own commands, such as the `/skills` line that
+ * sets up a tool: the person picked it in Instafy, or a button wrote it, so to
+ * say it another way would not help.
+ */
+export function claudeCodeCannotRunInstafyCommand(command: string): string {
+  return `Claude Code can't run ${command}. Ask an agent that uses another AI, or choose another AI for this agent in Your AI.`;
+}
+
 // A refusal code or reason the controller may add later: never its raw text,
 // which can name the plumbing.
 const OTHER_SEND_REFUSAL = "Claude Code couldn't take this message.";
@@ -221,22 +249,32 @@ export function claudeCodeRuntimeLogin(
 }
 
 /**
- * When the viewer's own Claude Code holds their waiting turn until a Claude
- * plan's limit resets (11.11), as epoch ms: the earliest reset still ahead
- * that one of their computers in this space reports for the turn's login
- * (`loginId`, from the run's stamp, 11.19), or, for a turn whose stamp names
- * none, for any of their logins. Null when none does, or when one of their
- * computers here has that login (or, without one, any login) ready, so the
- * turn waits only for its lease.
+ * When a Claude plan's limit that holds the viewer's waiting turn resets
+ * (11.11, 11.20), as epoch ms, or null when none does. Two things hold it, and
+ * it waits for the later:
+ * - the limit the controller recorded on the turn's login (`logins`, theirs as
+ *   last listed), on every computer, also one that has the login ready since
+ *   it restarted or never ran the turn that reached the limit;
+ * - their computers running this space: the earliest reset still ahead that
+ *   one of them reports for the turn's login (`loginId`, from the run's stamp,
+ *   11.19), or, for a turn whose stamp names none, for any of their logins,
+ *   unless one of them has that login (or, without one, any login) ready.
+ *
+ * Only a runtime that is up counts, since only one that is up takes a turn.
+ * A stopped one stays in the space's status with what it last attested: a
+ * login ready from before the limit, or a hold its restart forgot. Desktop
+ * leaves one behind whenever it replaces its runtime (4.4).
  */
 export function claudeCodePlanLimitResetsAt(
   runtimes: readonly ControllerRuntimeStatusEntry[],
   now: number = Date.now(),
   loginId: string | null = null,
+  logins: readonly TurnEngineSignIn[] | null = claudeCodeLoginsSnapshot(),
 ): number | null {
+  const recorded = claudeCodeTurnLimitResetsAt(logins, loginId, now);
   let earliest: number | null = null;
   for (const entry of runtimes) {
-    const capability = entry.claudeCode;
+    const capability = runtimeEntryIsReady(entry) ? entry.claudeCode : null;
     if (!capability) {
       continue;
     }
@@ -245,7 +283,7 @@ export function claudeCodePlanLimitResetsAt(
       : Object.values(capability.logins);
     for (const login of attested) {
       if (login.ready) {
-        return null;
+        return recorded;
       }
       const resetsAt =
         login.reason === "plan_limit" && login.resetsAt ? Date.parse(login.resetsAt) : Number.NaN;
@@ -254,26 +292,28 @@ export function claudeCodePlanLimitResetsAt(
       }
     }
   }
-  return earliest;
+  return earliest === null ? recorded : Math.max(earliest, recorded ?? 0);
 }
 
 /**
  * What a Claude Code turn reads while it waits for a computer to take it
  * (its run is queued, 11.14), by viewer: its person waits for their own
- * computer, or for their Claude plan's limit while one of their computers
- * holds the turn's login (`loginId`, from the run's stamp) for it (11.11,
- * 11.19), and everyone else for that person's computer.
+ * computer, or for their Claude plan's limit while the controller, or their
+ * computers running the space, hold the turn's login (`loginId`, from the
+ * run's stamp) for it ({@link claudeCodePlanLimitResetsAt}), and everyone else
+ * for that person's computer.
  */
 export function claudeCodeWaitingLine(
   owner: TurnEngineTurnOwner | null,
   runtimes: readonly ControllerRuntimeStatusEntry[] = [],
   now: number = Date.now(),
   loginId: string | null = null,
+  logins: readonly TurnEngineSignIn[] | null = claudeCodeLoginsSnapshot(),
 ): string {
   if (!owner?.isViewer) {
     return `Waiting for ${possessive(owner?.name ?? null)} computer…`;
   }
-  const resetsAt = claudeCodePlanLimitResetsAt(runtimes, now, loginId);
+  const resetsAt = claudeCodePlanLimitResetsAt(runtimes, now, loginId, logins);
   return resetsAt === null
     ? CLAUDE_CODE_WAITING_LINE
     : `Waiting for your Claude plan's limit to reset at ${formatUsageLimitResetTime(resetsAt, now)}…`;
@@ -349,6 +389,22 @@ export function readClaudeCodeResetTime(
 }
 
 /**
+ * The computer one of the person's runtimes is on, as they read it: this
+ * one, when Desktop says it runs or ran here, else the name it goes by when
+ * that names a computer; null when nothing does.
+ */
+export function claudeCodeComputerName(
+  entry: Pick<ControllerRuntimeStatusEntry, "runtimeId" | "displayName"> | null,
+  onThisComputer: boolean = claudeCodeRuntimeIsHere(entry?.runtimeId),
+): string | null {
+  if (onThisComputer) {
+    return THIS_COMPUTER;
+  }
+  const name = entry?.displayName?.trim();
+  return name && name !== DESKTOP_RUNTIME_NAME ? name : null;
+}
+
+/**
  * The label of the viewer's login a failed turn ran on, by the login its
  * failure's stamp names, once the viewer has more than one login (11.19);
  * null otherwise, and for a login that isn't theirs.
@@ -362,14 +418,16 @@ function claudeCodeFailureLoginLabel(
 
 /**
  * The sentence the person whose turn failed reads (5.5), with their logins
- * as last listed, for the sentences that name one.
+ * as last listed, for the sentences that name one, and whether the turn ran
+ * on the computer they are at, for those that name the computer.
  */
 export function describeClaudeCodeTurnFailure(
   failure: TurnEngineFailureInput,
   logins: readonly ClaudeCodeLogin[] | null = claudeCodeLoginsSnapshot(),
+  onThisComputer: boolean = claudeCodeRuntimeIsHere(failure.runtime?.runtimeId),
 ): string {
   const code = readClaudeCodeFailureCode(failure.metadata);
-  const name = failure.runtime?.displayName?.trim();
+  const name = claudeCodeComputerName(failure.runtime, onThisComputer);
   const computer = name && failure.readsPlainly(name) ? name : TURN_COMPUTER;
   switch (code) {
     case null: {
@@ -379,7 +437,10 @@ export function describeClaudeCodeTurnFailure(
     case "binary_missing":
       return missingOn(computer);
     case "not_signed_in": {
-      const instruction = signInOn(computer);
+      // A person with more than one login reads which one, since the terminal
+      // may open another that is signed in (11.19).
+      const label = claudeCodeFailureLoginLabel(failure.metadata, logins);
+      const instruction = label ? signInToLoginOn(label, computer) : signInOn(computer);
       // Only the runtime's own status entry says the version was not verified.
       return failure.runtime?.claudeCode?.verified === false
         ? `${instruction} ${NOT_SIGNED_IN_UNVERIFIED_VERSION}`
@@ -416,10 +477,18 @@ function isUnsupportedReason(value: unknown): value is ClaudeCodeUnsupportedReas
  * anything, because a turn it would start runs on Claude Code (11.4, 11.6),
  * or null for a code that is not Claude Code's.
  */
-export function describeClaudeCodeSendRefusal(refusal: { code: string; details: unknown }): string | null {
+export function describeClaudeCodeSendRefusal(refusal: {
+  code: string;
+  details: unknown;
+  text?: string;
+}): string | null {
   const code = refusal.code.trim();
   if (code === CLAUDE_CODE_TURN_UNSUPPORTED_CODE) {
     const reason = isRecord(refusal.details) ? refusal.details["reason"] : null;
+    const instafyCommand = reason === "command" ? leadingChatSlashCommand(refusal.text ?? "") : null;
+    if (instafyCommand) {
+      return claudeCodeCannotRunInstafyCommand(instafyCommand);
+    }
     return isUnsupportedReason(reason) ? CLAUDE_CODE_UNSUPPORTED_SENTENCES[reason] : OTHER_SEND_REFUSAL;
   }
   if (Object.prototype.hasOwnProperty.call(CLAUDE_CODE_SEND_REFUSAL_SENTENCES, code)) {
@@ -445,7 +514,8 @@ export const CLAUDE_CODE_TURN_PRESENTATION: FrontendTurnEnginePresentation = Obj
     owner: TurnEngineTurnOwner | null,
     runtimes: readonly ControllerRuntimeStatusEntry[],
     metadata?: Readonly<Record<string, unknown>> | null,
-  ) => claudeCodeWaitingLine(owner, runtimes, Date.now(), readClaudeCodeStampLoginId(metadata)),
+    signIns?: readonly TurnEngineSignIn[] | null,
+  ) => claudeCodeWaitingLine(owner, runtimes, Date.now(), readClaudeCodeStampLoginId(metadata), signIns ?? undefined),
   describeTurnFailure: describeClaudeCodeTurnFailure,
   isPlanLimit: (metadata: Record<string, unknown>) => readClaudeCodeFailureCode(metadata) === "plan_limit",
   isLoginUnavailable: (metadata: Record<string, unknown>) => readClaudeCodeFailureCode(metadata) === "subscription_unusable",
@@ -458,6 +528,14 @@ export const CLAUDE_CODE_TURN_PRESENTATION: FrontendTurnEnginePresentation = Obj
     metadata?: Readonly<Record<string, unknown>> | null,
     signIn?: TurnEngineSpeakerSignIn | null,
   ) => claudeCodeSpeakerLine(owner, metadata ?? null, claudeCodeLoginsSnapshot(), signIn ?? null),
-  // The speaker line names one of the viewer's logins once their list loads.
-  subscribe: subscribeClaudeCodeLogins,
+  // The speaker line and a failure name one of the viewer's logins once their
+  // list loads, and a failure this computer once Desktop says it ran the turn.
+  subscribe: (onChange: () => void) => {
+    const stopLogins = subscribeClaudeCodeLogins(onChange);
+    const stopRuntimes = subscribeClaudeCodeRuntimesHere(onChange);
+    return () => {
+      stopLogins();
+      stopRuntimes();
+    };
+  },
 });

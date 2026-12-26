@@ -1,3 +1,4 @@
+import { isAppForeground, subscribeForeground } from "../../../../mobile/appForeground";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { ControllerApiError } from "../../../../services/runtimeController/core";
 import {
@@ -44,6 +45,7 @@ import {
   takeFollowRequest,
   useFollowEntry,
 } from "./followStore";
+import { holdBrowserScreen } from "./navigationScreen";
 import type { SiteEvent } from "./hostMessages";
 import { usePreviewFeedbackTimer } from "./usePreviewFeedbackTimer";
 
@@ -195,6 +197,7 @@ export function usePreviewFollow(deps: Deps) {
     if (!presenting) return;
     const sender = createCoalescer<string>({
       send: payloadJson => {
+        if (!isAppForeground()) return;
         lastSentAt.current = now();
         void sendFollowView(projectId, previewId, { presentationId: presenting, seq: nextSeq(presenting), payloadJson })
           .catch(cause => handleSendError(cause, payloadJson));
@@ -203,20 +206,20 @@ export function usePreviewFollow(deps: Deps) {
     });
     coalescer.current = sender;
     lastSentAt.current = now();
-    if (resumeBeat.current) {
+    if (resumeBeat.current && isAppForeground()) {
       resumeBeat.current = false;
       void sendFollowView(projectId, previewId, { presentationId: presenting, seq: nextSeq(presenting) }).catch(cause => handleSendError(cause, null));
     }
     // Heartbeat: a presenter who sends no view stays "live" while the page is visible.
     const heartbeat = window.setInterval(() => {
-      if (document.visibilityState === "hidden" || now() - lastSentAt.current < FOLLOW_HEARTBEAT_MS) return;
+      if (!isAppForeground() || now() - lastSentAt.current < FOLLOW_HEARTBEAT_MS) return;
       lastSentAt.current = now();
       void sendFollowView(projectId, previewId, { presentationId: presenting, seq: nextSeq(presenting) })
         .catch(cause => handleSendError(cause, null));
     }, 1_000);
     // Back from the background: the latest view at once, so followers see "live" again.
     const onVisible = () => {
-      if (document.visibilityState !== "visible") return;
+      if (!isAppForeground()) return;
       if (latestView.current) sender.push(latestView.current);
       else {
         lastSentAt.current = now();
@@ -224,12 +227,12 @@ export function usePreviewFollow(deps: Deps) {
       }
     };
     // Leaving the page ends it for everyone (followStore's pagehide, docs/Follow-Mode.md).
-    document.addEventListener("visibilitychange", onVisible);
+    const unsubscribe = subscribeForeground(onVisible);
     return () => {
       sender.dispose();
       if (coalescer.current === sender) coalescer.current = null;
       window.clearInterval(heartbeat);
-      document.removeEventListener("visibilitychange", onVisible);
+      unsubscribe();
     };
   }, [handleSendError, nextSeq, now, presenting, previewId, projectId]);
 
@@ -249,7 +252,7 @@ export function usePreviewFollow(deps: Deps) {
   useEffect(() => {
     if (!presenting) return;
     void refresh();
-    const timer = window.setInterval(() => { if (document.visibilityState !== "hidden") void refresh(); }, FOLLOW_FOLLOWERS_POLL_MS);
+    const timer = window.setInterval(() => { if (isAppForeground()) void refresh(); }, FOLLOW_FOLLOWERS_POLL_MS);
     return () => window.clearInterval(timer);
   }, [followerCount, presenting, refresh]);
 
@@ -398,33 +401,14 @@ export function usePreviewFollow(deps: Deps) {
 
   // A phone held during a call must not dim while presenting or following (no prompt; where supported).
   const keepAwake = state.role === "presenting" || state.role === "following";
-  useEffect(() => {
-    if (!keepAwake) return;
-    const wakeLock = (navigator as Navigator & { wakeLock?: { request: (type: "screen") => Promise<{ release: () => Promise<void> }> } }).wakeLock;
-    if (!wakeLock) return;
-    let sentinel: { release: () => Promise<void> } | null = null;
-    let active = true;
-    const acquire = () => {
-      if (document.visibilityState !== "visible") return;
-      void wakeLock.request("screen").then(lock => {
-        if (active) sentinel = lock; else void lock.release().catch(() => undefined);
-      }).catch(() => undefined);
-    };
-    acquire();
-    document.addEventListener("visibilitychange", acquire);
-    return () => {
-      active = false;
-      document.removeEventListener("visibilitychange", acquire);
-      void sentinel?.release().catch(() => undefined);
-    };
-  }, [keepAwake]);
+  useEffect(() => keepAwake ? holdBrowserScreen() : undefined, [keepAwake]);
 
   /** Follow mode's share of the site's messages; true when it consumed one. */
   const handleSiteEvent = useCallback((event: SiteEvent): boolean => {
     if (event.type === "interact") { personInteracted(); return true; }
     if (event.type !== "view" && event.type !== "tap") return false;
     const current = stateRef.current;
-    if (current.role !== "presenting" || !current.ownPresentationId) return true;
+    if (!isAppForeground() || current.role !== "presenting" || !current.ownPresentationId) return true;
     if (event.type === "view") {
       const json = encodeFollowPayload(event.payload);
       if (!json) return true;

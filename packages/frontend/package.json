@@ -101,6 +101,7 @@
     "html-to-image": "^1.11.13",
     "iconoir-react": "^7.11.0",
     "lexical": "^0.39.0",
+    "monaco-editor": "^0.54.0",
     "react": "^19.1.1",
     "react-aria-components": "^1.14.0",
     "react-dom": "^19.1.1",
@@ -119,7 +120,7 @@
     "@fontsource/inter": "5.2.8",
     "@instafy/desktop-runtime-agent": "workspace:*",
     "@playwright/test": "^1.61.1",
-    "@tailwindcss/postcss": "^4.1.13",
+    "@tailwindcss/postcss": "^4.1.18",
     "@types/node": "^22.18.0",
     "@types/react": "^19.1.13",
     "@types/react-dom": "^19.1.9",
@@ -132,9 +133,9 @@
     "eslint": "^8.57.0",
     "eslint-plugin-react-hooks": "^4.6.0",
     "postcss": "^8.5.28",
-    "tailwindcss": "^4.1.13",
+    "tailwindcss": "^4.1.18",
     "typescript": "^5.4.2",
-    "vite": "^7.3.7",
+    "vite": "^7.3.8",
     "vitest": "^4.1.12"
   }
 }

@@ -7,6 +7,7 @@ import {
 import { readStoredDesktopUpdaterSnapshot } from "../desktop/updates/state";
 import { formatInstafyBuildLabel, instafyBuildInfo } from "../config/buildInfo";
 import { buildNativeOtaIdentity } from "../mobile/ota/client";
+import { readNativeOtaStartup } from "../mobile/ota/startup";
 import {
   readLastNativeOtaDownloadedAt,
   readLastNativeOtaError,
@@ -442,14 +443,23 @@ export function buildReleaseMetadataDetailRows(metadata: AppReleaseMetadata): Ar
     },
   ];
 
-  if (metadata.build.gitCommitShort || metadata.build.gitCommit) {
-    rows.push({
-      label: "Git",
-      value: metadata.build.gitCommitShort ?? metadata.build.gitCommit ?? "Unknown",
-    });
-  }
+  const native = metadata.runtime_surface === "native-ota";
+  const { gitCommit, gitCommitShort } = metadata.build;
+  const commit = native ? gitCommit || gitCommitShort : gitCommitShort || gitCommit;
+  if (commit) rows.push({ label: "Git", value: commit });
   if (metadata.updates.channel) {
     rows.push({ label: "Channel", value: metadata.updates.channel });
+  }
+  if (native) {
+    // Display only. The diagnostics sent with a report must not include this snapshot.
+    const startup = readNativeOtaStartup();
+    rows.push({
+      label: "Startup bundle",
+      value: startup ? startup.currentBundleId ?? "Built-in" : "Unavailable",
+    }, {
+      label: "Startup rollback",
+      value: startup ? (startup.rollback ? "Yes" : "No") : "Unavailable",
+    });
   }
   if (metadata.updates.current_bundle_version) {
     rows.push({

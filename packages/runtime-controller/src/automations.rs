@@ -24,6 +24,14 @@ use crate::{
     unauthorized, ApiError, AppState,
 };
 
+#[path = "support_assignment.rs"]
+pub(crate) mod assignment;
+#[path = "automation_command.rs"]
+pub(crate) mod command;
+#[path = "automation_connections.rs"]
+mod connections;
+#[path = "automation_offer.rs"]
+pub(crate) mod offer;
 #[path = "support_subscription.rs"]
 pub(crate) mod subscription;
 #[path = "support_automation.rs"]
@@ -579,6 +587,7 @@ fn record_to_payload(mut record: AutomationRecord) -> AutomationPayload {
 
 pub(crate) fn router() -> Router<AppState> {
     Router::new()
+        .merge(connections::router())
         .route(
             "/projects/:project_id/automations",
             get(list_project_automations).post(create_project_automation),
@@ -1084,6 +1093,7 @@ async fn execute_automation_once(
         runtime_display_name: None,
         prefer_runtime: runtime_id.is_some(),
         expected_lane_idle: record.mode == MODE_SPACE_REVIEW || record.support_claim.is_some(),
+        ask_agents_later: None,
         support_claim: record.support_claim,
         dispatch_queue_entry_id: None,
         goal_wakeup: None,
@@ -2547,6 +2557,14 @@ async fn update_automation(
         Some(value) => normalize_result_visibility(Some(value))?,
         None => existing_record.result_visibility.clone(),
     };
+    connections::guard_change(
+        &transaction,
+        automation_id,
+        &context,
+        existing_record.result_visibility != result_visibility
+            && result_visibility == RESULT_VISIBILITY_TEAM,
+    )
+    .await?;
     let conversation_visibility =
         conversation_visibility_for_result_visibility(&result_visibility).to_string();
 
@@ -2770,6 +2788,7 @@ async fn delete_automation(
     if active_job.is_some() && support::is_bound(&transaction, automation_id).await? {
         return Err(crate::forbidden("support automations are owner-managed"));
     }
+    connections::guard_change(&transaction, automation_id, &context, true).await?;
 
     transaction
         .execute("delete from automations where id = $1", &[&automation_id])
@@ -2882,6 +2901,7 @@ async fn run_automation_now(
             )),
         ));
     }
+    connections::guard_change(&transaction, automation_id, &context, false).await?;
     if record.mode == MODE_SPACE_REVIEW {
         let pending: bool = transaction.query_one("select exists(select 1 from agent_jobs where conversation_id=$1 and status in ('queued','leased'))", &[&record.conversation_id]).await
             .map_err(|e| internal_error(format!("failed to check pending review: {e}")))?.get(0);

@@ -352,6 +352,52 @@ describe("Home's durable notifications", () => {
     expect(model.needs[0].statusLabel).toBeUndefined();
   });
 
+  // A local test, Dec 25: a teammate wrote "Dana, are you around?", and Home
+  // listed the chat as "just now" with Octo's face and what Octo had answered
+  // the day before.
+  describe("a new message in a chat whose last feed row is an older reply", () => {
+    const olderReply = activity({ at: new Date(NOW - 24 * 60 * 60 * 1000).toISOString() });
+    const chat = (messages: Partial<ConversationState["messages"][number]>[]) => ({
+      localId: "device-conversation", controllerId: CONVERSATION, title: "Release investigation", messages,
+    }) as unknown as ConversationState;
+
+    it("does not pass that reply off as the message", () => {
+      const model = build({ activity: [olderReply], notifications: [notification("reply")] });
+      expect(model.needs).toMatchObject([{
+        kind: "reply", title: "Release investigation", at: NOW, actor: null,
+        preview: "There is a new reply in your conversation.",
+      }]);
+    });
+
+    it("has the message's own words and its writer's face where the page has the chat", () => {
+      const model = build({
+        activeProject: project,
+        activity: [olderReply],
+        notifications: [notification("reply")],
+        conversations: [chat([
+          { id: "a", role: "assistant", content: "Confirmed the duplicate webhook.", timestamp: NOW - 24 * 60 * 60 * 1000, metadata: { agent: { handle: "octo" } } },
+          { id: "b", role: "user", authorId: "dana", content: "Are you around?", timestamp: NOW },
+          { id: "c", role: "assistant", content: "Tool call started: Read", messageType: "mcp_tool_call", timestamp: NOW + 1000 },
+        ])],
+      });
+      expect(model.needs).toMatchObject([{ preview: "Are you around?", actor: { kind: "user", userId: "dana" } }]);
+    });
+
+    it("quotes nothing from a chat the page has not caught up with", () => {
+      const model = build({
+        activeProject: project,
+        notifications: [notification("reply")],
+        conversations: [chat([{ id: "a", role: "assistant", content: "Confirmed the duplicate webhook.", timestamp: NOW - 60_000 }])],
+      });
+      expect(model.needs).toMatchObject([{ preview: "There is a new reply in your conversation.", actor: null }]);
+    });
+  });
+
+  it("keeps a reply's words and face from its own row in the feed", () => {
+    const model = build({ activity: [activity()], notifications: [notification("reply")] });
+    expect(model.needs).toMatchObject([{ preview: "Confirmed the duplicate webhook.", actor: { kind: "agent", handle: "octo" } }]);
+  });
+
   it("sorts mixed unread destinations newest first, independent of notification input order", () => {
     const model = build({ notifications: [
       notification("support", { eventName: "support.reply", category: "support", resourceId: REPORT, resourceType: "support_report", url: `/studio?supportReportId=${REPORT}`, occurredAt: new Date(NOW - 1000).toISOString() }),

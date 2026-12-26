@@ -26,7 +26,7 @@
  * Location: `await instafyBind.location()` (or location({watch: true}, onPosition)). In a host that offers it (layout
  * caps.location === "host") the host asks the browser once and shows which site got the position; a page of its own
  * asks navigator.geolocation; a framed page with no such host rejects with code "unavailable" ("Location is not
- * available in this preview yet."). Studio's side is not built yet.
+ * available in this preview yet.").
  *
  * Follow mode (Studio's Present / Follow): framed by Studio, the page shares its view while Studio
  * says "present": path, query, hash, the element with an id at the top of the window and the scroll position. A
@@ -70,7 +70,8 @@
   var parentOrigin = null;
   var parentOrigins = null; // the origins that may host this page in a frame (the binder's list + this origin); null until known
   var parentQueue = [];
-  var lastVersion = 0;
+  var lastVersion = -1;
+  var snapshot;
   var hasToken = false;
   var resolveReady;
   var ready = new Promise(function (resolve) { resolveReady = resolve; });
@@ -249,10 +250,16 @@
     } else if (m.type === "done" || m.type === "error") {
       ids.forEach(function (id) { pending.delete(id); active.delete(id); });
     }
+    // Only this page knows which actions it sent. Use its local reference
+    // even for rejections and poll replies that carry nothing but the id.
+    if (m.id) m = { ...m, mine: !!myIntent, name: m.name || myIntent?.name, ref: myIntent?.ref || m.ref };
+    if (myIntent && myIntent.onStatus) {
+      try { myIntent.onStatus(m); } catch (e) { console.error("[instafy-bind] status callback failed", e); }
+    }
     emit(m.type, m);
     if (ids.length && (m.type === "ack" || m.type === "progress" || m.type === "done" || m.type === "error")) emitPending();
     // A failed click must never look like nothing happened: when the page shows no errors itself, say so.
-    if (m.type === "error" && myIntent && cfg.builtins !== false && !(m.error && m.error.code === "cancelled") &&
+    if (m.type === "error" && myIntent && !myIntent.onStatus && cfg.builtins !== false && !(m.error && m.error.code === "cancelled") &&
         !(listeners.error && listeners.error.length) && !(listeners["*"] && listeners["*"].length)) {
       var why = (m.error && m.error.message) || m.message || "it failed";
       showToast(String(myIntent.name).replace(/_/g, " ") + " did not work: " + String(why).slice(0, 140));
@@ -421,7 +428,7 @@
     };
     if (opts.attr) msg.attr = String(opts.attr);
     if (opts.state && typeof opts.state === "object") msg.state = opts.state;
-    if (name !== "cancel") pending.set(msg.id, { id: msg.id, name: name, params: msg.params, ref: msg.ref || (params && typeof params.ref === "string" ? params.ref : null), status: "sending", at: msg.at });
+    if (name !== "cancel") pending.set(msg.id, { id: msg.id, name: name, params: msg.params, ref: msg.ref || (params && typeof params.ref === "string" ? params.ref : null), status: "sending", at: msg.at, onStatus: opts.onStatus });
     emit("intent", msg);
     if (name !== "cancel") emitPending();
     // An ask never goes to the binder or to a v2 parent: only the host that takes asks may send it, as the clicker.
@@ -482,20 +489,31 @@
   // ---- connection
   function finishReady(extra) {
     var list = (catalog || []).slice();
-    list.forEach(function (def) { Object.defineProperty(list, def.name, { value: def, enumerable: false, configurable: true }); });
-    var byName = {};
-    list.forEach(function (def) { byName[def.name] = def; });
+    var byName = Object.create(null);
+    list.forEach(function (def) {
+      byName[def.name] = def;
+      // Preserve Array methods and length for valid names such as "map".
+      if (!(def.name in list)) Object.defineProperty(list, def.name, { value: def, configurable: true });
+    });
     resolveReady(Object.assign({ intents: list, byName: byName, names: list.map(function (d) { return d.name; }) }, extra));
   }
   function getJson(url) {
     return fetch(url, { cache: "no-store", headers: authHeaders(), credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; });
   }
-  function loadRecords() {
-    return getJson(base + "records").then(function (body) {
-      if (!body) return;
-      if (typeof body.v === "number") lastVersion = Math.max(lastVersion, body.v);
+  function loadRecords({ ifNeeded = false } = {}) {
+    if (!hostReady) return Promise.resolve(false);
+    // Initial readers share the in-flight or successful snapshot. A refresh
+    // after a completed action must see its writes, even during startup.
+    if (ifNeeded && snapshot) return snapshot;
+    const read = getJson(base + "records").then(function (body) {
+      if (!Array.isArray(body?.records)) return false;
       ingestRecords(body.records, "load");
-    }).catch(function () {});
+      if (snapshot === read) lastVersion = typeof body.v === "number" ? body.v : 0;
+      return true;
+    }).catch(() => false);
+    snapshot = read;
+    read.then(ok => { if (!ok && snapshot === read) snapshot = null; });
+    return read;
   }
   function loadStaticRecords() {
     // No binder (a static snapshot): load the records files bound.json and version.json name.
@@ -516,10 +534,15 @@
       }));
     });
   }
-  function openEvents(queryToken) {
+  function openEvents(queryToken, lastEventId) {
     if (typeof EventSource !== "function") return;
+    // Actions can finish before the first stream connects. Resume from
+    // health on that first request. The browser's Last-Event-ID wins later.
+    const url = new URL(base + "events");
+    if (Number.isSafeInteger(lastEventId)) url.searchParams.set("lastEventId", lastEventId);
     // The session cookie authenticates the stream; ?k= only when the browser refused the cookie.
-    var es = new EventSource(base + "events" + (queryToken ? "?k=" + encodeURIComponent(queryToken) : ""), { withCredentials: false });
+    if (queryToken) url.searchParams.set("k", queryToken);
+    var es = new EventSource(url.href, { withCredentials: false });
     HOST_TYPES.forEach(function (type) {
       es.addEventListener(type, function (e) {
         try { handleHost(JSON.parse(e.data), "sse"); } catch (err) { /* malformed frame */ }
@@ -538,7 +561,11 @@
   function poll() {
     var delay = pending.size ? 3000 : 30000;
     setTimeout(function () {
-      if (sseOpen || document.hidden || !hostReady) return poll();
+      if (document.hidden || !hostReady) return poll();
+      if (sseOpen) {
+        if (!snapshot && hasToken) loadRecords();
+        return poll();
+      }
       getJson(siteRoot + "data/version.json").then(function (v) {
         if (!v) return;
         if (v.jobs) Object.keys(v.jobs).forEach(function (id) {
@@ -546,7 +573,7 @@
             handleHost({ source: "instafy-host", v: 2, type: v.jobs[id], id: id, error: v.jobs[id] === "error" ? { code: "upstream", message: "See the binder log" } : undefined }, "poll");
           }
         });
-        if (typeof v.v === "number" && v.v > lastVersion) { lastVersion = v.v; return loadRecords(); }
+        if (typeof v.v === "number" && v.v > lastVersion) return loadRecords();
       }).catch(function () {}).then(poll);
     }, delay);
   }
@@ -576,26 +603,11 @@
     onParentMessage(e);
   });
 
-  // ---- location. Inside Studio only Studio calls the browser's geolocation: one prompt for Instafy, and Studio
-  // shows which site got the position. A host that says so in its layout (caps.location === "host") answers
-  // {source:"instafy-bind", v:1, type:"location-request", payload:{id, watch?, highAccuracy?}} with "location",
-  // "location-error" and "location-stop" messages; anywhere else the page asks navigator.geolocation itself.
-  var LOCATION_MESSAGES = {
-    denied: "Location is blocked. Allow it in the browser's settings, then try again.",
-    unavailable: "Your location is not available right now.",
-    timeout: "Finding your location took too long. Try again.",
-    stopped: "Location is off for this site · turn it on in Studio's menu for this preview.",
-    framed: "Location is not available in this preview yet.",
-    hidden: "This page is not on screen, so it gets no location."
-  };
   var LAYOUT_WAIT_MS = 2000; // framed with ?instafy_host=: how long location() waits for the host's first layout
-  var HOST_ANSWER_MS = 90000; // a one-shot request the host never answers (the person may be reading a prompt)
   var hostQuery = /[?&]instafy_host=[a-z]/.test(location.search || "");
   var hostLayout = null; // the last layout from the host frame (v1), {caps, insets, chrome, title, theme}
   var hostOrigin = null; // the origin that sent the first layout keeps the frame
   var layoutWaiters = [];
-  var locationRequests = new Map(); // id -> {position(p), fail(code), end()}
-
   function embedded() { try { return window.parent !== window; } catch (e) { return true; } }
   function hostV1OriginOk(origin) {
     if (!origin || origin === "null" || !parentOrigins) return false;
@@ -605,39 +617,12 @@
     var anc = location.ancestorOrigins;
     return !(anc && anc.length && anc[0] && anc[0] !== "null" && anc[0] !== origin);
   }
-  // Studio answered "denied": Instafy itself may not use location, and Studio shows where to change that.
-  var HOST_DENIED_MESSAGE = "Location is blocked for Instafy. Studio shows how to turn it on.";
-  function locationError(code, fromHost) {
-    if (!LOCATION_MESSAGES[code]) code = "unavailable";
-    var text = fromHost && code === "denied" ? HOST_DENIED_MESSAGE : LOCATION_MESSAGES[code];
-    // framed by a page that offers no location: the browser would refuse the frame, and its "allow it in your
-    // settings" would send the person to fix the wrong thing. Pages see code "unavailable".
-    if (code === "framed") code = "unavailable";
-    var err = new Error(text);
-    err.name = "LocationError";
-    err.code = code;
-    return err;
-  }
   function num(v, min, max) { return typeof v === "number" && isFinite(v) && v >= min && v <= max ? v : null; }
-  function readPosition(raw, via) {
-    var c = raw && raw.coords;
-    if (!c || typeof c !== "object") return null;
-    var lat = num(c.latitude, -90, 90), lng = num(c.longitude, -180, 180);
-    if (lat == null || lng == null) return null;
-    lastFix = { lat: lat, lng: lng, at: Date.now() };
-    return {
-      coords: {
-        latitude: lat, longitude: lng, accuracy: num(c.accuracy, 0, 1e7),
-        altitude: num(c.altitude, -1e5, 1e6), heading: num(c.heading, 0, 360), speed: num(c.speed, 0, 1e4)
-      },
-      timestamp: num(raw.timestamp, 0, 1e15) || Date.now(),
-      via: via
-    };
-  }
   function onHostV1(e) {
     var d = e.data;
     if (!hostV1OriginOk(e.origin)) return;
     if (d.type === "layout") {
+      var previousAsk = askState();
       hostOrigin = e.origin;
       var caps = d.caps && typeof d.caps === "object" ? d.caps : {};
       hostLayout = {
@@ -652,6 +637,9 @@
       };
       applyHostLook(hostLayout);
       syncAsks();
+      if (previousAsk !== askState() && document.querySelectorAll) {
+        for (const form of document.querySelectorAll(selector)) mounted.get(form)?.();
+      }
       var waiting = layoutWaiters;
       layoutWaiters = [];
       waiting.forEach(function (fn) { fn(); });
@@ -666,18 +654,7 @@
     }
     if (d.type === "present" || d.type === "apply-view" || d.type === "apply-tap") return onFollow(d);
     if (d.type === "ask-status") return onAskStatus(d.payload && typeof d.payload === "object" ? d.payload : {});
-    // location answers: hostV1OriginOk held them to the origin that sent the layout, and ids are only ever sent there
-    var p = d.payload && typeof d.payload === "object" ? d.payload : {};
-    var req = typeof p.id === "string" ? locationRequests.get(p.id) : null;
-    if (!req) return;
-    if (d.type === "location") {
-      var pos = readPosition(p, "host");
-      if (pos) req.position(pos);
-    } else if (d.type === "location-error") {
-      req.fail(typeof p.code === "string" ? p.code : "unavailable", true);
-    } else if (d.type === "location-stop") {
-      req.end();
-    }
+    gps?.receive(d);
   }
   // Studio's look on <html>: data-theme="light|dark" (theme.css reads it; a page with data-theme-fixed keeps its own)
   // and data-host-title="shown" while Studio's bar shows the page title (theme.css then hides the page's own h1).
@@ -719,432 +696,86 @@
       layoutWaiters.push(done);
     });
   }
-  function locationId() {
-    return "loc_" + rand36(6);
-  }
-  function browserCode(err) { return err && err.code === 1 ? "denied" : err && err.code === 3 ? "timeout" : "unavailable"; }
-  function browserPosition(p) {
-    var c = p && p.coords;
-    return c ? readPosition({ coords: { latitude: c.latitude, longitude: c.longitude, accuracy: c.accuracy, altitude: c.altitude, heading: c.heading, speed: c.speed }, timestamp: p.timestamp }, "browser") : null;
-  }
-  function geoOptions(opts) {
-    var o = { enableHighAccuracy: !!opts.highAccuracy };
-    if (typeof opts.timeout === "number") o.timeout = opts.timeout;
-    if (typeof opts.maximumAge === "number") o.maximumAge = opts.maximumAge;
-    return o;
-  }
-  function geo() { return (window.navigator || {}).geolocation || null; }
-
-  function locateOnce(opts) {
-    return locationRoute().then(function (via) {
-      return new Promise(function (resolve, reject) {
-        if (via === "framed") return reject(locationError("framed"));
-        if (via === "browser") {
-          var g = geo();
-          if (!g) return reject(locationError("unavailable"));
-          return g.getCurrentPosition(function (p) {
-            var pos = browserPosition(p);
-            pos ? resolve(pos) : reject(locationError("unavailable"));
-          }, function (err) { reject(locationError(browserCode(err))); }, geoOptions(opts));
-        }
-        var id = locationId();
-        var finish = function () { clearTimeout(timer); locationRequests.delete(id); };
-        var timer = setTimeout(function () { finish(); toHost("location-stop", { id: id }); reject(locationError("timeout")); },
-          typeof opts.timeout === "number" ? opts.timeout : HOST_ANSWER_MS);
-        locationRequests.set(id, {
-          position: function (pos) { finish(); resolve(pos); },
-          fail: function (code, fromHost) { finish(); reject(locationError(code, fromHost)); },
-          end: function () { finish(); reject(locationError("stopped")); }
-        });
-        var payload = { id: id };
-        if (opts.highAccuracy) payload.highAccuracy = true;
-        if (!toHost("location-request", payload)) { finish(); reject(locationError("unavailable")); }
-      });
-    });
-  }
-
-  /** A watch: callbacks, and an async iterator of positions (the latest unread one is kept). */
-  function watchLocation(opts, onPosition, onError) {
-    var stopped = false, ended = false, via = null, geoWatch = null, id = null;
-    var latest = null, failure = null, waiter = null, located = false;
-    function settle() {
-      if (!waiter) return;
-      var w = waiter;
-      if (latest) { waiter = null; var p = latest; latest = null; w.resolve({ value: p, done: false }); }
-      else if (failure) { waiter = null; var err = failure; failure = null; w.reject(err); }
-      else if (ended) { waiter = null; w.resolve({ value: undefined, done: true }); }
-    }
-    function position(pos) {
-      if (ended) return;
-      located = true;
-      latest = pos;
-      if (onPosition) { try { onPosition(pos); } catch (e) { console.error("[instafy-bind] location callback failed", e); } }
-      settle();
-    }
-    function fail(code, fromHost) {
-      if (ended) return;
-      var err = locationError(code, fromHost);
-      if (onError) { try { onError(err); } catch (e) { console.error("[instafy-bind] location error callback failed", e); } }
-      // every error the page hears ends the watch (Studio's broker sends only final ones); a page that wants to
-      // retry calls location() again
-      failure = err;
-      if (geoWatch != null) { var g = geo(); if (g) g.clearWatch(geoWatch); geoWatch = null; }
-      end();
-    }
-    function end() {
-      if (ended) return;
-      ended = true;
-      if (id) locationRequests.delete(id);
-      settle();
-    }
-    var handle = {
-      get via() { return via; },
-      get active() { return !ended; },
-      stop: function () {
-        if (stopped) return;
-        stopped = true;
-        if (via === "host" && id && !ended) toHost("location-stop", { id: id });
-        if (geoWatch != null) { var g = geo(); if (g) g.clearWatch(geoWatch); geoWatch = null; }
-        end();
-      },
-      next: function () {
-        return new Promise(function (resolve, reject) { waiter = { resolve: resolve, reject: reject }; settle(); });
-      },
-      "return": function () { handle.stop(); return Promise.resolve({ value: undefined, done: true }); }
-    };
-    if (typeof Symbol === "function" && Symbol.asyncIterator) handle[Symbol.asyncIterator] = function () { return handle; };
-    locationRoute().then(function (route) {
-      if (stopped) return;
-      via = route;
-      if (route === "framed") { fail("framed"); return; }
-      if (route === "browser") {
-        var g = geo();
-        if (!g) { fail("unavailable"); return; }
-        geoWatch = g.watchPosition(function (p) { var pos = browserPosition(p); if (pos) position(pos); },
-          function (err) {
-            // the browser keeps a watch running after "unavailable" or "timeout" (a moved position, a weak signal):
-            // once it has found the person, only a refusal ends it
-            var code = browserCode(err);
-            if (located && code !== "denied") return;
-            fail(code);
-          }, geoOptions(opts));
-        return;
-      }
-      id = locationId();
-      locationRequests.set(id, { position: position, fail: fail, end: end });
-      var payload = { id: id, watch: true };
-      if (opts.highAccuracy) payload.highAccuracy = true;
-      if (!toHost("location-request", payload)) fail("unavailable");
-    });
-    return handle;
-  }
-
-  /**
-   * The viewer's position. location({highAccuracy?, timeout?}) → Promise<{coords, timestamp, via}>, rejecting with an
-   * Error whose code is denied | unavailable | timeout | stopped | hidden and whose message is fit to show.
-   * location({watch: true, onPosition?, onError?}) (or location({watch: true}, onPosition, onError)) → a handle with
-   * stop(), via and active, that is also an async iterator: `for await (const pos of watch) …`. Any error ends a watch
-   * (the iterator rejects once); Studio pauses it, silently, while the page is hidden.
-   */
-  function locate(opts, onPosition, onError) {
-    opts = opts && typeof opts === "object" ? opts : {};
-    if (opts.watch) return watchLocation(opts, typeof opts.onPosition === "function" ? opts.onPosition : onPosition, typeof opts.onError === "function" ? opts.onError : onError);
-    return locateOnce(opts);
-  }
-  window.addEventListener("pagehide", function () {
-    locationRequests.forEach(function (_, id) { toHost("location-stop", { id: id }); });
-  });
-
-
-  // ---- follow mode. Studio → page: present {on, share:{location}}, apply-view {seq, payload, from,
-  // smooth}, apply-tap {payload, from}; page → Studio: view {seq, payload} (≤ 2 KB, ≤ 10/s, the latest wins, with a
-  // trailing send), tap {seq, payload:{x, y, at}}, interact (the person's own wheel, touch or keys). Only between the
-  // page and the host that sent the layout; a presenting page never applies views, so nothing echoes.
-  var VIEW_MAX_BYTES = 2048, VIEW_GAP_MS = 100, VIEW_POLL_MS = 500, TAP_GAP_MS = 200, INTERACT_GAP_MS = 300, QUIET_MS = 400;
-  var HOST_PARAMS = ["instafy_host"];
   var viewOn = cfg.view !== false;
-  var presenting = false, shareLocation = false, viewSeq = 0, lastView = null, lastViewAt = -Infinity, viewTimer = null, viewPoll = null;
-  var following = false, touchedAt = -Infinity, lastInteract = -Infinity, lastTap = -Infinity;
   var custom = { get: null, apply: null, auto: true, locationFree: false };
   // the position location() handed this page: kept out of views unless the presenter shares it, for as long as this
   // page lives (it may still hold it in its URL or state), not for a fixed time
   var lastFix = null;
-  function now() { return Date.now(); }
-  function bytes(o) { try { return new TextEncoder().encode(JSON.stringify(o)).length; } catch (e) { return Infinity; } }
-  function later(fn) { if (typeof requestAnimationFrame === "function") requestAnimationFrame(function () { requestAnimationFrame(fn); }); else setTimeout(fn, 32); }
-  function sendFollow(msg) {
-    if (!hostOrigin || !embedded()) return false;
-    try { window.parent.postMessage(msg, hostOrigin); return true; } catch (e) { return false; }
+  let gps, presentation, loadingGPS, loadingView;
+  let generation = 0;
+  window.addEventListener("pagehide", () => {
+    generation++;
+    if (presentation?.presenting) presentation.onFollow({ type: "present", on: false });
+  });
+
+  function locate(options, onPosition, onError) {
+    if (gps) return gps.locate(options, onPosition, onError);
+    const epoch = generation;
+    loadingGPS ??= import(base + "location.mjs").then(({ createLocation }) =>
+      gps = createLocation({ locationRoute, rand36, num, remember: fix => { lastFix = fix; }, toHost })
+    ).catch(() => {
+      loadingGPS = null;
+      throw Object.assign(new Error("Location could not load."), { name: "LocationError", code: "unavailable" });
+    });
+    const start = () => {
+      if (epoch !== generation) throw Object.assign(new Error("Location stopped."), { name: "LocationError", code: "stopped" });
+      return gps.locate(options, onPosition, onError);
+    };
+    if (!options?.watch) return loadingGPS.then(start);
+    // Keep the synchronous stop handle even if the script is still in flight.
+    let watch, stopped = false, failure;
+    const loaded = loadingGPS.then(() => {
+      if (!stopped) watch = start();
+    }).catch(error => {
+      if (stopped) return;
+      failure = error;
+      (options.onError || onError)?.(error);
+    });
+    return {
+      get via() { return watch?.via ?? null; },
+      get active() { return watch ? watch.active : !stopped && !failure; },
+      stop() { stopped = true; watch?.stop(); },
+      async next() {
+        await loaded;
+        if (failure) { const error = failure; failure = null; stopped = true; throw error; }
+        return watch ? watch.next() : { done: true };
+      },
+      async return() { this.stop(); return { done: true }; },
+      [Symbol.asyncIterator]() { return this; }
+    };
   }
-  /** the query's parts, as written (no re-encoding) */
-  function queryParts(search) { return String(search || "").replace(/^\?/, "").split("&").filter(Boolean); }
-  function isHostPart(part) { var k = part.split("=")[0]; try { k = decodeURIComponent(k); } catch (e) { /* */ } return HOST_PARAMS.indexOf(k) >= 0; }
-  /** the query without the host's own markers (?instafy_host=studio): every viewer has those */
-  function cleanSearch(search) {
-    var parts = queryParts(search).filter(function (x) { return !isHostPart(x); });
-    return parts.length ? "?" + parts.join("&") : "";
-  }
-  /** a presenter's query with this frame's own host markers kept */
-  function withHostParams(search) {
-    var parts = queryParts(cleanSearch(search)).concat(queryParts(location.search).filter(isHostPart));
-    return parts.length ? "?" + parts.join("&") : "";
-  }
-  function scrollMax() {
-    var d = document.documentElement || {}, b = document.body || {};
-    return Math.max(0, Math.max(d.scrollHeight || 0, b.scrollHeight || 0) - (window.innerHeight || 0));
-  }
-  function scrollTop() { return window.scrollY || window.pageYOffset || 0; }
-  /** fixed or sticky, itself or inside such an element: it sits in the same place whatever the scroll, so it can't say where the page is */
-  function pinned(el) {
-    if (typeof window.getComputedStyle !== "function") return false;
-    for (var n = el, i = 0; n && i < 40 && n !== document.body && n !== document.documentElement; n = n.parentElement, i++) {
-      var pos = "";
-      try { pos = window.getComputedStyle(n).position; } catch (e) { /* */ }
-      if (pos === "sticky" || pos === "fixed") return true;
+
+  // While the module loads, keep only the latest requested view and tap.
+  // Stop invalidates a pending start before it can expose a single view.
+  const queued = new Map();
+  function onFollow(message) {
+    if (!viewOn || !hostOrigin) return;
+    if (presentation) return presentation.onFollow(message);
+    if (message.type === "present") {
+      queued.clear();
+      if (message.on !== true) return;
     }
-    return false;
-  }
-  /** the nearest element (the anchor itself or one around it) that scrolls sideways: a wide table on a phone */
-  function sideScroller(el) {
-    if (!el || typeof window.getComputedStyle !== "function") return null;
-    for (var n = el, i = 0; n && i < 40 && n !== document.body && n !== document.documentElement; n = n.parentElement, i++) {
-      if (!(n.scrollWidth > n.clientWidth + 1)) continue;
-      var ox = "";
-      try { ox = window.getComputedStyle(n).overflowX; } catch (e) { /* */ }
-      if (ox === "auto" || ox === "scroll") return n;
-    }
-    return null;
-  }
-  /**
-   * The element with an id at the top of the window (a row, a section) and where the window's top is in its heights:
-   * 0..1 inside it, negative when it starts below the top. Sticky and fixed elements (a toolbar with a filter) never
-   * count. At the very top of the page there is no anchor: the scroll position (0) says it all.
-   */
-  function anchorNow() {
-    if (scrollTop() < 1) return null;
-    var list = document.querySelectorAll ? document.querySelectorAll("[id]") : [];
-    var H = window.innerHeight || 0, cross = [], below = [];
-    for (var i = 0; i < list.length && i < 3000; i++) {
-      var el = list[i];
-      if (!el.id || el === document.documentElement || el === document.body || /^instafy-bind/.test(el.id)) continue;
-      var r = el.getBoundingClientRect();
-      if (!r || !r.height || r.bottom <= 0 || r.top >= H) continue;
-      (r.top <= 0 ? cross : below).push({ el: el, r: r });
-    }
-    cross.sort(function (x, y) { return x.r.height - y.r.height; });
-    below.sort(function (x, y) { return x.r.top - y.r.top; });
-    var all = cross.concat(below);
-    for (var j = 0; j < all.length && j < 50; j++) {
-      var hit = all[j];
-      if (pinned(hit.el)) continue;
-      var o = Math.max(-1000, Math.min(1, -hit.r.top / hit.r.height));
-      return { el: hit.el, a: String(hit.el.id).slice(0, 100), o: Math.round(o * 1000) / 1000 };
-    }
-    return null;
-  }
-  function numbersIn(text) { return (String(text).match(/-?\d{1,3}\.\d{3,}/g) || []).map(Number); }
-  /** does the payload carry the position this page was given (lat and lng to 4 decimals, about 11 m)? */
-  function hasFix(p) {
-    if (shareLocation || !lastFix) return false;
-    var n = numbersIn(JSON.stringify(p));
-    var near = function (v) { return n.some(function (x) { return Math.abs(x - v) < 0.0001; }); };
-    return near(lastFix.lat) && near(lastFix.lng);
-  }
-  function viewNow() {
-    var p = { k: "page" };
-    if (custom.auto) {
-      var h = String(location.hash || "");
-      p.path = String(location.pathname || "/");
-      p.q = cleanSearch(location.search);
-      p.h = h.length > 1 ? h : "";
-      var a = anchorNow();
-      if (a) {
-        p.a = a.a; p.o = a.o;
-        var side = sideScroller(a.el), wide = side ? side.scrollWidth - side.clientWidth : 0;
-        if (wide > 0) p.sx = Math.round(Math.min(1, Math.max(0, side.scrollLeft / wide)) * 10000) / 10000;
-      }
-      var max = scrollMax();
-      p.sy = max ? Math.round(Math.min(1, Math.max(0, scrollTop() / max)) * 10000) / 10000 : 0;
-    }
-    if (custom.get) {
-      try { var s = custom.get(); if (s !== undefined) p.s = JSON.parse(JSON.stringify(s)); } catch (e) { console.warn("[instafy-bind] follow get() failed", e); }
-    }
-    // the viewer's own position stays home. Once this page was given one, the address and the page's own state may hold
-    // it in any form (rounded, a geohash, custom state), so they go unless the presenter shares location or the page
-    // said its view never holds it (follow({locationFree: true})); the scroll position stays
-    if (lastFix && !shareLocation && !custom.locationFree) {
-      if (p.q || p.h || "s" in p) p.withheld = ["location"];
-      delete p.q; delete p.h; delete p.s;
-    }
-    if (hasFix(p)) { delete p.q; delete p.h; delete p.s; p.withheld = ["location"]; if (hasFix(p)) return null; }
-    // ≤ 2 KB: the hash first, then the query, then the page's own state
-    ["h", "q", "s"].forEach(function (k) { if (bytes(p) > VIEW_MAX_BYTES && k in p) { delete p[k]; p.trimmed = true; } });
-    return bytes(p) <= VIEW_MAX_BYTES ? p : null;
-  }
-  function flushView() {
-    if (!presenting) return false;
-    if (viewTimer) { clearTimeout(viewTimer); viewTimer = null; }
-    var p = viewNow();
-    if (!p) return false;
-    var key = JSON.stringify(p);
-    if (key === lastView) return false;
-    lastView = key; lastViewAt = now();
-    return sendFollow({ source: "instafy-bind", v: 1, type: "view", seq: ++viewSeq, payload: p });
-  }
-  /** the view may have changed: send it, at most every 100 ms (the latest wins, with a trailing send) */
-  function viewChanged() {
-    if (!presenting || viewTimer) return;
-    var wait = VIEW_GAP_MS - (now() - lastViewAt);
-    if (wait <= 0) { flushView(); return; }
-    viewTimer = setTimeout(function () { viewTimer = null; flushView(); }, wait);
-  }
-  function stopPresenting() {
-    presenting = false; lastView = null;
-    if (viewTimer) { clearTimeout(viewTimer); viewTimer = null; }
-    if (viewPoll) { clearInterval(viewPoll); viewPoll = null; }
-  }
-  function onFollow(d) {
-    if (!viewOn) return;
-    if (d.type === "present") {
-      if (d.on === true) {
-        presenting = true; following = false; lastView = null;
-        shareLocation = !!(d.share && d.share.location === true);
-        // a page that changes its query with replaceState fires no event: look again twice a second
-        if (!viewPoll) viewPoll = setInterval(viewChanged, VIEW_POLL_MS);
-        flushView();
-      } else stopPresenting();
-      emit("present", { on: presenting, share: { location: shareLocation } });
-      return;
-    }
-    if (presenting) return; // a presenter never follows, so nothing echoes
-    var from = d.from && typeof d.from === "object" && typeof d.from.name === "string" ? { name: d.from.name.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 40) } : null;
-    if (d.type === "apply-view") {
-      var smooth = d.smooth !== false;
-      if (smooth && now() - touchedAt < QUIET_MS) return; // one already in flight must not yank the person's own scroll
-      var p = d.payload;
-      if (!p || typeof p !== "object" || p.k !== "page" || bytes(p) > VIEW_MAX_BYTES) return;
-      following = true;
-      applyView(p, smooth, from);
-      return;
-    }
-    if (d.type === "apply-tap") showRipple(d.payload, from);
-  }
-  /**
-   * A presenter's path, only as a path of this same site: anything that would leave it (//host, /\\host, a tab or
-   * newline the URL parser drops, a scheme) keeps the follower where it is.
-   */
-  function samePath(path) {
-    if (typeof path !== "string" || path.length > 1024 || path.charAt(0) !== "/" || path.charAt(1) === "/" || /[\\\u0000-\u001f\u007f]/.test(path)) return location.pathname;
-    try {
-      var u = new URL(path, location.href);
-      return u.origin === location.origin ? u.pathname : location.pathname;
-    } catch (e) { return location.pathname; }
-  }
-  function applyView(p, smooth, from) {
-    if (typeof p.path === "string" || typeof p.q === "string" || typeof p.h === "string") {
-      var path = samePath(p.path);
-      // the presenter's address: no query or hash in the view means none
-      var q = withHostParams(typeof p.q === "string" ? p.q : "");
-      var h = typeof p.h === "string" && p.h ? (p.h.charAt(0) === "#" ? p.h : "#" + p.h) : "";
-      if (path + q + h !== location.pathname + location.search + location.hash) {
-        // another page of a multi-page site: go there (the next view finds it); a single-page app re-renders on popstate
-        if (path !== location.pathname && !custom.apply) {
-          try { var to = new URL(path + q + h, location.href); if (to.origin === location.origin) location.replace(to.pathname + to.search + to.hash); } catch (e) { /* */ }
-          return;
+    queued.set(message.type, { message, epoch: generation });
+    if (loadingView) return;
+    loadingView = import(base + "presentation.mjs").then(({ createPresentation }) => {
+      presentation = createPresentation({
+        custom, emit, num, lastFix: () => lastFix,
+        sendFollow(msg) {
+          if (!hostOrigin || !embedded() || document.hidden) return false;
+          try { window.parent.postMessage(msg, hostOrigin); return true; } catch { return false; }
         }
-        var hashOnly = path === location.pathname && q === location.search;
-        try {
-          history.replaceState(history.state, "", path + q + h);
-          window.dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
-          if (hashOnly) window.dispatchEvent(new HashChangeEvent("hashchange"));
-        } catch (e) { console.warn("[instafy-bind] apply view:", e && e.message); }
+      });
+      for (const { message, epoch } of queued.values()) {
+        if (generation === epoch && !document.hidden) presentation.onFollow(message);
       }
-    }
-    if (custom.apply && "s" in p) { try { custom.apply(p.s, { from: from, smooth: smooth }); } catch (e) { console.warn("[instafy-bind] follow apply() failed", e); } }
-    emit("view", { payload: p, from: from, smooth: smooth });
-    if (p.a == null && typeof p.sy !== "number") return;
-    // after the page re-rendered the new query: the same row at the top, else the same share of the page
-    later(function () {
-      var el = typeof p.a === "string" && document.getElementById ? document.getElementById(p.a) : null, top = null;
-      if (el) { var r = el.getBoundingClientRect(); top = scrollTop() + r.top + (typeof p.o === "number" ? p.o : 0) * r.height; }
-      else if (typeof p.sy === "number") top = p.sy * scrollMax();
-      if (top != null && typeof window.scrollTo === "function") window.scrollTo({ top: Math.max(0, Math.round(top)), behavior: smooth ? "smooth" : "auto" });
-      // the same columns of a wide table that scrolls sideways
-      var side = el && typeof p.sx === "number" ? sideScroller(el) : null, wide = side ? side.scrollWidth - side.clientWidth : 0;
-      if (wide > 0) side.scrollLeft = Math.round(Math.min(1, Math.max(0, p.sx)) * wide);
+      queued.clear();
+    }).catch(() => {
+      queued.clear();
+      loadingView = null;
+      showToast("Presentation could not load. Try again.");
     });
   }
-  var RIPPLE_CSS = ".instafy-bind-ripple{position:fixed;width:0;height:0;pointer-events:none;z-index:2147483646}" +
-    ".instafy-bind-ripple i{position:absolute;left:-22px;top:-22px;width:44px;height:44px;box-sizing:border-box;border-radius:50%;" +
-    "border:3px solid var(--bind-ripple,#2563eb);animation:instafy-bind-ripple 1.2s ease-out forwards}" +
-    ".instafy-bind-ripple span{position:absolute;left:0;top:26px;transform:translateX(-50%);white-space:nowrap;padding:2px 8px;" +
-    "border-radius:999px;background:var(--bind-ripple,#2563eb);color:#fff;font:600 12px/1.4 system-ui,sans-serif}" +
-    "@keyframes instafy-bind-ripple{from{transform:scale(.35);opacity:1}to{transform:scale(1.6);opacity:0}}" +
-    "@media (prefers-reduced-motion:reduce){.instafy-bind-ripple i{animation:none;opacity:.8}}";
-  /** the presenter tapped: a ring with their name for 1.2 s, on the same element when this page has it */
-  function showRipple(t, from) {
-    if (!t || typeof t !== "object" || !document.createElement) return;
-    var x = null, y = null;
-    var at = t.at && typeof t.at === "object" ? t.at : null;
-    var el = at && typeof at.id === "string" && document.getElementById ? document.getElementById(at.id) : null;
-    if (el) { var r = el.getBoundingClientRect(); x = r.left + (num(at.fx, 0, 1) || 0) * r.width; y = r.top + (num(at.fy, 0, 1) || 0) * r.height; }
-    else if (num(t.x, 0, 1) != null && num(t.y, 0, 1) != null) { x = t.x * (window.innerWidth || 0); y = t.y * (window.innerHeight || 0); }
-    if (x == null) return;
-    if (!document.getElementById("instafy-bind-ripple-style")) {
-      var style = document.createElement("style");
-      style.id = "instafy-bind-ripple-style";
-      style.textContent = RIPPLE_CSS;
-      document.head.appendChild(style);
-    }
-    var ring = document.createElement("div");
-    ring.className = "instafy-bind-ripple";
-    ring.setAttribute("aria-hidden", "true");
-    ring.style.left = Math.round(x) + "px"; ring.style.top = Math.round(y) + "px";
-    ring.appendChild(document.createElement("i"));
-    if (from && from.name) { var label = document.createElement("span"); label.textContent = from.name; ring.appendChild(label); }
-    document.body.appendChild(ring);
-    setTimeout(function () { ring.remove(); }, 1200);
-  }
-  function ownGesture(e) {
-    if (!e || e.isTrusted === false) return false;
-    if (e.type === "keydown") return !(e.metaKey || e.ctrlKey || e.altKey) && ["Shift", "Control", "Alt", "Meta", "F6", "Tab", "CapsLock"].indexOf(e.key) < 0;
-    return true;
-  }
-  function onGesture(e) {
-    if (!ownGesture(e)) return;
-    var t = now();
-    touchedAt = t;
-    if (!following || presenting || t - lastInteract < INTERACT_GAP_MS) return;
-    lastInteract = t;
-    sendFollow({ source: "instafy-bind", v: 1, type: "interact" });
-  }
-  function onTap(e) {
-    if (!presenting || !e || e.isTrusted === false || typeof e.clientX !== "number") return;
-    var t = now();
-    if (t - lastTap < TAP_GAP_MS) return;
-    var target = e.target && e.target.closest ? e.target : null;
-    // a site marks what shows the viewer's own position with data-instafy-private: a tap there is not shared
-    if (target && !shareLocation && target.closest("[data-instafy-private]")) return;
-    var W = window.innerWidth || 1, H = window.innerHeight || 1, r3 = function (v) { return Math.round(Math.min(1, Math.max(0, v)) * 1000) / 1000; };
-    var payload = { x: r3(e.clientX / W), y: r3(e.clientY / H) };
-    var host = target && target.closest("[id]");
-    if (host && host !== document.body && host !== document.documentElement) {
-      var r = host.getBoundingClientRect();
-      if (r && r.width && r.height) payload.at = { id: String(host.id).slice(0, 100), fx: r3((e.clientX - r.left) / r.width), fy: r3((e.clientY - r.top) / r.height) };
-    }
-    lastTap = t;
-    sendFollow({ source: "instafy-bind", v: 1, type: "tap", seq: ++viewSeq, payload: payload });
-  }
-  if (viewOn && document.addEventListener) {
-    ["pointerdown", "wheel", "touchstart", "keydown"].forEach(function (type) { document.addEventListener(type, onGesture, { capture: true, passive: true }); });
-    ["pointermove", "touchmove"].forEach(function (type) {
-      document.addEventListener(type, function (e) { if (e.isTrusted !== false && (e.type === "touchmove" || e.buttons)) touchedAt = now(); }, { capture: true, passive: true });
-    });
-    document.addEventListener("click", onTap, { capture: true, passive: true });
-    ["resize", "popstate", "hashchange"].forEach(function (type) { window.addEventListener(type, viewChanged, { passive: true }); });
-    // capture: a table scrolled sideways scrolls an element, and element scrolls don't bubble
-    window.addEventListener("scroll", viewChanged, { passive: true, capture: true });
-  }
+  function viewChanged() { presentation?.viewChanged(); }
   /**
    * Share more than the address and scroll position: get() returns this page's own view state (JSON, small), apply(state,
    * {from, smooth}) shows a presenter's. {auto: false} leaves out the address and scroll. Returns {changed(), stop()}.
@@ -1159,16 +790,45 @@
     return { changed: viewChanged, stop: function () { custom.get = null; custom.apply = null; custom.auto = true; custom.locationFree = false; } };
   }
 
+  // Only sites with action forms load the HTML adapter. A site adding
+  // controls later can call forms(root) again without wiring a form twice.
+  const selector = "form[data-instafy-action]";
+  const mounted = new WeakMap();
+  let formAttempt = 0;
+  async function forms(root = document) {
+    const found = root.matches?.(selector) ? [root] : [...root.querySelectorAll(selector)];
+    const pending = found.filter(form => !mounted.has(form));
+    if (!pending.length) return;
+    const enabled = pending.filter(form => !form.inert);
+    for (const form of enabled) form.inert = true;
+    try {
+      // Browsers remember a failed module URL. Give an explicit retry a fresh URL.
+      const attempt = formAttempt;
+      const module = import(base + "forms.mjs" + (attempt ? "?retry=" + attempt : ""))
+        .catch(error => { formAttempt = attempt + 1; throw error; });
+      const [{ mount }] = await Promise.all([module, ready]);
+      for (const form of pending) {
+        if (mounted.has(form)) continue;
+        form.querySelector("[data-instafy-load-error]")?.remove();
+        mounted.set(form, mount(form, api, (name = form.dataset.instafyAction) => catalog?.find(def => def.name === name)));
+      }
+    } finally {
+      for (const form of enabled) form.inert = false;
+    }
+  }
+
   var api = {
-    version: "0.2.0",
+    version: "0.3.0",
     ready: ready,
     base: base,
     intent: intent,
+    forms: forms,
     cancel: cancel,
     on: on,
     records: function (ref) { return allRecords(ref); },
+    refresh: loadRecords,
     pending: function () { return Array.from(pending.keys()); },
-    pendingInfo: function (id) { var p = pending.get(id) || active.get(id); return p ? Object.assign({}, p, { cancelKey: undefined, timer: undefined }) : null; },
+    pendingInfo: function (id) { var p = pending.get(id) || active.get(id); return p ? Object.assign({}, p, { cancelKey: undefined, timer: undefined, onStatus: undefined }) : null; },
     /** Running intents of every viewer: [{id, name, ref, status, mine}]. */
     active: function () { return Array.from(active.values()).map(function (a) { return Object.assign({}, a); }); },
     isPending: isPending,
@@ -1198,11 +858,29 @@
       share: function (fn) { custom.get = typeof fn === "function" ? fn : null; viewChanged(); },
       onApply: function (fn) { custom.apply = typeof fn === "function" ? fn : null; },
       changed: function () { viewChanged(); },
-      get presenting() { return presenting; },
-      get following() { return following; }
+      get presenting() { return !!presentation?.presenting; },
+      get following() { return !!presentation?.following; }
     }
   };
   window.instafyBind = api;
+  if (document.querySelectorAll && document.addEventListener) {
+    // Never let an early submit put fields in the URL while the binder loads.
+    document.addEventListener("submit", event => {
+      if (event.target.matches?.(selector)) event.preventDefault();
+    }, true);
+    const setup = () => forms().catch(() => {
+      for (const form of document.querySelectorAll(selector)) {
+        if (mounted.has(form)) continue;
+        const status = document.createElement("output");
+        status.setAttribute("data-instafy-load-error", "");
+        status.setAttribute("role", "alert");
+        status.textContent = "Could not load this form. Reload to try again.";
+        form.append(status);
+      }
+    });
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", setup, { once: true });
+    else setup();
+  }
 
   fetch(base + "health", { cache: "no-store", headers: authHeaders(), credentials: "same-origin" })
     .then(function (r) { if (!r.ok) throw new Error("no binder"); return r.json(); })
@@ -1224,7 +902,7 @@
         syncAsks();
         hasToken = !health.token || cookieSet || !!health.viewer;
         finishReady({ connected: true, host: health.host, site: health.site, executors: health.executors, tokenRequired: !!health.token, hasToken: hasToken });
-        openEvents(token && !cookieSet ? token : "");
+        openEvents(token && !cookieSet ? token : "", health.lastEventId);
         return loadRecords();
       });
     })

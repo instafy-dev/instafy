@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { GitBranch, NavArrowRight, Refresh, Xmark } from "iconoir-react";
 import { Badge } from "../../../components/Badge";
 import { Button, IconButton } from "../../../components/Button";
@@ -12,6 +12,8 @@ import { DARK_DIVIDER_BORDER_CLASS } from "../../../theme/darkSurfaces";
 import { useConversations } from "../../../conversations/ConversationsProvider";
 import { useProject } from "../../../projects/useProject";
 import { useAuth } from "../../../providers/AuthProvider";
+import { useOptionalRuntimeState } from "../../../runtime/RuntimeStateProvider";
+import { runtimeEntryIsDispatchable } from "../../../runtime/utils/runtimeEntry";
 import { controllerClient, type WorkspaceGitHistoryEntry } from "../../../sdk/instafy";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
 import type { WorkspaceGitReviewSource } from "../../../workspace/gitReviewTypes";
@@ -19,8 +21,10 @@ import { useWorkspaceAvailability } from "../../../workspace/WorkspaceAvailabili
 import { refreshUnsavedWork } from "../../../workspace/unsavedWorkStore";
 import type { ActiveWorkspaceVersioning } from "../../../workspace/useActiveWorkspaceVersioning";
 import { DesktopChangesLine } from "./DesktopChangesLine";
+import { OBJECT_ID } from "./fileVersionHistory";
+import { followSavedRevision } from "./followSavedRevision";
 import { StudioConfirmDialog } from "../../../components/aria/StudioConfirmDialog";
-import { UnsavedWorkSection } from "./UnsavedWorkSection";
+import { UnsavedWorkSection, type FinishHistorySave } from "./UnsavedWorkSection";
 import { PROGRAMMATIC_FOCUS_CLASS, restoreLostFocus } from "./historyFocus";
 import {
   conflictedOnComputerCopy,
@@ -109,7 +113,7 @@ export function HistoryDrawer({
   /** The mode probe made when the drawer opened got no answer. */
   probeFailed?: boolean;
 }) {
-  const { projectCapabilitiesResolved, canWriteProject } = useProject();
+  const { activeProjectId, projectCapabilitiesResolved, canWriteProject } = useProject();
   const { user } = useAuth();
   const { issue: workspaceIssue, recoveryVersion, reportFailure } = useWorkspaceAvailability();
   const workspaceIssueRef = useRef(workspaceIssue);
@@ -126,6 +130,26 @@ export function HistoryDrawer({
   const statusTextId = useId();
   const drawerTitleId = useId();
 
+  // History has no turn to identify a machine. Only follow the saved
+  // revision when the space has one unambiguous serving folder.
+  const statuses = useOptionalRuntimeState()?.runtimeStatuses;
+  const serving = statuses?.filter(entry =>
+    !entry.isLocal && !entry.stopRequestedAt && runtimeEntryIsDispatchable(entry) &&
+    entry.origin?.status === "online" && entry.origin.originId?.trim(),
+  );
+  const machine = serving?.length === 1 ? serving[0] : null;
+  const runtimeId = machine?.runtimeId;
+  const folderId = machine?.origin?.originId?.trim();
+  // Keep the same target across health polls, but invalidate pending
+  // refreshes on a space, account, permission or machine lease change.
+  const liveFolder = useRef<{ runtimeId: string; originId: string } | null>(null);
+  useLayoutEffect(() => {
+    if (!ready || !canWrite || !user?.id || activeProjectId !== projectId || versioning.mode !== "stateless" ||
+        !runtimeId || !folderId || folderId === originId) return;
+    liveFolder.current = { runtimeId, originId: folderId };
+    return () => { liveFolder.current = null; };
+  }, [ready, canWrite, user?.id, activeProjectId, projectId, versioning.mode, runtimeId, folderId, originId, machine?.origin?.leaseId]);
+
   const [history, setHistory] = useState<HistoryListState>(EMPTY_HISTORY);
   const [loadingMore, setLoadingMore] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
@@ -139,6 +163,7 @@ export function HistoryDrawer({
   const [revertingCommit, setRevertingCommit] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [statusRefreshKey, setStatusRefreshKey] = useState(0);
+  const historyScopeRef = useRef(0);
   const historySeqRef = useRef(0);
   const lastHistoryLoadRef = useRef(0);
   const busyRetryRef = useRef<number | null>(null);
@@ -238,8 +263,9 @@ export function HistoryDrawer({
   const loadHistoryRef = useRef(loadHistory);
   loadHistoryRef.current = loadHistory;
 
-  // Opening (or a new project or origin): one load, no timer.
+  // Opening (or a new account, project or origin): one load, no timer.
   useEffect(() => {
+    historyScopeRef.current += 1;
     historySeqRef.current += 1;
     cancelBusyRetry();
     setHistory(EMPTY_HISTORY);
@@ -250,7 +276,7 @@ export function HistoryDrawer({
     }
     // The Desktop line checks its own count when it mounts.
     void loadHistoryRef.current();
-  }, [cancelBusyRetry, originId, projectId, ready, setNotice]);
+  }, [cancelBusyRetry, originId, projectId, ready, setNotice, user?.id]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -504,6 +530,7 @@ export function HistoryDrawer({
       openReview({
         kind: "savedVersion",
         commit: entry.commit,
+        firstParent: entry.firstParent ?? null,
         shortCommit: entry.shortCommit,
         title: parsed.summary,
         committedAt: entry.committedAt,
@@ -515,12 +542,50 @@ export function HistoryDrawer({
     [openReview, originId],
   );
 
+  // Capture the serving folder before any reads, writes or retries. A restore
+  // can come from an older machine, but only the current one serves the files.
+  const beginSave = useCallback((): FinishHistorySave => {
+    const scope = historyScopeRef.current;
+    const folder = liveFolder.current;
+    return async (result, message) => {
+      // The original space still gets its commit event if the drawer changed.
+      if (result !== "write_unconfirmed" && result.committed !== false) handleCommitted(result.rev ?? null);
+      if (!mountedRef.current || scope !== historyScopeRef.current) return;
+      setNotice(message);
+      setStatusRefreshKey((key) => key + 1);
+
+      if (result === "write_unconfirmed") {
+        // A restore may have saved a version and consumed its recovery entry.
+        // Recheck both lists without replaying it or guessing the new revision.
+        await Promise.all([
+          loadHistoryRef.current({ silent: true }),
+          refreshUnsavedWork({ projectId, originId, force: true }),
+        ]);
+        return;
+      }
+
+      // Follow the new saved version, never the recovery ref or the old commit.
+      if (!folder || folder !== liveFolder.current || !projectId || result.committed !== true ||
+          result.originId !== originId || !result.rev || !OBJECT_ID.test(result.rev)) return;
+      const noticeId = noticeSeqRef.current;
+      void followSavedRevision({ projectId, ...folder, saved: result.rev }).then(outcome => {
+        if (outcome === "current" || folder !== liveFolder.current || noticeSeqRef.current !== noticeId) return;
+        const detail = outcome === "blocked"
+          ? "The machine couldn’t update its files. Check for unsaved changes."
+          : "Couldn’t confirm the update on the running machine.";
+        setNotice({ tone: "warning", text: message.text + " " + detail });
+      });
+    };
+  }, [handleCommitted, originId, projectId, setNotice]);
+
   const runRevert = useCallback(
     async (entry: WorkspaceGitHistoryEntry) => {
       setPendingRevert(null);
       if (!canWrite || !ready || !projectId || !originId) {
         return;
       }
+      const scope = historyScopeRef.current;
+      const finishSave = beginSave();
       setRevertingCommit(entry.commit);
       setActionBusy(true);
       try {
@@ -541,14 +606,18 @@ export function HistoryDrawer({
             ...(conflicted.length > 0 ? [conflictedOnComputerCopy(conflicted)] : []),
             ...keptOnComputerCopy(report?.rejectedPaths ?? []),
           ];
-          setNotice({
+          await finishSave(result, {
             tone: leftOnComputer.length > 0 ? "warning" : result.committed === false ? "info" : "success",
             text: [revertSuccessCopy(result.committed), ...leftOnComputer].join(" "),
           });
-          if (result.committed !== false) {
-            handleCommitted(result.rev ?? null);
-          }
           return;
+        }
+        if (!mountedRef.current || scope !== historyScopeRef.current) return;
+        setStatusRefreshKey((key) => key + 1);
+        if (result?.code === "write_unconfirmed") {
+          // The undo may have landed. Refresh the list without announcing a
+          // commit or repeating the write, even if a read raced the undo.
+          void loadHistoryRef.current({ silent: true });
         }
         const copy = revertFailureCopy(result, originKind);
         const subject = entry.subject.trim() || parseSavedVersionSubject(entry.subject).summary;
@@ -566,10 +635,9 @@ export function HistoryDrawer({
       } finally {
         setRevertingCommit(null);
         setActionBusy(false);
-        setStatusRefreshKey((key) => key + 1);
       }
     },
-    [askAgent, canWrite, handleCommitted, originId, originKind, projectId, ready, setNotice],
+    [askAgent, beginSave, canWrite, originId, originKind, projectId, ready, setNotice],
   );
 
   const toggleExpanded = useCallback((commit: string) => {
@@ -637,7 +705,7 @@ export function HistoryDrawer({
 
       {/* Outside the scrolling list, so a result stays in view of the row
           (or the Show more button) that caused it. */}
-      <div role="status" aria-live="polite" data-testid="history-status" className="shrink-0 px-5">
+      <div role="status" aria-live="polite" data-testid="history-status" className="max-h-[50%] shrink-0 overflow-y-auto px-5">
         {notice && !(workspaceIssue && [HISTORY_PROBE_ERROR_COPY, HISTORY_MORE_ERROR_COPY].includes(notice.text)) ? (
           <div key={notice.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1.5">
             <Text
@@ -645,7 +713,7 @@ export function HistoryDrawer({
               id={statusTextId}
               variant="body"
               tone="inherit"
-              className={NOTICE_TONE_CLASS[notice.tone]}
+              className={`min-w-0 [overflow-wrap:anywhere] ${NOTICE_TONE_CLASS[notice.tone]}`}
             >
               {notice.text}
             </Text>
@@ -724,10 +792,7 @@ export function HistoryDrawer({
                 headRev={entries[0]?.commit ?? null}
                 onBusyChange={setActionBusy}
                 onNotice={setNotice}
-                onCommitted={(rev) => {
-                  handleCommitted(rev);
-                  setStatusRefreshKey((key) => key + 1);
-                }}
+                beginSave={beginSave}
                 onAskAgent={askAgent}
                 onOpenReview={openReview}
                 onReloadHistory={() => loadHistory({ silent: true })}

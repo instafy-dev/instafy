@@ -1,14 +1,29 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ platform: "ios", upsert: vi.fn(), remove: vi.fn(), register: vi.fn(), unregister: vi.fn(), request: vi.fn(), listeners: new Map<string, (value: unknown) => void>() }));
-vi.mock("@capacitor/core", () => ({ Capacitor: { isNativePlatform: () => true, getPlatform: () => mocks.platform } }));
+const mocks = vi.hoisted(() => ({ platform: "ios", debug: false, upsert: vi.fn(), remove: vi.fn(), register: vi.fn(), unregister: vi.fn(), request: vi.fn(), listeners: new Map<string, (value: unknown) => void>() }));
+vi.mock("@capacitor/core", () => ({ Capacitor: { isNativePlatform: () => true, getPlatform: () => mocks.platform, get DEBUG() { return mocks.debug; } } }));
 vi.mock("../../sdk/instafy", () => ({ controllerClient: { notifications: { upsertNativePushToken: mocks.upsert, removeNativePushToken: mocks.remove } } }));
 vi.mock("@capacitor/push-notifications", () => ({ PushNotifications: { addListener: vi.fn(async (name: string, callback: (value: unknown) => void) => { mocks.listeners.set(name, callback); return { remove: vi.fn() }; }), register: mocks.register, unregister: mocks.unregister, checkPermissions: async () => ({ receive: "granted" }), requestPermissions: mocks.request } }));
-import { ensureNativePushTokenRegistered, unregisterNativePushToken } from "../nativePushRegistration";
+import { ensureNativePushTokenRegistered, requestNativePushTokenRegistered, unregisterNativePushToken } from "../nativePushRegistration";
 import { notificationStorageKey, setNotificationSession } from "../notificationSession";
 const SESSION = { userId: "11111111-1111-4111-8111-111111111111", accessToken: "old-user-token" };
+async function beginRegistration() {
+  const count = mocks.register.mock.calls.length;
+  const pending = ensureNativePushTokenRegistered();
+  await vi.waitFor(() => expect(mocks.register).toHaveBeenCalledTimes(count + 1));
+  return { pending };
+}
 describe("native push registration", () => {
-  beforeEach(async () => { for (let index = 0; index < 20; index++) await Promise.resolve(); vi.clearAllMocks(); window.localStorage.clear(); mocks.platform = "ios"; mocks.upsert.mockResolvedValue({ success: true }); mocks.remove.mockResolvedValue({ success: true }); setNotificationSession(SESSION); });
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.localStorage.clear();
+    mocks.platform = "ios";
+    mocks.debug = false;
+    mocks.register.mockResolvedValue(undefined);
+    mocks.upsert.mockResolvedValue({ success: true });
+    mocks.remove.mockResolvedValue({ success: true });
+    setNotificationSession(SESSION);
+  });
   it("explicitly disables Android rather than accepting undeliverable tokens", async () => {
     mocks.platform = "android";
     expect(await ensureNativePushTokenRegistered()).toBe(false);
@@ -49,21 +64,81 @@ describe("native push registration", () => {
     expect(mocks.remove).toHaveBeenCalledWith({ token: "ios-token", platform: "ios", accessToken: SESSION.accessToken });
     expect(window.localStorage.getItem(key)).toBeNull();
   });
-  it("binds iOS registration to an account and rejects a callback after signout", async () => {
-    expect(await ensureNativePushTokenRegistered()).toBe(true);
+  it.each([[true, "sandbox"], [false, "production"]] as const)("uses the native Debug=%s entitlement for %s and accepts rotations until signout", async (debug, environment) => {
+    mocks.debug = debug;
+    const { pending } = await beginRegistration();
     mocks.listeners.get("registration")?.({ value: "ios-token" });
-    await Promise.resolve();
-    expect(mocks.upsert).toHaveBeenCalledWith(expect.objectContaining({ token: "ios-token", platform: "ios", accessToken: SESSION.accessToken }));
+    expect(await pending).toBe(true);
+    expect(mocks.upsert).toHaveBeenCalledWith({ token: "ios-token", platform: "ios", environment, accessToken: SESSION.accessToken });
     expect(window.localStorage.getItem(notificationStorageKey("instafy.notifications.native_push_token"))).toBe("ios-token");
+    mocks.listeners.get("registration")?.({ value: "rotated-token" });
+    await vi.waitFor(() => expect(mocks.upsert).toHaveBeenCalledTimes(2));
     setNotificationSession(null);
     mocks.listeners.get("registration")?.({ value: "late-token" });
-    expect(mocks.upsert).toHaveBeenCalledOnce();
+    await Promise.resolve();
+    expect(mocks.upsert).toHaveBeenCalledTimes(2);
+  });
+  it("shares one request and waits for controller acknowledgement before enabling the device", async () => {
+    let finish!: (result: { success: boolean }) => void;
+    mocks.upsert.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const { pending } = await beginRegistration();
+    const manual = requestNativePushTokenRegistered();
+    const done = vi.fn();
+    void manual.then(done);
+    mocks.listeners.get("registration")?.({ value: "ios-token" });
+    await vi.waitFor(() => expect(mocks.upsert).toHaveBeenCalledOnce());
+    expect(mocks.register).toHaveBeenCalledOnce();
+    expect(done).not.toHaveBeenCalled();
+    finish({ success: false });
+    expect(await pending).toBe(false);
+    expect(await manual).toBe(false);
+    expect(window.localStorage.getItem(notificationStorageKey("instafy.notifications.native_push_token"))).toBeNull();
+  });
+  it("fails on the native error event and ignores late callbacks", async () => {
+    const { pending } = await beginRegistration();
+    mocks.listeners.get("registrationError")?.({});
+    expect(await pending).toBe(false);
+    mocks.listeners.get("registration")?.({ value: "late-token" });
+    await Promise.resolve();
+    expect(mocks.upsert).not.toHaveBeenCalled();
+  });
+  it("cancels a pending permission check when the same account opts out", async () => {
+    const pending = requestNativePushTokenRegistered();
+    await unregisterNativePushToken();
+    expect(await pending).toBe(false);
+    expect(mocks.register).not.toHaveBeenCalled();
+  });
+  it("undoes a controller write that succeeds after this device opted out", async () => {
+    let finish!: (result: { success: boolean }) => void;
+    mocks.upsert.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const { pending } = await beginRegistration();
+    mocks.listeners.get("registration")?.({ value: "ios-token" });
+    await vi.waitFor(() => expect(mocks.upsert).toHaveBeenCalledOnce());
+    await unregisterNativePushToken();
+    expect(await pending).toBe(false);
+    finish({ success: true });
+    await vi.waitFor(() => expect(mocks.remove).toHaveBeenCalledWith({ token: "ios-token", platform: "ios", accessToken: SESSION.accessToken }));
+    expect(window.localStorage.getItem(notificationStorageKey("instafy.notifications.native_push_token"))).toBeNull();
+  });
+  it("times out without a callback and can retry", async () => {
+    vi.useFakeTimers();
+    try {
+      const { pending } = await beginRegistration();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await pending).toBe(false);
+      mocks.listeners.get("registration")?.({ value: "late-token" });
+      await Promise.resolve();
+      expect(mocks.upsert).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+    const { pending } = await beginRegistration();
+    mocks.listeners.get("registration")?.({ value: "fresh-token" });
+    expect(await pending).toBe(true);
   });
   it("does not attach a delayed old-account token callback to a newly signed-in account", async () => {
-    await ensureNativePushTokenRegistered();
+    const { pending } = await beginRegistration();
     setNotificationSession({ userId: "22222222-2222-4222-8222-222222222222", accessToken: "new-user-token" });
     mocks.listeners.get("registration")?.({ value: "old-account-token" });
-    await Promise.resolve();
+    expect(await pending).toBe(false);
     expect(mocks.upsert).not.toHaveBeenCalled();
   });
 
@@ -80,7 +155,7 @@ describe("native push registration", () => {
       writes.push(`remove:${accessToken}`); return { success: true };
     });
     const flush = async () => { for (let index = 0; index < 20; index++) await Promise.resolve(); };
-    await ensureNativePushTokenRegistered();
+    const { pending: registeringA } = await beginRegistration();
     mocks.listeners.get("registration")?.({ value: "same-device-token" });
     await flush();
     expect(finishA).toBeTypeOf("function");
@@ -88,11 +163,13 @@ describe("native push registration", () => {
     const removingA = unregisterNativePushToken(SESSION);
     await flush();
     expect(mocks.unregister).toHaveBeenCalledOnce();
-    await ensureNativePushTokenRegistered();
+    const { pending: registeringB } = await beginRegistration();
     mocks.listeners.get("registration")?.({ value: "same-device-token" });
     await flush();
     expect(mocks.upsert).toHaveBeenCalledTimes(1);
-    finishA?.(); await removingA; await flush();
+    finishA?.(); await removingA;
+    expect(await registeringA).toBe(false);
+    expect(await registeringB).toBe(true);
     expect(owner).toBe("new-user-token");
     expect(writes.at(-1)).toBe("upsert:new-user-token");
     expect(writes.indexOf("remove:old-user-token")).toBeLessThan(writes.indexOf("upsert:new-user-token"));

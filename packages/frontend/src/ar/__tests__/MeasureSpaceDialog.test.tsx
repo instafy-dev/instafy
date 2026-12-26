@@ -66,17 +66,68 @@ it("supports manual width without a camera and only adds the confirmed result", 
   expect(measure).not.toHaveBeenCalled();
 });
 
-it("asks on tap, labels camera estimates, and allows corrections", async () => {
+it("keeps a point-to-point distance out of the width until the user confirms the alignment", async () => {
   await open(true);
   expect(measure).not.toHaveBeenCalled();
+  // A 1 m opening measured with the second point 210 mm higher would give a 1002 mm cabinet.
+  vi.mocked(measure).mockResolvedValue(Math.hypot(1, 0.21));
+  await act(async () => button("Measure with camera")!.click());
+  expect(host.textContent).not.toContain("1002 mm");
+  expect(host.textContent).toContain("Point-to-point distance");
+  expect(host.textContent).toContain("≈ 1022 mm");
+  expect(host.textContent).toContain("same height and depth");
+  expect(host.textContent).toContain("diagonal");
+  expect(button("Add to draft")).toBeUndefined();
+  await act(async () => button("Enter width")!.click());
+  expect(host.querySelector("input")?.value).toBe("");
+  expect(button("Add to draft")?.disabled).toBe(true);
+  await enter(0, "1000");
+  await act(async () => button("Add to draft")!.click());
+  expect(use).toHaveBeenCalledExactlyOnceWith("Opening width 1000 mm. Allow 10 mm on each side for a finished outer width of 980 mm.");
+});
+
+it("confirms a camera distance separately from adding an estimated width to the draft", async () => {
+  await open(true);
   vi.mocked(measure).mockResolvedValue(1.002);
   await act(async () => button("Measure with camera")!.click());
+  await act(async () => button("Use as width")!.click());
   expect(host.textContent).toContain("≈ 982 mm");
+  expect(host.textContent).toContain("tape measure");
   expect(use).not.toHaveBeenCalled();
+  await act(async () => button("Add to draft")!.click());
+  expect(use).toHaveBeenCalledExactlyOnceWith("Estimated opening width 1002 mm. Allow 10 mm on each side for a finished outer width of 982 mm.");
+});
+
+it("requires a fresh decision on every retake and keeps the previous width and side gap when declined", async () => {
+  await open(true);
+  vi.mocked(measure).mockResolvedValueOnce(1.002).mockResolvedValueOnce(1.1);
+  await act(async () => button("Measure with camera")!.click());
+  await act(async () => button("Use as width")!.click());
   await enter(0, "1000");
   await enter(1, "6");
+  await act(async () => button("Measure again")!.click());
+  expect(host.textContent).toContain("≈ 1100 mm");
+  expect(button("Add to draft")).toBeUndefined();
+  await act(async () => button("Keep width")!.click());
+  expect(host.textContent).toContain("988 mm");
   await act(async () => button("Add to draft")!.click());
   expect(use).toHaveBeenCalledExactlyOnceWith("Opening width 1000 mm. Allow 6 mm on each side for a finished outer width of 988 mm.");
+});
+
+it("keeps a cancelled retake in review and falls back to the previous input on camera failure", async () => {
+  await open(true);
+  await enter(0, "1000");
+  vi.mocked(measure).mockResolvedValueOnce(1.022).mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("denied"));
+  await act(async () => button("Measure with camera")!.click());
+  await act(async () => button("Measure again")!.click());
+  expect(host.textContent).toContain("≈ 1022 mm");
+  expect(button("Add to draft")).toBeUndefined();
+  await act(async () => button("Measure again")!.click());
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("Enter the width");
+  expect(button("Use as width")).toBeUndefined();
+  expect(host.querySelector("input")?.value).toBe("1000");
+  expect(host.textContent).toContain("980 mm");
+  expect(use).not.toHaveBeenCalled();
 });
 
 it("keeps a measurement local until write access is available again", async () => {

@@ -1,7 +1,19 @@
 import { getNotificationSession } from "./notificationSession";
-import { buildNotificationClickUrl, UUID_PATTERN } from "./notificationContract";
+import { buildNotificationClickUrl, canonicalNotificationUrl, UUID_PATTERN } from "./notificationContract";
 export const NOTIFICATION_RECEIVED_EVENT = "instafy:notification-received";
 export const NOTIFICATION_NAVIGATE_EVENT = "instafy:notification-navigate";
+
+/** A foreground delivery or successful tap can arrive after a missed live
+ * event. Only the matching account's conversation needs to recheck its cards. */
+export function announceNotificationReceived(userId: string, url: unknown) {
+  const target = canonicalNotificationUrl(url);
+  const params = target ? new URL(target, "https://instafy.invalid").searchParams : null;
+  const projectId = params?.get("projectId");
+  const conversationId = params?.get("conversationControllerId");
+  window.dispatchEvent(new CustomEvent(NOTIFICATION_RECEIVED_EVENT, {
+    detail: projectId && conversationId ? { userId, projectId, conversationId } : null,
+  }));
+}
 
 function openPresentationDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {

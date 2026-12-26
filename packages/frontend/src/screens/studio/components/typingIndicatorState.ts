@@ -1,5 +1,19 @@
 import { shouldSuppressAgentEvaluationRunPresence } from "../../../conversations/groupParticipation";
-import { resolveRetryingStatusPresentation } from "../../../conversations/runFailurePresentation";
+import {
+  earlierTurnWaitingLine,
+  firstOwnTurnNotStarted,
+  nextWaitingTurn,
+  waitsForEarlierTurn,
+} from "../../../conversations/messageTurns";
+import {
+  newestTurnEngineStartingLine,
+  newestWaitingTurnEngine,
+  readControllerStampedTurnEngine,
+  resolveRetryingStatusPresentation,
+  type TurnEngineViewer,
+} from "../../../conversations/runFailurePresentation";
+import { isRunActivelyProgressing } from "../../../conversations/runLiveness";
+import type { ControllerRuntimeStatusEntry } from "../../../sdk/instafy";
 import type { ChatMessage } from "../types";
 import type { RunRecord } from "../../../types";
 import { extractRunIdFromMetadata } from "./chatAssistantIdentity";
@@ -7,6 +21,7 @@ import {
   extractAgentJobId,
   newestTurnMessages,
   readPendingHandBack,
+  readRowStop,
   readTurnJobIds,
   runMatchesThreadJobId,
 } from "./chatMessagePresentation";
@@ -30,21 +45,117 @@ export type TypingIndicatorState = { phase: TypingIndicatorPhase; label: string 
 
 export const COMPACTION_STATUS_LABEL = "Re-organizing my thoughts";
 
-/** Keep queued and approval-blocked lanes distinct from actual execution. */
+/**
+ * Keep queued and approval-blocked lanes distinct from actual execution. What
+ * the queued ones wait for (`waits`, resolveTypingTurnLines) follows their
+ * count. A start of the space's machine (`starting`, the waiting copy) takes
+ * the count's place, unless those lines speak for every queued turn: then none
+ * of them waits for that machine.
+ */
 export function resolveMultiAgentTypingStatus(
   agents: readonly { displayName: string; status: RunRecord["status"] }[],
+  { waits = [], starting = null }: {
+    waits?: readonly { displayName: string; line: string; turns: number }[];
+    starting?: { label: string; ariaLabel: string } | null;
+  } = {},
 ): { phase: TypingIndicatorPhase; label: string; ariaLabel: string } {
   const working = agents.filter(agent => agent.status === "in_progress");
   const queued = agents.filter(agent => agent.status === "queued");
   const approval = agents.filter(agent => agent.status === "awaiting_approval");
-  const groups = [[working, "working"], [queued, "queued"], [approval, "waiting for approval"]] as const;
+  const lines = waits.map(wait => wait.line);
+  const ariaLines = waits.map(wait => `${wait.displayName}: ${wait.line}`);
+  const spokenFor = waits.reduce((turns, wait) => turns + wait.turns, 0);
+  if (starting && (waits.length === 0 || spokenFor < queued.length)) {
+    return {
+      phase: "waiting",
+      label: [starting.label, ...lines].join(" · "),
+      // Its own spoken words name every agent, those with a line too.
+      ariaLabel: waits.length === 0 ? starting.ariaLabel : [starting.label, ...ariaLines].join("; "),
+    };
+  }
+  const groups = ([[working, "working"], [queued, "queued"], [approval, "waiting for approval"]] as const)
+    .filter(([entries]) => entries.length);
   return {
     phase: working.length ? "thinking" : "waiting",
-    label: groups.filter(([entries]) => entries.length).map(([entries, label]) => `${entries.length} ${label}`).join(" · "),
-    ariaLabel: groups.filter(([entries]) => entries.length).map(([entries, label]) =>
-      `${entries.map(agent => agent.displayName).join(", ")} ${entries.length === 1 ? "is" : "are"} ${label}`,
-    ).join("; "),
+    label: [...groups.map(([entries, label]) => `${entries.length} ${label}`), ...lines].join(" · "),
+    ariaLabel: [
+      ...groups.map(([entries, label]) =>
+        `${entries.map(agent => agent.displayName).join(", ")} ${entries.length === 1 ? "is" : "are"} ${label}`),
+      ...ariaLines,
+    ].join("; "),
   };
+}
+
+/** What one of the chat's turns says in the typing row before its first step. */
+export type TypingTurnLine = {
+  /** The turn's run; null until the page has it, while its prompt says what runs the turn. */
+  run: RunRecord | null;
+  line: string;
+  /** How many of the chat's queued turns the line speaks for: this one, and the others that wait as it does. */
+  turns: number;
+  /** While the turn waits for a computer: the turn engine whose note goes under the row, and the turn's person. */
+  waitingEngine: ReturnType<typeof newestWaitingTurnEngine>;
+};
+
+/**
+ * What the chat's turns say in the typing row before their first step: the
+ * earlier turn one waits for, whatever its AI (docs/Local-Engine-Turns.md
+ * 11.22), or, for a turn a turn engine runs, its wait for a computer and its
+ * start there (5.3, 5.7), worded for whoever views it. A turn no machine has
+ * taken yet has no row of its own, so nothing else says what it waits for.
+ *
+ * With one agent it is the chat's newest turn. While that one waits for turns
+ * its agent hasn't started either, it is the first of those: what that one
+ * waits for holds up both. With several, the row counts every turn
+ * (resolveMultiAgentTypingStatus) and at most two queued ones add their line.
+ * A turn at work is only counted: its start, on one computer, would seem to
+ * speak for every agent.
+ * - A turn that waits for a computer, by its own run's stamp. Each names its
+ *   own person's computer, so one of them is worded: the viewer's own first,
+ *   which they can do something for, then the newest.
+ * - The next turn to start behind an earlier one, unless a turn is queued for
+ *   any other reason, which this line would seem to give as well.
+ */
+export function resolveTypingTurnLines({ activeRuns, conversationMessages, runs, runtimes, severalAgents, viewer }: {
+  /** The turns the row speaks for ({@link countsInTypingRow}), newest first. */
+  activeRuns: readonly RunRecord[];
+  conversationMessages: readonly ChatMessage[];
+  /** Every run the page has, which tells whether an earlier turn has ended. */
+  runs: Readonly<Record<string, RunRecord>> | null | undefined;
+  runtimes: readonly ControllerRuntimeStatusEntry[];
+  /** The row speaks for more than one agent (resolveTypingAgentLanes). */
+  severalAgents: boolean;
+  viewer: TurnEngineViewer;
+}): TypingTurnLine[] {
+  const waitingEngineOf = (run: RunRecord | null) => newestWaitingTurnEngine({ conversationMessages, run, viewer });
+  const linesOf = (run: RunRecord | null, turns = 1): TypingTurnLine[] => {
+    const earlierTurn = earlierTurnWaitingLine(run, runs);
+    if (earlierTurn) {
+      // Whatever runs it, it needs no computer until that turn has ended.
+      return [{ run, line: earlierTurn, turns, waitingEngine: null }];
+    }
+    const line = newestTurnEngineStartingLine({ conversationMessages, run, viewer, runtimes });
+    return line ? [{ run, line, turns, waitingEngine: waitingEngineOf(run) }] : [];
+  };
+  if (!severalAgents) {
+    const newest = activeRuns[0] ?? null;
+    return linesOf(firstOwnTurnNotStarted(newest, runs) ?? newest);
+  }
+  // The newest first. A message queues its turns at one moment, so between
+  // those their ids decide: a refresh, which can list them in another order,
+  // never changes which one is worded.
+  const queuedAtMs = (run: RunRecord) => Date.parse(run.createdAt ?? "") || 0;
+  const queued = activeRuns
+    .filter((run) => run.status === "queued")
+    .sort((left, right) => queuedAtMs(right) - queuedAtMs(left) || left.id.localeCompare(right.id));
+  const behind = queued.filter((run) => waitsForEarlierTurn(run, runs));
+  const forComputer = queued.filter((run) => !behind.includes(run) && waitingEngineOf(run) !== null);
+  const own = forComputer.find((run) => waitingEngineOf(run)?.owner?.isViewer);
+  const next = forComputer.length + behind.length === queued.length ? nextWaitingTurn(behind) : null;
+  return [
+    ...(forComputer.length > 0 ? linesOf(own ?? forComputer[0]!, forComputer.length) : []),
+    ...(next ? linesOf(next, behind.length) : []),
+  ];
 }
 
 /**
@@ -179,14 +290,50 @@ function readJobThreadRunPhase(row: ChatMessage, threadMessages: ChatMessage[]) 
 }
 
 /**
- * The runs the typing row speaks for: the same set isAssistantTyping counts,
- * which leaves out a silent skill-mode evaluation until it says something.
- * Counted here, such a run kept a reply from covering its own turn.
+ * The runs the typing row speaks for: as isAssistantTyping does, they leave
+ * out a silent skill-mode evaluation until it says something. Counted here,
+ * such a run kept a reply from covering its own turn.
  */
 function resolveTypingRuns(activeRuns: readonly RunRecord[], messages: readonly ChatMessage[]): RunRecord[] {
   return activeRuns.filter(
     (run) => !shouldSuppressAgentEvaluationRunPresence({ runId: run.id, runMetadata: run.metadata, messages }),
   );
+}
+
+/**
+ * Whether the typing row counts one of its chat's turns: any that is live
+ * (runLiveness), and one that waits for its person's computer, however long
+ * that takes. A plan's limit or a computer that is off can hold such a turn for
+ * hours, nothing gives it up (docs/Local-Engine-Turns.md 11.7), and it has no
+ * row of its own to say so. Never a silent evaluation, until it speaks.
+ */
+export function countsInTypingRow(
+  run: RunRecord,
+  { messages, runs, nowMs = Date.now() }: {
+    messages: readonly ChatMessage[];
+    /** Every run the page has, which tells whether an earlier turn has ended. */
+    runs: Readonly<Record<string, RunRecord>> | null | undefined;
+    nowMs?: number;
+  },
+): boolean {
+  if (shouldSuppressAgentEvaluationRunPresence({ runId: run.id, runMetadata: run.metadata, messages })) {
+    return false;
+  }
+  const waitsForComputer = run.status === "queued" && readControllerStampedTurnEngine(run.metadata) !== null;
+  return waitsForComputer || isRunActivelyProgressing(run, nowMs, runs);
+}
+
+/**
+ * Whether the typing row speaks for a turn that only it still counts
+ * ({@link countsInTypingRow}): one queued for over five minutes that waits for
+ * a computer or for an earlier turn, or waited for that turn until under five
+ * minutes ago (runLiveness, docs/Local-Engine-Turns.md 11.22). `rowRuns` are
+ * the row's, and `liveRuns` the chat's that count for everything that waits
+ * for a running reply. The row shows for such a turn with nothing else of the
+ * chat running, and holds up none of that.
+ */
+export function hasTypingRowOnlyTurn(rowRuns: readonly RunRecord[], liveRuns: readonly RunRecord[]): boolean {
+  return rowRuns.some((run) => !liveRuns.includes(run));
 }
 
 /**
@@ -199,12 +346,16 @@ function isRoutedBrowserCard(message: ChatMessage): boolean {
 }
 
 /**
- * The job and run ids of the reply that ended a turn, when the newest row is
- * one: a job thread that already holds its reply, a plain reply (a turn with
- * no tool use posts no thread), or a routed card, the whole of its routing
- * turn. Null for anything else.
+ * The job and run ids of the turn that is over, when the newest row is its
+ * end: a job thread that already holds its reply, a plain reply (a turn with
+ * no tool use posts no thread), a routed card, the whole of its routing
+ * turn, or a Stop, with every turn it ended. Null for anything else.
  */
 function resolveTurnOutcomeIds(latestDisplayedMessage: ChatMessage): string[] | null {
+  const stop = readRowStop(latestDisplayedMessage);
+  if (stop) {
+    return [...stop.jobIds, ...stop.runIds];
+  }
   if (isJobThreadRow(latestDisplayedMessage)) {
     const threadMessages = readJobThreadMessages(latestDisplayedMessage);
     if (threadMessages.length === 0 || readJobThreadRunPhase(latestDisplayedMessage, threadMessages) !== "completed") {
@@ -222,6 +373,25 @@ function resolveTurnOutcomeIds(latestDisplayedMessage: ChatMessage): string[] | 
 
 function outcomeNamesRun(outcomeIds: readonly string[], run: RunRecord): boolean {
   return outcomeIds.some((id) => runMatchesThreadJobId(run, id));
+}
+
+/**
+ * Whether a turn's row with no last word shows one of the turns the typing row
+ * speaks for, or there is none to tell by yet. Its turn may be over without a
+ * word ("Status unavailable"), or have run for so long that the chat no longer
+ * counts it (runLiveness), and then says nothing of theirs.
+ */
+function rowShowsTypingRun(row: ChatMessage, threadMessages: ChatMessage[], typingRuns: readonly RunRecord[]): boolean {
+  // A thread's row is always the chat's last. The turn of the chat itself may
+  // have its row above it, and would get a second line under the thread's.
+  if (typingRuns.length === 0 || typeof row.metadata?.threadLocalId === "string") {
+    return true;
+  }
+  const ids = [
+    extractAgentJobId(row),
+    ...newestTurnMessages(threadMessages, readTurnJobIds(row)).map((message) => extractRunIdFromMetadata(message.metadata)),
+  ].filter((id): id is string => Boolean(id));
+  return typingRuns.some((run) => outcomeNamesRun(ids, run));
 }
 
 /**
@@ -248,10 +418,13 @@ function isRoutedCardStandingIn(card: ChatMessage, messages: readonly ChatMessag
  *   the turn shows something, or until the building turn it handed the
  *   message to does (routedBrowserFold.ts), and covers the typing row as that
  *   turn's own row then does, whatever else runs; a "Starting…" under it was
- *   a second Octo for the same turn.
+ *   a second Octo for the same turn. A turn that was stopped, or went quiet
+ *   without a last word, runs no more: what goes on beside it, or what Retry
+ *   started, has only the typing row to say so.
  * - `answered`: the row is the turn's reply (inside its job thread, a plain
- *   reply when the turn used no tools, or a routed card), and every run still
- *   marked active is that turn's own run, whose record has not caught up yet.
+ *   reply when the turn used no tools, or a routed card) or its Stop, and
+ *   every run still marked active is that turn's own run, whose record has not
+ *   caught up yet.
  *   A typing row here would say "Thinking…" (or the turn's last reasoning
  *   title) under the finished answer, and then drop out seconds later.
  * - `none`: anything else, including a different run starting after the reply.
@@ -269,7 +442,8 @@ export function resolveJobThreadTypingCoverage(
   if (!latestDisplayedMessage) {
     return "none";
   }
-  if (isJobThreadRow(latestDisplayedMessage)) {
+  const typingRuns = resolveTypingRuns(activeRuns, messages);
+  if (isJobThreadRow(latestDisplayedMessage) && !readRowStop(latestDisplayedMessage)) {
     if (isAutomaticRetryPending(latestDisplayedMessage) || readPendingHandBack(latestDisplayedMessage)) {
       return "live";
     }
@@ -278,21 +452,20 @@ export function resolveJobThreadTypingCoverage(
       return "none";
     }
     if (readJobThreadRunPhase(latestDisplayedMessage, threadMessages) !== "completed") {
-      return "live";
+      return rowShowsTypingRun(latestDisplayedMessage, threadMessages, typingRuns) ? "live" : "none";
     }
   }
   if (isRoutedCardStandingIn(latestDisplayedMessage, messages)) {
     return "live";
   }
   const outcomeIds = resolveTurnOutcomeIds(latestDisplayedMessage);
-  const typingRuns = resolveTypingRuns(activeRuns, messages);
   return outcomeIds && typingRuns.length > 0 && typingRuns.every((run) => outcomeNamesRun(outcomeIds, run))
     ? "answered"
     : "none";
 }
 
 /**
- * Whether the newest row is the reply of a run the typing row speaks for. The
+ * Whether the newest row is the end of a run the typing row speaks for. The
  * typing row's hidden spacer holds the place of a reply still on its way; when
  * the row it is anchored to is that reply already, the spacer only shifts the
  * chat twice (in, then out after twelve seconds) under a finished answer.

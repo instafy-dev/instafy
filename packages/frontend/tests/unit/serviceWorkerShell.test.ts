@@ -5,11 +5,14 @@ import { describe, expect, it } from "vitest";
 const SHELL = '<!doctype html><html><body><div id="root"></div></body></html>';
 const ABUSE = readFileSync(new URL("../../public/abuse.html", import.meta.url), "utf8");
 
-// Runs public/sw.js with a fake network and cache, then sends it one page load.
-async function navigate(path: string, body: string, contentType: string) {
+// Runs public/sw.js with a fake network and cache, then sends it one page load, or a request of another mode.
+async function navigate(path: string, body: string, contentType: string, { mode = "navigate", storageFull = false } = {}) {
   const stored = new Map<string, string>([["/index.html", SHELL.replace("<body>", "<body>old")]]);
   const cache = {
-    put: async (key: string, response: Response) => void stored.set(key, await response.text()),
+    put: async (key: string, response: Response) => {
+      if (storageFull) throw new DOMException("No room left", "QuotaExceededError");
+      stored.set(key, await response.text());
+    },
     match: async (key: string) => (stored.has(key) ? new Response(stored.get(key)) : undefined),
   };
   const listeners = new Map<string, (event: unknown) => void>();
@@ -27,7 +30,7 @@ async function navigate(path: string, body: string, contentType: string) {
   vm.runInContext(readFileSync(new URL("../../public/sw.js", import.meta.url), "utf8"), context);
   let reply: Promise<Response> | undefined;
   listeners.get("fetch")?.({
-    request: { url: `https://studio.example.test${path}`, mode: "navigate", method: "GET" },
+    request: { url: `https://studio.example.test${path}`, mode, method: "GET" },
     respondWith: (response: Promise<Response>) => {
       reply = response;
     },
@@ -52,5 +55,12 @@ describe("service worker offline shell", () => {
       expect(served, path).toBe(body);
       expect(shell, path).toContain("<body>old");
     }
+  });
+
+  it("serves what the browser has no room to keep", async () => {
+    const page = await navigate("/studio", SHELL, "text/html; charset=utf-8", { storageFull: true });
+    expect(page.served).toBe(SHELL);
+    const file = await navigate("/assets/monacoEditor-abc.js", "the editor", "text/javascript", { mode: "cors", storageFull: true });
+    expect(file.served).toBe("the editor");
   });
 });

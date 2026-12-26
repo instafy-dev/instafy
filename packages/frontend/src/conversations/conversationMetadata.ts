@@ -67,6 +67,20 @@ export function isToolRootThread(conversation: {
   return Boolean(conversation.toolSource) && !conversation.parentConversationId;
 }
 
+/**
+ * An ordinary chat, one that a person opens and writes in. An automation's
+ * thread, an agent's and a tool's own work are made for something else: none
+ * of them is ever the blank chat this page still has to tell the controller
+ * of, or the chat to land in when the page has no other.
+ */
+export function isOrdinaryRootChat(chat: {
+  threadKind?: string | null;
+  parentConversationId?: string | null;
+  metadata?: Record<string, unknown> | null;
+}): boolean {
+  return !chat.threadKind?.trim() && !chat.parentConversationId && toolSourceOf(chat.metadata) === null;
+}
+
 export function extractConversationTitleFromMetadata(
   metadata: Record<string, unknown> | null | undefined,
 ): string | null {
@@ -199,6 +213,23 @@ export function extractConversationLocalIdFromMessageMetadata(
   }
   const trimmed = raw.trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * The automation's thread that a message belongs to, as the message a schedule
+ * sends there describes it: a page can hear of the thread from it first.
+ */
+export function extractAutomationThreadFromMessageMetadata(
+  metadata: Record<string, unknown> | null | undefined,
+): { title: string | null; visibility: ConversationVisibility } | null {
+  const thread = metadata?.conversation_metadata;
+  if (!isRecord(thread) || typeof thread.automationId !== "string") {
+    return null;
+  }
+  return {
+    title: extractConversationTitleFromMetadata(thread),
+    visibility: resolveConversationVisibility(null, thread),
+  };
 }
 
 export function getConversationLifecycleMetadataKey(userId: string): string {

@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ConversationState } from "../conversations/conversationState";
+import { hasVisibleAssistantMessageForRun, readGroupParticipationAgentEvaluation } from "../conversations/groupParticipation";
+import { waitsForEarlierTurn } from "../conversations/messageTurns";
+import { isRunActivelyProgressing } from "../conversations/runLiveness";
+import type { RunRecord } from "../types";
 import type { ProjectListItem } from "../projects/useProjects";
 import type { WorkspaceTabState } from "./workspaceTabFactories";
 
@@ -16,6 +20,8 @@ export type OrganizationChatReference = {
 };
 export type OrganizationChatTab = OrganizationChatReference & {
   spaceName: string;
+  dirty?: boolean;
+  running?: boolean;
   /** A browser prompt of the person's waits in this chat (never kept). */
   attention?: boolean;
 };
@@ -49,7 +55,7 @@ function read(userId: string | null): State {
 }
 
 /** Navigation references only. Chat content, drafts and resource views retain their existing owners. */
-export function useOrganizationChatTabs({ userId, orgKey, projects, projectId, ready, tabs, conversations, activeTab }: {
+export function useOrganizationChatTabs({ userId, orgKey, projects, projectId, ready, tabs, conversations, runs, activeTab }: {
   userId: string | null;
   orgKey: string;
   projects: readonly Pick<ProjectListItem, "id" | "name" | "orgId">[];
@@ -57,15 +63,17 @@ export function useOrganizationChatTabs({ userId, orgKey, projects, projectId, r
   ready: boolean;
   tabs: readonly WorkspaceTabState[];
   conversations: readonly ConversationState[];
+  runs?: Readonly<Record<string, RunRecord>> | null;
   activeTab: WorkspaceTabState | null;
 }) {
   const [snapshot, setSnapshot] = useState(() => ({ userId, state: read(userId) }));
   // Account changes must never paint the preceding user's labels, even for one render.
   const state = useMemo(() => snapshot.userId === userId ? snapshot.state : read(userId), [snapshot, userId]);
   const project = projects.find(item => item.id === projectId);
+  const known = useMemo(() => new Map(conversations.filter(chat => chat.lifecycleStatus !== "deleted")
+    .map(chat => [chat.localId, chat])), [conversations]);
   const nextProject = useMemo(() => {
     if (!userId || !ready || !project || !projectId) return null;
-    const known = new Map(conversations.filter(chat => chat.lifecycleStatus !== "deleted").map(chat => [chat.localId, chat]));
     const previous = new Map((state[projectId] ?? []).map(tab => [tab.conversationId, tab]));
     return tabs.flatMap(tab => {
       if (tab.kind !== "conversation") return [];
@@ -79,7 +87,7 @@ export function useOrganizationChatTabs({ userId, orgKey, projects, projectId, r
         conversationId: chat.localId, controllerId: chat.controllerId ?? undefined, title: chat.title,
         preview: tab.preview === true, viewTabId, badge: tab.badge }];
     });
-  }, [activeTab, conversations, project, projectId, ready, state, tabs, userId]);
+  }, [activeTab, known, project, projectId, ready, state, tabs, userId]);
   const currentState = useMemo(() => nextProject && projectId ? { ...state, [projectId]: nextProject } : state, [nextProject, projectId, state]);
   useEffect(() => {
     if (snapshot.userId === userId && JSON.stringify(snapshot.state) === JSON.stringify(currentState)) return;
@@ -96,9 +104,24 @@ export function useOrganizationChatTabs({ userId, orgKey, projects, projectId, r
   const visible = useMemo(() => {
     const space = projects.find(item => item.id === projectId && (item.orgId ?? "personal") === orgKey);
     if (!space || !projectId) return [];
+    const now = Date.now();
+    // A turn behind another is shown by that one, and counts for itself once that one ended.
+    const live = Object.values(runs ?? {}).filter(run => (!run.projectId || run.projectId === projectId) &&
+      run.runType === "prompt" && run.status !== "awaiting_approval" &&
+      !waitsForEarlierTurn(run, runs) && isRunActivelyProgressing(run, now, runs));
+    // As in the chat itself, an agent that may stay silent shows no sign until it speaks, nor
+    // does a run whose metadata, which would say so, has not arrived.
+    const replying = (chat: ConversationState) => live.some(run => run.conversationId === chat.controllerId &&
+      (hasVisibleAssistantMessageForRun(chat.messages, run.id) ||
+        (Boolean(run.metadata) && !readGroupParticipationAgentEvaluation(run.metadata))));
     return (currentState[projectId] ?? [])
       .filter(tab => tab.orgKey === orgKey)
-      .map(tab => ({ ...tab, spaceName: space.name }));
-  }, [currentState, orgKey, projectId, projects]);
+      .map(tab => {
+        // Keep draft status out of saved references and scope it to the loaded space.
+        const chat = ready ? known.get(tab.conversationId) : undefined;
+        return { ...tab, spaceName: space.name, running: Boolean(chat?.controllerId && replying(chat)),
+          dirty: Boolean(chat?.draft.trim() || chat?.nextDraft?.trim()) };
+      });
+  }, [currentState, known, orgKey, projectId, projects, ready, runs]);
   return { tabs: visible };
 }

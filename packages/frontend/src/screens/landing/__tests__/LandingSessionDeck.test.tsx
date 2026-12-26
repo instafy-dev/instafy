@@ -507,8 +507,6 @@ describe("landing workspace example", () => {
     expect(deck().querySelectorAll(".instafy-status-sweep")).toHaveLength(0);
     expect(deck().querySelectorAll(".animate-pulse")).toHaveLength(0);
     expect(deck().querySelectorAll(".animate-spin")).toHaveLength(0);
-    expect(deck().querySelectorAll(".instafy-compact-event-pill")).toHaveLength(0);
-    expect(deck().querySelectorAll(".instafy-compact-event-pill-live")).toHaveLength(0);
     expect(deck().querySelectorAll("animate, animateTransform")).toHaveLength(0);
     expect(deck().querySelector('[data-testid="landing-kim-typing"]')).toBeNull();
     expect(typedPrompt()).toBe("");
@@ -557,7 +555,6 @@ describe("landing workspace example", () => {
     expect(deck().dataset.beat).toBe("done");
     expect(activeMarks()).toHaveLength(0);
     expect(deck().querySelectorAll(".instafy-status-sweep")).toHaveLength(0);
-    expect(deck().querySelectorAll(".instafy-compact-event-pill-live")).toHaveLength(0);
     expect(deck().querySelector('[data-testid="landing-summary"]')?.getAttribute("data-beat-visible")).toBe("true");
 
     // The summary names the review file by reference; the file itself lands

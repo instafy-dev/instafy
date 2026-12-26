@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ControllerAgentProfile } from "@instafy/sdk/agents";
-import { agentRoutes, firstRouteWarning, routeWarning } from "../agentRoute";
+import { agentRoutes, attachmentRefusal, firstRouteWarning, routeWarning } from "../agentRoute";
 
 vi.mock("../../../../features/turnEngineRegistry", () => ({
   turnEngineAgentAiOf: (id: string) => id === "local" ? { engineId: id, agentAi: { label: "Local" } } : null,
@@ -71,6 +71,21 @@ describe("private composer preview", () => {
     });
     expect(routes(true).get("review")).toMatchObject({ blocked: true, issue: "attachments" });
     expect(routeWarning([...routes(true).values()], now)).not.toContain("Work");
+  });
+  it("says which agents can't take an attachment, and why, only while the message carries one", () => {
+    const choice = { backup: { claudeCodeLoginId: "login" }, blocked: false, checkAt: resetsAt };
+    const onlyEngineBackup = { ...builder, handle: "limited", routeHint: { reason: "limited" as const, text: choice, attachments: choice } };
+    const refusal = (hasAttachments: boolean, handles: string[]) => attachmentRefusal(agentRoutes(
+      [builder, reviewer, onlyEngineBackup], [personal], personal, owner, now, { hasAttachments },
+    ), handles);
+    const onLocal = "@review runs on Local, which can’t take attachments yet. Remove it or change AI.";
+    expect(refusal(true, ["review"])).toBe(onLocal);
+    expect(refusal(true, ["build", "review"])).toBe(onLocal);
+    // Its own AI could take it: only the backup it would use now can't.
+    expect(refusal(true, ["limited"])).toBe("@limited can’t use this attachment here. Remove it or change AI.");
+    expect(refusal(true, ["build"])).toBeNull();
+    expect(refusal(true, ["someone-new"])).toBeNull();
+    expect(refusal(false, ["review", "limited"])).toBeNull();
   });
   it("does not claim the primary can accept a turn without its login", () => {
     const choice = { backup: { credentialId: personal.id }, blocked: false, checkAt: null };

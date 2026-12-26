@@ -52,6 +52,7 @@ vi.mock("../useConversationAutoTitle", () => ({ useConversationAutoTitle: () => 
 }) }));
 
 import { ChatAttachmentUploadError } from "../../lib/chatAttachments";
+import { ControllerApiError } from "../../services/runtimeController/core";
 import { useConversationSubmitFlow } from "../useConversationSubmitFlow";
 
 const PROJECT_ID = "11111111-2222-4333-8444-555555555555";
@@ -66,7 +67,7 @@ describe("chat attachments through the real submit flow", () => {
   let root: Root;
   let container: HTMLDivElement;
   let flow: Flow;
-  let args: Pick<FlowArgs, "appendMessages" | "showStatus" | "setConversationControllerId">;
+  let args: Pick<FlowArgs, "appendMessages" | "showStatus" | "setConversationControllerId" | "removeUnsentMessage">;
 
   async function render(conversation: ConversationState) {
     function Harness() {
@@ -75,7 +76,7 @@ describe("chat attachments through the real submit flow", () => {
         currentUserId: "user-1", preferredRuntimeId: null, runtimeStatuses: [], effectiveRuntimeId: null,
         effectiveRuntimeSource: "auto", createConversation: vi.fn(), selectConversation: vi.fn(),
         markConversationRead: vi.fn(), setConversationDraft: vi.fn(),
-        setConversationTitle: vi.fn(), setConversationGoal: vi.fn(), removeUnsentMessage: vi.fn(),
+        setConversationTitle: vi.fn(), setConversationGoal: vi.fn(),
         updateMessage: vi.fn(), linkRunToConversation: vi.fn(), ...args,
       });
       return null;
@@ -108,7 +109,7 @@ describe("chat attachments through the real submit flow", () => {
     mocks.remove.mockReset().mockResolvedValue({ data: [], error: null });
     mocks.recordMessage.mockReset();
     mocks.resolveParticipation.mockReset().mockResolvedValue("unsupported");
-    args = { appendMessages: vi.fn(), showStatus: vi.fn(), setConversationControllerId: vi.fn() };
+    args = { removeUnsentMessage: vi.fn(), appendMessages: vi.fn(), showStatus: vi.fn(), setConversationControllerId: vi.fn() };
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
   });
@@ -151,6 +152,19 @@ describe("chat attachments through the real submit flow", () => {
     expect(mocks.applyChanges).not.toHaveBeenCalled();
   });
 
+  it.each(["What do you see?", "Look at this!"])("sends a picture and %j to the agent, not to a camera", async (words) => {
+    await render(createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID }));
+    await act(async () => {
+      await flow.handleSubmit("conversation-local", words, sendOptions({ imageFiles: [image()] }));
+    });
+
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(1);
+    expect(mocks.sendMessage.mock.calls[0][0].metadata).toHaveProperty("attachments");
+    // A camera's reply is only recorded in the chat.
+    expect(mocks.recordMessage).not.toHaveBeenCalled();
+    expect(appendedMessages().map((message) => message.content)).toEqual([words]);
+  });
+
   it.each(["/learn", "/LEARN:collect 6", "/learn apply: 5", "/learn 3"])(
     "sends %s once in the chat that owns its history and attachment",
     async (command) => {
@@ -189,6 +203,14 @@ describe("chat attachments through the real submit flow", () => {
     expect(metadata).not.toHaveProperty("git");
     expect(JSON.stringify(metadata)).not.toContain("autoSyncAfterApply");
     expect(window.localStorage.getItem("instafy.git.autoSyncAfterApply")).toBeNull();
+  });
+
+  it("sends a message that waited on this device under its own id at each try", async () => {
+    await render(createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID }));
+    const attempt = () => act(() => flow.handleSubmit("conversation-local", "Pack the tent", sendOptions({ clientMessageId: "waited-1" })));
+    await attempt();
+    await attempt();
+    expect(mocks.sendMessage.mock.calls.map(([sent]) => sent.metadata.clientMessageId)).toEqual(["waited-1", "waited-1"]);
   });
 
   it("uploads into an existing chat's folder without creating another chat", async () => {
@@ -259,6 +281,188 @@ describe("chat attachments through the real submit flow", () => {
     });
     expect(onAttachmentsStored).toHaveBeenCalledTimes(1);
     expect(mocks.calls.slice(-2)).toEqual(["stored", "send"]);
+  });
+
+  it("leaves an image staged if the sender leaves before a human-only message is recorded", async () => {
+    const conversation = createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID });
+    conversation.assistantEnabled = false;
+    conversation.extraAgentHandles = [];
+    await render(conversation);
+    mocks.recordMessage.mockImplementationOnce(async params => {
+      params.onNotStored?.();
+      return null;
+    });
+    const onDispatchFailed = vi.fn();
+    await act(async () => {
+      await flow.handleSubmit("conversation-local", "Hi", { clientMessageId: "image", imageFiles: [image()], onDispatchFailed });
+    });
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+    expect(onDispatchFailed).toHaveBeenCalledOnce();
+    expect(args.removeUnsentMessage).toHaveBeenCalledExactlyOnceWith("conversation-local", "image");
+    expect(mocks.remove).toHaveBeenCalledExactlyOnceWith([mocks.upload.mock.calls[0][0]]);
+  });
+
+  it("keeps a human-only waiting message when the sender leaves before recording it", async () => {
+    const conversation = createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID });
+    conversation.assistantEnabled = false;
+    conversation.extraAgentHandles = [];
+    await render(conversation);
+    mocks.recordMessage.mockImplementationOnce(async params => {
+      params.onNotStored?.();
+      return null;
+    });
+    const onWaitingMessageNotSent = vi.fn();
+    await act(async () => {
+      await flow.handleSubmit("conversation-local", "Hi", { clientMessageId: "waited-1", onWaitingMessageNotSent });
+    });
+    expect(mocks.recordMessage).toHaveBeenCalledWith(expect.objectContaining({ expectedUserId: "user-1" }));
+    expect(onWaitingMessageNotSent).toHaveBeenCalledExactlyOnceWith("not-sent");
+    expect(args.removeUnsentMessage).toHaveBeenCalledExactlyOnceWith("conversation-local", "waited-1");
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps the original queue entry if the sender leaves before dispatch", async () => {
+    await render(createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID }));
+    mocks.sendMessage.mockResolvedValueOnce(null);
+    const onWaitingMessageNotSent = vi.fn();
+    await act(async () => {
+      await flow.handleSubmit("conversation-local", "Move it", sendOptions({ clientMessageId: "waited-1", onWaitingMessageNotSent }));
+    });
+    expect(mocks.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ expectedUserId: "user-1" }));
+    expect(onWaitingMessageNotSent).toHaveBeenCalledExactlyOnceWith("not-sent");
+    expect(args.removeUnsentMessage).toHaveBeenCalledExactlyOnceWith("conversation-local", "waited-1");
+    expect(appendedMessages().filter(row => row.role === "assistant")).toHaveLength(0);
+  });
+
+  it("returns a confirmed allowance refusal to the queue without a second copy in the draft or transcript", async () => {
+    await render(createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID }));
+    mocks.sendMessage.mockRejectedValue(new ControllerApiError({
+      status: 400, code: null, details: null,
+      message: "Connect your own AI to continue. You have used all 20 Instafy AI prompts available today.",
+    }));
+    const onWaitingMessageNotSent = vi.fn();
+    await act(async () => {
+      await flow.handleSubmit("conversation-local", "Move it", sendOptions({ clientMessageId: "waited-1", onWaitingMessageNotSent }));
+    });
+    expect(onWaitingMessageNotSent).toHaveBeenCalledExactlyOnceWith("allowance");
+    expect(args.removeUnsentMessage).toHaveBeenCalledExactlyOnceWith("conversation-local", "waited-1");
+    expect(appendedMessages().filter(row => row.role === "assistant")).toHaveLength(0);
+  });
+
+  it.each([
+    ["no answer came", new TypeError("Failed to fetch"), "not-sent"],
+    ["the controller failed", new ControllerApiError({ status: 503, code: null, details: null, message: "Please retry." }), "not-sent"],
+    ["the last credits just went", new ControllerApiError({ status: 400, code: null, details: null, message: "insufficient credits available for requested burn" }), "not-sent"],
+    ["there were too many requests", new ControllerApiError({ status: 429, code: null, details: null, message: "Slow down." }), "not-sent"],
+    ["the controller refused it", new ControllerApiError({ status: 403, code: null, details: null, message: "You can only read this space." }),
+      { reason: "You can only read this space." }],
+    ["its agent's AI can't take it", new ControllerApiError({ status: 403, code: "claude_code_turn_not_allowed", details: null, message: "raw" }),
+      { reason: expect.stringContaining("Claude Code turns aren't on for your account.") }],
+  ])("keeps a waiting message when %s, and shows nothing of it in the chat", async (_what, error, why) => {
+    await render(createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID }));
+    mocks.sendMessage.mockRejectedValue(error);
+    const onWaitingMessageNotSent = vi.fn();
+    await act(async () => {
+      await flow.handleSubmit("conversation-local", "Move it", sendOptions({ clientMessageId: "waited-1", onWaitingMessageNotSent }));
+    });
+    expect(onWaitingMessageNotSent).toHaveBeenCalledExactlyOnceWith(why);
+    expect(appendedMessages()).toEqual([]);
+  });
+
+  it("shows a waiting message in the chat once it is out", async () => {
+    await render(createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID }));
+    let answer!: (response: unknown) => void;
+    mocks.sendMessage.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    const onWaitingMessageNotSent = vi.fn();
+    let sent!: Promise<void>;
+    await act(async () => {
+      sent = flow.handleSubmit("conversation-local", "Move it", sendOptions({ clientMessageId: "waited-1", onWaitingMessageNotSent }));
+    });
+    expect(appendedMessages()).toEqual([]);
+    await act(async () => { answer({ runId: "run-1", status: "queued" }); await sent; });
+    expect(appendedMessages()).toEqual([expect.objectContaining({
+      role: "user", content: "Move it", metadata: expect.objectContaining({ clientMessageId: "waited-1" }),
+    })]);
+    expect(onWaitingMessageNotSent).not.toHaveBeenCalled();
+  });
+
+  it("shows a human-only waiting message in the chat once it is recorded", async () => {
+    const conversation = createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID });
+    conversation.assistantEnabled = false;
+    conversation.extraAgentHandles = [];
+    await render(conversation);
+    let answer!: (stored: unknown) => void;
+    mocks.recordMessage.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    const onWaitingMessageNotSent = vi.fn();
+    let sent!: Promise<void>;
+    await act(async () => { sent = flow.handleSubmit("conversation-local", "Hi", { clientMessageId: "waited-1", onWaitingMessageNotSent }); });
+    expect(appendedMessages()).toEqual([]);
+    await act(async () => {
+      answer({ id: UUID, role: "user", content: "Hi", metadata: { clientMessageId: "waited-1" }, createdAt: new Date().toISOString() });
+      await sent;
+    });
+    expect(appendedMessages()).toEqual([expect.objectContaining({ role: "user", content: "Hi" })]);
+    expect(onWaitingMessageNotSent).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, "You can only read this space."])("keeps a human-only waiting message that could not be recorded (%s)", async (reason) => {
+    const conversation = createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID });
+    conversation.assistantEnabled = false;
+    conversation.extraAgentHandles = [];
+    await render(conversation);
+    mocks.recordMessage.mockImplementationOnce(async params => {
+      if (reason) params.onNotStored?.(reason);
+      return null;
+    });
+    const onWaitingMessageNotSent = vi.fn();
+    await act(async () => {
+      await flow.handleSubmit("conversation-local", "Hi", { clientMessageId: "waited-1", onWaitingMessageNotSent });
+    });
+    expect(onWaitingMessageNotSent).toHaveBeenCalledExactlyOnceWith(reason ? { reason } : "not-sent");
+    expect(appendedMessages()).toEqual([]);
+  });
+
+  it.each(["allowance", "no session"])("restores a refused draft and releases only this send's uploads (%s)", async reason => {
+    await render(createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID }));
+    if (reason === "no session") mocks.sendMessage.mockResolvedValue(null);
+    else mocks.sendMessage.mockRejectedValue(new ControllerApiError({
+      status: 400, code: null, details: null,
+      message: "Connect your own AI to continue. You have used all 20 Instafy AI prompts available today.",
+    }));
+    const draft = "  Round these edges\nplease  ";
+    const editorState = '{"root":{}}';
+    const onDispatchFailed = vi.fn();
+    for (const imageFiles of [[image()], []]) {
+      await act(async () => {
+        await flow.handleSubmit("conversation-local", draft, sendOptions({ imageFiles, editorState, onDispatchFailed }));
+      });
+    }
+    expect(onDispatchFailed).toHaveBeenCalledTimes(2);
+    expect(appendedMessages().filter(row => row.role === "assistant")).toHaveLength(0);
+    expect(args.removeUnsentMessage).toHaveBeenNthCalledWith(
+      1, "conversation-local", mocks.sendMessage.mock.calls[0][0].metadata.clientMessageId,
+    );
+    expect(args.removeUnsentMessage).toHaveBeenNthCalledWith(
+      2, "conversation-local", mocks.sendMessage.mock.calls[1][0].metadata.clientMessageId, { draft, draftEditorState: editorState },
+    );
+    expect(mocks.remove).toHaveBeenCalledExactlyOnceWith([mocks.upload.mock.calls[0][0]]);
+  });
+
+  it.each([
+    { status: 409, code: "dispatch_lane_busy", message: "Octo is busy in this chat." },
+    { status: 400, code: null, message: "This request needs a personal AI connection." },
+    { status: 429, code: null, message: "Your provider has reached its limit." },
+  ])("keeps a stored image on its transcript row for other failures ($status)", async (error) => {
+    await render(createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID }));
+    mocks.sendMessage.mockRejectedValue(new ControllerApiError({ ...error, details: null }));
+    const onDispatchFailed = vi.fn();
+    await act(async () => {
+      await flow.handleSubmit("conversation-local", "Look", sendOptions({ imageFiles: [image()], onDispatchFailed }));
+    });
+    expect(args.removeUnsentMessage).not.toHaveBeenCalled();
+    expect(onDispatchFailed).not.toHaveBeenCalled();
+    expect(mocks.remove).not.toHaveBeenCalled();
+    expect(appendedMessages().at(-1)?.content).toBe(error.message);
   });
 
   it("leaves a failed upload's copy to a caller that shows it itself", async () => {

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ControllerSendQueueEntry } from "../../../../services/runtimeController/sendQueue";
 import { resolveChatComposerAffordances } from "../chatComposerAffordances";
 import { ChatSendQueueSurface } from "../ChatSendQueueSurface";
+import type { QueuedChatSendItem } from "../chatSendQueueStorage";
 import { useChatSendQueuePresentation } from "../useChatSendQueuePresentation";
 import { mapServerSendQueueEntryToQueuedItem, type ServerQueuedChatSendItem } from "../useChatServerSendQueue";
 
@@ -96,6 +97,121 @@ describe("ChatSendQueueSurface", () => {
     expect(summary?.textContent).toBe("99+");
     expect(summary?.getAttribute("aria-label")).toBe("Queued messages (137)");
     expect(summary?.getAttribute("title")).toBe("Queued messages (137)");
+  });
+
+  it("offers to edit or remove a message only while none is on its way", async () => {
+    for (const sendingAttachment of [false, true]) {
+      await act(async () => root.render(<ChatSendQueueSurface {...buildProps({
+        chatSendQueueExpanded: true, chatSendQueueDisplay: [{ id: "a", message: "Move it", targetHandles: [] }], sendingAttachment,
+      })} />));
+      for (const control of ["steer", "remove"]) {
+        expect(container.querySelector<HTMLButtonElement>(`[data-testid="chat-send-queue-${control}"]`)?.disabled).toBe(sendingAttachment);
+      }
+    }
+  });
+
+  it("says why a message still waits, and calls for action only when there is something to do", async () => {
+    const soon = { at: Date.now() + 2_000, wait: 2_000 };
+    function Waiting({ item, ...gates }: { item: Partial<QueuedChatSendItem>; aiMissing?: boolean; outOfCredits?: boolean }) {
+      const presentation = useChatSendQueuePresentation({
+        activeConversationControllerId: "chat", activeConversationRun: null,
+        chatSendQueue: [{
+          id: "a", message: "Move it", editorState: null, targetAgentHandles: ["octo"],
+          browserPageTarget: null, browserLaunchMode: null, createdAt: 0, ...item,
+        }],
+        currentRuntime: null, hostedRuntimeEnsuring: false, isAssistantTyping: false,
+        resolvePromptAgentTargets: () => ({ targetHandles: [] }), runtimeControllerEnabled: true,
+        runtimeEnsureError: null, runtimeReady: true, sendingAttachment: false, waitingForPreferredRuntime: false,
+        heldMessageRetry: { waitReason: null }, aiMissing: false, outOfCredits: false, ...gates,
+      });
+      return <ChatSendQueueSurface {...buildProps({ ...presentation, chatSendQueueExpanded: true, queueCanSendNow: true })} />;
+    }
+    const trying = "Couldn’t send this yet. Trying again soon.";
+    for (const [props, line, action] of [
+      [{ item: {} }, null, false],
+      [{ item: { retry: soon } }, trying, false],
+      // It is on its way, or waits for the agent as any other.
+      [{ item: { retry: { ...soon, at: 0 } } }, null, false],
+      [{ item: { retry: { ...soon, lacks: "ai" } }, aiMissing: true }, "No AI is set up to send this.", true],
+      [{ item: { retry: { ...soon, lacks: "ai" } } }, trying, false],
+      [{ item: { retry: { ...soon, lacks: "credits" } }, outOfCredits: true }, "No credits left to send this.", true],
+      [{ item: { reason: "You can only read this space." } }, "You can only read this space.", true],
+    ] as const) {
+      await act(async () => root.render(<Waiting {...props} />));
+      const row = container.querySelector('[data-testid="chat-send-queue-item"]')!;
+      expect(row.textContent).toBe(`Queued 1 of 1Move it${line ?? ""}Edit`);
+      expect(container.querySelector('[data-testid="chat-send-queue-warning"]') !== null).toBe(action);
+    }
+  });
+
+  it("offers a visible action for a held message only after renewal, leaving other rows alone", async () => {
+    const send = vi.fn();
+    const waiting = "No Instafy AI prompts left. More are available at noon.";
+    function HeldQueue({ reason }: { reason: string | null }) {
+      const item = {
+        id: "a", message: "Move it", editorState: null, targetAgentHandles: ["octo"],
+        browserPageTarget: null, browserLaunchMode: null, createdAt: 0,
+      };
+      const presentation = useChatSendQueuePresentation({
+        activeConversationControllerId: "chat", activeConversationRun: null,
+        chatSendQueue: [{ ...item, needsManualSend: true }, { ...item, id: "b" }],
+        currentRuntime: null, hostedRuntimeEnsuring: false, isAssistantTyping: false,
+        resolvePromptAgentTargets: () => ({ targetHandles: [] }), runtimeControllerEnabled: true,
+        runtimeEnsureError: null, runtimeReady: true, sendingAttachment: false, waitingForPreferredRuntime: false,
+        heldMessageRetry: { waitReason: reason }, aiMissing: false, outOfCredits: false,
+      });
+      return <ChatSendQueueSurface {...buildProps({
+        ...presentation, chatSendQueueExpanded: true, queueCanSendNow: true, onSendQueuedMessageNow: send,
+      })} />;
+    }
+    const row = () => container.querySelectorAll('[data-testid="chat-send-queue-item"]');
+    const action = (index: number) => row()[index].querySelector<HTMLButtonElement>('[data-testid="chat-send-queue-send-now"]');
+    await act(async () => root.render(<HeldQueue reason={waiting} />));
+    expect(row()[0].textContent).toContain(waiting);
+    expect(action(0)).toBeNull();
+    expect(action(1)?.disabled).toBe(false);
+    await act(async () => root.render(<HeldQueue reason={null} />));
+    expect(container.textContent).not.toContain(waiting);
+    expect(container.querySelector('[data-testid="chat-send-queue-warning"]')).toBeNull();
+    expect(action(0)?.textContent).toBe("Send now");
+    expect(action(0)?.disabled).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+    await act(async () => action(0)?.click());
+    expect(send).toHaveBeenCalledExactlyOnceWith("a");
+  });
+
+  it("can recheck an unknown allowance without trying to send", async () => {
+    const checkAgain = vi.fn();
+    const props = buildProps({
+      chatSendQueueExpanded: true,
+      queueCanSendNow: true,
+      chatSendQueueDisplay: [{
+        id: "a", message: "Move it", targetHandles: [],
+        manualSend: { waitReason: "Message saved.", checkAgain },
+      }],
+    });
+    await act(async () => root.render(<ChatSendQueueSurface {...props} />));
+    expect(container.querySelector('[data-testid="chat-send-queue-send-now"]')).toBeNull();
+    const refresh = Array.from(container.querySelectorAll("button")).find(el => el.textContent === "Check again");
+    // A rapid second tap must not land on the newly enabled send control.
+    const edit = container.querySelector('[data-testid="chat-send-queue-steer"]');
+    expect(refresh?.parentElement).not.toBe(edit?.parentElement);
+    await act(async () => refresh?.click());
+    expect(checkAgain).toHaveBeenCalledOnce();
+    expect(props.onSendQueuedMessageNow).not.toHaveBeenCalled();
+  });
+
+  it("allows saving an edit while its explicit send waits", async () => {
+    const props = buildProps({
+      editingQueuedItem: { targetAgentHandles: ["octo"] }, inputValue: "A new detail", editingRetry: { waitReason: "Checking AI availability…" },
+    });
+    await act(async () => root.render(<ChatSendQueueSurface {...props} />));
+    expect(container.textContent).toContain("Checking AI availability");
+    expect(container.textContent).toContain("Save queue");
+    expect(container.textContent).not.toContain("Send now");
+    await act(async () => root.render(<ChatSendQueueSurface {...props} editingRetry={{ waitReason: null }} />));
+    expect(container.textContent).toContain("Send now");
+    expect(props.onSendEditedMessageNow).not.toHaveBeenCalled();
   });
 
   it("does not leave an empty queue trigger in the toolbar", async () => {
@@ -314,20 +430,25 @@ describe("a message queued behind a turn a person's Stop cut off", () => {
   function StoppedSpaceQueue({
     onSendQueuedMessageNow,
     onRemoveQueuedItem,
+    queued = entry,
   }: {
     onSendQueuedMessageNow: (id: string) => void;
     onRemoveQueuedItem: (id: string) => void;
+    queued?: ControllerSendQueueEntry;
   }) {
-    const chatSendQueue = [entry]
+    const chatSendQueue = [queued]
       .map(mapServerSendQueueEntryToQueuedItem)
       .filter((item): item is ServerQueuedChatSendItem => Boolean(item));
     const presentation = useChatSendQueuePresentation({
       activeConversationControllerId: entry.conversationId,
+      heldMessageRetry: { waitReason: null },
       activeConversationRun: null,
       chatSendQueue,
+      aiMissing: false,
       currentRuntime: null,
       hostedRuntimeEnsuring: false,
       isAssistantTyping: false,
+      outOfCredits: false,
       resolvePromptAgentTargets: () => ({ targetHandles: [] }),
       runtimeControllerEnabled: true,
       runtimeEnsureError: null,
@@ -400,5 +521,40 @@ describe("a message queued behind a turn a person's Stop cut off", () => {
       remove?.click();
     });
     expect(onRemoveQueuedItem).toHaveBeenCalledWith("entry-1");
+    expect(container.querySelector('[data-testid="chat-send-queue-steer"]')).not.toBeNull();
+  });
+
+  it("shows a goal's waiting turn as the command that started it, with nothing to edit", async () => {
+    const goalTurn: ControllerSendQueueEntry = {
+      ...entry,
+      status: "queued",
+      errorMessage: null,
+      message: {
+        // What the agent is told. The row read all of it, with an Edit button.
+        promptText: "Start the active goal: Tidy up the header\n\nWork toward the goal now.",
+        metadata: {
+          command: { type: "goal" },
+          displayContent: "/goal Tidy up the header",
+          goal: { id: "goal-1", status: "active", objective: "Tidy up the header" },
+        },
+      },
+    };
+    const [onSendQueuedMessageNow, onRemoveQueuedItem] = [vi.fn(), vi.fn()];
+    await act(async () => {
+      root.render(
+        <StoppedSpaceQueue
+          queued={goalTurn}
+          onSendQueuedMessageNow={onSendQueuedMessageNow}
+          onRemoveQueuedItem={onRemoveQueuedItem}
+        />,
+      );
+    });
+
+    const row = container.querySelector('[data-testid="chat-send-queue-item"]');
+    expect(row?.textContent).toContain("/goal Tidy up the header");
+    expect(row?.textContent).not.toContain("Start the active goal");
+    expect(row?.querySelector('[data-testid="chat-send-queue-steer"]')).toBeNull();
+    expect(row?.querySelector('[data-testid="chat-send-queue-send-now"]')).not.toBeNull();
+    expect(row?.querySelector('[data-testid="chat-send-queue-remove"]')).not.toBeNull();
   });
 });

@@ -7,7 +7,8 @@ import {
   type StoredStudioLocationConsent,
   type StudioLocationPermissionState,
 } from "./studioPermissions";
-import { BrowserWindow, Menu, Notification, app, dialog, ipcMain, net, shell } from "electron";
+import { BrowserWindow, Menu, Notification, app, dialog, ipcMain, net, powerMonitor, shell } from "electron";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -72,6 +73,7 @@ import {
   type DesktopRuntimeResolvedLaunchGrant,
 } from "./desktopExtensionRegistry";
 import {
+  DESKTOP_RUNTIME_PROCESS_EXIT_REASON,
   DesktopRuntimeHttpError,
   assertDesktopRuntimeResumed,
   buildConsentChangeRestartOptions,
@@ -81,6 +83,7 @@ import {
   canResumeDesktopRuntimeAfterFailedQuit,
   confirmDesktopRuntimeReplacement,
   createDesktopQuitWaitControl,
+  desktopRuntimeExitedByItself,
   desktopRuntimeExitedForDeletedSpace,
   readDesktopRuntimeActiveJobCount,
   resolveRefreshedDesktopRuntimeAccessToken,
@@ -915,6 +918,14 @@ const deletedDesktopRuntimeSpaces = new Set<string>();
 // The space of the last runtime that stopped because its space was deleted,
 // until another runtime starts.
 let desktopRuntimeStoppedForDeletedSpace: string | null = null;
+// The last runtime whose process ended by itself, as when it crashed or was
+// killed from outside, until another runtime starts or the person asks for
+// the space to stop. Studio starts the space again for a turn that waits only
+// after such an exit (11.14).
+let desktopRuntimeStoppedByItself: { projectId: string; runtimeId?: string } | null = null;
+// The runtimes Desktop asked to stop. One whose stop could not be proven
+// still exits later, and that exit is not one it made by itself.
+const desktopRuntimeStopsAskedFor = new WeakSet<DesktopRuntimeHandle>();
 let desktopRuntimeMutationTail: Promise<void> = Promise.resolve();
 let personalBrowserMutationTail: Promise<void> = Promise.resolve();
 let desktopVoiceHostSupervisor: ReturnType<typeof createDesktopVoiceHostSupervisor> | null = null;
@@ -1124,6 +1135,9 @@ async function stopAndDispositionDesktopRuntime(
   runtime: DesktopRuntimeRecord,
   reason: string,
 ): Promise<void> {
+  if (reason !== DESKTOP_RUNTIME_PROCESS_EXIT_REASON) {
+    desktopRuntimeStopsAskedFor.add(runtime.handle);
+  }
   const existing = desktopRuntimeDispositionPromises.get(runtime.handle);
   if (existing) {
     return await existing;
@@ -1752,6 +1766,7 @@ function registerDesktopRuntime(
   const record: DesktopRuntimeRecord = { handle, ...options };
   desktopRuntime = record;
   desktopRuntimeStoppedForDeletedSpace = null;
+  desktopRuntimeStoppedByItself = null;
   if (record.runtimeId) {
     personalBrowserHost?.setRuntimeId(record.projectId, record.runtimeId);
   }
@@ -1774,7 +1789,7 @@ function registerDesktopRuntime(
           // controller, so only its process tree is left to prove gone.
           await (spaceDeleted
             ? stopDesktopRuntime(handle)
-            : stopAndDispositionDesktopRuntime(record, "desktop_runtime_process_exit"));
+            : stopAndDispositionDesktopRuntime(record, DESKTOP_RUNTIME_PROCESS_EXIT_REASON));
         } catch (error) {
           desktopLog("error", "[instafy-desktop] failed to prove exited runtime tree is gone", {
             message: error instanceof Error ? error.message : String(error),
@@ -1797,6 +1812,11 @@ function registerDesktopRuntime(
         }
         if (spaceDeleted) {
           noteDesktopRuntimeSpaceDeleted(record);
+        }
+        // Nobody stopped it: Studio learns that it exited, and which one.
+        const stopAskedFor = desktopRuntimeStopsAskedFor.has(handle);
+        if (desktopRuntimeExitedByItself({ spaceDeleted, stopAskedFor })) {
+          desktopRuntimeStoppedByItself = { projectId: record.projectId, runtimeId: record.runtimeId };
         }
       }),
   )
@@ -2283,7 +2303,38 @@ function broadcastPersonalBrowserStatus(status: PersonalBrowserStatus) {
   }
 }
 
+function watchForMacReopen() {
+  if (
+    process.platform !== "darwin" ||
+    !app.isPackaged ||
+    allowMultipleInstances ||
+    desktopUserDataDir ||
+    app.commandLine.hasSwitch("user-data-dir") ||
+    smokeParentWatchdogConfig ||
+    getStartUrl() !== DEFAULT_PROD_URL
+  ) {
+    return;
+  }
+
+  // A normal open during native shutdown targets this process, even after
+  // Electron stops delivering activate. Only the default profile can be
+  // reopened without replaying arguments or an updater handoff.
+  const onQuit = () => {
+    if (!desktopQuitApproved || pendingDesktopUpdateInstall) return;
+    const helper = path.join(process.resourcesPath, "..", "Helpers", "instafy-reopen");
+    app.hide();
+    spawn(helper, [], { detached: true, stdio: "ignore" })
+      .on("error", (error) => desktopLog("warn", "[instafy-desktop] reopen helper unavailable", {
+        message: error.message,
+      }))
+      .unref();
+  };
+  app.once("will-quit", onQuit);
+  powerMonitor.once("shutdown", () => app.removeListener("will-quit", onQuit));
+}
+
 app.whenReady().then(() => {
+  watchForMacReopen();
   personalBrowserHost = new PersonalBrowserHost({
     enabled: isPersonalBrowserFeatureEnabled(process.env.INSTAFY_DESKTOP_PERSONAL_BROWSER),
     onReleaseExpiry: expirePersonalBrowserRelease,
@@ -3016,6 +3067,9 @@ app.whenReady().then(() => {
   ipcMain.handle("instafy:desktopRuntimeStatus", async (event) => {
     assertAllowedCaller(event);
     if (!desktopRuntime) {
+      if (desktopRuntimeStoppedByItself) {
+        return { running: false, ...desktopRuntimeStoppedByItself, stoppedReason: "exited" };
+      }
       return desktopRuntimeStoppedForDeletedSpace
         ? {
             running: false,
@@ -3614,6 +3668,9 @@ app.whenReady().then(() => {
     await serializeDesktopRuntimeMutation(async () => {
       const runtime = desktopRuntime;
       pausedPersonalBrowserRuntime = null;
+      // The person wants nothing running here, also when the runtime had
+      // already exited by itself: that exit starts nothing again.
+      desktopRuntimeStoppedByItself = null;
       if (!runtime) {
         return;
       }

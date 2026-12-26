@@ -2,15 +2,19 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type MutableRefObject,
 } from "react";
 import type { BeforePrepend } from "../../../conversations/useConversationHistoryState";
+import { isUuid } from "../../../conversations/conversationMessageUtils";
 import { REPLY_DRAFT_ID_PREFIX } from "../../../conversations/replyDrafts";
+import { CONTROLLER_READ_BUDGET_MS } from "../../../services/runtimeController/readBudget";
 import type { ChatMessage } from "../types";
 import type { AiCredentialsGateState } from "./AiCredentialsStatusBubble";
-import { chatScrollSnapshotKey, chatTranscriptPrefix, type ChatScrollHistoryVisit } from "./chatScrollHistory";
+import { chatScrollSnapshotKey, chatTranscriptPrefix, type ChatArrivalHistory, type ChatScrollHistoryVisit } from "./chatScrollHistory";
+import { desktopChatPosition } from "./desktopChatPosition";
 
 const AUTO_SCROLL_BOTTOM_THRESHOLD_PX = 24;
 const SCROLL_SNAPSHOT_INTERVAL_MS = 250;
@@ -40,9 +44,9 @@ function readTranscriptTopInset(node: HTMLDivElement): number {
   return Number.isFinite(inset) ? Math.max(0, inset) : 0;
 }
 
-type MessageScrollAnchor = { messageId: string; offset: number; readFraction?: number; draftId?: string };
+type MessageScrollAnchor = { messageId: string; offset: number; replyOffset?: number; readFraction?: number; draftId?: string; replyId?: string };
 
-function readVisibleMessageAnchor(node: HTMLDivElement): MessageScrollAnchor | null {
+function readVisibleMessageAnchor(node: HTMLDivElement, beforePrepend = false): MessageScrollAnchor | null {
   const rows = node.querySelectorAll<HTMLElement>(CHAT_SCROLL_MESSAGE_SELECTOR);
   const viewport = node.getBoundingClientRect();
   const readableTop = viewport.top + readTranscriptTopInset(node);
@@ -59,13 +63,22 @@ function readVisibleMessageAnchor(node: HTMLDivElement): MessageScrollAnchor | n
   if (!row) return null;
   const rect = row.getBoundingClientRect();
   const messageId = row.dataset.chatScrollMessageId;
+  // Prepending a step can fold a standalone answer into its turn. Its text
+  // stays the same, but both the row identity and header height change.
+  const reply = beforePrepend ? row.querySelector("[data-chat-reply-body]") : null;
   const tailId = rows[rows.length - 1]?.dataset.chatScrollMessageId;
   return messageId && rect.top < viewport.bottom
     ? {
         messageId,
+        // Keep the turn's row ID for this window. On relaunch we need the
+        // saved reply inside it, even if it now belongs to a different row.
+        replyId: messageId.startsWith("agent-job-thread:")
+          ? row.querySelector<HTMLElement>("[data-chat-message-ids]")?.dataset.chatMessageIds?.split(" ").find(isUuid)
+          : undefined,
         draftId: messageId.startsWith(REPLY_DRAFT_ID_PREFIX) ? messageId
           : tailId?.startsWith(REPLY_DRAFT_ID_PREFIX) ? tailId : undefined,
         offset: rect.top - viewport.top,
+        replyOffset: reply ? reply.getBoundingClientRect().top - viewport.top : undefined,
         readFraction: rect.height > 0 ? Math.max(0, readableTop - rect.top) / rect.height : 0,
       }
     : null;
@@ -92,17 +105,34 @@ function findMessageAnchorRow(node: HTMLDivElement, anchor: Pick<MessageScrollAn
   return null;
 }
 
+/**
+ * The row of the message a chat is opened at. The answer of an agent's turn
+ * has none of its own (messageContextPresentation.ts): its turn's row shows it.
+ */
+function findOpenedMessageRow(node: HTMLDivElement, messageId: string): HTMLElement | null {
+  return findMessageAnchorRow(node, { messageId }) ?? findTurnRow(node, messageId);
+}
+
+function findTurnRow(node: HTMLDivElement, messageId: string): HTMLElement | null {
+  for (const shown of node.querySelectorAll<HTMLElement>("[data-chat-message-ids]")) {
+    if (shown.dataset.chatMessageIds?.split(" ").includes(messageId)) return shown.closest<HTMLElement>(CHAT_SCROLL_MESSAGE_SELECTOR);
+  }
+  return null;
+}
+
 type ScrollToBottomOptions = {
   behavior?: "auto" | "smooth";
 };
 
 type UseChatScrollControllerOptions = {
   activeConversationId: string | null;
+  activeConversationControllerId?: string | null;
   historyVisit: ChatScrollHistoryVisit | null;
   pendingTab?: Omit<ChatScrollHistoryVisit, "key">;
   hasMoreHistory: boolean;
   isHistoryLoading: boolean;
   isInitialHistoryLoading?: boolean;
+  hasLiveActivity?: boolean;
   loadOlderMessages: (beforePrepend: BeforePrepend) => void | Promise<unknown>;
   messages: ChatMessage[];
 };
@@ -137,6 +167,7 @@ type ConversationScrollSnapshot = {
   wasAtBottom: boolean;
   anchor: MessageScrollAnchor | null;
   revealedMessageId: string | null;
+  arrivals: ChatArrivalHistory;
 };
 
 // A previous visit may have used a different width without this scroller resizing.
@@ -157,7 +188,7 @@ function restoreScrollPosition(node: HTMLDivElement, snapshot: ConversationScrol
     target = 0;
   }
   node.scrollTop = Math.max(0, Math.min(target, maxScrollTop));
-  return { anchor, maxScrollTop };
+  return anchor;
 }
 
 const conversationScrollSnapshots = new Map<string, ConversationScrollSnapshot>();
@@ -169,11 +200,13 @@ export function getConversationScrollAnchorMessageId(snapshotKey: string | null)
 
 export function useChatScrollController({
   activeConversationId,
+  activeConversationControllerId,
   historyVisit,
   pendingTab,
   hasMoreHistory,
   isHistoryLoading,
   isInitialHistoryLoading = false,
+  hasLiveActivity = false,
   loadOlderMessages,
   messages,
 }: UseChatScrollControllerOptions) {
@@ -190,11 +223,52 @@ export function useChatScrollController({
     const prefix = chatTranscriptPrefix(resume);
     anchorSnapshotKey = [...conversationScrollSnapshots.keys()].findLast(key => key.startsWith(prefix)) ?? scrollSnapshotKey;
   }
+  const tab = pending ? pendingTab : scrollSnapshotKey ? historyVisit : null;
+  const userId = tab && !tab.messageId && !tab.artifactId && !tab.jobId ? tab.userId : null;
+  const projectId = tab?.projectId;
+  const desktop = useMemo(() => userId && projectId && activeConversationId && activeConversationControllerId
+    ? desktopChatPosition(userId, projectId, activeConversationId, activeConversationControllerId)
+    : null, [userId, projectId, activeConversationId, activeConversationControllerId]);
+  const [abandoned, setAbandoned] = useState<typeof desktop>(null);
+  // A reply already running at launch can grow below a saved reading position.
+  const position = anchorSnapshotKey && conversationScrollSnapshots.has(anchorSnapshotKey) ? undefined : desktop?.initial;
+  const oldest = messages[0];
+  // If the step that grouped a reply is unavailable, stop fetching but
+  // still restore the reply itself when its page is already here.
+  const restoringPosition = !!position && desktop !== abandoned && !isInitialHistoryLoading && (pending ||
+    (hasMoreHistory && oldest && oldest.timestamp >= position.timestamp &&
+      !messages.some(message => message.id === (position.turnStartId ?? position.anchor.messageId))));
+
+  // Fetch only until the saved row is present. A missing row, a stalled
+  // cursor or a failed request must not leave the chat obscured.
+  const recovery = useRef<{ position: typeof position; requested: Set<string>; fetching: boolean } | null>(null);
+  useEffect(() => {
+    if (!restoringPosition) return;
+    const timeout = window.setTimeout(() => setAbandoned(desktop), 8_000);
+    return () => window.clearTimeout(timeout);
+  }, [desktop, restoringPosition]);
+  useEffect(() => {
+    if (!restoringPosition || pending || !oldest) return;
+    if (!recovery.current || recovery.current.position !== position) {
+      recovery.current = { position, requested: new Set(), fetching: false };
+    }
+    const { requested, fetching } = recovery.current;
+    recovery.current.fetching = isHistoryLoading;
+    if (isHistoryLoading || (!fetching && requested.has(oldest.id))) return;
+    if (requested.has(oldest.id) || requested.size >= HISTORY_AUTO_FILL_SAFETY_CAP_PAGES) {
+      setAbandoned(desktop);
+      return;
+    }
+    requested.add(oldest.id);
+    void Promise.resolve(loadOlderMessages(() => null)).catch(() => setAbandoned(desktop));
+  }, [desktop, isHistoryLoading, loadOlderMessages, oldest, pending, position, restoringPosition]);
+
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const [scrollContentNode, setScrollContentNode] = useState<HTMLDivElement | null>(null);
   const [layoutRevision, setLayoutRevision] = useState(0);
   const [historyWindowUnderfilled, setHistoryWindowUnderfilled] = useState(false);
   const [historyAutoFillExhausted, setHistoryAutoFillExhausted] = useState(false);
+  const [openingFill, setOpeningFill] = useState(false);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoScrollSuspendedRef = useRef(false);
@@ -225,6 +299,7 @@ export function useChatScrollController({
   });
   // Only a committed, route/data-matched visit can own geometry. During route
   // hydration this is null, even if the old transcript is still on screen.
+  const arrivalHistoryRef = useRef<ChatArrivalHistory>({});
   const activeSnapshotKeyRef = useRef<string | null>(null);
   const activeMessageTargetRef = useRef<string | null>(null);
   const pendingMessageTargetRef = useRef<string | null>(null);
@@ -255,7 +330,7 @@ export function useChatScrollController({
       snapshot.clientWidth !== scrollContainerRef.current?.clientWidth;
   }, []);
 
-  const [resumedAboveLatest, setResumedAboveLatest] = useState(false);
+  const [aboveLatest, setAboveLatest] = useState(false);
   const saveCurrentConversationScrollSnapshot = useCallback(() => {
     const snapshotKey = activeSnapshotKeyRef.current;
     const node = scrollContainerRef.current;
@@ -273,17 +348,20 @@ export function useChatScrollController({
     // Not scrolled up from our own pin while following: the transcript grew
     // below the reader, who never left the bottom. Saving that as a reading
     // position made the next render restore it and stop following.
-    const stillPinned = shouldAutoScrollRef.current && hasNotScrolledUpFromPin(node, pinnedScrollTopRef.current);
+    const stillPinned = shouldAutoScrollRef.current && pinnedScrollTopRef.current !== null &&
+      (hasNotScrolledUpFromPin(node, pinnedScrollTopRef.current) ||
+        (node.scrollTop > 0 && node.scrollTop === lastComposerScrollTopRef.current));
     const followsBottom = !activeMessageTargetRef.current
       && (distanceFromBottom <= AUTO_SCROLL_BOTTOM_THRESHOLD_PX || stillPinned);
-    if (followsBottom) setResumedAboveLatest(false);
+    setAboveLatest(!followsBottom && !activeMessageTargetRef.current);
     conversationScrollSnapshots.delete(snapshotKey);
     conversationScrollSnapshots.set(snapshotKey, {
       scrollTop: node.scrollTop,
       clientWidth: node.clientWidth,
       wasAtBottom: followsBottom,
-      anchor: followsBottom ? null : readVisibleMessageAnchor(node),
+      anchor: followsBottom ? null : readVisibleMessageAnchor(node, historyPaginationRef.current.pending),
       revealedMessageId: activeMessageTargetRef.current,
+      arrivals: arrivalHistoryRef.current,
     });
     if (conversationScrollSnapshots.size > MAX_CHAT_SCROLL_SNAPSHOTS) {
       const oldest = conversationScrollSnapshots.keys().next().value;
@@ -355,18 +433,25 @@ export function useChatScrollController({
       return false;
     }
 
-    const row = anchor.messageAnchor ? findMessageAnchorRow(node, anchor.messageAnchor)?.getBoundingClientRect() : null;
-    if (anchor.messageAnchor && !row) {
+    const { messageAnchor } = anchor;
+    const own = messageAnchor && findMessageAnchorRow(node, messageAnchor);
+    const reply = !own && messageAnchor?.replyOffset !== undefined
+      ? findTurnRow(node, messageAnchor.messageId)?.querySelector("[data-chat-reply-body]")
+      : null;
+    const row = (own ?? reply)?.getBoundingClientRect();
+    if (messageAnchor && !row) {
       clearHistoryScrollAnchor();
       return false;
     }
     // Halfway through a long reply, the old pixel offset can exceed the
     // entire rewrapped row. Keep the same fraction visible on rotation.
-    if (widthChanged && row && anchor.messageAnchor?.readFraction) {
-      anchor.messageAnchor.offset = readTranscriptTopInset(node) - row.height * anchor.messageAnchor.readFraction;
+    const offsetKey = reply ? "replyOffset" : "offset";
+    if (widthChanged && row && messageAnchor?.readFraction) {
+      messageAnchor[offsetKey] = readTranscriptTopInset(node) - row.height * messageAnchor.readFraction;
     }
-    const delta = row && anchor.messageAnchor
-      ? row.top - node.getBoundingClientRect().top - anchor.messageAnchor.offset
+    const offset = messageAnchor?.[offsetKey];
+    const delta = row && offset !== undefined
+      ? row.top - node.getBoundingClientRect().top - offset
       : anchor.baseScrollTop + Math.max(0, node.scrollHeight - anchor.baseScrollHeight) - node.scrollTop;
     if (Math.abs(delta) >= 0.5) node.scrollTop += delta;
     anchor.appliedScrollTop = node.scrollTop;
@@ -412,6 +497,15 @@ export function useChatScrollController({
 
     const targetTop = Math.max(0, node.scrollHeight - node.clientHeight);
     const currentTop = node.scrollTop;
+    // WebKit can report an earlier pin after the next one. Remember that
+    // bottom for the scroll handler even if removing a draft briefly clamped
+    // the transcript to a smaller offset before the saved reply arrived.
+    const pin = pinnedScrollTopRef.current;
+    // A taller viewport already has its own keyboard-clamped bottom.
+    if (shouldAutoScrollRef.current && pin !== null && pin > lastComposerScrollTopRef.current &&
+        pin !== targetTop && Math.abs(pin + node.clientHeight - lastScrollHeightRef.current) < 1) {
+      lastComposerScrollTopRef.current = pin;
+    }
     if (Math.abs(targetTop - currentTop) < 1) {
       node.scrollTop = targetTop;
       pinnedScrollTopRef.current = node.scrollTop;
@@ -498,7 +592,7 @@ export function useChatScrollController({
     activeMessageTargetRef.current = historyVisit?.messageId ?? null;
     restoredSnapshotKeyRef.current = scrollSnapshotKey;
     if (conversationChanged) {
-      setResumedAboveLatest(false);
+      setAboveLatest(false);
       const requestedMessageId = activeMessageTargetRef.current;
       const saved = scrollSnapshotKey ? conversationScrollSnapshots.get(scrollSnapshotKey) : null;
       // A placeholder's bottom position must never count as having revealed
@@ -514,7 +608,17 @@ export function useChatScrollController({
       setHighlightedMessageId(null);
     }
     const node = scrollContainerRef.current;
-    const snapshot = anchorSnapshotKey ? conversationScrollSnapshots.get(anchorSnapshotKey) : null;
+    let snapshot = anchorSnapshotKey ? conversationScrollSnapshots.get(anchorSnapshotKey) : null;
+    if (!snapshot && position && node) {
+      const rowId = findOpenedMessageRow(node, position.anchor.messageId)?.dataset.chatScrollMessageId;
+      if (rowId) snapshot = {
+        ...position, anchor: { ...position.anchor, messageId: rowId },
+        wasAtBottom: false, scrollTop: 0, arrivals: {}, revealedMessageId: null,
+      };
+    }
+    if (conversationChanged) {
+      arrivalHistoryRef.current = snapshot && !snapshot.wasAtBottom ? snapshot.arrivals : {};
+    }
     if (!node || !scrollSnapshotKey) {
       cancelScrollAnimation();
       shouldAutoScrollRef.current = false;
@@ -522,7 +626,7 @@ export function useChatScrollController({
       restoringInitialHistoryRef.current = true;
       return;
     }
-    measureHistoryWindowUnderfill();
+    const underfilled = measureHistoryWindowUnderfill();
 
     if (autoScrollSuspendedRef.current) {
       cancelScrollAnimation();
@@ -531,7 +635,7 @@ export function useChatScrollController({
       return;
     }
 
-    if (isInitialHistoryLoading || node.clientHeight <= 0) {
+    if (isInitialHistoryLoading || restoringPosition || node.clientHeight <= 0) {
       cancelScrollAnimation();
       shouldAutoScrollRef.current = false;
       // Neither hydration placeholders nor hidden panels are a reading position.
@@ -539,17 +643,23 @@ export function useChatScrollController({
       restoringInitialHistoryRef.current = true;
       return;
     }
+    // A page of hidden events can leave just a few visible rows. Only the
+    // opening layout waits for auto-fill. Resizing an open chat never does.
+    if (conversationChanged || restoringInitialHistoryRef.current) {
+      setOpeningFill(underfilled && hasMoreHistory && !activeMessageTargetRef.current);
+    }
     const targetMessageId = pendingMessageTargetRef.current;
     if (targetMessageId) {
       cancelScrollAnimation();
       shouldAutoScrollRef.current = false;
-      const anchor = { messageId: targetMessageId, offset: readTranscriptTopInset(node) + 24 };
-      const row = findMessageAnchorRow(node, anchor);
-      if (!row || row.dataset.chatRowDeferred === "true") {
+      const row = findOpenedMessageRow(node, targetMessageId);
+      const rowId = row?.dataset.chatScrollMessageId;
+      if (!row || !rowId || row.dataset.chatRowDeferred === "true") {
         autoScrollPendingRef.current = true;
         restoringInitialHistoryRef.current = true;
         return;
       }
+      const anchor = { messageId: rowId, offset: readTranscriptTopInset(node) + 24 };
       restoringInitialHistoryRef.current = false;
       node.scrollTop = Math.max(0, Math.min(
         node.scrollTop + row.getBoundingClientRect().top - node.getBoundingClientRect().top - anchor.offset,
@@ -559,7 +669,7 @@ export function useChatScrollController({
       pendingMessageTargetRef.current = null;
       startHistoryScrollAnchor(node, anchor);
       saveCurrentConversationScrollSnapshot();
-      setHighlightedMessageId(targetMessageId);
+      setHighlightedMessageId(rowId);
       highlightTimerRef.current = setTimeout(() => setHighlightedMessageId(null), 3_000);
       // Selecting a search result unmounts its focused button. Give that empty
       // focus position a destination without overriding a control the reader
@@ -602,13 +712,8 @@ export function useChatScrollController({
 
     cancelScrollAnimation();
     shouldAutoScrollRef.current = false;
-    const { anchor, maxScrollTop } = restoreScrollPosition(node, snapshot);
+    const anchor = restoreScrollPosition(node, snapshot);
     lastComposerScrollTopRef.current = node.scrollTop;
-    // A resumed chat has no new arrival in this visit, but the latest
-    // message can be many screens away. Offer the neutral return action.
-    if (anchorSnapshotKey !== scrollSnapshotKey && maxScrollTop - node.scrollTop > AUTO_SCROLL_BOTTOM_THRESHOLD_PX) {
-      setResumedAboveLatest(true);
-    }
     lastScrollHeightRef.current = node.scrollHeight;
     if (anchor) {
       startHistoryScrollAnchor(node, anchor);
@@ -617,7 +722,7 @@ export function useChatScrollController({
     }
     if (anchorSnapshotKey === scrollSnapshotKey) snapshot.clientWidth = node.clientWidth;
     saveCurrentConversationScrollSnapshot();
-  }, [scrollSnapshotKey, anchorSnapshotKey, historyVisit?.messageId, applyHistoryScrollAnchor, cancelScrollAnimation, clearHistoryScrollAnchor, isInitialHistoryLoading, layoutRevision, measureHistoryWindowUnderfill, messages, saveCurrentConversationScrollSnapshot, scrollToBottom, startHistoryScrollAnchor]);
+  }, [scrollSnapshotKey, anchorSnapshotKey, position, restoringPosition, historyVisit?.messageId, applyHistoryScrollAnchor, cancelScrollAnimation, clearHistoryScrollAnchor, hasMoreHistory, isInitialHistoryLoading, layoutRevision, measureHistoryWindowUnderfill, messages, saveCurrentConversationScrollSnapshot, scrollToBottom, startHistoryScrollAnchor]);
 
   useEffect(() => () => { if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current); }, []);
 
@@ -645,6 +750,7 @@ export function useChatScrollController({
       (result as Promise<unknown>).catch(() => {
         if (historyPaginationRef.current === request) {
           historyPaginationRef.current = { pending: false, scrollHeight: 0 };
+          setHistoryAutoFillExhausted(true);
         }
       });
     }
@@ -733,18 +839,27 @@ export function useChatScrollController({
     };
   }, [saveCurrentConversationScrollSnapshot]);
 
+  const latestMessages = useRef(messages);
+  useEffect(() => { latestMessages.current = messages; }, [messages]);
   useEffect(() => {
     if (typeof window === "undefined" || !scrollSnapshotKey) {
       return;
     }
-    const intervalId = window.setInterval(
-      saveCurrentConversationScrollSnapshot,
-      SCROLL_SNAPSHOT_INTERVAL_MS,
-    );
+    const persist = () => {
+      const snapshot = conversationScrollSnapshots.get(scrollSnapshotKey);
+      if (snapshot) desktop?.save(snapshot, latestMessages.current);
+    };
+    const intervalId = window.setInterval(() => {
+      saveCurrentConversationScrollSnapshot();
+      persist();
+    }, SCROLL_SNAPSHOT_INTERVAL_MS);
+    window.addEventListener("pagehide", persist);
     return () => {
       window.clearInterval(intervalId);
+      window.removeEventListener("pagehide", persist);
+      persist();
     };
-  }, [scrollSnapshotKey, saveCurrentConversationScrollSnapshot]);
+  }, [desktop, scrollSnapshotKey, saveCurrentConversationScrollSnapshot]);
 
   useLayoutEffect(() => {
     if (!scrollContentNode || typeof ResizeObserver === "undefined") {
@@ -841,6 +956,11 @@ export function useChatScrollController({
     }
     const { scrollHeight } = historyPaginationRef.current;
     historyPaginationRef.current = { pending: false, scrollHeight: 0 };
+    // A failed fetchNextPage can resolve without integrating a page. Keep
+    // the saved rows readable and offer the existing manual retry.
+    if (historyAutoFillRef.current.pendingPage?.messages === messages) {
+      setHistoryAutoFillExhausted(true);
+    }
     // The boundary captured the reader's position just before React inserted
     // the page. Only correct what the browser hasn't already anchored, even
     // if a reply below the reader grew while the request was in flight.
@@ -941,12 +1061,26 @@ export function useChatScrollController({
   const showHistoryLoadButton =
     hasMoreHistory && (!historyWindowUnderfilled || historyAutoFillExhausted);
 
+  const fillingFirstScreen = openingFill && !hasLiveActivity && hasMoreHistory && !showHistoryLoadButton;
+  useEffect(() => {
+    if (!openingFill) return;
+    if (!fillingFirstScreen) {
+      setOpeningFill(false);
+      return;
+    }
+    // Give the opening page request its normal read budget. Keep a single
+    // deadline across pages so a chain of sparse results cannot hide chat forever.
+    const timer = window.setTimeout(() => setOpeningFill(false), CONTROLLER_READ_BUDGET_MS);
+    return () => window.clearTimeout(timer);
+  }, [fillingFirstScreen, openingFill, scrollSnapshotKey]);
+
   const isHistoryReadingReady = useCallback((purpose: "measure" | "display" = "measure") => Boolean(scrollSnapshotKey
     && activeSnapshotKeyRef.current === scrollSnapshotKey && !pendingMessageTargetRef.current
     && !restoringInitialHistoryRef.current && !autoScrollPendingRef.current && !autoScrollSuspendedRef.current
     && (purpose === "display" || !awaitingReflow())), [awaitingReflow, scrollSnapshotKey]);
 
   return {
+    arrivalHistoryRef,
     autoScrollSuspendedRef,
     autoScrollPendingRef,
     handleScrollContentRef,
@@ -954,11 +1088,12 @@ export function useChatScrollController({
     isHistoryReadingReady,
     followLatest: !historyVisit?.messageId,
     historyWindowUnderfilled,
+    fillingFirstScreen: fillingFirstScreen || restoringPosition,
     lastComposerScrollTopRef,
     lastScrollHeightRef,
     pinnedScrollTopRef,
     recordScrollPosition: saveCurrentConversationScrollSnapshot,
-    resumedAboveLatest,
+    aboveLatest,
     anchorSnapshotKey,
     scrollSnapshotKey,
     requestOlderMessages,

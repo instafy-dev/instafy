@@ -1,3 +1,4 @@
+import { useReplyBurst } from "./useReplyBurst";
 import { placeReplyDrafts, useReplyDraftMessages } from "../../../conversations/replyDrafts";
 import {
   FormEvent,
@@ -33,6 +34,7 @@ import {
   clampFloatingSurfacePositionToStudioViewport,
 } from "../../../utils/floatingSurfacePosition";
 import { ChatGettingStartedCard } from "./ChatGettingStartedCard";
+import { runtimeSkillPacks } from "./runtimeSkillPacks";
 import { ConnectSheet } from "./ConnectSheet";
 import { SkillsImportModal } from "./SkillsImportModal";
 import type { Connector, SkillConnector } from "./connectors";
@@ -46,9 +48,11 @@ import { buildSkillStartMessage } from "../../../conversations/skillCommands";
 import { type ChatInputHandle } from "./chat-input/ChatInput";
 import { formatConversationTranscript, resolveCopyableMessageContent, type ChatCopyReader } from "./chatTranscriptCopy";
 import {
+  messageRunsOnTurnEngines,
   resolveChatInputCanRunAmbientParticipationPreflight,
   resolveChatInputHasBrowserTask,
   resolveChatInputRequiresAi,
+  resolveToolSetupBlocker,
 } from "./chatInputAiIntent";
 import { resolveGettingStartedAiChoices } from "./gettingStartedAiChoices";
 import { resolveComposerEnterAction } from "./chat-input/enterBehavior";
@@ -63,6 +67,7 @@ import { parseInviteCommandRequest } from "../../../conversations/inviteCommand"
 import { parseTerminalCommandRequest } from "../../../conversations/terminalCommand";
 import { parseLearnCommand } from "../../../conversations/learnCommand";
 import { resolveGroupParticipationReplyTargets } from "../../../conversations/groupParticipation";
+import { agentTalkedTo } from "../../../conversations/talkingTo";
 import { getChatClientSessionId } from "../../../conversations/chatClientIdentity";
 import { generateUUID } from "../../../utils/uuid";
 import { useSharedBrowserResume, useSharedBrowserResumeSearchReplacement } from "./useSharedBrowserResume";
@@ -71,19 +76,22 @@ import { useConversationParticipants } from "../../../conversations/useConversat
 import {
   buildConversationGoalHealth,
   buildGoalUnblockHelpPrompt,
+  isAutomaticGoalStep,
   isNonRecoverableRunErrorMessage,
+  isPlainGoalResume,
+  latestGoalAgentHandle,
   normalizeConversationGoalProgressSummaryForDisplay,
+  parseGoalCommand,
 } from "../../../conversations/conversationGoals";
-import { isRunActivelyProgressing } from "../../../conversations/runLiveness";
+import { ACTIVE_CONVERSATION_RUN_STATUSES, isRunActivelyProgressing } from "../../../conversations/runLiveness";
 import {
-  newestTurnEngineStartingLine,
-  newestWaitingTurnEngine,
   readRunFailureRetryOf,
   showsTurnEngineSpeakerLine,
 } from "../../../conversations/runFailurePresentation";
 import { registeredTurnEngines, turnEngineAgentAiOf } from "../../../features/turnEngineRegistry";
 import { useStartSpaceOnThisComputer } from "../../../runtime/desktopSpaceStart";
 import { usePromptSendFailureVersion } from "../../../conversations/sentPromptRegistry";
+import { isUnsentMessage } from "../../../conversations/unsentWords";
 import { useRuntimeMenuOptions, type RuntimeMenuOption } from "../../../runtime/useRuntimeMenu";
 import {
   shouldPinChatMessagesToBottom,
@@ -139,6 +147,7 @@ import {
   type LocationSharePrecision,
 } from "../../../location/requestCurrentLocation";
 import { type AgentDefaultAi, agentRunsOnInstafyAi, partnerMachineHint, resolveAgentTurnMachine } from "./agentMachine";
+import type { AskableAgents } from "./agentToAsk";
 import { setPendingAgentProfileTarget, setPendingNewAgentProfile } from "./agentProfileDeepLink";
 import { ChatBubbleRow } from "./ChatBubbleRow";
 import { AssistantSpeakerIdentityLabel } from "./AssistantSpeakerIdentityPill";
@@ -189,23 +198,27 @@ import { RunTraceRerunNotice } from "./PlanRerunNotice";
 import { useConversationPreviewThreads } from "./useConversationPreviewThreads";
 import { buildHumanLabelByUserId } from "./chatHumanLabels";
 import {
-  createChatSendQueueKey,
-  readChatSendQueue,
+  chatSendQueueKeys,
   type EditingQueuedChatItem,
   type QueuedChatSendItem,
-  writeChatSendQueue,
+  withoutQueuedItemSentAs,
 } from "./chatSendQueueStorage";
+import { useChatLocalSendQueue } from "./useChatLocalSendQueue";
 import {
   shouldAssistantMessagesShareVisualGroup,
 } from "./assistantMessageGrouping";
 import {
+  countsInTypingRow,
+  hasTypingRowOnlyTurn,
   isTranscriptTailActiveTurnOutcome,
   resolveJobThreadTypingCoverage,
   resolveMultiAgentTypingStatus,
   resolveSingleAgentTypingStatus,
   resolveTranscriptTailKey,
   resolveTypingIndicatorState,
+  resolveTypingTurnLines,
   type TypingIndicatorPhase,
+  type TypingIndicatorState,
 } from "./typingIndicatorState";
 import {
   conflictForMerge,
@@ -253,6 +266,7 @@ import {
   resolveOpenedAgentIdentity,
   type OpenAgentProfileDetail,
 } from "./agentProfileOpen";
+import { describeManagedAiNextAvailable, isManagedAiAllowanceUsedUp } from "./managedAiAllowance";
 import { emitAiConfigChanged } from "./aiConfigEvents";
 import { useCredentialsConnectFlow } from "./useCredentialsConnectFlow";
 import { useAgentProfileCards, useChatAgentRoster } from "./useChatAgentRoster";
@@ -294,6 +308,7 @@ import { useWorkspaceStartAlerts } from "./useWorkspaceStartAlerts";
 import { useStalledWorkspaceStart } from "./useStalledWorkspaceStart";
 import { useStoppedTurnNotice } from "./useStoppedTurnNotice";
 import { useWaitingForAnotherChat } from "./useWaitingForAnotherChat";
+import { useWaitingTurnSignIns } from "./useWaitingTurnSignIns";
 import {
   isServerQueuedChatSendItem,
   useChatServerSendQueue,
@@ -302,8 +317,10 @@ import { useChatMessageStashes } from "./useChatMessageStashes";
 import { useChatSubmitDispatch } from "./useChatSubmitDispatch";
 import { useChatSubmitFlow, type SubmitMessageFn } from "./useChatSubmitFlow";
 import { useChatVoiceComposerController } from "./useChatVoiceComposerController";
+import { useGoalBarCommands } from "./useGoalBarCommands";
+import { usePressNeedsAi } from "./usePressNeedsAi";
 import { useChatGettingStartedState } from "./useChatGettingStartedState";
-import { mergeMentionableMembers } from "./mentionableMembers";
+import { mergeMentionableMembers, previewSessionCandidates } from "./mentionableMembers";
 import { sendWorkspaceFileStaleMerge } from "./workspaceFileStaleMerge";
 import { reloadStaleWorkspaceFile } from "./workspaceFileStaleReload";
 import {
@@ -344,21 +361,26 @@ import { ChatNewMessagesButton } from "./ChatNewMessagesButton";
 import { useConversationOnScreen } from "./useConversationOnScreen";
 import { useMessageContext } from "../../../conversations/useMessageContext";
 import { useStudioNavigation } from "../../../navigation/useStudioNavigation";
-import { revealCanonicalMessageTarget } from "./messageContextPresentation";
+import { openedMessageRowId, revealCanonicalMessageTarget } from "./messageContextPresentation";
 import { ChatScrollSnapshotBoundary } from "./ChatScrollSnapshotBoundary";
 import { artifactScrollVisit, chatScrollSnapshotKey, resolveChatScrollHistoryVisit } from "./chatScrollHistory";
 import {
+  askAboutSelection,
   buildMessageSelectionReplyContext,
   formatSelectionReplyComposerText,
   getCurrentMessageSelection,
   getCurrentSelectedTextForMessage,
+  quotedMessage,
+  replyAddress,
   shouldAttachPendingReplyContext,
   shouldStageSelectionReplyDraft,
   type MessageSelectionReplyAction,
 } from "./messageSelectionReply";
 import {
   createMessageUndoRequestHandler,
+  findUndoTarget,
   REQUEST_MESSAGE_UNDO_EVENT,
+  type UndoRequestContext,
 } from "./messageUndoRequest";
 import {
   collapseLifecycleMessages,
@@ -390,7 +412,7 @@ import { preferredReviewers } from "./reviewerPreference";
 import { useComposerAgentOptions } from "./useComposerAgentOptions";
 import { useAutomaticPartner, type PartnerPicker } from "./useAutomaticPartner";
 import { useViewerSignIns } from "../../../conversations/aiSignIns";
-import { agentRoutes } from "./agentRoute";
+import { agentRoutes, attachmentRefusal } from "./agentRoute";
 import { latestHandoff, reviewRequest, selectedReplyHandoff } from "./agentHandoffDraft";
 import { guardedReview } from "../../../conversations/agentReview";
 import { useWorkerQuestionReply, WorkerQuestionReplyContext, WorkerQuestionReplyStrip } from "./WorkerQuestionReply";
@@ -452,6 +474,7 @@ import { previewDisplayTitle } from "./previewHost/hostMessages";
 import { SitePreviewPanel } from "./SitePreviewPanel";
 import { FileHistoryOpenContext } from "./fileHistoryOpen";
 import { getPhotoScanner, ModelConversation } from "../../../features/modelActionRegistry";
+import { PreviewSessionHost, PreviewSessionInvitations } from "./PreviewSessionInvitations";
 import { askOutcomesFromRuns, composerAskSender, siteAskAccess } from "./previewHost/siteAsks";
 import type { SiteAskHost } from "./previewHost/useSiteAsks";
 import { endOwnPresentation } from "./previewHost/followStore";
@@ -686,9 +709,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   latestProjectAccessRef.current = { projectReadOnly, projectWriteDisabled };
   // Written further down, once useChatOrgMembers has resolved this user's org
   // role. Only an org member reaches a useful Team settings -> Members list; a
-  // project guest lands on the "you have access as a guest" notice there, so a
-  // guest gets copy naming someone they can actually reach instead of a button
-  // into a dead end.
+  // project guest only reads there that they are not in the team, so a guest
+  // gets copy naming someone they can actually reach instead of a button into
+  // a dead end.
   const latestOrgMembershipRef = useRef(false);
   const ensureProjectWriteAccess = useCallback(() => {
     const latestAccess = latestProjectAccessRef.current;
@@ -751,7 +774,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const messageContext = useMessageContext(messageTargetActive && chatScrollHistoryVisit && activeConversationControllerId
     ? { userId: chatScrollHistoryVisit.userId, projectId: chatScrollHistoryVisit.projectId,
       conversationId: activeConversationControllerId, messageId: requestedMessageId!, visitKey: chatScrollHistoryVisit.key }
-    : null);
+    : null, recentMessages);
   const messages = messageTargetActive ? messageContext.messages : recentMessages;
   const unsavedWorkNotice = useUnsavedWorkNotice({ userId: currentUserId, messages });
   const hasMoreHistory = messageTargetActive ? messageContext.hasOlder : hasMoreRecentHistory;
@@ -763,17 +786,24 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const displayedHistoryError = messageTargetActive && messageContext.newerError ? null : initialHistoryError;
   const retryInitialHistory = messageTargetActive ? messageContext.retry : retryRecentHistory;
   const loadOlderMessages = messageTargetActive ? messageContext.loadOlder : loadOlderRecentMessages;
+  const recentMessagesRef = useRef(recentMessages);
+  recentMessagesRef.current = recentMessages;
   useEffect(() => {
     if (!messageContext.accessDenied || !currentUserId || !activeConversationId || !activeConversationControllerId) return;
     messageQueryClient.removeQueries({ queryKey: ["conversation-messages", currentUserId, activeConversationControllerId], exact: true });
     messageQueryClient.removeQueries({ queryKey: ["conversation-messages-latest", currentUserId, activeConversationControllerId], exact: true });
-    replaceMessages(activeConversationId, []);
+    // What only this page has goes back in the message box once the chat
+    // itself is refused too (useConversationHistoryState.ts).
+    replaceMessages(activeConversationId, recentMessagesRef.current.filter(isUnsentMessage));
   }, [messageContext.accessDenied, currentUserId, activeConversationId, activeConversationControllerId, messageQueryClient, replaceMessages]);
   const returnToLatestMessages = useCallback(() => {
     if (!activeProjectId || !activeConversationId) return;
     goToStudio({ kind: "conversation", projectId: activeProjectId, conversationId: activeConversationId,
       conversationControllerId: activeConversationControllerId }, { replace: true, searchOriginToken: searchReturn.originToken ?? undefined });
   }, [activeProjectId, activeConversationId, activeConversationControllerId, goToStudio, searchReturn.originToken]);
+  const leaveOpenedMessage = useCallback(() => {
+    if (messageTargetActive) returnToLatestMessages();
+  }, [messageTargetActive, returnToLatestMessages]);
   const {
     browserSessionOpen,
     browserSessionOpenedInPage,
@@ -1022,13 +1052,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     hasMoreHistory,
     smallViewport: compactBrowserViewport,
   });
-  const chatSendQueueKey = useMemo(() => {
-    if (!activeProjectId || !activeConversationId) {
+  const localQueueKeys = useMemo(() => {
+    if (!activeProjectId || !activeConversationId || !currentUserId) {
       return null;
     }
-    return createChatSendQueueKey(activeProjectId, activeConversationId);
-  }, [activeConversationId, activeProjectId]);
-  const [chatSendQueue, setChatSendQueue] = useState<QueuedChatSendItem[]>([]);
+    return chatSendQueueKeys(activeProjectId, activeConversationId, activeConversationControllerId, currentUserId);
+  }, [activeConversationControllerId, activeConversationId, activeProjectId, currentUserId]);
+  const [chatSendQueue, setChatSendQueue] = useChatLocalSendQueue(localQueueKeys, recentMessages);
   const [chatSendQueueExpanded, setChatSendQueueExpanded] = useState(false);
   const [editingQueuedItem, setEditingQueuedItem] = useState<EditingQueuedChatItem | null>(null);
   const runtimeRecoveryInFlightRef = useRef<Promise<boolean> | null>(null);
@@ -1039,22 +1069,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const autoRevealHistoryConversationRef = useRef<string | null>(null);
   const autoRevealHistoryAttemptRef = useRef(0);
   useEffect(() => {
-    if (!chatSendQueueKey) {
-      setChatSendQueue([]);
-      setEditingQueuedItem(null);
-      setChatSendQueueExpanded(false);
-      return;
-    }
-    setChatSendQueue(readChatSendQueue(chatSendQueueKey));
     setEditingQueuedItem(null);
     setChatSendQueueExpanded(false);
-  }, [chatSendQueueKey]);
-  useEffect(() => {
-    if (!chatSendQueueKey) {
-      return;
-    }
-    writeChatSendQueue(chatSendQueueKey, chatSendQueue);
-  }, [chatSendQueue, chatSendQueueKey]);
+  }, [activeConversationId, activeProjectId]);
   const {
     dispatchServerSendQueueEntryNow,
     enqueueServerSendQueueItem,
@@ -1322,9 +1339,22 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         ? false
         : canShareProject;
   const mentionableUsers = useMemo(
-    () => mergeMentionableMembers({ orgMembers, projectMembers, currentUserId }),
-    [currentUserId, orgMembers, projectMembers],
+    () => mergeMentionableMembers({ orgMembers, projectMembers, participants: conversationParticipants, currentUserId }),
+    [conversationParticipants, currentUserId, orgMembers, projectMembers],
   );
+  const isPrivateChat = activeConversationEntry?.visibility === "private";
+  const sessionCandidates = useMemo(() => previewSessionCandidates(
+    mentionableUsers, conversationParticipants, activeConversationEntry?.visibility,
+    Boolean(currentUserId && activeConversationEntry?.controllerId && projectCapabilitiesResolved && canWriteProject
+      && !projectMemberContextLoading && !orgMembersLoading && (!isPrivateChat || (!conversationParticipantsLoading && !conversationParticipantsError))),
+  ), [mentionableUsers, conversationParticipants, activeConversationEntry, currentUserId, projectCapabilitiesResolved, canWriteProject,
+    isPrivateChat, projectMemberContextLoading, orgMembersLoading, conversationParticipantsLoading, conversationParticipantsError]);
+
+  // A partial directory can still support explicit selection, never a promise
+  // to include everyone in the private chat.
+  const completePrivateAudience = isPrivateChat && !projectMembersError && !orgMembersError &&
+    conversationParticipants.every(person => person.userId === currentUserId ||
+      sessionCandidates.some(candidate => candidate.userId === person.userId));
 
   const chatInputRef = useRef<ChatInputHandle | null>(null);
 
@@ -1341,6 +1371,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const { tabs: workspaceTabs, keepTabOpen, openPanelTab, openConversationTab, openJobThreadTab, requestUrlPush, peekUrlNavigation } = useWorkspaceTabs();
   const guardNavigation = useStudioGuardedNavigation();
   const hasComposerViewNavigation = showComposerNavigationButton && (hasResources || pauseOffersBrowserTab || (conversationWorkspace && workspaceTabs.some(tab => tab.workspaceOwner?.conversationId === activeConversationId)));
+  const previewTabs = touchLikeInput && !splitSurfaces && visiblePreviewId
+    ? (hasComposerViewNavigation ? "composer" : "header")
+    : undefined;
   const { keepComposerTabOpen, keepComposerTabOpenForEdit } = useChatComposerPreviewTab({
     conversationId: activeConversationId,
     inputValue,
@@ -1864,6 +1897,18 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     () => new Map(availableAgents.map((agent) => [agent.id, agent])),
     [availableAgents],
   );
+  const goalAgentHandle = useMemo(
+    () => latestGoalAgentHandle(activeConversationEntry?.activeGoal, Object.values(runs ?? {})),
+    [activeConversationEntry?.activeGoal, runs],
+  );
+  // Whom the chat says the person talks to, while they haven't on this page.
+  // With teammates there, a message that names nobody is for everyone again.
+  const talkedTo = useMemo(
+    () => activeConversationEntry && conversationHumanPeerContext.resolved && !conversationHumanPeerContext.hasHumanPeer
+      ? agentTalkedTo(activeConversationEntry, runs, currentUserId)
+      : null,
+    [activeConversationEntry, conversationHumanPeerContext, currentUserId, runs],
+  );
   const resolvePromptAgentTargets = useCallback(
     (
       prompt: string,
@@ -1876,7 +1921,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       const conversationKey = activeConversationId ?? "";
       const stickyMentionedAgent =
         options?.useSticky !== false && conversationKey
-          ? (stickyMentionedAgentByConversationRef.current.get(conversationKey) ?? null)
+          ? (stickyMentionedAgentByConversationRef.current.get(conversationKey) ?? talkedTo)
           : null;
       const selection = resolvePromptAgentSelection({
         prompt,
@@ -1884,14 +1929,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         extraAgentHandles,
         configuredAgentHandles: mentionableAgentHandles,
         stickyMentionedAgent,
-        answersAgentHandle: options?.answersAgentHandle,
+        answersAgentHandle: options?.answersAgentHandle ?? (isPlainGoalResume(prompt) ? goalAgentHandle : null),
       });
-      if (options?.updateSticky && conversationKey) {
-        if (selection.nextStickyMentionedAgent) {
-          stickyMentionedAgentByConversationRef.current.set(conversationKey, selection.nextStickyMentionedAgent);
-        } else {
-          stickyMentionedAgentByConversationRef.current.delete(conversationKey);
-        }
+      if (options?.updateSticky && conversationKey && selection.nextStickyMentionedAgent !== null) {
+        stickyMentionedAgentByConversationRef.current.set(conversationKey, selection.nextStickyMentionedAgent);
       }
       return selection;
     },
@@ -1899,8 +1940,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       activeConversationId,
       assistantEnabled,
       extraAgentHandles,
+      goalAgentHandle,
       mentionableAgentHandles,
       stickyMentionedAgentByConversationRef,
+      talkedTo,
     ],
   );
 
@@ -2328,13 +2371,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     [agentByHandle, agentHandles],
   );
 
-  const activeConversationRuns = useMemo<RunRecord[]>(() => {
+  // The chat's turns that have not ended, newest first.
+  const openConversationRuns = useMemo<RunRecord[]>(() => {
     const controllerId = activeConversationEntry?.controllerId ?? null;
     if (!controllerId) {
       return [];
     }
 
-    const nowMs = Date.now();
     const byId = new Map<string, RunRecord>();
     const pendingRunIds = activeConversationEntry?.pendingRunIds ?? [];
     const hasNonRecoverableErrorForRun = (runId: string) =>
@@ -2344,7 +2387,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       if (
         !run ||
         run.conversationId !== controllerId ||
-        !isRunActivelyProgressing(run, nowMs) ||
+        !ACTIVE_CONVERSATION_RUN_STATUSES.has(run.status) ||
         hasNonRecoverableErrorForRun(run.id)
       ) {
         continue;
@@ -2355,7 +2398,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     for (const run of Object.values(runs ?? {})) {
       if (
         run.conversationId !== controllerId ||
-        !isRunActivelyProgressing(run, nowMs) ||
+        !ACTIVE_CONVERSATION_RUN_STATUSES.has(run.status) ||
         hasNonRecoverableErrorForRun(run.id)
       ) {
         continue;
@@ -2371,6 +2414,21 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     candidates.sort((left, right) => resolveRunSortTimestamp(right) - resolveRunSortTimestamp(left));
     return candidates;
   }, [activeConversationEntry?.controllerId, activeConversationEntry?.pendingRunIds, messages, runs]);
+  // Those the typing row speaks for. It goes on counting a turn that waits for
+  // an earlier one, or for its person's computer, however long that takes: that
+  // turn has no row of its own to say so (docs/Local-Engine-Turns.md 5.3, 11.22).
+  const typingRowRuns = useMemo(
+    () => openConversationRuns.filter((run) => countsInTypingRow(run, { messages, runs })),
+    [messages, openConversationRuns, runs],
+  );
+  // Those everything else counts as live. Such a turn leaves them after five
+  // minutes, as any queued one does and as isAssistantTyping lets go of it: it
+  // can wait for days, as while a person's computer is off, and must not hold
+  // up the chat for everyone in it (11.7).
+  const activeConversationRuns = useMemo(
+    () => openConversationRuns.filter((run) => isRunActivelyProgressing(run)),
+    [openConversationRuns],
+  );
   const resolvedIdentityLayout = useMemo(() => resolveChatTranscriptIdentityLayout({
     currentUserId,
     chatClientSessionId,
@@ -2390,10 +2448,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       !messageTargetActive && !jobThread,
     messages: recentMessages,
     runAgentIdentityByRunId,
-    runMetadata: activeConversationRuns.map(run => run.metadata),
+    // The typing row draws the agents of these.
+    runMetadata: typingRowRuns.map(run => run.metadata),
   }), [
     activeConversationEntry,
-    activeConversationRuns,
     chatClientSessionId,
     conversationHumanPeerContext,
     conversationRosterAgents,
@@ -2406,6 +2464,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     recentHistoryError,
     recentMessages,
     runAgentIdentityByRunId,
+    typingRowRuns,
   ]);
   const speakerLookup = !conversationHumanPeerContext.resolved ? "waiting"
     : resolvedIdentityLayout === "unresolved" ? rosterLookup : null;
@@ -2424,6 +2483,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const {
     autoScrollSuspendedRef,
     autoScrollPendingRef,
+    arrivalHistoryRef,
+    fillingFirstScreen,
     handleScrollContentRef,
     highlightedMessageId,
     isHistoryReadingReady,
@@ -2431,7 +2492,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     lastScrollHeightRef,
     pinnedScrollTopRef,
     recordScrollPosition,
-    resumedAboveLatest,
+    aboveLatest,
     anchorSnapshotKey,
     scrollSnapshotKey,
     requestOlderMessages,
@@ -2442,6 +2503,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     showHistoryLoadButton,
   } = useChatScrollController({
     activeConversationId,
+    activeConversationControllerId,
     historyVisit: artifactScrollVisit(chatScrollHistoryVisit, filterId),
     pendingTab: openingTab && !chatScrollHistoryVisit && !jobThread && !messageTargetActive && currentUserId && activeProjectId &&
       conversationsProjectKey === activeProjectId && activeConversationId
@@ -2450,6 +2512,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     hasMoreHistory: hasMoreHistory && !waitingForSpeakers,
     isHistoryLoading,
     isInitialHistoryLoading: isInitialHistoryLoading || waitingForSpeakers,
+    hasLiveActivity: Boolean(activeConversationEntry?.messages.length || isAssistantTyping || isAssistantDispatching),
     loadOlderMessages,
     messages,
   });
@@ -2488,6 +2551,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const replyDrafts = useReplyDraftMessages(
     activeConversationEntry?.controllerId ?? null, messages, activeReplyRunIds, waitingForSavedHistory,
   );
+  useReplyBurst(
+    chatVisible && !messageTargetActive && !filterId && !jobThread ? scrollSnapshotKey : null,
+    replyDrafts.messages, messages, scrollContainerRef, shouldAutoScrollRef,
+  );
   const { hasNewMessages, replyInProgress, jumpToLatest: jumpToNewMessages } = useChatNewMessages({
     visitKey: chatScrollSnapshotKey(chatScrollHistoryVisit),
     routeKey: location.key,
@@ -2497,6 +2564,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     enabled: Boolean(chatScrollHistoryVisit) && chatVisible && !jobThread && !filterId,
     hasResolvedHistory: hasResolvedRecentHistory,
     arrivalMessages: latestArrivalMessages,
+    arrivalHistoryRef,
     hasReplyDraft: replyDrafts.messages.length > 0,
     composerOverlayRef,
     messageTargetActive: messageTargetActive || Boolean(filterId),
@@ -2524,7 +2592,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     // While filtering, only visible rows can acknowledge a notification.
     open: (chatVisible || browserVisible) && !jobThread && !filterId,
   });
-  useConversationOnScreen(filterId ? null : activeConversationControllerId, { chatVisible, browserVisible, jobThread: Boolean(jobThread) });
+  // A message permalink shows a transcript slice without the live group cards.
+  const previewSessionsEnabled = runtimeControllerEnabled && !filterId && !messageTargetActive;
+  useConversationOnScreen(filterId ? null : activeConversationControllerId, { chatVisible, browserVisible, jobThread: Boolean(jobThread), previewSessionsEnabled });
 
   const activeConversation = useMemo(
     () => conversations.find((conversation) => conversation.localId === activeConversationId) ?? null,
@@ -2663,7 +2733,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
   const reviewInProgress = useCallback(() => {
     if (!guardedReview(activeConversation?.reviewDraft)) return false;
-    showStatus("Finish or clear your draft first.", "info", 3500);
+    showStatus("Finish or clear your draft first.", "warning", 3500);
     return true;
   }, [activeConversation?.reviewDraft, showStatus]);
 
@@ -2682,7 +2752,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     canSelect: () => {
       if (reviewInProgress()) return false;
       if (editingQueuedItem || queueEditPending) {
-        showStatus("Finish or cancel the queued message edit before replying to a worker.");
+        showStatus("Finish or cancel the queued message edit before replying to a worker.", "warning");
         return false;
       }
       // A worker reply has its own recipient. Keep a restored stash saved and
@@ -2700,10 +2770,16 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     expectedActiveJobId: string | null;
   }>({ mode: "send", expectedActiveJobId: null });
   const sendIntentAttemptRef = useRef<{ key: string; clientSendId: string } | null>(null);
-  const invokeSubmitMessage = useCallback<SubmitMessageFn>(async (override, options) => {
+  const pinAiOnboardingToBottom = useCallback(() => {
+    shouldAutoScrollRef.current = true;
+    scrollToBottom();
+  }, [scrollToBottom, shouldAutoScrollRef]);
+  const { pressNeedsAi, watchSend } = usePressNeedsAi(activeConversationId, pinAiOnboardingToBottom);
+  const invokeSubmitMessage = useCallback<SubmitMessageFn>(async (override, sendOptions) => {
     if (!ensureProjectWriteAccess()) {
       return false;
     }
+    const options = watchSend(sendOptions, Boolean(override));
     const queuedEditSubmission = queuedEditSubmitRef.current(override);
     if (queuedEditSubmission) {
       return await queuedEditSubmission;
@@ -2762,13 +2838,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             metadata,
           }
         : baseOverride;
-    const nextOptions =
-      metadata !== undefined
-        ? {
-            ...options,
-            metadata,
-          }
-        : options;
+    // One that waits behind a busy agent resolves false too, but its words are in the queue.
+    let queued = false;
+    const nextOptions = {
+      ...options,
+      ...(metadata !== undefined ? { metadata } : {}),
+      onQueued: () => { queued = true; options?.onQueued?.(); },
+    };
     // Only the explicit Send action can spend this choice. Keep it out of
     // programmatic requests, drafts and restored or edited queue entries.
     const picker = !nextOverride && !metadata && options?.intent === "send" && !automatic
@@ -2781,19 +2857,21 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         : picker?.choice ? { ...nextOptions, partnerChoice: picker.choice } : nextOptions,
     );
     if (submitted && picker?.choice && picker.choice === partnerPickerRef.current?.choice) picker.choose("");
-    if (submitted && !automatic && !readRunFailureRetryOf({ metadata: explicitMetadata ?? null }) &&
+    if ((submitted || queued) && !automatic && !readRunFailureRetryOf({ metadata: explicitMetadata ?? null }) &&
         pendingReplyContextRef.current === pendingReplyContext) {
       pendingReplyContextRef.current = null;
     }
     if (
       !submitted &&
+      !queued &&
       !automatic &&
       pendingReplyContext &&
       pendingReplyContextRef.current === null &&
-      shouldAttachPendingReplyContext(pendingReplyContext, latestInputValueRef.current ?? "")
+      shouldAttachPendingReplyContext(pendingReplyContext, candidateMessage)
     ) {
       // Clearing the composer for the send dropped the reply context; a send
-      // that failed put the quoted draft back, so it answers the same message.
+      // that failed put the quoted draft back, here or in a chat left since,
+      // so it answers the same message.
       pendingReplyContextRef.current = pendingReplyContext;
     }
     if (
@@ -2812,7 +2890,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       }
     }
     return submitted;
-  }, [ensureProjectWriteAccess, imageAttachments.length, keepComposerTabOpen, pendingReplyContextRef, removeServerMessageStash, restoredMessageStash, restoredContext, showStatus]);
+  }, [ensureProjectWriteAccess, imageAttachments.length, keepComposerTabOpen, pendingReplyContextRef, removeServerMessageStash, restoredMessageStash, restoredContext, showStatus, watchSend]);
 
   // Conversational undo (#165): the Undo chip on an agent message dispatches a
   // window event; this panel owns the composer, so it turns the request into a
@@ -2820,9 +2898,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // sends it. The handler serializes rapid requests, and the standard submit
   // preflight queues the message when the assistant is busy; the intent is
   // never dropped and never double-sent.
+  const undoRequestContextRef = useRef<(messageId: string) => UndoRequestContext>(null!);
   useEffect(() => {
-    const handler = createMessageUndoRequestHandler(async ({ message, metadata }) =>
-      invokeSubmitMessage({ message, editorState: null, metadata }),
+    const handler = createMessageUndoRequestHandler(
+      async ({ message, metadata }) => invokeSubmitMessage({ message, editorState: null, metadata }),
+      (messageId) => undoRequestContextRef.current(messageId),
     );
     window.addEventListener(REQUEST_MESSAGE_UNDO_EVENT, handler);
     return () => window.removeEventListener(REQUEST_MESSAGE_UNDO_EVENT, handler);
@@ -2863,19 +2943,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       });
     },
     [ensureProjectWriteAccess, invokeSubmitMessage, workerQuestionReply],
-  );
-
-  const submitGoalCommand = useCallback(
-    (command: "/goal pause" | "/goal resume" | "/goal clear") => {
-      void invokeSubmitMessage(
-        {
-          message: command,
-          editorState: null,
-        },
-        { allowWhileBusy: true },
-      );
-    },
-    [invokeSubmitMessage],
   );
 
   const handleHelpUnblockGoal = useCallback(() => {
@@ -2935,7 +3002,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       if (!ensureProjectWriteAccess()) return;
       if (workerQuestionReply.active || editingQueuedItem || queueEditPending || restoredMessageStash ||
         pendingReplyContextRef.current || imageAttachments.length || latestInputValueRef.current?.trim()) {
-        showStatus("Finish or stash your draft before starting another message.", "info", 3500);
+        showStatus("Finish or stash your draft before starting another message.", "warning", 3500);
       } else if (originalText || (handle && mentionableAgentHandles.includes(handle))) {
         const draft = originalText || `@${handle} `;
         latestInputValueRef.current = draft;
@@ -2962,6 +3029,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     // by its run or its prompt.
     humanLabelByUserId,
     runs,
+    goal: activeConversationEntry?.activeGoal ?? null,
   });
   const runFailureRetryContextValue = useMemo(() => ({
     ...failureRetryActions,
@@ -3319,7 +3387,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   }, [messages]);
 
   const collapsedConversationMessages = useMemo(() => collapseLifecycleMessages(messages), [messages]);
-  const previewThreads = useConversationPreviewThreads(conversations, activeConversation?.controllerId ?? null);
+  const previewThreads = useConversationPreviewThreads(conversations, activeConversation?.controllerId ?? null, runs);
   // What reads whether a prompt went out is worked out again when a send
   // fails, not only when a message arrives: a failure may add none (its error
   // repeats the chat's last one), and a browser card whose continuation did
@@ -3364,9 +3432,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
     return [...jobThreads, ...threadMessages];
   }, [activeConversation?.controllerId, collapsedConversationMessages, isAssistantTyping, previewThreads, messages, promptSendFailures]);
+  const openedMessageId = messageTargetActive ? requestedMessageId : null;
   const displayedMessages = useMemo(() => revealCanonicalMessageTarget(
-    groupedMessages, messages, messageTargetActive ? requestedMessageId : null,
-  ), [groupedMessages, messages, messageTargetActive, requestedMessageId]);
+    groupedMessages, messages, openedMessageId,
+  ), [groupedMessages, messages, openedMessageId]);
+  const openedRowId = useMemo(() => openedMessageRowId(displayedMessages, openedMessageId), [displayedMessages, openedMessageId]);
 
   useEffect(() => {
     if (autoRevealHistoryConversationRef.current !== activeConversationId) {
@@ -3491,7 +3561,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     return handles;
   }, [steeringActiveConversationRuns]);
   // The sticky recipient also changes on send, without a change of roster.
-  const stickyRecipient = stickyMentionedAgentByConversationRef.current.get(activeConversationId ?? "");
+  const stickyRecipient = stickyMentionedAgentByConversationRef.current.get(activeConversationId ?? "") ?? talkedTo;
   const composerSelection = useMemo(() => resolvePromptAgentTargets(inputValue, {
     useSticky: Boolean(stickyRecipient),
   }), [inputValue, resolvePromptAgentTargets, stickyRecipient]);
@@ -3522,6 +3592,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const restoredLabel = isArtifactVersion(restoredArtifact) ? artifactVersionLabel(restoredArtifact)
     : !editingQueuedItem && restoredContext.label;
   const composerArtifact = canUseChatArtifact && surfaces.artifactId !== undefined ? artifacts.target : null;
+  const blockedArtifact = composerArtifact?.kind === "none" ? composerArtifact.blockedReason : undefined;
   const mapStatus = composerArtifact?.kind === "preview" && "mapSelection" in composerArtifact && composerArtifact.mapSelection
     ? mapChatStatus(composerArtifact.previewId, mapFeature)
     : restoredMessageStash && !editingQueuedItem && selectedPreview && acceptsDraftPick(restoredMetadata, "preview", selectedPreview.previewId)
@@ -3585,8 +3656,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // than risk steering a replacement run on the same agent lane.
   // Steering only delivers text to the running job. An attached resource
   // needs a separate turn so its identity travels with the message.
+  // A goal command is carried out by the send itself, not by the running job.
   const composerPrimaryActionMode = workerQuestionReply.active || guardedReview(activeConversation?.reviewDraft) ||
-    composerArtifact?.kind === "browser" || composerAwareness || parseLearnCommand(inputValue)
+    composerArtifact?.kind === "browser" || composerAwareness || parseLearnCommand(inputValue) || parseGoalCommand(inputValue)
     ? "send" : requireExpectedJobForSteer(candidateComposerPrimaryActionMode, expectedActiveJobId);
   composerPrimaryActionRef.current = {
     mode: composerPrimaryActionMode,
@@ -3596,6 +3668,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // Dispatch reserves the agent's place while the controller accepts the
   // message. The send queue, Stop and stale-start checks wait for the run.
   const assistantTurnPending = isAssistantTyping || Boolean(isAssistantDispatching);
+  // The typing row also shows for a turn only it still counts.
+  const typingRowOnlyTurn = hasTypingRowOnlyTurn(typingRowRuns, activeConversationRuns);
+  const typingRowPending = assistantTurnPending || typingRowOnlyTurn;
   const typingIndicatorFallback = useMemo<{ phase: TypingIndicatorPhase; label: string | null } | null>(() => {
     if (!assistantTurnPending) {
       return null;
@@ -3771,8 +3846,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   });
   const recordBrowserApprovalSettled = turnBrowserApproval.value.recordSettled;
   const typingLanes = useMemo(
-    () => resolveTypingAgentLanes(activeConversationRuns, availableAgentById),
-    [activeConversationRuns, availableAgentById],
+    () => resolveTypingAgentLanes(typingRowRuns, availableAgentById),
+    [typingRowRuns, availableAgentById],
   );
   const typingAgents = useMemo<AssistantTypingAgent[]>(() => {
     if (typingLanes.agents.length > 0) {
@@ -3788,10 +3863,19 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     }];
   }, [typingAgentAvatarSeed, typingAgentDisplayName, typingAgentHandle, typingAgentId, typingLanes]);
   const hasMultipleTypingAgents = typingAgents.length > 1;
-  const multiTypingStatus = useMemo(() => resolveMultiAgentTypingStatus(activeConversationRuns.map(run => ({
-    status: run.status,
-    displayName: typingLanes.agentByRunId.get(run.id)?.displayName ?? "Agent",
-  }))), [activeConversationRuns, typingLanes]);
+  // With one agent the row goes by its newest turn. One that only the row still
+  // counts is queued, and its agent and state are the row's alone: a browser
+  // card goes to typingAgentHandle, and the check of a start that takes too long
+  // reads typingIndicatorState.
+  const typingRowRun = typingRowRuns[0] ?? null;
+  const typingRowState: TypingIndicatorState | null =
+    typingRowRun === activeConversationRun ? typingIndicatorState : { phase: "waiting", label: null };
+  const typingRowAgent = typingLanes.agentByRunId.get(typingRowRun?.id ?? "") ?? {
+    id: typingAgentId,
+    handle: typingAgentHandle,
+    avatarSeed: typingAgentAvatarSeed,
+    displayName: typingAgentDisplayName,
+  };
   // What the row says of the turn goes by the turn's machine. With the viewer's
   // own computer up, a turn on Instafy AI still waits for a hosted machine, and
   // while the picked machine is off, another one that is up can have the turn.
@@ -3844,9 +3928,16 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     () => new Set(runtimeLimitRunKey ? runtimeLimitRunKey.split(" ") : []),
     [runtimeLimitRunKey],
   );
+  // For every turn the typing row words, also one that waits for an earlier turn.
+  const waitingTurnSignIns = useWaitingTurnSignIns({ activeRuns: typingRowRuns, runs, currentUserId });
   const chatRuntimeActivityValue = useMemo(
-    () => ({ workspaceStarting: workspaceStarting && !startupAlerts.suppressTyping, workspaceStartingSince, runtimeLimitRunIds }),
-    [runtimeLimitRunIds, startupAlerts.suppressTyping, workspaceStarting, workspaceStartingSince],
+    () => ({
+      workspaceStarting: workspaceStarting && !startupAlerts.suppressTyping,
+      workspaceStartingSince,
+      runtimeLimitRunIds,
+      waitingTurnSignIns,
+    }),
+    [runtimeLimitRunIds, startupAlerts.suppressTyping, waitingTurnSignIns, workspaceStarting, workspaceStartingSince],
   );
   // After five minutes a stalled workspace start offers Try again.
   const workspaceStartStall = useStalledWorkspaceStart({
@@ -3872,45 +3963,42 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     messages,
     agentDisplayName: hasMultipleTypingAgents ? null : typingAgentDisplayName,
   });
-  // A turn a turn engine runs words its own wait for a computer and its start
-  // (docs/Local-Engine-Turns.md 5.7, 11.14), as its run or, until the page has
-  // that run, its prompt says, for whoever views it: it waits for, and starts
-  // on, its person's computer, not a teammate's.
-  const typingTurnEngineStartingLine = useMemo(
+  // A turn that waits for an earlier one says so (docs/Local-Engine-Turns.md
+  // 11.22), and a turn a turn engine runs words its own wait for a computer and
+  // its start (5.7, 11.14), as its run or, until the page has that run, its
+  // prompt says, for whoever views it: it waits for, and starts on, its
+  // person's computer, not a teammate's. With several agents, the row says it
+  // of the queued turns, which have no row of their own to say it in.
+  const typingTurnLines = useMemo(
     () =>
-      assistantTurnPending && !hasMultipleTypingAgents
-        ? newestTurnEngineStartingLine({
+      typingRowPending
+        ? resolveTypingTurnLines({
+            activeRuns: typingRowRuns,
             conversationMessages: messages,
-            run: activeConversationRun,
-            viewer: { currentUserId, nameOf: (userId) => humanLabelByUserId.get(userId) },
+            runs,
             runtimes: runtimeStatuses,
+            severalAgents: hasMultipleTypingAgents,
+            viewer: { currentUserId, nameOf: (userId) => humanLabelByUserId.get(userId), signIns: waitingTurnSignIns },
           })
-        : null,
+        : [],
     [
-      activeConversationRun,
-      assistantTurnPending,
       currentUserId,
       hasMultipleTypingAgents,
       humanLabelByUserId,
       messages,
+      runs,
       runtimeStatuses,
+      typingRowPending,
+      typingRowRuns,
+      waitingTurnSignIns,
     ],
   );
-  // Under that line, while the turn waits and is the viewer's own: what makes
-  // it run, as its engine words it, such as starting this space here (11.14).
-  const waitingTurnEngine = useMemo(
-    () =>
-      assistantTurnPending && !hasMultipleTypingAgents
-        ? newestWaitingTurnEngine({
-            conversationMessages: messages,
-            run: activeConversationRun,
-            viewer: { currentUserId },
-          })
-        : null,
-    [activeConversationRun, assistantTurnPending, currentUserId, hasMultipleTypingAgents, messages],
-  );
-  const WaitingTurnNote = waitingTurnEngine?.owner?.isViewer
-    ? registeredTurnEngines().find((engine) => engine.id === waitingTurnEngine.engineId)?.WaitingNote ?? null
+  // Under that line, while the turn waits for a computer and is the viewer's
+  // own: what makes it run, as its engine words it, such as starting this
+  // space here (11.14).
+  const waitingTurn = typingTurnLines.find((turn) => turn.waitingEngine?.owner?.isViewer) ?? null;
+  const WaitingTurnNote = waitingTurn
+    ? registeredTurnEngines().find((engine) => engine.id === waitingTurn.waitingEngine?.engineId)?.WaitingNote ?? null
     : null;
   const spaceStartOnThisComputer = useStartSpaceOnThisComputer();
   const startSpaceHere = spaceStartOnThisComputer.start;
@@ -3929,25 +4017,25 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         startOnThisComputer={startWaitingTurnSpaceHere}
         starting={spaceStartOnThisComputer.starting}
         resolveControllerUrl={resolveTurnEngineControllerUrl}
-        runMetadata={activeConversationRun?.metadata ?? null}
+        runMetadata={waitingTurn?.run?.metadata ?? null}
       />
     ) : null;
   // A turn queued for a few seconds while another chat's turn is at work says
   // that it waits for it.
-  const waitingForAnotherChat = useWaitingForAnotherChat(activeConversationRun, runs);
+  const waitingForAnotherChat = useWaitingForAnotherChat(typingRowRun, runs);
   const waitingActivityCopy = resolveAgentWaitingActivityCopy({
     displayNames: hasMultipleTypingAgents
       ? typingAgents.map((agent) => agent.displayName)
-      : [typingAgentDisplayName],
+      : [typingRowAgent.displayName],
     workspaceStarting,
-    queued: activeConversationRun?.status === "queued",
+    queued: typingRowRun?.status === "queued",
     runtimeLimit: resolveTurnRuntimeLimit({
       turnRuntimeReady,
       ensureLimit: runtimeEnsureLimit,
-      activeRuns: activeConversationRuns,
+      activeRuns: typingRowRuns,
       waitingRunIds: runtimeLimitRunIds,
     }),
-    turnEngineStartingLine: typingTurnEngineStartingLine,
+    turnEngineStartingLine: hasMultipleTypingAgents ? null : typingTurnLines[0]?.line ?? null,
     waitingForAnotherChat,
   });
   const setupLabel = useMemo(
@@ -3956,24 +4044,28 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   );
   // A turn's own line takes over from the typing row at its first step.
   const singleTypingStatus = resolveSingleAgentTypingStatus({
-    state: typingIndicatorState,
-    runStatus: activeConversationRun?.status ?? null,
-    agentName: typingAgentDisplayName,
+    state: typingRowState,
+    runStatus: typingRowRun?.status ?? null,
+    agentName: typingRowAgent.displayName,
     waiting: waitingActivityCopy,
     setupLabel,
   });
-  const typingStatusLabel = hasMultipleTypingAgents
-    ? (workspaceStarting ? waitingActivityCopy.label : multiTypingStatus.label)
-    : singleTypingStatus.label;
+  const typingLaneName = (run: RunRecord | null) =>
+    typingLanes.agentByRunId.get(run?.id ?? "")?.displayName ?? "Agent";
+  const multiTypingStatus = resolveMultiAgentTypingStatus(
+    typingRowRuns.map((run) => ({ status: run.status, displayName: typingLaneName(run) })),
+    {
+      waits: typingTurnLines.map(({ run, line, turns }) => ({ displayName: typingLaneName(run), line, turns })),
+      starting: workspaceStarting ? waitingActivityCopy : null,
+    },
+  );
+  const typingStatusLabel = hasMultipleTypingAgents ? multiTypingStatus.label : singleTypingStatus.label;
   // Every typing label is one truncated line except the runtime-busy notice,
-  // which carries an instruction and is meant to wrap.
+  // which carries an instruction and is meant to wrap. With several agents,
+  // what another turn waits for can follow it.
   const typingStatusIsRuntimeBusyNotice =
-    waitingActivityCopy.isRuntimeBusyNotice === true && typingStatusLabel === waitingActivityCopy.label;
-  const typingStatusAriaLabel = hasMultipleTypingAgents
-    ? workspaceStarting
-      ? waitingActivityCopy.ariaLabel
-      : multiTypingStatus.ariaLabel
-    : singleTypingStatus.ariaLabel;
+    waitingActivityCopy.isRuntimeBusyNotice === true && typingStatusLabel.startsWith(waitingActivityCopy.label);
+  const typingStatusAriaLabel = hasMultipleTypingAgents ? multiTypingStatus.ariaLabel : singleTypingStatus.ariaLabel;
   const staleStartingRecoveryKey = useMemo(
     () =>
       resolveStaleStartingRecoveryKey({
@@ -4042,14 +4134,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   );
   const jobThreadTypingCoverage = useMemo(
     () =>
-      isAssistantTyping
+      isAssistantTyping || typingRowOnlyTurn
         ? resolveJobThreadTypingCoverage(
             displayedMessages[displayedMessages.length - 1],
-            activeConversationRuns,
+            typingRowRuns,
             messages,
           )
         : "none",
-    [activeConversationRuns, displayedMessages, isAssistantTyping, messages],
+    [displayedMessages, isAssistantTyping, messages, typingRowOnlyTurn, typingRowRuns],
   );
   const isAssistantTypingCoveredByJobThreadPreview = jobThreadTypingCoverage !== "none";
   const transcriptTailEndsActiveTurn = useMemo(
@@ -4335,11 +4427,16 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     }
   }, [selectedMessageTokenUsage, showStatus]);
 
+  const askableAgents = useCallback((): AskableAgents => ({
+    currentAgents: resolvePromptAgentTargets("", { updateSticky: false }).targetHandles,
+    nameableAgents: mentionableAgentHandles,
+    hasTeammates: !conversationHumanPeerContext.resolved || conversationHumanPeerContext.hasHumanPeer,
+  }), [conversationHumanPeerContext, mentionableAgentHandles, resolvePromptAgentTargets]);
   const handleSelectionReplyAction = useCallback(
     (action: MessageSelectionReplyAction) => {
       if (workerQuestionReply.busy) return;
       if (!selectedMessage || !messageMenu?.selectedText) {
-        showStatus("Select text in a message first.", "info", 2500);
+        showStatus("Select text in a message first.", "warning", 2500);
         closeMessageMenu();
         return;
       }
@@ -4350,24 +4447,28 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         selectedText: messageMenu.selectedText,
       });
       if (!context) {
-        showStatus("Select text in a message first.", "info", 2500);
+        showStatus("Select text in a message first.", "warning", 2500);
         closeMessageMenu();
         return;
       }
 
-      const instruction =
-        action === "summarize" ? "Summarize" : action === "explain_more" ? "Explain more" : null;
+      const quoted = quotedMessage(selectedMessage, messageMenu.selectedText);
+      const instruction = action === "reply" ? null : askAboutSelection({ action, quoted, ...askableAgents() });
       const nextValue = formatSelectionReplyComposerText({ context, instruction });
       closeMessageMenu();
 
       if (shouldStageSelectionReplyDraft(action)) {
         if (reviewInProgress()) return;
         if (workerQuestionReply.active || editingQueuedItem || restoredMessageStash) {
-          showStatus("Finish or cancel your current draft first.", "info", 3500);
+          showStatus("Finish or cancel your current draft first.", "warning", 3500);
           return;
         }
         pendingReplyContextRef.current = context;
-        chatInputRef.current?.prependQuote(nextValue);
+        chatInputRef.current?.prependQuote(nextValue + replyAddress({
+          quoted,
+          draftNamesAgent: resolvePromptAgentTargets(latestInputValueRef.current).explicitMentionedHandles.length > 0,
+          ...askableAgents(),
+        }));
         focusInput({ force: true });
         return;
       }
@@ -4383,11 +4484,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     [
       activeConversationControllerId,
       activeConversationId,
+      askableAgents,
       closeMessageMenu,
       focusInput,
       invokeSubmitMessage,
       messageMenu?.selectedText,
       pendingReplyContextRef,
+      resolvePromptAgentTargets,
       reviewInProgress,
       editingQueuedItem,
       restoredMessageStash,
@@ -4407,7 +4510,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     // found message goes to its newest ones, which are the ones that grow.
     onAnswer: () => {
       keepComposerTabOpen();
-      if (messageTargetActive) returnToLatestMessages();
+      leaveOpenedMessage();
       shouldAutoScrollRef.current = true;
       scrollToBottom();
     },
@@ -4436,6 +4539,17 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     messages,
     resolvePromptAgentTargets,
   ]);
+  // A message whose every agent runs on a turn engine (Claude Code) runs on
+  // the person's own computer, on no AI connection of theirs and for no
+  // credits (docs/Local-Engine-Turns.md 11.6), so the AI connection and
+  // credit gates let it through. It is an AI turn all the same: the browser's
+  // send blocker still reads inputRequiresAi.
+  const targetsRunOnTurnEngines = useCallback(
+    (targetAgentHandles: readonly string[]) =>
+      messageRunsOnTurnEngines({ targetAgentHandles, agentByHandle }),
+    [agentByHandle],
+  );
+  const inputNeedsAiAccess = inputRequiresAi && !targetsRunOnTurnEngines(composerTargetAgentHandles);
 
   const inputReplyToOcto = useMemo(() => {
     const pendingReplyContext = pendingReplyContextRef.current;
@@ -4502,10 +4616,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     ],
   );
 
-  const pinAiOnboardingToBottom = useCallback(() => {
-    shouldAutoScrollRef.current = true;
-    scrollToBottom();
-  }, [scrollToBottom, shouldAutoScrollRef]);
   const onGithubImportSuccessRef = useRef<() => void>(() => {});
 
   const {
@@ -4521,21 +4631,22 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     credentialRequirements,
     credentialsBusy,
     credentialsReady,
+    heldMessageRetry,
+    managedAiAllowanceUsedUp,
     defaultAiCredential,
     handleSetDefaultCredentialFromChat,
     openAiOnboarding,
     refreshCredentialGate,
+    refreshCredentialRequirements,
     refreshCredentials,
   } = useChatCredentialGate({
-    turnEngineOwnerOf: runFailureRetryContextValue.turnEngineOwnerOf,
     activeProjectId,
     aiConnectWizardStorageKey,
     currentUserId,
     hasUser: Boolean(user),
-    // A press on a question's button that found no AI leaves the message box
-    // as it is, and the person still has to read why nothing was sent.
-    inputRequiresAi: inputRequiresAi || answerNeedsAi,
-    messages,
+    // A press that found no AI leaves the message box as it is, and the person
+    // still has to read why nothing was sent.
+    inputRequiresAi: inputNeedsAiAccess || answerNeedsAi || pressNeedsAi,
     pinAiOnboardingToBottom,
     refreshAvailableAgents,
     runtimeControllerEnabled,
@@ -4551,10 +4662,20 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   );
   const composingForAgents = Boolean(inputValue.trim() && (composerSelection.mentionedHandles.length || composerSelection.targetHandles.length > 1));
   const routeSignIns = useViewerSignIns(composingForAgents ? "all" : "off");
+  // An image in a message for teammates that names no agent is for them: the
+  // sender's own agent joins in only if it can take it.
+  const attachmentsForAgents = imageAttachments.length > 0 && !inputCanRunAmbientParticipationPreflight;
   const routes = useMemo(() => agentRoutes(
     availableAgents, availableCredentials, defaultAiCredential, agentDefaultAi, Date.now(),
-    { hasAttachments: imageAttachments.length > 0, signIns: routeSignIns },
-  ), [availableAgents, availableCredentials, defaultAiCredential, agentDefaultAi, imageAttachments.length, routeSignIns]);
+    { hasAttachments: attachmentsForAgents, signIns: routeSignIns },
+  ), [availableAgents, availableCredentials, defaultAiCredential, agentDefaultAi, attachmentsForAgents, routeSignIns]);
+  const refusalOfAttachments = useCallback((handles: readonly string[]) => attachmentRefusal(routes, handles), [routes]);
+  undoRequestContextRef.current = (messageId) => ({
+    ...findUndoTarget(messages, messageId),
+    ...askableAgents(),
+    agentId: (handle) => agentByHandle.get(handle)?.id,
+    readsOnlyTheWords: (handle) => routes.get(handle)?.engine === true,
+  });
   const mentionProfiles = useMemo(() => availableAgents.map((agent) => {
     const route = routes.get(agent.handle);
     return { ...agent, providerLabel: route?.backup ? `${route.provider} (backup)` : route?.provider };
@@ -4620,7 +4741,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     inputCanRunAmbientParticipationPreflight,
     inputValue,
     pinCredentialGateToBottom: pinAiOnboardingToBottom,
+    pressNeedsAi: answerNeedsAi || pressNeedsAi,
   });
+  const draftShowsAiGate = inputNeedsAiAccess && !deferAiGatesForAmbientParticipation;
   const {
     openConnectModal: openGettingStartedConnectModal,
     connectModalProps: gettingStartedConnectModalProps,
@@ -4697,20 +4820,21 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // sub-view, the getting-started card and the custom skill import modal.
   // Every send lands in the current conversation as a new turn; nothing here
   // creates a conversation or switches tabs.
+  const connectSheet = useConnectSheetState();
+  const connectSheetOpen = connectSheet.state !== null;
   const installedSkills = useInstalledSkillNames({
+    runtimePacks: connectSheetOpen ? runtimeSkillPacks(runtimeStatuses ?? [], effectiveRuntimeId ?? null) : undefined,
     projectId: activeProjectId,
     runtimeId: effectiveRuntimeId ?? null,
+    versioning: { mode: filesVersioningMode, originId: filesVersioningOriginId },
   });
-  const skillsImport = useSkillsImportFlow({
+  const { modalProps: skillImportModal, handleOpenAddSkillModal: openAddSkillModal, queueSkillImportTask } = useSkillsImportFlow({
     activeConversationId,
     assistantEnabled,
     onSubmit,
     showStatus,
     loadSkills: installedSkills.refresh,
   });
-  const connectSheet = useConnectSheetState();
-  const connectSheetOpen = connectSheet.state !== null;
-  const { handleOpenAddSkillModal: openAddSkillModal, queueSkillImportTask } = skillsImport;
   const { openBrowse: openConnectBrowse, openConfirm: openConnectConfirm, back: backConnectSheet, close: closeConnectSheet } = connectSheet;
   useConnectToolsRequest({ projectId: activeProjectId ?? null, conversationId: activeConversationId }, openConnectBrowse);
   const handleSelectConnector = useCallback(
@@ -4724,10 +4848,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     },
     [beginGithubImport, closeConnectSheet, openAddSkillModal, openConnectConfirm],
   );
-  const handleConnectPasteLink = useCallback(() => {
-    closeConnectSheet();
-    openAddSkillModal();
-  }, [closeConnectSheet, openAddSkillModal]);
   const handleConnectConfirm = useCallback(
     async (connector: SkillConnector) => {
       const queued = await queueSkillImportTask({
@@ -4773,6 +4893,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       cancelAnimationFrame(inner);
     };
   }, [connectSheetOpen, focusInput, surfaceScope, surfaces.artifactVersion]);
+  // The agents a message without a mention reaches here, whatever the draft
+  // says. A line that a button sends has none, such as a tool's setup.
+  const plainMessageHandles = useMemo(
+    () => resolvePromptAgentTargets("", { useSticky: Boolean(stickyRecipient) }).targetHandles,
+    [resolvePromptAgentTargets, stickyRecipient],
+  );
+  const plainMessageOnTurnEngine = targetsRunOnTurnEngines(plainMessageHandles);
+  const toolSetupBlocker = resolveToolSetupBlocker({ targetAgentHandles: plainMessageHandles, agentByHandle });
   const {
     managedAiOffer: gettingStartedManagedAiOffer,
     selectedAi: gettingStartedSelectedAi,
@@ -4787,6 +4915,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     credentialInventoryStatus,
     managedAi: credentialRequirements.managedAi,
     managedAiSelected: gettingStartedManagedAiSelected,
+    agentsOnTurnEngine: plainMessageOnTurnEngine,
+    agentsUnresolved: rosterLookup === "waiting",
   });
   const handleStartWithManagedAi = useCallback(() => {
     // Focus moves to the workspace step (the card handles it), not the composer,
@@ -4824,35 +4954,59 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     focusInput({ force: true });
   }, [credentialsReady, focusInput]);
   // "Change AI" on the card: the managed choice resets to the AI step; a saved
-  // credential is changed in the AI panel, where the connections live.
+  // credential is changed in the AI panel, where the connections live. An
+  // agent on a turn engine uses none of those: its own settings choose its AI.
   const handleChangeAiChoice = useCallback(() => {
+    if (plainMessageOnTurnEngine) {
+      openAgentProfileSettings(plainMessageHandles[0]);
+      return;
+    }
     if (gettingStartedSelectedAi === "connected") {
       openAiManager();
       return;
     }
     clearGettingStartedManagedAiSelection();
-  }, [clearGettingStartedManagedAiSelection, gettingStartedSelectedAi, openAiManager]);
-  const gettingStartedConnectedAiLabel = useMemo(
-    () => (defaultAiCredential ? resolveCredentialLabel(defaultAiCredential) : null),
-    [defaultAiCredential],
-  );
+  }, [
+    clearGettingStartedManagedAiSelection,
+    gettingStartedSelectedAi,
+    openAgentProfileSettings,
+    openAiManager,
+    plainMessageHandles,
+    plainMessageOnTurnEngine,
+  ]);
+  const gettingStartedConnectedAiLabel = useMemo(() => {
+    const engine = plainMessageOnTurnEngine
+      ? turnEngineAgentAiOf(agentByHandle.get(plainMessageHandles[0])?.provider)
+      : null;
+    if (engine) {
+      return engine.agentAi.label;
+    }
+    return defaultAiCredential ? resolveCredentialLabel(defaultAiCredential) : null;
+  }, [agentByHandle, defaultAiCredential, plainMessageHandles, plainMessageOnTurnEngine]);
   // Alone in a space, "turn the assistant off" has nobody to chat with. The
   // mentionable set is the source of truth: org and project members merged,
   // minus the viewer, so an org-shared space counts its teammates too.
   const spaceHasTeammates = mentionableUsers.length > 0;
 
+  const clearAcceptedDraft = useCallback((id: string, draft: string, draftEditorState: string | null) => {
+    setConversationDraft(id, "", null, { draft, draftEditorState });
+  }, [setConversationDraft]);
   const { clearComposerAfterQueue, clearComposerIfUnchanged, performSubmit, reviewRefusal } = useChatSubmitDispatch({
     activeConversationId,
     composerDraftKey,
     reviewDraft: activeConversation?.reviewDraft,
     inputValue,
     clearInputEditor,
+    clearDraft: (id, draft) => setConversationDraft(id, "", null, { draft }),
+    recoverDraft,
+    clearAcceptedImageDraft: clearAcceptedDraft,
     markImageAttachmentsSending,
     removeSentImageAttachments,
     focusInput,
     isChatInputFocused,
     latestInputValueRef,
     mentionableAgentHandles,
+    goalAgentHandle,
     onInputChange,
     onSubmit,
     scrollToBottom,
@@ -4868,7 +5022,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     openInvitePrompt,
   } = useChatInvitePromptHandlers({
     addConversationParticipant: addControllerConversationParticipant,
+    setConversationDraft,
     performSubmit,
+    onWaitingMessageSent: (sentAs) => setChatSendQueue((items) => withoutQueuedItemSentAs(sentAs, items)),
     showStatus,
   });
 
@@ -4939,6 +5095,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
   const enqueueChatSendQueueItem = useCallback(
     (payload: {
+      id: string;
       message: string;
       editorState: string | null;
       targetAgentHandles: string[];
@@ -4950,12 +5107,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       if (!activeConversationId) {
         return;
       }
-      const id =
-        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-          ? crypto.randomUUID()
-          : `queue-${Date.now()}-${Math.random().toString(16).slice(2)}`;
       const nextItem: QueuedChatSendItem = {
-        id,
+        id: payload.id,
         message: payload.message,
         editorState: payload.editorState,
         createdAt: Date.now(),
@@ -4970,7 +5123,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       setChatSendQueue((previous) => [...previous, nextItem]);
       setChatSendQueueExpanded(false);
     },
-    [activeConversationId],
+    [activeConversationId, setChatSendQueue],
   );
 
   const removeChatSendQueueItem = useCallback(
@@ -4981,7 +5134,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       }
       setChatSendQueue((previous) => previous.filter((item) => item.id !== id));
     },
-    [removeServerSendQueueEntry, serverSendQueueItems],
+    [removeServerSendQueueEntry, serverSendQueueItems, setChatSendQueue],
   );
 
   const reorderChatSendQueueItem = useCallback(
@@ -5007,7 +5160,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         const beforeEntryId = desiredServerOrder[serverIndex + 1]?.id ?? null;
         void reorderServerSendQueueEntry(id, beforeEntryId).then((reordered) => {
           if (!reordered) {
-            showStatus("Couldn’t reorder the queue. The saved order was restored.");
+            showStatus("Couldn’t reorder the queue. The saved order was restored.", "warning");
           }
         });
         return;
@@ -5017,7 +5170,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         desiredOrder.filter((item) => !isServerQueuedChatSendItem(item)),
       );
     },
-    [combinedChatSendQueue, reorderServerSendQueueEntry, showStatus],
+    [combinedChatSendQueue, reorderServerSendQueueEntry, setChatSendQueue, showStatus],
   );
 
   const targetsOverlapActiveRuns = useCallback(
@@ -5102,6 +5255,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       sendIntentAttemptRef.current = { key: attemptKey, clientSendId };
       try {
         const result = await sendConversationIntent({
+          expectedUserId: currentUserId,
           conversationId,
           clientSendId,
           mode,
@@ -5137,11 +5291,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         return false;
       }
     },
-    [activeConversationEntry?.controllerId, refreshServerSendQueue, showStatus],
+    [activeConversationEntry?.controllerId, currentUserId, refreshServerSendQueue, showStatus],
   );
 
-  const requestRuntimeRecovery = useCallback(() => {
-    if (!runtimeControllerEnabled) {
+  const requestRuntimeRecovery = useCallback(({ hostedMachine }: { hostedMachine: boolean }) => {
+    if (!runtimeControllerEnabled || (!hostedMachine && !currentRuntime?.isLikelyLocal)) {
       return;
     }
     const now = Date.now();
@@ -5152,18 +5306,24 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       return;
     }
     runtimeRecoveryCooldownUntilRef.current = now + 20_000;
+    let settle!: (id: string | null) => void;
+    const requested = new Promise<string | null>(resolve => { settle = resolve; });
     runtimeRecoveryInFlightRef.current = (async () => {
       try {
         if (currentRuntime?.isLikelyLocal) {
+          settle(null);
           return await ensureDesktopRuntime();
         }
-        return await ensureHostedRuntime();
+        return await ensureHostedRuntime({ onStartSettled: settle });
       } catch {
         return false;
       } finally {
+        // A skipped or unnamed start gives dispatch no machine to reuse.
+        settle(null);
         runtimeRecoveryInFlightRef.current = null;
       }
     })();
+    return requested;
   }, [currentRuntime?.isLikelyLocal, ensureDesktopRuntime, ensureHostedRuntime]);
 
   const { submissionPending, followUpJobId, sendingMessage, sendingIntent, submitMessage } = useChatSubmitFlow({
@@ -5188,6 +5348,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     createConversation,
     createOrgInvitation: createControllerOrgInvitationStrict,
     credentialsReady,
+    managedAiAllowanceUsedUp,
     currentUserId,
     effectiveRuntimeId,
     enqueueChatSendQueueItem,
@@ -5198,10 +5359,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     humanPeerContext: conversationHumanPeerContext,
     imageFiles: imageAttachments.map((attachment) => attachment.file),
     isAssistantTyping,
+    draftMayBeForTeammates: deferAiGatesForAmbientParticipation,
     inputEditorState,
     inputValue,
     interruptConversationRuns: interruptControllerConversationRuns,
     invitePrompt,
+    leaveOpenedMessage,
     listConversationParticipants: listControllerConversationParticipants,
     localTypingStateRef,
     onMaybeAutoTitleConversation,
@@ -5243,10 +5406,15 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     shouldAutoScrollRef,
     skillSetupConversation,
     submitSendIntent,
+    attachmentRefusal: refusalOfAttachments,
     targetsOverlapActiveRuns,
+    targetsRunOnTurnEngines,
     targetsWaitForBusyAgents,
   });
   submitMessageRef.current = submitMessage;
+  const goalBar = useGoalBarCommands({
+    conversationId: activeConversationId, submissionPending, submitMessage: invokeSubmitMessage,
+  });
   // Keep the local measurement across a permission refresh. Dictation replaces
   // the current draft from a snapshot, so wait for its final transcript too.
   const measurementDraft = artifactDraft && !sendingAttachment && !submissionPending &&
@@ -5257,7 +5425,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   }, [measureScope, surfaceScope, measurementDraft]);
   // Dispatch is scoped to the current chat, including a chat that acquired
   // its first ID during submission. The attachment tray owns upload feedback.
-  const showingSend = (sendingMessage || isAssistantDispatching) && !isAssistantTyping && !activeConversationRun;
+  // A turn that only the typing row still counts says nothing of this message:
+  // its line stays, and the send shows under it.
+  const showingSend = (sendingMessage || isAssistantDispatching) && !isAssistantTyping &&
+    !typingRowRuns.some((run) => activeConversationRuns.includes(run));
+  const uploadingImages = imageAttachments.some((attachment) => attachment.sending);
   const sendingFirstMessage = showingSend && !messageTargetActive && messages.length === 0 &&
     !activeConversationEntry?.hasRemoteMessages;
 
@@ -5578,7 +5750,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     }
     try {
       if (await browserHandoff.retryContinue(BROWSER_HUMAN_INPUT_CONTINUE_PROMPT, retryMetadata)) return true;
-      showStatus("Open the browser to try again.", "info", 4000);
+      showStatus("Open the browser to try again.", "warning", 4000);
     } catch (error) {
       showStatus(error instanceof Error && error.message ? error.message : "Unable to continue.", "error", 6000);
     }
@@ -5702,8 +5874,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   }, [browserHandoff, chatViewPageIds, chooseChatBrowserTab, declineBrowserAutoStart, sharedBrowserChromePages]);
 
   const handleStashDraft = useCallback(async (): Promise<boolean> => {
+    if (blockedArtifact) {
+      showStatus(blockedArtifact, "warning");
+      return false;
+    }
     if (guardedReview(activeConversation?.reviewDraft)) {
-      showStatus("Clear the message options before stashing this draft.", "info", 4500);
+      showStatus("Clear the message options before stashing this draft.", "warning", 4500);
       return false;
     }
     if (!ensureProjectWriteAccess()) {
@@ -5712,7 +5888,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     if (imageAttachments.length > 0) {
       showStatus(
         "Stash currently supports text only. Remove image attachments first.",
-        "info",
+        "warning",
         4500,
       );
       focusInput();
@@ -5722,14 +5898,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     if (!conversationId || !activeConversationId) {
       showStatus(
         "Send the first message normally before stashing drafts in this conversation.",
-        "info",
+        "warning",
         4500,
       );
       return false;
     }
     const text = latestInputValueRef.current ?? "";
     if (!text.trim()) {
-      showStatus("Write something before stashing this draft.", "info", 3000);
+      showStatus("Write something before stashing this draft.", "warning", 3000);
       focusInput();
       return false;
     }
@@ -5798,6 +5974,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     activeConversationEntry?.controllerId,
     activeConversationId,
     activeConversation?.reviewDraft,
+    blockedArtifact,
     browserComposerActive,
     composerArtifact,
     composerAwareness,
@@ -5829,7 +6006,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       if (restoreBlock === "attachments") {
         showStatus(
           "Remove image attachments before restoring a stashed draft.",
-          "info",
+          "warning",
           4000,
         );
         return;
@@ -5837,7 +6014,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       if (restoreBlock === "composer_text") {
         showStatus(
           "Stash or clear the current draft before restoring another one.",
-          "info",
+          "warning",
           4500,
         );
         focusInput();
@@ -5915,12 +6092,16 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     resolveQueuedItemTargets,
     totalQueuedCount,
   } = useChatSendQueuePresentation({
+    heldMessageRetry,
     activeConversationControllerId: activeConversationEntry?.controllerId ?? null,
     activeConversationRun,
     chatSendQueue: combinedChatSendQueue,
+    aiMissing: credentialRequirements.requiresUserCredentials === true && !credentialRequirements.error &&
+      (credentialInventoryStatus === "missing" || credentialInventoryStatus === "needs_default"),
     currentRuntime,
     hostedRuntimeEnsuring,
     isAssistantTyping,
+    outOfCredits,
     resolvePromptAgentTargets,
     runtimeControllerEnabled,
     runtimeEnsureError,
@@ -6106,7 +6287,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   );
   // The conversation's assistant switch, published for the participants panel:
   // same semantics as the composer chip's toggle: enabling with no AI connected
-  // routes through onboarding first; disabling also clears invited agents.
+  // routes through onboarding first, unless @octo needs none; disabling also
+  // clears invited agents.
   const participantsAssistant = useMemo(() => {
     const conversationId = activeConversationId;
     if (!conversationId) return null;
@@ -6116,7 +6298,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         : !defaultAiCredential
           ? "needs_default"
           : "ready";
-    const aiControlsReady = credentialsReady || aiSetupState === "ready";
+    // Enabling turns on @octo. While its own AI is a turn engine (Claude Code)
+    // it replies on the person's computer, on no AI connection of theirs
+    // (docs/Local-Engine-Turns.md 11.6), so there is nothing to connect first.
+    const aiControlsReady =
+      credentialsReady || aiSetupState === "ready" || targetsRunOnTurnEngines([getDefaultAssistantHandle()]);
     const enabled = assistantEnabled || extraAgentHandles.length > 0;
     return {
       enabled,
@@ -6152,6 +6338,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     onAssistantEnabledChange,
     onRemoveAgentHandle,
     openAiOnboarding,
+    targetsRunOnTurnEngines,
   ]);
   useEffect(() => {
     publishChatParticipants({
@@ -6197,6 +6384,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     inputValue,
     isChatInputFocused,
     isHistoryLoading,
+    olderHistoryFailed: Boolean(displayedHistoryError),
+    openedWindowKey: messageTargetActive ? scrollSnapshotKey : null,
+    newerHistoryLoading: messageContext.loadingNewer,
+    newerHistoryFailed: Boolean(messageContext.newerError),
     lastComposerScrollTopRef,
     lastScrollHeightRef,
     pinnedScrollTopRef,
@@ -6279,8 +6470,16 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     handleSendEditedMessageNow,
     handleSendQueuedMessageNow,
   } = useChatSendQueueActions({
+    heldMessageReady: heldMessageRetry.waitReason === null,
+    clearAcceptedDraft,
+    credentialsReady,
+    outOfCredits,
+    submissionPending,
+    refreshCredentialRequirements,
+    activeProjectId,
     activeConversationControllerId: activeConversationEntry?.controllerId ?? null,
     activeConversationId,
+    chatHistoryLoading: isInitialRecentHistoryLoading,
     chatSendQueue,
     dispatchServerSendQueueEntryNow,
     editingQueuedItem,
@@ -6296,6 +6495,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     latestInputValueRef,
     onInputChange,
     queuedTargetHandlesByItemId,
+    recoverDraft,
     refreshServerSendQueue,
     removeServerSendQueueEntry,
     resolvePromptAgentTargets,
@@ -6553,7 +6753,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     // is offered. The Browser view keeps Escape for the browser.
     escapeStops: !browserVisible,
     escapeBlocked: Boolean(messageMenu || imageLightbox || invitePrompt || connectSheetOpen
-      || addMenuOpen || skillsImport.addSkillModalOpen || agentProfileModal),
+      || addMenuOpen || skillImportModal.isOpen || agentProfileModal),
   });
   const runStopNoticeContext = useChatRunStopContinuation({
     conversationId: stopConversationId,
@@ -6611,7 +6811,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     activeConversationControllerId: activeConversationEntry?.controllerId ?? null,
     imageAttachmentCount: imageAttachments.length,
     deferAiGatesForAmbientParticipation,
-    inputRequiresAi,
+    inputRequiresAi: inputNeedsAiAccess,
     inputValue,
     onboardingInputLocked,
     outOfCredits,
@@ -6656,9 +6856,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     }
     // Also drop any sticky mentioned agent for this conversation; otherwise it
     // keeps inputRequiresAi true and the gate would never self-dismiss. This is
-    // the submit flow's own map, so clearing it also stops handleSubmit from
+    // the submit flow's own map, so emptying it also stops handleSubmit from
     // dispatching follow-ups to the stale sticky agent.
-    stickyMentionedAgentByConversationRef.current.delete(activeConversationId);
+    stickyMentionedAgentByConversationRef.current.set(activeConversationId, "");
     onAssistantEnabledChange(activeConversationId, false);
   }, [
     activeConversationId,
@@ -6946,7 +7146,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                       : ASSISTANT_AVATAR_GUTTER_PLACEHOLDER
                   : null;
               const humanSpeakerIdentity =
-                message.role === "user" && !isOwnUserMessage && isGroupHead && humanIdentity ? (
+                message.role === "user" && !isOwnUserMessage && isGroupHead && humanIdentity &&
+                // Nobody said a goal's next step, so its line names nobody.
+                !isAutomaticGoalStep(message) ? (
                   <HumanSpeakerIdentityLabel
                     projectId={activeProjectId}
                     avatarSeed={humanIdentity.avatarSeed}
@@ -7071,6 +7273,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       <ChatTranscriptViewport
         ariaLabel={conversationLabel}
         waitingForSpeakers={waitingForSpeakers}
+        fillingFirstScreen={fillingFirstScreen && !jobThread && !messageTargetActive && !filterId &&
+          !waitingForSpeakers && !isInitialHistoryLoading && !displayedHistoryError && !remoteConversationHistoryError &&
+          !showingSend && !replyDrafts.messages.length}
         identityLayout={chatTranscriptIdentityLayout}
         onScrollbarWidthChange={setChatScrollbarWidth}
         onScroll={handleScroll}
@@ -7140,7 +7345,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                   onSelectConnector={handleSelectConnector}
                   onBrowseConnectors={openConnectBrowse}
                   installedSkillNames={installedSkills.names}
-                  showConnectTools={!projectWriteDisabled}
+                  showConnectTools={!projectWriteDisabled && !toolSetupBlocker}
                   managedAiOffer={gettingStartedManagedAiOffer}
                   selectedAi={gettingStartedSelectedAi}
                   connectedAiLabel={gettingStartedConnectedAiLabel}
@@ -7220,7 +7425,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                 <ConversationMessageRows
                   identityLayout={chatTranscriptIdentityLayout}
                   scrollSnapshotKey={anchorSnapshotKey}
-                  targetedMessageId={messageTargetActive ? requestedMessageId : null}
+                  targetedMessageId={openedRowId}
                   highlightedMessageId={highlightedMessageId}
                   key="conversation-message-rows"
                   messages={visibleTranscriptMessages}
@@ -7276,7 +7481,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               workspaceGitSyncConflictDetails={workspaceGitSyncConflictDetails}
               workspaceGitSyncConflictDetectedAt={workspaceGitSyncConflict?.detectedAt ?? null}
               credentialGateStateForBubble={presentedCredentialGateStateForBubble}
-              credentialGateForAnswer={answerNeedsAi}
+              credentialGateFor={answerNeedsAi ? "answer" : pressNeedsAi && !draftShowsAiGate ? "press" : "message"}
               aiOnboardingOpen={aiOnboardingOpen}
               credentialGateDetail={credentialGateDetail}
               credentialsBusy={credentialsBusy}
@@ -7295,23 +7500,25 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             <ChatTypingRows
               identityLayout={chatTranscriptIdentityLayout}
               peerTypingLabel={peerTypingLabel}
-              sendingMessage={showingSend && !typingStatusIsRuntimeBusyNotice && !typingTurnEngineStartingLine}
-              isAssistantTyping={assistantTurnPending}
+              sendingMessage={showingSend && !uploadingImages &&
+                (typingRowOnlyTurn || !typingStatusIsRuntimeBusyNotice && typingTurnLines.length === 0)}
+              keepStatusWhileSending={typingRowOnlyTurn}
+              isAssistantTyping={typingRowPending}
               isAssistantTypingCoveredByJobThreadPreview={isAssistantTypingCoveredByJobThreadPreview}
               typingAgents={typingAgents}
               hasMultipleTypingAgents={hasMultipleTypingAgents}
-              typingAgentHandle={typingAgentHandle}
-              typingAgentAvatarSeed={typingAgentAvatarSeed}
-              typingAgentId={typingAgentId}
+              typingAgentHandle={typingRowAgent.handle}
+              typingAgentAvatarSeed={typingRowAgent.avatarSeed}
+              typingAgentId={typingRowAgent.id}
               typingIndicatorState={hasMultipleTypingAgents
-                ? { phase: workspaceStarting ? "waiting" : multiTypingStatus.phase, label: null }
-                : typingIndicatorState}
+                ? { phase: multiTypingStatus.phase, label: null }
+                : typingRowState}
               typingStatusLabel={typingStatusLabel}
               typingStatusAriaLabel={typingStatusAriaLabel}
               suppressAssistantStatus={
-                showOutOfCreditsNotice || workspaceStartStall.showNotice || stoppedTurnNotice !== null ||
+                !typingRowOnlyTurn && showOutOfCreditsNotice || workspaceStartStall.showNotice || stoppedTurnNotice !== null ||
                 waitingForSavedHistory || replyDrafts.draftingRunActive || startupAlerts.suppressTyping ||
-                chatBrowserApprovalAsking || (showingSend && imageAttachments.some((attachment) => attachment.sending))
+                chatBrowserApprovalAsking || (showingSend && uploadingImages && !typingRowOnlyTurn)
               }
               isThinkingLabelExpanded={isThinkingLabelExpanded}
               onToggleThinkingLabel={() => setIsThinkingLabelExpanded((current) => !current)}
@@ -7361,11 +7568,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             {stoppedTurnNotice ? <StoppedTurnRow text={stoppedTurnNotice} /> : null}
             {workspaceStartStall.showNotice ? (
               <WorkspaceStartStalledRow
-                agentDisplayName={hasMultipleTypingAgents ? null : typingAgentDisplayName}
+                agentDisplayName={hasMultipleTypingAgents ? null : typingRowAgent.displayName}
                 onRetry={workspaceStartStall.retry}
                 retryPending={workspaceStartStall.retryPending}
               />
             ) : null}
+            <PreviewSessionInvitations />
           </ChatColumn>
           </div>
         </OctoScrollMotionScope>
@@ -7490,7 +7698,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         </div>
       ) : null}
     {surfaces.files.length > 0 ? (
-      <div id={conversationWorkspace ? "conversation-workspace-file" : `${chatPanelId}-file`} role="tabpanel" aria-label={selectedFile?.path ?? "File"} hidden={!selectedFile} className={selectedFile ? "h-full min-h-0" : "hidden"} style={!splitSurfaces ? { paddingBottom: composerOverlayHeight } : undefined}>
+      <div id={conversationWorkspace ? "conversation-workspace-file" : `${chatPanelId}-file`} role="tabpanel" aria-label={selectedFile?.path ?? "File"}
+        data-model-pane={(touchLikeInput && !chatVisible && selectedFile && modelFormat(selectedFile.path) === "glb") || undefined}
+        hidden={!selectedFile} className={selectedFile ? "h-full min-h-0" : "hidden"} style={!splitSurfaces ? { paddingBottom: composerOverlayHeight } : undefined}>
         <ModelConversation.Provider value={selectedFile ? activeConversationControllerId : null}>
           <FilesPanel key={surfaceScope} onArtifactDetails={onArtifactDetails} onViewProtectionChange={setProtectedViewer}
             modelTabs={layoutReady && activeConversationControllerId && !previewHistoryOpen ? {
@@ -7511,7 +7721,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         <SitePreviewPanel id={sitePreviewPanelId} label={selectedPreview?.title ?? "Preview"} projectId={activeProjectId} scope={surfaceScope}
           savedScope={savedScope} onMapFeature={onMapFeature} mapStatus={mapStatus}
           spaceName={projectList.find(entry => entry.id === activeProjectId)?.name ?? null}
-          previews={surfaces.previews} visiblePreviewId={visiblePreviewId} style={!splitSurfaces ? { paddingBottom: composerOverlayHeight } : undefined}
+          previews={surfaces.previews} visiblePreviewId={visiblePreviewId} style={!splitSurfaces && !previewTabs ? { paddingBottom: composerOverlayHeight } : undefined}
           onUseVersion={canChooseVersion && selectedPreview ? choosePreviewVersion : undefined}
           onPageTitleChange={onPageTitleChange} asks={siteAskHost} />
       </FileHistoryOpenContext.Provider>
@@ -7524,11 +7734,15 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     <WorkerQuestionReplyContext.Provider value={normalizedJobThread ? null : workerQuestionReply.host}>
     <ChatRunStopNoticeProvider value={{
       ...runStopNoticeContext, stoppedReplies: replyDrafts.stoppedReplies, projectId: activeProjectId,
+      namesSpeakers: chatTranscriptIdentityLayout === "participants",
     }}>
     <RunFailureRetryProvider value={runFailureRetryContextValue}>
     <ConversationFileContext.Provider value={openSurfaceFile}>
     <ConversationMessageContext.Provider value={openReferencedMessage}>
     <ConversationPreviewContext.Provider value={previewOpener}>
+    <PreviewSessionHost projectId={activeProjectId} userId={currentUserId}
+      conversationId={previewSessionsEnabled ? activeConversationEntry?.controllerId : null}
+      active={chatVisible} candidates={sessionCandidates} isPrivateChat={completePrivateAudience}>
     <ChatRuntimeActivityContext.Provider value={chatRuntimeActivityValue}>
     <BrowserRequestHostContext.Provider value={browserRequestHost}>
     <TurnBrowserApprovalContext.Provider value={turnBrowserApproval.value}>
@@ -7537,6 +7751,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     <div
       ref={rootRef}
       className="relative flex h-full min-h-0 flex-col overflow-hidden"
+      data-preview-compact={previewTabs}
       data-testid="chat-panel-root"
     >
       {layoutNotice && (
@@ -7587,7 +7802,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           !assistantTurnPending && !messageTargetActive && !activeConversation?.nextDraft ? () => {
             if (!activeConversationId || !ensureProjectWriteAccess()) return;
             if (latestInputValueRef.current.trim() || activeConversation?.reviewDraft || pendingReplyContextRef.current || imageAttachments.length) {
-              showStatus("Finish or stash your current draft first.", "info", 3500);
+              showStatus("Finish or stash your current draft first.", "warning", 3500);
               return;
             }
             if (selectedHandoff.savedLater) showStatus("Saved later, possibly with newer edits.", "info", 3500);
@@ -7630,7 +7845,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         replyContext={<>
           {sendingIntent && (
             <div role="status" className="px-2 text-xs text-slate-600 dark:text-slate-300">
-              {sendingIntent === "queue" ? "Queuing message…" : "Sending to the current reply…"}
+              {sendingIntent === "queue" ? "Queuing message…" : sendingIntent === "steer" ? "Sending to the current reply…" : "Sending…"}
+            </div>
+          )}
+          {!chatVisible && credentialGateState && isManagedAiAllowanceUsedUp(credentialRequirements.managedAi) && (
+            <div role="status" className="px-2 text-xs text-slate-600 dark:text-slate-300" data-testid="composer-allowance-notice">
+              No Instafy AI prompts left. {describeManagedAiNextAvailable(credentialRequirements.managedAi?.nextAvailableAt)}
             </div>
           )}
           <WorkerQuestionReplyStrip reply={workerQuestionReply} />
@@ -7677,12 +7897,15 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           scope: surfaceScope, choices: artifacts.choices, selected: artifacts.selected,
           awareness: composerAwareness, onChoose: chooseArtifact,
         } : undefined}
-        restoredArtifactNotice={restoredLabel && restoredContext.blocked ? (
+        restoredArtifactNotice={restoredLabel && restoredContext.blocked || blockedArtifact ? (
             <div className="flex items-center gap-2 text-xs" role="status">
-              {restoredLabel}
-              <Button size="xs" variant="outline" onPress={() => setRestoredMessageStash(stash => stash && ({
-                ...stash, composerEnvelope: { ...stash.composerEnvelope, metadata: restoredContext.metadata },
-              }))}>Remove file reference</Button>
+              {blockedArtifact ? "Model unavailable" : restoredLabel}
+              <Button size="xs" variant="outline" onPress={() => {
+                if (blockedArtifact) chooseArtifact(null);
+                else setRestoredMessageStash(stash => stash && ({
+                  ...stash, composerEnvelope: { ...stash.composerEnvelope, metadata: restoredContext.metadata },
+                }));
+              }}>Remove file reference</Button>
             </div>
           ) : restoredLabel ? (
             <span role="status" className="min-w-0 truncate rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-medium tabular-nums text-slate-700 dark:bg-[var(--color-studio-dark-active)] dark:text-slate-200">
@@ -7695,7 +7918,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           onSelect={selectChatView} onSplitChange={split => updateSurfaces(surfaceScope, state => ({ ...state, split }))}
         /> : null}
         overlayWidth={splitSurfaces ? `calc((1 - var(--conversation-resource-ratio, ${surfaces.ratio})) * 100%)` : undefined}
-        aboveComposer={chatVisible && (hasNewMessages || replyInProgress || resumedAboveLatest || (messageTargetActive && chatScrollHistoryVisit)) ? collapseDraft => (
+        aboveComposer={chatVisible && (hasNewMessages || replyInProgress || (aboveLatest && !filterId && !jobThread && hasResolvedRecentHistory) || (messageTargetActive && chatScrollHistoryVisit)) ? collapseDraft => (
           <ChatNewMessagesButton
             hasNewMessages={hasNewMessages}
             replyInProgress={replyInProgress}
@@ -7729,6 +7952,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         queueSurfaceProps={{
           totalQueuedCount,
           editingQueuedItem,
+          editingRetry: editingQueuedItem?.item.needsManualSend ? heldMessageRetry : undefined,
           chatSendQueueExpanded,
           collapsedQueuedMessageSummary,
           queueCanSendNow,
@@ -7746,7 +7970,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           onEditQueuedMessage: (...args) => {
             if (reviewInProgress()) return;
             if (workerQuestionReply.active) {
-              showStatus("Finish or cancel your worker reply before editing a queued message.");
+              showStatus("Finish or cancel your worker reply before editing a queued message.", "warning");
               return;
             }
             return handleEditQueuedMessage(...args);
@@ -7761,7 +7985,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           busy: messageStashMutating,
           onRestore: (...args) => {
             if (workerQuestionReply.active) {
-              showStatus("Finish or cancel your worker reply before restoring a saved message.");
+              showStatus("Finish or cancel your worker reply before restoring a saved message.", "warning");
               return;
             }
             return handleRestoreMessageStash(...args);
@@ -7774,9 +7998,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         }}
         activeGoal={activeConversationEntry?.activeGoal ?? null}
         activeGoalHealth={activeGoalHealth}
-        onPauseGoal={() => submitGoalCommand("/goal pause")}
-        onResumeGoal={() => submitGoalCommand("/goal resume")}
-        onClearGoal={() => submitGoalCommand("/goal clear")}
+        onPauseGoal={goalBar.pauseGoal}
+        onResumeGoal={goalBar.resumeGoal}
+        onClearGoal={goalBar.clearGoal}
         onHelpUnblockGoal={handleHelpUnblockGoal}
         goalDetailsCollapseToken={goalDetailsCollapseToken}
         nativeKeyboardOpen={nativeKeyboardOpen}
@@ -7930,35 +8154,38 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         stage={connectSheet.state?.stage ?? "browse"}
         target={connectSheet.state?.target ?? null}
         showBack={connectSheet.state?.openedFromBrowse ?? false}
-        installedSkillNames={installedSkills.names}
-        pending={skillsImport.importPending}
+        skillStates={installedSkills.states}
+        includedPacks={installedSkills.includedPacks}
+        checkingSkills={installedSkills.loading}
+        setupBlocker={toolSetupBlocker}
+        pending={skillImportModal.importPending}
         onSelect={handleSelectConnector}
         onBack={backConnectSheet}
-        onPasteLink={handleConnectPasteLink}
         onConnect={(connector) => {
           void handleConnectConfirm(connector);
         }}
         onSetUpAgain={handleConnectSetUpAgain}
+        onRetry={() => void installedSkills.refresh()}
+        onManageSkills={() => guardNavigation(() => {
+          closeConnectSheet();
+          requestUrlPush();
+          openPanelTab("skills", { activate: true });
+        })}
+        onChooseAi={() => guardNavigation(() => {
+          closeConnectSheet();
+          if (toolSetupBlocker) {
+            openAgentProfileSettings(toolSetupBlocker.handle);
+          }
+        })}
         onClose={closeConnectSheet}
       />
       <SkillsImportModal
-        isOpen={skillsImport.addSkillModalOpen}
-        onOpenChange={skillsImport.setAddSkillModalOpen}
-        importPending={skillsImport.importPending}
-        importSource={skillsImport.importSource}
-        onImportSourceChange={skillsImport.setImportSource}
-        importName={skillsImport.importName}
-        onImportNameChange={skillsImport.setImportName}
-        importOverwrite={skillsImport.importOverwrite}
-        onImportOverwriteChange={skillsImport.setImportOverwrite}
+        {...skillImportModal}
         hasProject={Boolean(activeProjectId)}
         onBrowseSkills={() => guardNavigation(() => {
-          skillsImport.setAddSkillModalOpen(false);
+          skillImportModal.onOpenChange(false);
           openConnectBrowse();
         })}
-        onSubmitImport={() => {
-          void skillsImport.handleSubmitImport({ closeModalOnSuccess: true });
-        }}
       />
       {measurementDraft && measureScope && measureScope === surfaceScope && <Suspense fallback={null}>
         <MeasureSpaceDialog key={measureScope} onClose={() => setMeasureScope(null)} onUse={canMeasure ? note => {
@@ -8002,6 +8229,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     </TurnBrowserApprovalContext.Provider>
     </BrowserRequestHostContext.Provider>
     </ChatRuntimeActivityContext.Provider>
+    </PreviewSessionHost>
     </ConversationPreviewContext.Provider>
     </ConversationMessageContext.Provider>
     </ConversationFileContext.Provider>

@@ -1,5 +1,5 @@
+import { onSignedInPersonChange } from "../auth/session";
 import { downloadChatAttachment, type ChatAttachmentDownloadResult } from "./chatAttachments";
-import { hasSupabaseConfig, supabase } from "./supabaseClient";
 
 // Chat images are downloaded with the person's own session (never a signed
 // URL) and shown from object URLs that each image revokes when it goes away.
@@ -68,24 +68,13 @@ function keep(storagePath: string, blob: Blob) {
 }
 
 let watchingAuth = false;
-let lastUserId: string | null | undefined;
 
 function watchSignedInPerson() {
-  if (watchingAuth || !hasSupabaseConfig) {
+  if (watchingAuth) {
     return;
   }
   watchingAuth = true;
-  try {
-    supabase.auth.onAuthStateChange((_event, session) => {
-      const userId = session?.user?.id ?? null;
-      if (lastUserId !== undefined && userId !== lastUserId) {
-        clearChatAttachmentPreviews();
-      }
-      lastUserId = userId;
-    });
-  } catch {
-    // A client without auth keeps no per-person state to protect.
-  }
+  onSignedInPersonChange(clearChatAttachmentPreviews);
 }
 
 /** Drops every kept download, and stops in-flight ones from being kept. */

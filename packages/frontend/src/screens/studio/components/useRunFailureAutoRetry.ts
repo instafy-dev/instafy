@@ -322,9 +322,10 @@ export function useRunFailureAutoRetry({
       return;
     }
     const candidate = messages[messages.length - 1];
-    // A one-send evidence check already has its own continuation. Even
-    // before sibling runs arrive, never resend the question on its behalf.
-    if (!candidate || candidate.metadata?.evidenceCheck === "reading") {
+    // An evidence check belongs to one send. Its lead may fail before
+    // there are any sibling runs to identify the shared prompt.
+    const evidence = candidate?.metadata?.evidenceCheck;
+    if (!candidate || evidence === "reading" || evidence === "answer") {
       return;
     }
     if (baselineFailureIdsRef.current.has(candidate.id)) {

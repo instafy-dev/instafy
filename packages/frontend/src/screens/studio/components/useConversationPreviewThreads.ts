@@ -1,5 +1,7 @@
 import { useMemo, useRef } from "react";
 import type { ConversationState } from "../../../conversations/conversationState";
+import { withoutSilentRuns } from "../../../conversations/groupParticipation";
+import type { RunRecord } from "../../../types";
 
 function sameRunIds(previous: string[], next: string[]): boolean {
   return previous === next || (previous.length === next.length && previous.every((id, index) => id === next[index]));
@@ -26,13 +28,17 @@ function samePreview(previous: ConversationState, next: ConversationState): bool
 export function useConversationPreviewThreads(
   conversations: readonly ConversationState[],
   parentControllerId: string | null,
+  runs?: Readonly<Record<string, RunRecord>> | null,
 ): readonly ConversationState[] {
   const previousRef = useRef<readonly ConversationState[]>([]);
   return useMemo(() => {
     const next = parentControllerId
-      ? conversations
-          .filter((conversation) => conversation.parentConversationId === parentControllerId && conversation.lifecycleStatus !== "deleted")
-          .sort((a, b) => a.createdAt - b.createdAt)
+      ? withoutSilentRuns(
+          conversations
+            .filter((conversation) => conversation.parentConversationId === parentControllerId && conversation.lifecycleStatus !== "deleted")
+            .sort((a, b) => a.createdAt - b.createdAt),
+          runs,
+        )
       : [];
     const previous = previousRef.current;
     if (next.length === previous.length && next.every((thread, index) => samePreview(previous[index], thread))) {
@@ -40,5 +46,5 @@ export function useConversationPreviewThreads(
     }
     previousRef.current = next;
     return next;
-  }, [conversations, parentControllerId]);
+  }, [conversations, parentControllerId, runs]);
 }

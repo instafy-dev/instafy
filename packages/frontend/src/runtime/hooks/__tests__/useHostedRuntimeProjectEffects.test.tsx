@@ -214,7 +214,7 @@ describe("opening a space does not start its machine", () => {
       await render({ ...props, statuses: [...statuses] });
       expect(ensureHostedRuntime).not.toHaveBeenCalled();
 
-      // The person writes in the composer: the machine starts, once.
+      // The person requests a machine: the machine starts, once.
       await act(async () => {
         clearRestoredAwaitingIntent(SPACE_A);
       });
@@ -241,7 +241,7 @@ describe("opening a space does not start its machine", () => {
   );
 
   it("asks for no machine until the list of a space whose access was looked up is read", async () => {
-    // The person writes in the composer while the space's access is looked up.
+    // The person requests a machine while the space's access is looked up.
     await render({ projectId: SPACE_A, statuses: [], accessKnown: false });
     await act(async () => {
       clearRestoredAwaitingIntent(SPACE_A);

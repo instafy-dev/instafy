@@ -32,12 +32,20 @@ export interface ConversationState {
   controllerId: string | null;
   hasRemoteMessages?: boolean;
   /**
-   * True for a chat rebuilt here from partial data (a message that arrived for
-   * a chat this tab had not loaded, or a restored draft) until the controller's
-   * chat list confirms it. Until then its title and history are unknown: the
-   * default title may hide a real one, so nothing titles it automatically.
+   * True for a chat made here from partial data (its ID in the page's address,
+   * a message that arrived for a chat this tab had not loaded, or a restored
+   * draft) until the controller's chat list confirms it. Until then its title
+   * and history are unknown: the default title may hide a real one, so nothing
+   * titles it automatically.
    */
   remoteSummaryPending?: boolean;
+  /**
+   * The controller chat this one was until the controller said it is gone or
+   * not this person's to read. Until a reload asks the controller again, no
+   * address still naming it may link this chat to it, and no guess may ever take
+   * this chat for another of theirs: what they write here is meant for neither.
+   */
+  unavailableControllerId?: string;
   parentConversationId: string | null;
   threadKind: string | null;
   ownerAgent: ConversationOwnerAgent | null;
@@ -114,6 +122,8 @@ interface CreateConversationAction {
 }
 
 export type RecoveredDraft = Pick<ConversationState, "draft" | "draftEditorState">;
+/** What a chat's box must still hold to be changed: these words, or this very draft with its editor state. */
+export type ExpectedDraft = Pick<RecoveredDraft, "draft"> & Partial<RecoveredDraft>;
 
 // Use the latest draft in the original chat, even if its editor was unmounted.
 // Never slip a failed question into the next message someone sends.
@@ -129,7 +139,7 @@ export type ConversationsAction =
   | { type: "CLOSE"; id: string }
   | { type: "SET_LIFECYCLE"; id: string; status: ConversationLifecycleStatus }
   | { type: "RETIRE_INTERNAL"; id: string }
-  | { type: "SET_DRAFT"; id: string; draft: string; editorState: string | null }
+  | { type: "SET_DRAFT"; id: string; draft: string; editorState: string | null; expected?: ExpectedDraft }
   | { type: "SET_REVIEW_DRAFT"; id: string; reviewDraft?: ConversationState["reviewDraft"] }
   | { type: "SET_NEXT_DRAFT"; id: string; nextDraft: string | undefined }
   | { type: "SET_ASSISTANT_ENABLED"; id: string; enabled: boolean }
@@ -151,7 +161,8 @@ export type ConversationsAction =
       messageId: string;
       updater: (message: ChatMessage) => ChatMessage;
     }
-  | { type: "SET_CONTROLLER"; id: string; controllerId: string | null }
+  /** `unsent`: for a chat that is lost (null), the words it never got (unsentWords.ts). */
+  | { type: "SET_CONTROLLER"; id: string; controllerId: string | null; unsent?: RecoveredDraft[] }
   | { type: "SET_REMOTE_HISTORY"; id: string; hasMessages: boolean }
   | { type: "SET_REMOTE_SUMMARY_PENDING"; id: string; pending: boolean }
   | { type: "SET_TITLE"; id: string; title: string }
@@ -263,14 +274,55 @@ export function createInitialConversation(prefilled?: {
 
 export function createInitialState(projectKey = "default"): ConversationsState {
   const params = resolveInitialConversationParamsFromQuery(projectKey);
-  // A controller-only link needs a stable tab id for the next bare launch.
-  const conversation = createInitialConversation({ ...params, localId: params.localId ?? params.controllerId });
+  const conversation: ConversationState = {
+    // A controller-only link needs a stable tab id for the next bare launch.
+    ...createInitialConversation({ ...params, localId: params.localId ?? params.controllerId }),
+    ...(params.controllerId ? { remoteSummaryPending: true } : {}),
+  };
   return {
     projectKey,
     conversations: [conversation],
     activeId: conversation.localId,
     sequence: 2,
     runMap: {},
+  };
+}
+
+/**
+ * A chat whose controller chat is gone, or no longer this person's to read,
+ * becomes a new one in its place: nothing of the other chat stays in it, while
+ * what the person was writing does, with what they chose for that message (that
+ * its turn may only read, say) and whom it was meant to be shown to. So do the
+ * words the other chat never got (`unsent`), in the box or beside what is there.
+ */
+function withoutControllerConversation(
+  state: ConversationsState, localId: string, unsent: readonly RecoveredDraft[] = [],
+): ConversationsState {
+  if (!state.conversations.some((conversation) => conversation.localId === localId && conversation.controllerId)) {
+    return state;
+  }
+  return {
+    ...state,
+    conversations: state.conversations.map((conversation) => {
+      if (conversation.localId !== localId || !conversation.controllerId) return conversation;
+      const inItsPlace: ConversationState = {
+        ...createInitialConversation({ localId }),
+        unavailableControllerId: conversation.controllerId,
+        visibility: conversation.visibility,
+        draft: conversation.draft,
+        draftEditorState: conversation.draftEditorState,
+        reviewDraft: conversation.reviewDraft,
+        nextDraft: conversation.nextDraft,
+        assistantEnabled: conversation.assistantEnabled,
+        extraAgentHandles: conversation.extraAgentHandles,
+      };
+      // A message with an image stays in the box until the server has it.
+      const words = unsent.filter(({ draft }) => draft.trim() !== conversation.draft.trim());
+      if (!words.length) return inItsPlace;
+      return recoverDraft(inItsPlace, words.length === 1 ? words[0]!
+        : { draft: words.map(({ draft }) => draft).join("\n\n"), draftEditorState: null });
+    }),
+    runMap: Object.fromEntries(Object.entries(state.runMap).filter(([, id]) => id !== localId)),
   };
 }
 
@@ -457,12 +509,24 @@ export function conversationsReducer(
       return cloneConversationsState(action.state);
     }
     case "CREATE": {
-      const conversations = [...state.conversations, action.conversation];
+      const added = action.conversation;
       const shouldSelect = action.select || state.activeId === null;
+      // The page hears of a chat it asked for twice, in the answer and in the
+      // live event, and either can come first. What the chat has by then stays.
+      const here = state.conversations.find((conversation) =>
+        conversation.localId === added.localId && conversation.controllerId === added.controllerId);
+      const conversations = here
+        ? state.conversations.map((conversation) => conversation === here ? {
+            ...here,
+            title: here.title === NEW_CHAT_TITLE ? added.title : here.title,
+            messages: mergeAndSortMessages([...here.messages, ...added.messages]),
+            unreadCount: shouldSelect ? 0 : here.unreadCount,
+          } : conversation)
+        : [...state.conversations, added];
       return {
         projectKey: state.projectKey,
         conversations,
-        activeId: shouldSelect ? action.conversation.localId : state.activeId,
+        activeId: shouldSelect ? added.localId : state.activeId,
         sequence: Math.max(state.sequence, conversations.length + 1),
         runMap: state.runMap,
       };
@@ -545,6 +609,17 @@ export function conversationsReducer(
           conversation.localId === action.id ? { ...conversation, nextDraft: action.nextDraft } : conversation),
       };
     case "SET_DRAFT": {
+      // A slow image send can finish after an edit or a tab switch.
+      if (action.expected) {
+        const chat = state.conversations.find(entry => entry.localId === action.id);
+        const { draft, draftEditorState } = action.expected;
+        const holdsIt = draftEditorState === undefined
+          ? chat?.draft.trim() === draft.trim()
+          : chat?.draft === draft && chat.draftEditorState === draftEditorState;
+        if (!holdsIt) {
+          return state;
+        }
+      }
       const trimmed = action.draft.trim();
       return {
         ...state,
@@ -747,11 +822,14 @@ export function conversationsReducer(
       };
     }
     case "SET_CONTROLLER": {
+      if (action.controllerId === null) {
+        return withoutControllerConversation(state, action.id, action.unsent);
+      }
       return {
         ...state,
         conversations: state.conversations.map((conversation) =>
           conversation.localId === action.id
-            ? { ...conversation, controllerId: action.controllerId }
+            ? { ...conversation, controllerId: action.controllerId, unavailableControllerId: undefined }
             : conversation,
         ),
       };

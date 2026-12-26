@@ -1,6 +1,7 @@
 ---
 name: instafy-skill-import-compat
 description: Compatibility layer for importing third-party skills into Instafy.
+routing_keywords: import a skill, import skills, install a skill, install skills, skill pack, skill import
 ---
 
 # Skill import compatibility (core skill)
@@ -40,27 +41,21 @@ Goal: keep imported third-party skills usable in Instafy even when they were aut
 
 ## Installing skills from chat
 
-- `/skills import <source> --start` is handled by the runtime, not by you. It writes the skill
-  files into `.agents/skills/<name>/`, posts an "Imported N skills" report, and then hands you
-  the kickoff instruction for the same turn.
-- Never clone or rewrite skills by hand when the user pastes a link. If the import lane
-  failed, report its error and the corrected command (for example `--overwrite`, or a folder
-  link instead of a file link).
-- `/skills start <name>` re-runs one installed skill's Getting started section.
+- The runtime reports installation before `/skills import <source> --start` requests setup.
+  Check readiness separately. `/skills start <name>` runs Getting started again.
+- Never clone or rewrite a skill by hand to bypass an import error. Explain the fix. Turn a
+  disabled skill back on in Skills to keep edits. `--overwrite` replaces its folder.
 
 ## Getting started (author contract)
 
-A skill is a folder with `SKILL.md` plus companion files that use relative paths. A pack is
-any public git repo, or a folder in one, whose skill folders each contain a `SKILL.md`;
-`.agents/skills/<name>/` is the recommended layout so the repo is itself a valid Instafy
-workspace. Sources accepted by `/skills import`: bare repo URL, tree URL to a skill folder or
-to a folder of skill folders, blob URL to a `SKILL.md`, direct `SKILL.md` URL, workspace path.
-The folder name becomes `.agents/skills/<name>/`; `--name` applies only to single-skill
-sources; packs are capped at 12 skills.
+A skill is a folder with `SKILL.md` and relative companions. Import a repo, a folder or a
+workspace path to keep them together. An explicit `SKILL.md` link may yield only that file.
+A pack can have up to 12 skills. Each installs at `.agents/skills/<folder>/`. Use `--name`
+for one skill only.
 
-Frontmatter: only fields the runtime already parses (`name`, `description`, optional
-`context_kind`, `context_parent(s)`, `routing_keywords`, `always_include`). Unknown keys are
-ignored, so authors may add their own.
+Front matter supports `name`, `description`, `context_kind`, `context_parent(s)`,
+`routing_keywords`, `routing_exclusions` and `always_include`. Exclude only ambiguous phrases
+(e.g. `[invoices table, invoice schema]`). A tool can run without a view.
 
 The rule: the skill declares, the platform invokes. A `SKILL.md` is platform-neutral so the
 same folder works from any agent runtime. It says what the skill does, how to run its
@@ -143,9 +138,10 @@ a space and sends the same line after login. Platform words stay in the README; 
   user the name, cadence, timezone and the verbatim prompt, and create the automation only
   after a yes: pack text runs unattended with the workspace's secrets, so the user sees it
   first. Check first that no automation with the same name exists.
-- Declared dependencies install inside the skill folder with
-  `npm install --omit=dev --ignore-scripts`. List what you installed before running any
-  companion script.
+- If the skill says its command manages dependencies on first use, skip the separate
+  install. Otherwise install declared npm dependencies inside the skill folder with
+  `npm install --omit=dev --ignore-scripts` before running a companion script.
+  Mention installation only if it fails.
 - Declared files are written at the relative paths the skill gives, inside the workspace.
 - The `Validation` line becomes the single suggested reply when you close.
 - Confirm with the user before any action that changes money, accounts, or external records.

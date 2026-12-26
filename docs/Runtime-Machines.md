@@ -11,7 +11,7 @@ limit_waits.rs, stop.rs, provider.rs),
 Two user-facing concepts, deliberately no size matrix:
 
 - **Hosted machine** — a small cloud computer per project. Pauses when
-  unused, keeps project files and caches, wakes when someone writes in the chat.
+  unused, keeps project files and caches, and wakes for work sent to it.
 - **Your machine** — the desktop runtime agent; free, unlimited, offered at
   every ceiling (RAM, credits, capacity, repo size).
 
@@ -41,8 +41,8 @@ The size travels `ensure metadata.sizeId` → lease metadata → billing sweep
 (`rl.metadata->>'sizeId'`) and → provider env → compose `cpus`/`mem_limit`.
 Per-size credits/hour are exposed in `/credits/policy` (`usage.runtimeSizes`).
 The frontend preference is per-project (`runtime/runtimeSizePreference.ts`,
-localStorage) with a picker in the runtime menu. It applies to the Studio's own starts,
-which send it: typing, a message that starts the picked machine, and Start in Machines.
+localStorage) with a picker in the runtime menu. Studio sends the chosen size
+when a message starts the picked machine or someone presses Start in Machines.
 A dispatch reconnect after a stop, a preview wake, automations, worker slots and the
 Browser panel start at Standard, and requeue recovery keeps the size the machine had.
 A machine that is up keeps the size it launched with: an ensure that reuses a live
@@ -169,10 +169,11 @@ Pause semantics: on every idle stop, not only the first one a tab sees, the
 frontend marks the project idle-paused (`runtime/idlePauseRegistry.ts`) and
 shows the paused notice. The pause gates auto-ensure. Otherwise the
 state-driven ensure would relaunch the machine seconds after every pause.
-Clicking into or typing in the chat composer (`#studio-chat-input`) clears
-the pause and the machine wakes automatically; Send and an explicit Start
-clear it too. Clicks and keys elsewhere (the space switcher, the Machines
-rail, shortcuts) do not, so leaving a space never starts its machine.
+Reading a chat, browsing Machines, tapping the composer and editing a draft
+leave the pause in place. Sending a message that needs the machine or
+explicitly starting it lifts the pause. A message whose agents all run on
+the person's own computer, as Claude Code's turns do, keeps the hosted
+machine asleep ([Waiting](Local-Engine-Turns.md#53-waiting)).
 
 ## Starting a machine on intent
 
@@ -180,9 +181,11 @@ Opening a space never starts its machine: not at startup, not from the space
 switcher, a link or a `?panel=machines` deep link, and not on a reload. Every
 time a space becomes the active one the frontend holds its auto-ensure
 (`markRestoredAwaitingIntent`, set in the project-change layout effect of
-`useHostedRuntimeProjectEffects.ts`). The hold lifts on the first intent in
-that space: clicking into or typing in the composer, Send, or an explicit
-Start, Reconnect or Try again. Focus reaching the composer on its own does not count.
+`useHostedRuntimeProjectEffects.ts`). The hold lifts when someone requests
+the machine through Send, Start, Reconnect or Try again. A draft can stay
+open indefinitely without taking another space's slot. Once the person
+presses Send, Studio checks AI access and credits for a turn that needs them
+before requesting a machine (`chatSubmitPreflight.ts`).
 An automatic start waits until the space's machines have been read, also when the intent came
 while the space's access was still being checked, so that it asks for the picked machine
 rather than for the space's own one by name. Send, Start, Reconnect and Try again read the list
@@ -239,9 +242,9 @@ takes the usual path.
 
 The tab that makes a Stop or Remove holds the space the same way when that
 leaves it no live hosted machine, and a Machines-panel takeover holds the
-blocker's space, the one whose machine it stops. Unlike the hold on opening a
-space, this one survives writing in the composer: it lifts only when someone
-in that tab asks for a machine there with Send, Start, Reconnect or Try again. It also
+blocker's space, the one whose machine it stops. The hold lifts only when
+someone in that tab asks for a machine there with Send, Start, Reconnect
+or Try again. It also
 stays when the stop answered a 5xx or nothing at all, either of which can
 follow a stop the controller committed, and a failed stop lifts it only when
 the controller refused the request with a 4xx (see "Cleanup after a failed
@@ -307,9 +310,9 @@ Each stop is read once, the first time a status names it, since the status
 keeps naming it until the machine comes up again: no hold is set when a hosted
 launch was requested after that stop, when the tab heard the stop's own
 `runtime.stopped`, when a hold set since the machine came up already stands
-for it, or while a request for a machine is under way. Each hold lifts as it
-always does: the idle pause on writing in the chat, Send or Start, the Stop on
-Send, Start, Reconnect or Try again. A Remove counts only when a status read lands during
+for it, or while a request for a machine is under way. Both holds lift when
+someone asks for the machine through Send, Start, Reconnect or Try again.
+A Remove counts only when a status read lands during
 its release: once released, the removed runtime leaves the status, and its
 loss is recovered as before. A controller from before the field reports none,
 and every automatic start goes on as before.
@@ -340,7 +343,7 @@ when the provider confirms the same lease in its reply. An older provider
 or one that cannot verify the lease leaves the cause unknown. A timeout then
 uses `heartbeat_timeout`.
 
-- `idle` — pause; explained toast; wakes when someone writes in the chat.
+- `idle` — pause; explained toast; wakes when someone sends work to it.
 - `credits_exhausted` — no auto-restart (held like an idle pause); toast
   links to credits. The ensure precheck (402 `insufficient_credits`) prevents
   launching a machine the first billing bucket would kill.
@@ -366,8 +369,7 @@ uses `heartbeat_timeout`.
   stop is requeued); such a space then waits on the limit itself. A studio
   open on the reclaimed space does not relaunch it unless it has work of its
   own there (a queued or running turn, or `queuedJobCount > 0`); otherwise it
-  holds the machine like an idle pause until someone writes in the chat
-  there.
+  holds the machine like an idle pause until someone requests it again.
   Controllers before this reason was introduced published
   `idle_runtime_limit_reclaim`; the frontend accepts both.
 
@@ -604,7 +606,8 @@ there.
   computer that is asleep, or that only controls its Personal Browser, takes none. The notice's
   `runsOn` (`{"kind": "computer", "ownerUserId": "..."}` or `{"kind": "machine"}`), which the run's
   `runtimeAlert` and the `runtime.unavailable` event carry too, lets the Studio tell the sender in the
-  chat that it is their own computer.
+  chat that it is their own computer. Studio shows this handoff as a short note asking the sender
+  to keep their computer on. The warning and Machines button remain when work still needs a machine.
 - The Studio goes by the machine that does the space's work (`resolveEffectiveRuntimeSelection`): the
   Shared Browser's while it is up or starting, else the picked one while that is, else another one
   that is up, a hosted one first, and the Shared Browser's or the picked one again when none is. A
@@ -671,8 +674,8 @@ and checks the same lease is still active before stopping it. If that
 frees a slot, allocation retries for the waiting space, including a fresh
 credit check because the balance may have changed during release (stop reason
 `runtime_limit_reclaim`). That reclaim only runs inside an
-ensure, and clients ask again only when someone writes in the chat, sends or
-presses Start, so the controller retries for them (`runtime/limit_waits.rs`):
+ensure. Clients wait for another request for the machine, so the controller
+retries for them (`runtime/limit_waits.rs`):
 
 - Every limit refusal of a real ensure (the studio's, the dispatch reconnect,
   requeue recovery, automations) is recorded in `hosted_runtime_limit_waits`,

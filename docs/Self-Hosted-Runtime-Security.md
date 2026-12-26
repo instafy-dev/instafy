@@ -114,6 +114,11 @@ lease metrics, messages, metadata, previews and routing fields remain omitted; t
 owner receives the original event. This keeps shared chats up to date without granting
 runtime discovery or control.
 
+A chat's own events (a message, a new chat, a change to one) reach everyone who may read the
+chat, in the same way. When one names a private runtime, as every message sent from someone's
+own computer and every step of a turn there does, the others get it without the runtime's
+identifier, its name and the chat's `runtimePreference`; the runtime owner receives it whole.
+
 Raw runtime routing state is controller-only. Authenticated project members have
 no direct database privileges on runtimes, runtime leases/events, tunnel grants,
 origins, presence, origin instances, or workspace commit receipts; otherwise a

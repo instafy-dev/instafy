@@ -175,6 +175,7 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
   const {
     conversations,
     activeConversationId,
+    activeConversation: selectedConversation,
     selectConversation,
     markConversationRead,
     createConversation,
@@ -273,13 +274,12 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
   const tabsUserRef = useRef(conversationWorkspaceUserId);
   const parkedViews = useRef(new Map<string, WorkspaceTabState[]>());
 
-  // A space we have not opened before starts with a single local placeholder
-  // while its real conversations are still being fetched. Giving that
-  // placeholder a tab puts a generic "New chat" in the strip, which on
-  // an org switch reads as the previous org's tab surviving. Hold the strip
-  // until the real conversations land.
-  const conversationHistoryPending =
-    !remoteConversationHistoryResolved && conversations.every(isEmptyConversationPlaceholder);
+  // A draft in another chat can arrive before the selected chat. Writing
+  // the placeholder into the URL would turn it into an explicit deep link
+  // and prevent history from restoring the selected tab.
+  const conversationHistoryPending = !remoteConversationHistoryResolved &&
+    (selectedConversation ? isEmptyConversationPlaceholder(selectedConversation)
+      : conversations.every(isEmptyConversationPlaceholder));
 
   // ConversationsProvider swaps its reducer state one commit after the active
   // project changes, so there is always a commit where workspaceProjectId is
@@ -291,10 +291,6 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
   const conversationTabsReady = conversationsMatchProject && !conversationHistoryPending;
   const conversationWorkspaceScope = conversationTabsReady
     ? conversationSurfaceScope(conversationWorkspaceUserId, workspaceProjectId, activeConversationId) : null;
-  const conversationSurfaces = useConversationSurfacesOwner(conversationTabsReady && conversationWorkspaceUserId && workspaceProjectId
-    ? { userId: conversationWorkspaceUserId, projectId: workspaceProjectId, conversations,
-      historyResolved: remoteConversationHistoryResolved }
-    : null);
   const conversationBrowser = useMemo(() => (conversationWorkspaceScope && browsers[conversationWorkspaceScope]) || NO_CONVERSATION_BROWSER, [conversationWorkspaceScope, browsers]);
   const savedConversationIds = workspaceProjectId
     ? persistedStateRef.current?.projects[workspaceProjectId]?.conversations ?? []
@@ -303,6 +299,11 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
   // the saved set while hydration has supplied only part of that space.
   const canRestoreSavedTabs = remoteConversationHistoryResolved
     || savedConversationIds.every((id) => conversations.some((conversation) => conversation.localId === id));
+
+  // Typing in the temporary chat would make it replace the saved selection.
+  // A restored draft remains editable even if the user clears it.
+  const awaitingSavedSelection = conversationHistoryPending && !canRestoreSavedTabs &&
+    !savedConversationIds.some((id) => id === activeConversationId);
 
   useEffect(() => {
     seenConversationIdsRef.current = new Set();
@@ -375,6 +376,21 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
     setTabs,
     setActiveTabId,
   });
+
+  // The tabs opened beside a chat go with it when it is lost. The new chat in
+  // its place comes forward if one of them was in front.
+  const closeTabsOfLostChat = useCallback((conversationId: string) => {
+    const owned = tabsRef.current.filter(({ workspaceOwner: owner }) => owner?.conversationId === conversationId &&
+      owner.projectId === workspaceProjectId && owner.userId === conversationWorkspaceUserId);
+    if (owned.some((tab) => tab.id === activeTabIdRef.current)) openConversationTab(conversationId, { preview: true });
+    owned.forEach((tab) => closeTab(tab.id));
+  }, [closeTab, conversationWorkspaceUserId, openConversationTab, workspaceProjectId]);
+  // It knows the chats of this space also while their list is loading: one can
+  // be lost before that, and only this page knows which it was.
+  const conversationSurfaces = useConversationSurfacesOwner(conversationsMatchProject && conversationWorkspaceUserId && workspaceProjectId
+    ? { userId: conversationWorkspaceUserId, projectId: workspaceProjectId, conversations,
+      historyResolved: remoteConversationHistoryResolved }
+    : null, closeTabsOfLostChat);
 
   const previousProtectedPanels = useRef(new Set<StudioPanel>());
   useEffect(() => {
@@ -967,6 +983,7 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
   // for it, under the same id, so its area mounts once.
   const activeTab = useMemo(() => {
     const selected = activeTabId ? visibleTabs.find((tab) => tab.id === activeTabId) ?? null : null;
+    if (selected?.kind === "conversation" && awaitingSavedSelection) return null;
     if (!activeConversationId || activePanel !== "chat" || selected?.kind !== "conversation" ||
         selected.conversationId === activeConversationId) {
       return selected;
@@ -977,7 +994,7 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
     return conversation && conversation.lifecycleStatus !== "deleted"
       ? prepareConversationTabOpen(visibleTabs, conversation, conversations, true).tab
       : selected;
-  }, [activeConversationId, activePanel, conversations, visibleTabs, activeTabId]);
+  }, [activeConversationId, activePanel, conversations, visibleTabs, activeTabId, awaitingSavedSelection]);
 
   useEffect(() => {
     if (locationSearch === undefined || activeTab?.kind !== "panel") return;

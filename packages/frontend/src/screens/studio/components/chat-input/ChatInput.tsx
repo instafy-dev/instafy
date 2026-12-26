@@ -312,6 +312,13 @@ function ChatInputEditor(
       }
     }
 
+    // Words can come back into the empty box by themselves (a send that failed,
+    // a chat that is lost). They leave the caret behind them for a person who is
+    // in the box, and don't take it from one who is typing elsewhere.
+    if (nextValue !== lastValueRef.current && !lastValueRef.current.trim() && !pendingSelectEndAfterSyncRef.current) {
+      if (editor.getRootElement() === document.activeElement) pendingSelectEndAfterSyncRef.current = true;
+      else editor.update(() => $setSelection(null));
+    }
     const stateChanged = nextState !== lastEditorStateRef.current;
     if (stateChanged) {
       if (nextState && !applySerializedEditorState(editor, nextState)) {
@@ -419,6 +426,13 @@ function ChatInputEditor(
               }
               onKeyDown?.(event);
             }}
+            onBlur={({ relatedTarget }) => {
+              // Lexical can restore its last caret on a later agent refresh,
+              // which reopens the iOS keyboard after a tap in the transcript.
+              if (relatedTarget instanceof Element && relatedTarget.closest(".chat-transcript-scroll")) {
+                editor.update(() => $setSelection(null));
+              }
+            }}
             onScroll={showGhostSuggestion ? syncGhostViewport : undefined}
             onPaste={onPaste}
             // The editor is a single line at rest and auto-grows with content
@@ -434,7 +448,7 @@ function ChatInputEditor(
         }
         ErrorBoundary={({ children }) => <>{children}</>}
       />
-      <OnChangePlugin onChange={handleChange} />
+      <OnChangePlugin ignoreSelectionChange onChange={handleChange} />
       <HistoryPlugin />
       <AssistantMentionsPlugin
         agentHandles={agentHandles}
