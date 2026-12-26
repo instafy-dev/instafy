@@ -919,11 +919,13 @@ menu shows **Browse all tools** alone under GitHub. Both open the Connect sheet:
 **Search tools** box, a **Popular** row of bare marks (a curated list, not a measurement), and
 every first-party tool grouped by category (Chat and community, Docs and notes, Code, Finance
 and bookkeeping, and so on). Rows show the local installation state or a region such as Austria.
-**Installed** means the space has an enabled `SKILL.md` and any required entry point.
+**Installed** means the space has an enabled `SKILL.md` and any required entry point. **Update available**
+means that its copy is an earlier version without edits.
 Setup in chat checks account access for tools that need it. Instafy AR runs locally
 and saves GLB files. For a disabled skill, open **Manage skills** and turn it on.
-An ordinary import leaves disabled skills and their files alone. Using `--overwrite` replaces
-the entire folder, including any edits.
+An ordinary import leaves disabled skills and their files alone. `/skills update` and `--overwrite`
+replace the entire folder, including any edits. The replaced folder stays on that machine, in
+`.instafy/replaced-skills`, at most until the next time.
 For an incomplete copy, save any edits before uninstalling the skill and connecting it again.
 If the listing fails, the sheet offers a retry. If the folder contains other files but no
 instructions, move it to safety before retrying so the installation keeps your edits intact.
@@ -933,13 +935,17 @@ tools are available. FreeFinance is available and featured alongside Notion and 
 Typing filters the rows by name, keyword, category or region and hides the Popular row.
 Matching packs reported by the space's machine also appear under **Included with Instafy**.
 Ask for those skills in chat. Search uses the pack name, title and summary and stays local.
-**Import custom skill** lives in the sheet's footer. Choosing a skill opens the confirm stage, which says which skill is added
-and from which repo, what its setup will ask for, and where the files land
-(`.agents/skills/<skill>`), with **Back** when it was reached from the list; **Connect** then
+**Import custom skill** lives in the sheet's footer. Choosing a skill opens the confirm stage. It says what the
+[plugin](Plugins.md) does, whether its setup asks for values, what it can change outside the space and what
+access it has. Version, source, folder and setting names are under **Details**. **Back** shows when the
+stage was reached from the list. **Connect** then
 sends one line, `/skills import <source> --name <skill> --start`, into the current chat as a
 new turn (queued behind an active reply when there is one). If the controller neither starts
 nor queues it, the sheet stays open and reports the failure. Nothing is sent by a chip, a menu
-row, a search, a Popular mark or a category row: **Connect** is the only sending control.
+row, a search, a Popular mark or a category row: **Connect**, or **Update** for an earlier version, is the
+only sending control. **Update** first looks at the files again, then sends
+`/skills update <source> --name <skill>`, which replaces the plugin's folder and starts no setup.
+**Cancel**, **Back** and closing the sheet stop it while it looks.
 GitHub is reached through its chip on the card, through **Import GitHub repo** in the menu and
 through the GitHub row in the sheet, all of which lead to the same repo import and device
 login. It installs no skill and never shows an Installed badge. **Import custom skill** opens a dialog for any GitHub repo
@@ -995,12 +1001,11 @@ complete answer, and it is shown without a retry. Only the caller's own
 `/skills start <name>` runs that section again for one installed skill, and `/skills` is listed in the typed `/` menu
 and in **Commands**. The product list is a fixed, first-party list built into Studio, and
 **Import custom skill** in Skills sends the same line into the current chat after the user
-confirms **Add and start**, without leaving Skills. Skills are files distributed as public repos and URLs; a skill's
-`SKILL.md` is platform-neutral and only declares what it needs (environment variable names
-and whether each is sensitive), the questions to ask, the files to write, a schedule in
-plain words and a validation line, and Studio supplies the import, start, secret and
-automation verbs that carry those declarations out. There is no marketplace, no plugin
-registry, and no remote code loading beyond files written into the workspace.
+confirms **Add and start**, without leaving Skills. A [plugin](Plugins.md), as the docs call a skill, is files in a
+public GitHub repository or in the space. Its guide names no Instafy command or screen. A table in it lists the values
+it needs. Its setup says which questions to ask, which files to write, what runs on a schedule in plain words, and one
+thing to try. Studio and Octo supply the import, the start, the key card and the automation. There is no marketplace,
+no plugin registry, and no remote code loading beyond files written into the workspace.
 
 The **Skills** page manages the same `.agents/skills` files used by Connect. Installed
 skills have enable/disable, file inspection and explicit custom import. The page also lists

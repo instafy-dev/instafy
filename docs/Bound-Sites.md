@@ -81,14 +81,14 @@ the site's own data files and pushes it to every open page. So:
   only from the origins the binder lists: `bound.json` `parentOrigins`, and in a preview the Studio that opened it),
   so a Studio pane can replace the local binder's SSE without the page changing.
 
-## Building a plugin view
+## Building a page for a plugin
 
-A plugin can provide skills, tools, data connections or views independently. Start with the smallest interface needed for the task.
+A [plugin](Plugins.md) is a folder with a guide and scripts. It can bring the files of a page, which are copied into the space. Start with the smallest interface needed for the task.
 
-- A skill can run without a view. Keep account setup and privileged operations in the authorized connector or trusted host. A site cannot give itself access by naming a tool.
+- A plugin can work without a page. Keep account setup and privileged operations in the authorized connector or trusted host. A site cannot give itself access by naming a tool.
 - A generated artifact lives in the workspace. Its creator can use multiple tools to prepare shareable data without installing the artifact as another plugin. Give it its own folder and edit that folder when asked for changes.
 - A standalone website needs no Instafy client. In Studio a plain page served by the binder gets the host bridge automatically. Sites using actions load `__bind/client.js` explicitly. Location and presentation are optional downloads.
-- Use the existing model viewer for saved 3D files and native capabilities for hardware. The [skill pack guide](Skill-Packs.md) covers discovery, installation and setup.
+- Use the existing model viewer for saved 3D files and native capabilities for hardware. [Plugins](Plugins.md) says how to add a plugin and why its page gets a frame and the plugin does not.
 
 ### One declaration, three interfaces
 

@@ -632,6 +632,7 @@ pub(crate) async fn commit_to_hosted_origin(
     let mut uploads = BTreeMap::<String, UploadEntry>::new();
     let mut deletes = BTreeSet::<String>::new();
     let mut changed_paths = BTreeSet::<String>::new();
+    let mut local_removals = Vec::new();
 
     for file in files {
         if file.is_read_reference() {
@@ -647,6 +648,10 @@ pub(crate) async fn commit_to_hosted_origin(
         }
 
         let change_kind = file.change.as_ref().map(|change| &change.kind);
+        if matches!(change_kind, Some(FileChangeKind::LocalRemoval)) {
+            local_removals.push(normalized);
+            continue;
+        }
         if matches!(change_kind, Some(FileChangeKind::Deleted)) {
             uploads.remove(&normalized);
             deletes.insert(normalized.clone());
@@ -744,7 +749,8 @@ pub(crate) async fn commit_to_hosted_origin(
         workspace_dir,
         uploads,
         &deletes,
-        &changed_paths,
+        changed_paths,
+        &local_removals,
         auto_sync_after_apply,
         progress_sender,
         local_origin.as_ref(),
@@ -769,7 +775,6 @@ pub(crate) async fn commit_to_hosted_origin(
 
     let mut commit_result = result?;
     commit_result.lease_id = lease_id;
-    commit_result.paths = changed_paths;
 
     if !lease_released {
         warn!(lease_id = %lease_id, "workspace lease was not released cleanly");
@@ -1386,7 +1391,8 @@ async fn commit_with_lease(
     workspace_dir: &Path,
     mut uploads: Vec<UploadEntry>,
     deletes: &[String],
-    paths: &[String],
+    mut paths: Vec<String>,
+    local_removals: &[String],
     auto_sync_after_apply: bool,
     progress_sender: Option<JobMessageSender>,
     local_origin: Option<&LocalOriginSync>,
@@ -1499,11 +1505,19 @@ async fn commit_with_lease(
         unfinished: false,
     };
     if auto_sync_after_apply {
-        settle_git_sync(&mut result, client, &endpoint, &token.token, title, paths).await;
+        // The import already moved these files out of the checkout. Never
+        // ask /apply to delete them, or send them to a different machine.
+        if serves_this_folder && !local_removals.is_empty() {
+            paths.extend(deletes_the_folder_lacks(workspace_dir, local_removals));
+            paths.sort();
+            paths.dedup();
+        }
+        settle_git_sync(&mut result, client, &endpoint, &token.token, title, &paths).await;
         if result.git_sync_error.is_some() {
             warn!(project_id = %project_id, "the save after the apply did not reach the saved history");
         }
     }
+    result.paths = paths;
     Ok(result)
 }
 
@@ -5590,6 +5604,80 @@ mod tests {
         .await;
         server.stop().await?;
         saved
+    }
+
+    #[tokio::test]
+    async fn a_plugin_update_saves_only_its_own_removals_through_a_real_origin() -> Result<()> {
+        let old = ".agents/skills/room/lib/preview.js";
+        let new = ".agents/skills/room/src/preview.js";
+        let edited = ".agents/skills/room/lib/edited.js";
+        let gone = ".agents/skills/room/gone.js";
+        let space = hosted_space(&[
+            (".agents/skills/room/SKILL.md", "old guide"),
+            (old, "old"),
+            (edited, "saved"),
+            (gone, "keep"),
+            ("other.txt", "keep"),
+        ])
+        .await?;
+        let root = &space.workspace;
+        std::fs::write(root.join(edited), "unsaved")?;
+        std::fs::remove_file(root.join(gone))?;
+        std::fs::remove_file(root.join("other.txt"))?;
+        std::fs::write(root.join(".agents/skills/room/new.txt"), "untracked")?;
+        std::fs::create_dir_all(root.join("incoming/src"))?;
+        std::fs::write(root.join("incoming/SKILL.md"), "# New guide\n")?;
+        std::fs::write(root.join("incoming/src/preview.js"), "new")?;
+        let request = SkillsRequest::Import(SkillImportRequest {
+            source: "incoming".into(),
+            skill_name: Some("room".into()),
+            overwrite: true,
+            start: false,
+        });
+        let SkillsLaneOutcome::Installed { files, .. } = resolve_skills_lane(request, root).await
+        else {
+            anyhow::bail!("expected an update");
+        };
+        let saved = save_through_the_origin(&space, &files)
+            .await?
+            .context("nothing saved")?;
+        ensure!(saved.git_sync_error.is_none(), "{:?}", saved.git_sync_error);
+        ensure!(
+            saved.paths == [".agents/skills/room/SKILL.md", old, new],
+            "{:?}",
+            saved.paths
+        );
+        let tree = git(&space.remote, &["ls-tree", "-r", "--name-only", "main"]);
+        ensure!(!tree.lines().any(|path| path == old), "{tree}");
+        for (path, expected) in [
+            (new, "new"),
+            (edited, "saved"),
+            (gone, "keep"),
+            ("other.txt", "keep"),
+        ] {
+            ensure!(git(&space.remote, &["show", &format!("main:{path}")]) == expected);
+        }
+        let kept = root.join(".instafy/replaced-skills/room");
+        ensure!(std::fs::read_to_string(kept.join("lib/edited.js"))? == "unsaved");
+        ensure!(std::fs::read_to_string(kept.join("new.txt"))? == "untracked");
+
+        // The same descriptors are evidence only for this checkout.
+        let (origin, bodies) = spawn_reporting_origin(
+            AxumStatusCode::OK,
+            r#"{"rev":"abc","gitSyncStatus":"published"}"#,
+        )
+        .await;
+        let (addr, _) = spawn_stub_controller(Uuid::new_v4(), format!("http://{origin}")).await;
+        let controller = reqwest::Url::parse(&format!("http://{addr}/"))?;
+        checkpoint_lane_files(
+            lane_checkpoint(&controller, Some("workspace-token"), root),
+            &files,
+        )
+        .await;
+        let sent = bodies.lock().unwrap();
+        ensure!(sent.len() == 1);
+        ensure!(sent[0]["paths"] == serde_json::json!([".agents/skills/room/SKILL.md", new]));
+        Ok(())
     }
 
     /// A turn swapped a file for a folder (`a` became `a/x`) and a folder for a file (`b/x`

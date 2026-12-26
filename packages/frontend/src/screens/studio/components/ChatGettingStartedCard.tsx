@@ -170,9 +170,9 @@ export function ChatGettingStartedCard({
   const handleSelectTool = (connector: ProductConnector) => {
     if (connector.kind === "github") {
       onSelectMode("github");
-      return;
+    } else if (connector.kind === "skill") {
+      onSelectConnector(connector);
     }
-    onSelectConnector(connector);
   };
   // A paused tier keeps the choice framing but offers no Instafy AI button:
   // the one primary action is Connect AI, and the line says why.

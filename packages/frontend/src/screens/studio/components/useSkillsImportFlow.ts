@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { SubmitConversationOptions } from "../../../conversations/conversationSubmitTypes";
 import {
   buildSkillImportMessage,
+  buildSkillUpdateMessage,
   deriveSkillSourceLabel,
 } from "../../../conversations/skillCommands";
 import type { StatusToastOptions } from "../../../status/StatusProvider";
@@ -10,7 +11,12 @@ import { useStudioEditorDismissal } from "../../../navigation/useStudioEditorDis
 type ImportTaskParams = {
   source: string;
   skillName?: string | null;
-  overwrite: boolean;
+  overwrite?: boolean;
+  /**
+   * For Connect's Update, which replaces the files and runs no setup. Looks at
+   * them once more right before sending; false stops it.
+   */
+  update?: () => Promise<boolean>;
   /** Optional toast label ("Connecting <label>."); the tiles pass the product name. */
   label?: string;
 };
@@ -37,7 +43,8 @@ type UseSkillsImportFlowParams = {
 
 // The Connect sheet and custom import dialogs send exactly one line,
 // in place, as a new turn:
-// `/skills import <source>[ --name <name>][ --overwrite] --start` with
+// `/skills import <source>[ --name <name>][ --overwrite] --start`, or
+// `/skills update <source> --name <name>` for Connect's Update, with
 // `expectedLaneIdle: true`. The hook never creates a conversation, opens a
 // tab, switches panels or pushes a URL.
 export function useSkillsImportFlow(options: UseSkillsImportFlowParams) {
@@ -98,12 +105,19 @@ export function useSkillsImportFlow(options: UseSkillsImportFlowParams) {
 
       setImportPending(true);
       try {
-        const text = buildSkillImportMessage({
-          source,
-          skillName: params.skillName,
-          overwrite: params.overwrite,
-          start: true,
-        });
+        if (params.update) {
+          if (!(await params.update())) return false;
+          // The file check can outlive either the chat or the permission to send.
+          if (latest.current.activeConversationId !== activeConversationId || !latest.current.assistantEnabled) return false;
+        }
+        const text = params.update
+          ? buildSkillUpdateMessage(source, params.skillName ?? "")
+          : buildSkillImportMessage({
+              source,
+              skillName: params.skillName,
+              overwrite: params.overwrite,
+              start: true,
+            });
         await onSubmit(activeConversationId, text, {
           expectedLaneIdle: true,
           requireDispatch: true,
@@ -119,7 +133,7 @@ export function useSkillsImportFlow(options: UseSkillsImportFlowParams) {
         const openChat = latest.current.onOpenChat;
         showStatus(
           params.label
-            ? `Connecting ${params.label}.`
+            ? `${params.update ? "Updating" : "Connecting"} ${params.label}.`
             : `Adding skills from ${deriveSkillSourceLabel(source)}.`,
           "info",
           3500,

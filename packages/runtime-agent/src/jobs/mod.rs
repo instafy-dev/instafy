@@ -14107,6 +14107,9 @@ fn suppress_browser_requests_where_unsupported(job: &LeaseJob, outcome: &mut Cod
 enum FileChangeKind {
     Created,
     Deleted,
+    /// Already gone from the canonical checkout. Include in this folder's
+    /// scoped Git save only. Never parsed from a model or sent to /apply.
+    LocalRemoval,
     Changed,
     Read,
     Other(String),
@@ -22576,7 +22579,9 @@ fn infer_codex_files_from_git_status_delta(
             };
             let raw = match kind {
                 FileChangeKind::Created => json!({ "type": "created" }),
-                FileChangeKind::Deleted => json!({ "type": "deleted" }),
+                FileChangeKind::Deleted | FileChangeKind::LocalRemoval => {
+                    json!({ "type": "deleted" })
+                }
                 FileChangeKind::Changed => json!({ "type": "changed" }),
                 FileChangeKind::Read => json!({ "type": "read" }),
                 FileChangeKind::Other(_) => json!({ "type": "changed" }),
@@ -24021,7 +24026,7 @@ fn apply_files_entry(file: &CodexFileDescriptor) -> JsonValue {
         map.insert("change".to_string(), change.to_json());
         let change_type = match &change.kind {
             FileChangeKind::Created => "created",
-            FileChangeKind::Deleted => "deleted",
+            FileChangeKind::Deleted | FileChangeKind::LocalRemoval => "deleted",
             FileChangeKind::Changed => "changed",
             FileChangeKind::Read => "read",
             FileChangeKind::Other(value) => value.as_str(),

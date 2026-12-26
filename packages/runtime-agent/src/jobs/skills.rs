@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -17,6 +18,11 @@ const MAX_IMPORTED_SKILL_FILES: usize = 256;
 const MAX_IMPORTED_SKILL_TOTAL_BYTES: usize = 8 * 1024 * 1024;
 const MAX_IMPORTED_PACK_SKILLS: usize = 12;
 const MAX_SOURCE_LISTING_ENTRIES: usize = 20_000;
+/// Where `/skills update` and `--overwrite` move the folder they replace: one per skill, at most
+/// until the next time. The folder may hold an edit that no save has, and nobody else can see such
+/// an edit: a listing of the space can come from its last save. Only this machine has these copies,
+/// and a hosted checkout that is deleted takes them along.
+const REPLACED_SKILLS_DIR: &str = ".instafy/replaced-skills";
 /// The largest SKILL.md a kickoff prompt carries whole. The SKILL.md files of
 /// the packs Instafy publishes are about 24 KB.
 const SKILL_START_INLINE_FILE_MAX_BYTES: usize = 48 * 1024;
@@ -81,6 +87,8 @@ struct ImportedSkill {
     relative_path: String,
     source: String,
     changed: bool,
+    /// This folder was there before, and what an import replaced is in [`REPLACED_SKILLS_DIR`].
+    replaced: bool,
     files_written: usize,
     compatibility: CompatibilityReport,
     written_files: Vec<WrittenSkillFile>,
@@ -96,7 +104,7 @@ struct WrittenSkillFile {
 /// One skill ready to be written: every conflict is checked before any plan is written.
 struct SkillWritePlan {
     name: String,
-    files: std::collections::BTreeMap<String, Vec<u8>>,
+    files: BTreeMap<String, Vec<u8>>,
     compatibility: CompatibilityReport,
     target_dir: PathBuf,
     existed: bool,
@@ -109,13 +117,7 @@ enum SkillSourceLayout {
     Single,
     /// No root `SKILL.md`: every directory holding a `SKILL.md` is a skill, in alphabetical
     /// order, with the relative paths that belong to it (relative to the source root).
-    Pack(Vec<SkillSourceGroup>),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct SkillSourceGroup {
-    directory: String,
-    paths: Vec<String>,
+    Pack(BTreeMap<String, Vec<String>>),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -254,7 +256,9 @@ pub fn parse_skills_request(prompt_text: &str) -> Option<SkillsRequest> {
 
     match subcommand.as_str() {
         "list" => Some(SkillsRequest::List),
-        "import" => Some(parse_skill_import_request(tokens.collect())),
+        command @ ("import" | "update") => {
+            Some(parse_skill_import_request(command, tokens.collect()))
+        }
         "start" => Some(parse_skill_start_request(tokens.collect())),
         "help" => Some(SkillsRequest::Help { reason: None }),
         _ => Some(SkillsRequest::Help {
@@ -263,22 +267,30 @@ pub fn parse_skills_request(prompt_text: &str) -> Option<SkillsRequest> {
     }
 }
 
-fn parse_skill_import_request(tokens: Vec<&str>) -> SkillsRequest {
+/// `update` is an import that replaces the installed folder, as `--overwrite` does. A runtime from
+/// before this command deletes the folder it replaces. It does not know the name, so it refuses
+/// the line, and an edit that no save has is not lost there.
+fn parse_skill_import_request(command: &str, tokens: Vec<&str>) -> SkillsRequest {
     if tokens.is_empty() {
         return SkillsRequest::Help {
-            reason: Some("`/skills import` requires a source path or URL.".to_string()),
+            reason: Some(format!(
+                "`/skills {command}` requires a source path or URL."
+            )),
         };
     }
 
     let source = tokens[0].trim();
     if source.is_empty() {
         return SkillsRequest::Help {
-            reason: Some("`/skills import` requires a source path or URL.".to_string()),
+            reason: Some(format!(
+                "`/skills {command}` requires a source path or URL."
+            )),
         };
     }
 
+    let update = command == "update";
     let mut skill_name: Option<String> = None;
-    let mut overwrite = false;
+    let mut overwrite = update;
     let mut start = false;
 
     let mut index = 1;
@@ -306,7 +318,7 @@ fn parse_skill_import_request(tokens: Vec<&str>) -> SkillsRequest {
             continue;
         }
 
-        if token.eq_ignore_ascii_case("--start") {
+        if !update && token.eq_ignore_ascii_case("--start") {
             start = true;
             index += 1;
             continue;
@@ -314,7 +326,7 @@ fn parse_skill_import_request(tokens: Vec<&str>) -> SkillsRequest {
 
         return SkillsRequest::Help {
             reason: Some(format!(
-                "Unsupported option `{token}` for `/skills import`."
+                "Unsupported option `{token}` for `/skills {command}`."
             )),
         };
     }
@@ -367,7 +379,7 @@ pub async fn resolve_skills_lane(
                         artifacts,
                         names,
                         prompt,
-                        files: checkpoint_files(&imported),
+                        files: checkpoint_files(workspace_dir, &imported).await,
                     }
                 }
                 Err(error) => SkillsLaneOutcome::Execution(build_import_error_execution(&error)),
@@ -376,7 +388,7 @@ pub async fn resolve_skills_lane(
         SkillsRequest::Import(import) => match import_skills(workspace_dir, &import).await {
             Ok(imported) => SkillsLaneOutcome::Installed {
                 execution: build_import_execution(&imported, import.source.trim()),
-                files: checkpoint_files(&imported),
+                files: checkpoint_files(workspace_dir, &imported).await,
             },
             Err(error) => SkillsLaneOutcome::Execution(build_import_error_execution(&error)),
         },
@@ -462,28 +474,116 @@ fn build_import_execution(imported: &[ImportedSkill], source: &str) -> JobExecut
     }
 }
 
-/// One checkpoint descriptor per file the import wrote, in path order: `created` for a new
-/// file and `changed` for one it replaced. Files an `--overwrite` dropped are not listed, so
-/// the canonical repository keeps them until a later sync.
-fn checkpoint_files(imported: &[ImportedSkill]) -> Vec<CodexFileDescriptor> {
-    let mut written = imported
+/// Collect only unstaged deletions inside the replaced folders. The copy
+/// kept by this update must still match the tracked file, so an earlier
+/// deletion, a local edit and an untracked extra are outside this save.
+async fn removed_skill_files(workspace_dir: &Path, imported: &[ImportedSkill]) -> Vec<String> {
+    let folders: Vec<_> = imported
         .iter()
-        .flat_map(|skill| skill.written_files.iter())
-        .collect::<Vec<&WrittenSkillFile>>();
-    written.sort_by(|a, b| a.path.cmp(&b.path));
-    written
+        .filter(|skill| skill.replaced)
+        .map(|skill| format!("{}/{}/", learn::SKILLS_ROOT_RELATIVE_PATH, skill.name))
+        .collect();
+    if folders.is_empty() || !super::workspace_uses_instafy_canonical_git(workspace_dir) {
+        return Vec::new();
+    }
+    let Ok(workspace) = open_skill_workspace(workspace_dir) else {
+        return Vec::new();
+    };
+    if workspace.open_dir(".instafy/.git").is_err() {
+        return Vec::new();
+    }
+    let mut git = super::workspace_git_command(
+        workspace_dir,
+        &[
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--no-renames",
+            "--untracked-files=no",
+            "--",
+        ],
+    );
+    git.args(&folders)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .kill_on_drop(true);
+    let Ok(Ok(output)) =
+        tokio::time::timeout(std::time::Duration::from_secs(10), git.output()).await
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    output
+        .stdout
+        .split(|byte| *byte == 0)
+        .take(MAX_IMPORTED_SKILL_FILES * folders.len())
+        .filter_map(|record| {
+            // Porcelain v2: 1 XY sub mH mI mW hH hI path.
+            let record = std::str::from_utf8(record)
+                .ok()?
+                .strip_prefix("1 .D N... ")?;
+            let mut fields = record.splitn(6, ' ');
+            if !matches!(fields.next()?, "100644" | "100755") {
+                return None;
+            }
+            let head = fields.nth(2)?;
+            let path = fields.nth(1)?;
+            if !folders.iter().any(|folder| path.starts_with(folder))
+                || origin_http_server::apply::normalize_relative_path(path).as_deref() != Some(path)
+                || origin_http_server::publish_policy::is_unpublishable(path)
+            {
+                return None;
+            }
+            let relative = path.strip_prefix(learn::SKILLS_ROOT_RELATIVE_PATH)?;
+            let kept = format!("{REPLACED_SKILLS_DIR}{relative}");
+            let oid = origin_http_server::workspace_git::workspace_file_blob_oid(
+                &workspace,
+                &kept,
+                MAX_IMPORTED_SKILL_TOTAL_BYTES as u64,
+            )
+            .ok()??;
+            (oid == head).then(|| path.to_owned())
+        })
+        .collect()
+}
+
+async fn checkpoint_files(
+    workspace_dir: &Path,
+    imported: &[ImportedSkill],
+) -> Vec<CodexFileDescriptor> {
+    let mut files = imported
+        .iter()
+        .flat_map(|skill| &skill.written_files)
+        .map(|file| {
+            let change = FileChangeDescriptor::parse(json!({
+                "type": if file.replaced { "changed" } else { "created" }
+            }));
+            (file.path.clone(), change)
+        })
+        .collect::<Vec<_>>();
+    for path in removed_skill_files(workspace_dir, imported).await {
+        files.push((
+            path,
+            Some(FileChangeDescriptor {
+                kind: super::FileChangeKind::LocalRemoval,
+                lines: Vec::new(),
+                raw: json!({"type": "deleted"}),
+            }),
+        ));
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files
         .into_iter()
-        .map(|file| CodexFileDescriptor {
-            path: file.path.clone(),
-            workspace_path: file.path.clone(),
+        .map(|(path, change)| CodexFileDescriptor {
+            workspace_path: path.clone(),
+            path,
+            change,
             label: None,
             description: None,
             mime_type: None,
             content: None,
             content_base64: None,
-            change: FileChangeDescriptor::parse(json!({
-                "type": if file.replaced { "changed" } else { "created" }
-            })),
         })
         .collect()
 }
@@ -628,7 +728,8 @@ fn build_import_detail(imported: &[ImportedSkill], source: &str) -> String {
 /// Nothing here names a repository, a relative path, a file count or a source
 /// flavor: this is the first message of someone's first setup, and none of it
 /// means anything to the person who asked for the tool. All of it is kept, in
-/// `build_import_detail`, the metadata and the artifacts.
+/// `build_import_detail`, the metadata and the artifacts. Only an import that
+/// replaced a folder says where the old one is, for whoever misses an edit.
 fn build_import_report(
     imported: &[ImportedSkill],
     source: &str,
@@ -636,12 +737,20 @@ fn build_import_report(
 ) -> (JobMessage, Vec<JsonValue>) {
     let mut ordered: Vec<&ImportedSkill> = imported.iter().collect();
     ordered.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
-    let content = match (ordered.as_slice(), setup_requested) {
+    let mut content = match (ordered.as_slice(), setup_requested) {
         ([only], true) => format!("Added {}.", skill_display_name(&only.name)),
         (many, true) => format!("Added {} tools.", many.len()),
+        ([only], false) if only.replaced => {
+            format!("{} is updated.", skill_display_name(&only.name))
+        }
         ([only], false) => format!("{} is installed.", skill_display_name(&only.name)),
         (many, false) => format!("{} tools are installed.", many.len()),
     };
+    if ordered.iter().any(|skill| skill.replaced) {
+        content.push_str(&format!(
+            " The replaced files stay on this machine, in `{REPLACED_SKILLS_DIR}`, at most until the next update."
+        ));
+    }
     let detail = build_import_detail(imported, source);
 
     let skills_metadata = ordered
@@ -978,6 +1087,11 @@ fn build_help_execution(reason: Option<String>) -> JobExecution {
     }
 }
 
+// Only the trusted space root may itself be a link. Resolve no descendant here.
+fn open_skill_workspace(root: &Path) -> std::io::Result<WorkspaceDir> {
+    WorkspaceDir::open(&root.canonicalize()?)
+}
+
 /// Import every skill in the source. A source with a root `SKILL.md` is one skill (and
 /// honours `--name`); otherwise every directory holding a `SKILL.md` is a skill. Name
 /// conflicts are checked for all skills before any file is written.
@@ -1012,8 +1126,8 @@ async fn import_skills(
         SkillSourceLayout::Single => {
             let files = source_data
                 .files
-                .iter()
-                .map(|file| (file.relative_path.clone(), file.bytes.clone()))
+                .into_iter()
+                .map(|file| (file.relative_path, file.bytes))
                 .collect::<Vec<(String, Vec<u8>)>>();
             vec![plan_skill_write(
                 files,
@@ -1030,33 +1144,29 @@ async fn import_skills(
                     groups.len()
                 );
             }
+            // Each path belongs to just one skill. Move its bytes to that plan once.
+            let mut contents: BTreeMap<_, _> = source_data
+                .files
+                .into_iter()
+                .map(|file| (file.relative_path, file.bytes))
+                .collect();
             let mut plans = Vec::with_capacity(groups.len());
-            for group in &groups {
-                let files = source_data
-                    .files
-                    .iter()
-                    .filter(|file| group.paths.iter().any(|path| path == &file.relative_path))
-                    .filter_map(|file| {
-                        relative_path_from_prefix(
-                            group.directory.as_str(),
-                            file.relative_path.as_str(),
-                        )
-                        .map(|relative| (relative, file.bytes.clone()))
-                    })
-                    .collect::<Vec<(String, Vec<u8>)>>();
+            for (directory, paths) in groups {
+                let mut files = Vec::with_capacity(paths.len());
+                for path in paths {
+                    let relative = relative_path_from_prefix(&directory, &path)
+                        .context("invalid skill folder path")?;
+                    let bytes = contents.remove(&path).context("duplicate skill file")?;
+                    files.push((relative, bytes));
+                }
                 // The source folder is the installed name for pack skills: the author
                 // contract, the kickoff order, `/skills start <name>` and the Connected
                 // tiles all key on the folder, so frontmatter `name` never renames one.
-                let directory_name = group
-                    .directory
-                    .rsplit('/')
-                    .next()
-                    .filter(|value| !value.is_empty())
-                    .map(|value| value.to_string());
+                let directory_name = directory.rsplit('/').next();
                 plans.push(plan_skill_write(
                     files,
                     source_data.resolved_source.as_str(),
-                    explicit_name.as_deref().or(directory_name.as_deref()),
+                    explicit_name.as_deref().or(directory_name),
                     None,
                     &skills_root,
                 )?);
@@ -1065,6 +1175,7 @@ async fn import_skills(
         }
     };
 
+    let workspace = open_skill_workspace(workspace_dir)?;
     let is_pack = plans.len() > 1;
     for plan in &plans {
         let relative_dir = plan
@@ -1099,10 +1210,13 @@ async fn import_skills(
         }
         // A partial install can still contain edited scripts. Check the whole
         // pack before moving any skill, while allowing unrelated files to stay.
-        if !request.overwrite && !plan.existed && plan.target_dir.exists() {
-            let directory = WorkspaceDir::open(workspace_dir)?
+        if plan.target_dir.exists() {
+            let directory = workspace
                 .open_dir(&relative_dir)
                 .with_context(|| format!("could not inspect `{relative_dir}`"))?;
+            if request.overwrite || plan.existed {
+                continue;
+            }
             for path in plan.files.keys() {
                 match directory.entry_kind(path) {
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1126,12 +1240,14 @@ async fn import_skills(
         }
     }
 
-    fs::create_dir_all(&skills_root).with_context(|| {
-        format!(
-            "failed to create skills directory {}",
-            skills_root.display()
-        )
-    })?;
+    workspace
+        .create_dir_all(learn::SKILLS_ROOT_RELATIVE_PATH)
+        .with_context(|| {
+            format!(
+                "failed to create skills directory {}",
+                skills_root.display()
+            )
+        })?;
 
     write_skill_plans(
         workspace_dir,
@@ -1176,7 +1292,8 @@ fn write_skill_plans(
     for (plan, staged_dir) in plans.into_iter().zip(staged) {
         let name = plan.name.clone();
         let written_files = written_skill_files(workspace_dir, &plan);
-        let moved = move_staged_skill_into_place(&staging_root, &staged_dir, &plan, overwrite);
+        let replaced = overwrite && plan.target_dir.exists();
+        let moved = move_staged_skill_into_place(workspace_dir, &staged_dir, &plan, overwrite);
         if moved.is_ok() {
             // The runtime's copies of a skill pack in this folder are the space's files now:
             // they leave the runtime's exclude list, so this import's save and later edits
@@ -1195,20 +1312,19 @@ fn write_skill_plans(
                 .iter()
                 .map(|skill: &ImportedSkill| skill.name.as_str())
                 .collect::<Vec<&str>>();
+            // One sentence with the reason in it: the chat shows only the outermost message.
             if committed.is_empty() {
-                return Err(error.context(format!("failed to install skill `{name}`")));
+                bail!("failed to install skill `{name}`: {error:#}");
             }
-            return Err(error.context(format!(
-                "failed to install skill `{name}`; already installed from this source: {}",
+            bail!(
+                "failed to install skill `{name}`: {error:#}; already installed from this source: {}",
                 committed.join(", ")
-            )));
+            );
         }
-        imported.push(imported_skill_for_plan(
-            workspace_dir,
-            plan,
-            resolved_source,
-            written_files,
-        ));
+        imported.push(ImportedSkill {
+            replaced: replaced && workspace_dir.join(REPLACED_SKILLS_DIR).join(&name).exists(),
+            ..imported_skill_for_plan(workspace_dir, plan, resolved_source, written_files)
+        });
     }
     fs::remove_dir_all(&staging_root).with_context(|| {
         format!(
@@ -1240,11 +1356,23 @@ fn stage_skill_plan(staging_root: &Path, plan: &SkillWritePlan) -> Result<PathBu
     Ok(staged_dir)
 }
 
+/// An empty place in [`REPLACED_SKILLS_DIR`], reached without following a link inside the space.
+/// Its `.gitignore` keeps it out of the git status of a folder that is somebody's own repository.
+fn place_for_replaced_skill(workspace_dir: &Path, name: &str) -> std::io::Result<PathBuf> {
+    let workspace = open_skill_workspace(workspace_dir)?;
+    let replaced = workspace.create_dir_all(REPLACED_SKILLS_DIR)?;
+    replaced.replace_file(".gitignore", &mut &b"*\n"[..], false)?;
+    match replaced.remove(name) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(workspace_dir.join(REPLACED_SKILLS_DIR).join(name)),
+    }
+}
+
 /// Move a staged skill folder to its target. With `--overwrite` the existing folder is moved
-/// aside first and restored when the move fails. Only an unchanged runtime copy
+/// aside first, to stay there, and restored when the move fails. Only an unchanged runtime copy
 /// can replace files without `--overwrite`. Other merges must create new files.
 fn move_staged_skill_into_place(
-    staging_root: &Path,
+    workspace_dir: &Path,
     staged_dir: &Path,
     plan: &SkillWritePlan,
     overwrite: bool,
@@ -1272,7 +1400,19 @@ fn move_staged_skill_into_place(
             }
             return Ok(());
         }
-        let aside = staging_root.join(format!("{}.replaced", plan.name));
+        // The same update again, after a double press or a machine that stopped in the middle,
+        // replaces nothing. The folder that the first one kept has to stay.
+        if let Ok(paths) = local_skill_paths(target_dir, Some(plan))
+            && paths.iter().eq(plan.files.keys())
+            && plan.files.iter().all(|(path, bytes)| {
+                read_local_skill_file(&target_dir.join(path), bytes.len())
+                    .is_ok_and(|installed| installed == *bytes)
+            })
+        {
+            return Ok(());
+        }
+        let aside = place_for_replaced_skill(workspace_dir, &plan.name)
+            .with_context(|| format!("could not keep a copy of {}", target_dir.display()))?;
         fs::rename(target_dir, &aside)
             .with_context(|| format!("failed to reset {}", target_dir.display()))?;
         if let Err(error) = fs::rename(staged_dir, target_dir) {
@@ -1322,6 +1462,7 @@ fn imported_skill_for_plan(
         relative_path,
         source: resolved_source.to_string(),
         changed: plan.existed,
+        replaced: false,
         files_written: plan.files.len(),
         compatibility: plan.compatibility,
         written_files,
@@ -1342,38 +1483,36 @@ fn plan_skill_source_layout(paths: &[String]) -> Result<SkillSourceLayout> {
         return Ok(SkillSourceLayout::Single);
     }
 
-    let mut directories = candidates
-        .iter()
-        .filter(|path| is_skill_file_path(path))
-        .map(|path| parent_relative_path(path))
-        .filter(|directory| !directory.is_empty())
-        .collect::<Vec<String>>();
-    directories.sort();
-    directories.dedup();
-    if directories.is_empty() {
+    let mut groups = BTreeMap::new();
+    for path in &candidates {
+        if is_skill_file_path(path) {
+            groups
+                .entry(parent_relative_path(path))
+                .or_insert_with(Vec::new);
+        }
+    }
+    if groups.is_empty() {
         bail!("source did not include {SKILL_FILENAME}");
     }
-    if directories.len() > MAX_IMPORTED_PACK_SKILLS {
+    if groups.len() > MAX_IMPORTED_PACK_SKILLS {
         bail!(
             "this source has {} skills; the limit is {}",
-            directories.len(),
+            groups.len(),
             MAX_IMPORTED_PACK_SKILLS
         );
     }
 
-    let groups = directories
-        .iter()
-        .map(|directory| SkillSourceGroup {
-            directory: directory.clone(),
-            paths: candidates
-                .iter()
-                .filter(|path| {
-                    nearest_skill_directory(path, &directories) == Some(directory.as_str())
-                })
-                .map(|path| (*path).clone())
-                .collect(),
-        })
-        .collect::<Vec<SkillSourceGroup>>();
+    // Walk up to the nearest guide. A nested skill owns its own files.
+    for path in candidates {
+        let mut current = path.as_str();
+        while let Some((parent, _)) = current.rsplit_once('/') {
+            if let Some(files) = groups.get_mut(parent) {
+                files.push(path.clone());
+                break;
+            }
+            current = parent;
+        }
+    }
     Ok(SkillSourceLayout::Pack(groups))
 }
 
@@ -1388,15 +1527,6 @@ fn is_skill_file_path(path: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// The deepest skill directory that contains `path`, if any.
-fn nearest_skill_directory<'a>(path: &str, directories: &'a [String]) -> Option<&'a str> {
-    directories
-        .iter()
-        .filter(|directory| path.starts_with(&format!("{directory}/")))
-        .max_by_key(|directory| directory.len())
-        .map(String::as_str)
-}
-
 /// Build the write plan for one skill from its files (paths relative to the skill root).
 fn plan_skill_write(
     files: Vec<(String, Vec<u8>)>,
@@ -1405,12 +1535,26 @@ fn plan_skill_write(
     name_hint: Option<&str>,
     skills_root: &Path,
 ) -> Result<SkillWritePlan> {
-    let skill_markdown = files
-        .iter()
-        .find(|(path, _)| path.eq_ignore_ascii_case(SKILL_FILENAME))
-        .map(|(_, bytes)| String::from_utf8(bytes.clone()).context("SKILL.md must be UTF-8 text"))
-        .transpose()?
-        .ok_or_else(|| anyhow!("source did not include {SKILL_FILENAME}"))?;
+    let mut guide = None;
+    let mut files_to_write = BTreeMap::new();
+    for (relative_path, bytes) in files {
+        let Some(path) = normalize_relative_import_path(&relative_path) else {
+            continue;
+        };
+        // A custom import with --start goes straight to setup. Resolve the
+        // guide once, before writing any skill, even on a case-sensitive disk.
+        if path.eq_ignore_ascii_case(DISABLED_SKILL_FILENAME) {
+            bail!("remove {DISABLED_SKILL_FILENAME} from the source before importing");
+        } else if path.eq_ignore_ascii_case(SKILL_FILENAME) {
+            if guide.replace(bytes).is_some() {
+                bail!("source has more than one {SKILL_FILENAME}");
+            }
+        } else if !path.starts_with(".git/") {
+            files_to_write.insert(path, bytes);
+        }
+    }
+    let guide = guide.ok_or_else(|| anyhow!("source did not include {SKILL_FILENAME}"))?;
+    let skill_markdown = String::from_utf8(guide).context("SKILL.md must be UTF-8 text")?;
     let normalized_markdown = normalize_markdown_content(skill_markdown.as_str());
     if normalized_markdown.trim().is_empty() {
         bail!("source returned an empty skill file");
@@ -1427,38 +1571,9 @@ fn plan_skill_write(
     let normalized_name = normalize_skill_name(chosen_name.as_str())
         .ok_or_else(|| anyhow!("invalid skill name `{}`", chosen_name))?;
 
-    let mut files_to_write: std::collections::BTreeMap<String, Vec<u8>> =
-        std::collections::BTreeMap::new();
-    for (relative_path, bytes) in files {
-        let Some(normalized_relative_path) = normalize_relative_import_path(&relative_path) else {
-            continue;
-        };
-        if normalized_relative_path.starts_with(".git/") {
-            continue;
-        }
-        files_to_write.insert(normalized_relative_path, bytes);
-    }
-    files_to_write.insert(
-        SKILL_FILENAME.to_string(),
-        adapted_markdown.as_bytes().to_vec(),
-    );
-
-    if files_to_write.len() > MAX_IMPORTED_SKILL_FILES {
-        bail!(
-            "skill source has too many files ({} > {})",
-            files_to_write.len(),
-            MAX_IMPORTED_SKILL_FILES
-        );
-    }
-    let total_bytes = files_to_write.values().map(Vec::len).sum::<usize>();
-    if total_bytes > MAX_IMPORTED_SKILL_TOTAL_BYTES {
-        bail!(
-            "skill source is too large ({} bytes > {} bytes)",
-            total_bytes,
-            MAX_IMPORTED_SKILL_TOTAL_BYTES
-        );
-    }
-
+    files_to_write.insert(SKILL_FILENAME.to_string(), adapted_markdown.into_bytes());
+    ensure_skill_file_count(files_to_write.len())?;
+    ensure_skill_byte_count(files_to_write.values().map(Vec::len).sum())?;
     let target_dir = skills_root.join(&normalized_name);
     let existed = target_dir.join(SKILL_FILENAME).exists()
         || target_dir.join(DISABLED_SKILL_FILENAME).exists();
@@ -1495,7 +1610,7 @@ fn read_local_skill_path(workspace_dir: &Path, candidate: &Path) -> Result<Skill
         workspace_dir.join(candidate)
     };
     if resolved.is_dir() {
-        let files = read_local_skill_directory(resolved.as_path())?;
+        let files = read_local_skill_directory(&resolved)?;
         let hint = resolved
             .file_name()
             .and_then(|value| value.to_str())
@@ -1508,8 +1623,7 @@ fn read_local_skill_path(workspace_dir: &Path, candidate: &Path) -> Result<Skill
     }
 
     let target = resolved;
-    let bytes = fs::read(&target)
-        .with_context(|| format!("failed to read local skill source {}", target.display()))?;
+    let bytes = read_local_skill_file(&target, MAX_IMPORTED_SKILL_TOTAL_BYTES)?;
     let hint = derive_name_hint_from_path(target.as_path());
     Ok(SkillSourceData {
         files: vec![SkillSourceFile {
@@ -1521,7 +1635,26 @@ fn read_local_skill_path(workspace_dir: &Path, candidate: &Path) -> Result<Skill
     })
 }
 
-fn read_local_skill_directory(root: &Path) -> Result<Vec<SkillSourceFile>> {
+// A local file can grow between the size check and the read.
+fn read_local_skill_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    let file = super::project_preferences::open_regular_file(path)
+        .map_err(|_| anyhow!("failed to read local file {}", path.display()))?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        bail!("expected a regular skill file at {}", path.display());
+    }
+    if metadata.len() > limit as u64 {
+        bail!("skill source is too large (more than {MAX_IMPORTED_SKILL_TOTAL_BYTES} bytes)");
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        bail!("skill source is too large (more than {MAX_IMPORTED_SKILL_TOTAL_BYTES} bytes)");
+    }
+    Ok(bytes)
+}
+
+fn local_skill_paths(root: &Path, comparing: Option<&SkillWritePlan>) -> Result<Vec<String>> {
     let mut relative_paths: Vec<String> = Vec::new();
     let mut pending_dirs: Vec<PathBuf> = vec![root.to_path_buf()];
 
@@ -1533,6 +1666,21 @@ fn read_local_skill_directory(root: &Path) -> Result<Vec<SkillSourceFile>> {
                 format!("failed to read directory entry in {}", directory.display())
             })?;
             let path = entry.path();
+            // Finder or setup can add these before a retry. Counting them as
+            // changes would discard the saved folder, and a dependency tree
+            // alone can exceed the import limit. Still compare supplied files.
+            if let Some(plan) = comparing
+                && matches!(
+                    entry.file_name().to_str(),
+                    Some(".DS_Store" | "__pycache__" | "node_modules" | "package-lock.json")
+                )
+                && !plan
+                    .files
+                    .keys()
+                    .any(|file| root.join(file).starts_with(&path))
+            {
+                continue;
+            }
             let metadata = entry
                 .metadata()
                 .with_context(|| format!("failed to read metadata for {}", path.display()))?;
@@ -1571,15 +1719,22 @@ fn read_local_skill_directory(root: &Path) -> Result<Vec<SkillSourceFile>> {
         }
     }
 
-    let mut files: Vec<SkillSourceFile> = Vec::new();
-    for group in select_skill_source_paths(&relative_paths)? {
+    if comparing.is_some() {
+        relative_paths.sort_unstable();
+    }
+    Ok(relative_paths)
+}
+
+fn read_local_skill_directory(root: &Path) -> Result<Vec<SkillSourceFile>> {
+    let mut files = Vec::new();
+    for group in select_skill_source_paths(&local_skill_paths(root, None)?)? {
         let mut group_bytes: usize = 0;
         for relative_path in group {
-            let path = root.join(&relative_path);
-            let bytes = fs::read(&path)
-                .with_context(|| format!("failed to read local file {}", path.display()))?;
-            group_bytes = group_bytes.saturating_add(bytes.len());
-            ensure_skill_byte_count(group_bytes)?;
+            let bytes = read_local_skill_file(
+                &root.join(&relative_path),
+                MAX_IMPORTED_SKILL_TOTAL_BYTES - group_bytes,
+            )?;
+            group_bytes += bytes.len();
             files.push(SkillSourceFile {
                 relative_path,
                 bytes,
@@ -1607,9 +1762,9 @@ fn select_skill_source_paths(relative_paths: &[String]) -> Result<Vec<Vec<String
         }
         SkillSourceLayout::Pack(groups) => {
             let mut selected = Vec::with_capacity(groups.len());
-            for group in groups {
-                ensure_skill_file_count(group.paths.len())?;
-                selected.push(group.paths);
+            for paths in groups.into_values() {
+                ensure_skill_file_count(paths.len())?;
+                selected.push(paths);
             }
             Ok(selected)
         }
@@ -1825,7 +1980,7 @@ fn plan_github_tree_downloads(
         .collect::<Vec<String>>();
 
     let base = select_github_tree_base(requested_directory, &repo_paths);
-    let mut sizes: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
+    let mut sizes: BTreeMap<String, u64> = BTreeMap::new();
     for entry in &blobs {
         let Some(relative) = relative_path_from_prefix(base.as_str(), entry.path.as_str()) else {
             continue;
@@ -2583,7 +2738,7 @@ fn list_installed_skills(workspace_dir: &Path) -> Vec<(String, String)> {
 }
 
 fn usage_text() -> &'static str {
-    "Skills command usage:\n- `/skills list`\n- `/skills import <source> [--name <skill-name>] [--overwrite] [--start]`\n- `/skills start <skill-name>`\n\nSupported import sources:\n- GitHub repo URL: `https://github.com/<owner>/<repo>` (every folder with a SKILL.md, `.agents/skills/` preferred)\n- GitHub tree URL to a skill folder, or to a folder that holds several skill folders: `https://github.com/<owner>/<repo>/tree/<branch>/<path>`\n- GitHub blob URL: `https://github.com/<owner>/<repo>/blob/<branch>/<path>/SKILL.md`\n- Direct `SKILL.md` URL\n- Local path to `SKILL.md` (or a directory containing it)\n\nNotes:\n- Folder imports include companion files. If GitHub cannot deliver the folder, retry the import. Use a direct `SKILL.md` link only for a standalone skill.\n- A source with several SKILL.md folders is a pack: up to 12 skills, `--name` not allowed.\n- `--start` continues the same turn by running each installed skill's `## Getting started` section in chat."
+    "Skills command usage:\n- `/skills list`\n- `/skills import <source> [--name <skill-name>] [--overwrite] [--start]`\n- `/skills update <source> [--name <skill-name>]`\n- `/skills start <skill-name>`\n\nSupported sources:\n- GitHub repo URL: `https://github.com/<owner>/<repo>` (every folder with a SKILL.md, `.agents/skills/` preferred)\n- GitHub tree URL to a skill folder, or to a folder that holds several skill folders: `https://github.com/<owner>/<repo>/tree/<branch>/<path>`\n- GitHub blob URL: `https://github.com/<owner>/<repo>/blob/<branch>/<path>/SKILL.md`\n- Direct `SKILL.md` URL\n- Local path to `SKILL.md` (or a directory containing it)\n\nNotes:\n- Folder imports include companion files. If GitHub cannot deliver the folder, retry the import. Use a direct `SKILL.md` link only for a standalone skill.\n- A source with several SKILL.md folders is a pack: up to 12 skills, `--name` not allowed.\n- `/skills update` and `--overwrite` replace the whole folder of a skill. The replaced files stay on this machine, in `.instafy/replaced-skills`, at most until the next update.\n- `--start` continues the same turn by running each installed skill's `## Getting started` section in chat."
 }
 
 #[cfg(test)]
@@ -2610,6 +2765,37 @@ mod tests {
                 assert!(request.overwrite);
             }
             _ => panic!("expected import request"),
+        }
+    }
+
+    #[test]
+    fn parse_skills_request_reads_an_update_as_an_import_that_replaces_the_folder() {
+        assert_eq!(
+            parse_skills_request("/skills update ./tmp/skill --name my-skill"),
+            Some(SkillsRequest::Import(SkillImportRequest {
+                overwrite: true,
+                ..import_request("./tmp/skill", Some("my-skill"), false)
+            }))
+        );
+        for (line, reason) in [
+            (
+                "/skills update",
+                "`/skills update` requires a source path or URL.",
+            ),
+            (
+                "/skills update ./a --start",
+                "Unsupported option `--start` for `/skills update`.",
+            ),
+            (
+                "/skills import ./a --force",
+                "Unsupported option `--force` for `/skills import`.",
+            ),
+        ] {
+            let reason = Some(reason.to_string());
+            assert_eq!(
+                parse_skills_request(line),
+                Some(SkillsRequest::Help { reason })
+            );
         }
     }
 
@@ -2793,6 +2979,7 @@ mod tests {
             relative_path: format!(".agents/skills/{name}/SKILL.md"),
             source: "https://github.com/acme/pack".to_string(),
             changed: false,
+            replaced: false,
             files_written,
             compatibility: CompatibilityReport::default(),
             written_files: Vec::new(),
@@ -2872,7 +3059,7 @@ mod tests {
             SkillSourceLayout::Pack(groups) => {
                 let summary = groups
                     .iter()
-                    .map(|group| (group.directory.as_str(), group.paths.clone()))
+                    .map(|(dir, paths)| (dir.as_str(), paths.clone()))
                     .collect::<Vec<(&str, Vec<String>)>>();
                 assert_eq!(
                     summary,
@@ -3023,6 +3210,37 @@ mod tests {
                 assert!(!root.join(skill).join("SKILL.md").exists());
             }
             assert!(staging_dirs(&root).is_empty());
+        }
+    }
+
+    #[test]
+    fn imports_require_one_active_guide_before_setup() {
+        let plan = |names: &[&str]| {
+            let files = names
+                .iter()
+                .map(|name| (name.to_string(), b"# Guide".to_vec()))
+                .collect();
+            super::plan_skill_write(files, "local", Some("solo"), None, Path::new("skills"))
+        };
+        for conflict in ["SKILL.disabled.md", "skill.md"] {
+            assert!(plan(&["SKILL.md", conflict]).is_err());
+        }
+        let one = plan(&["skill.md"]).unwrap();
+        assert_eq!(one.files.len(), 1);
+        assert!(one.files.contains_key(SKILL_FILENAME));
+    }
+
+    #[test]
+    fn local_limits_apply_to_a_guide_alone_and_in_a_folder() {
+        let source = tempdir().unwrap();
+        let guide = source.path().join(SKILL_FILENAME);
+        fs::File::create(&guide)
+            .unwrap()
+            .set_len(MAX_IMPORTED_SKILL_TOTAL_BYTES as u64 + 1)
+            .unwrap();
+        for path in [guide.as_path(), source.path()] {
+            let error = super::read_local_skill_path(source.path(), path).unwrap_err();
+            assert!(error.to_string().contains("too large"), "{error}");
         }
     }
 
@@ -3299,7 +3517,16 @@ mod tests {
                     .any(|id| id == "instafy-skill-import-compat")
             };
             assert!(import("Import a skill from this repo"));
+            assert!(import("Make me a skill that reads our Trello board"));
+            assert!(import("Build a plugin for Trello"));
+            assert!(import("Kan du skriva en skill åt mig?"));
+            assert!(!import("Add a skill tree to the game"));
+            assert!(!import("Chess is a skill game"));
+            // An exclusion applies only to the words it covers.
+            assert!(import("Make a plugin that imports a skill tree"));
             assert!(!import("Find a route for Monday morning"));
+            assert!(!import("Fix the ESLint plugin error"));
+            assert!(!import("Add a skills section to my resume page"));
             let books = |s| hints(s).iter().any(|id| id == "acme-books");
             let view = |s| {
                 hints(s)
@@ -3412,10 +3639,170 @@ mod tests {
         );
         assert!(existing.join("package.json").is_file());
         assert_eq!(
+            build_import_report(&imported, &source, false).0.content,
+            "3 tools are installed. The replaced files stay on this machine, in `.instafy/replaced-skills`, at most until the next update."
+        );
+        assert_eq!(
             staging_dirs(&workspace.path().join(".agents/skills")),
             Vec::<String>::new(),
-            "the staging folder and the replaced copy are removed"
+            "the staging folder is removed"
         );
+    }
+
+    #[tokio::test]
+    async fn an_update_keeps_the_folder_it_replaced_until_the_next_one() {
+        let workspace = tempdir().expect("workspace");
+        let source = write_single_skill(workspace.path(), "incoming/solo");
+        let installed = workspace.path().join(".agents/skills/solo");
+        let kept = workspace.path().join(".instafy/replaced-skills/solo");
+        let names_in = |folder: &Path| {
+            let mut names = fs::read_dir(folder)
+                .expect("folder")
+                .map(|entry| entry.expect("entry").file_name().into_string().unwrap())
+                .collect::<Vec<String>>();
+            names.sort();
+            names
+        };
+        let mut answers = Vec::new();
+        let mut last_edit = None;
+        // Over nothing, over the same files, over an edit, that update again, and over a later edit.
+        for edit in [None, None, Some("first"), None, Some("later")] {
+            if let Some(edit) = edit {
+                fs::write(installed.join("SKILL.md"), edit).expect("edit");
+                fs::write(installed.join(format!("{edit}.txt")), edit).expect("own file");
+                last_edit = Some(edit);
+            }
+            let request = parse_skills_request(&format!("/skills update {source} --name solo"))
+                .expect("a skills line");
+            match resolve_skills_lane(request, workspace.path()).await {
+                SkillsLaneOutcome::Installed { execution, .. } => {
+                    answers.push(execution.final_messages[0].content.clone())
+                }
+                other => panic!("expected an import, got {other:?}"),
+            }
+            assert_eq!(names_in(&installed), ["SKILL.md"]);
+            let guide = fs::read_to_string(installed.join("SKILL.md")).expect("guide");
+            assert!(guide.contains("One skill."), "{guide}");
+            assert_eq!(kept.exists(), last_edit.is_some(), "{answers:?}");
+            if let Some(edit) = last_edit {
+                assert_eq!(names_in(&kept), ["SKILL.md", &format!("{edit}.txt")]);
+                assert_eq!(fs::read_to_string(kept.join("SKILL.md")).unwrap(), edit);
+            }
+        }
+        let ignore = workspace.path().join(".instafy/replaced-skills/.gitignore");
+        assert_eq!(fs::read_to_string(ignore).expect("gitignore"), "*\n");
+        let installed = "Solo is installed.";
+        let updated = "Solo is updated. The replaced files stay on this machine, in `.instafy/replaced-skills`, at most until the next update.";
+        assert_eq!(answers, [installed, installed, updated, updated, updated]);
+    }
+
+    #[tokio::test]
+    async fn retry_after_setup_keeps_the_last_edit_and_compares_supplied_files() {
+        let workspace = tempdir().unwrap();
+        let root = workspace.path();
+        let source = write_single_skill(root, "incoming/solo");
+        let request = SkillImportRequest {
+            overwrite: true,
+            ..import_request(&source, Some("solo"), false)
+        };
+        let installed = root.join(".agents/skills/solo");
+        fs::create_dir_all(&installed).unwrap();
+        fs::write(installed.join("SKILL.md"), "# My edit\n").unwrap();
+        import_skills(root, &request).await.unwrap();
+
+        let modules = installed.join("node_modules");
+        fs::create_dir(&modules).unwrap();
+        for index in 0..=super::MAX_IMPORTED_SKILL_FILES {
+            fs::write(modules.join(index.to_string()), "dependency").unwrap();
+        }
+        fs::write(installed.join(".DS_Store"), "Finder").unwrap();
+        let lock = installed.join("package-lock.json");
+        fs::write(&lock, "generated").unwrap();
+        import_skills(root, &request).await.unwrap();
+        let kept = root.join(".instafy/replaced-skills/solo/SKILL.md");
+        assert_eq!(fs::read_to_string(kept).unwrap(), "# My edit\n");
+        assert!(modules.is_dir());
+
+        fs::write(root.join(source).join("package-lock.json"), "supplied").unwrap();
+        import_skills(root, &request).await.unwrap();
+        assert_eq!(fs::read_to_string(lock).unwrap(), "supplied");
+    }
+
+    /// Somebody can open a space through a link to its folder.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_update_keeps_the_old_folder_of_a_space_behind_a_link() {
+        let folder = tempdir().expect("space");
+        let elsewhere = tempdir().expect("elsewhere");
+        let space = elsewhere.path().join("space");
+        std::os::unix::fs::symlink(folder.path(), &space).expect("link");
+        let source = write_single_skill(&space, "incoming/solo");
+        let installed = space.join(".agents/skills/solo");
+        fs::create_dir_all(&installed).expect("skill folder");
+        let mut request = import_request(&source, Some("solo"), false);
+        import_skills(&space, &request)
+            .await
+            .expect("partial folder");
+        fs::write(installed.join("SKILL.md"), "# My edit\n").expect("edit");
+
+        request.overwrite = true;
+        let imported = import_skills(&space, &request).await.expect("update");
+        assert!(imported[0].replaced);
+        let kept = folder.path().join(".instafy/replaced-skills/solo/SKILL.md");
+        assert_eq!(fs::read_to_string(kept).expect("kept"), "# My edit\n");
+
+        // A link *inside* the space must still stop the import.
+        let other = elsewhere.path().join("other");
+        fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&other, installed.with_file_name("other")).unwrap();
+        request.skill_name = Some("other".into());
+        assert!(import_skills(&space, &request).await.is_err());
+        assert!(other.read_dir().unwrap().next().is_none());
+    }
+
+    /// A link in the space must not lead the import to delete or move anything outside it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_update_changes_nothing_when_it_cannot_keep_the_old_folder() {
+        for link in [".instafy", ".instafy/replaced-skills"] {
+            let workspace = tempdir().expect("workspace");
+            let source = write_single_skill(workspace.path(), "incoming/solo");
+            let installed = workspace.path().join(".agents/skills/solo");
+            fs::create_dir_all(&installed).expect("skill folder");
+            fs::write(installed.join("SKILL.md"), "# My edit\n").expect("edit");
+            let outside = tempdir().expect("outside");
+            let theirs = ["solo", "replaced-skills/solo"].map(|path| outside.path().join(path));
+            for folder in &theirs {
+                fs::create_dir_all(folder).expect("outside folder");
+            }
+            let link = workspace.path().join(link);
+            fs::create_dir_all(link.parent().expect("parent")).expect("runtime folder");
+            std::os::unix::fs::symlink(outside.path(), link).expect("link");
+
+            let request = SkillImportRequest {
+                overwrite: true,
+                ..import_request(&source, Some("solo"), false)
+            };
+            // The chat shows this much of an error, so the reason has to be in it.
+            let what = format!(
+                "failed to install skill `solo`: could not keep a copy of {}: ",
+                installed.display()
+            );
+            let error = import_skills(workspace.path(), &request)
+                .await
+                .expect_err("a link")
+                .to_string();
+            assert!(error.starts_with(&what), "{error}");
+            assert_eq!(
+                fs::read_to_string(installed.join("SKILL.md")).unwrap(),
+                "# My edit\n"
+            );
+            assert!(theirs.iter().all(|folder| folder.is_dir()));
+            assert_eq!(
+                staging_dirs(&workspace.path().join(".agents/skills")),
+                Vec::<String>::new()
+            );
+        }
     }
 
     #[tokio::test]
@@ -4309,7 +4696,16 @@ mod tests {
     #[test]
     fn usage_text_documents_start_and_packs() {
         let text = usage_text();
-        assert!(text.starts_with("Skills command usage:\n- `/skills list`\n- `/skills import <source> [--name <skill-name>] [--overwrite] [--start]`\n- `/skills start <skill-name>`\n\nSupported import sources:\n- GitHub repo URL: `https://github.com/<owner>/<repo>` (every folder with a SKILL.md, `.agents/skills/` preferred)\n"));
-        assert!(text.ends_with("- A source with several SKILL.md folders is a pack: up to 12 skills, `--name` not allowed.\n- `--start` continues the same turn by running each installed skill's `## Getting started` section in chat."));
+        for part in [
+            "/skills list",
+            "/skills import <source> [--name <skill-name>] [--overwrite] [--start]",
+            "/skills update <source> [--name <skill-name>]",
+            "/skills start <skill-name>",
+            "up to 12 skills",
+            super::REPLACED_SKILLS_DIR,
+            "## Getting started",
+        ] {
+            assert!(text.contains(part), "missing {part}");
+        }
     }
 }

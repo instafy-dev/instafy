@@ -42,6 +42,7 @@ import { routeConnectorSelection } from "./connectorRouting";
 import { useConnectToolsRequest } from "./connectToolRequest";
 import { useStudioGuardedNavigation } from "../../../navigation/StudioDraftNavigationGuard";
 import { useConnectSheetState } from "./useConnectSheetState";
+import { useConnectActions } from "./useConnectActions";
 import { useInstalledSkillNames } from "./useInstalledSkillNames";
 import { useSkillsImportFlow } from "./useSkillsImportFlow";
 import { buildSkillStartMessage } from "../../../conversations/skillCommands";
@@ -4848,20 +4849,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     },
     [beginGithubImport, closeConnectSheet, openAddSkillModal, openConnectConfirm],
   );
-  const handleConnectConfirm = useCallback(
-    async (connector: SkillConnector) => {
-      const queued = await queueSkillImportTask({
-        source: connector.source,
-        skillName: connector.skillName,
-        overwrite: false,
-        label: connector.name,
-      });
-      if (queued) {
-        closeConnectSheet();
-      }
-    },
-    [closeConnectSheet, queueSkillImportTask],
-  );
+  const connectActions = useConnectActions({
+    page: connectSheet.state,
+    installedSkills,
+    queueSkillImportTask,
+    close: closeConnectSheet,
+  });
   // "Set up again" prefills the composer, but focusing it from inside the
   // sheet's press is undone by the dialog's focus containment and then by its
   // restore-focus frame once the sheet unmounts. Hand the composer focus only
@@ -8168,9 +8161,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         pending={skillImportModal.importPending}
         onSelect={handleSelectConnector}
         onBack={backConnectSheet}
-        onConnect={(connector) => {
-          void handleConnectConfirm(connector);
-        }}
+        {...connectActions}
         onSetUpAgain={handleConnectSetUpAgain}
         onRetry={() => void installedSkills.refresh()}
         onManageSkills={() => guardNavigation(() => {

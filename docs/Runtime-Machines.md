@@ -1156,8 +1156,8 @@ loses only work that never reached the remote:
   saves (only the runtime-wide `RUNTIME_GIT_SYNC_AFTER_APPLY=0` turns saving
   off). Multi-agent write-scoped workers save their files through the same
   checkpoint.
-- `/skills import`, with or without `--start`, pushes the skill files it
-  installed through the same checkpoint. [Git Service](Git-Service.md#embedded-repositories-and-protected-checkpoints)
+- `/skills import`, with or without `--start`, and `/skills update` push the
+  skill files they installed through the same checkpoint. [Git Service](Git-Service.md#embedded-repositories-and-protected-checkpoints)
   lists the import cases it does not save.
 - Paths a save leaves out are reported per file: the `origin/apply` artifact
   carries `conflictedPaths`, `rejectedPaths` (each with a `reason`:

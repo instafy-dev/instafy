@@ -28,6 +28,7 @@ const GATED_FILES = [
   resolve(components, "gettingStartedAiChoices.ts"),
   resolve(components, "mentionableMembers.ts"),
   resolve(components, "packCardText.ts"),
+  resolve(frontend, "src/plugins/pluginList.json"),
   // The walkthrough now lives in the chat beside the card, so the renderer and
   // its link gate carry first-run copy too. These hold no pack text at
   // runtime, so the gate covers their own literals only: a sentence a pack

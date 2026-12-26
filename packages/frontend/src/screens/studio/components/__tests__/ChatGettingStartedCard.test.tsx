@@ -303,7 +303,6 @@ describe("ChatGettingStartedCard", () => {
     expect(onSelectConnector.mock.calls[0][0]).toMatchObject({
       id: "notion",
       kind: "skill",
-      availability: "available",
       skillName: "notion",
     });
     expect(onSelectMode).not.toHaveBeenCalled();

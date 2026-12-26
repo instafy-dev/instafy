@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, type Mock } from "vitest";
 import { routeConnectorSelection, type ConnectorRoutingActions } from "../connectorRouting";
-import { CONNECTORS, isConnectorAvailable, type Connector, type SkillConnector } from "../connectors";
+import { CONNECTORS, isConnectorAvailable, SKILL_CONNECTORS, type Connector, type SkillConnector } from "../connectors";
 
 function actions(): ConnectorRoutingActions & Record<keyof ConnectorRoutingActions, Mock> {
   return {
@@ -15,34 +15,15 @@ function connector(id: string): Connector {
   return CONNECTORS.find((entry) => entry.id === id)!;
 }
 
-// Notion is the shipped skill whose pack is published; Slack stays "soon",
-// so its available form is a fixture.
 const notion = connector("notion") as SkillConnector;
-const availableSlack: SkillConnector = {
-  ...(connector("slack") as SkillConnector),
-  availability: "available",
-};
 
 describe("routeConnectorSelection", () => {
-  it("opens the confirm stage for the shipped available skill and nothing else", () => {
-    expect(notion.availability).toBe("available");
+  it("opens the confirm stage for a skill and nothing else", () => {
     const acts = actions();
     routeConnectorSelection(notion, acts);
 
     expect(acts.openConfirm).toHaveBeenCalledTimes(1);
     expect(acts.openConfirm).toHaveBeenCalledWith(notion);
-    expect(acts.leaveSheet).not.toHaveBeenCalled();
-    expect(acts.openImportModal).not.toHaveBeenCalled();
-    expect(acts.beginGithubImport).not.toHaveBeenCalled();
-  });
-
-  it("opens the confirm stage for an available skill fixture and nothing else", () => {
-    const acts = actions();
-    const slack = availableSlack;
-    routeConnectorSelection(slack, acts);
-
-    expect(acts.openConfirm).toHaveBeenCalledTimes(1);
-    expect(acts.openConfirm).toHaveBeenCalledWith(slack);
     expect(acts.leaveSheet).not.toHaveBeenCalled();
     expect(acts.openImportModal).not.toHaveBeenCalled();
     expect(acts.beginGithubImport).not.toHaveBeenCalled();
@@ -85,12 +66,11 @@ describe("routeConnectorSelection", () => {
     }
   });
 
-  it("routes every static skill connector to the confirm stage only once it is available", () => {
-    for (const entry of CONNECTORS.filter((item): item is SkillConnector => item.kind === "skill")) {
+  it("routes every listed plugin to the confirm stage", () => {
+    for (const entry of SKILL_CONNECTORS) {
       const acts = actions();
-      const available: SkillConnector = { ...entry, availability: "available" };
-      routeConnectorSelection(available, acts);
-      expect(acts.openConfirm).toHaveBeenCalledWith(available);
+      routeConnectorSelection(entry, acts);
+      expect(acts.openConfirm).toHaveBeenCalledWith(entry);
       expect(acts.leaveSheet).not.toHaveBeenCalled();
       expect(acts.openImportModal).not.toHaveBeenCalled();
       expect(acts.beginGithubImport).not.toHaveBeenCalled();

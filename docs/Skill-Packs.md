@@ -1,49 +1,11 @@
 # Skill packs
 
-A skill pack is a skill with its own scripts, references and templates, published from its own
-repository as a release archive. The runtime installs the packs pinned in
-[`packages/runtime-agent/skill-packs.json`](../packages/runtime-agent/skill-packs.json) once, and every
-space gets them without carrying their files in its history.
+[Plugins](Plugins.md) says what a plugin is, where it runs and how to add one to a space. This page is
+about the plugins that come with the machine, called skill packs here and in file names.
 
-## Choosing an integration
-
-A skill can work entirely in chat. Its output can also be a file or an editable website.
-Use the artifact's normal viewer to open it. A site may [bind specific actions](Bound-Sites.md)
-and [request supported Studio features](Previews.md) when embedded. Installing a skill gives
-a page no access to the agent's tools, project settings or workspace credentials.
-
-| Integration | Discovery and setup | Where the result lives |
-| --- | --- | --- |
-| Maps | The selected machine supplies `interactive-map` and `uw` | An editable website with a saved configuration and layers |
-| Blender | The machine supplies `instafy-blender` and its editor commands | Saved scene, GLB preview and edit record |
-| Instafy AR | Import the `instafy-ar` folder via Connect | GLB preview in the model viewer, with optional placement on a compatible device |
-| Instafy Spatial | Search Connect for “room scan” to import `instafy-spatial` | A private, editable layout website with a saved room scan and GLB models |
-| Notion | Import the `notion` folder and complete setup in chat | Read pages or confirm a proposed append or page creation |
-| FreeFinance | Import the `freefinance` folder and complete setup in chat | Review bookkeeping data or confirm a file upload to staging |
-| GitHub | Use Studio's repository import and account flow | Workspace files |
-
-[Studio's curated list](../packages/frontend/src/screens/studio/components/connectors.ts)
-routes GitHub directly to Studio. Each listed skill has a reviewed import folder, optional
-entry point and the names of any settings needed for setup. The entry point is a relative
-filename such as `client.mjs` or `scripts/ar.mjs`. Studio checks its presence by listing
-files. **Installed** says only that the skill files are present. Verify access with the
-tool's own setup before reporting success. An unreadable folder gets a retry. Manage disabled
-or incomplete skills from **Skills**. Keep copies of edits before removing a folder.
-
-**Import custom skill** accepts a skill folder without a catalog entry. For example, put
-`SKILL.md` and any companion scripts in `tools/review-notes/` in the workspace, then send
-`/skills import tools/review-notes --start` in chat. A plain instructions-only skill
-needs no web client, package manifest or connector registration.
-
-An import can add files to a partial skill folder while keeping unrelated files.
-If an incoming path conflicts with one of your files, the whole import stops.
-Review the folder and save any edits first. Using `--overwrite` replaces the entire
-skill folder, including files absent from the source.
-
-If a folder contains both `SKILL.md` and `SKILL.disabled.md`, open **Skills** to
-review both files. Save any edits and move one copy out of the folder in **Files**.
-Keep `SKILL.md` to enable the skill or `SKILL.disabled.md` to leave it off.
-Setup and the on/off switch stay unavailable until the conflict is resolved.
+A skill pack is published from its own repository as a release archive. The runtime installs the packs
+pinned in [`packages/runtime-agent/skill-packs.json`](../packages/runtime-agent/skill-packs.json) once, and
+every space gets them without carrying their files in its history.
 
 ## Arrange a scanned room
 
@@ -89,17 +51,59 @@ packages when the same cache is available. If you run a local machine, see the
 
 ## Pinning
 
-Each entry names the pack's repository, version and tag, the commit the archive was made from, the
-archive's URL and sha256, and the pack's content hash (`tree_sha256`):
+Each entry names the pack's repository and folder, its version and tag, the commit the archive was made
+from, the archive's URL and sha256, and the pack's content hash (`tree_sha256`). A script writes it, and
+nobody copies these by hand:
 
-```json
-{"schema": 1, "packs": [{"name": "...", "repo": "instafy-dev/...", "version": "0.1.0", "tag": "v0.1.0",
-  "commit": "<40 hex>", "path": "skills/<name>", "url": "https://github.com/instafy-dev/.../releases/download/v0.1.0/...",
-  "sha256": "<64 hex>", "tree_sha256": "<64 hex>", "license": "..."}]}
-```
+1. Change the pack in its repository and raise its version above its last release: in `package.json` for Maps,
+   in `scripts/blender-manifest.mjs` for Blender. Then run its manifest script, `node scripts/manifest.mjs` or
+   `node scripts/blender-manifest.mjs --write`. It writes the whole small file, so a line changed only there is
+   lost. Check the folder from a checkout of this repository, then merge. Several changes can share a version
+   until its release.
 
-To move to a new pack release, change the version, tag, commit, URL, sha256 and tree hash together
-from the pack's release page and its `.instafy-pack.json`.
+   ```bash
+   node scripts/plugins.mjs check ../maps-skill-pack/skills/interactive-map
+   ```
+
+2. Release it from `main`: a tag `v<version>`, and a GitHub release with the folder at that tag as
+   `<name>-v<version>.tar.gz`. For Maps, `node scripts/release-tarball.mjs v<version>` makes this archive
+   too, in `dist/`.
+
+   ```bash
+   git tag v0.1.45
+   git push origin v0.1.45
+   git archive --format=tar.gz -o interactive-map-v0.1.45.tar.gz v0.1.45 skills/interactive-map
+   gh release create v0.1.45 interactive-map-v0.1.45.tar.gz
+   ```
+
+3. Move the pin here and open a pull request with it. The command takes the newest tag on `main` whose small
+   file says the same version, and names a newer tag that it left out. It checks the release like a plugin in
+   the Connect list, compares the archive with its tag, and prints new settings and changes.
+
+   ```bash
+   node scripts/plugins.mjs update interactive-map
+   ```
+
+To ship a pack for the first time, add an entry with only its `name`, `repo` and `path`, then run the same
+command. To go back, revert the pull request that moved the pin.
+
+## More lines in the small file
+
+A pack's `.instafy-pack.json` has every line in [Plugins](Plugins.md#the-small-file) and these:
+
+| Line | What it says |
+| --- | --- |
+| `tree_sha256`, `files`, `bytes` | The content hash, number and size of all its files except this one. A plugin with `tree_sha256` is one that comes with the machine |
+| `skill` | Always `SKILL.md` |
+| `engines` | The Node.js its scripts need, like `{"node": ">=22"}` |
+| `bin` | Its [commands on PATH](#commands-on-path) |
+| `env` | The machine's own [settings](#settings-and-state) it may read |
+| `activity` | The [words for a running command](#activity-labels) |
+| `tools` | The exact versions of [large programs](#large-optional-executables) it uses |
+
+`check` holds a pack to the rules of the installer and to those only the runtime has. That matters most for
+the second kind: a pack that breaks one passes every build, and then no space gets it, or its commands run
+without their words.
 
 ## Installation
 
@@ -136,11 +140,12 @@ Before every turn the runtime writes, for each pack:
 
 These files are the runtime's and are never committed: they are listed in a managed block of the
 checkout's `info/exclude` (`.instafy/.git/info/exclude` in a hosted checkout) before they are written,
-with the sha256 of each. The runtime rewrites a file only while it is unchanged since it wrote it (or a
-launcher still carries its marker); a file someone edited, or a path the repository tracks, is left
-alone and saved like other work. Each `SKILL.md` also carries a marker line with the sha256 of the rest
-of the file, so an unchanged copy is upgraded with its pack in a folder without git too. A pack whose scripts need a newer Node.js than the one on the
-runtime's PATH is skipped.
+with the SHA-256 of each. The runtime leaves edited and Git-tracked files to the space.
+Both the guide and the launcher carry a checksum of the rest of the file so an unchanged
+copy can upgrade even outside Git. For an older launcher without either checksum the
+runtime accepts only the exact default script for that path. If an older pack used
+a different command path, check the script before replacing it manually. A pack that
+needs a newer Node.js than the one on the runtime's PATH is skipped.
 
 Keep the guide small enough for the runtime's note and integrity marker. The runtime skips
 both space files if the resulting `SKILL.md` exceeds 12,000 bytes. Keep detailed examples
