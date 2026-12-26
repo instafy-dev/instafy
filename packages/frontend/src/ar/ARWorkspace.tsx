@@ -235,12 +235,23 @@ export default function ARWorkspace({
   const [edit, setEdit] = useState(initialEdit);
   const [busy, setBusy] = useState(Boolean(source));
   const [saved, setSaved] = useState<string | { localPath: string }>("");
-  const savedPath = typeof saved === "string" ? saved : "";
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
+  const viewport = useRef<HTMLDivElement>(null);
+  const saveResult = useRef<HTMLDivElement>(null);
   const format = source?.format;
   const url = source?.url;
   const lifetime = useRef<AbortController | null>(null);
+
+  useLayoutEffect(() => {
+    const pane = viewport.current;
+    if (!saved || !pane || !saveResult.current) return;
+    // Reveal the result once, without scrolling the surrounding chat or skipping the start of a long path.
+    const frame = pane.getBoundingClientRect();
+    const result = saveResult.current.getBoundingClientRect();
+    const overflow = Math.min(result.bottom - frame.bottom, result.top - frame.top);
+    if (overflow > 0) pane.scrollTop += Math.ceil(overflow);
+  }, [saved]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -385,7 +396,7 @@ export default function ARWorkspace({
     isDisabled={busy || typeof saved !== "string"} onPress={() => void run(() => save(modelCopy(asset, edit)), saveError)}>
     {originalOnly ? "Save USDZ copy" : "Save copy"}
   </Button>;
-  return <div className="h-full overflow-y-auto overscroll-contain text-sm text-slate-700 dark:text-slate-200">
+  return <div ref={viewport} className="h-full overflow-y-auto overscroll-contain text-sm text-slate-700 dark:text-slate-200">
     <div className={savedModel ? "flex min-h-full flex-col [&>p]:px-3 [&>p]:py-2" : "mx-auto flex max-w-3xl flex-col gap-3 p-4"}>
       {!source && !asset && photos && ScanWorkspace && (
         <Suspense fallback={<LoadingStatus>Loading scanner…</LoadingStatus>}>
@@ -479,14 +490,17 @@ export default function ARWorkspace({
       </>}
       {!asset?.scene && !status.preview && (!photos || asset) && <p>AR placement requires a supported phone running the Instafy app.</p>}
       {busy && <LoadingStatus>Working…</LoadingStatus>}
-      {savedPath && <p className="break-all" role="status">Saved {savedPath}</p>}
-      {typeof saved !== "string" && <p className="break-all" role="alert">
-        Saved {saved.localPath} on the desktop. Sync failed. Check Files before making another copy.
-      </p>}
-      {savedPath && onUseSavedCopy && !originalOnly && modelFormat(savedPath) &&
-        <Button size="sm" variant="primary" isDisabled={busy} onPress={() => onUseSavedCopy(savedPath)}>
-          Use saved copy in chat
-        </Button>}
+      {saved && <div ref={saveResult} className={savedModel ? "flex flex-col [&>p]:px-3 [&>p]:py-2" : "flex flex-col gap-3"}>
+        {typeof saved === "string" ? <>
+          <p className="break-all" role="status">Saved {saved}</p>
+          {onUseSavedCopy && !originalOnly && modelFormat(saved) &&
+            <Button size="sm" variant="primary" isDisabled={busy} onPress={() => onUseSavedCopy(saved)}>
+              Use saved copy in chat
+            </Button>}
+        </> : <p className="break-all" role="alert">
+          Saved {saved.localPath} on the desktop. Couldn't confirm sync. Check Files and History before making another copy.
+        </p>}
+      </div>}
       {error && <p role="alert" className="text-rose-700 dark:text-rose-300">{error}</p>}
       {source && !asset?.scene && (asset || error) && fileDetails}
       {source && !asset && error && (
