@@ -23,7 +23,8 @@ export const PAGES_RECORD_DIR = path.join(".instafy", "pages");
 export const PAGES_RECORD_FILE = path.join(PAGES_RECORD_DIR, "pages.json");
 // The record's folder holds nothing a save, a status or a person's own git should see.
 const PAGES_RECORD_IGNORE = "*\n";
-const MAX_RECORDED = 100;
+// Match the controller's lease (previews/pages.rs) and the runtime's copy (jobs/space_pages.rs).
+const MAX_RECORDED = 200;
 // The folders that were in the workspace when the turn began (`jobs/space_pages.rs` writes it before a turn that may
 // write files): `{ "version": 1, "folders": ["sites", "sites/porto", …], "complete": true }`, each folder at most two
 // names deep.
@@ -59,6 +60,16 @@ function readPages(file: string): RecordedPage[] {
     (page): page is RecordedPage =>
       !!page && typeof page === "object" && typeof (page as RecordedPage).folder === "string",
   );
+}
+
+/** Prefer pages with a chat at capacity, but keep the record in most-recently-opened order. */
+function pagesToKeep(pages: RecordedPage[]): RecordedPage[] {
+  if (pages.length <= MAX_RECORDED) return pages;
+  const hasChat = (page: RecordedPage) => typeof page.conversationId === "string" && page.conversationId.trim() !== "";
+  const owned = pages.filter(hasChat);
+  const unowned = pages.filter((page) => !hasChat(page));
+  const selected = new Set([...owned, ...unowned].slice(0, MAX_RECORDED));
+  return pages.filter((page) => selected.has(page));
 }
 
 /** The program's name and its first argument: `["instafy", "bind"]` for `instafy bind serve . --port {port}`. */
@@ -154,7 +165,7 @@ export function recordPage(
   const ignore = path.join(dir, ".gitignore");
   if (!fs.existsSync(ignore)) fs.writeFileSync(ignore, PAGES_RECORD_IGNORE);
   const temporary = `${file}.${process.pid}.tmp`;
-  const body = { version: 1, pages: [recorded, ...kept].slice(0, MAX_RECORDED) };
+  const body = { version: 1, pages: pagesToKeep([recorded, ...kept]) };
   fs.writeFileSync(temporary, `${JSON.stringify(body, null, 2)}\n`);
   fs.renameSync(temporary, file);
   return recorded;
