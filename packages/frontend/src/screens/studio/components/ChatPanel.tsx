@@ -5252,6 +5252,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       sendIntentAttemptRef.current = { key: attemptKey, clientSendId };
       try {
         const result = await sendConversationIntent({
+          expectedUserId: currentUserId,
           conversationId,
           clientSendId,
           mode,
@@ -5287,7 +5288,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         return false;
       }
     },
-    [activeConversationEntry?.controllerId, refreshServerSendQueue, showStatus],
+    [activeConversationEntry?.controllerId, currentUserId, refreshServerSendQueue, showStatus],
   );
 
   const requestRuntimeRecovery = useCallback(({ hostedMachine }: { hostedMachine: boolean }) => {

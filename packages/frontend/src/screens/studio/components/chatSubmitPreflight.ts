@@ -41,6 +41,7 @@ export type ChatSubmitPreflightResult =
     };
 
 type RunChatSubmitPreflightParams = {
+  canFinishLocally?: () => boolean;
   activeConversationControllerId: string | null;
   activeConversationId: string | null;
   activeConversationVisibility: string | null;
@@ -500,7 +501,9 @@ export async function runChatSubmitPreflight(
       }).catch(() => undefined);
       return { status: "continue", editorState };
     }
-    if (!(await runtimeAvailable)) {
+    const available = await runtimeAvailable;
+    if (params.canFinishLocally?.() === false) return { status: "continue", editorState };
+    if (!available) {
       if (params.runtimeControllerEnabled) {
         params.recoverRuntime();
         // Images never wait in a queue, so a reply in progress still holds
@@ -555,6 +558,7 @@ export async function runChatSubmitPreflight(
         !params.sendingAttachment && params.queueMessageToServer
           ? await params.queueMessageToServer()
           : false;
+      if (!queuedToServer && params.canFinishLocally?.() === false) return { status: "continue", editorState };
       if (!queuedToServer) {
         params.queueCurrentMessage(editorState);
       }

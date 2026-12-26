@@ -686,18 +686,18 @@ describe("useChatSubmitDispatch", () => {
       expect(draft.current).toBe("Move it");
     });
 
-    it("returns false on a refused queue edit and leaves the visible draft alone", async () => {
+    it.each(["allowance", "not-sent"] as const)("returns false on a refused queue edit and leaves the visible draft alone (%s)", async reason => {
       const draft = { current: "Move it" };
       const onAllowanceRefused = vi.fn();
       const composer = await mountComposer(async (_id, _text, options) => {
-        options?.onAllowanceRefused?.();
+        options?.onWaitingMessageRefused?.(reason);
       }, draft);
       await act(async () => {
         await expect(composer.current!.dispatch.performSubmit({
           message: "Move it", editorState: "rich", imageFiles: [], clientMessageId: "waited-1", onAllowanceRefused, preserveComposer: true,
         })).resolves.toBe(false);
       });
-      expect(onAllowanceRefused).toHaveBeenCalledOnce();
+      expect(onAllowanceRefused).toHaveBeenCalledTimes(reason === "allowance" ? 1 : 0);
       expect(draft.current).toBe("Move it");
     });
 

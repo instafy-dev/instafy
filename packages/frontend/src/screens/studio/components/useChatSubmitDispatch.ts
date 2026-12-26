@@ -26,7 +26,7 @@ export type ChatSubmitDispatchPayload = {
   runtimeOverride?: SubmitConversationOptions["runtimeOverride"];
   targetAgentHandles?: SubmitConversationOptions["targetAgentHandles"];
   recoverDraft?: boolean;
-  onAllowanceRefused?: SubmitConversationOptions["onAllowanceRefused"];
+  onAllowanceRefused?: () => void;
   /** Preflight already cleared and focused the editor. Even identical text is now a new draft. */
   composerReleased?: boolean;
   expectedLaneIdle?: boolean;
@@ -210,9 +210,9 @@ export function useChatSubmitDispatch({
           let failed = false;
           await onSubmit(activeConversationId, composerMessage, {
             onDispatchFailed: payload.recoverDraft && touchComposer && !review ? () => { failed = true; } : undefined,
-            onAllowanceRefused: payload.onAllowanceRefused ? () => {
+            onWaitingMessageRefused: payload.onAllowanceRefused ? reason => {
               failed = true;
-              payload.onAllowanceRefused?.();
+              if (reason === "allowance") payload.onAllowanceRefused?.();
             } : undefined,
             dispatchInput: payload.message !== composerMessage ? payload.message : null,
             imageFiles: payload.imageFiles,

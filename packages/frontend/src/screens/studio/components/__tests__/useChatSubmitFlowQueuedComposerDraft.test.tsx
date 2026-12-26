@@ -796,6 +796,80 @@ describe("useChatSubmitFlow and the images in the tray", () => {
     expect(sent.targetAgentHandles).toEqual(keeps ? ["claude"] : undefined);
   });
 
+  it("returns the exact released text if the panel closes during participation", async () => {
+    let finish!: () => void;
+    const recoverDraft = vi.fn();
+    const inputValue = "  Move it  ";
+    const options = createOptions({
+      isAssistantTyping: false,
+      inputValue, inputEditorState: "rich", recoverDraft,
+      resolveGroupParticipationBeforeSubmit: ({ metadata }) => new Promise(resolve => {
+        finish = () => resolve({ mode: "unchanged", metadata: metadata ?? null });
+      }),
+    });
+    const resultRef = await mount(options);
+    let pending!: Promise<boolean>;
+    await act(async () => { pending = resultRef.current!.submitMessage(); });
+    expect(options.clearComposerIfUnchanged).toHaveBeenCalledOnce();
+    await act(async () => root.render(null));
+    await act(async () => {
+      finish();
+      await expect(pending).resolves.toBe(false);
+    });
+    expect(recoverDraft).toHaveBeenCalledExactlyOnceWith("conversation-local", {
+      draft: inputValue, draftEditorState: "rich",
+    });
+    expect(options.performSubmit).not.toHaveBeenCalled();
+  });
+
+  it("does not enqueue a new busy message if the sender leaves during the runtime check", async () => {
+    let finish!: () => void;
+    const options = createOptions({
+      isAssistantTyping: true,
+      activeProjectId: "project-1",
+      fetchRuntimeStatus: () => new Promise(resolve => { finish = () => resolve(null); }),
+    });
+    const resultRef = await mount(options);
+    let pending!: Promise<boolean>;
+    await act(async () => { pending = resultRef.current!.submitMessage(); });
+    expect(finish).toBeTypeOf("function");
+    await act(async () => root.render(null));
+    await act(async () => {
+      finish();
+      await expect(pending).resolves.toBe(false);
+    });
+    expect(options.enqueueServerSendQueueItem).not.toHaveBeenCalled();
+    expect(options.enqueueChatSendQueueItem).not.toHaveBeenCalled();
+    expect(options.clearComposerAfterQueue).not.toHaveBeenCalled();
+  });
+
+  it.each(["unmount", "switch"])("stops a waiting send if its sender leaves during preflight (%s)", async mode => {
+    let finish!: () => void;
+    const onAllowanceRefused = vi.fn();
+    const options = createOptions({
+      isAssistantTyping: false,
+      activeProjectId: "project-1",
+      fetchRuntimeStatus: () => new Promise(resolve => { finish = () => resolve(null); }),
+    });
+    const resultRef = await mount(options);
+    let pending!: Promise<boolean>;
+    await act(async () => {
+      pending = resultRef.current!.submitMessage(
+        { message: "Move it", editorState: null, clientMessageId: "waited-1" },
+        { allowWhileBusy: true, preserveComposer: true, onAllowanceRefused },
+      );
+    });
+    expect(finish).toBeTypeOf("function");
+    if (mode === "unmount") await act(async () => root.render(null));
+    else await mount({ ...options, currentUserId: "user-2" });
+    await act(async () => {
+      finish();
+      await expect(pending).resolves.toBe(false);
+    });
+    expect(options.performSubmit).not.toHaveBeenCalled();
+    expect(onAllowanceRefused).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])("holds a waiting message only for a known exhausted allowance (%s)", async exhausted => {
     const onAllowanceRefused = vi.fn();
     const options = createOptions({ isAssistantTyping: false, credentialsReady: false, managedAiAllowanceUsedUp: exhausted });

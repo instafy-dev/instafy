@@ -482,6 +482,7 @@ export function useChatSubmitFlow({
     }
 
     const scopeAtSend = recoveryScope.current;
+    const isCurrent = () => scopeAtSend === recoveryScope.current;
     const stopAtSend = manualStopHold(activeProjectId);
     const allowWhileBusy = options?.allowWhileBusy ?? false;
     const requestedIntent = options?.intent ?? "send";
@@ -695,7 +696,7 @@ export function useChatSubmitFlow({
     // person is by then. Never to another account.
     const restore = () => {
       if (!composerReleased || !activeConversationId || latestUserId.current !== currentUserId) return false;
-      recoverDraft?.(activeConversationId, { draft: messageToSend, draftEditorState: submittedEditorState });
+      recoverDraft?.(activeConversationId, { draft: inputValue, draftEditorState: submittedEditorState });
       return true;
     };
     // The AI gates show for the draft in the box, so the words go back first.
@@ -730,6 +731,10 @@ export function useChatSubmitFlow({
       hasBrowserTask,
       humanPeerContext,
     });
+    // A released draft can still go back to its own chat after the panel
+    // closes. A waiting entry is already safe there and must not drain.
+    const canFinishLocally = () => isCurrent() || (composerReleased === true && latestUserId.current === currentUserId);
+    if (!canFinishLocally()) return false;
     const participationRecordOnly = participationPreflight.mode === "record_only";
     const participationControllerDeferred =
       participationPreflight.mode === "controller_deferred";
@@ -850,6 +855,10 @@ export function useChatSubmitFlow({
     if (useSharedBrowserRuntime && browserLaunchMode !== "new_page") {
       try {
         chatBrowserTab = await resolveSharedBrowserTab?.() ?? null;
+        if (!isCurrent()) {
+          restore();
+          return false;
+        }
       } catch (error) {
         showStatus(error instanceof Error ? error.message : String(error), "error", 5000);
         return false;
@@ -1037,7 +1046,9 @@ export function useChatSubmitFlow({
     };
 
     const queueMessageToServer = async (): Promise<boolean> => {
+      if (!isCurrent()) return false;
       return await enqueueServerSendQueueItem({
+        expectedUserId: currentUserId,
         message: dispatchedMessage,
         composerMessage: messageToSend,
         editorState: submittedEditorState,
@@ -1084,6 +1095,7 @@ export function useChatSubmitFlow({
     // goal's last turn still runs, started a second one beside it.
     const expectedLaneIdle = goalCommand !== null || (!allowWhileBusy && !participationBypassesBusySerialization);
     const preflight = await runChatSubmitPreflight({
+      canFinishLocally,
       activeConversationControllerId: activeConversationEntry?.controllerId ?? null,
       activeConversationId,
       activeConversationVisibility: activeConversationEntry?.visibility ?? null,
@@ -1139,7 +1151,7 @@ export function useChatSubmitFlow({
       queueMessageToServer,
       recoverRuntime: () => {
         // A late status check must not undo a Stop or start a workspace we left.
-        if (scopeAtSend === recoveryScope.current && stopAtSend === manualStopHold(activeProjectId)) {
+        if (isCurrent() && stopAtSend === manualStopHold(activeProjectId)) {
           // Turns on a turn engine such as Claude Code wait for their person's
           // own computer, and the dispatch starts nothing for them either
           // (docs/Local-Engine-Turns.md 5.3): a hosted machine would only idle
@@ -1170,6 +1182,10 @@ export function useChatSubmitFlow({
       return preflight.submitted;
     }
 
+    if (!isCurrent()) {
+      restore();
+      return false;
+    }
     const { editorState } = preflight;
     if (!composerReleased && !automatic && !preserveComposer) stopTyping();
 
@@ -1191,6 +1207,10 @@ export function useChatSubmitFlow({
       expectedLaneIdle,
       clientMessageId: override?.clientMessageId,
     });
+    if (!isCurrent()) {
+      restore();
+      return false;
+    }
     if (invitePromptRequest) {
       if (review) {
         showStatus("Invite teammates separately, then send this draft to one agent.", "warning", 4500);

@@ -25,8 +25,8 @@ export interface SubmitConversationOptions {
   onAttachmentsStored?: () => void;
   /** Opt the composer into draft recovery and report unconfirmed delivery. */
   onDispatchFailed?: () => void;
-  /** A waiting message stays in its queue on a definite allowance refusal. */
-  onAllowanceRefused?: () => void;
+  /** Keep a waiting message in its queue when we know it never went out. */
+  onWaitingMessageRefused?: (reason: "allowance" | "not-sent") => void;
   /**
    * The caller shows a failed attachment upload itself (the merge notice), so
    * the flow only throws the ChatAttachmentUploadError.

@@ -1,5 +1,6 @@
 import {
   coerceControllerRuntimeIdleTtlSeconds,
+  controllerSenderChanged,
   ControllerApiError,
   readControllerApiError,
   readControllerError,
@@ -35,12 +36,16 @@ export interface ControllerConversationParams
 
 export interface ControllerConversationMessageParams
   extends ControllerConversationParams {
+  expectedUserId?: string | null;
   conversationId: string;
   expectedLaneIdle?: boolean;
   signal?: AbortSignal;
 }
 
 export interface RecordControllerConversationMessageParams {
+  /** Only before the first POST. A missing reply after a POST is ambiguous. */
+  onSenderUnavailable?: () => void;
+  expectedUserId?: string | null;
   conversationId: string;
   projectId: string;
   content: string;
@@ -69,6 +74,7 @@ export type ControllerGroupParticipationDomain =
   | "ambiguous";
 
 export interface ResolveControllerConversationParticipationParams {
+  expectedUserId?: string | null;
   conversationId: string;
   content: string;
   metadata?: Record<string, unknown> | null;
@@ -709,10 +715,8 @@ export async function recordControllerConversationMessage(
   );
   const sessionToken = requestContext.accessToken;
 
-  if (!sessionToken) {
-    console.warn(
-      "[runtime-controller] No access token available; skipping conversation message record.",
-    );
+  if (!sessionToken || (params.expectedUserId && controllerSenderChanged(requestContext, params.expectedUserId))) {
+    params.onSenderUnavailable?.();
     return null;
   }
 
@@ -797,6 +801,7 @@ export async function resolveControllerConversationParticipation(
     params.accessToken ?? null,
   );
   const sessionToken = requestContext.accessToken;
+  if (params.expectedUserId && controllerSenderChanged(requestContext, params.expectedUserId)) return null;
   if (!sessionToken) {
     console.warn(
       "[runtime-controller] No access token available; skipping conversation participation resolution.",
@@ -948,6 +953,7 @@ export async function sendControllerConversationMessage(
   );
   const sessionToken = requestContext.accessToken;
 
+  if (params.expectedUserId && controllerSenderChanged(requestContext, params.expectedUserId)) return null;
   if (!sessionToken) {
     console.warn(
       "[runtime-controller] No access token available; skipping conversation message.",
