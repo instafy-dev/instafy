@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Capacitor } from "@capacitor/core";
 import { Browser } from "@capacitor/browser";
 import { openExternalUrl, reserveExternalWindow } from "../openExternalUrl";
@@ -66,6 +66,10 @@ describe("reserveExternalWindow", () => {
     vi.mocked(Capacitor.isNativePlatform).mockReturnValue(false);
   });
 
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   function fakeWindow() {
     return { opener: {} as unknown, closed: false, close: vi.fn(), location: { replace: vi.fn() } };
   }
@@ -115,5 +119,22 @@ describe("reserveExternalWindow", () => {
     expect(windowOpen).not.toHaveBeenCalled();
     await expect(pending.open("https://example.com/later")).resolves.toBe(true);
     expect(Browser.open).toHaveBeenCalledWith({ url: "https://example.com/later" });
+  });
+
+  it("hands the address to the person's browser in the desktop app, which refuses every new window", async () => {
+    const openInBrowser = vi.fn().mockResolvedValue(true);
+    vi.stubGlobal("instafyDesktop", { openExternalUrl: openInBrowser });
+    const windowOpen = vi.spyOn(window, "open").mockReturnValue(null);
+
+    const pending = reserveExternalWindow();
+    expect(pending.blocked).toBe(false);
+    await expect(pending.open("javascript:alert(1)")).resolves.toBe(false);
+    expect(openInBrowser).not.toHaveBeenCalled();
+    await expect(pending.open("https://example.com/later")).resolves.toBe(true);
+    expect(openInBrowser).toHaveBeenCalledExactlyOnceWith("https://example.com/later");
+    expect(windowOpen).not.toHaveBeenCalled();
+
+    openInBrowser.mockRejectedValueOnce(new Error("refused"));
+    await expect(pending.open("https://example.com/later")).resolves.toBe(false);
   });
 });

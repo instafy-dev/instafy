@@ -67,6 +67,7 @@ export type SitePreviewPaneState = "opening" | "ended" | "busy" | "starting" | H
 
 const UNAVAILABLE_TEXT = "Previews are not available here";
 const POPUP_BLOCKED_TEXT = "Your browser blocked the new tab. Allow pop-ups for this site and try again.";
+const TAB_NOT_OPENED_TEXT = "Could not open the page in your browser. Try again.";
 const BUSY_TEXT = "Too many previews were opened just now. Wait a minute and try again.";
 
 /** The panes kept mounted in one conversation's view scope. */
@@ -532,7 +533,7 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
         const viewer = await createSitePreviewViewer(projectId, previewId, { tab: true });
         if (await tab.open(viewer.viewerUrl)) return;
         revoke(viewer.viewerUrl);
-        if (mounted.current) setFeedback(POPUP_BLOCKED_TEXT);
+        if (mounted.current) setFeedback(TAB_NOT_OPENED_TEXT);
       } catch (cause) {
         tab.cancel();
         if (mounted.current) {

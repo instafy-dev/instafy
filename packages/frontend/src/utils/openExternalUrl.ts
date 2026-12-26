@@ -1,5 +1,7 @@
 import { Capacitor } from "@capacitor/core";
 
+import { isDesktopShell, openDesktopExternalUrl } from "../lib/desktopShell";
+
 function normalizeExternalUrl(value: string): string | null {
   const trimmed = value.trim();
   if (!trimmed) {
@@ -36,6 +38,18 @@ export async function openExternalUrl(value: string): Promise<boolean> {
   return Boolean(window.open(url, "_blank", "noopener,noreferrer"));
 }
 
+/** The desktop app opens no window of its own: it hands the address to the person's browser. */
+async function openFromDesktop(value: string): Promise<boolean> {
+  const url = normalizeExternalUrl(value);
+  if (!url) return false;
+  try {
+    await openDesktopExternalUrl(url);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** A new tab opened before its address is known; see {@link reserveExternalWindow}. */
 export type ReservedExternalWindow = {
   /** No tab could be opened (the browser blocked it): nothing should be fetched for it. */
@@ -50,12 +64,16 @@ export type ReservedExternalWindow = {
  * For an address that is only known after an await. Browsers (Safari above
  * all) only let a page open a tab while handling the person's press, so call
  * this synchronously in the press handler, then `open` the address once it
- * is known, or `cancel`. Native shells open the address with the system
- * browser instead, which needs no press.
+ * is known, or `cancel`. Native shells and the desktop app open the address
+ * with the system browser instead, which needs no press.
  */
 export function reserveExternalWindow(): ReservedExternalWindow {
   if (Capacitor.isNativePlatform() || typeof window === "undefined") {
     return { blocked: false, open: openExternalUrl, cancel: () => undefined };
+  }
+  // Desktop refuses every new window, so a blank tab held for later would always look blocked.
+  if (isDesktopShell()) {
+    return { blocked: false, open: openFromDesktop, cancel: () => undefined };
   }
   let reserved: Window | null = null;
   try {
