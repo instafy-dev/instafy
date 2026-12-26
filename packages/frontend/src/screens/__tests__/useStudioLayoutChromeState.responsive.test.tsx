@@ -18,11 +18,12 @@ describe("workspace picker responsive navigation", () => {
   let navigate: ReturnType<typeof useNavigate>;
   let wide: boolean;
   let routeOverlay: boolean;
+  let lostChatId: string | undefined;
 
   function Harness() {
     const routedLocation = useLocation();
     location = routedLocation; navigate = useNavigate();
-    chrome = useStudioLayoutChromeState({ isLargeScreen: wide, scopeKey: "fixture-user:fixture-space" });
+    chrome = useStudioLayoutChromeState({ isLargeScreen: wide, lostChatId, scopeKey: "fixture-user:fixture-space" });
     const { setLeftDrawer } = chrome;
     // Mirror the real route hydration's one-way field ownership while using
     // the real Chrome state and both mobile dismissal owners together.
@@ -48,6 +49,7 @@ describe("workspace picker responsive navigation", () => {
     window.history.replaceState({ idx: 0, key: "direct", usr: { instafyVisitKey: "workspace-visit" } }, "",
       "/studio?projectId=fixture-space&workspaceTab=workspaces");
     wide = true;
+    lostChatId = undefined;
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -157,5 +159,18 @@ describe("workspace picker responsive navigation", () => {
       expect(location.key).toBe(baseKey);
       expect(window.history.state.idx).toBe(baseIndex);
     }
+  });
+
+  it("closes a phone's review sheet when the chat under it is lost", async () => {
+    const review = { kind: "workingTree" as const, title: "Review changes", entries: [] };
+    wide = false; await render();
+    await act(async () => chrome.openMobileGitReview(review));
+    expect(chrome.mobileGitReviewSheet).toBe(review);
+    lostChatId = "lost-chat"; await render();
+    expect(chrome.mobileGitReviewSheet).toBeNull();
+    // What they open over the new chat in its place stays.
+    await act(async () => chrome.openMobileGitReview(review));
+    await render();
+    expect(chrome.mobileGitReviewSheet).toBe(review);
   });
 });

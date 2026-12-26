@@ -291,10 +291,6 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
   const conversationTabsReady = conversationsMatchProject && !conversationHistoryPending;
   const conversationWorkspaceScope = conversationTabsReady
     ? conversationSurfaceScope(conversationWorkspaceUserId, workspaceProjectId, activeConversationId) : null;
-  const conversationSurfaces = useConversationSurfacesOwner(conversationTabsReady && conversationWorkspaceUserId && workspaceProjectId
-    ? { userId: conversationWorkspaceUserId, projectId: workspaceProjectId, conversations,
-      historyResolved: remoteConversationHistoryResolved }
-    : null);
   const conversationBrowser = useMemo(() => (conversationWorkspaceScope && browsers[conversationWorkspaceScope]) || NO_CONVERSATION_BROWSER, [conversationWorkspaceScope, browsers]);
   const savedConversationIds = workspaceProjectId
     ? persistedStateRef.current?.projects[workspaceProjectId]?.conversations ?? []
@@ -375,6 +371,21 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
     setTabs,
     setActiveTabId,
   });
+
+  // The tabs opened beside a chat go with it when it is lost. The new chat in
+  // its place comes forward if one of them was in front.
+  const closeTabsOfLostChat = useCallback((conversationId: string) => {
+    const owned = tabsRef.current.filter(({ workspaceOwner: owner }) => owner?.conversationId === conversationId &&
+      owner.projectId === workspaceProjectId && owner.userId === conversationWorkspaceUserId);
+    if (owned.some((tab) => tab.id === activeTabIdRef.current)) openConversationTab(conversationId, { preview: true });
+    owned.forEach((tab) => closeTab(tab.id));
+  }, [closeTab, conversationWorkspaceUserId, openConversationTab, workspaceProjectId]);
+  // It knows the chats of this space also while their list is loading: one can
+  // be lost before that, and only this page knows which it was.
+  const conversationSurfaces = useConversationSurfacesOwner(conversationsMatchProject && conversationWorkspaceUserId && workspaceProjectId
+    ? { userId: conversationWorkspaceUserId, projectId: workspaceProjectId, conversations,
+      historyResolved: remoteConversationHistoryResolved }
+    : null, closeTabsOfLostChat);
 
   const previousProtectedPanels = useRef(new Set<StudioPanel>());
   useEffect(() => {

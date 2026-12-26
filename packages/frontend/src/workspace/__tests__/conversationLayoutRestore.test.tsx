@@ -169,9 +169,9 @@ describe("returning to a saved conversation", () => {
   });
 
   it.each([
-    ["with a draft in it", { ...account, conversations: [refused], historyResolved: false }],
-    // Nothing is known of an empty chat before the list is in.
-    ["with nothing in it", null],
+    ["while it is on screen", { ...account, conversations: [refused], historyResolved: false }],
+    // Nothing is known of a space's chats for that moment.
+    ["while the page changes spaces", null],
   ])("forgets what an earlier window saved of a chat refused before the list is in, %s", (_case, meanwhile) => {
     render();
     act(() => owner.update(scope, () => views));
@@ -205,7 +205,7 @@ describe("returning to a saved conversation", () => {
     expect(shown).toBe(notes.path);
   });
 
-  it("keeps the views of a chat refused before the list is in that the list has after all", () => {
+  it("keeps the views of a chat refused while the page changes spaces that the list has after all", () => {
     render();
     act(() => owner.update(scope, () => views));
     newWindow({ ...account, conversations: [{ ...chat, remoteSummaryPending: true }], historyResolved: false });
