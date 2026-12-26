@@ -590,3 +590,33 @@ async fn a_refused_routing_step_goes_upstream_once() -> Result<()> {
     }
     Ok(())
 }
+
+/// The provider writes an answer's fields in its schema's order, and a reply shows only its
+/// `summary` while it is written, so that goes first. This reads the bytes, since a parsed body
+/// no longer has the order.
+#[tokio::test]
+#[serial]
+async fn a_replys_words_lead_its_schema_and_a_routing_answers_fields_stay_sorted() -> Result<()> {
+    let (upstream, addr, _upstream_task, _env) = start_upstream().await?;
+    for credentials in [chatgpt_login(), api_key(addr)] {
+        let (proxy, _proxy_task) = spawn_proxy(credentials).await?;
+        for (fields, sent) in [
+            (
+                json!({"summary": {}, "code": {}, "files": {}, "actions": {}}),
+                r#""properties":{"summary":{},"actions":{},"code":{},"files":{}}"#,
+            ),
+            (
+                json!({"summary": {}, "route": {}, "reason": {}}),
+                r#""properties":{"reason":{},"route":{},"summary":{}}"#,
+            ),
+        ] {
+            let mut body = request(opening(&MUSEUM), MUSEUM.thread);
+            body["text"]["format"]["schema"]["properties"] = fields;
+            ensure!(send(proxy, &MUSEUM, &body).await?.status().is_success());
+            let bodies = upstream.take();
+            let raw = std::str::from_utf8(&bodies[0])?;
+            assert!(raw.contains(sent), "{raw}");
+        }
+    }
+    Ok(())
+}
