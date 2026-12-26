@@ -61,7 +61,7 @@ const GITHUB_REF_MAX_BYTES: usize = 1024;
 const GITHUB_IMPORT_PATH_MAX_BYTES: usize = 4096;
 const GITHUB_IMPORT_COMPONENT_MAX_BYTES: usize = 255;
 const GITHUB_IMPORT_TOTAL_PATH_MAX_BYTES: usize = 12 * 1024 * 1024;
-pub(crate) const ORIGIN_RESPONSE_MAX_BYTES: usize = 1024 * 1024;
+const ORIGIN_RESPONSE_MAX_BYTES: usize = 1024 * 1024;
 const ORIGIN_APPLY_TIMEOUT_SECS: u64 = 900;
 const ORIGIN_APPLY_STATUS_TIMEOUT_SECS: u64 = 30;
 /// How long an import status check keeps asking an origin that answers

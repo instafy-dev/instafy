@@ -3,7 +3,7 @@ use std::str::FromStr;
 
 use anyhow::{anyhow, Context, Result};
 use axum::{
-    body::{to_bytes, Body, Bytes},
+    body::{to_bytes, Body, Bytes, HttpBody},
     extract::{
         ws::{Message as WsMessage, WebSocket, WebSocketUpgrade},
         Path, Query, Request, State,
@@ -35,7 +35,6 @@ use crate::config::{
 use crate::errors::{
     bad_gateway, bad_request, forbidden, internal_error, not_found, unauthorized, ApiError,
 };
-use crate::imports::ORIGIN_RESPONSE_MAX_BYTES;
 use crate::projects::{
     ensure_project_access, ensure_project_scoped_write_access, ensure_project_write_access,
     ensure_scoped_project_match, load_project_record, parse_optional_uuid_param, space_deleted,
@@ -4698,18 +4697,16 @@ async fn proxy_origin_request(
     let upstream = within_idle(ORIGIN_PROXY_IDLE_TIMEOUT, sent)
         .await
         .map_err(|error| bad_gateway(format!("origin proxy request failed: {error}")))?;
-    let mut response = relay(upstream, ORIGIN_PROXY_IDLE_TIMEOUT)?;
+    let mut response = relay(upstream, ORIGIN_PROXY_IDLE_TIMEOUT).await?;
 
-    // The one answer that is read here, and not only passed on.
-    if let Some(chat_save) = chat_save.filter(|_| response.status().is_success()) {
+    // The one answer that is read here, and not only passed on. One too long to be held
+    // goes on as it is: it lists what was left out, and such a save gets no receipt.
+    let held = response.body().size_hint().exact().is_some();
+    if let Some(chat_save) = chat_save.filter(|_| held && response.status().is_success()) {
         let body = std::mem::take(response.body_mut());
-        let mut bytes = to_bytes(body, ORIGIN_RESPONSE_MAX_BYTES)
+        let mut bytes = to_bytes(body, usize::MAX)
             .await
-            .map_err(|error| {
-                bad_gateway(format!(
-                    "failed to read origin proxy response body: {error}"
-                ))
-            })?;
+            .map_err(|error| internal_error(error.to_string()))?;
         // A failed receipt must not hide a successful save, or cause a retry of it.
         if let Ok(mut report @ JsonValue::Object(_)) = serde_json::from_slice(&bytes) {
             let recorded = chat_save.record(&state, &report).await;

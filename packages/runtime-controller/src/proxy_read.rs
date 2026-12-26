@@ -3,14 +3,14 @@
 //! timeout, and an idle timeout on the answer instead of a total deadline: a
 //! large file or a slow answer that keeps arriving goes on; an upstream that
 //! has gone quiet does not hold the request forever. Their memory is bounded
-//! too, whatever the size: a large request body waits on disk, and an answer is
-//! passed on as it arrives.
+//! too, whatever the size: a large request body waits on disk, and a large answer
+//! is passed on as it arrives.
 
 use std::future::Future;
 use std::time::Duration;
 use std::{fmt, io};
 
-use axum::body::{Body, Bytes};
+use axum::body::{to_bytes, Body, Bytes};
 use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::response::Response;
 use axum::Json;
@@ -20,12 +20,13 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
 use tracing::warn;
 
-use crate::errors::{bad_request, internal_error, ApiError};
+use crate::errors::{bad_gateway, bad_request, internal_error, ApiError};
 
 /// The largest request body that is passed on.
 pub(crate) const ORIGIN_PROXY_MAX_BODY_BYTES: usize = 300 * 1024 * 1024;
 
-/// How much of a request body waits in memory. A larger one waits on disk.
+/// The largest body that is held in memory. A larger request waits on disk, and a
+/// larger answer is passed on as it arrives.
 const ORIGIN_PROXY_MEMORY_BODY_BYTES: usize = 1024 * 1024;
 
 /// How long the controller waits to connect to an origin or a speech tunnel
@@ -181,9 +182,11 @@ pub(crate) async fn within_idle<T>(
     }
 }
 
-/// Passes `upstream`'s answer on as it arrives. One that goes quiet for `idle`
-/// is cut off, which the client sees as a failed read.
-pub(crate) fn relay(
+/// Passes `upstream`'s answer on. A short one is read to its end first, so that one
+/// that breaks off is a 502, and not a success whose report nobody gets to see. A
+/// longer one, or one that tells no length, is passed on as it arrives: one that
+/// goes quiet for `idle` is cut off, which the client sees as a failed read.
+pub(crate) async fn relay(
     upstream: reqwest::Response,
     idle: Duration,
 ) -> Result<Response, (StatusCode, Json<ApiError>)> {
@@ -193,18 +196,20 @@ pub(crate) fn relay(
             response = response.header(name.as_str(), value);
         }
     }
-    // An answer without a body, such as one to HEAD, may still tell a length.
-    let empty = upstream.content_length() == Some(0);
+    // An answer without a body, such as one to HEAD, has 0 here, whatever it tells.
+    let length = upstream.content_length();
     let chunks = stream::try_unfold(upstream, move |mut upstream| async move {
         let chunk = within_idle(idle, upstream.chunk()).await;
         let chunk = chunk.inspect_err(|error| warn!(%error, "a proxied answer broke off"))?;
         Ok::<_, ProxyReadError>(chunk.map(|chunk| (chunk, upstream)))
     });
-    let body = if empty {
-        Body::empty()
-    } else {
-        Body::from_stream(chunks)
-    };
+    let mut body = Body::from_stream(chunks);
+    if length.is_some_and(|length| length <= ORIGIN_PROXY_MEMORY_BODY_BYTES as u64) {
+        body = to_bytes(body, ORIGIN_PROXY_MEMORY_BODY_BYTES)
+            .await
+            .map_err(|error| bad_gateway(format!("failed to read a proxied answer: {error}")))?
+            .into();
+    }
     response
         .body(body)
         .map_err(|error| internal_error(format!("failed to build proxied response: {error}")))
@@ -228,13 +233,23 @@ fn is_hop_by_hop_header(name: &str) -> bool {
 mod tests {
     use super::*;
 
-    use axum::body::to_bytes;
+    use axum::extract::Path;
     use axum::routing::get;
     use axum::Router;
 
     /// A local upstream with `/silent` that answers after `delay`, and
-    /// `/trickle` that streams eight chunks `gap` apart.
+    /// `/trickle` that streams eight chunks `gap` apart. `/trickle/:length` tells
+    /// a length first, and breaks off when that is more than eight.
     async fn upstream(delay: Duration, gap: Duration) -> String {
+        let trickle = move || {
+            Body::from_stream(stream::unfold(0u8, move |sent| async move {
+                if sent == 8 {
+                    return None;
+                }
+                tokio::time::sleep(gap).await;
+                Some((Ok::<_, io::Error>("x"), sent + 1))
+            }))
+        };
         let router = Router::new()
             .route(
                 "/silent",
@@ -243,17 +258,11 @@ mod tests {
                     "late"
                 }),
             )
+            .route("/trickle", get(move || async move { trickle() }))
             .route(
-                "/trickle",
-                get(move || async move {
-                    let chunks = stream::unfold(0u8, move |sent| async move {
-                        if sent == 8 {
-                            return None;
-                        }
-                        tokio::time::sleep(gap).await;
-                        Some((Ok::<_, std::io::Error>(Bytes::from_static(b"x")), sent + 1))
-                    });
-                    Body::from_stream(chunks)
+                "/trickle/:length",
+                get(move |Path(length): Path<String>| async move {
+                    ([(header::CONTENT_LENGTH, length)], trickle())
                 }),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -286,7 +295,7 @@ mod tests {
         let started = std::time::Instant::now();
         let trickle = client.get(format!("{base}/trickle")).send();
         let response = within_idle(idle, trickle).await.expect("headers");
-        let answer = relay(response, idle).expect("answer").into_body();
+        let answer = relay(response, idle).await.expect("answer").into_body();
         let body = to_bytes(answer, usize::MAX).await.expect("body");
         assert_eq!(body.as_ref(), b"xxxxxxxx");
         assert!(started.elapsed() > idle, "{:?}", started.elapsed());
@@ -299,11 +308,27 @@ mod tests {
         let client = reqwest::Client::new();
         let trickle = client.get(format!("{base}/trickle")).send();
         let response = trickle.await.expect("headers");
-        let answer = relay(response, Duration::from_millis(200)).expect("answer");
-        let error = to_bytes(answer.into_body(), usize::MAX)
+        let answer = relay(response, Duration::from_millis(200)).await;
+        let error = to_bytes(answer.expect("answer").into_body(), usize::MAX)
             .await
             .expect_err("idle");
         assert!(error.to_string().contains("no response"), "{error}");
+    }
+
+    /// A client may take a success that it cannot read for a complete one. A
+    /// longer answer is already on its way when it breaks off.
+    #[tokio::test]
+    async fn a_short_answer_that_breaks_off_is_a_failure() {
+        let base = upstream(Duration::ZERO, Duration::from_millis(10)).await;
+        for (length, expected) in [
+            (ORIGIN_PROXY_MEMORY_BODY_BYTES, StatusCode::BAD_GATEWAY),
+            (ORIGIN_PROXY_MEMORY_BODY_BYTES + 1, StatusCode::OK),
+        ] {
+            let answer = reqwest::get(format!("{base}/trickle/{length}")).await;
+            let relayed = relay(answer.expect("headers"), Duration::from_secs(5)).await;
+            let status = relayed.map_or_else(|(status, _)| status, |answer| answer.status());
+            assert_eq!(status, expected, "{length}");
+        }
     }
 
     /// A person's cookies and sign-in stay here.

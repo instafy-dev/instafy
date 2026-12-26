@@ -209,7 +209,7 @@ async fn proxy_project_speech_request(
     let body = ReceivedBody::receive(request.into_body(), ORIGIN_PROXY_MAX_BODY_BYTES).await?;
     let sent = body.attach_to(builder).send();
     match within_idle(ORIGIN_PROXY_IDLE_TIMEOUT, sent).await {
-        Ok(upstream) => relay(upstream, ORIGIN_PROXY_IDLE_TIMEOUT),
+        Ok(upstream) => relay(upstream, ORIGIN_PROXY_IDLE_TIMEOUT).await,
         Err(error) => {
             let error_message = error.to_string();
             record_speech_proxy_system_issue(

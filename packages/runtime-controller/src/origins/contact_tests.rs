@@ -490,15 +490,18 @@ async fn the_relay_passes_files_on_without_holding_them() -> anyhow::Result<()> 
         .await?;
     assert!(answer.json::<JsonValue>().await? == expected);
 
-    let save = json!({ "chatSaveMessageId": Uuid::new_v4(), "paths": ["a.md"], "message": "Save" });
-    let passed_on = json!({ "paths": ["a.md"], "message": "Save" }).to_string();
-    let length = passed_on.len().to_string();
-    let expected = json!({ "length": length, "body": passed_on, "chatSaveRecorded": false });
-    let answer = ask(reqwest::Method::POST, "git/sync")
-        .json(&save)
-        .send()
-        .await?;
-    assert_eq!(answer.json::<JsonValue>().await?, expected);
+    // The second answer is over 1 MiB, since it repeats every quote with its escapes.
+    let quotes = "\"".repeat(300_000);
+    for (message, receipt) in [("Save", json!(false)), (&quotes, JsonValue::Null)] {
+        let id = Uuid::new_v4();
+        let save = json!({ "chatSaveMessageId": id, "paths": ["a.md"], "message": message });
+        let passed_on = json!({ "paths": ["a.md"], "message": message }).to_string();
+        let answer = ask(reqwest::Method::POST, "git/sync").json(&save);
+        let answer: JsonValue = answer.send().await?.json().await?;
+        assert_eq!(answer["length"], passed_on.len().to_string());
+        assert!(answer["body"] == passed_on);
+        assert_eq!(answer["chatSaveRecorded"], receipt);
+    }
     Ok(())
 }
 
