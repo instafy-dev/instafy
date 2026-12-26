@@ -24,7 +24,7 @@ import { DesktopChangesLine } from "./DesktopChangesLine";
 import { OBJECT_ID } from "./fileVersionHistory";
 import { followSavedRevision } from "./followSavedRevision";
 import { StudioConfirmDialog } from "../../../components/aria/StudioConfirmDialog";
-import { UnsavedWorkSection } from "./UnsavedWorkSection";
+import { UnsavedWorkSection, type FinishHistorySave } from "./UnsavedWorkSection";
 import { PROGRAMMATIC_FOCUS_CLASS, restoreLostFocus } from "./historyFocus";
 import {
   conflictedOnComputerCopy,
@@ -542,6 +542,42 @@ export function HistoryDrawer({
     [openReview, originId],
   );
 
+  // Capture the serving folder before any reads, writes or retries. A restore
+  // can come from an older machine, but only the current one serves the files.
+  const beginSave = useCallback((): FinishHistorySave => {
+    const scope = historyScopeRef.current;
+    const folder = liveFolder.current;
+    return async (result, message) => {
+      // The original space still gets its commit event if the drawer changed.
+      if (result !== "write_unconfirmed" && result.committed !== false) handleCommitted(result.rev ?? null);
+      if (!mountedRef.current || scope !== historyScopeRef.current) return;
+      setNotice(message);
+      setStatusRefreshKey((key) => key + 1);
+
+      if (result === "write_unconfirmed") {
+        // A restore may have saved a version and consumed its recovery entry.
+        // Recheck both lists without replaying it or guessing the new revision.
+        await Promise.all([
+          loadHistoryRef.current({ silent: true }),
+          refreshUnsavedWork({ projectId, originId, force: true }),
+        ]);
+        return;
+      }
+
+      // Follow the new saved version, never the recovery ref or the old commit.
+      if (!folder || folder !== liveFolder.current || !projectId || result.committed !== true ||
+          result.originId !== originId || !result.rev || !OBJECT_ID.test(result.rev)) return;
+      const noticeId = noticeSeqRef.current;
+      void followSavedRevision({ projectId, ...folder, saved: result.rev }).then(outcome => {
+        if (outcome === "current" || folder !== liveFolder.current || noticeSeqRef.current !== noticeId) return;
+        const detail = outcome === "blocked"
+          ? "The machine couldn’t update its files. Check for unsaved changes."
+          : "Couldn’t confirm the update on the running machine.";
+        setNotice({ tone: "warning", text: message.text + " " + detail });
+      });
+    };
+  }, [handleCommitted, originId, projectId, setNotice]);
+
   const runRevert = useCallback(
     async (entry: WorkspaceGitHistoryEntry) => {
       setPendingRevert(null);
@@ -549,7 +585,7 @@ export function HistoryDrawer({
         return;
       }
       const scope = historyScopeRef.current;
-      const folder = liveFolder.current;
+      const finishSave = beginSave();
       setRevertingCommit(entry.commit);
       setActionBusy(true);
       try {
@@ -561,9 +597,6 @@ export function HistoryDrawer({
           routing: "default",
           leaseConflictRetryDelayMs: LEASE_RETRY_DELAY_MS,
         });
-        // The original space still gets its commit event if the drawer changed.
-        if (result?.ok && result.committed !== false) handleCommitted(result.rev ?? null);
-        if (!mountedRef.current || scope !== historyScopeRef.current) return;
         if (result?.ok) {
           // Desktop: publishing the revert can leave files in the folder
           // only (they changed in the space, or the space refuses them).
@@ -573,25 +606,14 @@ export function HistoryDrawer({
             ...(conflicted.length > 0 ? [conflictedOnComputerCopy(conflicted)] : []),
             ...keptOnComputerCopy(report?.rejectedPaths ?? []),
           ];
-          setNotice({
+          await finishSave(result, {
             tone: leftOnComputer.length > 0 ? "warning" : result.committed === false ? "info" : "success",
             text: [revertSuccessCopy(result.committed), ...leftOnComputer].join(" "),
           });
-          // The gateway saved the undo. A separate checkout may still serve
-          // the old version. Refresh it without delaying or retrying the undo.
-          if (folder && folder === liveFolder.current && result.committed && result.originId === originId &&
-              result.rev && OBJECT_ID.test(result.rev)) {
-            const noticeId = noticeSeqRef.current;
-            void followSavedRevision({ projectId, ...folder, saved: result.rev }).then(outcome => {
-              if (outcome === "current" || folder !== liveFolder.current || noticeSeqRef.current !== noticeId) return;
-              const detail = outcome === "blocked"
-                ? "The machine couldn’t update its files. Check for unsaved changes."
-                : "Couldn’t confirm the update on the running machine.";
-              setNotice({ tone: "warning", text: revertSuccessCopy(true) + " " + detail });
-            });
-          }
           return;
         }
+        if (!mountedRef.current || scope !== historyScopeRef.current) return;
+        setStatusRefreshKey((key) => key + 1);
         if (result?.code === "write_unconfirmed") {
           // The undo may have landed. Refresh the list without announcing a
           // commit or repeating the write, even if a read raced the undo.
@@ -613,10 +635,9 @@ export function HistoryDrawer({
       } finally {
         setRevertingCommit(null);
         setActionBusy(false);
-        setStatusRefreshKey((key) => key + 1);
       }
     },
-    [askAgent, canWrite, handleCommitted, originId, originKind, projectId, ready, setNotice],
+    [askAgent, beginSave, canWrite, originId, originKind, projectId, ready, setNotice],
   );
 
   const toggleExpanded = useCallback((commit: string) => {
@@ -771,10 +792,7 @@ export function HistoryDrawer({
                 headRev={entries[0]?.commit ?? null}
                 onBusyChange={setActionBusy}
                 onNotice={setNotice}
-                onCommitted={(rev) => {
-                  handleCommitted(rev);
-                  setStatusRefreshKey((key) => key + 1);
-                }}
+                beginSave={beginSave}
                 onAskAgent={askAgent}
                 onOpenReview={openReview}
                 onReloadHistory={() => loadHistory({ silent: true })}

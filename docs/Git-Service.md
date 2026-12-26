@@ -683,10 +683,15 @@ sending. See [Work from a saved version](Artifact-Context.md#work-from-a-saved-v
 - **History**: saved versions read from the default origin, 20 per page with Show more where
   the origin pages history. Each version can be reviewed or reverted; Revert saves a new version
   that undoes it (`POST /git/revert-commit {commit, base}`) and never rewrites history.
-  When a hosted space has one ready machine serving its own folder, Studio asks
-  it to follow the saved revert without discarding local edits. If that refresh
-  is blocked or cannot be confirmed, History distinguishes the saved revert
-  from the folder update. A stopped machine stays stopped.
+  After Revert, Restore or Use this version saves a new version, Studio asks
+  the single ready machine serving the hosted space to follow that version.
+  This updates the current folder even when another machine saved the work
+  being restored. A stopped machine stays stopped. The refresh preserves local
+  edits. If it is blocked or cannot be confirmed, History distinguishes the
+  saved version from the folder update. If the origin reports success but
+  Studio cannot read the restore response, it checks saved versions and Unsaved
+  work again. It does not repeat the write or ask the machine to follow an
+  unconfirmed version.
   On a phone, reviewing a saved version or unsaved work replaces History with the
   same review sheet used in chat. Desktop reviews open in a workspace tab.
   A version is titled by what it did. A turn's save takes the person's request, as the chat
