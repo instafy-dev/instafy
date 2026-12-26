@@ -3468,6 +3468,112 @@ async fn completed_assignment_pause_rejects_recurring_enrollment() -> anyhow::Re
     .await
 }
 
+fn save_lookup(input: &Value) -> Value {
+    let mut request = single_submission(input);
+    let binding = request["binding"].as_object_mut().unwrap();
+    binding.remove("leaseId");
+    binding.remove("originId");
+    request
+}
+
+async fn save_pair(
+    case: &SupportAutomation,
+    request: &Value,
+) -> anyhow::Result<Option<(Uuid, Uuid)>> {
+    use crate::automations::assignment::resolve_save;
+    Ok(resolve_save(&case.pool, serde_json::from_value(request.clone())?).await)
+}
+
+#[tokio::test]
+async fn completed_assignment_save_resolves_the_writer_only_after_validating_the_case(
+) -> anyhow::Result<()> {
+    with_fixture("support-save", async |case| {
+        let input = finish_support_assignment(case, false).await?;
+        let request = save_lookup(&input);
+        let expected = Some((
+            serde_json::from_value(input["binding"]["leaseId"].clone())?,
+            serde_json::from_value(input["binding"]["originId"].clone())?,
+        ));
+        let before = pause_state(case).await?;
+        assert_eq!(save_pair(case, &request).await?, expected);
+        assert_eq!(before, pause_state(case).await?);
+        assert!(single_current(case, &single_submission(&input)).await?);
+        for field in ["leaseId", "originId", "runtimeId"] {
+            let mut other = request.clone();
+            other["binding"][field] = json!(Uuid::new_v4());
+            assert!(save_pair(case, &other).await.is_err());
+        }
+        for field in [
+            "reportId",
+            "ownerId",
+            "credentialId",
+            "routeId",
+            "reporterId",
+            "automationId",
+        ] {
+            let mut other = request.clone();
+            other[field] = json!(Uuid::new_v4());
+            assert_eq!(save_pair(case, &other).await?, None, "{field}");
+        }
+        for field in ["projectId", "conversationId", "runId", "jobId"] {
+            let mut other = request.clone();
+            other["binding"][field] = json!(Uuid::new_v4());
+            assert_eq!(save_pair(case, &other).await?, None, "{field}");
+        }
+        for (field, n) in [
+            ("privateBase", 40),
+            ("savedRevision", 40),
+            ("checkpoint", 64),
+            ("oneSubmissionSha256", 64),
+        ] {
+            let mut other = request.clone();
+            other[field] = json!("c".repeat(n));
+            assert_eq!(save_pair(case, &other).await?, None, "{field}");
+        }
+        let selection = serde_json::from_value(single_submission(&input))?;
+        assert!(pause_single_submission(&case.pool, &selection).await);
+        assert_eq!(save_pair(case, &request).await?, expected);
+        assert!(!single_current(case, &single_submission(&input)).await?);
+        let report = serde_json::from_value(input["reportId"].clone())?;
+        assert_eq!(
+            case.follow_up(report, Uuid::new_v4()).await?.0,
+            StatusCode::CREATED
+        );
+        assert_eq!(save_pair(case, &request).await?, None);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn completed_assignment_save_requires_one_released_writer_even_if_the_artifact_names_one(
+) -> anyhow::Result<()> {
+    with_fixture("support-save-ambiguity", async |case| {
+        let input = finish_support_assignment(case, false).await?;
+        let request = save_lookup(&input);
+        let lease: Uuid = serde_json::from_value(input["binding"]["leaseId"].clone())?;
+        let grant = "insert into origin_access_grants(jti,project_id,origin_id,user_id,lease_id,scopes,token_type,issued_at,expires_at)
+            select gen_random_uuid(),project_id,origin_id,user_id,$2,scopes,token_type,issued_at,expires_at
+            from origin_access_grants where lease_id=$1 limit 1";
+        // Renewing access for one writer does not create another possible save.
+        sql(&case.pool,grant,&[&lease,&lease]).await?;
+        assert!(save_pair(case,&request).await?.is_some());
+        let other: Uuid = sql_one(&case.pool,
+            "insert into workspace_leases(project_id,user_id,runtime_id,status,acquired_at,expires_at,released_at,metadata)
+             select project_id,user_id,runtime_id,status,acquired_at,expires_at,released_at,metadata
+             from workspace_leases where id=$1 returning id",&[&lease]).await?;
+        // A release alone cannot establish that the controller allowed a write.
+        assert!(save_pair(case,&request).await?.is_some());
+        sql(&case.pool,grant,&[&lease,&other]).await?;
+        assert_eq!(save_pair(case,&request).await?, None);
+        sql(&case.pool,"update workspace_leases set acquired_at=acquired_at-interval '1 day' where id=$1",&[&other]).await?;
+        assert!(save_pair(case,&request).await?.is_some());
+        sql(&case.pool,"update origin_access_grants set scopes=array['fs.read'] where lease_id=$1",&[&lease]).await?;
+        assert_eq!(save_pair(case,&request).await?, None);
+        Ok(())
+    }).await
+}
+
 #[tokio::test]
 async fn completed_assignment_uses_the_stored_claim_for_one_submission() -> anyhow::Result<()> {
     with_fixture("support-one-submission", async |case| {
