@@ -318,7 +318,13 @@ pub(crate) fn take_the_controllers_pages(workspace_dir: &Path, payload: &JsonVal
     let server_of_page = |page: &JsonValue| {
         let mut server = recorded_server(page);
         server.truncate(2);
-        (!server.first()?.trim().is_empty()).then(|| json!(server))
+        // A skill may serve with just its command. The CLI and Node both need
+        // a second word to identify the server.
+        match server.as_slice() {
+            [] | ["instafy" | "instafy-bind" | "instafy-bind.mjs" | "node"] => None,
+            words if words.iter().any(|word| word.trim().is_empty()) => None,
+            _ => Some(json!(server)),
+        }
     };
     let leased = present_pages(workspace_dir, theirs);
     let mut pending: HashMap<_, _> = leased.iter().cloned().collect();
@@ -547,11 +553,24 @@ fn server_of(argv: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// A port inspection sees the Node child spawned by the CLI. Match the two
+/// locations in resolveBindBin, never just the script's basename.
+fn packaged_bind_bin(bin: &str) -> bool {
+    let Some(path) = bin.strip_prefix('/') else {
+        return false;
+    };
+    !path.split('/').any(|part| matches!(part, "" | "." | ".."))
+        && (bin.ends_with("/dist/bind/bin/instafy-bind.mjs")
+            || bin.ends_with("/packages/instafy-bind/bin/instafy-bind.mjs"))
+}
+
 /// A site Instafy's page server serves (`instafy bind serve`), or a command an installed skill
 /// provides: a page made for the person, not the person's own app.
 fn is_page_server(server: &[&str], page_commands: &[String]) -> bool {
     match server {
         ["instafy", "bind", ..] => true,
+        ["instafy-bind" | "instafy-bind.mjs", "serve"] => true,
+        ["node", bin] if packaged_bind_bin(bin) => true,
         [program, ..] => !program.is_empty() && page_commands.iter().any(|name| name == program),
         [] => false,
     }
@@ -2945,6 +2964,44 @@ mod tests {
     }
 
     #[test]
+    fn a_bind_listener_is_still_the_makers_page_after_a_wake() {
+        let workspace = tempfile::tempdir().unwrap();
+        let ws = workspace.path();
+        let (maker, other) = (Uuid::new_v4(), Uuid::new_v4());
+        std::fs::create_dir_all(ws.join("sites/brief")).unwrap();
+        // A port inspection sees the actual listener rather than its parent CLI.
+        for server in [
+            ["node", "/opt/instafy/dist/bind/bin/instafy-bind.mjs"],
+            ["node", "/repo/packages/instafy-bind/bin/instafy-bind.mjs"],
+            ["instafy-bind", "serve"],
+            ["instafy-bind.mjs", "serve"],
+        ] {
+            let leased = leased_with(vec![page("sites/brief", "Brief", Some(&maker), &server)]);
+            for local in [
+                vec![],
+                vec![page("sites/brief", "Brief", None, &PAGE_SERVER)],
+            ] {
+                write_record(ws, local);
+                take_the_controllers_pages(ws, &leased);
+                let held = HeldPages::of_turn_when(true, ws, Some(&other), &[], None);
+                assert!(held.holds("sites/brief/index.html"), "{server:?}");
+                let own = HeldPages::of_turn_when(true, ws, Some(&maker), &[], None);
+                assert!(!own.holds("sites/brief/index.html"));
+            }
+        }
+        for server in [
+            ["node", "./server.mjs"],
+            ["node", "/repo/bin/instafy-bind.mjs"],
+            ["node", "../dist/bind/bin/instafy-bind.mjs"],
+            ["node", "/app/../dist/bind/bin/instafy-bind.mjs"],
+            ["instafy-bind", "check"],
+            ["npm", "run"],
+        ] {
+            assert!(!is_page_server(&server, &[]), "{server:?}");
+        }
+    }
+
+    #[test]
     fn the_leased_server_identifies_a_page_even_when_the_local_command_is_stale() {
         let workspace = tempfile::tempdir().unwrap();
         let ws = workspace.path();
@@ -2952,21 +3009,23 @@ mod tests {
         for folder in ["sites/room", "sites/board"] {
             std::fs::create_dir_all(ws.join(folder)).unwrap();
         }
-        write_record(
-            ws,
-            vec![
-                page("sites/room", "Room", None, &["npm", "run"]),
-                page("sites/board", "Board", Some(&maker), &PAGE_SERVER),
-            ],
-        );
-        let leased = leased_with(vec![
-            page("sites/room", "Room", Some(&maker), &PAGE_SERVER),
-            page("sites/board", "Board", Some(&maker), &[]),
-        ]);
-        take_the_controllers_pages(ws, &leased);
-        let held = HeldPages::of_turn_when(true, ws, Some(&other), &[], None);
-        assert!(held.holds("sites/room/index.html"));
-        assert!(held.holds("sites/board/index.html"));
+        for missing in [&[][..], &["instafy"], &["instafy", " "], &["node", ""]] {
+            write_record(
+                ws,
+                vec![
+                    page("sites/room", "Room", None, &["npm", "run"]),
+                    page("sites/board", "Board", Some(&maker), &PAGE_SERVER),
+                ],
+            );
+            let leased = leased_with(vec![
+                page("sites/room", "Room", Some(&maker), &PAGE_SERVER),
+                page("sites/board", "Board", Some(&maker), missing),
+            ]);
+            take_the_controllers_pages(ws, &leased);
+            let held = HeldPages::of_turn_when(true, ws, Some(&other), &[], None);
+            assert!(held.holds("sites/room/index.html"));
+            assert!(held.holds("sites/board/index.html"), "{missing:?}");
+        }
     }
 
     #[test]

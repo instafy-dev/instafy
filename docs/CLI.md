@@ -638,6 +638,13 @@ and page (the same command from the same folder, and the same `--path`), `open` 
 again. Another page of the same server is still refused. A site `--start` started for a preview the server refused is
 stopped again.
 
+For a page first opened with `--port`, the default `--start` recognizes the Node process that the bundled
+`instafy bind` starts. It can reuse a live listener in the same folder when the full command matches
+`instafy bind serve . --port <port> --preview`. It keeps the existing card title for the same path.
+If the recorded port still serves this folder with different arguments, reopen it with `--port` alone
+or give `--serve-cmd` to start a separate server. After a restart, the saved server name helps identify
+a Bind page. The default command still comes from the CLI.
+
 The server posts one card per preview in a turn. An open that gets back the card this machine already had for the
 preview posted none: it prints "Its card is already in the chat." and only what the site still needs (it doesn't
 answer, answers with an error, or Open can't start it again; with `--json`, the result's `"note"` says so), and exits

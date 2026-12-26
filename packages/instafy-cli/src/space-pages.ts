@@ -82,7 +82,7 @@ export function serverOf(argv: string[]): string[] {
 export function recordedServer(root: string, folder: string): string[] | null {
   const page = readPages(path.join(root, PAGES_RECORD_FILE)).find((entry) => entry.folder === folder);
   if (!page) return null;
-  return Array.isArray(page.server) ? page.server.filter((word) => typeof word === "string") : [];
+  return Array.isArray(page.server) && page.server.every((word) => typeof word === "string") ? page.server : [];
 }
 
 /** A page's folder as the record keys it, or null for the workspace itself and for a folder outside it. */
