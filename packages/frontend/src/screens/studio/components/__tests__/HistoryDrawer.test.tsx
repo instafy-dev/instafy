@@ -843,7 +843,7 @@ describe("HistoryDrawer", () => {
     [
       "revert_conflict",
       { ok: false, code: "revert_conflict", paths: ["a.txt"], errorInfo: { status: 409, code: "revert_conflict", message: "conflict", routeUnavailable: false } },
-      "Later changes touch the same lines, so this can't be reverted automatically.",
+      "Couldn't undo this without overwriting later edits to a.txt.",
       true,
     ],
     [
@@ -930,7 +930,7 @@ describe("HistoryDrawer", () => {
     await flush();
     const status = q(container, "history-status");
     const scroller = q(container, "history-scroll");
-    expect(status?.textContent).toContain("Later changes touch the same lines");
+    expect(status?.textContent).toContain("later edits to a.txt");
     expect(scroller?.contains(status)).toBe(false);
     expect(scroller?.contains(q(container, "history-revert-ask-agent"))).toBe(false);
     // Between the header and the list, in the drawer's own column.

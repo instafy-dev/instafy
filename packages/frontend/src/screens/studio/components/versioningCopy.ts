@@ -11,6 +11,7 @@ import {
   type OriginAutoRetryBudget,
 } from "../../../services/runtimeController/originErrors";
 import { REVERT_ROUTE_UNAVAILABLE_MESSAGE } from "../../../services/runtimeController/workspaceGit";
+import { isArtifactPath } from "../../../workspace/artifactPath";
 import type { ChatMessageFileNotSaved, ChatMessageUnsavedReason } from "../types";
 
 /**
@@ -476,6 +477,18 @@ export const REVERT_DIALOG = {
 /** A later version changed the same lines, so git cannot undo this one on top. */
 export const REVERT_CONFLICT_COPY = "Later changes touch the same lines, so this can't be reverted automatically.";
 
+function revertConflictCopy(paths: readonly string[]): string {
+  const files = [...new Set(paths.filter(isArtifactPath))];
+  if (!files.length) return REVERT_CONFLICT_COPY;
+  // Show examples, not a total. The origin may send only part of the list.
+  const firstTwo = formatPathList(files.slice(0, 2));
+  const names = firstTwo.length > 80 ? files[0] : firstTwo;
+  const chars = Array.from(names);
+  const list = chars.length > 80 ? `…${chars.slice(-79).join("")}` : names;
+  const target = files.length > 2 || names !== firstTwo ? `files including ${list}` : list;
+  return `Couldn't undo this without overwriting later edits to ${target}.`;
+}
+
 export function revertSuccessCopy(committed: boolean | undefined): string {
   return committed === false
     ? "Nothing to revert. Those changes are already undone."
@@ -514,7 +527,7 @@ export function revertFailureCopy(
   const error = result.errorInfo;
   const code = result.code ?? error?.code;
   if (code === "revert_conflict") {
-    return { tone: "warning", text: REVERT_CONFLICT_COPY, askAgent: true };
+    return { tone: "warning", text: revertConflictCopy(result.paths ?? error?.paths ?? []), askAgent: true };
   }
   if (code === "dirty_paths") {
     return { tone: "warning", text: revertDirtyPathsCopy(result.paths ?? error?.paths ?? []) };
@@ -1093,7 +1106,7 @@ export function describeChangeRevertOutcome(
   }
   switch (code) {
     case "revert_conflict":
-      return outcome("warning", REVERT_CONFLICT_COPY, { offerAgentUndo: true });
+      return outcome("warning", revertConflictCopy(paths), { offerAgentUndo: true });
     case "dirty_paths":
       return outcome("warning", revertDirtyPathsCopy(paths));
     case "main_busy":
