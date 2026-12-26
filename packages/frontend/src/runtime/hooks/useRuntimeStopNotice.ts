@@ -17,7 +17,7 @@ interface UseRuntimeStopNoticeArgs {
  * Deliberate runtime pauses (idle, credits, memory, a reclaimed slot) get an
  * explained notice instead of looking like a crash. Auto-restart is
  * suppressed for these reasons in unexpectedHostedRuntimeRecovery; the
- * machine wakes when the person writes in the chat, sends or presses Start.
+ * machine wakes when a message needs it or someone presses Start.
  *
  * Each stop is explained once. A machine that comes up again can be stopped
  * again, so the next stop of the same machine is explained too.
@@ -84,19 +84,16 @@ export function useRuntimeStopNotice({
       if (reclaimed) {
         // Whether to hold this machine is the recovery listener's call (it
         // knows about this tab's queued work); this only explains the stop.
-        // The slot went to another space of the space's team (a Personal
-        // team for a personal space). Viewers get this notice too and cannot
-        // start the machine, so whoever writes is "someone".
+        // Viewers see this notice too and cannot start the machine.
         showStatus(
-          "This space's hosted machine was paused to make room for another space in this team. Your files are kept, and it starts again when someone writes in the chat and a hosted machine is free.",
+          "This space's hosted machine paused to make room for another space in this team. Your files are kept. The next message that needs a machine will wait for one to be free.",
           "info",
           8000,
           { id: "runtime-paused-reclaimed", forceVisible: true },
         );
       } else if (reason === "idle") {
-        // Viewers get this too, and cannot write: "someone", as above.
         showStatus(
-          "Hosted machine paused after inactivity. Your files and caches are kept, and it wakes when someone writes in the chat.",
+          "Hosted machine paused after inactivity. Your files and caches are kept. It wakes when someone sends a message that needs it.",
           "info",
           8000,
           { id: "runtime-paused-idle", forceVisible: true },

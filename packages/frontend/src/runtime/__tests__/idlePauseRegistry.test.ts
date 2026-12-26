@@ -50,11 +50,10 @@ describe("idlePauseRegistry manual stop hold", () => {
     expect(isManualStopHeld(null)).toBe(false);
   });
 
-  it("survives the composer wake that clears an idle pause", () => {
+  it("keeps a manual stop independent of the idle pause", () => {
     markIdlePaused("project-a");
     markManualStop("project-a");
 
-    // useComposerIntentWake calls this when someone types in the chat.
     clearIdlePaused("project-a");
 
     expect(isIdlePaused("project-a")).toBe(false);

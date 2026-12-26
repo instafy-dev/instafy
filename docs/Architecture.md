@@ -611,10 +611,10 @@ Runtimes can be provisioned with different runtime-agent container images (for e
   of its newest own launch; a tenant lease is never read.
 - A `/runtime/ensure` that names its runtime and no `runtimeFlavor` keeps the
   webdev image and the browser settings of the runtime's newest own launch in
-  the same way, with its own settings on top. The Studio sends such requests
-  for Start in Machines, when a person types and before it sends a message;
-  all three send the size chosen for the space, and a request that reuses a
-  live lease keeps that lease's size. If a runtime launched with the webdev
+  the same way, with its own settings on top. Studio requests the size chosen
+  for the space when someone presses Start in Machines or sends a message that
+  needs the machine. Editing a draft leaves a paused machine asleep. A request
+  that reuses a live lease keeps that lease's size. If a runtime launched with the webdev
   image is up or starting by then, the request gets that launch as it is.
 - Custom and self-hosted providers retain their explicit metadata. A
   self-hosted runtime is started outside Instafy, so no allocator reads its
