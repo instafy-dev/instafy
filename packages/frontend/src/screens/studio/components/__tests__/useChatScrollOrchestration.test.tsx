@@ -4,7 +4,8 @@ import { useLayoutEffect, useRef, type MutableRefObject } from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+import { BrowserRouter, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+import { useStudioNavigation } from "../../../../navigation/useStudioNavigation";
 import { persistWorkspaceTabsState } from "../../../../workspace/workspaceTabPersistence";
 import type { ChatMessage } from "../../types";
 import {
@@ -237,6 +238,7 @@ function AnchorHarness({
 function RouterHistoryHarness() {
   const location = useLocation();
   const navigate = useNavigate();
+  const open = useStudioNavigation();
   const conversationId = new URLSearchParams(location.search).get("conversationId")!;
   const historyVisit = resolveChatScrollHistoryVisit({
     location, userId: "router-user", projectId: "router-project", conversationsProjectKey: "router-project",
@@ -244,6 +246,7 @@ function RouterHistoryHarness() {
   });
   return <>
     <button onClick={() => navigate("/studio?projectId=router-project&conversationId=b&panel=chat")}>Visit B</button>
+    <button onClick={() => open({ kind: "drawer", workspaceTab: null })} data-testid="close-chats">Close Chats</button>
     <button onClick={() => navigate("/studio?projectId=router-project&conversationId=a&panel=chat", { state: { instafyResumeChat: true } })}>Resume A</button>
     <button onClick={() => navigate(-1)}>Back</button>
     <button onClick={() => navigate(1)}>Forward</button>
@@ -1176,6 +1179,23 @@ describe("useChatScrollController", () => {
     expect(node.scrollTop).toBe(455);
     await render(null);
     expect(node.scrollTop).toBe(927);
+  });
+
+  it("keeps the line in view when closing Chats creates a new history entry", async () => {
+    const { href } = window.location;
+    const state = window.history.state;
+    try {
+      window.history.replaceState(null, "", "/studio?projectId=router-project&conversationId=reading&workspaceTab=history");
+      await act(async () => root.render(<BrowserRouter><RouterHistoryHarness /></BrowserRouter>));
+      const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+      node.scrollTop = 470;
+      node.dispatchEvent(new Event("scroll"));
+      await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="close-chats"]')!.click());
+      expect(window.location.search).not.toContain("workspaceTab");
+      expect(node.scrollTop).toBe(470);
+    } finally {
+      window.history.replaceState(state, "", href);
+    }
   });
 
   it("resumes a selected tab while keeping each Back and Forward visit independent", async () => {
