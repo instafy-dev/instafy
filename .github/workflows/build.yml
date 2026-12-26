@@ -1931,8 +1931,16 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
 
+      - name: Identify Codex sources
+        if: runner.environment == 'github-hosted'
+        id: codex
+        env:
+          CI_CACHE_RUNNER: ${{ runner.environment }}
+        run: node scripts/ci-codex-cache.mjs key
+
       - name: Restore cargo cache without saving
         if: runner.environment == 'self-hosted' || github.ref != 'refs/heads/main'
+        id: readCargo
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -1940,10 +1948,11 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-agent-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
+          key: rust-ci-v3-${{ steps.codex.outputs.prefix }}${{ runner.os }}-${{ runner.arch }}-public-rust-test-agent-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
 
       - name: Restore cargo cache
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
+        id: mainCargo
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -1951,7 +1960,15 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .cargo-target
-          key: rust-ci-v3-${{ runner.os }}-${{ runner.arch }}-public-rust-test-agent-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
+          key: rust-ci-v3-${{ steps.codex.outputs.prefix }}${{ runner.os }}-${{ runner.arch }}-public-rust-test-agent-${{ hashFiles('packages/*/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
+
+      - name: Prepare cached Codex sources
+        if: runner.environment == 'github-hosted'
+        env:
+          CI_CACHE_RUNNER: ${{ runner.environment }}
+          CODEX_CACHE_PREFIX: ${{ steps.codex.outputs.prefix }}
+          EXACT_HIT: ${{ steps.readCargo.outputs.cache-hit == 'true' || steps.mainCargo.outputs.cache-hit == 'true' }}
+        run: node scripts/ci-codex-cache.mjs prepare
 
       - name: Build the Codex code-mode host
         # Code-mode-only models (gpt-6-luna, gpt-6-sol) run every tool in
@@ -2015,6 +2032,14 @@ jobs:
           wait "$proxy" || status=$?
           cat "$RUNNER_TEMP/agent-proxy.log"
           exit "$status"
+
+      - name: Record compiled Codex sources
+        if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
+        env:
+          CI_CACHE_RUNNER: ${{ runner.environment }}
+          CODEX_CACHE_PREFIX: ${{ steps.codex.outputs.prefix }}
+          EXACT_HIT: ${{ steps.readCargo.outputs.cache-hit == 'true' || steps.mainCargo.outputs.cache-hit == 'true' }}
+        run: node scripts/ci-codex-cache.mjs record
 
   rust-test-proxy:
     name: Rust test OpenAI proxy
