@@ -24,6 +24,7 @@ export type ChatSubmitOverride = {
   browserLaunchMode?: "new_page" | null;
   metadata?: Record<string, unknown> | null;
   runtimeOverride?: SubmitConversationRuntimeOverride | null;
+  clientMessageId?: string;
 };
 
 type BuildChatSubmitPlanOptions = {

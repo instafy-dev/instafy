@@ -37,6 +37,7 @@ import {
   type ConversationState,
   type ConversationsState,
   type CreateConversationOptions,
+  type ExpectedDraft,
   type RecoveredDraft,
 } from "./conversationState";
 import { normalizeCustomAgentHandle } from "../assistants/localBuiltInAssistantCatalog";
@@ -102,7 +103,7 @@ interface ConversationsContextValue {
   selectConversation: (conversationId: string) => void;
   closeConversation: (conversationId: string) => void;
   setConversationLifecycleStatus: (conversationId: string, status: ConversationLifecycleStatus) => void;
-  setConversationDraft: (conversationId: string, draft: string, editorState?: string | null, expected?: RecoveredDraft) => void;
+  setConversationDraft: (conversationId: string, draft: string, editorState?: string | null, expected?: ExpectedDraft) => void;
   setReviewDraft: (conversationId: string, reviewDraft?: import("./agentReview").AgentReview) => void;
   setNextDraft: (conversationId: string, nextDraft?: string) => void;
   setConversationAssistantEnabled: (conversationId: string, enabled: boolean) => void;
@@ -386,11 +387,24 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
     dispatch({ type: "SET_NEXT_DRAFT", id, nextDraft });
   }, []);
 
+  // A send can settle once its sender is in another space. The one they left
+  // waits in projectStatesRef, and its chat gives up or takes back the words there.
+  const updateLeftSpace = useCallback((id: string, ...actions: ConversationsAction[]): boolean => {
+    const holdsChat = (space: ConversationsState) => space.conversations.some(chat => chat.localId === id);
+    const left = holdsChat(latestStateRef.current) ? undefined : Object.values(projectStatesRef.current).find(holdsChat);
+    if (!left) return false;
+    const updated = projectStatesRef.current[left.projectKey] = actions.reduce(conversationsReducer, left);
+    if (currentUserId) saveConversationDrafts(currentUserId, updated);
+    return true;
+  }, [currentUserId]);
+
   const setConversationDraft = useCallback((
-    conversationId: string, draft: string, editorState: string | null = null, expected?: RecoveredDraft,
+    conversationId: string, draft: string, editorState: string | null = null, expected?: ExpectedDraft,
   ) => {
-    dispatch({ type: "SET_DRAFT", id: conversationId, draft, editorState, expected });
-  }, []);
+    const action = { type: "SET_DRAFT" as const, id: conversationId, draft, editorState, expected };
+    // Only a send that settled names what it expects to find.
+    if (!expected || !updateLeftSpace(conversationId, action)) dispatch(action);
+  }, [updateLeftSpace]);
 
   const setConversationAssistantEnabled = useCallback((conversationId: string, enabled: boolean) => {
     const conversation =
@@ -443,17 +457,6 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
   const replaceMessages = useCallback((conversationId: string, messages: ChatMessage[]) => {
     dispatch({ type: "REPLACE", id: conversationId, messages });
   }, []);
-
-  // A send can fail once its sender is in another space. The one they left
-  // waits in projectStatesRef, and its chat takes the words back there.
-  const updateLeftSpace = useCallback((id: string, ...actions: ConversationsAction[]): boolean => {
-    const holdsChat = (space: ConversationsState) => space.conversations.some(chat => chat.localId === id);
-    const left = holdsChat(latestStateRef.current) ? undefined : Object.values(projectStatesRef.current).find(holdsChat);
-    if (!left) return false;
-    const updated = projectStatesRef.current[left.projectKey] = actions.reduce(conversationsReducer, left);
-    if (currentUserId) saveConversationDrafts(currentUserId, updated);
-    return true;
-  }, [currentUserId]);
 
   const recoverDraft = useCallback((id: string, recover: RecoveredDraft) => {
     const action = { type: "RECOVER_DRAFT" as const, id, recover };

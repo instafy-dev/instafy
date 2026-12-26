@@ -13,7 +13,16 @@ export type QueuedChatSendItem = {
   browserLaunchMode: "new_page" | null;
   metadata?: Record<string, unknown> | null;
   runtimeOverride?: SubmitConversationRuntimeOverride | null;
+  /** What it goes out under once its words were edited. Until then, its own `id`. */
+  clientMessageId?: string;
 };
+
+/** The client message id a queued message goes out under, the same for each try. */
+export const queuedItemSentAs = (item: QueuedChatSendItem): string => item.clientMessageId ?? item.id;
+
+/** What still waits once a message is out. Words edited since it left go out under an id of their own, so they stay. */
+export const withoutQueuedItemSentAs = (sentAs: string, items: QueuedChatSendItem[]): QueuedChatSendItem[] =>
+  items.filter((item) => queuedItemSentAs(item) !== sentAs);
 
 export type EditingQueuedChatItem = {
   item: QueuedChatSendItem;
@@ -50,8 +59,23 @@ export function restoreEditedQueueItem(
   return remaining;
 }
 
-export function createChatSendQueueKey(projectId: string, conversationId: string): string {
-  return `${CHAT_SEND_QUEUE_STORAGE_PREFIX}:${projectId}:${conversationId}`;
+/**
+ * The places one person's queue in one chat can be in, the one to write to
+ * first. They name the person, so whoever signs in next on this device never
+ * sends it.
+ * - By the chat's id on the server. A chat made here can have another local id
+ *   after a restart. (What waits in a chat the server has lost is not shown
+ *   again.)
+ * - By its local id, from before it was on the server. Marked as local, since a
+ *   link opened too early leaves an empty chat with the linked chat's id.
+ * - Where older versions kept it. That names no person: whoever opens the chat
+ *   first gets it.
+ */
+export function chatSendQueueKeys(
+  projectId: string, localId: string, controllerId: string | null, userId: string,
+): string[] {
+  const place = (...of: string[]) => [CHAT_SEND_QUEUE_STORAGE_PREFIX, projectId, ...of].join(":");
+  return [...(controllerId ? [place(controllerId, userId)] : []), place("local", localId, userId), place(localId)];
 }
 
 export function readChatSendQueue(key: string): QueuedChatSendItem[] {
@@ -143,6 +167,7 @@ export function readChatSendQueue(key: string): QueuedChatSendItem[] {
           browserLaunchMode,
           metadata,
           ...(runtimeOverride ? { runtimeOverride } : {}),
+          ...(typeof record.clientMessageId === "string" ? { clientMessageId: record.clientMessageId } : {}),
         };
       })
       .filter((entry): entry is QueuedChatSendItem => Boolean(entry));
@@ -151,17 +176,19 @@ export function readChatSendQueue(key: string): QueuedChatSendItem[] {
   }
 }
 
-export function writeChatSendQueue(key: string, items: QueuedChatSendItem[]) {
+/** Whether storage took it. */
+export function writeChatSendQueue(key: string, items: QueuedChatSendItem[]): boolean {
   if (typeof window === "undefined") {
-    return;
+    return false;
   }
   try {
     if (items.length === 0) {
       window.localStorage.removeItem(key);
-      return;
+    } else {
+      window.localStorage.setItem(key, JSON.stringify(items));
     }
-    window.localStorage.setItem(key, JSON.stringify(items));
+    return true;
   } catch {
-    // ignore storage failures
+    return false;
   }
 }

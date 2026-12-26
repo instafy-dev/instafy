@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useChatInvitePromptHandlers } from "../useChatInvitePromptHandlers";
+import { queuedMentionComposer, QUEUED_MENTION_USER_ID } from "./fixtures/queuedMentionComposer";
 
 type Handlers = ReturnType<typeof useChatInvitePromptHandlers>;
 
@@ -31,24 +32,31 @@ describe("useChatInvitePromptHandlers", () => {
     return null;
   }
 
-  it("keeps the original artifact reference when confirming a teammate invitation", async () => {
-    const performSubmit = vi.fn().mockResolvedValue(true);
+  it.each([
+    ["handleInvitePromptInviteAndSend", true], ["handleInvitePromptSendWithout", true], ["handleInvitePromptInviteAndSend", false],
+  ] as const)("keeps the original artifact reference and the message's own ID through %s, and says when it is out (%s)", async (answer, sent) => {
+    const performSubmit = vi.fn().mockResolvedValue(sent);
+    const onWaitingMessageSent = vi.fn();
+    const mention = queuedMentionComposer(" look");
     const workspaceMetadata = {
       artifactContext: { kind: "model", path: "cube.glb" },
       artifactAwareness: { mode: "auto", open: [{ kind: "file", path: "brief.md" }] },
     };
     await act(async () => root.render(
-      <Harness addConversationParticipant={vi.fn().mockResolvedValue([])} performSubmit={performSubmit} showStatus={vi.fn()} />,
+      <Harness addConversationParticipant={vi.fn().mockResolvedValue([])} performSubmit={performSubmit} onWaitingMessageSent={onWaitingMessageSent} showStatus={vi.fn()} />,
     ));
     await act(async () => {
       handlers!.openInvitePrompt({
-        conversationId: "local-1", controllerId: "conversation-1", editorState: null, message: "Show this to @sam",
-        missingUsers: [{ userId: "user-2", handle: "sam", displayName: "Sam" }], imageFiles: [], browserPageTarget: null,
+        conversationId: "local-1", controllerId: "conversation-1", clientMessageId: "waited-1",
+        editorState: mention.editorState, message: mention.message,
+        missingUsers: [{ userId: QUEUED_MENTION_USER_ID, handle: "sam", displayName: "Sam" }], imageFiles: [], browserPageTarget: null,
         browserLaunchMode: null, expectedLaneIdle: false, workspaceMetadata,
       });
     });
-    await act(async () => { await handlers!.handleInvitePromptInviteAndSend(); });
-    expect(performSubmit).toHaveBeenCalledWith(expect.objectContaining({ metadata: workspaceMetadata }));
+    await act(async () => { await handlers![answer](); });
+    expect(performSubmit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ metadata: workspaceMetadata, clientMessageId: "waited-1" }));
+    expect(onWaitingMessageSent.mock.calls).toEqual(sent ? [["waited-1"]] : []);
   });
 
   it("sends a message aimed at a browser page in the person's own words", async () => {
@@ -58,6 +66,7 @@ describe("useChatInvitePromptHandlers", () => {
         <Harness
           addConversationParticipant={vi.fn().mockResolvedValue([])}
           performSubmit={performSubmit}
+          onWaitingMessageSent={vi.fn()}
           showStatus={vi.fn()}
         />,
       );

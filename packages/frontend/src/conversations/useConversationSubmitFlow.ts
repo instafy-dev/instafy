@@ -623,7 +623,7 @@ export function useConversationSubmitFlow({
       // Every turn saves, so prompts no longer carry an auto-save choice;
       // the stored choice from the removed setting is dropped here.
       forgetRetiredGitAutoSyncPreference();
-      const clientMessageId = generateUUID();
+      const clientMessageId = options?.clientMessageId ?? generateUUID();
       let promptMetadata: Record<string, unknown> | null = {
         ...submittedMetadata,
         client: buildConversationClientMetadata(chatClientSessionId, currentUserId),

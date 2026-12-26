@@ -197,12 +197,12 @@ import { RunTraceRerunNotice } from "./PlanRerunNotice";
 import { useConversationPreviewThreads } from "./useConversationPreviewThreads";
 import { buildHumanLabelByUserId } from "./chatHumanLabels";
 import {
-  createChatSendQueueKey,
-  readChatSendQueue,
+  chatSendQueueKeys,
   type EditingQueuedChatItem,
   type QueuedChatSendItem,
-  writeChatSendQueue,
+  withoutQueuedItemSentAs,
 } from "./chatSendQueueStorage";
+import { useChatLocalSendQueue } from "./useChatLocalSendQueue";
 import {
   shouldAssistantMessagesShareVisualGroup,
 } from "./assistantMessageGrouping";
@@ -1049,13 +1049,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     hasMoreHistory,
     smallViewport: compactBrowserViewport,
   });
-  const chatSendQueueKey = useMemo(() => {
-    if (!activeProjectId || !activeConversationId) {
+  const localQueueKeys = useMemo(() => {
+    if (!activeProjectId || !activeConversationId || !currentUserId) {
       return null;
     }
-    return createChatSendQueueKey(activeProjectId, activeConversationId);
-  }, [activeConversationId, activeProjectId]);
-  const [chatSendQueue, setChatSendQueue] = useState<QueuedChatSendItem[]>([]);
+    return chatSendQueueKeys(activeProjectId, activeConversationId, activeConversationControllerId, currentUserId);
+  }, [activeConversationControllerId, activeConversationId, activeProjectId, currentUserId]);
+  const [chatSendQueue, setChatSendQueue] = useChatLocalSendQueue(localQueueKeys, recentMessages);
   const [chatSendQueueExpanded, setChatSendQueueExpanded] = useState(false);
   const [editingQueuedItem, setEditingQueuedItem] = useState<EditingQueuedChatItem | null>(null);
   const runtimeRecoveryInFlightRef = useRef<Promise<boolean> | null>(null);
@@ -1066,22 +1066,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const autoRevealHistoryConversationRef = useRef<string | null>(null);
   const autoRevealHistoryAttemptRef = useRef(0);
   useEffect(() => {
-    if (!chatSendQueueKey) {
-      setChatSendQueue([]);
-      setEditingQueuedItem(null);
-      setChatSendQueueExpanded(false);
-      return;
-    }
-    setChatSendQueue(readChatSendQueue(chatSendQueueKey));
     setEditingQueuedItem(null);
     setChatSendQueueExpanded(false);
-  }, [chatSendQueueKey]);
-  useEffect(() => {
-    if (!chatSendQueueKey) {
-      return;
-    }
-    writeChatSendQueue(chatSendQueueKey, chatSendQueue);
-  }, [chatSendQueue, chatSendQueueKey]);
+  }, [activeConversationId, activeProjectId]);
   const {
     dispatchServerSendQueueEntryNow,
     enqueueServerSendQueueItem,
@@ -2845,13 +2832,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             metadata,
           }
         : baseOverride;
-    const nextOptions =
-      metadata !== undefined
-        ? {
-            ...options,
-            metadata,
-          }
-        : options;
+    // One that waits behind a busy agent resolves false too, but its words are in the queue.
+    let queued = false;
+    const nextOptions = {
+      ...options,
+      ...(metadata !== undefined ? { metadata } : {}),
+      onQueued: () => { queued = true; options?.onQueued?.(); },
+    };
     // Only the explicit Send action can spend this choice. Keep it out of
     // programmatic requests, drafts and restored or edited queue entries.
     const picker = !nextOverride && !metadata && options?.intent === "send" && !automatic
@@ -2864,19 +2851,21 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         : picker?.choice ? { ...nextOptions, partnerChoice: picker.choice } : nextOptions,
     );
     if (submitted && picker?.choice && picker.choice === partnerPickerRef.current?.choice) picker.choose("");
-    if (submitted && !automatic && !readRunFailureRetryOf({ metadata: explicitMetadata ?? null }) &&
+    if ((submitted || queued) && !automatic && !readRunFailureRetryOf({ metadata: explicitMetadata ?? null }) &&
         pendingReplyContextRef.current === pendingReplyContext) {
       pendingReplyContextRef.current = null;
     }
     if (
       !submitted &&
+      !queued &&
       !automatic &&
       pendingReplyContext &&
       pendingReplyContextRef.current === null &&
-      shouldAttachPendingReplyContext(pendingReplyContext, latestInputValueRef.current ?? "")
+      shouldAttachPendingReplyContext(pendingReplyContext, candidateMessage)
     ) {
       // Clearing the composer for the send dropped the reply context; a send
-      // that failed put the quoted draft back, so it answers the same message.
+      // that failed put the quoted draft back, here or in a chat left since,
+      // so it answers the same message.
       pendingReplyContextRef.current = pendingReplyContext;
     }
     if (
@@ -4996,6 +4985,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     reviewDraft: activeConversation?.reviewDraft,
     inputValue,
     clearInputEditor,
+    clearDraft: (id, draft) => setConversationDraft(id, "", null, { draft }),
+    recoverDraft,
     clearAcceptedImageDraft: (id, draft, draftEditorState) =>
       setConversationDraft(id, "", null, { draft, draftEditorState }),
     markImageAttachmentsSending,
@@ -5021,6 +5012,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   } = useChatInvitePromptHandlers({
     addConversationParticipant: addControllerConversationParticipant,
     performSubmit,
+    onWaitingMessageSent: (sentAs) => setChatSendQueue((items) => withoutQueuedItemSentAs(sentAs, items)),
     showStatus,
   });
 
@@ -5122,7 +5114,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       setChatSendQueue((previous) => [...previous, nextItem]);
       setChatSendQueueExpanded(false);
     },
-    [activeConversationId],
+    [activeConversationId, setChatSendQueue],
   );
 
   const removeChatSendQueueItem = useCallback(
@@ -5133,7 +5125,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       }
       setChatSendQueue((previous) => previous.filter((item) => item.id !== id));
     },
-    [removeServerSendQueueEntry, serverSendQueueItems],
+    [removeServerSendQueueEntry, serverSendQueueItems, setChatSendQueue],
   );
 
   const reorderChatSendQueueItem = useCallback(
@@ -5169,7 +5161,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         desiredOrder.filter((item) => !isServerQueuedChatSendItem(item)),
       );
     },
-    [combinedChatSendQueue, reorderServerSendQueueEntry, showStatus],
+    [combinedChatSendQueue, reorderServerSendQueueEntry, setChatSendQueue, showStatus],
   );
 
   const targetsOverlapActiveRuns = useCallback(
@@ -6466,6 +6458,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   } = useChatSendQueueActions({
     activeConversationControllerId: activeConversationEntry?.controllerId ?? null,
     activeConversationId,
+    chatHistoryLoading: isInitialRecentHistoryLoading,
     chatSendQueue,
     dispatchServerSendQueueEntryNow,
     editingQueuedItem,

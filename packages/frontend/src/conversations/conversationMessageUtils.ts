@@ -1146,8 +1146,11 @@ export function mergeAndSortMessages(messages: ChatMessage[]): ChatMessage[] {
 
     const existingIndexByClientMessageId = indexes.clientId.first(keys.clientId);
     if (existingIndexByClientMessageId !== undefined) {
+      const existing = entries[existingIndexByClientMessageId]!.message;
+      // Sent again, a message the server has already stays the one it has, in its place.
+      const sentAgain = isUuid(existing.id) && !isUuid(message.id);
       store(
-        mergeDuplicateMessage(entries[existingIndexByClientMessageId]!.message, message),
+        sentAgain ? mergeDuplicateMessage(message, existing) : mergeDuplicateMessage(existing, message),
         existingIndexByClientMessageId,
       );
       return;

@@ -205,6 +205,14 @@ describe("chat attachments through the real submit flow", () => {
     expect(window.localStorage.getItem("instafy.git.autoSyncAfterApply")).toBeNull();
   });
 
+  it("sends a message that waited on this device under its own id at each try", async () => {
+    await render(createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID }));
+    const attempt = () => act(() => flow.handleSubmit("conversation-local", "Pack the tent", sendOptions({ clientMessageId: "waited-1" })));
+    await attempt();
+    await attempt();
+    expect(mocks.sendMessage.mock.calls.map(([sent]) => sent.metadata.clientMessageId)).toEqual(["waited-1", "waited-1"]);
+  });
+
   it("uploads into an existing chat's folder without creating another chat", async () => {
     await render(createInitialConversation({ localId: "conversation-local", controllerId: EXISTING_ID }));
     await act(async () => {

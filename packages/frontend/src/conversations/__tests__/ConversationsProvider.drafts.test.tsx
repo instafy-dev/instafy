@@ -104,6 +104,20 @@ it.each([
   expect(current.conversations.find(c => c.localId === chat)).toMatchObject({ draft: "Lunch at noon?", messages: [] });
 });
 
+it("takes a sent message out of the box in a space that was left, unless other words are there", async () => {
+  await render(); await draft("Lunch at noon?");
+  const chat = current.activeConversationId!;
+  const inSpace = async (id: string) => { session.projectId = id; await render(); };
+  await inSpace("bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+  await act(async () => current.setConversationDraft(chat, "", null, { draft: "Something else" }));
+  await inSpace("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+  expect(current.conversations.find(c => c.localId === chat)?.draft).toBe("Lunch at noon?");
+  await inSpace("bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+  await act(async () => current.setConversationDraft(chat, "", null, { draft: "Lunch at noon?" }));
+  await inSpace("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+  expect(current.conversations.find(c => c.localId === chat)?.draft).toBe("");
+});
+
 it("keeps words that came back to a space that was left through a reload", async () => {
   await render();
   const chat = current.activeConversationId!;

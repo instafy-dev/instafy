@@ -41,6 +41,11 @@ export interface SubmitConversationOptions {
   runtimeOverride?: SubmitConversationRuntimeOverride | null;
   expectedLaneIdle?: boolean;
   /**
+   * The message's own id, for one that may be sent more than once. The
+   * controller stores a message once per id. Defaults to a new one.
+   */
+  clientMessageId?: string;
+  /**
    * Opt-in UI transactions must reject unless the controller started a run
    * for the prompt or put it in the conversation's send queue.
    */

@@ -1,7 +1,8 @@
 import { Capacitor } from "@capacitor/core";
-import { useCallback, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { ReviewRefused, type AgentReview } from "../../../conversations/agentReview";
 import { isTurnEngineSendRefusedError } from "../../../conversations/turnEngineSendRefusal";
+import type { RecoveredDraft } from "../../../conversations/conversationState";
 import type { SubmitConversationOptions } from "../../../conversations/useConversation";
 import { isChatAttachmentUploadError } from "../../../lib/chatAttachments";
 
@@ -28,6 +29,7 @@ export type ChatSubmitDispatchPayload = {
   /** Preflight already cleared and focused the editor. Even identical text is now a new draft. */
   composerReleased?: boolean;
   expectedLaneIdle?: boolean;
+  clientMessageId?: string;
   /**
    * Sent by the app on the person's behalf (an automatic retry): the composer,
    * its staged attachments, focus and the scroll position are left as they are.
@@ -45,6 +47,13 @@ type UseChatSubmitDispatchOptions = {
   reviewDraft?: AgentReview;
   inputValue?: string;
   clearInputEditor?: () => void;
+  /**
+   * For a chat that is no longer open in this panel: empties its saved draft
+   * while that still says `text`, or gives words back beside any newer ones.
+   * Required, so a caller that stops passing them fails to compile.
+   */
+  clearDraft: (id: string, text: string) => void;
+  recoverDraft: (id: string, recover: RecoveredDraft) => void;
   /** Compare against the originating draft even if the person left this tab. */
   clearAcceptedImageDraft?: (id: string, text: string, editorState: string | null) => void;
   /**
@@ -75,6 +84,8 @@ export function useChatSubmitDispatch({
   reviewDraft,
   inputValue,
   clearInputEditor,
+  clearDraft,
+  recoverDraft,
   clearAcceptedImageDraft,
   markImageAttachmentsSending,
   removeSentImageAttachments,
@@ -93,6 +104,13 @@ export function useChatSubmitDispatch({
   // attachment upload started in.
   const activeConversationIdRef = useRef(activeConversationId);
   activeConversationIdRef.current = activeConversationId;
+  const closedRef = useRef(false);
+  useEffect(() => {
+    closedRef.current = false;
+    return () => { closedRef.current = true; };
+  }, []);
+  // If not, it may be open again by now in a panel of its own, with newer words.
+  const isOpenHere = useCallback((id: string) => !closedRef.current && activeConversationIdRef.current === id, []);
   // A refusal belongs only to that version of this person's draft. Even a
   // switch away and back to the same words invalidates a late response.
   const reviewText = reviewDraft ? inputValue : undefined;
@@ -107,8 +125,8 @@ export function useChatSubmitDispatch({
   // A recoverable composer send keeps its images staged until acceptance.
   const restoreUnsentDraft = useCallback(
     (conversationId: string, draft: string, editorState: string | null) => {
-      if (activeConversationIdRef.current !== conversationId) {
-        onInputChange(conversationId, draft, editorState);
+      if (!isOpenHere(conversationId)) {
+        recoverDraft(conversationId, { draft, draftEditorState: editorState });
         return;
       }
       const current = latestInputValueRef.current ?? "";
@@ -119,12 +137,13 @@ export function useChatSubmitDispatch({
       latestInputValueRef.current = restored;
       onInputChange(conversationId, restored, current.trim() ? null : editorState);
     },
-    [latestInputValueRef, onInputChange],
+    [isOpenHere, latestInputValueRef, onInputChange, recoverDraft],
   );
 
   const clearComposerIfUnchanged = useCallback(
     (conversationId: string, expectedDraft: string) => {
-      if (activeConversationIdRef.current !== conversationId) {
+      if (!isOpenHere(conversationId)) {
+        clearDraft(conversationId, expectedDraft);
         return;
       }
       const current = latestInputValueRef.current ?? "";
@@ -135,7 +154,7 @@ export function useChatSubmitDispatch({
       onInputChange(conversationId, "", null);
       clearInputEditor?.();
     },
-    [clearInputEditor, latestInputValueRef, onInputChange],
+    [clearDraft, clearInputEditor, isOpenHere, latestInputValueRef, onInputChange],
   );
 
   const clearComposerAfterQueue = useCallback(
@@ -202,6 +221,7 @@ export function useChatSubmitDispatch({
             metadata: payload.metadata ?? null,
             runtimeOverride: payload.runtimeOverride ?? null,
             expectedLaneIdle: payload.expectedLaneIdle,
+            clientMessageId: payload.clientMessageId,
           });
           if (failed) return false;
         } catch (error) {

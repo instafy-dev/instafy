@@ -69,6 +69,16 @@ describe("REMOVE_UNSENT_MESSAGE", () => {
     expect(conversationsReducer(state, clear)).toBe(state);
   });
 
+  it("clears a sent message from its own chat's box by its words, never newer ones", () => {
+    const state = stateWith([]);
+    state.activeId = "other";
+    Object.assign(state.conversations[0], { draft: "Size ", draftEditorState: "rich" });
+    const clear = { type: "SET_DRAFT", id: "chat", draft: "", editorState: null, expected: { draft: "Size" } } as const;
+    expect(conversationsReducer(state, clear).conversations[0]).toMatchObject({ draft: "", draftEditorState: null });
+    Object.assign(state.conversations[0], { draft: "Another question" });
+    expect(conversationsReducer(state, clear)).toBe(state);
+  });
+
   it("restores the draft to its own chat without changing a newer message", () => {
     const state = stateWith([UNSENT]);
     const recover = { draft: UNSENT.content, draftEditorState: "editor" };

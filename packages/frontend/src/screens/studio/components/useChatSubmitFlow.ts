@@ -451,8 +451,8 @@ export function useChatSubmitFlow({
   const inFlight = useRef<Submission | null>(null);
   const recoveryScope = useRef(0);
   useLayoutEffect(() => () => { recoveryScope.current += 1; }, [activeProjectId, currentUserId]);
-  const latest = useRef({ currentUserId, activeConversationId });
-  latest.current = { currentUserId, activeConversationId };
+  const latestUserId = useRef(currentUserId);
+  latestUserId.current = currentUserId;
   const [pendingSubmission, setPendingSubmission] = useState<{
     sendingIn?: string | null;
     /** What is said over the box while an agent works. The chat itself says that an idle chat's message is on its way. */
@@ -685,7 +685,7 @@ export function useChatSubmitFlow({
     // Words that come back go to the chat they left, by its ID, wherever the
     // person is by then. Never to another account.
     const restore = () => {
-      if (!composerReleased || !activeConversationId || latest.current.currentUserId !== currentUserId) return false;
+      if (!composerReleased || !activeConversationId || latestUserId.current !== currentUserId) return false;
       recoverDraft?.(activeConversationId, { draft: messageToSend, draftEditorState: submittedEditorState });
       return true;
     };
@@ -1016,12 +1016,6 @@ export function useChatSubmitFlow({
     };
 
     const queueCurrentMessage = (editorState: string | null) => {
-      // This queue is of the open chat. From anywhere else the words go back to their own.
-      if (composerReleased && (scopeAtSend !== recoveryScope.current ||
-          latest.current.activeConversationId !== activeConversationId)) {
-        restore();
-        return;
-      }
       enqueueChatSendQueueItem({
         message: messageToSend,
         editorState,
@@ -1180,6 +1174,7 @@ export function useChatSubmitFlow({
       listConversationParticipants: listConversationParticipants,
       message: messageToSend,
       expectedLaneIdle,
+      clientMessageId: override?.clientMessageId,
     });
     if (invitePromptRequest) {
       if (review) {
@@ -1230,6 +1225,7 @@ export function useChatSubmitFlow({
         ? { targetAgentHandles: effectiveTargetAgentHandles } : {}),
       runtimeOverride: submitRuntimeOverride,
       expectedLaneIdle,
+      clientMessageId: override?.clientMessageId,
       automatic,
       ...(retry ? { preserveComposer: true } : {}),
       ...(followingAtSend && !shouldAutoScrollRef.current ? { preserveReadingPosition: true } : {}),

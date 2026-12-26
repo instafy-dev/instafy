@@ -10,9 +10,12 @@ import {
 import type { StatusIntent } from "../../../status/useStatus";
 import { withoutChoiceAnswer } from "../../../conversations/choiceAnswer";
 import { withUserMentionMetadata } from "../../../conversations/userMentions";
+import { generateUUID } from "../../../utils/uuid";
 import { queuedComposerDispatchMessage, queuedComposerEditorStateMatches } from "./chatSendQueueComposer";
 import type { ChatSubmitOverride } from "./chatSubmitPlanning";
-import { restoreEditedQueueItem, type EditingQueuedChatItem, type QueuedChatSendItem } from "./chatSendQueueStorage";
+import {
+  queuedItemSentAs, restoreEditedQueueItem, withoutQueuedItemSentAs, type EditingQueuedChatItem, type QueuedChatSendItem,
+} from "./chatSendQueueStorage";
 import { resolveComposerDraftReplaceBlock } from "./messageStashLifecycle";
 import {
   isServerQueuedChatSendItem,
@@ -50,6 +53,8 @@ type ShowStatus = (message: string, intent?: StatusIntent, durationMs?: number) 
 type UseChatSendQueueActionsOptions = {
   activeConversationControllerId: string | null;
   activeConversationId: string | null;
+  /** The chat's messages from the controller are not here yet. */
+  chatHistoryLoading: boolean;
   chatSendQueue: QueuedChatSendItem[];
   dispatchServerSendQueueEntryNow: (entryId: string) => Promise<boolean>;
   editingQueuedItem: EditingQueuedChatItem | null;
@@ -86,6 +91,7 @@ type UseChatSendQueueActionsOptions = {
 export function useChatSendQueueActions({
   activeConversationControllerId,
   activeConversationId,
+  chatHistoryLoading,
   chatSendQueue,
   dispatchServerSendQueueEntryNow,
   editingQueuedItem,
@@ -211,11 +217,12 @@ export function useChatSendQueueActions({
             browserLaunchMode: item.browserLaunchMode,
             metadata: item.metadata ?? null,
             runtimeOverride: item.runtimeOverride ?? null,
+            clientMessageId: queuedItemSentAs(item),
           },
           { allowWhileBusy: true },
         );
         if (ok) {
-          setChatSendQueue((previous) => previous.filter((entry) => entry.id !== queuedId));
+          setChatSendQueue((previous) => withoutQueuedItemSentAs(queuedItemSentAs(item), previous));
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -390,6 +397,10 @@ export function useChatSendQueueActions({
       browserPageTarget: editingQueuedItem.item.browserPageTarget,
       browserLaunchMode: editingQueuedItem.item.browserLaunchMode,
       metadata,
+      // Other words are another message, which the controller would refuse
+      // under the id of one it may have already.
+      clientMessageId: trimmed === editingQueuedItem.item.message.trim()
+        ? editingQueuedItem.item.clientMessageId : generateUUID(),
       ...(editingQueuedItem.item.runtimeOverride
         ? { runtimeOverride: editingQueuedItem.item.runtimeOverride }
         : {}),
@@ -458,6 +469,8 @@ export function useChatSendQueueActions({
           browserLaunchMode: editingQueuedItem.item.browserLaunchMode,
           metadata,
           runtimeOverride: editingQueuedItem.item.runtimeOverride ?? null,
+          clientMessageId: trimmed === editingQueuedItem.item.message.trim()
+            ? queuedItemSentAs(editingQueuedItem.item) : undefined,
         },
         { allowWhileBusy: true },
       );
@@ -494,7 +507,8 @@ export function useChatSendQueueActions({
     if (chatSendQueueDrainRef.current || queuedEditMutationRef.current || queueEditPending || editingQueuedItem || !activeConversationId) {
       return;
     }
-    if (!serverQueueHydrated || serverSendQueueItems.length > 0) {
+    // The server may have the message already, in its queue or in the chat.
+    if (!serverQueueHydrated || serverSendQueueItems.length > 0 || chatHistoryLoading) {
       return;
     }
     if (invitePromptOpen || sendingAttachment) {
@@ -526,11 +540,12 @@ export function useChatSendQueueActions({
             browserLaunchMode: next.browserLaunchMode,
             metadata: { ...(next.metadata ?? {}), input: null },
             runtimeOverride: next.runtimeOverride ?? null,
+            clientMessageId: queuedItemSentAs(next),
           },
           { allowWhileBusy: true },
         );
         if (ok) {
-          setChatSendQueue((previous) => previous.filter((item) => item.id !== next.id));
+          setChatSendQueue((previous) => withoutQueuedItemSentAs(queuedItemSentAs(next), previous));
         }
       } finally {
         chatSendQueueDrainRef.current = false;
@@ -538,6 +553,7 @@ export function useChatSendQueueActions({
     })();
   }, [
     activeConversationId,
+    chatHistoryLoading,
     chatSendQueue,
     editingQueuedItem,
     hostedRuntimeEnsuring,
