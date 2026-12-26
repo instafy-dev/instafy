@@ -5022,6 +5022,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     openInvitePrompt,
   } = useChatInvitePromptHandlers({
     addConversationParticipant: addControllerConversationParticipant,
+    setConversationDraft,
     performSubmit,
     onWaitingMessageSent: (sentAs) => setChatSendQueue((items) => withoutQueuedItemSentAs(sentAs, items)),
     showStatus,

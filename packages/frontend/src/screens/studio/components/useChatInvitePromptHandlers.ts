@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import type { RecoveredDraft } from "../../../conversations/conversationState";
 import { replaceUserMentionsWithPlainText, type UserMentionToken } from "../../../conversations/userMentions";
 import type { ControllerConversationParticipant } from "../../../services/runtimeController/conversations";
 import type { StatusIntent } from "../../../status/useStatus";
@@ -10,6 +11,7 @@ export type PendingConversationInvitePrompt = {
   conversationId: string | null;
   controllerId: string;
   message: string;
+  composerDraft?: string;
   editorState: string | null;
   missingUsers: UserMentionToken[];
   imageFiles: File[];
@@ -35,6 +37,7 @@ type UseChatInvitePromptHandlersOptions = {
     role: "member";
     accessToken: null;
   }) => Promise<ControllerConversationParticipant[] | null>;
+  setConversationDraft: (id: string, text: string, editor: string | null, expected: RecoveredDraft) => void;
   performSubmit: (payload: ChatSubmitDispatchPayload) => Promise<boolean>;
   /** A message that waited to go out is out, under this client message id. */
   onWaitingMessageSent: (clientMessageId: string) => void;
@@ -47,6 +50,7 @@ function resolveInvitePromptDispatchMessage(prompt: PendingConversationInvitePro
 
 export function useChatInvitePromptHandlers({
   addConversationParticipant,
+  setConversationDraft,
   performSubmit,
   onWaitingMessageSent,
   showStatus,
@@ -59,11 +63,22 @@ export function useChatInvitePromptHandlers({
     setInvitePromptBusy(false);
   }, []);
 
-  const send = useCallback(async (prompt: PendingConversationInvitePrompt, message: string, editorState: string | null) => {
-    const { onNotSent } = prompt;
+  const send = useCallback(async (prompt: PendingConversationInvitePrompt, words: string, editorState: string | null) => {
+    const { composerDraft, onNotSent } = prompt;
+    const message = words.trim();
+    const fromComposer = composerDraft !== undefined;
+    const release = prompt.imageFiles.length === 0 && !!prompt.conversationId;
+    if (fromComposer && prompt.conversationId && (release || editorState !== prompt.editorState)) {
+      // Keep the chosen words with staged images until accepted. Text alone
+      // can leave now. In either case leave a newer edit untouched.
+      setConversationDraft(prompt.conversationId, release ? "" : words, release ? null : editorState, {
+        draft: composerDraft, draftEditorState: prompt.editorState,
+      });
+    }
     const sent = await performSubmit({
       message: resolveInvitePromptDispatchMessage(prompt, message),
-      composerMessage: onNotSent ? message : prompt.message,
+      composerMessage: fromComposer ? words : onNotSent ? message : prompt.message,
+      ...(fromComposer ? { recoverDraft: true, composerReleased: release } : {}),
       editorState,
       imageFiles: prompt.imageFiles,
       metadata: prompt.workspaceMetadata,
@@ -77,7 +92,7 @@ export function useChatInvitePromptHandlers({
     if (!sent) return;
     if (prompt.clientMessageId) onWaitingMessageSent(prompt.clientMessageId);
     prompt.onInviteSent?.();
-  }, [onWaitingMessageSent, performSubmit]);
+  }, [onWaitingMessageSent, performSubmit, setConversationDraft]);
 
   const handleInvitePromptSendWithout = useCallback(async () => {
     if (!invitePrompt) {
@@ -87,14 +102,13 @@ export function useChatInvitePromptHandlers({
     const transformed = replaceUserMentionsWithPlainText(invitePrompt.editorState, {
       includeUserIds: includeIds,
     });
-    const message = transformed.text.trim();
-    if (!message) {
+    if (!transformed.text.trim()) {
       showStatus("Message can't be empty.", "error", 3000);
       handleInvitePromptClose();
       return;
     }
     handleInvitePromptClose();
-    await send(invitePrompt, message, transformed.editorState);
+    await send(invitePrompt, transformed.text, transformed.editorState);
   }, [handleInvitePromptClose, invitePrompt, send, showStatus]);
 
   const handleInvitePromptInviteAndSend = useCallback(async () => {
@@ -118,8 +132,8 @@ export function useChatInvitePromptHandlers({
         showStatus("Couldn't add everyone to this chat. Try again.", "error", 4000);
         return;
       }
-      const message = invitePrompt.message.trim();
-      if (!message) {
+      const message = invitePrompt.composerDraft ?? invitePrompt.message;
+      if (!message.trim()) {
         handleInvitePromptClose();
         return;
       }
