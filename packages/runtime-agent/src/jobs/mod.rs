@@ -13997,13 +13997,15 @@ async fn collect_workspace_change_receipts(
         && let Some(before) = before
         && let Some(mut after) = collect_git_status_porcelain(workspace_dir).await
     {
-        // An install can crowd out every authored change with files the
-        // checkpoint already excludes. Skip only new, untracked dependencies
-        // before building descriptors. Keep edits to existing files.
+        // An install can crowd out authored changes with files the checkpoint
+        // excludes. A reinstall also rewrites unchanged dependencies. Keep
+        // existing files unless two full fingerprints agree on their contents.
         after.retain(|path, entry| {
             entry.code != "??"
-                || before.contains_key(path)
                 || !(path.starts_with("node_modules/") || path.contains("/node_modules/"))
+                || before
+                    .get(path)
+                    .is_some_and(|prior| !entry.same_dependency_contents(prior))
         });
         *files = status_change_receipts(
             workspace_dir,
@@ -36206,6 +36208,79 @@ pub(crate) mod tests {
                 (file.workspace_path.as_str(), kind)
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn reinstalling_identical_dependencies_does_not_repeat_their_receipts() {
+        let lock = ".agents/skills/viewer/package-lock.json";
+        let workspace = own_repository(&[
+            (lock, "{}\n"),
+            (
+                ".agents/skills/viewer/node_modules/pinned/index.js",
+                "old\n",
+            ),
+        ]);
+        let ws = workspace.path();
+        let skill = ws.join(".agents/skills/viewer");
+        let installed = skill.join("node_modules/installed");
+        let notes = skill.join("node_modules/pinned/notes.txt");
+        let write_at = |path: &Path, text: &str, seconds| {
+            fs::write(path, text).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds))
+                .unwrap();
+        };
+        let install = |seconds| {
+            fs::create_dir_all(&installed).unwrap();
+            for i in 0..1_001 {
+                write_at(&installed.join(format!("{i}.js")), "data", seconds);
+            }
+        };
+        write_at(&notes, "alpha\n", 1_700_000_000);
+        let empty = collect_git_status_porcelain(ws).await.unwrap();
+        install(1_700_000_000);
+        assert!(status_receipts(ws, &empty).await.is_empty());
+
+        // Reinstall under the same lock, then change three files independently.
+        let before = collect_git_status_porcelain(ws).await.unwrap();
+        fs::remove_dir_all(&installed).unwrap();
+        install(1_700_000_010);
+        write_at(&notes, "bravo\n", 1_700_000_000);
+        fs::write(skill.join("node_modules/pinned/index.js"), "edited\n").unwrap();
+        fs::write(skill.join("package-lock.json"), "{\"version\":2}\n").unwrap();
+        let after = collect_git_status_porcelain(ws).await.unwrap();
+        // Strict restore guards still see every rewritten path.
+        assert_eq!(git_status_delta_paths(&before, &after).len(), 1_004);
+        let files = status_receipts(ws, &before).await;
+        let expected = [
+            (
+                ".agents/skills/viewer/node_modules/pinned/index.js",
+                "changed",
+            ),
+            (
+                ".agents/skills/viewer/node_modules/pinned/notes.txt",
+                "created",
+            ),
+            (lock, "changed"),
+        ];
+        let changes = listed_changes(&files);
+        assert_eq!(changes.len(), expected.len());
+        for (path, kind) in expected {
+            assert!(
+                changes.iter().any(|&(actual, change)| {
+                    Path::new(actual) == Path::new(path) && change == kind
+                }),
+                "{path}: {kind}"
+            );
+        }
+
+        // If the turn reported no files, only the lockfile can be published.
+        let delta = status_delta_files_for_checkpoint(ws, &before, &after, &[]);
+        assert_eq!(delta.len(), 1);
+        assert_eq!(Path::new(&delta[0].workspace_path), Path::new(lock));
     }
 
     #[tokio::test]
