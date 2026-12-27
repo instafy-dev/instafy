@@ -2238,10 +2238,8 @@ pub(crate) async fn site_intent_preview(
     }))
 }
 
-/// The broker hook's identity check of a viewer: still a member who may see
-/// the preview's runtime. The 30 s cache bounds the database work per label;
-/// the hook shortens its answer's TTL by the cache entry's age, so a removed
-/// member still loses access within 30 s.
+/// Check current membership and private-runtime access on every call. Only
+/// the broker caches an allow, so another controller cannot renew a stale one.
 async fn viewer_may_see_preview(
     state: &AppState,
     project_id: &Uuid,

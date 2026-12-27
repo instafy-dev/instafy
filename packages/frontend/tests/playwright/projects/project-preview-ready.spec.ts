@@ -401,7 +401,7 @@ test.describe("Site preview card and pane", () => {
       expect(await ingressStatus(`${previewId}.${TUNNEL_DOMAIN}`, ingressPort)).toBe(404);
       expect(await ingressStatus(`${tunnelHex}.${TUNNEL_DOMAIN}`, ingressPort)).toBe(404);
 
-      // The tab's × closes the pane and revokes its session within the broker's 30 s cache.
+      // The tab's × closes the pane and revokes its session once the broker's cached allow expires. Older brokers may still hold a 30 s allow.
       await page.getByRole("button", { name: `Close ${PREVIEW_TITLE} view` }).click();
       await expect(page.getByTestId("site-preview-frame")).toHaveCount(0);
       await expect(card.getByRole("button", { name: `Open ${PREVIEW_TITLE}` })).toBeVisible();

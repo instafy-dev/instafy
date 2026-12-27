@@ -1319,7 +1319,6 @@ async fn viewing_by_members_who_may_change_the_space_is_activity_for_four_hours(
             // traffic is not proof that the member is still looking.
             f.clear_activity().await?;
             age_session(hash.clone(), 2, 0).await?;
-            forget_viewer_access(&f.users[1], &f.project);
             assert!(f.allowed(&preview_id, &label).await?);
             assert!(idle_minutes(hash.clone()).await? >= 1.9, "the hook only checks");
             assert_eq!(f.activity_at().await?, None, "the hook is not activity");
@@ -1427,7 +1426,6 @@ async fn viewing_by_members_who_may_change_the_space_is_activity_for_four_hours(
                 &[&f.project, &f.users[1]],
             )
             .await?;
-            forget_viewer_access(&f.users[1], &f.project);
             f.clear_activity().await?;
             assert_eq!(beat(member_url).await?, StatusCode::GONE, "removed member");
             assert_eq!(f.activity_at().await?, None, "keeps nothing awake");

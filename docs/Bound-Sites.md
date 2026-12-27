@@ -424,8 +424,8 @@ site (an `index.html` and no `bound.json`) gets the client added to its pages.
   and isolated workers' snapshots never carry it. Terminal confirmations need the job id (`y <job>`); a bare `y`
   approves nothing.
 - **Streams end.** An SSE stream closes after 60 s and EventSource reconnects (Last-Event-ID replay, no gap), so the
-  preview broker's per-request check applies again. A revoked viewer stops receiving events within about 90 s (up to
-  60 s left on the stream, plus the broker's cached allow of up to 30 s). One source (the proxy-appended client
+  preview broker's per-request check applies again. A revoked viewer stops receiving events within about 65 s (up to
+  60 s left on the stream, plus the [preview broker's cached allow](Previews.md#security-model) of up to 5 s). One source (the proxy-appended client
   address) holds at most 8 streams; past that its new stream gets 503 and the client polls instead.
 - **No credential in the backend.** Ask Octo goes through Studio as the clicker (§2a), so by default the binder
   never reads an Instafy login and cannot spend anyone's quota. Only the owner's `--agent-executor` dispatches turns,
