@@ -12,6 +12,9 @@ report-specific support conversation, or start another report. Report ownership 
 membership or administration in the affected space does not grant access to somebody else's
 report.
 
+Open a report and choose **Copy receipt** to copy just its ID and original creation timestamp
+as JSON. The timestamp retains its full precision. **Copy id** copies the ID alone.
+
 Support activity remains visible until the user opens the report and its current conversation has
 loaded. An unread count and blue dot appear on the profile control and Support menu item. Studio
 checks again on startup, at once when a push arrives or the notification center finds its unread
