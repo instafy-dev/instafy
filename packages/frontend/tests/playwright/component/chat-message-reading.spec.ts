@@ -34,6 +34,7 @@ async function mountFixture(page: Page, dark: boolean, options: {
     import ReactNS from "${deps.react}";
     import ReactDomClientNS from "${deps.reactDomClient}";
     import { MessageContent } from "/src/screens/studio/components/ChatMessageContent.tsx";
+    import { ChatBubbleRow } from "/src/screens/studio/components/ChatBubbleRow.tsx";
     import { ChatTypingRows } from "/src/screens/studio/components/ChatTypingRows.tsx";
     import { NotchedMessageShell } from "/src/screens/studio/components/ChatMessageEntries.tsx";
     import { ThemeProvider } from "/src/theme/ThemeProvider.tsx";
@@ -52,16 +53,17 @@ async function mountFixture(page: Page, dark: boolean, options: {
         isOwnMessage: role === "human",
       }))),
     );
+    const draft = (testId, content) => React.createElement(ChatBubbleRow, { testId },
+      React.createElement(NotchedMessageShell, { className: "chat-reply-draft pr-2" },
+        React.createElement(MessageContent, { isReplyDraft: true, content })));
     const firstLine = React.createElement("section", { "data-chat-identity-layout": "solo" },
       React.createElement(ChatTypingRows, {
         identityLayout: "solo", sendingMessage: true, keepStatusWhileSending: true,
         isAssistantTyping: true, typingAgentHandle: "octo", typingAgentAvatarSeed: "octo",
         typingIndicatorState: { phase: "thinking" }, typingStatusLabel: "Thinking…",
       }),
-      React.createElement(NotchedMessageShell, { testId: "opening-markup" },
-        React.createElement(MessageContent, { isReplyDraft: true, content: "**" })),
-      React.createElement(NotchedMessageShell, { testId: "first-reply" },
-        React.createElement(MessageContent, { isReplyDraft: true, content: "**Hello" })),
+      draft("opening-markup", "**"),
+      draft("first-reply", "**Hello"),
     );
     createRoot(document.getElementById("root")).render(
       ${showAppearance} ? React.createElement(ThemeProvider, null, React.createElement(PersonalAppearanceSettings), transcript, firstLine) : transcript,
@@ -243,12 +245,15 @@ test("chat text size changes messages and replies without resizing the controls"
   const checkSize = async (size: "14px" | "16px") => {
     await expect(control).toHaveCSS("font-size", "14px");
     await expect(preview).toHaveCSS("font-size", size);
-    // Each state replaces the previous one above the pinned bottom edge.
-    const height = (id: string) => page.getByTestId(id).evaluate(node => node.getBoundingClientRect().height);
-    const line = await height("first-reply");
-    expect(await height("chat-message-sending")).toBe(line);
-    expect(await height("assistant-typing-indicator")).toBe(line);
-    expect(await height("opening-markup")).toBe(line);
+    // The full row moves the pinned transcript, even if its inner shell stays the same height.
+    const rowSize = (id: string) => page.getByTestId(id).evaluate(node => {
+      const { width, height } = (node.closest(".chat-bubble-row") ?? node).getBoundingClientRect();
+      return { width, height };
+    });
+    const line = await rowSize("first-reply");
+    expect(await rowSize("chat-message-sending")).toEqual(line);
+    expect(await rowSize("assistant-typing-indicator")).toEqual(line);
+    expect(await rowSize("opening-markup")).toEqual(line);
     for (const role of ["human", "assistant"]) {
       const body = page.getByTestId(`reading-${role}`);
       const paragraph = body.locator("p").first();
@@ -258,11 +263,12 @@ test("chat text size changes messages and replies without resizing the controls"
       await expect(body.getByRole("listitem")).toHaveCSS("font-size", size);
       await expect(body.getByTestId("chat-message-inline-code").first()).toHaveCSS("font-family", /monospace/);
     }
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
   };
   await checkSize("14px");
   await control.click();
   await checkSize("16px");
+  await page.setViewportSize({ width: 1024, height: 900 });
   await page.reload();
   await checkSize("16px");
   await sizes.getByText("14px (default)", { exact: true }).click();

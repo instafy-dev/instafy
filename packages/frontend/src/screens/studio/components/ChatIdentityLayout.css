@@ -98,6 +98,12 @@
   padding-block: 0;
 }
 
+/* Opening Markdown can leave an empty draft. Align its inline shell at
+   the top so the missing text baseline adds no space below the row. */
+.chat-message-shell.chat-reply-draft {
+  vertical-align: top;
+}
+
 /* Keep message details reachable to keyboard and assistive technology even
    when touch has no hover affordance. Revealing it never reflows the text. */
 .chat-message-actions-trigger {
