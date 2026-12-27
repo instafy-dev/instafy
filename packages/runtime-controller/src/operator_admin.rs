@@ -872,8 +872,13 @@ async fn operator_metrics_summary(
 #[cfg(test)]
 mod operator_metrics_tests {
     use super::{build_operator_metrics_summary, OperatorMetricsCounts, OperatorRecentSignupRow};
+    use crate::tests::{
+        build_app_config, build_test_state, call_router, test_origin_private_key,
+        test_origin_public_key, with_empty_keyed_tables,
+    };
+    use axum::http::StatusCode;
     use chrono::TimeZone;
-    use serde_json::Value as JsonValue;
+    use serde_json::{json, Value as JsonValue};
 
     fn sample_signups() -> Vec<OperatorRecentSignupRow> {
         vec![
@@ -1033,5 +1038,162 @@ mod operator_metrics_tests {
             build_operator_metrics_summary(chrono::Utc::now(), sample_counts(), Vec::new());
         let payload = serde_json::to_value(&summary).expect("summary serialises");
         assert_eq!(payload["recentSignups"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn reads_every_figure_from_the_database() -> anyhow::Result<()> {
+        // A name stands for the id that md5 gives. The counts of a section all
+        // differ, so one that reads another's rows or window fails.
+        const ROWS: &str = "
+            insert into conversation_messages
+                   (id, conversation_id, project_id, role, content, created_by, created_at)
+            select gen_random_uuid(), gen_random_uuid(), md5(project)::uuid, 'user', 'Hi',
+                   md5(person)::uuid, now() - age
+              from (values
+                    ('ann', 'one', interval '1 hour'),
+                    ('cat', 'three', '3 days'),
+                    ('dan', 'five', '10 days'),
+                    ('fay', 'five', '40 days'),
+                    -- An assistant's message is nobody's activity.
+                    (null, 'six', '1 hour')
+                   ) as messages (person, project, age);
+            insert into prompts (id, project_id, user_id, created_at)
+            select gen_random_uuid(), md5(project)::uuid, md5(person)::uuid, now() - age
+              from (values
+                    ('ann', 'one', interval '10 days'),
+                    ('bob', 'two', '2 hours'),
+                    ('cat', 'four', '6 days'),
+                    ('eve', 'five', '20 days'),
+                    -- A prompt outside any project does not count.
+                    ('gus', null, '1 hour')
+                   ) as prompts (person, project, age);
+            insert into projects (status)
+            values ('active'), ('active'), ('active'), ('active'), ('expiring'), ('disabled'),
+                   ('deleted');
+            insert into bug_reports (id, message, status, reporter_email, created_at)
+            select gen_random_uuid(), 'It broke', status, reporter, now() - age
+              from (values
+                    ('open', 'system@instafy.dev', interval '1 hour'),
+                    ('open', 'system@instafy.dev', '2 hours'),
+                    ('open', 'system@instafy.dev', '2 days'),
+                    ('open', 'ann@example.com', '3 days'),
+                    ('in_progress', 'system@instafy.dev', '4 days'),
+                    ('in_progress', 'system@instafy.dev', '10 days'),
+                    ('resolved', 'system@instafy.dev', '3 hours')
+                   ) as reports (status, reporter, age);
+            -- The newest sign-up of all, whose account is gone.
+            insert into auth.users (id, created_at, deleted_at)
+            values (md5('eve')::uuid, '2100-01-04T00:00:00Z', now());
+        ";
+        // auth.users has no empty copy, so three of these are dated to be the
+        // newest there, and its counts are compared with those before them.
+        const SIGN_UPS: &str = r#"
+            insert into auth.users
+                   (id, email, created_at, raw_app_meta_data, raw_user_meta_data)
+            values (md5('ann')::uuid, 'ann@summary.example', '2100-01-03T00:00:00Z',
+                    '{"provider": "google"}', '{"full_name": "Ann at sign-up"}'),
+                   (md5('bob')::uuid, 'bob@summary.example', '2100-01-02T00:00:00Z',
+                    '{"provider": "email"}', '{"full_name": " ", "name": "Bob"}'),
+                   (md5('cat')::uuid, null, '2100-01-01T00:00:00Z', null, null),
+                   (md5('dan')::uuid, null, '2000-01-01T00:00:00Z', null, null);
+            insert into profiles (user_id, full_name)
+            values (md5('ann')::uuid, ' Ann '), (md5('bob')::uuid, ' ');
+        "#;
+        const REMOVE_USERS: &str = "
+            delete from auth.users
+             where id in (select md5(name)::uuid
+                            from unnest(array['ann', 'bob', 'cat', 'dan', 'eve']) as name);
+        ";
+        let tables = [
+            "conversation_messages",
+            "prompts",
+            "projects",
+            "bug_reports",
+            "profiles",
+        ];
+        with_empty_keyed_tables(&tables, |pool| async move {
+            let config = build_app_config(
+                test_origin_private_key(),
+                test_origin_public_key(),
+                "operator-summary",
+            );
+            let app = super::router().with_state(build_test_state(pool.clone(), config));
+            let summary = || async {
+                let (status, summary) = call_router(
+                    &app,
+                    Some("Bearer service-role-token"),
+                    "GET",
+                    "/operator/metrics/summary".to_string(),
+                    None,
+                )
+                .await?;
+                anyhow::ensure!(status == StatusCode::OK, "{status}: {summary}");
+                anyhow::Ok(summary)
+            };
+
+            let database = pool.get().await?;
+            database.batch_execute(REMOVE_USERS).await?;
+            let summaries = async {
+                database.batch_execute(ROWS).await?;
+                let before = summary().await?;
+                database.batch_execute(SIGN_UPS).await?;
+                anyhow::Ok((before, summary().await?))
+            }
+            .await;
+            database.batch_execute(REMOVE_USERS).await?;
+            let (before, after) = summaries?;
+
+            let users_before = |key: &str| before["people"][key].as_i64().expect("a count");
+            assert_eq!(
+                after["people"],
+                json!({
+                    "active24h": 2,
+                    "active7d": 3,
+                    "active30d": 5,
+                    "returning7d": 1,
+                    "newUsers7d": users_before("newUsers7d") + 3,
+                    "totalUsers": users_before("totalUsers") + 4,
+                })
+            );
+            assert_eq!(after["projects"], json!({"active7d": 4, "total": 6}));
+            assert_eq!(
+                after["bugs"],
+                json!({
+                    "open": 4,
+                    "inProgress": 2,
+                    "resolved": 1,
+                    "new24h": 3,
+                    "new7d": 6,
+                    "systemOpen": 5,
+                })
+            );
+            // A profile's name comes before the one given at sign-up, and a
+            // blank name is no name.
+            assert_eq!(
+                after["recentSignups"].as_array().expect("a list")[..3],
+                [
+                    json!({
+                        "email": "ann@summary.example",
+                        "fullName": "Ann",
+                        "createdAt": "2100-01-03T00:00:00+00:00",
+                        "provider": "google",
+                    }),
+                    json!({
+                        "email": "bob@summary.example",
+                        "fullName": "Bob",
+                        "createdAt": "2100-01-02T00:00:00+00:00",
+                        "provider": "email",
+                    }),
+                    json!({
+                        "email": null,
+                        "fullName": null,
+                        "createdAt": "2100-01-01T00:00:00+00:00",
+                        "provider": null,
+                    }),
+                ]
+            );
+            Ok(())
+        })
+        .await
     }
 }
