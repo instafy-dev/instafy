@@ -1428,7 +1428,19 @@ const MessageContentBody = memo(function MessageContentBody({
   const upstreamGuidance = resolveProxyUpstreamErrorGuidance(content);
   const upstreamSummary = upstreamGuidance?.summary ?? null;
   const displayContent = upstreamSummary ?? content;
-  const contentBlocks = useMemo(() => parseMessageContentBlocks(displayContent, isOwnMessage), [displayContent, isOwnMessage]);
+  const contentBlocks = useMemo(() => {
+    const blocks = parseMessageContentBlocks(displayContent, isOwnMessage);
+    if (!isReplyDraft) return blocks;
+    const list = blocks.at(-2);
+    const tail = blocks.at(-1);
+    // A bare "2." briefly gets a paragraph's larger margin. Keep the shimmer
+    // on the previous item until the next marker has text or the line ends.
+    if (list?.kind === "list" && list.ordered && tail?.kind === "paragraph" && /\n\d+[.)]?[ \t]*$/.test(displayContent)) {
+      const next = (list.start ?? 1) + list.items.filter(item => item.depth === 0).length;
+      if (`${next}.`.startsWith(tail.line) || `${next})`.startsWith(tail.line)) blocks.pop();
+    }
+    return blocks;
+  }, [displayContent, isOwnMessage, isReplyDraft]);
   // A stopped reply can still end halfway through a Markdown token.
   // Keep the draft formatting, but animate only while the reply is live.
   const draftEnd = isReplyDraft || isStoppedReply ? contentBlocks.at(-1) : undefined;
