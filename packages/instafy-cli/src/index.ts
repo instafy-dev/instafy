@@ -54,11 +54,6 @@ import { registerWebLinkCommand } from "./web-link.js";
 import { registerWebSearchCommand } from "./web-search.js";
 import { historyConversations, historyMessages, historyRuns } from "./history.js";
 import {
-  grantHardwareBinding,
-  revokeHardwareBinding,
-  showHardwareBinding,
-} from "./hardware-bindings.js";
-import {
   agentCapacity,
   agentContextPut,
   agentContextsList,
@@ -89,11 +84,6 @@ import {
   teamRevokeLink,
 } from "./team.js";
 import {
-  grantProviderBinding,
-  revokeProviderBinding,
-  showProviderBinding,
-} from "./provider-bindings.js";
-import {
   providersDiscover,
   providersList,
   providersProbe,
@@ -122,6 +112,24 @@ function failWithGroupHelp(command: Command) {
     command.outputHelp({ error: true });
     process.exitCode = 1;
   });
+}
+
+/**
+ * The commands that kept lists of granted access are gone, because nothing ever checked those lists.
+ * Their names still answer, so that a script which calls them stops with the reason and not with
+ * "unknown option '--json'".
+ */
+function addRemovedAccessRecordCommand(group: Command, name: string) {
+  group
+    .command(name, { hidden: true })
+    .helpOption(false)
+    .allowUnknownOption()
+    .action(() => {
+      console.error(
+        `error: 'instafy ${group.name()} ${name}' was removed. It only kept a record, which nothing in Instafy checked. It never gave or took away access.`,
+      );
+      process.exitCode = 1;
+    });
 }
 
 const require = createRequire(import.meta.url);
@@ -404,82 +412,7 @@ function registerSpaceCommand(command: Command) {
       }
     });
 
-  const providerBindingsCommand = command
-    .command("provider-bindings")
-    .description("Show, grant, or revoke project-scoped provider bindings");
-
-  failWithGroupHelp(providerBindingsCommand);
-
-  providerBindingsCommand
-    .command("show")
-    .description("Show provider bindings for the linked space")
-    .argument("[provider-id]", "Provider id to inspect (omit to list all bindings)")
-    .option("--path <dir>", "Directory to search for the linked space manifest (default: cwd)")
-    .option("--json", "Output JSON")
-    .action((providerId, opts) => {
-      try {
-        showProviderBinding({
-          providerId,
-          path: opts.path,
-          json: opts.json,
-        });
-      } catch (error) {
-        console.error(kleur.red(String(error)));
-        process.exit(1);
-      }
-    });
-
-  providerBindingsCommand
-    .command("grant")
-    .description("Grant a provider persistent access to the linked space")
-    .argument("<provider-id>", "Provider id to bind")
-    .option("--path <dir>", "Directory to search for the linked space manifest (default: cwd)")
-    .option("--purpose <text>", "Human-readable reason for the binding")
-    .option(
-      "--prefix <path>",
-      "Preferred provider-owned prefix (default: .instafy/providers/<provider-id>/)",
-    )
-    .option(
-      "--capability <id>",
-      "Grant capability (repeatable: project_content_read, project_content_write)",
-      collectStrings,
-      [],
-    )
-    .option("--json", "Output JSON")
-    .action((providerId, opts) => {
-      try {
-        grantProviderBinding({
-          providerId,
-          path: opts.path,
-          capabilities: opts.capability,
-          prefix: opts.prefix,
-          purpose: opts.purpose,
-          json: opts.json,
-        });
-      } catch (error) {
-        console.error(kleur.red(String(error)));
-        process.exit(1);
-      }
-    });
-
-  providerBindingsCommand
-    .command("revoke")
-    .description("Revoke a provider binding from the linked space")
-    .argument("<provider-id>", "Provider id to revoke")
-    .option("--path <dir>", "Directory to search for the linked space manifest (default: cwd)")
-    .option("--json", "Output JSON")
-    .action((providerId, opts) => {
-      try {
-        revokeProviderBinding({
-          providerId,
-          path: opts.path,
-          json: opts.json,
-        });
-      } catch (error) {
-        console.error(kleur.red(String(error)));
-        process.exit(1);
-      }
-    });
+  addRemovedAccessRecordCommand(command, "provider-bindings");
 
   const spaceDefaultsCommand = command
     .command("defaults")
@@ -621,79 +554,7 @@ const hardwareCommand = program
 
 failWithGroupHelp(hardwareCommand);
 
-const hardwareBindingsCommand = hardwareCommand
-  .command("bindings")
-  .description("Show, grant, or revoke project-scoped local hardware bindings");
-
-failWithGroupHelp(hardwareBindingsCommand);
-
-hardwareBindingsCommand
-  .command("show")
-  .description("Show hardware bindings for the linked space")
-  .argument("[provider-id]", "Hardware provider id to inspect (omit to list all bindings)")
-  .option("--path <dir>", "Directory to search for the linked space manifest (default: cwd)")
-  .option("--json", "Output JSON")
-  .action((providerId, opts) => {
-    try {
-      showHardwareBinding({
-        providerId,
-        path: opts.path,
-        json: opts.json,
-      });
-    } catch (error) {
-      console.error(kleur.red(String(error)));
-      process.exit(1);
-    }
-  });
-
-hardwareBindingsCommand
-  .command("grant")
-  .description("Grant a local hardware provider access for the linked space")
-  .argument("<provider-id>", "Hardware provider id, for example hardware.serial")
-  .option("--path <dir>", "Directory to search for the linked space manifest (default: cwd)")
-  .option("--purpose <text>", "Human-readable reason for the binding")
-  .option(
-    "--capability <id>",
-    "Grant capability (repeatable: hardware_serial_list, hardware_serial_probe)",
-    collectStrings,
-    [],
-  )
-  .option("--device <path>", "Grant access to one serial device path (repeatable)", collectStrings, [])
-  .option("--json", "Output JSON")
-  .action((providerId, opts) => {
-    try {
-      grantHardwareBinding({
-        providerId,
-        path: opts.path,
-        purpose: opts.purpose,
-        capabilities: opts.capability,
-        devices: opts.device,
-        json: opts.json,
-      });
-    } catch (error) {
-      console.error(kleur.red(String(error)));
-      process.exit(1);
-    }
-  });
-
-hardwareBindingsCommand
-  .command("revoke")
-  .description("Revoke a local hardware binding from the linked space")
-  .argument("<provider-id>", "Hardware provider id to revoke")
-  .option("--path <dir>", "Directory to search for the linked space manifest (default: cwd)")
-  .option("--json", "Output JSON")
-  .action((providerId, opts) => {
-    try {
-      revokeHardwareBinding({
-        providerId,
-        path: opts.path,
-        json: opts.json,
-      });
-    } catch (error) {
-      console.error(kleur.red(String(error)));
-      process.exit(1);
-    }
-  });
+addRemovedAccessRecordCommand(hardwareCommand, "bindings");
 
 const hardwareSerialCommand = hardwareCommand
   .command("serial")

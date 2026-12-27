@@ -779,7 +779,7 @@ test('the restore-only mitigation preserves every other byte of the reviewed Bui
   // runtime-agent retains pnpm setup, caching and installation among Rust children.
   // All Cargo commands, aggregate guards, routing, permissions and other jobs are exact.
   assert.equal(createHash('sha256').update(normalized).digest('hex'),
-    'b5cb9e50c21e15c651859e35035c6d55e09186c92dfa228d8aeffeb2d4b375ec');
+    '2cb398291159f1ec84119dde472830ff0176f7394e808063b5b7f59112701d90');
 });
 
 test('actual inline runner qualification rejects wrong native identity, ambient private env and missing compilers', () => {

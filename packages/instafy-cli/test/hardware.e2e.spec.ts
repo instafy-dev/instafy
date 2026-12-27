@@ -13,12 +13,12 @@ async function readAll(stream: NodeJS.ReadableStream) {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-async function execCli(args: string[], opts?: { cwd?: string; env?: NodeJS.ProcessEnv }) {
+async function execCli(args: string[]) {
   const entry = "bin/instafy.js";
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-cli-home-"));
   try {
     const child = spawn("node", [entry, ...args], {
-      env: { ...process.env, HOME: tmpHome, USERPROFILE: tmpHome, ...(opts?.env ?? {}) },
+      env: { ...process.env, HOME: tmpHome, USERPROFILE: tmpHome },
       cwd: new URL("../", import.meta.url).pathname,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -175,97 +175,6 @@ describe("hardware serial CLI", () => {
         message: `Serial probe could not fully access ${fakeDevice}.`,
       });
       expect(runPayload.process).toBeNull();
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
-
-  it("grants, shows, and revokes project-scoped local hardware bindings", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-cli-hardware-binding-"));
-    try {
-      fs.mkdirSync(path.join(tmpDir, ".instafy"), { recursive: true });
-      fs.writeFileSync(
-        path.join(tmpDir, ".instafy", "space.json"),
-        JSON.stringify(
-          {
-            spaceId: "space-test",
-          },
-          null,
-          2,
-        ),
-      );
-      const fakeDevice = path.join(tmpDir, "cu.usbserial-test");
-
-      const grant = await execCli(
-        [
-          "hardware",
-          "bindings",
-          "grant",
-          "hardware.serial",
-          "--path",
-          tmpDir,
-          "--purpose",
-          "Probe the attached ESP32 board",
-          "--device",
-          fakeDevice,
-          "--json",
-        ],
-        { cwd: tmpDir },
-      );
-
-      expect(grant.code).toBe(0);
-      expect(JSON.parse(grant.stdout)).toMatchObject({
-        providerId: "hardware.serial",
-        projectId: "space-test",
-        grantedCapabilities: ["hardware_serial_list", "hardware_serial_probe"],
-        grantedResources: [
-          {
-            kind: "serial_device",
-            id: fakeDevice,
-            path: fakeDevice,
-            displayName: "cu.usbserial-test",
-          },
-        ],
-        purpose: "Probe the attached ESP32 board",
-        status: "bound",
-      });
-
-      const bindingsPath = path.join(tmpDir, ".instafy", "hardware-bindings.json");
-      expect(fs.existsSync(bindingsPath)).toBe(true);
-      const stored = JSON.parse(fs.readFileSync(bindingsPath, "utf8")) as {
-        version: number;
-        bindings: Record<string, unknown>;
-      };
-      expect(stored.version).toBe(1);
-      expect(stored.bindings).toHaveProperty("hardware.serial");
-
-      const show = await execCli(
-        ["hardware", "bindings", "show", "hardware.serial", "--path", tmpDir, "--json"],
-        { cwd: tmpDir },
-      );
-      expect(show.code).toBe(0);
-      expect(JSON.parse(show.stdout)).toMatchObject({
-        providerId: "hardware.serial",
-        projectId: "space-test",
-        status: "bound",
-      });
-
-      const revoke = await execCli(
-        ["hardware", "bindings", "revoke", "hardware.serial", "--path", tmpDir, "--json"],
-        { cwd: tmpDir },
-      );
-      expect(revoke.code).toBe(0);
-      expect(JSON.parse(revoke.stdout)).toEqual({
-        revoked: true,
-        providerId: "hardware.serial",
-      });
-
-      const finalStore = JSON.parse(fs.readFileSync(bindingsPath, "utf8")) as {
-        version: number;
-        bindings: Record<string, unknown>;
-      };
-      expect(finalStore.version).toBe(1);
-      expect(finalStore.bindings).toEqual({});
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
