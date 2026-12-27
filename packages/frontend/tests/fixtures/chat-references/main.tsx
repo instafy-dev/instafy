@@ -15,6 +15,8 @@ document.documentElement.style.colorScheme = theme;
 if (params.get("text") === "large") document.documentElement.style.fontSize = "24px";
 const filePath = "src/workspace/navigation/components/ConversationHistoryPanel.tsx";
 const draft = "Please keep this draft while I check the source.";
+// Studio links a quote to its source only by the UUID of a saved message.
+const sourceMessageId = "00000000-0000-4000-8000-000000000001";
 const conversations = [{ localId: "review-chat", controllerId: "review-controller", extraAgentHandles: [] }];
 
 function App() {
@@ -41,8 +43,8 @@ function App() {
             <MessageContent projectId="review-project" content={[
               "> Keep the return path easy to find, and preserve the current draft.", "",
               "The source is ready to review. Inspect `" + filePath + ":18` for the navigation change.", "",
-              "Compare [[message:review-controller/source-message|the earlier decision]] before editing.",
-            ].join("\n")} metadata={{ replyContext: { kind: "message_selection", conversationId: "review-controller", messageId: "source-message" } }} />
+              `Compare [[message:review-controller/${sourceMessageId}|the earlier decision]] before editing.`,
+            ].join("\n")} metadata={{ replyContext: { kind: "message_selection", conversationId: "review-controller", messageId: sourceMessageId } }} />
           </article>
         </section>
         <section className="review-composer" aria-label="Unsent draft"><label htmlFor="draft"><Text as="span" variant="captionStrong" tone="muted">Draft</Text></label><textarea id="draft" defaultValue={draft} rows={2} /></section>

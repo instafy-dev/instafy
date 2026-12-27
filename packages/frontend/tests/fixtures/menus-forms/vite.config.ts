@@ -1,11 +1,13 @@
 import path from "node:path";
 import { defineConfig, type UserConfig } from "vite";
 import browserUiConfig from "../../../vite.ci-ui.config";
+import { RUN_STOP_FIXTURE_STUBS } from "../run-stop-control/dataStubs";
 import { WORKSPACE_SURFACE_STUBS } from "../workspace-surfaces/dataStubs";
 const base = browserUiConfig as UserConfig;
 const adapter = "/tests/fixtures/menus-forms/adapters.ts";
 const fromAdapter = (names: string) => `export { ${names} } from ${JSON.stringify(adapter)};`;
 const stubs = { ...WORKSPACE_SURFACE_STUBS,
+ "/src/features/applicationFrontendFeatureComposition.ts": RUN_STOP_FIXTURE_STUBS["/src/features/applicationFrontendFeatureComposition.ts"],
  "/src/sdk/instafy.ts": fromAdapter("controllerClient, controllerBaseUrl, runtimeControllerEnabled"),
  "/src/providers/AuthProvider.tsx": fromAdapter("useAuth"),
  "/src/status/useStatus.ts": fromAdapter("useStatus"),

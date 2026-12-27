@@ -125,7 +125,7 @@ test.describe("mobile connection recovery", () => {
   };
   await trigger.click();
   const menu = page.getByRole("menu");
-  const actions = ["Make default", "Test", "Replace…", "Remove…"];
+  const actions = ["Make default", "Test", "Rename…", "Replace…", "Remove…"];
   await expect(menu.getByRole("menuitem")).toHaveText(actions);
   await page.getByRole("menuitem", { name: "Test", exact: true }).click();
   await expect(menu).toHaveCount(0);
@@ -152,7 +152,6 @@ test.describe("mobile connection recovery", () => {
   await expect(page.getByTestId("credentials-gemini-api-key-input")).toBeVisible();
   await expect(page.getByTestId("credentials-openai-api-key-input")).toHaveCount(0);
   await page.getByRole("button", { name: "Back", exact: true }).click();
-  await page.getByRole("button", { name: "Close", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(trigger).toBeFocused();
  });

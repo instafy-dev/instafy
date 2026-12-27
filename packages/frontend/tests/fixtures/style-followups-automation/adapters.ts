@@ -73,5 +73,8 @@ export const getCredentialRequirements = async () => ({
 });
 export const useAuth = () => ({ user: { id: "review-user" } });
 export const useProjects = () => ({ activeProjectId: "review-space" });
+export const useConversations = () => ({
+  createConversation: () => ({ localId: "review-thread" }), resolveConversationByController: () => null,
+});
 export const useOptionalRuntimeState = () => ({ runs: {} });
 export const useWorkspaceTabs = () => ({ openConversationTab() {}, requestUrlPush() {} });
