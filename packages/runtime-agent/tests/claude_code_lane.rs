@@ -17,12 +17,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use runtime_agent::claude_code::command::{
-    McpConfigFile, lane_environment, lane_path, turn_command, write_prompt,
+    TurnConfig, lane_environment, lane_path, turn_command, write_prompt,
 };
 use runtime_agent::claude_code::{
-    self, BIN_ENV, CapturedGrant, Confinement, ENV_JSON_ENV, ExecutionMode, LAUNCH_GRANT_ENV_KEYS,
-    LOGINS_JSON_ENV, Lane, LaunchEnvSnapshot, LaunchGrant, NotReadyReason, PATH_ENV,
-    RawLaunchGrant, Readiness, Trust, USER_ID_ENV,
+    self, BIN_ENV, CapturedGrant, CliVersion, Confinement, ENV_JSON_ENV, ExecutionMode,
+    LAUNCH_GRANT_ENV_KEYS, LOGINS_JSON_ENV, Lane, LaunchEnvSnapshot, LaunchGrant, NotReadyReason,
+    PATH_ENV, RawLaunchGrant, Readiness, Trust, USER_ID_ENV, moves,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -1440,10 +1440,68 @@ fn path_entries_come_in_order_once_and_only_when_they_pass_the_checks() {
     );
 }
 
+/// The hook a turn's settings name (3.3), started by a shell as Claude Code starts it, with
+/// runtime-agent in a folder whose name has to be quoted. It prints the hint for a move in a form
+/// Claude Code never approves, and nothing for any other command. It never approves one.
+#[test]
+fn the_hook_of_a_turns_settings_hints_at_moves_and_says_nothing_about_other_commands() {
+    let machine = Machine::new();
+    let app = machine.root.join("It's an app");
+    std::fs::create_dir(&app).unwrap();
+    let program = app.join("runtime-agent");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_runtime-agent"), &program).unwrap();
+    runtime_agent::codex::use_claude_guard_program(program);
+    let lane = machine.lane();
+    let version = CliVersion::new(2, 1, 358);
+    let config = TurnConfig::create(lane.grant(), version, ExecutionMode::Apply).unwrap();
+    let settings = std::fs::read(config.settings().unwrap()).unwrap();
+    let settings: Value = serde_json::from_slice(&settings).unwrap();
+    let hook = settings["hooks"]["PermissionRequest"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    assert!(hook.contains("It'\\''s an app"), "{hook}");
+    let answer = |command: &str| -> String {
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", hook])
+            .env_clear()
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = json!({
+            "hook_event_name": "PermissionRequest",
+            "permission_mode": "acceptEdits",
+            "tool_name": "Bash",
+            "tool_input": { "command": command },
+        });
+        let mut stdin = child.stdin.take().unwrap();
+        std::io::Write::write_all(&mut stdin, input.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{:?}", output.status);
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&answer("git mv 'a b.md' c.md && git status")).unwrap(),
+        json!({"hookSpecificOutput": {
+            "hookEventName": "PermissionRequest",
+            "decision": {"behavior": "deny", "message": moves::HINT},
+        }})
+    );
+    for command in [
+        "mv a.md /tmp/a.md",
+        "npm install",
+        "curl https://example.com",
+    ] {
+        assert_eq!(answer(command), "", "{command}");
+    }
+}
+
 /// The exact command of a turn in either mode, on either login (3.3, 11.12, 11.19): a
 /// `plan_only` turn passes `--permission-mode plan` where a turn that applies its changes passes
-/// `acceptEdits`, and nothing else differs; the logins' turns differ only in `CLAUDE_CONFIG_DIR`,
-/// the work login's folder or none at all for the usual one.
+/// `acceptEdits`, and gets no `--settings`, which let a turn rename and move files; nothing else
+/// differs. The logins' turns differ only in `CLAUDE_CONFIG_DIR`, the work login's folder or none at
+/// all for the usual one.
 #[tokio::test]
 async fn the_turn_command_is_exact_in_either_mode_on_either_login_and_no_bare_is_passed_only_when_listed()
  {
@@ -1460,7 +1518,6 @@ async fn the_turn_command_is_exact_in_either_mode_on_either_login_and_no_bare_is
             let ready = ready(&readiness);
             assert_eq!(ready.login().id(), id(login));
             assert_eq!(ready.help().lists_no_bare(), no_bare);
-            let mcp_config = McpConfigFile::create(lane.grant()).unwrap();
             let session = Uuid::new_v4();
             for (mode, permission_mode, resume) in [
                 (ExecutionMode::Apply, "acceptEdits", None),
@@ -1468,11 +1525,11 @@ async fn the_turn_command_is_exact_in_either_mode_on_either_login_and_no_bare_is
                 (ExecutionMode::PlanOnly, "plan", None),
                 (ExecutionMode::PlanOnly, "plan", Some(session)),
             ] {
+                let config = TurnConfig::create(lane.grant(), ready.cli(), mode).unwrap();
                 let before = machine.calls().len();
-                let mut child =
-                    turn_command(lane.grant(), ready, &mcp_config, mode, resume, &space)
-                        .spawn()
-                        .unwrap();
+                let mut child = turn_command(lane.grant(), ready, &config, mode, resume, &space)
+                    .spawn()
+                    .unwrap();
                 write_prompt(child.stdin.take().unwrap(), prompt)
                     .await
                     .unwrap();
@@ -1496,7 +1553,11 @@ async fn the_turn_command_is_exact_in_either_mode_on_either_login_and_no_bare_is
                 ]
                 .map(String::from)
                 .to_vec();
-                expected.push(mcp_config.path().to_str().unwrap().to_string());
+                expected.push(config.mcp_config().to_str().unwrap().to_string());
+                if mode == ExecutionMode::Apply {
+                    expected.push("--settings".into());
+                    expected.push(config.settings().unwrap().to_str().unwrap().to_string());
+                }
                 expected.push("--include-partial-messages".into());
                 if no_bare {
                     expected.push("--no-bare".into());
@@ -1777,14 +1838,15 @@ fn the_child_gets_only_the_allowlist_whatever_the_process_environment_holds() {
                 assert_eq!(call.env, expected(config_dir.clone()), "{:?}", call.argv);
             }
 
-            let mcp_config = McpConfigFile::create(lane.grant()).unwrap();
+            let config =
+                TurnConfig::create(lane.grant(), ready.cli(), ExecutionMode::Apply).unwrap();
             let space = root.join("workspace/space");
             let session = Uuid::new_v4();
             let prompt = "Fix the failing test\n";
             let mut child = turn_command(
                 lane.grant(),
                 ready,
-                &mcp_config,
+                &config,
                 ExecutionMode::Apply,
                 Some(session),
                 &space,
@@ -1805,7 +1867,7 @@ fn the_child_gets_only_the_allowlist_whatever_the_process_environment_holds() {
             assert_eq!(turn.stdin, prompt.as_bytes());
             assert_eq!(turn.cwd, space);
             assert_eq!(turn.env, expected(config_dir), "{login}");
-            assert!(mcp_config.path().starts_with(root.join("tmp")));
+            assert!(config.mcp_config().starts_with(root.join("tmp")));
         }
     });
 }

@@ -50,7 +50,7 @@
 //! shows it under the reply once the turn is done, whether Details is open or not.
 
 use super::*;
-use crate::claude_code::command::{McpConfigFile, StartAgain, turn_command};
+use crate::claude_code::command::{StartAgain, TurnConfig, turn_command};
 use crate::claude_code::events::{EventAdapter, LaneFailure, PROVIDER, Redactor};
 use crate::claude_code::events::{redact_tokens, reply_note};
 use crate::claude_code::job::{
@@ -524,7 +524,7 @@ impl JobProcessor {
         // resumes the lane's session whichever computer saved it; when this one does not have it,
         // the turn starts `claude` once more without `--resume`, in a new session (11.9).
         let resume = resume_session(job.payload.get("provider_conversation_state"));
-        let mcp_config = McpConfigFile::create(lane.grant()).map_err(|error| {
+        let config = TurnConfig::create(lane.grant(), ready.cli(), mode).map_err(|error| {
             lane_error(
                 uncoded(format!(
                     "Instafy couldn't write Claude Code's settings for this turn, so it didn't start: {error}"
@@ -532,11 +532,11 @@ impl JobProcessor {
                 Vec::new(),
             )
         })?;
-        let command = turn_command(lane.grant(), &ready, &mcp_config, mode, resume, &folder);
+        let command = turn_command(lane.grant(), &ready, &config, mode, resume, &folder);
         let start_again = resume.map(|_| StartAgain {
             grant: lane.grant(),
             ready: &ready,
-            mcp_config: &mcp_config,
+            config: &config,
             mode,
             folder: &folder,
         });
@@ -589,7 +589,7 @@ impl JobProcessor {
             )
             .await
         };
-        drop(mcp_config);
+        drop(config);
         drop(reply_draft);
         tracing::info!(
             job_id = %job.id,
