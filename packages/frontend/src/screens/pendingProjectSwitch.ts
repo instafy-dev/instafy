@@ -1,11 +1,10 @@
+import { projectStorage } from "../projects/projectStorage";
 import { isUUID } from "../utils/uuid";
 
 export interface PendingProjectSwitchSnapshot {
   projectId?: string | null;
   at?: number | null;
 }
-
-const PENDING_PROJECT_SWITCH_STORAGE_KEY = "instafy.pendingProjectSwitch";
 
 function getRuntimeWindow() {
   if (typeof window === "undefined") {
@@ -37,7 +36,7 @@ function readPendingProjectSwitchFromStorage(
     return null;
   }
   try {
-    const raw = storage.getItem(PENDING_PROJECT_SWITCH_STORAGE_KEY);
+    const raw = storage.getItem(projectStorage.pendingSwitch);
     if (!raw) {
       return null;
     }
@@ -58,11 +57,11 @@ function writePendingProjectSwitchToStorage(
   try {
     if (snapshot) {
       storage.setItem(
-        PENDING_PROJECT_SWITCH_STORAGE_KEY,
+        projectStorage.pendingSwitch,
         JSON.stringify(snapshot),
       );
     } else {
-      storage.removeItem(PENDING_PROJECT_SWITCH_STORAGE_KEY);
+      storage.removeItem(projectStorage.pendingSwitch);
     }
   } catch {
     // ignore storage failures

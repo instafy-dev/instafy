@@ -1,7 +1,8 @@
-import { createContext, useCallback, useContext, useReducer, useRef, useState, type SetStateAction } from "react";
+import { createContext, useCallback, useContext, useEffect, useReducer, useRef, useState, type SetStateAction } from "react";
 import { useLocation, useNavigate, useNavigationType } from "react-router-dom";
 import { MOBILE_SIDEBAR_STATE_KEY } from "../screens/useMobileSidebarHistory";
 import { getStudioVisitKey } from "./studioVisit";
+import { MAX_RECENT_CHAT_VISITS, readRecentChatVisits, recordRecentChatVisit, subscribeRecentChatVisits } from "./recentChatVisits";
 
 export interface HomeListState {
   teamFilter: string;
@@ -43,14 +44,38 @@ export function useStudioListNavigation(userId: string | null) {
   const index = indexFor(location.key);
   // Overlay entries retain the underlying visit but must not become its origin.
   const overlay = Boolean(location.state && typeof location.state === "object" && MOBILE_SIDEBAR_STATE_KEY in location.state);
-  if (userId && index !== null && !overlay) {
+  useEffect(() => {
+    if (!userId) return;
+    const refresh = () => {
+      if (owner.current !== currentOwner) return;
+      const keys = readRecentChatVisits(userId).map(row => JSON.stringify([row.projectId, row.conversationId]));
+      if (keys.length === currentOwner.recentChats.length && keys.every((key, i) => key === currentOwner.recentChats[i])) return;
+      currentOwner.recentChats = keys;
+      update();
+    };
+    // An effect replay must not erase the in-memory fallback when storage is disabled.
+    if (!currentOwner.recentChats.length) refresh();
+    return subscribeRecentChatVisits(refresh);
+  }, [currentOwner, userId]);
+  useEffect(() => {
+    if (!userId || overlay || owner.current !== currentOwner || indexFor(location.key) === null) return;
     const route = new URLSearchParams(location.search);
-    const chatKey = kindFor(location.search) === "conversation" && route.get("projectId") && route.get("conversationControllerId")
-      ? JSON.stringify([route.get("projectId"), route.get("conversationControllerId")]) : null;
-    if (chatKey && chatKey !== currentOwner.lastChat) {
-      currentOwner.recentChats = [chatKey, ...currentOwner.recentChats.filter(key => key !== chatKey)].slice(0, 24);
+    const projectId = route.get("projectId");
+    const conversationId = route.get("conversationControllerId");
+    if (kindFor(location.search) !== "conversation" || !projectId || !conversationId) {
+      currentOwner.lastChat = null;
+      return;
     }
+    const chatKey = JSON.stringify([projectId, conversationId]);
+    if (chatKey === currentOwner.lastChat) return;
     currentOwner.lastChat = chatKey;
+    // Keep the original in-memory behavior for blocked storage and local IDs.
+    if (!recordRecentChatVisit(userId, projectId, conversationId)) {
+      currentOwner.recentChats = [chatKey, ...currentOwner.recentChats.filter(key => key !== chatKey)].slice(0, MAX_RECENT_CHAT_VISITS);
+      update();
+    }
+  }, [currentOwner, location.key, location.search, overlay, userId]);
+  if (userId && index !== null && !overlay) {
     const previous = currentOwner.previous;
     if (previous?.key !== visitKey || previous.index !== index) {
       if (navigationType === "PUSH") {
@@ -121,7 +146,7 @@ export function useStudioListScrollIdentity(section: string): string | null {
   return context?.scrollIdentity ? JSON.stringify([context.scrollIdentity, section]) : null;
 }
 
-/** Session-only IDs; Home resolves names from freshly authorized activity. */
+/** Visit IDs only. Home resolves names from freshly authorized activity. */
 export function useStudioRecentChatKeys(): readonly string[] {
   return useContext(StudioListContext)?.recentChatKeys ?? EMPTY_RECENT_CHATS;
 }

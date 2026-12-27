@@ -12,6 +12,7 @@ for (const {width,hasTouch} of [{width:390,hasTouch:true},{width:1280,hasTouch:f
         await expect(page.getByRole('heading',{name:'Workspace controls',exact:true})).toBeVisible();
         await page.screenshot({animations:'disabled',path:testInfo.outputPath('page.png')});
         const quick=page.getByRole('button',{name:'Quick menu',exact:true});
+        const closedBox=(await quick.boundingBox())!;
         await quick.click();
         const menu=page.getByTestId('spacing-menu');
         await expect(menu).toBeVisible();
@@ -21,15 +22,25 @@ for (const {width,hasTouch} of [{width:390,hasTouch:true},{width:1280,hasTouch:f
         expect(menuBox.x+menuBox.width).toBeLessThanOrEqual(width-8);
         const triggerBox=(await quick.boundingBox())!;
         // Overlay positioning rounds to physical pixels; allow one CSS pixel.
-        expect(Math.abs(menuBox.y-triggerBox.y-triggerBox.height-6)).toBeLessThanOrEqual(1);
+        expect(Math.abs(menuBox.y-triggerBox.y-triggerBox.height-2)).toBeLessThanOrEqual(1);
+        expect(triggerBox).toEqual(closedBox);
         await page.screenshot({animations:'disabled',path:testInfo.outputPath('menu.png')});
         await page.getByRole('menuitem',{name:'Manage access',exact:true}).click();
         await expect(quick).toBeFocused();
         await expect(page.getByRole('status')).toHaveText('Manage access');
-        await page.getByRole('button',{name:'Scope',exact:true}).click();
-        await expect(page.getByTestId('spacing-picker')).toBeVisible();
+        const scope=page.getByRole('button',{name:'Scope',exact:true});
+        const chevron=scope.locator('svg');
+        const closedRotation=await chevron.evaluate(el=>getComputedStyle(el).rotate);
+        await scope.click();
+        const picker=page.getByTestId('spacing-picker');
+        await expect(picker).toBeVisible();
+        await expect(chevron).toHaveCSS('rotate','180deg');
+        const fieldBox=(await scope.boundingBox())!;
+        const pickerBox=(await picker.boundingBox())!;
+        expect(Math.abs(pickerBox.y-fieldBox.y-fieldBox.height-2)).toBeLessThanOrEqual(1);
         await page.getByRole('menuitemradio',{name:'All team spaces',exact:true}).click();
-        await expect(page.getByRole('button',{name:'Scope',exact:true})).toContainText('All team spaces');
+        await expect(scope).toContainText('All team spaces');
+        await expect(chevron).toHaveCSS('rotate',closedRotation);
         const editorTrigger=page.getByRole('button',{name:'Open editor',exact:true});
         await editorTrigger.click();
         const editor=page.getByRole('dialog',{name:'Workspace editor',exact:true});

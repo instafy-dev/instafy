@@ -1,5 +1,6 @@
 import { Capacitor } from "@capacitor/core";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { accountAuthKey, accountSwitchingAvailable, currentAccountSlot, DEFAULT_SLOT } from "../auth/accountSlots";
 import {
   adoptOwnAccountLink,
   dropOtherAccountLinkAfterSignOut,
@@ -10,7 +11,6 @@ import {
   decideWebSessionAddress,
   type OwnAccountLink,
   readStoredSessionUser,
-  supabaseAuthStorageKey,
   UNREADABLE_SESSION_STORAGE,
   withoutSessionUrlParameters,
 } from "../auth/sessionUrlParameters";
@@ -102,6 +102,7 @@ export const sessionPersistsAcrossLoads = typeof window === "undefined" || stora
 // (decideWebSessionAddress). Signed in, everything the address could carry is
 // handled explicitly below, so the client never reads it: not even an address
 // that changes while it starts up.
+const storageKey = accountAuthKey(currentAccountSlot);
 let readsAddress = !addressCarriesNoSignIn;
 let deferredExchange: { code: string; verifierKey: string; verifier: string } | null = null;
 let ownAccountLink: OwnAccountLink | null = null;
@@ -109,7 +110,6 @@ if (typeof window !== "undefined") {
   if (addressCarriesNoSignIn) {
     replaceAddress(withoutSessionUrlParameters(window.location.href));
   } else if (hasSupabaseConfig) {
-    const storageKey = supabaseAuthStorageKey(supabaseUrl);
     const verifierKey = storageKey ? `${storageKey}-code-verifier` : null;
     let verifier: string | null = null;
     try {
@@ -158,6 +158,7 @@ export const supabase: SupabaseClient = hasSupabaseConfig
   ? createClient(supabaseUrl!, supabaseAnonKey!, {
       auth: {
         persistSession: true,
+        ...(currentAccountSlot !== DEFAULT_SLOT && storageKey ? { storageKey } : {}),
         flowType,
         // Always a boolean: auth-js keeps an explicit undefined, which would
         // turn detection off where it is wanted.
@@ -218,4 +219,22 @@ if (typeof window !== "undefined" && hasSupabaseConfig) {
 if (typeof window !== "undefined" && hasSupabaseConfig) {
   (window as typeof window & { __INSTAFY_SUPABASE__?: SupabaseClient }).__INSTAFY_SUPABASE__ =
     supabase;
+}
+
+// A secondary client owns its own refresh lock and broadcast channel. Only
+// the active client above can consume a callback or appear on the desktop bridge.
+const retained = new Map<string, SupabaseClient["auth"]>();
+
+export function accountAuth(slot: string) {
+  if (slot === currentAccountSlot) return supabase.auth;
+  const storageKey = accountAuthKey(slot);
+  if (!hasSupabaseConfig || !accountSwitchingAvailable || !storageKey) return undefined;
+  let auth = retained.get(slot);
+  if (!auth) {
+    auth = createClient(supabaseUrl!, supabaseAnonKey!, {
+      auth: { storageKey, persistSession: true, flowType: "pkce", detectSessionInUrl: false },
+    }).auth;
+    retained.set(slot, auth);
+  }
+  return auth;
 }

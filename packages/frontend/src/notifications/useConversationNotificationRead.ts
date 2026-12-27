@@ -1,4 +1,5 @@
 import { useEffect, useRef, useSyncExternalStore, type RefObject } from "react";
+import { isDesktopShell } from "../lib/desktopShell";
 import { readConversationProductNotifications } from "../services/runtimeController/productNotifications";
 import { UUID_PATTERN } from "./notificationContract";
 import { getNotificationSession, isNotificationSessionCurrent } from "./notificationSession";
@@ -30,6 +31,12 @@ export function acknowledgementIdsFor(element: Element): string[] {
   return [...new Set([own, ...grouped.split(/\s+/)]
     .map((id) => id.trim().toLowerCase())
     .filter((id) => UUID_PATTERN.test(id)))];
+}
+
+// Electron can report a minimized or background window as visible. Treat
+// it as unread until Studio has focus and the row is observed again.
+function canReadChat(): boolean {
+  return document.visibilityState === "visible" && (!isDesktopShell() || document.hasFocus());
 }
 
 function isRendered(element: Element): boolean {
@@ -105,7 +112,7 @@ export function useConversationNotificationRead({
       return;
     }
     const known = arrived.current;
-    const landing = open && document.visibilityState === "visible";
+    const landing = open && canReadChat();
     let added = false;
     for (const message of persisted) {
       if (known.known.has(message.id)) continue;
@@ -159,11 +166,11 @@ export function useConversationNotificationRead({
       .flatMap((element) => observed.get(element)?.ids ?? [])
       .filter((id) => !acknowledged.has(id))])].slice(0, BATCH_SIZE);
     const schedule = (delay = COALESCE_MS) => {
-      if (!current() || document.visibilityState !== "visible" || inFlight || timer !== null || visibleIds().length === 0) return;
+      if (!current() || !canReadChat() || inFlight || timer !== null || visibleIds().length === 0) return;
       timer = window.setTimeout(() => { timer = null; void flush(); }, delay);
     };
     const flush = async () => {
-      if (!current() || document.visibilityState !== "visible" || inFlight) return;
+      if (!current() || !canReadChat() || inFlight) return;
       const messageIds = visibleIds();
       if (!messageIds.length) return;
       inFlight = true;
@@ -172,7 +179,7 @@ export function useConversationNotificationRead({
         await readConversationProductNotifications({
           conversationId, messageIds, expectedUserId: currentUserId,
           accessToken: session.accessToken,
-          isCurrent: () => current() && document.visibilityState === "visible",
+          isCurrent: () => current() && canReadChat(),
         });
         if (!current()) return;
         messageIds.forEach((id) => {
@@ -198,7 +205,7 @@ export function useConversationNotificationRead({
       if (!current()) return;
       for (const entry of entries) {
         if (!observed.has(entry.target)) continue;
-        if (document.visibilityState === "visible" && entry.isIntersecting &&
+        if (canReadChat() && entry.isIntersecting &&
           entry.intersectionRect.width > 0 && entry.intersectionRect.height > 0) {
           visible.add(entry.target);
         } else visible.delete(entry.target);
@@ -236,7 +243,7 @@ export function useConversationNotificationRead({
       visible.clear();
       failures = 0;
       observer?.disconnect();
-      if (document.visibilityState === "visible" && current()) {
+      if (canReadChat() && current()) {
         // Require a fresh browser observation after backgrounding; stale
         // intersections must not acknowledge a newly selected hidden pane.
         if (observer) for (const element of observed.keys()) observer.observe(element);
@@ -245,6 +252,7 @@ export function useConversationNotificationRead({
       }
     };
     document.addEventListener("visibilitychange", refreshVisibility);
+    if (isDesktopShell()) window.addEventListener("blur", refreshVisibility);
     window.addEventListener("focus", refreshVisibility);
     window.addEventListener("online", refreshVisibility);
     const reconsiderExposure = () => { failures = 0; schedule(); };
@@ -260,6 +268,7 @@ export function useConversationNotificationRead({
       observer?.disconnect();
       mutations?.disconnect();
       document.removeEventListener("visibilitychange", refreshVisibility);
+      window.removeEventListener("blur", refreshVisibility);
       window.removeEventListener("focus", refreshVisibility);
       window.removeEventListener("online", refreshVisibility);
       root?.removeEventListener("scroll", reconsiderExposure);

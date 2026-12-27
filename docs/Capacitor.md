@@ -280,12 +280,16 @@ cannot verify the phone's motion sensors.
 
 Studio's compact layouts keep Back and Forward together in the header, including
 Home, account settings and search results. Touch conversations put that pair in the header's
-More menu and use an icon-only **Back to chats** destination in the existing composer row.
-This destination opens the current space's full chat list without sending or clearing the draft.
+More menu. The **Switch chats** icon in the composer and the conversation title
+open the same sheet without sending or clearing the draft. The **Recent chats**
+heading opens the current space's full history. Home, team, space and Search
+stay above the bottom safe area while chats scroll. Check that dragging the
+handle up shows more chats when available, dragging down closes the sheet, and
+neither gesture opens a chat. The native app uses one login.
 Unavailable history directions are dimmed and
 disabled; the pair is hidden when neither direction nor a saved search is available.
 Both use the same React Router history as the browser and Electron renderer.
-Direct conversation entries reach Chats through that same fixed composer destination.
+Direct conversation entries use the same picker.
 Choosing a new destination after Back clears the forward branch, as in browser history.
 Do not confuse these controls with navigation
 inside the separate Shared/Personal browser. No native WKWebView swipe-navigation setting is
@@ -336,7 +340,8 @@ Touch fields retain 16px text in portrait and landscape. Verify errors, password
 keyboard dismissal on the native candidate as well as the simulated viewport fixture.
 
 The compact navigation drawer opens from the fixed sidebar button at the far left of the header;
-the current tab's icon and title are separate from that control. An overview's bar
+its labeled tools and account controls scroll with the list in short landscape windows.
+The conversation title opens the chat sheet separately. An overview's bar
 yields to a resized software keyboard.
 The viewport observer leaves the native keyboard's resize and accessory settings unchanged.
 Hardware-keyboard focus alone keeps the overview bar visible; pinch zoom is not classified as a keyboard.

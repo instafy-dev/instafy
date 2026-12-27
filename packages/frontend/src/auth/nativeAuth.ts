@@ -1,6 +1,7 @@
 import { Capacitor } from "@capacitor/core";
 
 import { desktopCanReceiveAuthCallback, isDesktopShell } from "../lib/desktopShell";
+import { rememberCurrentAccount } from "./accountSlots";
 
 export const NATIVE_AUTH_CALLBACK_URL = "instafy://auth";
 export const NATIVE_AUTH_CALLBACK_SCHEME = "instafy";
@@ -352,6 +353,9 @@ export function writePendingNativeAuthAttempt(attempt: PendingNativeAuthAttempt 
       window.localStorage?.removeItem(NATIVE_AUTH_ATTEMPT_STORAGE_KEY);
       return;
     }
+    // A cold Desktop callback must reopen the slot that holds the verifier,
+    // even if this is a new login and no session exists in that slot yet.
+    if (isDesktopShell()) rememberCurrentAccount();
     window.localStorage?.setItem(NATIVE_AUTH_ATTEMPT_STORAGE_KEY, JSON.stringify(attempt));
   } catch {
     // ignore storage failures

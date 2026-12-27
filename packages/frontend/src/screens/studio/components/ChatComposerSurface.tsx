@@ -33,9 +33,9 @@ import { useVisualViewportBounds } from "../../../hooks/useVisualViewportBounds"
 import { revealFocusedEditable } from "../../../utils/revealFocusedEditable";
 import { Surface } from "../../../components/Surface";
 import { AttachmentThumbnail } from "../../../components/AttachmentThumbnail";
-import { AttentionBadge } from "../../../components/AttentionBadge";
 import { Text } from "../../../components/Text";
 import { ComposerMessagePopover } from "./ComposerMessagePanel";
+import { ChatsIcon } from "../../../components/AppIcons";
 import { ComposerActionMenu } from "./ComposerActionMenu";
 import { ComposerArtifactPicker } from "./ComposerArtifactPicker";
 import { ComposerInviteModal } from "./ComposerInviteModal";
@@ -137,7 +137,7 @@ type ChatComposerSurfaceProps = {
   composerNavigationDestination?: "drawer" | "chats" | "sheet";
   composerNavigationLabel?: string;
   onOpenNavigation: () => void;
-  homeAttentionCount: number;
+  hasUnreadChats?: boolean;
   // The surface supplies corner and glyph geometry; shared buttons own tone
   // and elevation for every rest-row control.
   composerActionMenuProps: Omit<
@@ -351,7 +351,7 @@ export function ChatComposerSurface({
   composerNavigationDestination = "drawer",
   composerNavigationLabel = "Back to chats",
   onOpenNavigation,
-  homeAttentionCount,
+  hasUnreadChats = false,
   composerActionMenuProps,
   onOpenImagePicker,
   imageUploadUnavailableReason = null,
@@ -1075,6 +1075,8 @@ export function ChatComposerSurface({
       triggerIconClassName={composerActionIconClass}
     />
   );
+  const switchChats = composerNavigationDestination === "sheet";
+  const navigationLabel = mobileChatsNavigation ? composerNavigationLabel : switchChats ? "Switch chats" : "Open navigation";
   const navigationButtonNode = showComposerNavigationButton ? (
     <IconButton
       type="button"
@@ -1082,8 +1084,9 @@ export function ChatComposerSurface({
       variant="ghost"
       size="md"
       radius="xl"
-      aria-label={mobileChatsNavigation ? composerNavigationLabel : "Open navigation"}
-      title={mobileChatsNavigation ? composerNavigationLabel : "Open navigation"}
+      aria-label={navigationLabel}
+      title={navigationLabel}
+      aria-description={!mobileChatsNavigation && hasUnreadChats ? "Unread chats" : undefined}
       aria-haspopup={mobileChatsNavigation ? undefined : "dialog"}
       data-testid="chat-composer-navigation-button"
       className={composerActionClass}
@@ -1091,14 +1094,11 @@ export function ChatComposerSurface({
       <span className="relative flex h-full w-full items-center justify-center">
         {mobileChatsNavigation
           ? <NavArrowLeft className={composerActionIconClass} aria-hidden="true" />
+          : switchChats ? <ChatsIcon className={composerActionIconClass} aria-hidden="true" />
           : <Menu className={composerActionIconClass} aria-hidden="true" />}
-        {!mobileChatsNavigation && homeAttentionCount > 0 ? (
-          <AttentionBadge
-            count={homeAttentionCount}
-            aria-hidden={true}
-            testId="chat-composer-navigation-badge"
-            className="absolute right-[1px] top-[1px] ring-2 ring-white translate-x-[16%] -translate-y-[16%] dark:ring-[color:var(--color-studio-dark-panel)]"
-          />
+        {!mobileChatsNavigation && hasUnreadChats ? (
+          <span aria-hidden="true" data-testid="chat-composer-navigation-badge"
+            className="absolute right-0 top-0 h-2 w-2 rounded-full bg-blue-500 ring-2 ring-white dark:bg-blue-400 dark:ring-[color:var(--color-studio-dark-panel)]" />
         ) : null}
       </span>
     </IconButton>

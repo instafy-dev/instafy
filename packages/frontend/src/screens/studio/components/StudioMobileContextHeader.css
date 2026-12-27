@@ -34,12 +34,22 @@
   inset-inline: 6px;
 }
 
-.studio-mobile-context-header .studio-breadcrumb-trigger:is([data-hovered], [data-pressed], [aria-expanded="true"])::before {
+.studio-mobile-context-header .studio-breadcrumb-trigger:is([data-hovered], [data-pressed])::before {
   background: var(--color-slate-100);
 }
 
-.dark .studio-mobile-context-header .studio-breadcrumb-trigger:is([data-hovered], [data-pressed], [aria-expanded="true"])::before {
+.dark .studio-mobile-context-header .studio-breadcrumb-trigger:is([data-hovered], [data-pressed])::before {
   background: var(--color-studio-dark-rail-hover);
+}
+
+/* Bring the open highlight within 2px of the tap edge without moving the label. */
+.studio-mobile-context-header .studio-breadcrumb-trigger[aria-expanded="true"]::before {
+  height: calc(100% - 4px);
+  background: var(--color-slate-200);
+}
+
+.dark .studio-mobile-context-header .studio-breadcrumb-trigger[aria-expanded="true"]::before {
+  background: var(--color-studio-dark-active);
 }
 
 .studio-mobile-context-header .studio-breadcrumb-trigger:focus-visible {

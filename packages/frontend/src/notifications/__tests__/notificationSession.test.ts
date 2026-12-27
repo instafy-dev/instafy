@@ -26,7 +26,7 @@ describe("account-scoped notification lifecycle", () => {
     await changeNotificationSession(null);
     expect(getNotificationSession()).toBeNull();
     expect(mocks.nativeRemove).toHaveBeenCalledWith(A);
-    expect(mocks.account).toHaveBeenLastCalledWith(null);
+    expect(mocks.account).toHaveBeenLastCalledWith(null, { releasing: A.userId });
   });
   it("does not transfer a previous account's local opt-in", () => {
     setNotificationSession(A); const first = notificationStorageKey("enabled");

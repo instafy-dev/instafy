@@ -68,6 +68,7 @@ import {
   importGithubProject,
   interruptControllerConversationRuns,
   listMyActivity,
+  listRecentChats,
   listMyNotificationInbox,
   markMyActivitySeen,
   listProjectSecrets,
@@ -381,6 +382,7 @@ export const controllerClient = createControllerClient({
   }),
   activity: Object.freeze({
     list: listMyActivity,
+    recentChats: listRecentChats,
     markSeen: markMyActivitySeen,
   }),
   notifications: Object.freeze({

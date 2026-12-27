@@ -1,15 +1,16 @@
 import { useEffect, type ReactNode, type Ref } from "react";
-import { HomeSimple, NavArrowLeft, Search, Settings } from "iconoir-react";
+import { HomeSimple, NavArrowLeft, Search, Settings, SidebarCollapse, SidebarExpand } from "iconoir-react";
 import { normalizeOrgAccent } from "../../../org/orgAccent";
 import "../../../components/OrgIdentity.css";
 import { Button, IconButton } from "../../../components/Button";
 
 /** Desktop navigation shares one row. Search temporarily expands into that row. */
-export function StudioDesktopHeader({ contextRef, drawerHeaderRef, drawerWidth = 0, navigationCollapsed = false, navigationHidden = false, homeOverview = false, accountOverview = false, orgContext = true, orgName, accentColor, onHomeReturn, onAccountReturn, searchTriggerRef, searchOpen, onSearch, children }: {
+export function StudioDesktopHeader({ contextRef, drawerHeaderRef, drawerWidth = 0, navigationCollapsed = false, onToggleSidebar, navigationHidden = false, homeOverview = false, accountOverview = false, orgContext = true, orgName, accentColor, onHomeReturn, onAccountReturn, searchTriggerRef, searchOpen, onSearch, children }: {
   contextRef: Ref<HTMLDivElement>;
   drawerHeaderRef?: Ref<HTMLDivElement>;
   drawerWidth?: number;
   navigationCollapsed?: boolean;
+  onToggleSidebar?: () => void;
   navigationHidden?: boolean;
   homeOverview?: boolean;
   accountOverview?: boolean;
@@ -57,6 +58,15 @@ export function StudioDesktopHeader({ contextRef, drawerHeaderRef, drawerWidth =
         data-testid="studio-desktop-search-trigger" onPress={onSearch}>
         <Search className="h-[18px] w-[18px]" aria-hidden="true" />
       </Button>
+      {onToggleSidebar && !globalOverview && !navigationHidden && !searchOpen ? (
+        <IconButton variant="ghost" size="sm" radius="lg" className="ml-auto shrink-0"
+          data-testid="sidebar-drawer-toggle" aria-expanded={!navigationCollapsed}
+          aria-label={navigationCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+          title={navigationCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+          onPress={onToggleSidebar}>
+          {navigationCollapsed ? <SidebarExpand className="h-[18px] w-[18px]" /> : <SidebarCollapse className="h-[18px] w-[18px]" />}
+        </IconButton>
+      ) : null}
     </div>
     {!globalOverview && drawerWidth > 0 ? <div ref={drawerHeaderRef} className="studio-desktop-drawer-header"
       hidden={searchOpen} inert={searchOpen || undefined} data-testid="studio-desktop-drawer-header" /> : null}

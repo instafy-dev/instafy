@@ -32,9 +32,13 @@ export type StudioPopoverProps = PopoverProps & {
 };
 
 const POPOVER_LAYOUT_CLASSES = {
-  menu: "p-2 min-w-[min(12rem,var(--studio-popover-max-width))] max-w-[var(--studio-popover-max-width)]",
-  form: "p-2 min-w-[min(var(--trigger-width),var(--studio-popover-max-width))] max-w-[var(--studio-popover-max-width)]",
+  menu: "min-w-[min(12rem,var(--studio-popover-max-width))]",
+  form: "min-w-[min(var(--trigger-width),var(--studio-popover-max-width))]",
 };
+
+// Tighten just the edge facing the trigger, including when React Aria flips placement.
+const ANCHORED_SURFACE =
+  "data-[placement=top]:rounded-b-lg data-[placement=bottom]:rounded-t-lg data-[placement=left]:rounded-r-lg data-[placement=right]:rounded-l-lg";
 
 function isRecord(value: unknown): value is Record<PropertyKey, unknown> {
   return typeof value === "object" && value !== null;
@@ -135,7 +139,7 @@ export function StudioPopover({
       data-studio-popover=""
       data-studio-popover-layout={layout}
       ref={setPopoverNode}
-      offset={offset ?? (layout ? 6 : undefined)}
+      offset={offset ?? (layout ? 2 : undefined)}
       containerPadding={resolvedContainerPadding}
       isNonModal={isNonModal}
       triggerRef={triggerRef}
@@ -145,7 +149,12 @@ export function StudioPopover({
         ...value,
       })) : style}
       className={composeRenderProps(className, (value) =>
-        `${surface === "none" ? "relative flex min-h-0 flex-col outline-none" : POPOVER_BASE}${layout ? ` ${POPOVER_LAYOUT_CLASSES[layout]}` : ""}${value ? ` ${value}` : ""}`
+        [
+          surface === "none" ? "relative flex min-h-0 flex-col outline-none" : POPOVER_BASE,
+          layout && `p-2 max-w-[var(--studio-popover-max-width)] ${POPOVER_LAYOUT_CLASSES[layout]}`,
+          layout && surface === "default" && ANCHORED_SURFACE,
+          value,
+        ].filter(Boolean).join(" ")
       )}
       children={composeRenderProps(children, (resolvedChildren) => (
         <>

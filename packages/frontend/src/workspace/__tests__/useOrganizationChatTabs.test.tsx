@@ -71,11 +71,11 @@ it("keeps references per user through remount", async () => {
   props = { ...props, userId: "different", ready: false }; await render(); expect(result.tabs).toEqual([]);
   props = { ...props, userId: "user" }; await render(); expect(ids()).toEqual([organizationChatId("b", "same")]);
 });
-it("hides inaccessible or moved spaces and does not retain a deleted chat", async () => {
+it.each(["deleted", "hidden"] as const)("hides inaccessible or moved spaces and does not retain a %s chat", async lifecycleStatus => {
   await render(); await visit("b");
   props = { ...props, projects: projects.filter(item => item.id !== "b") }; await render(); expect(result.tabs).toEqual([]);
   props = { ...props, projects: projects.map(item => item.id === "b" ? { ...item, orgId: "two" } : item), ready: false }; await render(); expect(result.tabs).toEqual([]);
-  props = { ...props, projects, ready: true, conversations: [{ ...chat(), lifecycleStatus: "deleted" }] }; await render(); expect(result.tabs).toEqual([]);
+  props = { ...props, projects, ready: true, conversations: [{ ...chat(), lifecycleStatus }] }; await render(); expect(result.tabs).toEqual([]);
 });
 it("remembers only matching owned views, and clears a view when Chat is explicitly selected", async () => {
   props.activeTab = { id: "diff-a", kind: "gitDiff", workspaceOwner: { userId: "user", projectId: "a", conversationId: "same" } } as WorkspaceTabState;

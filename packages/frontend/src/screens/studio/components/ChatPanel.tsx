@@ -997,7 +997,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const handleBackToChat = useCallback(() => {
     setBrowserSubtab("chat");
   }, [setBrowserSubtab]);
-  const { onOpenProjectSettings, onOpenChatNavigation, homeAttentionCount = 0 } = useWorkspaceControls();
+  const { onOpenProjectSettings, onOpenChatNavigation, hasUnreadChats } = useWorkspaceControls();
   const activeConversationEntry = useMemo(() => {
     if (!activeConversationId) {
       return null;
@@ -8011,7 +8011,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         showComposerNavigationButton={showComposerNavigationButton && Boolean(onOpenChatNavigation)}
         composerNavigationDestination="sheet"
         onOpenNavigation={() => onOpenChatNavigation?.()}
-        homeAttentionCount={homeAttentionCount}
+        hasUnreadChats={hasUnreadChats}
         composerActionMenuProps={{
           // The pre-AI lock gates sending, not the "+" actions (import a repo,
           // open a browser, invite), none of which need AI connected. Keeping

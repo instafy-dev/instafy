@@ -1,5 +1,63 @@
 # Notification implementation verification
 
+## Desktop account switching smoke test
+
+Use a temporary Desktop profile, two test logins with separate private spaces
+and a controller configured for local testing. Enable notifications in the OS
+for the exact app build. Development and installed builds can have different
+permissions.
+
+1. Sign in as A. Choose **Add account** in the account menu and sign in as B.
+   Switch back to A and wait for Home to load.
+2. Minimize the window. After it loses focus, create a new assistant reply in
+   B's chat. Wait for a native notification. Verify that only B's ledger lists
+   the event and that it is seen but still unread. Check that the alert contains
+   no account address, project name, chat title or message text.
+3. Click the actual system banner or its entry in Notification Center. Check
+   that the window restores and focuses, B is selected, and the expected space,
+   chat and message are visible. Check that B's event is now read.
+4. Repeat with the accounts reversed. Check that the first event does not
+   alert again. Also check a click after signing out the target login and a
+   switch with unsaved edits. A stale or canceled switch must leave the
+   original account open without acknowledging the target as read.
+5. Remove the test logins and temporary profile. Record the OS, app build,
+   delivery and routing results. A simulated Electron click alone does not
+   verify the OS handoff.
+
+## Recent chats on web and Desktop
+
+1. With one login, check that the expanded sidebar lists recent chats without
+   an account label. Home should use the full content width.
+2. Add a second login with a separate space. Keep the first account open and
+   send a test reply to the second account. Verify that a blue dot appears
+   beside the other login's chat without opening the account menu.
+3. Open Home. The sidebar should still offer both accounts' chats. Home's
+   own unread list and read actions should cover just the current login.
+4. Open the other login's chat from the sidebar. Verify the destination
+   account, space and transcript, and check that the dot clears only after
+   the message is visible. Return via the sidebar and verify the first
+   account's draft is intact.
+5. Revoke the other account's access and click its stale row. Verify that
+   Studio stays in the original account and sends no read acknowledgement.
+6. Leave an edit unsaved and start a switch. Revoke the target login in
+   another tab during the confirmation. Confirm leaving and check that the
+   original edit remains available. Repeat with revoked space access.
+7. On a narrow touch screen, leave only the other login unread. Confirm the
+   composer shows a dot. Open from the title and then the composer. Both must
+   show the same rows, including open drafts once each. Delay one login's
+   response and verify the row under a finger stays put. Reopen for fresh order.
+8. Check history, New chat, the labeled tools and Back from More in portrait
+   and landscape. Hide, archive and trash test chats. Check they disappear
+   while metadata saves and after reload. Restore a chat and check it returns.
+9. Fail one login's recent list request and then both. Check Retry in each
+   state and verify a successful empty response alone shows the empty state.
+10. Delay a Desktop alert lookup, select another chat manually and let the
+    lookup complete. The manual selection should remain active. In two web
+    tabs using different logins, confirm the login without the browser push
+    subscription can still show foreground alerts.
+
+## Earlier integration checks
+
 Verification performed on 2026-09-06 on the integrated support/notification branch,
 without publishing, deploying, or changing a shared database. Existing support
 changes were preserved. Package-manager hooks were avoided; Node checks used installed

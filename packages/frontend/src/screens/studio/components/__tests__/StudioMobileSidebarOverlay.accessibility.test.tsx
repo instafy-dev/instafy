@@ -11,7 +11,8 @@ function Harness({ presentation = "side", showCloseFooter = true }: { presentati
   return (
     <>
       <Button onPress={() => setOpen(true)} data-testid="open-navigation">Open navigation</Button>
-      {isOpen ? <StudioMobileSidebarOverlay presentation={presentation} showCloseFooter={showCloseFooter} onClose={() => setOpen(false)}>
+      {isOpen ? <StudioMobileSidebarOverlay presentation={presentation} showCloseFooter={showCloseFooter} onClose={() => setOpen(false)}
+        contextBar={showCloseFooter && presentation === "bottom" ? null : <button data-testid="context-home">Home</button>}>
         <Button data-testid="close-navigation" onPress={() => setOpen(false)}>Close navigation</Button>
         <Button data-testid="select-chat" onPress={() => setOpen(false)}>Select chat</Button>
       </StudioMobileSidebarOverlay> : null}
@@ -95,8 +96,14 @@ describe("StudioMobileSidebarOverlay accessibility", () => {
     expect(container.hasAttribute("aria-hidden")).toBe(false);
   });
 
-  it.each([true, false])("dismisses by dragging but ignores the click after an incomplete drag (footer=%s)", async showCloseFooter => {
-    await open("bottom", showCloseFooter);
+  it.each(["side", "bottom"] as const)("keeps the %s toolbar in reading order", async presentation => {
+    await open(presentation, false);
+    const home = document.querySelector('[data-testid="context-home"]')!;
+    const chat = document.querySelector('[data-testid="select-chat"]')!;
+    expect(Boolean(chat.compareDocumentPosition(home) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(presentation === "bottom");
+  });
+
+  function dragHandle() {
     const handle = document.querySelector<HTMLElement>('[data-testid="mobile-navigation-sheet-handle"]')!;
     Object.defineProperty(handle, "setPointerCapture", { value: () => {} });
     const pointer = (type: string, y: number) => {
@@ -104,6 +111,37 @@ describe("StudioMobileSidebarOverlay accessibility", () => {
       Object.defineProperties(event, { pointerId: { value: 1 }, isPrimary: { value: true } });
       handle.dispatchEvent(event);
     };
+    return { handle, pointer };
+  }
+
+  it("expands upward without closing on release and resets on cancellation or reopening", async () => {
+    await open("bottom", false);
+    const { handle, pointer } = dragHandle();
+    const surface = () => document.querySelector<HTMLElement>('[data-testid="mobile-sidebar-surface"]')!;
+    const initialHeight = surface().style.height;
+    await act(async () => { pointer("pointerdown", 200); pointer("pointermove", 145); });
+    expect(surface().style.height).not.toBe(initialHeight);
+    await act(async () => pointer("pointercancel", 145));
+    expect(surface().style.height).toBe(initialHeight);
+    await act(async () => { pointer("pointerdown", 200); pointer("pointerup", 140); handle.click(); });
+    const taller = surface().style.height;
+    expect(taller).not.toBe(initialHeight);
+    const press = async (key: string) => act(async () => {
+      handle.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    });
+    await press("ArrowDown");
+    expect(surface().style.height).toBe(initialHeight);
+    await press("ArrowUp");
+    expect(surface().style.height).toBe(taller);
+    await act(async () => { pointer("pointerdown", 100); pointer("pointerup", 180); });
+    expect(surface()).toBeNull();
+    await open("bottom", false);
+    expect(surface().style.height).toBe(initialHeight);
+  });
+
+  it.each([true, false])("dismisses by dragging but ignores the click after an incomplete drag (footer=%s)", async showCloseFooter => {
+    await open("bottom", showCloseFooter);
+    const { handle, pointer } = dragHandle();
     await act(async () => { pointer("pointerdown", 200); pointer("pointermove", 220); pointer("pointerup", 220); handle.click(); });
     expect(document.querySelector('[data-testid="mobile-sidebar-overlay"]')).not.toBeNull();
     await act(async () => { pointer("pointerdown", 200); pointer("pointermove", 270); pointer("pointerup", 270); });

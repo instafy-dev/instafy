@@ -63,7 +63,7 @@ export interface StudioRecentSpacesProps {
   iconClassName: string;
   triggerRef?: RefObject<HTMLButtonElement | null>;
   presentation?: "inline" | "path";
-  /** Prioritize the space name when a compact toolbar leaves little width. */
+  /** Show the name and any chosen artwork. Per-space counts stay in the menu. */
   compactPath?: boolean;
 }
 
@@ -100,7 +100,7 @@ export function StudioRecentSpaces({
     const count = attentionCounts?.[id] ?? 0;
     return Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
   };
-  const currentAttention = currentSpace ? attentionFor(currentSpace.id) : 0;
+  const currentAttention = currentSpace && !(pathPresentation && compactPath) ? attentionFor(currentSpace.id) : 0;
   const triggerLabel = [
     currentSpace ? `Choose space: ${spaceName(currentSpace)}` : "Choose space",
     currentAttention > 0 ? unreadDescription(currentAttention) : null,
@@ -211,6 +211,7 @@ export function StudioRecentSpaces({
       data-testid="sidebar-space-button"
       aria-label={triggerLabel}
       title={triggerLabel}
+      aria-haspopup={usePopover ? "dialog" : undefined}
       aria-expanded={usePopover ? popoverOpen : expanded}
       aria-controls={!usePopover && expanded ? listId : undefined}
       onPress={usePopover ? undefined : () => onExpandedChange(!expanded)}
@@ -218,7 +219,7 @@ export function StudioRecentSpaces({
     >
       {pathPresentation && currentSpace ? <SpaceIdentity
         name={spaceName(currentSpace)} icon={currentSpace.icon} color={currentSpace.color} avatarUrl={currentSpace.avatarUrl}
-        className={`!h-5 !w-5 !rounded-md !text-xs ${compactPath ? "max-[359px]:hidden" : ""}`}
+        showInitial={!compactPath} className="!h-5 !w-5 !rounded-md !text-xs"
       /> : null}
       {!pathPresentation ? <span className={`relative ${iconClassName}`}>
         {currentSpace ? <SpaceIdentity name={spaceName(currentSpace)} icon={currentSpace.icon} color={currentSpace.color} avatarUrl={currentSpace.avatarUrl}
@@ -243,7 +244,7 @@ export function StudioRecentSpaces({
       <DialogTrigger isOpen={popoverOpen} onOpenChange={open => { setQuery(""); setPopoverOpen(open); }}>
         {trigger}
         <StudioDialogPopover
-          placement={pathPresentation ? "bottom start" : "right top"}
+          placement={!pathPresentation ? "right top" : compactPath ? "top" : "bottom start"}
           layout="menu"
           className="w-72 max-h-[min(32rem,calc(100dvh-2rem))]"
           data-testid="sidebar-recent-spaces-popover"

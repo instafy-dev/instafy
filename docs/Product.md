@@ -167,11 +167,12 @@ their source whitespace and scroll horizontally when needed.
 
 ## Header
 On wide screens, a slim global rail selects Home or a team. Above the workspace,
-the active space picker sits beside Search; the selected team is already visible in the
-outer rail. Opening search shows the full team/space path for adjusting search scope.
+the active space picker, Search and the sidebar toggle share the header. The
+selected team is visible in the outer rail. Opening search shows the full team/space path for adjusting search scope.
 The controls stay in place when the inner sidebar collapses. The adjacent sidebar
-contains a Chats entry and workspace tools. Its expand/collapse control stays at the same
-position in either width, with **New chat** beside it when expanded and below it when compact.
+shows **Recent chats** above a row of space tools. The heading opens the current
+space's full Chats pane. **New chat** sits beside the heading when expanded and
+below the Chats icon when compact.
 New chat makes a chat at once, here, in the tab bar and in the phone's More menu alike; in an empty
 chat the person started (nothing said in it, here or on another device) it stays there, and with
 such a chat open elsewhere it goes to that one, so an empty chat never stays behind beside the new
@@ -192,8 +193,7 @@ than six spaces adds a name filter, and long lists scroll within the popover.
 directory's New space. The rail's **+** is **New team**.
 Expanded inline sidebar shortcuts retain their bounded recent-space list.
 
-Desktop conversation shortcuts list the open space's chats only; another space's
-chats come back with that space. A **+** after the last tab starts a chat in the
+Desktop tabs list the open space’s chats. Other spaces retain their own tabs. A **+** after the last tab starts a chat in the
 current space, and its tooltip names that space. The action stays reachable at the
 edge when tabs overflow; mobile keeps its existing New chat controls.
 
@@ -217,9 +217,10 @@ full-screen lists and navigation.
 Narrow layouts use a single working header for the current chat or page. Global Home has
 its own header with Search and team browsing. The navigation drawer contains team/space
 pickers, Home, New chat and workspace tools. Opening it does not change the page behind it,
-and its close control stays aligned with the header's open control. Expanded drawers show
-secondary destinations directly when their measured height allows it. On shorter screens,
-remaining destinations use an ellipsis-labelled More entry. Directories and overflow remain
+and its close control stays aligned with the header's open control. Home has its
+own row. **New chat** sits beside **Recent chats** and starts a chat in the selected
+space. Recent chats scroll above the labeled space tools. In short landscape
+windows the whole drawer scrolls together. The ellipsis opens More. Directories and overflow remain
 drill-ins with Back, without stacking navigation drawers. Team overview/settings do not
 replace a space's remembered work.
 
@@ -356,14 +357,14 @@ in dark ink on light surfaces and white on dark surfaces. The selected Home or
 team has a persistent side marker as well as its background highlight.
 
 The team chip opens an anchored menu for Switch team, Team overview and Team settings.
-The space chip beside it changes the working space. Less frequent tools, personal AI
-connections and Credits appear in navigation when space permits, with remaining destinations
-available through More. A quiet divider separates these setup pages (Extensions, Secrets, Skills,
-Your AI, Machines and Credits) from the everyday tools above them, in the expanded sidebar, the
-compact rail and mobile navigation. Desktop and mobile both use available height; no destination is
-permanently kept in More. The desktop space picker shows only
+The space chip beside it changes the working space. The expanded sidebar keeps
+Files, Changes, Automations, Skills and More in one labeled row. More opens Extensions,
+Secrets, Your AI, Machines and Credits. The collapsed rail uses available height
+to place secondary tools above More. The desktop space picker shows only
 the selected team's spaces; Browse teams retains the full team-and-space directory.
-Home hides the team-specific desktop sidebar. Personal settings opened alongside a space keep
+Home hides team tools. With multiple logins the expanded desktop sidebar keeps the
+shared recent list available alongside the active account's Home feed. With one login
+Home uses the full width. Personal settings opened alongside a space keep
 the sidebar and its saved expanded/compact state, while profile changes remain account-wide.
 Personal settings without an active space use only the global rail.
 
@@ -489,19 +490,17 @@ that chat's files, Browser, Git reviews, diffs and run threads. Files opened fro
 search join the selected conversation's views. Selecting a chat from Chats, or returning from a
 shared tool such as Settings, restores its last selected view. Explicit conversation, message,
 run and review links still select their requested destination rather than a remembered view.
-The sidebar has one **Chats** entry at every width, with no inline recent list or
-**Browse all chats** step. On compact screens it dismisses navigation and opens the full Chats
-destination; on desktop it toggles the docked explorer. Each chat menu retains New thread,
+The **Recent chats** heading and the compact **Chats** icon open the same space history.
+On compact screens this dismisses navigation and opens the full Chats destination.
+On desktop it toggles the docked explorer. Each chat menu retains New thread,
 Rename, lifecycle actions and, for private chats, Invite teammate.
 
-On compact screens, tapping the conversation title opens the same organization-scoped open
-chats shown in desktop tabs. The picker starts directly with chats, with **Switch chat**
-as its screen-reader label. The current chat is marked; space names distinguish chats from
-different spaces, and titles can wrap to two lines. Lists longer than six chats provide a
-filter matching chat or space names. Selecting a chat restores its workspace view.
-**All chats in this space**, labelled with the current space, opens its full searchable Chats
-directory even when no open chats match the filter. **Switch space** opens the current
-organization's full space directory. Closing the picker clears the filter.
+On compact screens, tapping the conversation title or the chat icon beside the
+composer opens the same picker. It merges recent chats with open tabs, including
+unsent drafts. Tabs keep their draft, reply and approval indicators. The current
+chat is highlighted. Selecting it closes the picker. With more than six open tabs
+a filter matches chat titles, spaces and account emails. Closing the picker clears
+the filter. The space picker and the full history stay available while filtering.
 Page titles such as Files and Chats remain plain headings.
 
 The conversation workspace uses one compact header below the desktop breakpoint, including
@@ -603,21 +602,23 @@ The current destination has one compact rounded accent surface around its icon a
 Hover and keyboard focus follow the compact icon-and-label group while the full column stays
 tappable. Keyboard focus uses a clear outline, separate from the filled selection indicator.
 
-In compact conversations, the composer's leading hamburger opens navigation as a bottom sheet
-on both touch devices and narrow browser windows. The sheet lists the current space's open chats,
-using the same references and order as desktop tabs and the header title picker. The current chat
-is marked. Selecting the current chat
-only dismisses the sheet, while another chat restores its remembered workspace. One fixed toolbar
-places Home before the team/space breadcrumb, followed by Browse all chats, Search and New chat (+).
-Only conversation entries occupy the independently scrolling list below it.
-Browse all chats is a chat icon in the toolbar and opens the
-current space's complete history. Tool destinations and account controls remain in the side
-drawer opened from the top-left control. Both presentations share navigation history and
-team/space drill-ins.
+In compact conversations the chat picker opens as a bottom sheet on both touch devices
+and narrow browser windows. A single blue dot on the composer’s chat button signals an
+unread chat in any signed-in account. Home, the team and space controls and Search
+stay along the bottom of the sheet as chats scroll. Home shows the current login's
+unread count. Open the space menu for individual space counts. The space name
+in the bottom bar shows a chosen picture or icon and omits the automatic initial.
+The sheet opens with up to five recent chats where space
+allows. Scroll the list or drag the handle up to see more. **New chat** sits
+beside **Recent chats** at the top. The heading opens the current space's full
+history. When only open tabs are available the heading reads **Open chats**.
+The top-left drawer also includes space tools and account controls.
+Both presentations share navigation history and team and space pickers.
 The sheet leaves the current chat and draft underneath, dismisses by tapping its handle,
 backdrop, Escape or a downward drag on its handle, and returns focus to its opener. It stays
 above the visible keyboard and respects the bottom safe area. No extra composer row is added.
-The handle is also a keyboard-accessible Close button. Team and space drill-ins retain a
+The handle is also a keyboard-accessible Close button. With it focused, the
+Up and Down arrows expand and shrink the list. Team and space drill-ins retain a
 bottom Close control while the main toolbar is hidden.
 The header keeps the title and shared navigation drawer control;
 chronological Back, Forward and return to search results remain in its More menu. Other compact
@@ -678,35 +679,28 @@ and explorer state reset for the destination space.
 A desktop workspace-picker URL remains the same visit when the window becomes narrow; its
 mobile presentation does not add a sidebar-history entry. Dismissal returns to the known prior
 app visit, or removes only the picker from a direct-entry URL. Ordinary mobile sidebar drill-ins
-still use their own one-level Back behavior. Compact fine-pointer windows retain their existing
-composer navigation drawer control; touch conversations use the fixed Chats destination instead.
+still use their own one-level Back behavior.
 
-On desktop, **Chats** toggles the full conversation pane directly in both expanded and compact
-navigation. It highlights while that pane is open, without replacing the active workspace tab.
-The sidebar has no separate recent-chat list, popover or Browse all chats link; tabs provide
-quick switching between open conversations. Selecting a conversation in the pane opens a
-preview or focuses its existing tab.
+**Recent chats** shows the eight latest conversations across signed-in accounts,
+plus older unread conversations. The order uses chat activity and local visits.
+Each row shows the chat and space, with an email only for another login. A blue dot
+means unread. The full history and Home stay scoped to the current account.
+While a mobile picker is open, updates change dots in place and new rows appear at
+the end. Reopening uses the latest order. A failed request offers Retry and leaves
+other accounts' rows available.
 
-The mobile sidebar's **Chats** section starts expanded and shows up to three recently visited active
-conversations in the current space. Selecting a row opens a preview or focuses its existing tab;
-closing a tab does not remove the conversation from recent chats. **Browse all chats** opens
-the existing searchable history. New chat creation lives in the top bar and full chat history;
-the sidebar Chats row only expands or collapses its recent list. Visit order is stored locally
-per account and space. Running or queued chats and the selected chat take priority in the
-bounded list; the remaining rows keep visit order. Other chats remain available through
-Browse all chats. The full history reveals search and status filters from its header, alongside
+Selecting a row opens a preview or focuses its existing tab. Another login's
+row first checks that the account still has access, then switches to the
+addressed space and chat. See [Multiple logins](Notifications.md#multiple-logins-on-web-and-desktop).
+The full history reveals search and status filters from its header, alongside
 New chat and a desktop Close action. A non-default filter changes
 the heading and marks the filter icon; counts live in the filter menu. Starting a chat clears
 the search and returns to active chats. Per-chat actions, including closing an open tab,
 live in its More menu.
 
-In fine-pointer windows below 900px, the composer's lower-left menu opens the navigation drawer
-with Chats expanded. Touch layouts open the full Chats overview from the composer and the
-navigation drawer from the header. Selecting
-a chat closes navigation, making chat switching two taps. On wider layouts, the Chats button
-opens the full list beside the active workspace tab. Home
-remains in the sidebar, and the top menu remains available when the composer is hidden while
-scrolling.
+On compact screens, switching chats takes two taps. Open the picker and select a
+chat. The title still opens the picker while scrolling hides the composer. On wider
+layouts, the Chats button opens the full list beside the active workspace tab.
 
 Browsing existing chats through recents, history or browser Back reuses one preview conversation
 tab per space. Wide layouts show its title in italics. Reading, scrolling and focusing the

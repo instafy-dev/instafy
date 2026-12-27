@@ -10,6 +10,7 @@ import { areMessageNotificationsEnabled, isAppInForeground, notifyAssistantMessa
 import { useGatedInterval } from "../runtime/pollingGate";
 import { announceConversationReplies, isConversationOpen, onConversationOpened } from "./openConversations";
 import { listenForPreviewSessionNotifications } from "./previewSessionNotifications";
+import { localNotificationEnabled, presentDesktopNotification, startDesktopNotificationPolling } from "./desktopNotificationPolling";
 
 // A timer tick reads only the newest unread page and refreshes the rest only
 // when that page or the unread total changed. Web Push, native push and the
@@ -104,6 +105,10 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName,
   // The newest unread page from the last refresh, so presentation does not
   // request it a second time on every tick.
   const latestUnread = useRef<{ session: typeof session; items: ProductNotification[] } | null>(null);
+  // Use controller time, never the device clock, to avoid replaying a
+  // retained account's historical unread backlog on the first blur.
+  const baseline = useRef<{ userId: string; since: number } | null>(null);
+  if (baseline.current?.userId !== userId) baseline.current = null;
   const replyByToast = useRef(new Map<string, string | null>());
   // Reply notifications already announced to the open chat, per session.
   const announced = useRef<{ session: typeof session; ids: Set<string> } | null>(null);
@@ -112,7 +117,7 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName,
 
   const localPreferences = useCallback((category: ProductNotification["category"]) => {
     const prefs = preferencesRef.current?.session === session ? preferencesRef.current.value : null;
-    return prefs?.preferences.some(p => p.category === category && p.channel === "local" && !p.enabled) ? null : prefs;
+    return prefs && localNotificationEnabled(prefs, category) ? prefs : null;
   }, [session]);
   const acknowledge = useCallback(async (id: string, action: "seen" | "read") => {
     if (!userId || !accessToken || !current()) return;
@@ -170,6 +175,8 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName,
           if (!valid()) return;
           if (!unreadCursor) {
             latestUnread.current = { session, items: unread.items };
+            const since = Date.parse(unread.asOf);
+            if (!baseline.current && Number.isFinite(since)) baseline.current = { userId, since };
             signature = unreadSignature(unread);
           }
           unread.items.forEach(item => items.set(item.id, item));
@@ -186,6 +193,7 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName,
         if (valid()) {
           // The next check refreshes everything, which also clears this error.
           unreadSeen.current = null;
+          latestUnread.current = null;
           patch({ error: message === "Unable to load notifications (404)" ? "Notifications are unavailable on this server." : message });
         }
       } finally {
@@ -282,6 +290,12 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName,
           continue;
         }
         if (!foreground && !areMessageNotificationsEnabled()) continue;
+        if (!foreground && typeof window.instafyDesktop?.notify === "function") {
+          if (await presentDesktopNotification(userId, item, prefs, () => !stopped && current())) {
+            void acknowledge(item.id, "seen").catch(() => {});
+          }
+          continue;
+        }
         const { Capacitor } = await import("@capacitor/core");
         if (Capacitor.isNativePlatform()) {
           if (!foreground) continue;
@@ -290,7 +304,7 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName,
           const { hasActiveWebPushSubscription } = await import("./webPushRegistration");
           // Web Push must show a notification even while the page is focused.
           // Let the worker own presentation whenever this channel is active.
-          if (webPushEnabled && await hasActiveWebPushSubscription()) continue;
+          if (webPushEnabled && await hasActiveWebPushSubscription(userId)) continue;
         }
         if (!current() || stopped || !(await claimNotificationPresentation(userId, item.id))) continue;
         if (!current() || stopped) return;
@@ -333,7 +347,9 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName,
     void poll();
     const receive = () => void poll();
     window.addEventListener(NOTIFICATION_RECEIVED_EVENT, receive);
-    return () => { stopped = true; pollRef.current = null; window.removeEventListener(NOTIFICATION_RECEIVED_EVENT, receive); };
+    const stopDesktop = startDesktopNotificationPolling(userId, POLL_ACTIVE_MS, () => void poll({ check: true }),
+      () => baseline.current?.since ?? null, current);
+    return () => { stopped = true; stopDesktop?.(); pollRef.current = null; window.removeEventListener(NOTIFICATION_RECEIVED_EVENT, receive); };
   }, [accessToken, acknowledge, current, localPreferences, navigate, refresh, session, showStatus, userId]);
 
   useEffect(() => {
@@ -348,7 +364,12 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName,
   // while hidden, and once when the user comes back (window focus counts as
   // input) unless the last check was under 30 s ago. A push
   // (NOTIFICATION_RECEIVED_EVENT) refreshes everything at once.
-  useGatedInterval(() => void pollRef.current?.({ check: true }), POLL_ACTIVE_MS, { idleMs: POLL_IDLE_MS });
+  useGatedInterval(() => {
+    // A visible but unfocused Desktop window is also a background window.
+    // Its alert timer owns this check, even when UI polling slows down.
+    if (typeof window.instafyDesktop?.notify === "function" && !isAppInForeground() && areMessageNotificationsEnabled()) return;
+    void pollRef.current?.({ check: true });
+  }, POLL_ACTIVE_MS, { idleMs: POLL_IDLE_MS });
 
   const markRead = useCallback(async (items: ProductNotification[]): Promise<boolean> => {
     if (!userId || !accessToken || !current()) return false;

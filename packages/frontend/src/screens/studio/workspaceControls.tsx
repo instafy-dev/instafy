@@ -10,6 +10,7 @@ export interface WorkspaceControlsContextValue {
   userId?: string | null;
   userEmail: string | null;
   homeAttentionCount?: number;
+  hasUnreadChats?: boolean;
   /** Unread inbox items per project id (cross-org), for switcher badges. */
   homeAttentionByProject?: Record<string, number>;
   /** Unread inbox items per org key (orgId or "personal"), for the team menu. */

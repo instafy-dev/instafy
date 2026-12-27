@@ -3085,7 +3085,7 @@ export async function prepareStudio(
             }
             if (
               key === "instafy.lastProjectId" ||
-              key === "instafy.workspace.tabs" ||
+              key.startsWith("instafy.lastProjectId:account:") ||
               key.startsWith("instafy.workspace")
             ) {
               keysToRemove.push(key);

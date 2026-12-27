@@ -31,6 +31,10 @@ import {
 import { showBackToLanding as computeShowBackToLanding } from "../lib/desktopShell";
 import { AppVersionLabel } from "../components/AppVersionLabel";
 import { useAuth } from "../providers/AuthProvider";
+import { accountSwitchingAvailable, switchAccount, type StudioAccount } from "../auth/session";
+import { useSignedInAccounts } from "../auth/useSignedInAccounts";
+import { isAccountSwitchingAllowed } from "../services/runtimeController/core";
+import { parseNotificationClickUrl } from "../notifications/notificationContract";
 import { clearSignInReturnPath, readSignInReturnPath, readPendingNativeAuthAttempt } from "../auth/nativeAuth";
 import {
   OAUTH_PROVIDER_LABELS,
@@ -57,7 +61,7 @@ type LoginStep = "chooseAccount" | "email" | "password" | "otp" | "recovery" | "
 
 // The one control whose press is in flight. It shows the Button's pending
 // spinner; every other control on the page is disabled until it settles.
-type PendingControl = LoginOAuthProvider | "submit" | "forgot" | "startOtp" | "resend" | "guest";
+type PendingControl = LoginOAuthProvider | "submit" | "forgot" | "startOtp" | "resend" | "guest" | "resume";
 
 const INVALID_CREDENTIALS_MESSAGE =
   "That email and password don't match. New here, or no password yet? We'll email you a code.";
@@ -261,9 +265,13 @@ export function LoginPage() {
   // A link that signs in as another account than the one signed in here. The
   // Supabase client never saw it; it waits for the person to choose it.
   const otherAccountLink = useOtherAccountLink();
+  const canResume = !loading && !user && !otherAccountLink && !isExtensionEmbed && !recoveryMode
+    && accountSwitchingAvailable && isAccountSwitchingAllowed();
+  const signedInAccounts = useSignedInAccounts(canResume).filter(account => account.email);
+  const addingAccount = embedMode === "add-account" && accountSwitchingAvailable && isAccountSwitchingAllowed();
 
   const redirectTarget = useMemo(() => {
-    const storedRedirect = readSignInReturnPath();
+    const storedRedirect = addingAccount ? null : readSignInReturnPath();
     try {
       const params = new URLSearchParams(location.search);
       const redirect = params.get("redirect");
@@ -279,7 +287,7 @@ export function LoginPage() {
       // ignore malformed URLs
     }
     return storedRedirect ?? "/studio";
-  }, [location.search]);
+  }, [addingAccount, location.search]);
 
   const finishLogin = useCallback(() => {
     clearSignInReturnPath();
@@ -335,7 +343,7 @@ export function LoginPage() {
   const { pageRef, compact, visibleHeight, obscuredHeight } = useLoginViewport(
     !loading && !(user && !recoveryMode && !awaitingSignupPassword), step, error,
   );
-  const allowGuestSignIn = import.meta.env.DEV && !import.meta.env.PROD && step !== "setPassword";
+  const allowGuestSignIn = import.meta.env.DEV && !import.meta.env.PROD && step !== "setPassword" && !addingAccount;
   const normalizedEmail = normalizeEmail(email);
   const passwordType = passwordVisible ? "text" : "password";
 
@@ -372,8 +380,8 @@ export function LoginPage() {
     if (step === "otp") {
       return "Check your inbox";
     }
-    return intent === "signup" ? "Create your account" : "Log in to Instafy";
-  }, [intent, otherAccountLink, recoveryMode, step]);
+    return intent === "signup" ? "Create your account" : addingAccount ? "Add account" : "Log in to Instafy";
+  }, [addingAccount, intent, otherAccountLink, recoveryMode, step]);
 
   const stepDescription = useMemo((): string | null => {
     if (otherAccountLink) {
@@ -403,11 +411,12 @@ export function LoginPage() {
     if (intent === "signup") {
       return "We'll email you a verification code. No password needed.";
     }
+    if (addingAccount) return "Your other accounts will stay signed in.";
     // Most people have no AI subscription; the managed tier is free, and that is
     // the sentence that opens the door for them. "Your projects" named something
     // they do not have yet.
     return "Start with the AI that comes with Instafy, or bring the one you already pay for.";
-  }, [intent, normalizedEmail, otherAccountLink, recoveryMode, step, user?.email]);
+  }, [addingAccount, intent, normalizedEmail, otherAccountLink, recoveryMode, step, user?.email]);
 
   useEffect(() => {
     applyPageMeta({
@@ -454,14 +463,15 @@ export function LoginPage() {
       return;
     }
     if (
-      rememberedAccounts.length > 0 &&
+      !addingAccount &&
+      (rememberedAccounts.length > 0 || signedInAccounts.length > 0) &&
       !accountChooserDismissed &&
       step === "email" &&
       normalizedEmail.length === 0
     ) {
       setStep("chooseAccount");
     }
-  }, [recoveryMode, rememberedAccounts.length, accountChooserDismissed, step, normalizedEmail]);
+  }, [addingAccount, recoveryMode, rememberedAccounts.length, signedInAccounts.length, accountChooserDismissed, step, normalizedEmail]);
 
   useEffect(() => {
     if (loading || (user && !recoveryMode && !awaitingSignupPassword)) {
@@ -567,6 +577,22 @@ export function LoginPage() {
     }
   };
 
+  const resumeAccount = async (account: StudioAccount) => {
+    if (pendingControlRef.current !== null || !canResume || !isAccountSwitchingAllowed()) return;
+    clearTransientState();
+    setPendingControl("resume");
+    // A return address never picks the login. Only resume a notification
+    // addressed to the account that the person actually selected.
+    const click = parseNotificationClickUrl(redirectTarget);
+    const target = click?.accountId === account.userId ? redirectTarget : "/studio";
+    const switched = await switchAccount(account, target, navigate => {
+      if (isAccountSwitchingAllowed()) navigate();
+    }).catch(() => false);
+    if (!switched) setError("This account is no longer available. Try signing in again.");
+    setPendingControl(null);
+    return switched;
+  };
+
   const handleContinueFromEmail = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (pendingControlRef.current !== null) {
@@ -577,6 +603,8 @@ export function LoginPage() {
       setError("Enter your email address.");
       return;
     }
+    const existing = signedInAccounts.find(account => normalizeEmail(account.email) === nextEmail);
+    if (existing && await resumeAccount(existing)) return;
     clearTransientState();
     setAccountChooserDismissed(true);
     setEmail(nextEmail);
@@ -860,6 +888,16 @@ export function LoginPage() {
   // no end the app can see. It is the only pending state that needs words; it
   // sits under the controls that started it, and pressing a provider again is
   // the retry.
+  const resumeButtons = canResume && signedInAccounts.length > 0 ? (
+    <div className="space-y-2">
+      {signedInAccounts.map(account => (
+        <Button key={account.slot} variant="outline" radius="full" fullWidth
+          isDisabled={submitting} onPress={() => void resumeAccount(account)} data-testid="login-resume-account">
+          <span className="min-w-0 truncate">Continue as {account.email}</span>
+        </Button>
+      ))}
+    </div>
+  ) : null;
   const browserHandoff = awaitingBrowser ? (
     <LoadingStatus className="w-full justify-center" data-testid="login-browser-handoff">
       {`Waiting for ${OAUTH_PROVIDER_LABELS[awaitingBrowser]} in your browser…`}
@@ -905,7 +943,9 @@ export function LoginPage() {
       return (
         <div className={compact ? "mt-4 space-y-4" : "mt-8 space-y-6"}>
           <div className="space-y-3">
+            {resumeButtons}
             {rememberedAccounts.map((account) => {
+              if (signedInAccounts.some(entry => normalizeEmail(entry.email) === account.email)) return null;
               const initials = buildInitials(account.displayName);
               const isGithubAccount = account.provider === "github";
               // The chip is a plain button (it wraps an avatar and two lines),
@@ -1417,6 +1457,9 @@ export function LoginPage() {
         ) : null}
       </div>
       {renderForm()}
+      {resumeButtons && step !== "chooseAccount" ? (
+        <div className="mt-5 border-t border-slate-200 pt-4 dark:border-slate-700">{resumeButtons}</div>
+      ) : null}
     </div>
   );
 

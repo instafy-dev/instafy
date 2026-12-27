@@ -24,12 +24,13 @@ const BUTTON_PRESETS = {
   toolbarLabel: { size: "sm", radius: "lg", elevation: "none" },
 } as const satisfies Record<ButtonPreset, { size: ButtonSize; radius: ButtonRadius; elevation: ButtonElevation }>;
 
+// React Aria keeps popup triggers pressed while open. Keep their anchor still.
 // The press nudge is a translate. Tailwind v4 translate utilities share one
 // --tw-translate-x/--tw-translate-y pair, so it replaces any translate a caller
 // sets: centre a button with `inset-y-0 my-auto` or a flex wrapper, never with
 // `top-1/2 -translate-y-1/2` (guarded by __tests__/buttonPressTranslate.test.ts).
 const BASE =
-  "inline-flex items-center justify-center gap-2 font-medium touch-manipulation [-webkit-tap-highlight-color:transparent] transition-[color,background-color,border-color,box-shadow,transform] duration-150 ease-out focus:outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-[var(--color-studio-dark-canvas)] data-[pressed]:translate-y-px data-[pressed]:scale-[0.98] data-[disabled]:pointer-events-none data-[disabled]:opacity-60 disabled:pointer-events-none disabled:opacity-60 data-[pending]:pointer-events-none";
+  "inline-flex items-center justify-center gap-2 font-medium touch-manipulation [-webkit-tap-highlight-color:transparent] transition-[color,background-color,border-color,box-shadow,transform] duration-150 ease-out focus:outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-[var(--color-studio-dark-canvas)] data-[pressed]:not-aria-expanded:translate-y-px data-[pressed]:not-aria-expanded:scale-[0.98] data-[disabled]:pointer-events-none data-[disabled]:opacity-60 disabled:pointer-events-none disabled:opacity-60 data-[pending]:pointer-events-none";
 
 const FILLED_VARIANT_CLASSES = {
   primary:
@@ -75,6 +76,10 @@ function appearanceClasses(variant: ButtonVariant, tone: ButtonTone, elevation: 
   }
   return [
     variant === "outline" ? OUTLINE_CLASSES : "bg-transparent",
+    // Controlled context menus can stay open after the pointer has left the button.
+    variant === "ghost" && (tone === "neutral" || tone === "muted")
+      ? "[&[aria-haspopup]]:aria-expanded:bg-slate-200/80 dark:[&[aria-haspopup]]:aria-expanded:bg-[var(--color-studio-dark-active)]"
+      : "",
     variant === "outline" && elevation === "raised" ? RAISED_CLASSES.outline : "",
     TONE_CLASSES[tone],
     QUIET_SURFACE_CLASSES[tone],

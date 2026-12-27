@@ -44,6 +44,7 @@ type InstafyDesktopNotificationPayload = {
   url?: string;
   eventId?: string;
   accountId?: string;
+  accountSlot?: string;
 };
 
 type InstafyDesktopExtensionInvokeOptions = {
@@ -408,6 +409,7 @@ interface Window {
   instafyDesktop?: {
     windowChrome?: "hiddenInset" | "system";
     notify: (payload: InstafyDesktopNotificationPayload) => Promise<boolean | void>;
+    onNotificationClick?: (listener: (url: string, accountSlot: string) => void) => () => void;
     invokeDesktopExtension?: (
       options: InstafyDesktopExtensionInvokeOptions,
     ) => Promise<unknown>;

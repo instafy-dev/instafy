@@ -151,6 +151,69 @@ describe("StudioSidebar organization navigation", () => {
       { id: "machines", label: "Machines" }, { id: "credits", label: "Credits" },
     ].map(item => ({ ...item, icon: () => <span />, accent: "" })) as ComponentProps<typeof StudioSidebar>["moreItems"],
   });
+  it("groups creation with recents and keeps Home and labeled tools separate on phones", async () => {
+    fixture.desktop = false;
+    const props = { ...secondaryNavigationProps(), navigationToggleExternal: true,
+      onOpenConversationHistory: vi.fn(), recentChats: <ul><li>Release notes</li></ul> };
+    await render(props);
+    expect(container.querySelector('[data-testid="sidebar-team-header"]')?.textContent).toContain("Home");
+    expect(container.querySelector('[data-testid="sidebar-team-header"]')?.textContent).not.toContain("New chat");
+    const actions = () => container.querySelector('[data-testid="sidebar-chat-row"]')!;
+    expect(actions().textContent).toContain("New chat");
+    expect(actions().textContent).toContain("Recent chats");
+    const tools = container.querySelector('[data-testid="sidebar-work-tools"]')!;
+    expect(Array.from(tools.querySelectorAll("button"), button => button.textContent))
+      .toEqual(["Files", "Changes", "Automations", "Skills", "More"]);
+    await render({ ...props, mobileSheet: true, mobileSheetContent: props.recentChats });
+    expect(container.querySelectorAll('[data-testid="sidebar-new-chat"]')).toHaveLength(1);
+    const scrollport = container.querySelector('[data-testid="sidebar-chat-switcher"]')!;
+    expect(scrollport.textContent).toContain("Release notes");
+    expect(scrollport.previousElementSibling).toBe(actions());
+    expect(actions().textContent).toContain("New chat");
+    expect(actions().textContent).toContain("Recent chats");
+    await click("mobile-navigation-chat-browse");
+    expect(props.onOpenConversationHistory).toHaveBeenCalledOnce();
+  });
+
+  it("keeps history and New chat above recents and the space tools reachable in one row", async () => {
+    const onOpenConversationHistory = vi.fn();
+    const props = { ...secondaryNavigationProps(), mobileOverlay: false, onOpenConversationHistory,
+      recentChats: <ul data-testid="sidebar-recent-chats"><li>Release notes</li></ul> };
+    await render(props);
+    const tools = container.querySelector('[data-testid="sidebar-work-tools"]')!;
+    expect(Array.from(tools.querySelectorAll("button"), button => button.getAttribute("aria-label")))
+      .toEqual(["Files", "Changes", "Automations", "Skills", "More"]);
+    expect(container.querySelectorAll('[data-testid="sidebar-nav-history"]')).toHaveLength(1);
+    expect(container.querySelector('[data-testid="sidebar-chat-row"]')?.textContent).toContain("Recent chats");
+    expect(container.querySelector('[data-testid="sidebar-recent-chats"]')?.textContent).toContain("Release notes");
+    await click("sidebar-nav-history");
+    expect(onOpenConversationHistory).toHaveBeenCalledOnce();
+    await click("sidebar-new-chat");
+    expect(fixture.onStartNewConversation).toHaveBeenCalledOnce();
+    await click("sidebar-more-item-skills");
+    expect(onSelect).toHaveBeenLastCalledWith("skills");
+    await click("sidebar-nav-more");
+    expect(visibleSecondaryIds(document.querySelector('[data-testid="sidebar-more-menu"]')!))
+      .toEqual(["extensions", "secrets", "ai", "machines", "credits"]);
+    await render({ ...props, collapsed: true });
+    expect(container.querySelector('[data-testid="sidebar-recent-chats"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-work-tools"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-nav-history"]')).not.toBeNull();
+  });
+  it("keeps cross-login shortcuts on Home without actions for the last selected space", async () => {
+    const props = { ...secondaryNavigationProps(), mobileOverlay: false, hideContext: true,
+      activePanel: "home" as const, onOpenConversationHistory: vi.fn(),
+      recentChats: <ul data-testid="sidebar-recent-chats"><li>From another login</li></ul> };
+    await render(props);
+    expect(container.querySelector('[data-testid="sidebar-recent-chats"]')?.textContent).toContain("From another login");
+    for (const id of ["sidebar-work-tools", "sidebar-nav-history", "sidebar-new-chat", "sidebar-no-selected-space"]) {
+      expect(container.querySelector(`[data-testid="${id}"]`)).toBeNull();
+    }
+    await render({ ...props, collapsed: true });
+    expect(container.querySelector('[data-testid="sidebar-context-navigation"]')).toBeNull();
+    await render({ ...props, recentChats: undefined });
+    expect(container.querySelector('[data-testid="sidebar-context-navigation"]')).toBeNull();
+  });
   const mockSidebarHeight = (initialHeight: number) => {
     let height = initialHeight;
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
@@ -759,6 +822,7 @@ describe("StudioSidebar organization navigation", () => {
 
   it.each([false, true])("offers unvisited current-team spaces directly in the narrow navigation breadcrumb (bottom sheet=%s)", async (mobileSheet) => {
     fixture.desktop = false;
+    fixture.homeAttentionByProject = { "space-a": 1, "space-unvisited": 2 };
     fixture.projects.push({
       id: "space-unvisited", name: "Apps", orgId: "org-a", orgName: "Alpha", state: null, isRemoteOnly: true,
     });
@@ -768,9 +832,15 @@ describe("StudioSidebar organization navigation", () => {
       mobileSheet,
       ...(mobileSheet ? { navigationHeaderPortalTarget: headerPortal } : {}),
     });
+    const trigger = document.querySelector('[data-testid="sidebar-space-button"]')!;
+    expect(trigger.getAttribute("aria-label")).toBe(mobileSheet ? "Choose space: Core" : "Choose space: Core, 1 unread update");
+    expect(trigger.querySelector('[data-testid="space-identity"]')?.textContent).toBe(mobileSheet ? undefined : "C");
+    expect(trigger.querySelector('[data-testid="sidebar-current-space-attention"]')?.textContent).toBe(mobileSheet ? undefined : "1");
     await click("sidebar-space-button");
     const popover = document.querySelector('[data-testid="sidebar-recent-spaces-popover"]')!;
     expect(popover.textContent).toContain("Spaces in Alpha");
+    expect(popover.querySelector('[data-testid="sidebar-recent-space-attention-space-a"]')?.textContent).toBe("1");
+    expect(popover.querySelector('[data-testid="sidebar-recent-space-space-unvisited"]')?.getAttribute("aria-label")).toBe("Apps, 2 unread updates");
     expect([...popover.querySelectorAll('button[data-testid^="sidebar-recent-space-"]')]
       .map(row => row.getAttribute("data-testid"))).toEqual([
       "sidebar-recent-space-space-unvisited", "sidebar-recent-space-space-a",
@@ -1083,13 +1153,14 @@ describe("StudioSidebar organization navigation", () => {
     expect(fixture.onToggleSidebar).not.toHaveBeenCalled();
   });
 
-  it("keeps sheet New chat in the external toolbar and only conversations in its scrolling body", async () => {
+  it("keeps Open chats and New chat together above scrolling tabs when recents are unavailable", async () => {
     fixture.desktop = false;
     const selectChat = vi.fn();
+    const browse = vi.fn();
     const props = {
       ...secondaryNavigationProps(), navigationPresentation: "path" as const,
       navigationToggleExternal: true, navigationHeaderPortalTarget: headerPortal,
-      navigationActionsPortalTarget: headerPortal, mobileSheet: true,
+      onOpenConversationHistory: browse, mobileSheet: true,
       mobileSheetContent: <OpenChatList tabs={[
         { id: "current", title: "Current chat", spaceName: "Core" },
         { id: "other", title: "Other chat", spaceName: "Design", badge: "2" },
@@ -1097,14 +1168,17 @@ describe("StudioSidebar organization navigation", () => {
     };
     await render(props);
     expect(container.querySelector('[data-testid="sidebar-team-header"]')).toBeNull();
-    expect(container.querySelector('[data-testid="sidebar-new-chat"]')).toBeNull();
-    const newChat = headerPortal.querySelector<HTMLButtonElement>('[data-testid="sidebar-new-chat"]')!;
+    expect(headerPortal.querySelector('[data-testid="sidebar-new-chat"]')).toBeNull();
+    const actions = container.querySelector('[data-testid="sidebar-chat-row"]')!;
+    expect(actions.textContent).toContain("Open chats");
+    const newChat = actions.querySelector<HTMLButtonElement>('[data-testid="sidebar-new-chat"]')!;
     expect(newChat.getAttribute("aria-label")).toBe("New chat");
     expect(headerPortal.querySelector('[data-testid="sidebar-team-menu-trigger"]')).not.toBeNull();
     expect(headerPortal.querySelector('[data-testid="sidebar-space-button"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="sidebar-context-scroll"]')).toBeNull();
     expect(container.querySelector('[data-testid="sidebar-account-navigation"]')).toBeNull();
     const chatList = container.querySelector('[data-testid="sidebar-chat-switcher"]')!;
+    expect(chatList.previousElementSibling).toBe(actions);
     expect(chatList.querySelectorAll("button")).toHaveLength(2);
     expect(container.querySelector('[data-testid="sheet-tab-current"]')?.getAttribute("aria-current")).toBe("page");
     expect(container.querySelector('[data-testid="sheet-tab-other"]')?.textContent).toContain("Design");
@@ -1114,9 +1188,12 @@ describe("StudioSidebar organization navigation", () => {
     await click("sidebar-new-chat");
     expect(fixture.onStartNewConversation).toHaveBeenCalledOnce();
     expect(onRequestClose.mock.invocationCallOrder[0]).toBeLessThan(fixture.onStartNewConversation.mock.invocationCallOrder[0]);
+    await click("mobile-navigation-chat-browse");
+    expect(browse).toHaveBeenCalledOnce();
     await click("sidebar-team-menu-trigger");
     expect(newChat.disabled).toBe(true);
-    expect(container.querySelector('[data-testid="sidebar-chat-switcher"]')?.getAttribute("aria-hidden")).toBe("true");
+    expect(chatList.closest('[aria-hidden="true"]')).not.toBeNull();
+    expect(actions.closest('[inert]')).not.toBeNull();
     await render({ ...props, mobileSheet: false });
     expect(headerPortal.querySelector('[data-testid="sidebar-new-chat"]')).toBeNull();
     expect(container.querySelector('[data-testid="sidebar-team-header"]')).not.toBeNull();

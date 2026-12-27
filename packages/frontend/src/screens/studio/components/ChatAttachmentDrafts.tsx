@@ -31,6 +31,12 @@ class ChatAttachmentDraftStore {
     return () => { this.listeners.delete(listener); };
   };
   getSnapshot = () => this.drafts;
+  getPendingState = () => {
+    for (const files of this.drafts.values()) {
+      if (files.some(file => file.sending)) return "sending";
+    }
+    return this.drafts.size || this.replies.size ? "staged" : null;
+  };
   get = (key: string) => this.drafts.get(key) ?? EMPTY_ATTACHMENTS;
   update = (key: string, update: (previous: PendingChatImageAttachment[]) => PendingChatImageAttachment[]) => {
     const previous = this.get(key);
@@ -51,6 +57,7 @@ class ChatAttachmentDraftStore {
     if (this.released) return;
     if (context) this.replies.set(key, context);
     else this.replies.delete(key);
+    this.listeners.forEach(listener => listener());
   }
   retain = () => { this.released = false; };
   release = () => {
@@ -64,6 +71,16 @@ class ChatAttachmentDraftStore {
 }
 
 const Context = createContext<ChatAttachmentDraftStore | null>(null);
+const noAttachments = () => null;
+const subscribeEmpty = () => () => {};
+
+/** Unlike text drafts, unsent files and reply sources cannot survive a reload. */
+export function usePendingChatAttachments() {
+  const store = useContext(Context);
+  const getCurrent = store?.getPendingState ?? noAttachments;
+  const state = useSyncExternalStore(store?.subscribe ?? subscribeEmpty, getCurrent, noAttachments);
+  return { state, getCurrent };
+}
 
 function useOwnedAttachmentDrafts() {
   const [store] = useState(() => new ChatAttachmentDraftStore());

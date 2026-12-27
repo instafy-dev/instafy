@@ -33,6 +33,7 @@ export default defineConfig({
     preload: "src/preload.ts",
     logging: "src/logging.ts",
     deepLinks: "src/deepLinks.ts",
+    desktopNotifications: "src/desktopNotifications.ts",
     bluetoothSelection: "src/bluetoothSelection.ts",
     desktopFeatureManifestSelector: "desktopFeatureManifestSelector.ts",
     desktopExtensionRegistry: "src/desktopExtensionRegistry.ts",

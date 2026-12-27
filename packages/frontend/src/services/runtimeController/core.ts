@@ -861,6 +861,12 @@ export async function readControllerApiError(
   }
 }
 
+/** A device handoff or custom binding belongs to this document's original login. */
+export function isAccountSwitchingAllowed(): boolean {
+  initializeInjectedControllerOverrides();
+  return !controllerReloadPending && !currentInjectedToken() && !isActiveCustomControllerBaseUrl();
+}
+
 export async function resolveControllerRequestContext(
   desired: string | null,
 ): Promise<ControllerRequestContext> {

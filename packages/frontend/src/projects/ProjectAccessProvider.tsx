@@ -34,6 +34,7 @@ import {
   isProjectAutoCreateSuppressed,
 } from "./projectAutoCreate";
 import { recordProjectOpened } from "./projectRecency";
+import { projectStorage } from "./projectStorage";
 import {
   ownerProjectCapabilities,
   resolveChatAttachmentsMode,
@@ -54,7 +55,6 @@ import {
 
 export { PROJECT_ACCESS_REFRESH_EVENT } from "./projectAccessEvents";
 
-const LAST_PROJECT_STORAGE_KEY = "instafy.lastProjectId";
 function readUrlProjectId(): string | null {
   if (typeof window === "undefined") {
     return null;
@@ -152,7 +152,7 @@ function readStoredProjectId(): string | null {
     if (typeof window === "undefined" || !window.localStorage) {
       return null;
     }
-    const value = window.localStorage.getItem(LAST_PROJECT_STORAGE_KEY);
+    const value = window.localStorage.getItem(projectStorage.lastProject);
     return value && isUUID(value) ? value : null;
   } catch {
     return null;
@@ -165,9 +165,9 @@ function writeStoredProjectId(projectId: string | null | undefined) {
       return;
     }
     if (projectId && isUUID(projectId)) {
-      window.localStorage.setItem(LAST_PROJECT_STORAGE_KEY, projectId);
+      window.localStorage.setItem(projectStorage.lastProject, projectId);
     } else {
-      window.localStorage.removeItem(LAST_PROJECT_STORAGE_KEY);
+      window.localStorage.removeItem(projectStorage.lastProject);
     }
   } catch {
     // ignore storage failures

@@ -167,7 +167,7 @@ fn extract_message_type_from_metadata(
     normalize_metadata_string(value)
 }
 
-fn should_include_inbox_message(role: &str, metadata: &JsonValue) -> bool {
+pub(crate) fn should_include_inbox_message(role: &str, metadata: &JsonValue) -> bool {
     if !role.eq_ignore_ascii_case("assistant") {
         return false;
     }

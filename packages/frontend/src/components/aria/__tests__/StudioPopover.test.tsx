@@ -79,7 +79,7 @@ describe("StudioPopover content scrolling boundary", () => {
     expect(popover.classList.contains("z-50")).toBe(true);
     expect(popover.style.width).toBe("240px");
     expect(popover.style.getPropertyValue("--studio-popover-max-width")).toBe("calc(100vw - 16px)");
-    expect(renderedPopoverProps.mock.lastCall?.[0]).toMatchObject({ offset: 6, containerPadding: 8 });
+    expect(renderedPopoverProps.mock.lastCall?.[0]).toMatchObject({ offset: 2, containerPadding: 8 });
     expect(renderedPopoverProps.mock.lastCall?.[0]).not.toHaveProperty("layout");
   });
 

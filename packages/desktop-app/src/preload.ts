@@ -13,6 +13,7 @@ type DesktopNotificationPayload = {
   url?: string;
   eventId?: string;
   accountId?: string;
+  accountSlot?: string;
 };
 
 export type DesktopExtensionInvokeOptions = {
@@ -295,6 +296,11 @@ contextBridge.exposeInMainWorld("instafyDesktop", {
   titleBarFree: process.platform === "darwin",
   notify: async (payload: DesktopNotificationPayload) => {
     return (await ipcRenderer.invoke("instafy:notify", payload)) as boolean;
+  },
+  onNotificationClick: (listener: (url: string, accountSlot: string) => void): (() => void) => {
+    const handler = (_event: unknown, url: string, slot: string) => listener(url, slot);
+    ipcRenderer.on("instafy:notificationClick", handler);
+    return () => ipcRenderer.removeListener("instafy:notificationClick", handler);
   },
   invokeDesktopExtension: async (
     options: DesktopExtensionInvokeOptions,

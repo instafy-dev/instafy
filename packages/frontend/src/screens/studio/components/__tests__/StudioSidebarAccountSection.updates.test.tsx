@@ -46,6 +46,7 @@ describe("StudioSidebarAccountSection update indicator", () => {
     presentation?: "sidebar" | "header";
     onOpenProfileSettings?: () => void;
     onSignOut?: () => void;
+    accountSwitcher?: ComponentProps<typeof StudioSidebarAccountSection>["accountSwitcher"];
     installEntry?: ComponentProps<typeof StudioSidebarAccountSection>["installEntry"];
     isLargeScreen?: boolean;
   }) {
@@ -56,6 +57,7 @@ describe("StudioSidebarAccountSection update indicator", () => {
           presentation={input.presentation}
           onOpenProfileSettings={input.onOpenProfileSettings ?? vi.fn()}
           onSignOut={input.onSignOut ?? vi.fn()}
+          accountSwitcher={input.accountSwitcher}
           showLabels={input.showLabels}
           collapsedSidebarDensity="comfortable"
           profileMenuOpen={open}
@@ -191,6 +193,33 @@ describe("StudioSidebarAccountSection update indicator", () => {
     expect(link?.getAttribute("href")).toBe("/install#mobile");
     expect(link?.getAttribute("target")).toBe("_blank");
     expect(link?.getAttribute("rel")).toBe("noreferrer");
+  });
+
+  it("offers a single add action without duplicating the active account", async () => {
+    const onSelect = vi.fn();
+    await renderAccount({
+      showLabels: true, profileMenuOpen: true, updatePresentation: presentation("neutral"),
+      accountSwitcher: { others: [], onSelect },
+    });
+    expect(document.body.querySelector('[data-testid="profile-switch-account"]')).toBeNull();
+    const add = document.body.querySelector<HTMLElement>('[data-testid="profile-add-account"]');
+    await act(async () => add?.click());
+    expect(onSelect).toHaveBeenCalledWith();
+  });
+
+  it.each([true, false])("selects a retained login directly from the menu (wide: %s)", async isLargeScreen => {
+    const onSelect = vi.fn();
+    const account = { slot: "slot-2", userId: "user-2", email: "work@example.test" };
+    await renderAccount({
+      showLabels: false, profileMenuOpen: true, isLargeScreen, updatePresentation: presentation("neutral"),
+      accountSwitcher: { others: [account], onSelect },
+    });
+    const row = document.body.querySelector<HTMLElement>('[data-testid="profile-switch-account"]');
+    expect(row?.textContent).toBe(account.email);
+    expect(row?.getAttribute("aria-label")).toBe("Switch to work@example.test");
+    await act(async () => row?.click());
+    expect(onSelect).toHaveBeenCalledWith(account);
+    expect(document.body.querySelector('[data-testid="profile-switch-account"]')).toBeNull();
   });
 
   it("opens personal Support directly from the profile menu", async () => {

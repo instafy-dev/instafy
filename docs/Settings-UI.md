@@ -254,9 +254,13 @@ For overlays, let the shared shell own the viewport clearance and use these pres
   `divider` adds a separator when fixed actions need that boundary.
   `StudioDialogHeader wrapTitle` lets a confirmation question wrap beside Close;
   resource titles retain their existing single-line truncation by default.
-- `StudioPopover layout="menu"` supplies 8px padding, a 6px trigger gap and 8px
+- `StudioPopover layout="menu"` supplies 8px padding, a 2px trigger gap and 8px
   viewport clearance. Its 192px minimum width is clamped to the available viewport.
   `layout="form"` uses the same spacing and follows the trigger's width, also clamped.
+  The corners facing the trigger are tighter and follow the actual placement
+  when the popover flips. Shared buttons stay still while expanded. On popup
+  triggers, the down chevron turns up while open. Use `aria-haspopup` and
+  `aria-expanded` to distinguish popups from inline disclosures.
   Explicit `offset` and `containerPadding` remain supported. Omitting `layout`
   preserves legacy geometry; do not apply menu padding around a rich form that
   already owns its inset.

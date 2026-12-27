@@ -196,6 +196,7 @@ afterEach(async () => {
   client = null;
   delete (window as { instafyDesktop?: unknown }).instafyDesktop;
   window.localStorage.clear();
+  window.sessionStorage.clear();
   window.history.replaceState(null, "", "/");
   vi.doUnmock("@supabase/supabase-js");
   vi.doUnmock("@capacitor/core");
@@ -528,6 +529,28 @@ describe("the Supabase client on the web, signed in", () => {
     expect(result.sessionUserId).toBe("oauth-user");
     expect(result.events).toContainEqual({ event: "SIGNED_IN", userId: "oauth-user" });
     expect(result.address).toBe("/login?redirect=%2Fstudio");
+  });
+});
+
+describe("a web OAuth return while adding another login", () => {
+  it("reads only the selected slot's verifier and keeps the original login and verifier", async () => {
+    const slot = "11111111-1111-4111-8111-111111111111";
+    const key = `${STORAGE_KEY}:account:${slot}`;
+    window.sessionStorage.setItem("instafy.account.127", slot);
+    window.localStorage.setItem(`${key}-code-verifier`, JSON.stringify("new-login-verifier"));
+    const bodies: unknown[] = [];
+    const result = await loadClient({
+      address: "/login?code=second",
+      respond: ({ body }) => {
+        bodies.push(body);
+        return sessionResponse("second-user");
+      },
+    });
+    expect(result.storageKey).toBe(key);
+    expect(result.sessionUserId).toBe("second-user");
+    expect(result.storedAccessToken).toBe(signedInSession.access_token);
+    expect(result.hasVerifier).toBe(true);
+    expect(bodies).toEqual([{ auth_code: "second", code_verifier: "new-login-verifier" }]);
   });
 });
 

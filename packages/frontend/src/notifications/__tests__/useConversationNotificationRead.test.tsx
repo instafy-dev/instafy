@@ -102,6 +102,28 @@ describe("reading only visible persisted conversation messages", () => {
     await emit(); await advance(); expect(read).toHaveBeenCalledOnce();
   });
 
+  it("keeps an open Desktop chat unread when Electron reports visible after minimization", async () => {
+    vi.stubGlobal("instafyDesktop", { notify: vi.fn() });
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const first = { id: id(1), timestamp: 1 };
+    const next = { id: id(2), timestamp: 2 };
+    await render({ open: true, arrivals: [first] });
+    await emit();
+    focus.mockReturnValue(false);
+    await act(async () => window.dispatchEvent(new Event("blur")));
+    await render({ open: true, messages: [id(1), id(2)], arrivals: [first, next] });
+    await emit(); await advance(5_000);
+    expect(read).not.toHaveBeenCalled();
+
+    focus.mockReturnValue(true);
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await advance();
+    expect(read).not.toHaveBeenCalled();
+    await emit(); await advance();
+    expect(read).toHaveBeenCalledOnce();
+    expect(read.mock.calls[0][0].messageIds).toEqual([id(1), id(2)]);
+  });
+
   it("does not read a hidden chat pane or messages covered by a modal", async () => {
     await render({ hidden: true }); await emit(); await advance(); expect(read).not.toHaveBeenCalled();
     await render(); covered = true; await emit(); await advance(); expect(read).not.toHaveBeenCalled();
