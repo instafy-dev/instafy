@@ -29,6 +29,7 @@ use crate::model_defaults::{
 use crate::typed_sql::typed;
 use crate::{bad_request, internal_error, not_found, unauthorized, ApiError, AppState};
 
+mod composer_decision;
 mod parallel_parts;
 pub(crate) use parallel_parts::{choose_parallel_parts, ParallelParts};
 
@@ -245,6 +246,10 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/projects/:project_id/editor/completions",
             post(request_project_editor_completion),
+        )
+        .route(
+            "/projects/:project_id/composer/decision",
+            post(composer_decision::decide).layer(axum::extract::DefaultBodyLimit::max(32 * 1024)),
         )
         .route(
             "/projects/:project_id/conversation/title",
@@ -2183,6 +2188,36 @@ async fn can_probe_support_subscription(
 
 const SUPPORT_MODEL: &str = "gpt-6.3-astra";
 const SUPPORT_EFFORT: &str = "xhigh";
+
+// Unlike an ordinary credential test, skip a connection already known to be
+// at its limit. There is no default or backup lookup, even for an expired id.
+async fn decision_credential(
+    client: &impl GenericClient,
+    owner: Uuid,
+    id: Uuid,
+) -> Option<(String, JsonValue)> {
+    let id = usable_user_credential_id(Some(id))?;
+    let row = client
+        .query_opt(
+            "select kind, metadata, limit_resets_at, subscription_usage, statement_timestamp() as now
+               from user_credentials
+              where id = $1 and user_id = $2 and revoked_at is null",
+            &[&id, &owner],
+        )
+        .await
+        .ok()??;
+    let usage: Option<JsonValue> = row.get("subscription_usage");
+    if crate::sign_in_room::credential_limit(
+        row.get("limit_resets_at"),
+        usage.as_ref(),
+        row.get("now"),
+    )
+    .is_some()
+    {
+        return None;
+    }
+    Some((row.get("kind"), row.get("metadata")))
+}
 
 async fn require_personal_proxy(state: &AppState) -> Option<()> {
     // A standalone proxy may ignore the grant and use its own static key.
