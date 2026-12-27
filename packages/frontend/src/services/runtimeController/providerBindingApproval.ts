@@ -2,9 +2,8 @@ import type {
   ProjectContentCapability,
   ProviderProjectAccessDescriptor,
   ProviderProjectBinding,
-  ProviderProjectBindingStore,
 } from "@instafy/sdk/provider-project-binding";
-import { readProjectProviderBindingStore } from "./providerBindings";
+import { getProjectProviderBinding } from "./providerBindings";
 import {
   PROVIDER_BINDING_RESULT_EVENT,
   dispatchProviderBindingRequest,
@@ -126,14 +125,8 @@ export async function ensureProjectProviderCapability(
     throw new Error("Provider id is required.");
   }
 
-  let store: ProviderProjectBindingStore;
-  try {
-    store = await readProjectProviderBindingStore({ projectId });
-  } catch {
-    store = { version: 1, bindings: {} };
-  }
-  const existing = store.bindings[providerId] ?? null;
-  if (providerBindingHasCapability(existing, params.requiredCapability)) {
+  const existing = getProjectProviderBinding(projectId, providerId);
+  if (existing && providerBindingHasCapability(existing, params.requiredCapability)) {
     return existing;
   }
 

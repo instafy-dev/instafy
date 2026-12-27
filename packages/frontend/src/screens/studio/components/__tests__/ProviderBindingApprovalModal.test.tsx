@@ -124,6 +124,7 @@ describe("ProviderBindingApprovalModal", () => {
     expect(providerIdInput?.disabled).toBe(true);
     expect(rootUriInput?.value).toBe("file:///home/example/git/demo");
     expect(writeCheckbox?.checked).toBe(false);
+    expect(document.body.textContent).toContain("Studio remembers this until it is reloaded.");
 
     await act(async () => {
       if (writeCheckbox) {
@@ -224,5 +225,30 @@ describe("ProviderBindingApprovalModal", () => {
       grantedPrefix: ".instafy/providers/demo/",
       rootUri: "file:///home/example/git/demo",
     });
+  });
+
+  it("keeps its buttons and messages in reach while the fields scroll", async () => {
+    await act(async () => {
+      root.render(
+        <ProviderBindingApprovalModal isOpen projectId="project-1" defaults={{}} onClose={vi.fn()} />,
+      );
+      await Promise.resolve();
+    });
+    await act(async () => {
+      document
+        .querySelector('[data-testid="provider-binding-save"]')
+        ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    const fields = document.querySelector('[role="dialog"] .overflow-y-auto');
+    const byTestId = (id: string) => document.querySelector(`[data-testid="${id}"]`);
+    expect(fields?.contains(byTestId("provider-binding-write"))).toBe(true);
+    expect(fields?.textContent).not.toContain("Studio remembers this until it is reloaded.");
+    expect(byTestId("provider-binding-error")?.textContent).toBe("Provider is required.");
+    for (const id of ["provider-binding-error", "provider-binding-cancel", "provider-binding-save"]) {
+      expect(byTestId(id)).not.toBeNull();
+      expect(fields?.contains(byTestId(id))).toBe(false);
+    }
   });
 });

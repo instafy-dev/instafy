@@ -10,6 +10,9 @@ const writeMock = vi.hoisted(() => vi.fn());
 const fetchLocalWorkspacePresenceMock = vi.hoisted(() => vi.fn());
 const useProjectMock = vi.hoisted(() => vi.fn());
 const showStatusMock = vi.hoisted(() => vi.fn());
+const auth = vi.hoisted(() => ({
+  report: null as null | ((event: string, session: { user: { id: string } } | null) => void),
+}));
 
 vi.mock("../runtimeController/workspaceFiles", () => ({
   readWorkspaceFileFromController: readMock,
@@ -18,6 +21,19 @@ vi.mock("../runtimeController/workspaceFiles", () => ({
 
 vi.mock("../runtimeController/origins", () => ({
   fetchLocalWorkspacePresence: fetchLocalWorkspacePresenceMock,
+}));
+
+vi.mock("../../lib/supabaseClient", () => ({
+  hasSupabaseConfig: true,
+  supabase: {
+    auth: {
+      onAuthStateChange: (listener: typeof auth.report) => {
+        auth.report = listener;
+        queueMicrotask(() => auth.report?.("INITIAL_SESSION", { user: { id: "person-a" } }));
+        return { data: { subscription: { unsubscribe: () => {} } } };
+      },
+    },
+  },
 }));
 
 vi.mock("../../projects/useProject", () => ({
@@ -36,10 +52,6 @@ import { ProviderBindingApprovalHost } from "../../screens/studio/components/Pro
 import {
   ensureProjectProviderCapability,
 } from "../runtimeController/providerBindingApproval";
-import {
-  PROVIDER_BINDINGS_PATH,
-  revokeProjectProviderBinding,
-} from "../runtimeController/providerBindings";
 
 const PROJECT_ACCESS: ProviderProjectAccessDescriptor = {
   required: true,
@@ -52,48 +64,15 @@ function getActionButton(testId: string) {
   return document.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement | null;
 }
 
-function createStoredBindingStore(
-  capabilities: ("project_content_read" | "project_content_write")[],
-) {
-  const status = capabilities.includes("project_content_write")
-    ? "bound_read_write"
-    : capabilities.includes("project_content_read")
-      ? "bound_read_only"
-      : "unbound";
-
-  return JSON.stringify(
-    {
-      version: 1,
-      bindings: {
-        demo: {
-          providerId: "demo",
-          projectId: "project-1",
-          rootUri: "file:///home/example/git/demo",
-          grantedCapabilities: capabilities,
-          grantedPrefix: ".instafy/providers/demo/",
-          purpose: "Store learned robot state, replay reports, and session-derived summaries for Robot Lab.",
-          status,
-          createdAt: "2026-04-22T12:00:00.000Z",
-          updatedAt: "2026-04-22T12:00:00.000Z",
-        },
-      },
-    },
-    null,
-    2,
-  );
-}
-
 describe("provider binding approval flow", () => {
   let container: HTMLDivElement;
   let root: Root;
-  let bindingFileText: string | null;
 
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
-    bindingFileText = null;
 
     readMock.mockReset();
     writeMock.mockReset();
@@ -109,20 +88,10 @@ describe("provider binding approval flow", () => {
       projectAccessBlocked: false,
     });
 
-    readMock.mockImplementation(async (params: { path?: string }) => {
-      if (params.path !== PROVIDER_BINDINGS_PATH || bindingFileText == null) {
-        return null;
-      }
-      return {
-        isText: true,
-        contentText: bindingFileText,
-      };
-    });
-
-    writeMock.mockImplementation(async (params: { content?: string }) => {
-      bindingFileText = typeof params.content === "string" ? params.content : null;
-      return { ok: true };
-    });
+    // A space's machine keeps `.instafy/` to itself: it says that nothing is
+    // there, and refuses what Studio wants to put there.
+    readMock.mockResolvedValue(null);
+    writeMock.mockResolvedValue(null);
 
     fetchLocalWorkspacePresenceMock.mockResolvedValue({
       path: "/home/example/git/demo",
@@ -135,11 +104,13 @@ describe("provider binding approval flow", () => {
       root.unmount();
     });
     container.remove();
+    // What one test allowed must not be remembered in the next.
+    auth.report?.("SIGNED_OUT", null);
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
     vi.clearAllMocks();
   });
 
-  it("approves, reuses, revokes, and re-gates Demo project write access", async () => {
+  it("asks once for write access, and asks again when someone else signs in", async () => {
     const performedMutations: string[] = [];
 
     await act(async () => {
@@ -190,18 +161,6 @@ describe("provider binding approval flow", () => {
       "success",
       2500,
     );
-    expect(bindingFileText).toBeTruthy();
-    expect(JSON.parse(bindingFileText ?? "{}")).toMatchObject({
-      version: 1,
-      bindings: {
-        demo: {
-          providerId: "demo",
-          projectId: "project-1",
-          status: "bound_read_write",
-          grantedCapabilities: ["project_content_read", "project_content_write"],
-        },
-      },
-    });
 
     await expect(performRobotLabMutation()).resolves.toMatchObject({
       providerId: "demo",
@@ -209,18 +168,11 @@ describe("provider binding approval flow", () => {
     });
     expect(performedMutations).toEqual(["bound_read_write", "bound_read_write"]);
     expect(getActionButton("provider-binding-save")).toBeFalsy();
-    expect(writeMock).toHaveBeenCalledTimes(1);
+    // Studio itself remembers the answer: nothing goes through the space.
+    expect(readMock).not.toHaveBeenCalled();
+    expect(writeMock).not.toHaveBeenCalled();
 
-    await expect(
-      revokeProjectProviderBinding({
-        projectId: "project-1",
-        providerId: "demo",
-      }),
-    ).resolves.toBe(true);
-    expect(JSON.parse(bindingFileText ?? "{}")).toEqual({
-      version: 1,
-      bindings: {},
-    });
+    auth.report?.("SIGNED_IN", { user: { id: "person-b" } });
 
     let thirdMutationPromise!: Promise<
       | { ok: true; binding: unknown }
@@ -253,11 +205,33 @@ describe("provider binding approval flow", () => {
   });
 
   it("upgrades an existing read-only binding to write access", async () => {
-    bindingFileText = createStoredBindingStore(["project_content_read"]);
-
     await act(async () => {
       root.render(<ProviderBindingApprovalHost />);
       await Promise.resolve();
+    });
+
+    let readPromise!: Promise<unknown>;
+    await act(async () => {
+      readPromise = ensureProjectProviderCapability({
+        projectId: "project-1",
+        providerId: "demo",
+        projectAccess: { ...PROJECT_ACCESS, requestedCapabilities: ["project_content_read"] },
+        requiredCapability: "project_content_read",
+        timeoutMs: 2_000,
+      });
+      await Promise.resolve();
+    });
+    await act(async () => {
+      getActionButton("provider-binding-save")?.dispatchEvent(
+        new MouseEvent("click", { bubbles: true }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await expect(readPromise).resolves.toMatchObject({
+      providerId: "demo",
+      status: "bound_read_only",
+      grantedCapabilities: ["project_content_read"],
     });
 
     let mutationPromise!: Promise<unknown>;
@@ -293,13 +267,47 @@ describe("provider binding approval flow", () => {
       "success",
       2500,
     );
-    expect(JSON.parse(bindingFileText ?? "{}")).toMatchObject({
-      bindings: {
-        demo: {
-          status: "bound_read_write",
-          grantedCapabilities: ["project_content_read", "project_content_write"],
-        },
-      },
+  });
+
+  it("grants what was chosen in the dialog, also when Studio redraws behind it", async () => {
+    await act(async () => {
+      root.render(<ProviderBindingApprovalHost />);
+      await Promise.resolve();
+    });
+
+    let readPromise!: Promise<unknown>;
+    await act(async () => {
+      readPromise = ensureProjectProviderCapability({
+        projectId: "project-1",
+        providerId: "demo",
+        projectAccess: PROJECT_ACCESS,
+        requiredCapability: "project_content_read",
+        timeoutMs: 2_000,
+      });
+      await Promise.resolve();
+    });
+
+    const writeCheckbox = () =>
+      document.querySelector<HTMLInputElement>('[data-testid="provider-binding-write"]');
+    expect(writeCheckbox()?.checked).toBe(true);
+    await act(async () => writeCheckbox()?.click());
+    expect(writeCheckbox()?.checked).toBe(false);
+
+    await act(async () => root.render(<ProviderBindingApprovalHost />));
+    expect(writeCheckbox()?.checked).toBe(false);
+
+    await act(async () => {
+      getActionButton("provider-binding-save")?.dispatchEvent(
+        new MouseEvent("click", { bubbles: true }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await expect(readPromise).resolves.toMatchObject({
+      providerId: "demo",
+      status: "bound_read_only",
+      grantedCapabilities: ["project_content_read"],
     });
   });
 
@@ -334,57 +342,5 @@ describe("provider binding approval flow", () => {
     );
     expect(getActionButton("provider-binding-save")).toBeFalsy();
     expect(writeMock).not.toHaveBeenCalled();
-  });
-
-  it("still allows approval when the stored bindings file cannot be read", async () => {
-    readMock.mockImplementation(async (params: { path?: string }) => {
-      if (params.path !== PROVIDER_BINDINGS_PATH) {
-        return null;
-      }
-      return {
-        isText: true,
-        contentText: "{not valid json",
-      };
-    });
-
-    await act(async () => {
-      root.render(<ProviderBindingApprovalHost />);
-      await Promise.resolve();
-    });
-
-    let mutationPromise!: Promise<unknown>;
-    await act(async () => {
-      mutationPromise = ensureProjectProviderCapability({
-        projectId: "project-1",
-        providerId: "demo",
-        projectAccess: PROJECT_ACCESS,
-        requiredCapability: "project_content_write",
-        timeoutMs: 2_000,
-      });
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    expect(getActionButton("provider-binding-save")).toBeTruthy();
-
-    await act(async () => {
-      getActionButton("provider-binding-save")?.dispatchEvent(
-        new MouseEvent("click", { bubbles: true }),
-      );
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    await expect(mutationPromise).resolves.toMatchObject({
-      providerId: "demo",
-      status: "bound_read_write",
-      grantedCapabilities: ["project_content_read", "project_content_write"],
-    });
-
-    expect(showStatusMock).toHaveBeenCalledWith(
-      "Granted provider access to demo.",
-      "success",
-      2500,
-    );
   });
 });

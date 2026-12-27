@@ -1,18 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 import type { ProviderProjectBinding } from "@instafy/sdk/provider-project-binding";
 import { useProject } from "../../../projects/useProject";
-import { readProjectProviderBindingStore } from "../../../services/runtimeController/providerBindings";
+import { getProjectProviderBinding } from "../../../services/runtimeController/providerBindings";
 import { useStatus } from "../../../status/useStatus";
-import { ProviderBindingApprovalModal } from "./ProviderBindingApprovalModal";
+import {
+  ProviderBindingApprovalModal,
+  type ProviderBindingApprovalDefaults,
+} from "./ProviderBindingApprovalModal";
 import {
   PROVIDER_BINDING_REQUEST_EVENT,
   dispatchProviderBindingResult,
   type ProviderBindingRequestDetail,
 } from "./providerBindingEvents";
 
-type PendingProviderBindingRequest = ProviderBindingRequestDetail & {
-  existingBinding?: ProviderProjectBinding | null;
-};
+interface PendingProviderBindingRequest {
+  providerId: string;
+  projectId: string | null;
+  /** Made once per request: new defaults would undo what the person changed in the dialog. */
+  defaults: ProviderBindingApprovalDefaults;
+}
 
 export function ProviderBindingApprovalHost() {
   const { activeProjectId } = useProject();
@@ -47,25 +53,24 @@ export function ProviderBindingApprovalHost() {
         return;
       }
       const resolvedProjectId = requestedProjectId ?? activeProjectId ?? null;
+      const { providerId, projectAccess } = detail;
       handledRef.current = false;
-      void (async () => {
-        let existingBinding: ProviderProjectBinding | null = null;
-        if (resolvedProjectId != null) {
-          try {
-            existingBinding =
-              (await readProjectProviderBindingStore({ projectId: resolvedProjectId })).bindings[
-                detail.providerId.trim()
-              ] ?? null;
-          } catch {
-            existingBinding = null;
-          }
-        }
-        setPendingRequest({
-          ...detail,
-          projectId: resolvedProjectId,
-          existingBinding,
-        });
-      })();
+      setPendingRequest({
+        providerId,
+        projectId: resolvedProjectId,
+        defaults: {
+          providerId,
+          purpose: projectAccess.purpose,
+          preferredPrefix: projectAccess.preferredPrefix ?? "",
+          capabilities: projectAccess.requestedCapabilities,
+          existingBinding:
+            resolvedProjectId != null ? getProjectProviderBinding(resolvedProjectId, providerId) : null,
+          providerIdLocked: true,
+          title: `Allow ${providerId}`,
+          description: projectAccess.purpose,
+          saveLabel: "Allow access",
+        },
+      });
     };
 
     window.addEventListener(PROVIDER_BINDING_REQUEST_EVENT, handleRequest as EventListener);
@@ -109,17 +114,7 @@ export function ProviderBindingApprovalHost() {
     <ProviderBindingApprovalModal
       isOpen={Boolean(pendingRequest)}
       projectId={targetProjectId ?? null}
-      defaults={{
-        providerId: pendingRequest.providerId,
-        purpose: pendingRequest.projectAccess.purpose,
-        preferredPrefix: pendingRequest.projectAccess.preferredPrefix ?? "",
-        capabilities: pendingRequest.projectAccess.requestedCapabilities,
-        existingBinding: pendingRequest.existingBinding ?? null,
-        providerIdLocked: true,
-        title: `Allow ${pendingRequest.providerId}`,
-        description: pendingRequest.projectAccess.purpose,
-        saveLabel: "Allow access",
-      }}
+      defaults={pendingRequest.defaults}
       onClose={handleClose}
       onSaved={handleSaved}
     />
