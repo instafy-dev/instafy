@@ -166,9 +166,8 @@ describe("ProjectAccessProvider when the account changes in place", () => {
   });
 
   it.each(["legacy", "scoped"])("ignores another account's %s hint when auth finished before Studio loaded", async (format) => {
-    window.localStorage.setItem("instafy.lastProjectId", format === "legacy"
-      ? FIRST_ACCOUNT_PROJECT_ID
-      : JSON.stringify({ workspaceScope: "first-account", projectId: FIRST_ACCOUNT_PROJECT_ID }));
+    const key = format === "legacy" ? "instafy.lastProjectId" : "instafy.workspace.user:first-account.lastProjectId";
+    window.localStorage.setItem(key, FIRST_ACCOUNT_PROJECT_ID);
     auth.set({ id: "second-account" });
     useWorkspaceStore.getState().setWorkspaceScope("second-account");
     useWorkspaceStore.getState().createProject({ projectId: SECOND_ACCOUNT_PROJECT_ID });

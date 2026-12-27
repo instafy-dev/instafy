@@ -19,7 +19,7 @@ import { hasSupabaseConfig } from "../lib/supabaseClient";
 import { getStudioVisitKey } from "../navigation/studioVisit";
 import { controllerClient } from "../sdk/instafy";
 import { StudioEntryFrame } from "../components/StudioEntryFrame";
-import { useWorkspaceStore } from "../store";
+import { getLastProjectStorageKey, useWorkspaceStore } from "../store";
 import { isUUID } from "../utils/uuid";
 import { resolveSpaceIndependentPanel } from "../screens/studio/teamNavigation";
 import { POLLING_WAKE_MIN_GAP_MS, startGatedInterval, type GatedInterval } from "../runtime/pollingGate";
@@ -57,7 +57,7 @@ import {
 
 export { PROJECT_ACCESS_REFRESH_EVENT } from "./projectAccessEvents";
 
-const LAST_PROJECT_STORAGE_KEY = "instafy.lastProjectId";
+const LEGACY_LAST_PROJECT_KEY = "instafy.lastProjectId";
 
 function projectIdFromSearch(search: string): string | null {
   const raw = new URLSearchParams(search).get("projectId")?.trim() ?? "";
@@ -152,15 +152,12 @@ function readStoredProjectId(scope: string, projects: Readonly<Record<string, un
     if (typeof window === "undefined" || !window.localStorage) {
       return null;
     }
-    const raw = window.localStorage.getItem(LAST_PROJECT_STORAGE_KEY);
-    if (!raw) return null;
+    const stored = window.localStorage.getItem(getLastProjectStorageKey(scope));
+    if (stored && isUUID(stored)) return stored;
     // Older versions stored a bare UUID. Only the current account's own
     // snapshot can vouch for it, even when AuthProvider switched scope first.
-    if (isUUID(raw)) return Object.hasOwn(projects, raw) ? raw : null;
-    const value = JSON.parse(raw);
-    return value?.workspaceScope === scope && typeof value.projectId === "string" && isUUID(value.projectId)
-      ? value.projectId
-      : null;
+    const legacy = window.localStorage.getItem(LEGACY_LAST_PROJECT_KEY);
+    return legacy && isUUID(legacy) && Object.hasOwn(projects, legacy) ? legacy : null;
   } catch {
     return null;
   }
@@ -171,11 +168,13 @@ function writeStoredProjectId(workspaceScope: string, projectId: string | null) 
     if (typeof window === "undefined" || !window.localStorage) {
       return;
     }
+    const key = getLastProjectStorageKey(workspaceScope);
     if (projectId && isUUID(projectId)) {
-      window.localStorage.setItem(LAST_PROJECT_STORAGE_KEY, JSON.stringify({ workspaceScope, projectId }));
+      window.localStorage.setItem(key, projectId);
     } else {
-      window.localStorage.removeItem(LAST_PROJECT_STORAGE_KEY);
+      window.localStorage.removeItem(key);
     }
+    window.localStorage.removeItem(LEGACY_LAST_PROJECT_KEY);
   } catch {
     // ignore storage failures
   }

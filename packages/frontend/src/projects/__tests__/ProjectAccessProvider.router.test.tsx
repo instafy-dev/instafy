@@ -203,9 +203,8 @@ describe("ProjectAccessProvider inside a real router", () => {
 
     expect(mocks.getSummaryResult).toHaveBeenCalledExactlyOnceWith(PROJECT_ID, expect.anything());
     expect(routedProjectId(router)).toBe(PROJECT_ID);
-    expect(JSON.parse(window.localStorage.getItem("instafy.lastProjectId") ?? "null")).toEqual({
-      workspaceScope: "router-user", projectId: PROJECT_ID,
-    });
+    expect(window.localStorage.getItem("instafy.workspace.user:router-user.lastProjectId")).toBe(PROJECT_ID);
+    expect(window.localStorage.getItem("instafy.lastProjectId")).toBeNull();
   });
 
   it("keeps one access check in flight when Home opens before a personal space is ready", async () => {

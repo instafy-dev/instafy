@@ -944,9 +944,8 @@ describe("ProjectAccessProvider startup with nothing remembered", () => {
     expect(mocks.createControllerProject).not.toHaveBeenCalled();
     expect(mocks.createProject).toHaveBeenCalledWith(expect.objectContaining({ projectId: EXISTING_ID }));
     expect(mocks.getSummaryResult).toHaveBeenCalledWith(EXISTING_ID, expect.anything());
-    expect(JSON.parse(window.localStorage.getItem("instafy.lastProjectId") ?? "null")).toEqual({
-      workspaceScope: "user-1", projectId: EXISTING_ID,
-    });
+    expect(window.localStorage.getItem("instafy.workspace.user:user-1.lastProjectId")).toBe(EXISTING_ID);
+    expect(window.localStorage.getItem("instafy.lastProjectId")).toBeNull();
     expect(container.querySelector('[data-testid="access-probe"]')?.getAttribute("data-initialized")).toBe("true");
   });
 
