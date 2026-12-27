@@ -35,14 +35,15 @@
     "instafy-spatial": {
       "repo": "instafy-dev/skills",
       "path": "packs/spatial/.agents/skills/instafy-spatial",
-      "commit": "a9cdeab2048c9705bd596aa4a822fa3730341847",
-      "version": "0.4.0",
+      "commit": "fe1b01a663cfacbb4bb766744a28bd9c923879c9",
+      "version": "0.5.0",
       "description": "Turn scans and 3D models into interactive websites, guided tours or room layouts you can edit in chat.",
       "license": "MIT",
       "entry": "spatial.mjs",
       "settings": [],
       "writes": [],
       "earlier": [
+        "a9cdeab2048c9705bd596aa4a822fa3730341847",
         "8b56f610c82431a791fa0c2692b76eed9b346d6a",
         "a0ae80af72290c9d21fa37a01a84f945b8516766"
       ]

@@ -88,62 +88,88 @@
   },
   "instafy-spatial": {
     "files": {
-      ".instafy-pack.json": "405ae55db773e8d423d61b67de5287891bdae594",
-      "SKILL.md": "082e59ed84054b3a38defd81dd8233670f1a67a6",
+      ".instafy-pack.json": "6b13e7d300cf8a068008393351969261bb7cc3bc",
+      "SKILL.md": "7828d92b816624c4ff3cefaae8c74fea9812f074",
       "package-lock.json": "aaf15126882bd454dd51f347a34ca9d59d2f397f",
       "package.json": "74618533267127bb8d27482e0af35061d54b0b7c",
-      "references/authoring.md": "fcde35999f7c1514206f21be51165805b429fafb",
-      "spatial.mjs": "032c9e2235ea26127b0d1cc53dd4e2ef050b3b2b",
+      "references/authoring.md": "6bd36ef012493a5177d34eb8489ae4c755bb28bb",
+      "spatial.mjs": "9264ef2ab081c38789bc8cbf38b251cd7c0874a5",
+      "src/camera.mjs": "66c915b1600c970f93141259f6959da77e709fd8",
       "src/dependencies.mjs": "70780e37ddfc7386ea6302947e02e236956a70a0",
-      "src/inspect.mjs": "5cbe6ca5922f0bcbf45858ae57924f951a246781",
-      "src/layout.mjs": "f18382a479421d083d1228a2a97aebc18d9b2012",
-      "src/preview.mjs": "fe4c1fda4ad3873d4aae4db2f98f4975e657e122",
-      "src/scan.mjs": "5bb88e0363d2fc8951d3d43df45c4bd96a2107dd",
-      "src/site.mjs": "17cff177231982d09f614f3cb114ea0453d88235",
-      "src/template.mjs": "258bb05de02a78ff937507c544f9ef060554de22",
+      "src/inspect.mjs": "064076df528768ca54797a5963164f7529cee026",
+      "src/layout.mjs": "af56a6b88ae7c0d9c2cae994e51054e483183916",
+      "src/preview.mjs": "18c7049a2dae0f4ab533e301027021f4a5f975f1",
+      "src/scan.mjs": "800810decbadb6ea3cbbcb8c60c25cf4a62f1750",
+      "src/site.mjs": "4ac237ab2c8f3102455bfa1f459fc4c3dad9310d",
+      "src/template.mjs": "5fbcc9cd657ca29dd30fb12d91b76f2deba08f6e",
       "starter/index.html": "b611a33d6aba66e289725a845c26c647d9f47842",
-      "starter/main.js": "b76aff4b1c437f4da73ac57830f0c3dc6daef9ce",
-      "starter/style.css": "63e93b630edab3e7816f274de0130187f61acf6b",
+      "starter/main.js": "31ee2fc39b788c27fe9bb0cefde1baf355e5bf2e",
+      "starter/style.css": "3a5e956bcfb9ae4c5ed087752563cb6619c0640f",
       "viewer/client.js": "2317b0d6c16c5c69200ca7d30f859822f0d4ef2f",
       "viewer/index.html": "04400ae1f1c621aaf4fbeea3464e2fbf179ac91a",
-      "viewer/stage.js": "8322a472714b18e7c28ac3c848ed8a58edf864d5",
+      "viewer/stage.js": "8a63b73aabed4416b94ee2f7cc6f65701f349cd7",
       "viewer/viewer.css": "806ff643393c7896c215e034bc6b8222c977a399",
       "viewer/viewer.js": "bc873bdd0c6cc46a0380a40a78614193bdeb6a5c"
     },
     "older": {
       ".instafy-pack.json": [
+        "405ae55db773e8d423d61b67de5287891bdae594",
         "1c2920a28ad524dbe02f5432e2b01ac9ed5ab0ca",
         "1728fbe1f9d907d049d2c1084598ba516633f0d7"
       ],
       "SKILL.md": [
+        "082e59ed84054b3a38defd81dd8233670f1a67a6",
         "da09212ce45ca6702fc41a9b437fba90c4ba5483",
         "32cfcde3e052d8149f5921018abda187df668382",
         "c09d3fceaee5dcd9122bff7cba47cca7bb4b3b55",
         "a2646544d12470279514f69d8964a67b65cc2fe1"
       ],
+      "references/authoring.md": [
+        "fcde35999f7c1514206f21be51165805b429fafb"
+      ],
       "spatial.mjs": [
+        "032c9e2235ea26127b0d1cc53dd4e2ef050b3b2b",
         "27d5b7da159f6c202571ccd19ebc43c633b0b790",
         "7c8fa8c146692a3b311bf797058df3a87eaef910",
         "fbeab662994e749e808e7b98255f84189ed3ad47",
         "b833d8d96e71b4475b9702ba53872782b601c0b2",
         "c4e95beaac925e4176b0dced58e6395fc863c75d"
       ],
+      "src/inspect.mjs": [
+        "5cbe6ca5922f0bcbf45858ae57924f951a246781"
+      ],
+      "src/layout.mjs": [
+        "f18382a479421d083d1228a2a97aebc18d9b2012",
+        "8a56e13b59798548244667b86b4c1d6f99eb881c"
+      ],
       "src/preview.mjs": [
+        "fe4c1fda4ad3873d4aae4db2f98f4975e657e122",
         "949347db3c044bf77b02fbc121889633dd315186"
       ],
+      "src/scan.mjs": [
+        "5bb88e0363d2fc8951d3d43df45c4bd96a2107dd"
+      ],
+      "src/site.mjs": [
+        "17cff177231982d09f614f3cb114ea0453d88235"
+      ],
       "src/template.mjs": [
+        "258bb05de02a78ff937507c544f9ef060554de22",
         "8941cb1a403daf6e3b2b2fdc7e3a92dee3ea68be"
+      ],
+      "starter/main.js": [
+        "b76aff4b1c437f4da73ac57830f0c3dc6daef9ce"
+      ],
+      "starter/style.css": [
+        "63e93b630edab3e7816f274de0130187f61acf6b"
+      ],
+      "viewer/stage.js": [
+        "8322a472714b18e7c28ac3c848ed8a58edf864d5",
+        "e8f4bbc1c2ff4f9569386f119ec8d978ba398518"
       ],
       "viewer/client.js": [
         "7b445b496056d4a301a03425f4d85a2313df6231",
         "3533b233ea4e9d8b4f6757fc0618936613c14b16",
         "7c11d182594043e8ba6ad49cb730f8d717c86068"
-      ],
-      "viewer/stage.js": [
-        "e8f4bbc1c2ff4f9569386f119ec8d978ba398518"
-      ],
-      "src/layout.mjs": [
-        "8a56e13b59798548244667b86b4c1d6f99eb881c"
       ],
       "lib/dependencies.mjs": [
         "70780e37ddfc7386ea6302947e02e236956a70a0",
