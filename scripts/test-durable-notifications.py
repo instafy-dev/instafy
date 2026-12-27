@@ -56,20 +56,7 @@ def main():
             command = [str(PG/'psql'), '-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-h', str(sock), '-p', str(port), '-U', 'postgres', '-d', 'postgres']
             def sql(value):
                 return run(command, input=value)
-            sql("""
-                create role anon; create role authenticated; create role service_role;
-                create schema auth;
-                create table auth.users(
-                  id uuid primary key, email text, instance_id uuid, aud text, role text,
-                  encrypted_password text, email_confirmed_at timestamptz,
-                  last_sign_in_at timestamptz, confirmation_token text, recovery_token text,
-                  email_change_token_new text, email_change text,
-                  raw_app_meta_data jsonb not null default '{}',
-                  raw_user_meta_data jsonb not null default '{}', is_super_admin boolean,
-                  created_at timestamptz, updated_at timestamptz);
-                create function auth.uid() returns uuid language sql stable as
-                  'select nullif(current_setting(''request.jwt.claim.sub'',true),'''')::uuid';
-            """)
+            sql((ROOT/'supabase/tests/plain_postgres_bootstrap.sql').read_text())
             files = sorted((ROOT/'supabase/migrations').glob('*.sql'))
             for migration in files:
                 sql('begin;\n' + migration.read_text() + '\ncommit;')

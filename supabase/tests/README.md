@@ -11,8 +11,13 @@ The runner requires local PostgreSQL binaries (`initdb`, `pg_ctl`, and `psql`). 
 cluster in a temporary directory, listens only on its private Unix socket, applies
 the entire public migration history, and removes the cluster when it finishes.
 It never reads `DATABASE_URL`, configuration files, or deployment credentials.
-The minimal local `auth.users` fixture supplies the Supabase identity columns used
-by the public migrations and controller tests; it does not simulate Supabase Auth.
+First it applies `plain_postgres_bootstrap.sql`, which stands in for what the
+migrations and the controller take from Supabase: the roles `anon`, `authenticated`
+and `service_role`, Supabase's default grants to them on new objects in `public`,
+`auth.uid()`, and the `auth.users` columns that the migrations, the controller and
+its tests use. It does not simulate Supabase Auth. The controller's tests on a stock
+server start from the same file; see
+[Controller tests on plain PostgreSQL](../../docs/Testing.md#controller-tests-on-plain-postgresql).
 
 The SQL fixtures cover source/outbox transaction rollback, the customer support
 reply/read/resolve/reopen lifecycle, exact resolution transitions, all initial

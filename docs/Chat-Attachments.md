@@ -368,7 +368,8 @@ wherever that file exists.
   need the local stack, or a `TEST_DATABASE_URL` whose database has Supabase Storage's own
   migrations applied. The policy fixture fails on purpose against a database without them, such
   as plain PostgreSQL or the one `scripts/test-durable-notifications.py --controller-test`
-  prepares.
+  prepares. The CI job for
+  [plain PostgreSQL](Testing.md#controller-tests-on-plain-postgresql) skips that one test by name.
 - `cargo test attachment` in `packages/runtime-agent` covers:
   - the download path in the conversation's folder, and the name and URL checks, other
     conversations' paths included;

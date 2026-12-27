@@ -1482,6 +1482,22 @@ budget, then prove both complete workloads and cleanup within the unchanged
 bounded worker lifecycle. Disable the switch for hosted routing of new runs;
 already queued runs do not move pools automatically.
 
+## Controller tests on plain PostgreSQL
+
+When a change touches `supabase/`, the workflow
+`.github/workflows/controller-plain-postgres-tests.yml` also runs the
+controller's tests on the official `postgres:17` image. It fails when a
+migration, or a query that a test runs, needs something only Supabase has. It is
+not a required check.
+
+`supabase/tests/plain_postgres_bootstrap.sql` stands in for what the migrations
+and the tests take from Supabase: three roles, `auth.users`, `auth.uid()` and the
+default grants on new objects in `public`. To run the same locally, use the
+commands of the job's steps.
+
+A passing run says nothing about sign-in, file storage, realtime updates or
+moving an existing database.
+
 ## Status feedback simulation
 
 The status-feedback fixture uses production toasts, toolbar clearance, workspace
