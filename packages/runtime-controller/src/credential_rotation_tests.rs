@@ -742,10 +742,10 @@ async fn a_wrong_previous_key_never_rewrites_or_corrupts_rows() -> anyhow::Resul
 
 /// A live writer that replaces a row while the pass waits for it must win.
 /// The credential lease refreshes a Codex OAuth login under exactly this lock
-/// (`select ... for update`, then an update sealed under the primary key), so
-/// the test holds that lock, lets the pass block on it, commits a refresh and
-/// checks the refresh survived. Without the row lock, or without the locked
-/// re-read, the pass writes the stale value back over it.
+/// (`select ... for no key update`, then an update sealed under the primary
+/// key), so the test holds that lock, lets the pass block on it, commits a
+/// refresh and checks the refresh survived. Without the row lock, or without
+/// the locked re-read, the pass writes the stale value back over it.
 #[tokio::test]
 async fn a_refresh_committed_while_the_pass_waits_on_the_row_lock_survives() -> anyhow::Result<()> {
     let pool = require_origin_test_pool("credential re-encryption racing a refresh").await?;
@@ -785,7 +785,7 @@ async fn a_refresh_committed_while_the_pass_waits_on_the_row_lock_survives() -> 
         let refresh = holder.transaction().await?;
         let locked = refresh
             .query_one(
-                "select nonce_b64, ciphertext_b64 from user_credentials where id = $1 for update",
+                "select nonce_b64, ciphertext_b64 from user_credentials where id = $1 for no key update",
                 &[&credential_id],
             )
             .await?;
