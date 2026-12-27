@@ -171,6 +171,17 @@ describe("site preview controller client", () => {
     }
   });
 
+  it("reads whether the site lists the address Studio is open at, and nothing where the controller does not say", async () => {
+    for (const studioOriginListed of [true, false]) {
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ viewerUrl: VIEWER, studioOriginListed })));
+      await expect(createSitePreviewViewer(PROJECT_ID, PREVIEW_ID)).resolves.toMatchObject({ viewerUrl: VIEWER, studioOriginListed });
+    }
+    for (const studioOriginListed of [undefined, null, "false", 0]) {
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ viewerUrl: VIEWER, studioOriginListed })));
+      await expect(createSitePreviewViewer(PROJECT_ID, PREVIEW_ID)).resolves.not.toHaveProperty("studioOriginListed");
+    }
+  });
+
   it("sends the heartbeat with the capability and reads 410 as a dead session", async () => {
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
     await expect(heartbeatSitePreviewViewer(PROJECT_ID, PREVIEW_ID, VIEWER)).resolves.toBe("live");

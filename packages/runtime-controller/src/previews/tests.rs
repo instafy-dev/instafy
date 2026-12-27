@@ -272,6 +272,15 @@ fn a_preview_domain_must_not_share_a_cookie_scope_with_studio_the_api_or_tunnels
         let error = check_preview_domain(&config(settings, api)).expect_err("overlap refused");
         assert!(error.to_string().contains("cookie scope"), "{error}");
     }
+    // Every origin Studio is opened at counts, not only the main one.
+    let mut elsewhere = config(domain("preview.example.net", None), None);
+    assert!(check_preview_domain(&elsewhere).is_ok());
+    elsewhere.public_app_url_aliases = vec!["https://desktop.example.net".to_string()];
+    let error = check_preview_domain(&elsewhere).expect_err("next to an alias refused");
+    assert!(
+        error.to_string().contains("PUBLIC_APP_URL_ALIASES"),
+        "{error}"
+    );
     // A value that is set but unusable is an error, not silently off.
     let error = check_preview_domain(&config(
         PreviewSettings {
@@ -804,6 +813,7 @@ impl Fixture {
             "previews-http",
         );
         config.tunnel_broker_hook_secret = Some(HOOK_SECRET.to_string());
+        config.public_app_url_aliases = vec!["https://desktop.example.test".to_string()];
         config.previews = preview_settings();
         let mut tokens = std::array::from_fn(|_| String::new());
         for (index, user) in users.iter().enumerate() {
@@ -1002,6 +1012,25 @@ impl Fixture {
         let (label, tunnel) = parse_viewer_host(&host).context("viewer label")?;
         assert_eq!(tunnel.to_string(), preview_id);
         Ok((viewer_url, label))
+    }
+
+    /// What a Studio opened at `origin` is answered when it opens the preview.
+    async fn view_at(&self, origin: Option<&str>, preview_id: &str) -> anyhow::Result<Value> {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(self.path(&format!("/{preview_id}/view")))
+            .header("authorization", format!("Bearer {}", self.tokens[2]));
+        if let Some(origin) = origin {
+            request = request.header("origin", origin);
+        }
+        let response = self
+            .app
+            .clone()
+            .oneshot(request.body(Body::empty())?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK, "{origin:?}");
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await?;
+        Ok(serde_json::from_slice(&bytes)?)
     }
 
     pub(super) async fn hook(
@@ -1293,6 +1322,13 @@ async fn preview_create_binds_the_job_and_refuses_other_runtimes_ports_and_reade
             assert_eq!(
                 created["studioOrigin"],
                 json!(f.state.config.public_app_url)
+            );
+            assert_eq!(
+                created["studioOrigins"],
+                json!([
+                    f.state.config.public_app_url,
+                    "https://desktop.example.test"
+                ])
             );
 
             let metadata = f.grant_metadata(preview_id).await?;
@@ -2878,6 +2914,59 @@ async fn every_preview_route_fails_closed_when_previews_are_off_or_the_broker_ca
             assert_eq!(wakes, 0, "no wake was recorded");
             // Configured again, the same session still works.
             assert!(f.allowed(&preview_id, &label).await?);
+            Ok(())
+        })
+    })
+    .await
+}
+
+#[tokio::test]
+async fn opening_a_page_server_page_says_whether_studio_is_listed_where_it_was_opened(
+) -> anyhow::Result<()> {
+    run(|f| {
+        Box::pin(async move {
+            let job = f.job(None).await?;
+            let open = |port: i64, command: Option<&str>| {
+                let mut body = f.open_body(&job, port);
+                if let Some(command) = command {
+                    let argv: Vec<&str> = command.split(' ').collect();
+                    body["serve"] = json!({ "argv": argv, "cwd": "sites/brief" });
+                }
+                let (f, token) = (f.clone(), job.token.clone());
+                async move {
+                    let (status, body) = f.request(&token, "POST", &f.path(""), body).await?;
+                    assert_eq!(status, StatusCode::CREATED, "{body}");
+                    let preview_id = body["previewId"].as_str().context("previewId")?;
+                    anyhow::Ok(preview_id.to_string())
+                }
+            };
+            let page = open(4180, Some("instafy bind serve . --port 4180 --preview")).await?;
+            for (origin, listed) in [
+                (f.state.config.public_app_url.as_str(), true),
+                ("https://desktop.example.test", true),
+                // The phone apps, and every other app of their kind.
+                ("https://localhost", false),
+                ("capacitor://localhost", false),
+                ("https://studio.example.test", false),
+                ("null", false),
+            ] {
+                let answer = f.view_at(Some(origin), &page).await?;
+                assert_eq!(answer["studioOriginListed"], json!(listed), "{origin}");
+                // Listed or not, it opens in a browser tab.
+                assert!(answer["viewerUrl"].is_string(), "{origin}: {answer}");
+            }
+
+            // No browser asked, or the site has no such list: nothing is said.
+            let plain = open(4181, Some("python3 -m http.server 4181")).await?;
+            let unknown = open(4182, None).await?;
+            for (origin, preview_id) in [
+                (None, &page),
+                (Some("capacitor://localhost"), &plain),
+                (Some("capacitor://localhost"), &unknown),
+            ] {
+                let answer = f.view_at(origin, preview_id).await?;
+                assert!(answer.get("studioOriginListed").is_none(), "{answer}");
+            }
             Ok(())
         })
     })

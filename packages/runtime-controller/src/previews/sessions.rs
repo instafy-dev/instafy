@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use axum::{
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     Json,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -33,10 +33,10 @@ use uuid::Uuid;
 
 use super::{
     ensure_previews_available, load_preview_grant, validate_preview_path, viewer_may_see_preview,
-    ApiResult, PreviewGrant, PreviewPath,
+    ApiResult, PreviewGrant, PreviewPath, PreviewServe,
 };
 use crate::auth::authenticate_request;
-use crate::config::{PgPool, PreviewSettings};
+use crate::config::{is_loopback_host, PgPool, PreviewSettings};
 use crate::tunnels::{
     authorize_hook, ensure_private_runtime_access, ensure_project_authorized,
     resolve_canonical_tunnel_runtime_id,
@@ -186,6 +186,9 @@ pub(crate) fn check_preview_domain(config: &crate::config::AppConfig) -> anyhow:
     if let Some(host) = url_host(&config.public_app_url) {
         others.push(("PUBLIC_APP_URL", host));
     }
+    for alias in &config.public_app_url_aliases {
+        others.extend(url_host(alias).map(|host| ("PUBLIC_APP_URL_ALIASES", host)));
+    }
     if let Some(host) = config
         ._controller_external_url
         .as_deref()
@@ -254,15 +257,6 @@ pub(super) fn preview_cookie_scope_warning(
          List the domain on the Public Suffix List before serving sites you do \
          not trust."
     ))
-}
-
-fn is_loopback_host(host: &str) -> bool {
-    host == "localhost"
-        || host.ends_with(".localhost")
-        || host
-            .trim_matches(|ch| ch == '[' || ch == ']')
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Whether two hosts share a cookie scope: equal, one under the other on a
@@ -339,6 +333,27 @@ pub(super) struct PreviewViewResponse {
     preview_generation: String,
     idle_timeout_seconds: i64,
     expires_at: String,
+    /// Whether the origin this Studio is open at is one of the controller's
+    /// (`AppConfig::studio_origins`). Said only of a page from Instafy's page
+    /// server, which names those origins as the ones that may show it in a
+    /// frame: at any other the browser leaves the frame empty, so Studio
+    /// opens the page in the browser instead. Other sites have no such list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    studio_origin_listed: Option<bool>,
+}
+
+/// See [`PreviewViewResponse::studio_origin_listed`]. The browser itself names
+/// the origin (`Origin`), so Studio does not have to say where it is open; a
+/// caller that sends none is no browser.
+fn studio_origin_listed(
+    serve: Option<&PreviewServe>,
+    headers: &HeaderMap,
+    studio_origins: &[String],
+) -> Option<bool> {
+    let origin = headers.get(header::ORIGIN)?.to_str().ok()?;
+    serve
+        .is_some_and(PreviewServe::is_page_server)
+        .then(|| studio_origins.iter().any(|listed| listed == origin))
 }
 
 /// A non-secret version for Studio to compare with the pane it opened.
@@ -489,6 +504,11 @@ pub(super) async fn post_preview_view(
         preview_generation: preview_generation(&grant),
         idle_timeout_seconds: SESSION_IDLE_SECONDS,
         expires_at: expires_at.to_rfc3339(),
+        studio_origin_listed: studio_origin_listed(
+            grant.serve().as_ref(),
+            &headers,
+            &state.config.studio_origins(),
+        ),
     }))
 }
 

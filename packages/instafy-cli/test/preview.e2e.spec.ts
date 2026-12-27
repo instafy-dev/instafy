@@ -6,7 +6,14 @@ import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
-import { parsePreviewPath, parsePreviewSummary, parsePreviewTitle, parseStudioOrigin, parseViewerHostSuffix } from "../src/preview.js";
+import {
+  parsePreviewPath,
+  parsePreviewSummary,
+  parsePreviewTitle,
+  parseStudioOrigin,
+  parseStudioOrigins,
+  parseViewerHostSuffix,
+} from "../src/preview.js";
 import { sniffImage } from "../src/preview-thumbnail.js";
 import { launchChromium, loadPlaywright, locateBrowserEngine } from "../src/site-check.js";
 import { commandLineIsRatholeClient } from "../src/tunnel.js";
@@ -155,6 +162,8 @@ async function startMockController(options: {
   readyBody?: unknown;
   viewerHostSuffix?: string;
   studioOrigin?: string;
+  // An older controller sends no list.
+  studioOrigins?: string[];
   // Replaces the credentials in the create response (null leaves them out).
   credentials?: Record<string, unknown> | null;
   // What PUT …/thumbnail answers (default 200).
@@ -201,6 +210,7 @@ async function startMockController(options: {
           ...(credentials ? { credentials } : {}),
           ...(options.viewerHostSuffix !== undefined ? { viewerHostSuffix: options.viewerHostSuffix } : {}),
           ...(options.studioOrigin !== undefined ? { studioOrigin: options.studioOrigin } : {}),
+          ...(options.studioOrigins !== undefined ? { studioOrigins: options.studioOrigins } : {}),
         });
         return;
       }
@@ -317,7 +327,7 @@ function writeState(home: string, previews: unknown[]) {
 function readState(home: string): {
   previews: Array<{
     previewId: string; pid: number; localPort: number; workdir: string; hostSuffix?: string; studioOrigin?: string;
-    siteDir?: string; pictureAt?: number; noThumbnail?: boolean;
+    studioOrigins?: string[]; siteDir?: string; pictureAt?: number; noThumbnail?: boolean;
   }>;
 } {
   return JSON.parse(fs.readFileSync(path.join(home, ".instafy", "cli-preview-state.json"), "utf8"));
@@ -347,6 +357,11 @@ describe("instafy preview", () => {
     expect(parseStudioOrigin("http://localhost:5174/")).toBe("http://localhost:5174");
     for (const bad of [undefined, 42, "", "instafy.dev", "https://instafy.dev/studio", "https://a@instafy.dev", "javascript:alert(1)", "https://instafy.dev/?x=1"]) {
       expect(parseStudioOrigin(bad), String(bad)).toBeUndefined();
+    }
+    expect(parseStudioOrigins(["https://instafy.dev", "https://desktop.example/", "https://instafy.dev/studio", "app://localhost", 7]))
+      .toEqual(["https://instafy.dev", "https://desktop.example"]);
+    for (const bad of [undefined, null, "https://instafy.dev", {}]) {
+      expect(parseStudioOrigins(bad), String(bad)).toEqual([]);
     }
   });
 
@@ -671,6 +686,7 @@ describe("instafy preview", () => {
       livePids: liveRecordedClients(home),
       viewerHostSuffix: "Preview.Localhost:8083",
       studioOrigin: "http://localhost:5174",
+      studioOrigins: ["http://localhost:5174", "http://127.0.0.1:5174/"],
     });
     const sitePort = await startSite();
 
@@ -680,8 +696,9 @@ describe("instafy preview", () => {
     // A tokenless local site (`instafy bind serve --preview`) accepts the capability host only on this exact domain,
     // which it reads from the state file: the preview id alone is not a secret.
     expect(readState(home).previews[0]!.hostSuffix).toBe("preview.localhost:8083");
-    // ...and takes frame messages only from the Studio that frames it.
+    // ...and shows in, and takes messages from, only the Studio that frames it, at each origin it is opened at.
     expect(readState(home).previews[0]!.studioOrigin).toBe("http://localhost:5174");
+    expect(readState(home).previews[0]!.studioOrigins).toEqual(["http://localhost:5174", "http://127.0.0.1:5174"]);
     const output = JSON.parse(result.stdout) as Record<string, unknown>;
     expect(output).toEqual({
       previewId: "preview-1",

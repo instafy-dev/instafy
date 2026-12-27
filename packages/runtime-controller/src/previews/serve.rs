@@ -79,6 +79,34 @@ impl PreviewServe {
     pub(crate) fn to_json(&self) -> JsonValue {
         serde_json::json!({ "argv": self.argv, "cwd": self.cwd })
     }
+
+    /// Whether Instafy's page server serves the site to a preview's viewers
+    /// (`instafy bind serve … --preview`), by that command or, read from the
+    /// port, by the Node process it runs as. The same rule as the CLI's
+    /// (`bindServeIndex`) and the runtime agent's (`is_page_server`).
+    pub(super) fn is_page_server(&self) -> bool {
+        let [program, first, ..] = self.argv.as_slice() else {
+            return false;
+        };
+        let program = program.rsplit('/').next().unwrap_or_default();
+        let server = match (program, first.as_str()) {
+            ("instafy", "bind") | ("instafy-bind" | "instafy-bind.mjs", "serve") => true,
+            ("node", script) => is_packaged_page_server(script),
+            _ => false,
+        };
+        server && self.argv.iter().any(|arg| arg == "--preview")
+    }
+}
+
+/// The page server's script where the CLI or the repository keeps it, never
+/// any script that only has its name.
+fn is_packaged_page_server(script: &str) -> bool {
+    let Some(path) = script.strip_prefix('/') else {
+        return false;
+    };
+    !path.split('/').any(|part| matches!(part, "" | "." | ".."))
+        && (script.ends_with("/dist/bind/bin/instafy-bind.mjs")
+            || script.ends_with("/packages/instafy-bind/bin/instafy-bind.mjs"))
 }
 
 /// Whether a flag or variable name names a secret, by the CLI's rule
@@ -285,6 +313,40 @@ mod tests {
                 .cwd,
             "."
         );
+    }
+
+    #[test]
+    fn the_page_server_is_known_by_its_command_or_the_process_it_runs_as() {
+        let is_page_server = |command: &str| {
+            PreviewServe {
+                argv: command.split(' ').map(str::to_string).collect(),
+                cwd: ".".to_string(),
+            }
+            .is_page_server()
+        };
+        for command in [
+            "instafy bind serve . --port 4180 --preview",
+            "/usr/local/bin/instafy bind serve sites/brief --preview --port 4180",
+            "instafy-bind serve . --port 4180 --preview",
+            "/usr/bin/node /opt/cli/dist/bind/bin/instafy-bind.mjs serve . --preview",
+            "node /repo/packages/instafy-bind/bin/instafy-bind.mjs serve . --preview",
+        ] {
+            assert!(is_page_server(command), "{command}");
+        }
+        for command in [
+            // It answers no viewer of a preview without --preview.
+            "instafy bind serve . --port 4180",
+            "instafy-bind check . --preview",
+            "instafy",
+            "node server.mjs --preview",
+            "node /repo/bin/instafy-bind.mjs serve . --preview",
+            "node ../dist/bind/bin/instafy-bind.mjs serve . --preview",
+            "node /app/../dist/bind/bin/instafy-bind.mjs serve . --preview",
+            "uw host . --preview",
+            "npx vite --preview",
+        ] {
+            assert!(!is_page_server(command), "{command}");
+        }
     }
 
     #[test]
