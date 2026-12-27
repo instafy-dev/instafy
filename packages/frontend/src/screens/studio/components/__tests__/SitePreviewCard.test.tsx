@@ -10,8 +10,10 @@ import type { ControllerSitePreview } from "../../../../services/runtimeControll
 import { mapTunnelGrantFromPayload } from "../../../../services/runtimeController/runtimes";
 import { ConversationPreviewContext, type ConversationPreviewOpener } from "../../../../workspace/ConversationPreviewContext";
 import { SitePreviewCard, registerSitePreviewPaneCheck, shareSitePreviewRecord } from "../SitePreviewCard";
+import { sitePreviewKey } from "../useSitePreviewWake";
 
 const PREVIEW_ID = "11111111-1111-4111-8111-111111111111";
+const PREVIEW_KEY = sitePreviewKey("project-1", PREVIEW_ID);
 const mocks = vi.hoisted(() => ({
   getSitePreview: vi.fn(),
   getSitePreviewThumbnail: vi.fn(),
@@ -217,15 +219,15 @@ describe("SitePreviewCard", () => {
     mocks.runtime = { tunnelGrants: {}, runtimeStatuses: [], runs: runs("in_progress") };
     mocks.getSitePreview.mockResolvedValue(server());
     await render3();
-    expect(mocks.getSitePreview).toHaveBeenCalledTimes(3);
+    expect(mocks.getSitePreview).toHaveBeenCalledOnce();
     // A turn that had already ended when the cards were drawn is no news.
     mocks.runtime = { ...mocks.runtime, runs: runs("success") };
     await render3();
-    expect(mocks.getSitePreview).toHaveBeenCalledTimes(4);
+    expect(mocks.getSitePreview).toHaveBeenCalledTimes(2);
 
     // With its pane on screen, the pane checks: the cards read its answer instead of asking the same thing.
     const paneCheck = vi.fn();
-    const unregister = registerSitePreviewPaneCheck(PREVIEW_ID, paneCheck);
+    const unregister = registerSitePreviewPaneCheck(PREVIEW_KEY, paneCheck);
     try {
       opener = { ...opener!, visiblePreviewId: PREVIEW_ID };
       mocks.runtime = { ...mocks.runtime, runs: { ...runs("success"), "run-2": { id: "run-2", status: "in_progress" } } };
@@ -233,7 +235,12 @@ describe("SitePreviewCard", () => {
       mocks.runtime = { ...mocks.runtime, runs: { ...runs("success"), "run-2": { id: "run-2", status: "failed" } } };
       await render3();
       expect(paneCheck).toHaveBeenCalledOnce();
-      expect(mocks.getSitePreview).toHaveBeenCalledTimes(4);
+      // The pane supersedes its older probe when a new thumbnail arrives.
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent("instafy:preview-thumbnail-updated", { detail: { previewId: PREVIEW_ID, version: "0123456789abcdef" } }));
+      });
+      expect(paneCheck).toHaveBeenCalledTimes(2);
+      expect(mocks.getSitePreview).toHaveBeenCalledTimes(2);
     } finally {
       unregister();
     }
@@ -376,31 +383,35 @@ describe("SitePreviewCard", () => {
   });
 
   it("asks again when the preview gets a new picture, from the latest card only", async () => {
-    mocks.getSitePreview.mockResolvedValue(server());
-    // Two cards Octo posted for the site, in two runs.
+    const initial = Promise.withResolvers<ControllerSitePreview>();
+    mocks.getSitePreview.mockReturnValueOnce(initial.promise).mockResolvedValue(server({ summary: "Latest picture" }));
+    // Two messages, with the latest drawn in chat and in a run thread.
     await act(async () => root.render(
       <ConversationPreviewContext.Provider value={opener}>
         <SitePreviewCard preview={preview} projectId="project-1" postedAt={1} messageKey="card-1" />
         <SitePreviewCard preview={preview} projectId="project-1" postedAt={2} messageKey="card-2" />
+        <SitePreviewCard preview={preview} projectId="project-1" postedAt={2} messageKey="card-2" />
       </ConversationPreviewContext.Provider>,
     ));
     await act(async () => { await Promise.resolve(); });
-    expect(mocks.getSitePreview).toHaveBeenCalledTimes(2);
+    expect(mocks.getSitePreview).toHaveBeenCalledOnce();
     await act(async () => {
       window.dispatchEvent(new CustomEvent("instafy:preview-thumbnail-updated", { detail: { previewId: PREVIEW_ID, version: "0123456789abcdef" } }));
     });
-    expect(mocks.getSitePreview).toHaveBeenCalledTimes(3);
+    expect(mocks.getSitePreview).toHaveBeenCalledTimes(2);
     await act(async () => {
       window.dispatchEvent(new CustomEvent("instafy:preview-thumbnail-updated", { detail: { previewId: "another", version: "0123456789abcdef" } }));
     });
-    expect(mocks.getSitePreview).toHaveBeenCalledTimes(3);
+    expect(mocks.getSitePreview).toHaveBeenCalledTimes(2);
+    await act(async () => initial.resolve(server({ summary: "Stale picture" })));
+    expect(container.querySelector("[data-testid=preview-card-facts]")?.textContent).toBe("Latest picture");
   });
 
   it("says Status unavailable after a failed check, and asks again", async () => {
     vi.useFakeTimers();
     mocks.getSitePreview.mockRejectedValueOnce(apiError(500));
     mocks.getSitePreview.mockResolvedValue(server());
-    await render();
+    await render(3);
     expect(status().dataset.state).toBe("unavailable");
     expect(status().textContent).toBe("Status unavailable");
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
@@ -493,20 +504,22 @@ describe("SitePreviewCard", () => {
     await render();
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect(mocks.getSitePreview).toHaveBeenCalledTimes(1);
-    await act(async () => shareSitePreviewRecord(PREVIEW_ID, { preview: server({ health: { listening: false, status: null } }) }));
+    await act(async () => shareSitePreviewRecord(PREVIEW_KEY, { preview: server({ health: { listening: false, status: null } }) }));
     expect(status().textContent).toBe("Stopped · ask Octo to start it again");
   });
 
   it("tells every card of a preview what its pane found, while none of them asks", async () => {
     vi.useFakeTimers();
-    mocks.getSitePreview.mockResolvedValue(server());
+    const initial = Promise.withResolvers<ControllerSitePreview>();
+    mocks.getSitePreview.mockReturnValue(initial.promise);
     opener = { ...opener!, visiblePreviewId: PREVIEW_ID };
     await render(3);
-    // Each card checks once when it is drawn.
-    expect(mocks.getSitePreview).toHaveBeenCalledTimes(3);
+    // The cards share their initial check even when a pane is open.
+    expect(mocks.getSitePreview).toHaveBeenCalledOnce();
     await advanceMinutes(1);
-    expect(mocks.getSitePreview).toHaveBeenCalledTimes(3);
-    await act(async () => shareSitePreviewRecord(PREVIEW_ID, { preview: server({ health: { listening: false, status: null } }) }));
+    expect(mocks.getSitePreview).toHaveBeenCalledOnce();
+    await act(async () => shareSitePreviewRecord(PREVIEW_KEY, { preview: server({ health: { listening: false, status: null } }) }));
+    await act(async () => initial.resolve(server()));
     const states = [...container.querySelectorAll<HTMLElement>("[data-testid=preview-ready-status]")].map((element) => element.textContent);
     expect(states).toEqual(Array(3).fill("Stopped · ask Octo to start it again"));
   });
@@ -516,8 +529,8 @@ describe("SitePreviewCard", () => {
     mocks.getSitePreview.mockResolvedValue(server({ health: { listening: false, status: null } }));
     await render(3);
     await advanceMinutes(60);
-    // Three first checks and eight follow-ups for the preview, not eight per card.
-    expect(mocks.getSitePreview).toHaveBeenCalledTimes(11);
+    // One initial check and eight follow-ups for the preview, not eight per card.
+    expect(mocks.getSitePreview).toHaveBeenCalledTimes(9);
   });
 
   it("opens nothing by itself, and on a press opens the preview it was drawn for", async () => {
