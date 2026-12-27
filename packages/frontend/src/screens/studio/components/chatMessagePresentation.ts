@@ -3,7 +3,7 @@ import { hasFailedRunMetadata } from "../../../conversations/runFailurePresentat
 import type { RunRecord } from "../../../types";
 import type { ChatMessage } from "../types";
 import { isUUID } from "../../../utils/uuid";
-import { isRecoverableRuntimeStartAlert as runtimeStartAlertIsRecoverable } from "./runtimeAlertPresentation";
+import { isRecoverableRuntimeStartAlert as runtimeStartAlertIsRecoverable, readRunsInstead } from "./runtimeAlertPresentation";
 import { normalizeAssistantStatusText } from "./assistantStatusHeuristics";
 import { isEmptyCommandExecution } from "./chatContentHelpers";
 import {
@@ -217,6 +217,25 @@ export function isAgentStatusMessage(message: ChatMessage): boolean {
 
 export function shouldRenderLocalCapabilityStatusAsTimeline(message: ChatMessage): boolean {
   return isLocalCapabilityStatusMessage(message) && !extractLocalCapabilityArtifact(message);
+}
+
+// Separate passive handoffs before grouping. They must not displace a turn’s
+// last visible row or move it again when the first reply arrives.
+export function selectChatMessageRows(messages: readonly ChatMessage[], viewerUserId: string | null) {
+  const computerLabels = new Map<string, string>();
+  const visible = messages.filter((message) => {
+    if (!shouldDisplayChatMessage(message)) return false;
+    if (getControllerConversationNoticeKind(message) !== "runtime_alert") return true;
+    const details = extractMessageDetails(message.metadata);
+    const fallback = readRunsInstead(details);
+    if (details?.reason !== "runtime_not_ready" || fallback?.kind !== "computer") return true;
+    const runId = extractRunId(message);
+    if (!runId) return true;
+    computerLabels.set(runId, viewerUserId && viewerUserId.toLowerCase() === fallback.ownerUserId
+      ? "Keep your computer on" : "Running on the sender’s computer…");
+    return false;
+  });
+  return { visible, computerLabels };
 }
 
 export function shouldDisplayChatMessage(message: ChatMessage): boolean {

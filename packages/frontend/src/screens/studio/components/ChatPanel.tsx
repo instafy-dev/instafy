@@ -389,7 +389,7 @@ import {
   collapseLifecycleMessages,
   extractAgentJobId,
   runMatchesThreadJobId,
-  shouldDisplayChatMessage,
+  selectChatMessageRows,
   shouldDisplayJobThreadMessage,
   synthesizeAgentJobThreadMessages,
 } from "./chatMessagePresentation";
@@ -3403,9 +3403,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // not go out comes back with its button (routedBrowserFold.ts).
   const promptSendFailures = usePromptSendFailureVersion();
 
+  const { visible: collapsedVisible, computerLabels } = useMemo(
+    () => selectChatMessageRows(collapsedConversationMessages, currentUserId),
+    [collapsedConversationMessages, currentUserId],
+  );
   const groupedMessages = useMemo(() => {
     void promptSendFailures;
-    const collapsedVisible = collapsedConversationMessages.filter((message) => shouldDisplayChatMessage(message));
     const jobThreads = synthesizeAgentJobThreadMessages(collapsedConversationMessages, collapsedVisible, isAssistantTyping);
 
     const parentControllerId = activeConversation?.controllerId ?? null;
@@ -3440,7 +3443,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     });
 
     return [...jobThreads, ...threadMessages];
-  }, [activeConversation?.controllerId, collapsedConversationMessages, isAssistantTyping, previewThreads, messages, promptSendFailures]);
+  }, [activeConversation?.controllerId, collapsedConversationMessages, collapsedVisible, isAssistantTyping, previewThreads, messages, promptSendFailures]);
   const openedMessageId = messageTargetActive ? requestedMessageId : null;
   const displayedMessages = useMemo(() => revealCanonicalMessageTarget(
     groupedMessages, messages, openedMessageId,
@@ -4058,7 +4061,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     runStatus: typingRowRun?.status ?? null,
     agentName: typingRowAgent.displayName,
     waiting: waitingActivityCopy,
-    setupLabel,
+    progressLabel: setupLabel ?? (typingRowRun && computerLabels.get(typingRowRun.id)),
   });
   const typingLaneName = (run: RunRecord | null) =>
     typingLanes.agentByRunId.get(run?.id ?? "")?.displayName ?? "Agent";
