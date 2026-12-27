@@ -355,6 +355,15 @@ export function useRuntimeControllerSync({
       }));
     };
 
+    const imports = trackSkillImports(projectId);
+    const isTerminal = (status: RunRecord["status"] | undefined) =>
+      !!status && ["success", "failed", "canceled", "merged"].includes(status);
+    const finishRun = (id: string, status: RunRecord["status"] | undefined) => {
+      if (!isTerminal(status)) return;
+      endReplyDraftRun(id, status);
+      imports.finish(id);
+    };
+
     const reconcileRunsAfterReconnect = async () => {
       const reconciliationGeneration = ++runReconciliationGeneration;
       const eventSequenceAtStart = runEventSequence;
@@ -393,6 +402,9 @@ export function useRuntimeControllerSync({
               Number.isFinite(eventUpdatedAt) &&
               snapshotUpdatedAt >= eventUpdatedAt)
           ) {
+            // The reconnect listing may precede the save. Keep active imports
+            // until their checkpoint, or finish one whose ending was missed.
+            if (isTerminal(run.status)) imports.finish(run.id);
             upsertRun(run);
           }
         });
@@ -411,18 +423,9 @@ export function useRuntimeControllerSync({
       }
     };
 
-    const imports = trackSkillImports(projectId);
-    const finishRun = (id: string, status: RunRecord["status"] | undefined) => {
-      if (status && ["success", "failed", "canceled", "merged"].includes(status)) {
-        endReplyDraftRun(id, status);
-        imports.finish(id);
-      }
-    };
-
     // Live delivery has no replay, so whatever the stream did not deliver is
     // read again through the authorized endpoints.
     const resyncMissedEvents = () => {
-      imports.reset();
       void reconcileRunsAfterReconnect();
       if (typeof window !== "undefined") {
         window.dispatchEvent(

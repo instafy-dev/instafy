@@ -32,7 +32,6 @@ export function trackSkillImports(projectId: string) {
       if (runs.get(runId) === "waiting") notify();
       runs.delete(runId);
     },
-    reset: () => runs.clear(),
   };
 }
 

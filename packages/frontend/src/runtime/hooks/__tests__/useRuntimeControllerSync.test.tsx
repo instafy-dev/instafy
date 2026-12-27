@@ -403,6 +403,13 @@ describe("useRuntimeControllerSync controller access results", () => {
       send("other", { artifacts: [{ kind: "origin/apply" }] });
       expect(received).not.toHaveBeenCalled();
 
+      // Reconnecting before Git finishes can only list the old files.
+      controllerMocks.fetchRuns.mockResolvedValueOnce(fetchResult({ runs: [runRecord({ id: "setup" })] }));
+      await act(async () => {
+        subscription.onError?.("event stream error");
+        subscription.onOpen?.();
+      });
+      expect(received).not.toHaveBeenCalled();
       send("setup", saved);
       expect(received).toHaveBeenCalledOnce();
       expect(received.mock.calls[0][0].detail).toEqual({ projectId: "project-current" });
@@ -414,6 +421,13 @@ describe("useRuntimeControllerSync controller access results", () => {
 
       // Setup may fail after writing files, without sending a checkpoint.
       send("legacy", { kind: "update", details: { kind: "skills/import" } });
+      // If the stream missed the ending too, the authoritative snapshot finishes it.
+      controllerMocks.fetchRuns.mockResolvedValueOnce(fetchResult({ runs: [runRecord({ id: "legacy", status: "failed" })] }));
+      await act(async () => {
+        subscription.onError?.("event stream error");
+        subscription.onOpen?.();
+      });
+      expect(received).toHaveBeenCalledTimes(3);
       subscription.onRunPatch({ id: "legacy", status: "failed" });
       expect(received).toHaveBeenCalledTimes(3);
     } finally {
