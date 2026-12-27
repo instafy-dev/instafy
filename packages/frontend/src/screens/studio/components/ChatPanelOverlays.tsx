@@ -148,7 +148,7 @@ export function ChatMessageMenuOverlay({
 
   return <ModalOverlay isOpen isDismissable onOpenChange={(open) => { if (!open) onClose(); }}
     className="fixed inset-0 z-[80]" onContextMenu={(event) => event.preventDefault()}>
-    <Modal ref={modalRef} className="w-64 outline-none"
+    <Modal ref={modalRef} className={`w-64 outline-none ${messageMenu.view === "actions" ? "select-none" : ""}`}
       style={{ position: "fixed", left: position.x,
         top: position.y, maxHeight: position.maxHeight,
         maxWidth: "calc(100vw - var(--instafy-safe-area-inset-left, 0px) - var(--instafy-safe-area-inset-right, 0px) - 24px)" }}>

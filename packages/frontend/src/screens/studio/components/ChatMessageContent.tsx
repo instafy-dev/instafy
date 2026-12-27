@@ -778,6 +778,7 @@ function WorkspaceFileReferenceChip({
   const touchedRef = useRef(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewPinned, setPreviewPinned] = useState(false);
+  const [previewJustHeld, setPreviewJustHeld] = useState(false);
   const [previewPosition, setPreviewPosition] = useState<WorkspaceFilePreviewPosition | null>(null);
   const [previewState, setPreviewState] = useState<WorkspaceFilePreviewState>({ status: "idle" });
   const previewLoadKeyRef = useRef<string | null>(null);
@@ -1104,6 +1105,8 @@ function WorkspaceFileReferenceChip({
     clearTimer(touchTimerRef);
     touchStartRef.current = null;
     suppressNextClickRef.current = true;
+    // iOS selects text with every press and hold, here all of the preview.
+    setPreviewJustHeld(true);
     openPreview(true);
   }, [clearTimer, openPreview]);
 
@@ -1181,6 +1184,7 @@ function WorkspaceFileReferenceChip({
   const keepTouchPress = {
     onPointerDownCapture: ({ pointerType }: ReactPointerEvent) => {
       touchedRef.current = pointerType !== "mouse";
+      setPreviewJustHeld(false);
     },
     onPointerDown: (event: ReactPointerEvent) => {
       if (touchedRef.current) event.stopPropagation();
@@ -1335,7 +1339,7 @@ function WorkspaceFileReferenceChip({
         </StudioMenu>
       </StudioPopover>
       <StudioPopover isOpen={previewOpen && previewPinned} onOpenChange={setPreviewOpen} triggerRef={anchorRef}
-        placement="top start" offset={8} containerPadding={12} className="w-[420px] max-w-[calc(100vw-24px)]">
+        placement="top start" offset={8} containerPadding={12} className={`w-[420px] max-w-[calc(100vw-24px)] ${previewJustHeld ? "select-none" : ""}`}>
         <Dialog aria-label={`Preview ${presentation.previewHeaderLabel}`} data-testid="chat-message-file-reference-preview"
           className="flex min-h-0 flex-col outline-none"
           style={{ maxHeight: previewPosition?.maxHeight ?? WORKSPACE_FILE_PREVIEW_MAX_HEIGHT_PX }}>

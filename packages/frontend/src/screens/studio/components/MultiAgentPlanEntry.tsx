@@ -1428,7 +1428,7 @@ export function MultiAgentPlanEntry({
                   >
                     <MoreHoriz aria-hidden="true" className="h-3.5 w-3.5" />
                   </IconButton>
-                  <StudioPopover placement="bottom start" offset={6} className="w-52 p-1">
+                  <StudioPopover placement="bottom start" offset={6} className="w-52 select-none p-1">
                     <PlanMenuBackdropTap />
                     <StudioMenu
                       aria-label={`Actions for ${label}`}

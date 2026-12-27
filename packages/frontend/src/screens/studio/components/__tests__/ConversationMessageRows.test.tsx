@@ -2408,6 +2408,7 @@ describe("ConversationMessageRows", () => {
       const menu = document.body.querySelector('[data-testid="multi-agent-chip-menu"]');
       expect(menu?.textContent).toContain("Copy reference");
       expect(onRequestActionsAtPoint).not.toHaveBeenCalled();
+      expect(menu?.closest(".select-none")).not.toBeNull();
       // Nor does Android's long-press contextmenu open the message's menu,
       // whether it lands on the chip or, once the menu is open, on the menu
       // (as a right-click there does too).
@@ -2490,9 +2491,13 @@ describe("ConversationMessageRows", () => {
         link().click();
       });
       expect(workspaceTabsMocks.openPanelTab).not.toHaveBeenCalled();
+      // iOS would select the preview's text with the hold that opened it.
+      // Only the next press may select there.
+      expect(find("preview")?.closest(".select-none")).not.toBeNull();
       // The preview is drawn elsewhere on the page, but React hands its presses
       // to the message as well: a finger that stays on its text is not on the message.
       await hold(find("preview-body")!);
+      expect(find("preview")?.closest(".select-none")).toBeNull();
       await contextMenu(find("preview-body")!);
       await closePreview();
       expect(find("preview")).toBeNull();
