@@ -368,8 +368,8 @@ describe("conversation preview tabs", () => {
 
     await openPreview("b");
     await render(props);
-    await act(async () => api.openFileTab({ id: "b.ts", path: "src/b.ts", label: "b.ts" }));
-    expect(api.conversationSurfaces.read(JSON.stringify(["user-a", projectA, "b"])).files).toEqual([{ id: "file:src/b.ts", path: "src/b.ts" }]);
+    await act(async () => api.openFileTab({ id: "b.md", path: "src/b.md", label: "b.md" }, { markdownView: "preview" }));
+    expect(api.conversationSurfaces.read(JSON.stringify(["user-a", projectA, "b"])).files).toEqual([{ id: "file:src/b.md", path: "src/b.md", markdownView: "preview" }]);
     await act(async () => api.openPanelTab("settings"));
     await openPreview("a");
     await render(props);

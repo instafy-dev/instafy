@@ -11,6 +11,7 @@ import type { ControllerRuntimeStatusEntry } from "../../../services/runtimeCont
 import { useStudioGuardedNavigation } from "../../../navigation/StudioDraftNavigationGuard";
 import { statusBehavior } from "../../../status/statusBehavior";
 import { useStatus } from "../../../status/useStatus";
+import { openInCodePanel } from "./openInCodePanel";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
 import { isRuntimeManagedSkill, runtimeSkillPacks, withoutRuntimeNote } from "./runtimeSkillPacks";
 import { InstalledSkillsSection, type InstalledSkillsSectionSkill } from "./InstalledSkillsSection";
@@ -478,7 +479,7 @@ export function SkillsPanel() {
   const { activeConversationId, assistantEnabled, onSubmit, isAssistantTyping, isAssistantDispatching, messages } =
     useConversation();
   const setupLabel = isAssistantTyping || isAssistantDispatching ? skillSetupProgress(messages) : null;
-  const { openPanelTab, requestUrlPush } = useWorkspaceTabs();
+  const { conversationWorkspace, openFileTab, openPanelTab, requestUrlPush } = useWorkspaceTabs();
   const guardNavigation = useStudioGuardedNavigation();
 
   const [skills, setSkills] = useState<SkillItem[]>([]);
@@ -719,31 +720,18 @@ export function SkillsPanel() {
   }, [activeProjectId, loadSkills, showStatus]);
 
   const handleOpenSkillFile = useCallback(
-    (skill: SkillItem) => {
-      if (typeof window !== "undefined") {
-        const detail: {
-          path: string;
-          projectId?: string | null;
-          source?: string;
-          markdownView?: "edit" | "preview";
-          preferPreview?: boolean;
-        } = {
-          path: skill.filePath,
-          source: "skills-panel",
-          projectId: activeProjectId ?? null,
-          markdownView: "preview",
-          preferPreview: true,
-        };
-        const runtimeWindow = window as typeof window & {
-          __INSTAFY_PENDING_OPEN_WORKSPACE_FILE__?: typeof detail | null;
-        };
-        runtimeWindow.__INSTAFY_PENDING_OPEN_WORKSPACE_FILE__ = detail;
-        openPanelTab("code");
-        window.dispatchEvent(new CustomEvent("instafy:open-workspace-file", { detail }));
+    ({ filePath: path }: SkillItem) => {
+      if (!activeProjectId) return;
+      if (conversationWorkspace && activeConversationId) {
+        requestUrlPush();
+        openFileTab({ id: path, path, label: path.split("/").pop() || path }, { markdownView: "preview" });
         return;
       }
+      openInCodePanel({
+        path, projectId: activeProjectId, source: "skills-panel", markdownView: "preview", preferPreview: true,
+      }, openPanelTab, requestUrlPush);
     },
-    [activeProjectId, openPanelTab],
+    [activeConversationId, activeProjectId, conversationWorkspace, openFileTab, openPanelTab, requestUrlPush],
   );
 
   const handleToggleSkill = useCallback(

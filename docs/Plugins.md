@@ -25,6 +25,9 @@ must be on the machine. "Skill", "skill pack" and "connector" are older names fo
 and file names. Studio still says *skill* and *tool* on the screen. GitHub in the Connect list is a part of
 Studio, not a plugin.
 
+In **Skills**, open an installed guide to preview it in the current chat. If the space contains both
+`SKILL.md` and `SKILL.disabled.md`, open either file to review it before resolving the conflict.
+
 ## Where it runs
 
 - **The guide and the scripts run on the machine**, with the same access as the agent that uses them. That

@@ -1,3 +1,4 @@
+import { openInCodePanel } from "./openInCodePanel";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Expand, Eye, GitBranch, NavArrowDown, NavArrowLeft, NavArrowRight, Refresh } from "iconoir-react";
 import { Button, IconButton } from "../../../components/Button";
@@ -246,15 +247,7 @@ function ReviewContent({
         return;
       }
 
-      const detail: { path: string; projectId?: string | null } = { path: normalizedPath };
-      detail.projectId = activeProjectId;
-      const runtimeWindow = window as typeof window & {
-        __INSTAFY_PENDING_OPEN_WORKSPACE_FILE__?: typeof detail | null;
-      };
-      runtimeWindow.__INSTAFY_PENDING_OPEN_WORKSPACE_FILE__ = detail;
-      requestUrlPush();
-      openPanelTab("code");
-      window.dispatchEvent(new CustomEvent("instafy:open-workspace-file", { detail }));
+      openInCodePanel({ path: normalizedPath, projectId: activeProjectId }, openPanelTab, requestUrlPush);
     },
     [activeProjectId, openPanelTab, requestUrlPush, showStatus],
   );

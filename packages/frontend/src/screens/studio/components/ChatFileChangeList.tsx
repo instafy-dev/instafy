@@ -1,3 +1,4 @@
+import { openInCodePanel } from "./openInCodePanel";
 import { useConversationFileOpener } from "../../../workspace/ConversationFileContext";
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Eye, NavArrowRight, OpenNewWindow, Page, Undo, WarningTriangle } from "iconoir-react";
@@ -940,13 +941,7 @@ export function ChatFileChangeList({
         openConversationFile(detail);
         return;
       }
-      const runtimeWindow = window as typeof window & {
-        __INSTAFY_PENDING_OPEN_WORKSPACE_FILE__?: typeof detail | null;
-      };
-      runtimeWindow.__INSTAFY_PENDING_OPEN_WORKSPACE_FILE__ = detail;
-      requestUrlPush();
-      openPanelTab("code");
-      window.dispatchEvent(new CustomEvent("instafy:open-workspace-file", { detail }));
+      openInCodePanel(detail, openPanelTab, requestUrlPush);
     },
     [openConversationFile, openPanelTab, projectId, requestUrlPush],
   );
