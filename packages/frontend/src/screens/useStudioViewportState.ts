@@ -87,9 +87,11 @@ export function useStudioViewportState({
         const offsetTop = Number.isFinite(viewport?.offsetTop) ? Math.max(0, viewport!.offsetTop) : 0;
         const scale = viewport?.scale ?? 1;
         const valid = Number.isFinite(height) && height > 0 && Number.isFinite(window.innerHeight) && window.innerHeight > 0;
-        // Pinch zoom can shrink the visible rectangle with no keyboard. Do not
-        // change a closed baseline from zoomed geometry or mistake it for IME.
-        if (!valid || !Number.isFinite(scale) || Math.abs(scale - 1) > 0.01) keyboardOpen = false;
+        // WebKit can leave the old scale after dismissal. Trust a new iOS
+        // announcement only at full size, never a zoomed-in visible rectangle.
+        const announcedAtFullSize = leadTimer !== null && keyboard && "keyboardHeight" in keyboard &&
+          viewport?.width === innerWidth && height === innerHeight && offsetTop === 0 && viewport.offsetLeft === 0;
+        if (!valid || !Number.isFinite(scale) || (Math.abs(scale - 1) > 0.01 && !announcedAtFullSize)) keyboardOpen = false;
         else {
           const key = viewportKey();
           if (keyboard?.key !== key) keyboard = null;

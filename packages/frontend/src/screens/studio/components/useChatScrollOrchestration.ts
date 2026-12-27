@@ -921,10 +921,10 @@ export function useChatScrollController({
         startHistoryScrollAnchor(node, snapshot.anchor);
         applyHistoryScrollAnchor(true);
       }
-      // ResizeObserver runs before paint. Waiting another frame here can
-      // expose a gap under a growing reply even though the reader never moved.
+      // Pin before paint both when a reply grows and when a keyboard
+      // shrinks the viewport under an otherwise unchanged transcript.
       if (node && shouldAutoScrollRef.current && hasNotScrolledUpFromPin(node, pinnedScrollTopRef.current) &&
-          node.scrollHeight > lastScrollHeightRef.current) {
+          (node.scrollHeight > lastScrollHeightRef.current || node.scrollHeight - node.clientHeight - node.scrollTop >= 1)) {
         if (frameId !== null) window.cancelAnimationFrame(frameId);
         syncBottomState();
       } else {

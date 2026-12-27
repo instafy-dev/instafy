@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { Capacitor } from "@capacitor/core";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { BrowserRouter, useLocation } from "react-router-dom";
@@ -65,6 +66,16 @@ describe("StudioTopBar mobile navigation integration", () => {
   async function click(testId: string) {
     expect(query(testId)).not.toBeNull(); await act(async () => query(testId)!.click());
   }
+
+  it("keeps iOS chat navigation outside the sticky layer that pans during keyboard dismissal", async () => {
+    const platform = vi.spyOn(Capacitor, "getPlatform").mockReturnValue("ios");
+    await render();
+    const header = query("mobile-studio-navigation-header")!.closest("header")!;
+    expect(header.classList.contains("sticky")).toBe(false);
+    platform.mockReturnValue("web");
+    await render();
+    expect(header.classList.contains("sticky")).toBe(true);
+  });
 
   it("waits for the saved chat title and skips a stale New chat tab label", async () => {
     mocks.tabs.mockReturnValue({ ...mocks.tabs(), conversationWorkspace: true,

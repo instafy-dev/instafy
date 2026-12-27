@@ -428,6 +428,25 @@ describe("Studio viewport and software-keyboard state", () => {
     expect(state).toEqual({ viewportHeightPx: 800, keyboardOpen: false });
   });
 
+  it("leads another iOS keyboard when WebKit restores both dimensions but leaves its old scale", async () => {
+    await openIosKeyboard();
+    await keyboardWillHide();
+    viewport.scale = 800 / 464;
+    await resize(800, 800);
+    expect(state.keyboardOpen).toBe(false);
+    await keyboardWillShow(336);
+    expect(state).toEqual({ viewportHeightPx: 464, keyboardOpen: true });
+  });
+
+  it("still respects a narrowed, zoomed viewport during an iOS keyboard announcement", async () => {
+    capacitor.platform = "ios";
+    await render(); await focus();
+    viewport.scale = 2; viewport.width = 200;
+    await resize(400, 800);
+    await keyboardWillShow(336);
+    expect(state).toEqual({ viewportHeightPx: 400, keyboardOpen: false });
+  });
+
   it.each(["before", "after"])("handles WebKit panning %s hide while the editor keeps focus", async order => {
     await openIosKeyboard();
     if (order === "before") await resize(800, 800, 336);
