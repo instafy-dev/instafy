@@ -71,6 +71,26 @@ describe("useInstalledSkillNames", () => {
   const folder = (name: string) => ({ name, kind: "directory", path: `.agents/skills/${name}` });
   const file = (name: string) => ({ name, kind: "file" });
 
+  it("rechecks the current space on a late import or missed events, even with Connect closed", async () => {
+    listMock.mockResolvedValue([]);
+    const result = await renderHook({ projectId: "space", runtimeId: null });
+    const signal = (name: string, projectId = "space") => act(async () => {
+      window.dispatchEvent(new CustomEvent(name, { detail: { projectId } }));
+    });
+    listMock.mockClear();
+    await signal("instafy:workspace-commit");
+    await signal("instafy:skills-imported", "previous");
+    await signal("instafy:controller-stream-reconnected", "previous");
+    expect(listMock).not.toHaveBeenCalled();
+
+    listMock.mockResolvedValueOnce([folder("notion")]).mockResolvedValueOnce([file("SKILL.md"), file("notion.mjs")]);
+    await signal("instafy:skills-imported");
+    expect([...result.current!.names]).toEqual(["notion"]);
+    await signal("instafy:controller-stream-reconnected");
+    expect(result.current!.names.size).toBe(0);
+    expect(listMock).toHaveBeenCalledTimes(3);
+  });
+
   it("checks only available connector directories and requires their companion files", async () => {
     listMock.mockResolvedValueOnce([
       folder("slack"), folder("other"), folder("notion"), folder("freefinance"), file("README.md"),

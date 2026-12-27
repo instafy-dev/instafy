@@ -4852,7 +4852,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     assistantEnabled,
     onSubmit,
     showStatus,
-    loadSkills: installedSkills.refresh,
   });
   const { openBrowse: openConnectBrowse, openConfirm: openConnectConfirm, back: backConnectSheet, close: closeConnectSheet } = connectSheet;
   useConnectToolsRequest({ projectId: activeProjectId ?? null, conversationId: activeConversationId }, openConnectBrowse);

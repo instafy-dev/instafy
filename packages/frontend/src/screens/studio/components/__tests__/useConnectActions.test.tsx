@@ -29,7 +29,7 @@ function Panel({ runtimeId }: { runtimeId: string | null }) {
     projectId: "project-1", runtimeId, runtimePacks: sheet.state ? [] : undefined,
   });
   const { modalProps, queueSkillImportTask } = useSkillsImportFlow({
-    activeConversationId: "conversation-1", assistantEnabled: true, onSubmit, showStatus, loadSkills: installedSkills.refresh,
+    activeConversationId: "conversation-1", assistantEnabled: true, onSubmit, showStatus,
   });
   const actions = useConnectActions({
     page: sheet.state, installedSkills, queueSkillImportTask, close: sheet.close,
@@ -108,6 +108,9 @@ describe("useConnectActions", () => {
     await press("connect-confirm-submit");
     expect(sent()).toEqual([`${line("import", "notion")} --start`]);
     expect(sheet.state).toBeNull();
+    listMock.mockClear();
+    await wait(10_000);
+    expect(listMock).not.toHaveBeenCalled();
   });
 
   it("updates an earlier copy with one line that replaces the files and starts no setup", async () => {
@@ -155,12 +158,12 @@ describe("useConnectActions", () => {
     await press("connect-confirm-submit");
     await wait(900);
     expect(sent()).toHaveLength(1);
-    // Studio looks at everything again 2 s and 7 s after a line. This press comes 0.1 s before the second time.
     await open("freefinance");
-    await wait(6900 - 4 * delay);
     await press("connect-confirm-submit");
     const looks = listMock.mock.calls.length;
-    await wait(200);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("instafy:skills-imported", { detail: { projectId: "project-1" } }));
+    });
     expect(listMock.mock.calls.slice(looks).map(([{ path }]) => path)).toContain(".agents/skills");
     await wait(2000);
     expect(sent()).toEqual([line("update", "notion"), line("update", "freefinance")]);

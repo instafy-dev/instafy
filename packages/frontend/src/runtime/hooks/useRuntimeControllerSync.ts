@@ -1,3 +1,4 @@
+import { trackSkillImports } from "../../workspace/skillImports";
 import { applyReplyDraftEvent, clearReplyDrafts, endReplyDraftRun, REPLY_DRAFT_EVENT_KIND } from "../../conversations/replyDrafts";
 import { useEffect, useRef, type Dispatch } from "react";
 import type { RunRecord, RuntimeState } from "../../types";
@@ -354,6 +355,15 @@ export function useRuntimeControllerSync({
       }));
     };
 
+    const imports = trackSkillImports(projectId);
+    const isTerminal = (status: RunRecord["status"] | undefined) =>
+      !!status && ["success", "failed", "canceled", "merged"].includes(status);
+    const finishRun = (id: string, status: RunRecord["status"] | undefined) => {
+      if (!isTerminal(status)) return;
+      endReplyDraftRun(id, status);
+      imports.finish(id);
+    };
+
     const reconcileRunsAfterReconnect = async () => {
       const reconciliationGeneration = ++runReconciliationGeneration;
       const eventSequenceAtStart = runEventSequence;
@@ -392,6 +402,9 @@ export function useRuntimeControllerSync({
               Number.isFinite(eventUpdatedAt) &&
               snapshotUpdatedAt >= eventUpdatedAt)
           ) {
+            // The reconnect listing may precede the save. Keep active imports
+            // until their checkpoint, or finish one whose ending was missed.
+            if (isTerminal(run.status)) imports.finish(run.id);
             upsertRun(run);
           }
         });
@@ -429,7 +442,7 @@ export function useRuntimeControllerSync({
         projectId,
         quietErrors: true,
         onRun: (run) => {
-          if (["success", "failed", "canceled", "merged"].includes(run.status)) endReplyDraftRun(run.id, run.status);
+          finishRun(run.id, run.status);
           rememberInternalConversation(run.conversationId, run.metadata);
           logRunEvent("controller:onRun", run);
           receivedRunEventRef.current = true;
@@ -441,7 +454,7 @@ export function useRuntimeControllerSync({
           upsertRun(run);
         },
         onRunPatch: (patch) => {
-          if (patch.status && ["success", "failed", "canceled", "merged"].includes(patch.status)) endReplyDraftRun(patch.id, patch.status);
+          finishRun(patch.id, patch.status);
           rememberInternalConversation(patch.conversationId, patch.metadata);
           receivedRunEventRef.current = true;
           runEventSequence += 1;
@@ -694,6 +707,7 @@ export function useRuntimeControllerSync({
           if (event.kind === "conversation.message_created" && event.data) {
             const message = parseConversationEvent(event);
             if (message) {
+              if (!cancelled && !controllerSyncTerminated && message.projectId === projectId) imports.message(message);
               dispatch({ type: "pushConversationMessage", message });
             }
           }

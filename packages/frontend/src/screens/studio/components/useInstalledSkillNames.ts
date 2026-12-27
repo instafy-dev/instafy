@@ -1,3 +1,4 @@
+import { onSkillsChanged } from "../../../workspace/skillImports";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ControllerWorkspaceEntry } from "../../../sdk/instafy";
 import type { ControllerRuntimeSkillPack } from "../../../services/runtimeController/runtimes";
@@ -190,6 +191,8 @@ export function useInstalledSkillNames({
   useEffect(() => () => {
     loadVersionRef.current += 1;
   }, [scope]);
+
+  useEffect(() => onSkillsChanged(projectId, refresh), [projectId, refresh]);
 
   const current = listing?.scope === scope ? listing : null;
   // Refresh on opening Connect (a queued import may have finished), but

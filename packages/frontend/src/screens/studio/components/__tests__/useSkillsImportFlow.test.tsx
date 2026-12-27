@@ -50,7 +50,6 @@ describe("useSkillsImportFlow", () => {
     await act(async () => root.unmount());
     container.remove();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
-    vi.useRealTimers();
   });
 
   async function renderHook(options: HookOptions) {
@@ -205,55 +204,6 @@ describe("useSkillsImportFlow", () => {
     expect(options.actionLabel).toBe("Open chat");
     options.onAction?.();
     expect(onOpenChat).toHaveBeenCalledTimes(1);
-  });
-
-  it("schedules loadSkills at 2 s and 7 s only when provided", async () => {
-    vi.useFakeTimers();
-    const loadSkills = vi.fn(async () => undefined);
-    const { resultRef } = await renderHook(baseOptions({ loadSkills }));
-
-    await act(async () => {
-      await resultRef.current!.queueSkillImportTask({ source: SOURCE, overwrite: false });
-    });
-    expect(loadSkills).not.toHaveBeenCalled();
-    await act(async () => {
-      vi.advanceTimersByTime(2000);
-    });
-    expect(loadSkills).toHaveBeenCalledTimes(1);
-    await act(async () => {
-      vi.advanceTimersByTime(5000);
-    });
-    expect(loadSkills).toHaveBeenCalledTimes(2);
-    await act(async () => {
-      vi.advanceTimersByTime(60_000);
-    });
-    expect(loadSkills).toHaveBeenCalledTimes(2);
-  });
-
-  it("does not refresh the previous space after a switch", async () => {
-    vi.useFakeTimers();
-    const previous = vi.fn(async () => undefined);
-    const next = vi.fn(async () => undefined);
-    const { resultRef, rerender } = await renderHook(baseOptions({ loadSkills: previous }));
-    await act(async () => {
-      await resultRef.current!.queueSkillImportTask({ source: SOURCE, overwrite: false });
-    });
-    await rerender(baseOptions({ loadSkills: next }));
-    await act(async () => { vi.advanceTimersByTime(7000); });
-    expect(previous).not.toHaveBeenCalled();
-    expect(next).toHaveBeenCalledTimes(2);
-  });
-
-  it("does not schedule anything without loadSkills", async () => {
-    vi.useFakeTimers();
-    const setTimeoutSpy = vi.spyOn(window, "setTimeout");
-    const { resultRef } = await renderHook(baseOptions());
-
-    await act(async () => {
-      await resultRef.current!.queueSkillImportTask({ source: SOURCE, overwrite: false });
-    });
-    expect(setTimeoutSpy).not.toHaveBeenCalled();
-    setTimeoutSpy.mockRestore();
   });
 
   it("resets the form and closes the modal after Add and start", async () => {

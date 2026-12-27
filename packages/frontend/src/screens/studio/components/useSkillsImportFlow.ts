@@ -37,7 +37,6 @@ type UseSkillsImportFlowParams = {
     durationMs?: number,
     options?: StatusToastOptions,
   ) => void;
-  loadSkills?: () => Promise<void>;
   /** Only ever invoked by the toast's "Open chat" action, never by the flow itself. */
   onOpenChat?: () => void;
 };
@@ -73,24 +72,11 @@ export function useSkillsImportFlow(options: UseSkillsImportFlowParams) {
     else dismissImport();
   }, [dismissImport]);
 
-  const refreshTimeoutRef = useRef<number[]>([]);
   // Read the chat, permission and submit handler from a single committed render.
   const latest = useRef(options);
   useEffect(() => {
     latest.current = options;
   }, [options]);
-
-  const clearRefreshTimeouts = useCallback(() => {
-    if (typeof window === "undefined") {
-      return;
-    }
-    for (const timeoutId of refreshTimeoutRef.current) {
-      window.clearTimeout(timeoutId);
-    }
-    refreshTimeoutRef.current = [];
-  }, []);
-
-  useEffect(() => clearRefreshTimeouts, [clearRefreshTimeouts]);
 
   const queueSkillImportTask = useCallback(
     async (params: ImportTaskParams) => {
@@ -133,14 +119,6 @@ export function useSkillsImportFlow(options: UseSkillsImportFlowParams) {
           expectedLaneIdle: true,
           requireDispatch: true,
         });
-        clearRefreshTimeouts();
-        // The user can change spaces while an import waits in the send queue.
-        // Never let an old timer overwrite the new space's listing.
-        if (latest.current.loadSkills && typeof window !== "undefined") {
-          refreshTimeoutRef.current = [2000, 7000].map(delay =>
-            window.setTimeout(() => void latest.current.loadSkills?.(), delay),
-          );
-        }
         const openChat = latest.current.onOpenChat;
         showStatus(
           params.label
@@ -159,7 +137,7 @@ export function useSkillsImportFlow(options: UseSkillsImportFlowParams) {
         setImportPending(false);
       }
     },
-    [clearRefreshTimeouts, showStatus],
+    [showStatus],
   );
 
   const onSubmitImport = useCallback(async () => {
