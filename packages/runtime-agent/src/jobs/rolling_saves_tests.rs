@@ -399,7 +399,7 @@ async fn the_ticker_stops_before_the_turn_end_save() {
     wait_for(|| seen.saves().len() >= 2).await;
 
     let mut result = Ok(execution());
-    finish_job(&saves, Some(ticker), &mut result).await;
+    result = finish_job(&saves, Some(ticker), result).await;
     let at_end = seen.saves();
     assert_eq!(
         at_end.last().map(String::as_str),
@@ -436,12 +436,13 @@ async fn the_turn_end_save_runs_for_every_write_job_and_records_a_failure() {
     ))
     .unwrap();
     let mut terminal = Ok(execution());
-    finish_job(&saves, None, &mut terminal).await;
+    terminal = finish_job(&saves, None, terminal).await;
     let mut file_less = Ok(JobExecution {
         provider: "codex".to_string(),
         ..execution()
     });
-    finish_job(&saves, None, &mut file_less).await;
+    file_less = finish_job(&saves, None, file_less).await;
+    assert!(file_less.unwrap().artifacts.is_empty());
     assert_eq!(seen.saves(), vec!["turn_end", "turn_end"]);
     assert!(terminal.unwrap().artifacts.is_empty());
 
@@ -469,7 +470,7 @@ async fn the_turn_end_save_runs_for_every_write_job_and_records_a_failure() {
     ))
     .unwrap();
     let mut done = Ok(execution());
-    finish_job(&saves, None, &mut done).await;
+    done = finish_job(&saves, None, done).await;
     assert_eq!(
         done.unwrap().artifacts,
         vec![json!({
@@ -493,7 +494,7 @@ async fn the_turn_end_save_runs_for_every_write_job_and_records_a_failure() {
         message: "the turn failed".to_string(),
         artifacts: vec![json!({ "kind": "turn" })],
     }));
-    finish_job(&saves, None, &mut failed).await;
+    failed = finish_job(&saves, None, failed).await;
     assert_eq!(seen.saves(), vec!["turn_end"]);
     let error = failed.unwrap_err();
     let artifacts = &error
@@ -540,19 +541,19 @@ async fn only_a_confirmed_save_can_avoid_the_next_save() {
     // A clean checkout can look durable even before its first confirmed
     // save. Neither a tick nor a turn end can skip that save.
     assert!(matches!(saves.tick().await, SaveOutcome::Saved(_)));
-    assert!(saves.save_at_turn_end().await.is_none());
+    assert!(saves.save_at_turn_end(false).await.is_none());
     assert_eq!(seen.saves(), vec!["tick", "turn_end"]);
     assert_eq!(reads.load(Ordering::SeqCst), 0);
 
     confirmed.store(true, Ordering::SeqCst);
     assert_eq!(saves.tick().await, SaveOutcome::Unchanged);
-    assert!(saves.save_at_turn_end().await.is_none());
+    assert!(saves.save_at_turn_end(false).await.is_none());
     assert_eq!(reads.load(Ordering::SeqCst), 2);
     assert_eq!(seen.grants.load(Ordering::SeqCst), 2);
 
     // Loss of confirmation must make the next save mandatory again.
     confirmed.store(false, Ordering::SeqCst);
-    assert!(saves.save_at_turn_end().await.is_none());
+    assert!(saves.save_at_turn_end(false).await.is_none());
     assert_eq!(seen.saves(), vec!["tick", "turn_end", "turn_end"]);
     assert_eq!(reads.load(Ordering::SeqCst), 2);
     assert!(probe.state().await.unwrap().durable);
@@ -576,7 +577,7 @@ async fn a_job_end_with_nothing_new_asks_for_nothing() {
     ))
     .unwrap();
     let mut result = Ok(execution());
-    finish_job(&saves, None, &mut result).await;
+    result = finish_job(&saves, None, result).await;
     assert_eq!(reads.load(Ordering::SeqCst), 1);
     assert_eq!(seen.grants.load(Ordering::SeqCst), 0);
     assert!(seen.events().is_empty(), "{:?}", seen.events());
@@ -588,7 +589,7 @@ async fn a_job_end_with_nothing_new_asks_for_nothing() {
     ))
     .unwrap();
     let mut result = Ok(execution());
-    finish_job(&deferred, None, &mut result).await;
+    result = finish_job(&deferred, None, result).await;
     assert_eq!(seen.saves(), vec!["turn_end"]);
     assert!(result.unwrap().artifacts.is_empty());
 }
@@ -658,7 +659,7 @@ async fn a_job_end_warns_only_about_a_save_that_went_wrong() {
             .finish();
         let artifact = {
             let _logging = tracing::subscriber::set_default(subscriber);
-            saves.save_at_turn_end().await
+            saves.save_at_turn_end(false).await
         };
         assert_eq!(artifact.is_some(), warns, "{status}: {artifact:?}");
         let text = warnings.text();
@@ -733,7 +734,7 @@ async fn a_401_from_the_controller_ends_the_ticks_and_is_recorded() {
     assert_eq!(seen.grants.load(Ordering::SeqCst), 1, "one tick, then none");
     ticker.stop().await;
 
-    let artifact = saves.save_at_turn_end().await.expect("recorded");
+    let artifact = saves.save_at_turn_end(false).await.expect("recorded");
     assert_eq!(artifact["kind"], "working-state");
     assert_eq!(artifact["error"], "workspace_token_expired");
     assert!(seen.saves().is_empty());
@@ -797,4 +798,62 @@ fn desktop_folders_and_read_only_jobs_never_tick() {
         ..origin
     });
     assert!(RollingSaves::from_gate(no_probe).is_none());
+}
+
+#[tokio::test]
+async fn a_failed_turn_names_only_a_confirmed_unsaved_snapshot_without_its_files() {
+    let origin_id = Uuid::new_v4();
+    let rev = "a".repeat(40);
+    let mut snapshot = durable();
+    snapshot["recoveryRev"] = json!(rev);
+
+    for cached in [false, true] {
+        let seen = Seen::default();
+        let controller_url = controller(&seen, origin_id, None).await;
+        let endpoint = origin(&seen, (200, snapshot.clone())).await;
+        let probe = if cached {
+            let mut state: WorkingState = serde_json::from_value(snapshot.clone()).unwrap();
+            state.unsaved = 0; // A clean local commit ahead of main.
+            WorkingStateProbe::new(move || {
+                let state = state.clone();
+                async move { Ok(state) }
+            })
+        } else {
+            probe(true, 0, Arc::new(AtomicUsize::new(0)))
+        };
+        let saves = RollingSaves::from_gate(gate(
+            &controller_url,
+            local_origin(origin_id, &endpoint, Some(probe)),
+        ))
+        .unwrap();
+        let expected = json!({"kind":"workspace/unsaved","projectId":saves.project_id,"rev":rev,"originId":origin_id});
+        let mut failed = Err(anyhow::anyhow!("provider unavailable"));
+        failed = finish_job(&saves, None, failed).await;
+        let error = failed.unwrap_err();
+        assert_eq!(error.root_cause().to_string(), "provider unavailable");
+        assert_eq!(
+            super::super::extract_job_failure_artifacts(&error).unwrap(),
+            std::slice::from_ref(&expected)
+        );
+        let mut with_artifacts = Err(anyhow::Error::new(JobFailureWithArtifacts {
+            message: "provider failed".to_owned(),
+            artifacts: vec![json!({"kind":"turn"})],
+        }));
+        with_artifacts = finish_job(&saves, None, with_artifacts).await;
+        assert_eq!(
+            with_artifacts
+                .unwrap_err()
+                .downcast_ref::<JobFailureWithArtifacts>()
+                .unwrap()
+                .artifacts,
+            vec![json!({"kind":"turn"}), expected.clone()]
+        );
+        let mut success = Ok(execution());
+        success = finish_job(&saves, None, success).await;
+        assert!(success.unwrap().artifacts.is_empty());
+        let mut stopped = Err(anyhow::anyhow!("job lease lost"));
+        stopped = finish_job(&saves, None, stopped).await;
+        assert!(super::super::extract_job_failure_artifacts(&stopped.unwrap_err()).is_none());
+        assert_eq!(seen.saves().len(), if cached { 0 } else { 4 });
+    }
 }

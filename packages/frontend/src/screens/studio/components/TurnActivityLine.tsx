@@ -51,6 +51,8 @@ export type TurnActivityLineProps = {
   text: string;
   /** The turn is running: the line sweeps and announces its changes. */
   live: boolean;
+  /** A long turn can return to the same label many times. Count completed steps only. */
+  completedSteps?: number;
   animate: boolean;
   /**
    * The line opens Details. False before the turn has anything to show, and
@@ -73,6 +75,7 @@ export type TurnActivityLineProps = {
 export function TurnActivityLine({
   text,
   live,
+  completedSteps = 0,
   animate,
   interactive,
   detailsOpen,
@@ -86,10 +89,16 @@ export function TurnActivityLine({
   const hoverLook = interactive
     ? "underline-offset-2 group-hover/turn-activity:underline group-hover/turn-activity:text-inherit!"
     : "";
+  const progress = live && completedSteps >= 3 ? `${completedSteps} steps done` : "";
   const label = (
-    <span className={`${sweep} min-w-0 truncate ${hoverLook}`} data-sweep-text={text}>
-      {text}
-    </span>
+    <>
+      <span className={`${sweep} min-w-0 truncate ${hoverLook}`} data-sweep-text={text}>
+        {text}
+      </span>
+      {progress ? (
+        <span className="ml-1 shrink-0 tabular-nums" data-testid="turn-activity-progress">· {progress}</span>
+      ) : null}
+    </>
   );
   const Arrow = detailsOpen ? NavArrowDown : NavArrowRight;
   return (
@@ -104,7 +113,7 @@ export function TurnActivityLine({
           // A screen reader hears the line and what pressing it does. The
           // name is set here, since the sweep repeats the line in a
           // pseudo-element, which would be read into it twice.
-          aria-label={`${text}, ${detailsOpen ? "hide details" : "show details"}`}
+          aria-label={`${text}${progress ? `, ${progress}` : ""}, ${detailsOpen ? "hide details" : "show details"}`}
           aria-expanded={detailsOpen}
           aria-controls={detailsId}
           title={text}

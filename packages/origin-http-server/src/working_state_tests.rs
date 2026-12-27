@@ -302,6 +302,7 @@ fn the_first_save_creates_the_slot_on_main_and_a_second_replaces_it() {
     assert_eq!(state.unsaved, 2);
     assert!(state.persisted_at.is_some());
     let (slot, first) = fx.slot().expect("a slot");
+    assert_eq!(state.recovery_rev.as_ref(), Some(&first));
     let seed = fx.working_set_seed().expect("a working-set seed");
     let id = working_set_id_for(&seed);
     assert_ne!(id, seed, "the slot never names the seed");
@@ -353,6 +354,7 @@ fn an_unchanged_folder_pushes_nothing_and_needs_no_write_access() {
     fx.save(PersistReason::Tick);
     let (_, before) = fx.slot().unwrap();
     let state = fx.state();
+    assert_eq!(state.recovery_rev.as_ref(), Some(&before));
     assert!(!state.changed && state.durable, "{state:?}");
 
     // Same files, so nothing reaches canonical, and no step would need a
@@ -375,6 +377,12 @@ fn an_unchanged_folder_pushes_nothing_and_needs_no_write_access() {
     assert!(state.durable, "{state:?}");
     assert_eq!(pushes.get(), 0);
     assert_eq!(fx.slot().unwrap().1, before);
+    assert_eq!(state.recovery_rev.as_ref(), Some(&before));
+    fx.write("doc.md", b"a new change");
+    assert_eq!(fx.state().recovery_rev, None);
+    let next = fx.save(PersistReason::TurnEnd);
+    assert_ne!(next.recovery_rev.as_ref(), Some(&before));
+    assert_eq!(next.recovery_rev, Some(fx.slot().unwrap().1));
 }
 
 /// A publish that moves only `main` (it fast-forwards to the folder's own
@@ -402,7 +410,11 @@ fn a_publish_that_moves_only_main_is_a_change() {
     let state = fx.save(PersistReason::Tick);
     assert!(state.durable && state.error.is_none(), "{state:?}");
     assert_eq!(fx.slot_file("notes.md").as_deref(), Some("agent work\n"));
-    assert!(!fx.state().changed);
+    let cached = fx.state();
+    assert!(!cached.changed);
+    assert_eq!(cached.unsaved, 0);
+    assert!(cached.recovery_rev.is_some());
+    assert_eq!(cached.recovery_rev, state.recovery_rev);
 
     ig(&fx.ws, &["push", "-q", "origin", "HEAD:main"]);
     ig(&fx.ws, &["fetch", "-q", "origin"]);
@@ -411,6 +423,7 @@ fn a_publish_that_moves_only_main_is_a_change() {
     let state = fx.save(PersistReason::Tick);
     assert!(state.durable && state.error.is_none(), "{state:?}");
     assert_eq!(state.unsaved, 0);
+    assert_eq!(state.recovery_rev, None);
     assert_eq!(fx.slot(), None);
     assert!(!fx.state().changed);
 }
@@ -566,6 +579,7 @@ fn nothing_unsaved_deletes_the_slot() {
     let state = fx.save(PersistReason::TurnEnd);
     assert!(state.durable, "{state:?}");
     assert_eq!(state.unsaved, 0);
+    assert_eq!(state.recovery_rev, None);
     assert!(fx.slot().is_none());
     assert!(fx.record().is_none());
     // With no slot and nothing unsaved, the next save is local.

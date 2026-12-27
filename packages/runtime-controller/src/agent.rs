@@ -688,6 +688,30 @@ fn build_agent_lease_metrics(
 /// payload with a small marker rather than store or truncate the blob.
 const MAX_ARTIFACTS_PAYLOAD_BYTES: usize = 1024 * 1024;
 
+/// A pending workspace backup needs a decision, even if a rate limit
+/// arrived before the first tool call. Keep only the three identifiers
+/// when other artifacts exceed the storage limit.
+pub(crate) fn workspace_backup(artifacts: &JsonValue) -> Option<JsonValue> {
+    artifacts.as_array()?.iter().rev().find_map(|item| {
+        if item.get("kind")?.as_str()? != "workspace/unsaved" {
+            return None;
+        }
+        let project = Uuid::parse_str(item.get("projectId")?.as_str()?).ok()?;
+        let origin = Uuid::parse_str(item.get("originId")?.as_str()?).ok()?;
+        let rev = item.get("rev")?.as_str()?;
+        if !matches!(rev.len(), 40 | 64)
+            || !rev
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return None;
+        }
+        Some(json!({
+            "kind": "workspace/unsaved", "projectId": project, "originId": origin, "rev": rev,
+        }))
+    })
+}
+
 fn cap_artifacts_payload(artifacts: &JsonValue) -> std::borrow::Cow<'_, JsonValue> {
     let serialized_len = serde_json::to_string(artifacts)
         .map(|value| value.len())
@@ -705,13 +729,17 @@ fn cap_artifacts_payload(artifacts: &JsonValue) -> std::borrow::Cow<'_, JsonValu
     // Keep the marker ARRAY-shaped so the columns that read stored artifacts
     // back (run-result rebuild, worker-checkpoint extraction) still see an
     // array and degrade to empty rather than mis-typing a bare object.
-    std::borrow::Cow::Owned(json!([{
+    let mut kept = vec![json!({
         "kind": "instafy/artifacts-truncated",
         "truncated": true,
         "reason": "artifacts_payload_exceeded_cap",
         "originalBytes": serialized_len,
         "originalCount": count,
-    }]))
+    })];
+    if let Some(backup) = workspace_backup(artifacts) {
+        kept.push(backup);
+    }
+    std::borrow::Cow::Owned(JsonValue::Array(kept))
 }
 
 pub(crate) async fn count_job_tool_update_messages(
@@ -4184,7 +4212,8 @@ pub(crate) async fn agent_complete(
 
     // A turn that stopped on a short provider rate limit before it acted goes back to the queue
     // once instead of failing (`turn_rate_limit_retry`): nothing of a failure is written.
-    if job_status == "failed" {
+    // Never requeue a job whose workspace backup is waiting for review.
+    if job_status == "failed" && workspace_backup(&artifacts_value).is_none() {
         if let Some(requeued) = crate::turn_rate_limit_retry::maybe_requeue_or_fail(
             &mut transaction,
             project_id,
@@ -10614,6 +10643,28 @@ mod tests {
             json!("resp_new")
         );
         assert_eq!(merged["errorMessage"], json!("Backend said no"));
+    }
+
+    #[test]
+    fn backup_blocks_replay_and_survives_large_failed_turns_without_extra_fields() {
+        let job = Uuid::new_v4();
+        let backup = json!({
+            "kind": "workspace/unsaved", "projectId": Uuid::new_v4(), "originId": Uuid::new_v4(),
+            "rev": "b".repeat(40),
+        });
+        let mut reported = backup.clone();
+        reported["unexpected"] = json!("x".repeat(MAX_ARTIFACTS_PAYLOAD_BYTES));
+        let artifacts = json!([reported]);
+        assert_eq!(workspace_backup(&artifacts), Some(backup.clone()));
+        let meta =
+            build_agent_message_metadata("failed", None, Some(1), &artifacts, None, &job, &[]);
+        assert_eq!(meta["artifacts"][0]["kind"], "instafy/artifacts-truncated");
+        assert_eq!(meta["artifacts"][1], backup);
+        assert!(meta.to_string().len() < 1024);
+        let mut invalid = backup;
+        invalid["rev"] = json!("latest");
+        assert!(workspace_backup(&json!([invalid])).is_none());
+        assert!(workspace_backup(&json!([{"kind": "working-state"}])).is_none());
     }
 
     #[test]

@@ -323,22 +323,33 @@ impl RollingSaves {
         })
     }
 
-    /// The job's own save once its body returned: `Some` artifact when the
-    /// save did not leave canonical holding the folder's work. When the
-    /// folder's last confirmed save holds all of it (nothing deferred,
-    /// nothing local-only) and nothing changed since, there is nothing to
-    /// save and the controller is not asked.
-    pub(crate) async fn save_at_turn_end(&self) -> Option<JsonValue> {
-        let outcome = if self
-            .check()
-            .await
-            .is_some_and(|state| state.durable && !state.changed)
-        {
+    /// On a failed turn, name only the exact, confirmed rolling save of
+    /// this workspace. The folder can include other edits. Never attach a
+    /// list of paths to a possibly private conversation or publish the copy.
+    async fn save_at_turn_end(&self, failed: bool) -> Option<JsonValue> {
+        let confirmed = self.check().await.filter(|s| s.durable && !s.changed);
+        let outcome = if confirmed.is_some() {
             SaveOutcome::Unchanged
         } else {
             self.save(Reason::TurnEnd).await
         };
-        let artifact = turn_end_artifact(&outcome);
+        let state = match &outcome {
+            SaveOutcome::Saved(state) => Some(state),
+            SaveOutcome::Unchanged => confirmed.as_ref(),
+            _ => None,
+        };
+        let artifact = turn_end_artifact(&outcome).or_else(|| {
+            // A clean checkout can have a local commit ahead of main.
+            // Its confirmed slot matters even with no dirty paths.
+            let state = state.filter(|s| failed && s.durable && !s.changed)?;
+            let rev = state.recovery_rev.as_deref()?;
+            Some(json!({
+                "kind": "workspace/unsaved",
+                "projectId": self.project_id,
+                "originId": self.origin.origin_id,
+                "rev": rev,
+            }))
+        });
         match &outcome {
             SaveOutcome::Saved(state) => info!(
                 job_id = %self.job_id,
@@ -474,31 +485,22 @@ where
 }
 
 /// After a write job's body returned, whatever it returned: stop the
-/// ticker, then run the job's own save, and record a save that did not
-/// land on the job's result.
+/// ticker, run the final save and record either a save failure or a
+/// confirmed backup for a failed turn. Lease loss keeps its own path.
 pub(crate) async fn finish_job(
     saves: &RollingSaves,
     ticker: Option<Ticker>,
-    result: &mut Result<JobExecution>,
-) {
+    result: Result<JobExecution>,
+) -> Result<JobExecution> {
     if let Some(ticker) = ticker {
         ticker.stop().await;
     }
-    if let Some(artifact) = saves.save_at_turn_end().await {
-        attach_artifact(result, artifact);
-    }
-}
-
-/// Add `artifact` to a job's result: its execution, or the artifacts a
-/// failure reports.
-pub(crate) fn attach_artifact(result: &mut Result<JobExecution>, artifact: JsonValue) {
-    match result {
-        Ok(execution) => execution.artifacts.push(artifact),
-        Err(error) => {
-            if let Some(failure) = error.downcast_mut::<super::JobFailureWithArtifacts>() {
-                failure.artifacts.push(artifact);
-            }
-        }
+    let failed = result
+        .as_ref()
+        .is_err_and(|error| !crate::agent_executor::is_lease_lost(error));
+    match saves.save_at_turn_end(failed).await {
+        Some(artifact) => super::attach_artifact(result, artifact),
+        None => result,
     }
 }
 
