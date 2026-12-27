@@ -32,7 +32,7 @@ export function MobileConversationSwitcher({
     tab.title.toLocaleLowerCase().includes(normalizedQuery) || tab.spaceName.toLocaleLowerCase().includes(normalizedQuery));
 
   const trigger = <h1 className="min-w-0 flex-1">
-    <Button variant="ghost" className="!min-h-12 !min-w-12 w-full justify-start gap-2 px-1 text-left"
+    <Button variant="ghost" className="!min-h-12 !min-w-12 w-full justify-start gap-2 !ps-0 text-left"
       onPress={onOpenChatNavigation}
       aria-label={title ? `Switch chats: ${title}` : "Switch chats"} aria-haspopup="dialog" data-testid="mobile-chat-switcher-trigger">
       <span className="min-w-0 flex-1">
