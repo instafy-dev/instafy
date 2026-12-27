@@ -87,29 +87,37 @@ describe("ChatTranscriptViewport", () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it("keeps a delayed desktop restore separate from loading history and offers Jump to latest", async () => {
+  it("keeps a placeholder visible from the first page through desktop restore and offers Jump to latest", async () => {
     const scrollContainerRef = createRef<HTMLDivElement>();
-    function Chat() {
+    function Chat({ loading }: { loading: boolean }) {
       const [restoring, setRestoring] = useState(true);
       return <ChatTranscriptViewport ariaLabel="Conversation" scrollContainerRef={scrollContainerRef}
-        onSkipPositionRestore={restoring ? () => setRestoring(false) : undefined}>
-        <p>Latest message</p>
+        onSkipPositionRestore={!loading && restoring ? () => setRestoring(false) : undefined}>
+        {loading ? <ChatHistoryPlaceholder /> : <p>Latest message</p>}
       </ChatTranscriptViewport>;
     }
     vi.useFakeTimers();
     try {
-      await act(async () => root.render(<Chat />));
+      await act(async () => root.render(<Chat loading />));
       const scroller = scrollContainerRef.current!;
+      expect(scroller.querySelector(".studio-chat-placeholder")).not.toBeNull();
+
+      await act(async () => root.render(<Chat loading={false} />));
       expect(scroller.style.visibility).toBe("hidden");
       expect(scroller.hasAttribute("inert")).toBe(true);
+      const placeholder = container.querySelector(".studio-chat-placeholder");
+      expect(placeholder?.getAttribute("aria-hidden")).toBe("true");
+      expect(scroller.contains(placeholder)).toBe(false);
       expect(container.querySelector('[role="status"]')).toBeNull();
       await act(async () => vi.advanceTimersByTime(300));
-      expect(container.querySelector('[role="status"]')?.textContent).toContain("Finding where you left off…");
+      expect(container.querySelector(".studio-chat-placeholder")).toBe(placeholder);
+      expect(container.querySelector('[role="status"]')?.textContent).toBe("Finding where you left off…");
       const jump = container.querySelector("button")!;
       expect(jump.textContent).toContain("Jump to latest");
       await act(async () => { jump.focus(); jump.click(); });
       expect(scroller.style.visibility).toBe("");
       expect(scroller.hasAttribute("inert")).toBe(false);
+      expect(container.querySelector(".studio-chat-placeholder")).toBeNull();
       expect(container.textContent).toBe("Latest message");
       expect(document.activeElement).toBe(scroller);
     } finally { vi.useRealTimers(); }
