@@ -296,6 +296,9 @@ Browsers should not speak git for normal editing. The “phone UI” flow is:
 - On the Workspace Gateway each `POST /apply` is one commit on canonical `main`; there is no
   separate sync step (see [Hosted workspace gateway](#hosted-workspace-gateway)).
 - On a workspace runtime or Desktop origin, `POST /apply` writes files into the checkout, and persisting them to the canonical remote is an explicit sync step via `POST /git/sync` so agents can choose commit boundaries/messages and handle conflicts intentionally.
+  An apply receipt can carry a timestamp while the checkout is waiting for sync. Studio’s versioned file tree
+  skips that receipt and refreshes at the saved commit. A notification without a revision still triggers
+  a fresh root listing.
 - A fresh checkout starts its local branch at the configured remote tip when available.
   The origin fetches remote refs explicitly and skips writing upstream settings that
   the protected Git configuration would immediately discard.
