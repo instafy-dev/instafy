@@ -2,10 +2,11 @@
 import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "./deferred";
 import { SitePreviewPane } from "../SitePreviewPane";
 import { useSiteHost } from "../previewHost/useSiteHost";
 import { resetLocationSitesForTests, setLocationSitesAccount } from "../previewHost/locationSites";
-import { applyFollowPresenceEvent, endOwnPresentation, followEntry, requestFollow, resetFollowStoreForTests, setFollowAccount } from "../previewHost/followStore";
+import { applyFollowPresenceEvent, endOwnPresentation, followEntry, ownPresentation, requestFollow, resetFollowStoreForTests, setFollowAccount } from "../previewHost/followStore";
 import type { FollowStreamEvent } from "../../../../services/runtimeController/previewFollow";
 
 // docs/Follow-Mode.md (Studio): follow mode in the site preview pane.
@@ -222,6 +223,20 @@ describe("SitePreviewPane follow mode", () => {
       await present();
       await act(async () => { window.dispatchEvent(new Event("pagehide")); });
       expect(mocks.stopPresenting).toHaveBeenCalledWith("project-1", PREVIEW_ID, "pres-me", { keepalive: true });
+    });
+
+    it("discards a late Present result from the previous account", async () => {
+      setFollowAccount("u-lena");
+      const start = deferred<unknown>();
+      mocks.startPresenting.mockReturnValueOnce(start.promise);
+      await renderAcked();
+      await present();
+      expect(mocks.startPresenting).toHaveBeenCalledOnce();
+      await act(async () => root.render(null));
+      setFollowAccount("u-next");
+      await act(async () => start.resolve({ presentationId: "pres-me", presenter: lena }));
+      expect(ownPresentation(PREVIEW_ID)).toBeNull();
+      expect(followEntry(PREVIEW_ID).presence).toBeNull();
     });
 
     it("keeps presenting when the pane goes away without its tab closing (a run tab), and picks it up again", async () => {

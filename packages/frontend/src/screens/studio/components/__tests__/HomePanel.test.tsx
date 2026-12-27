@@ -267,6 +267,19 @@ describe("HomePanel activity states", () => {
     expect(container.textContent).not.toContain("Personal team");
   });
 
+  it("keeps local messages and chat actions private until the remembered space is verified", async () => {
+    mocks.conversationWorkspace = true;
+    mocks.conversations = [localConversation()];
+    mocks.activeConversationId = "local-unread";
+    await render({ canResumeConversation: false }, true);
+    expect(container.textContent).not.toContain("Local unread work");
+    expect(container.textContent).not.toContain("Please review the change");
+    expect(query("home-continue-working")).toBeNull();
+    expect(query("home-start-first-chat")?.hasAttribute("disabled")).toBe(true);
+    await render({ canResumeConversation: true }, true);
+    expect(query("home-attention-section")?.textContent).toContain("Local unread work");
+  });
+
   // Local drive, Oct 28: "Conversation 1" was under both Continue working and Unread.
   it("lists a chat that is unread under Unread only, not again under Continue working", async () => {
     mocks.conversationWorkspace = true;
@@ -480,6 +493,7 @@ describe("HomePanel activity states", () => {
 
   afterEach(async () => {
     await act(async () => root.unmount());
+    vi.useRealTimers();
     container.remove();
     vi.unstubAllGlobals();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
@@ -962,11 +976,14 @@ describe("HomePanel activity states", () => {
   });
 
   it("does not claim Home is empty while notification loading or retryable errors are unresolved", async () => {
+    vi.useFakeTimers();
     const notifications = notificationState([], { loading: true });
     await render({ notifications });
     expect(query("home-empty")).toBeNull();
     expect(container.textContent).not.toContain("Quiet so far.");
-    expect(container.querySelector('[role="status"][aria-label*="Loading"]')).not.toBeNull();
+    expect(container.textContent).not.toContain("Loading activity");
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(container.querySelector('[role="status"]')?.textContent).toContain("Loading activity");
     notifications.loading = false;
     notifications.error = "Updates could not be loaded.";
     await render({ notifications });
@@ -1013,10 +1030,12 @@ describe("HomePanel activity states", () => {
   });
 
   it("keeps Home out of its empty state while legacy support is loading or cannot be refreshed", async () => {
+    vi.useFakeTimers();
     const refreshSupport = vi.fn(async () => {});
     await render({ supportLoading: true, refreshSupport });
     expect(query("home-empty")).toBeNull();
-    expect(container.querySelector('[role="status"][aria-label*="Loading"]')).not.toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(container.querySelector('[role="status"]')?.textContent).toContain("Loading activity");
     await render({ supportError: "Support updates could not be loaded.", refreshSupport });
     expect(query("home-empty")).toBeNull();
     expect(container.textContent).not.toContain("Quiet so far.");

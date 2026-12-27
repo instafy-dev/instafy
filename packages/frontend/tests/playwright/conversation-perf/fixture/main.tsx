@@ -5,7 +5,7 @@ import "../../../../src/styles/tailwind.css";
 import { useConversationHistoryState } from "../../../../src/conversations/useConversationHistoryState";
 import { createInitialConversation } from "../../../../src/conversations/conversationState";
 import { ConversationMessageRows } from "../../../../src/screens/studio/components/ConversationMessageRows";
-import { ChatTranscriptViewport } from "../../../../src/screens/studio/components/ChatTranscriptViewport";
+import { ChatHistoryPlaceholder, ChatTranscriptViewport } from "../../../../src/screens/studio/components/ChatTranscriptViewport";
 import { retainConversationHistoryCache } from "../../../../src/conversations/conversationHistoryCache";
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 30_000 } } });
@@ -66,6 +66,7 @@ function Fixture() {
     setMounted(true);
   };
   useLayoutEffect(() => {
+    // Warm switches must skip even the silent placeholder, before its status appears.
     if (pending && history.isInitialHistoryLoading) pending.loadingShown = true;
     if (!pending || history.isInitialHistoryLoading || history.initialHistoryError || !history.messages.length) return;
     const request = pending;
@@ -88,9 +89,9 @@ function Fixture() {
       <button data-testid="release" onClick={() => setMounted(false)}>Close transcript</button>
       <output data-testid="scope" data-conversation={conversationId} data-count={count}>{scope.org}/{scope.space}/{scope.chat}: {count} messages</output>
     </header>
-    {history.isInitialHistoryLoading ? <p data-testid="loading">Loading messages…</p> : null}
     {history.initialHistoryError ? <p data-testid="error">{history.initialHistoryError}<button data-testid="retry" onClick={() => void history.retryInitialHistory()}>Retry</button></p> : null}
     <ChatTranscriptViewport scrollContainerRef={scrollRef} ariaLabel="Benchmark messages">
+      {history.isInitialHistoryLoading ? <div data-testid="loading"><ChatHistoryPlaceholder /></div> : null}
       <ConversationMessageRows key={conversationId} messages={history.messages} currentUserId="perf-user" chatClientSessionId="fixture"
         projectId={idFor(scope.org, scope.space, 0)} runtimeId={null} conversationLocalId={conversationId} conversationControllerId={conversationId}
         firstPlanMessageId={null} humanLabelByUserId={empty} runAgentIdentityByRunId={empty} runAgentHandleByRunId={empty}

@@ -17,7 +17,7 @@ test.describe("Project restore", () => {
     await page.evaluate(({ projectId, missingProjectId }) => {
       // Corrupt the pointer Studio actually saved, including for a scoped login.
       const key = Object.keys(window.localStorage).find((candidate) =>
-        (candidate === "instafy.lastProjectId" || candidate.startsWith("instafy.lastProjectId:account:"))
+        candidate.startsWith("instafy.workspace.user:") && candidate.endsWith(".lastProjectId")
         && window.localStorage.getItem(candidate) === projectId);
       if (!key) throw new Error("Studio did not persist the prepared project");
       window.localStorage.setItem(key, missingProjectId);

@@ -5,46 +5,37 @@ import { WorkspaceTabsProvider } from "../../workspace/WorkspaceTabsProvider";
 import { CodeProvider } from "../../code/useCode";
 import { CreditsProvider } from "../../credits/useCredits";
 import { RuntimeProvider } from "../../runtime/RuntimeProvider";
-import { StatusProvider } from "../../status/StatusProvider";
 import { BillingProvider } from "../../credits/BillingProvider";
-import { ProjectMetadataProvider } from "../../projects/ProjectMetadataProvider";
-import { ProjectAccessProvider } from "../../projects/ProjectAccessProvider";
-import { ProjectStateProvider } from "../../projects/ProjectStateProvider";
+import StudioAccess from "./StudioAccess";
 import { RequireAuth } from "../../components/RequireAuth";
 import { NativeExtensionRequestProvider } from "../../extensions/NativeExtensionRequestProvider";
 
 export function StudioProviders({ children }: { children: ReactNode }) {
   return (
-    <RequireAuth>
-      <StatusProvider>
-        <ProjectStateProvider>
-          <ProjectMetadataProvider>
-            <ProjectAccessProvider>
-              <WorkspaceUiProvider>
-                <CodeProvider>
-                  <BillingProvider>
-                    <CreditsProvider>
-                      <RuntimeProvider>
-                        <NativeExtensionRequestProvider>
-                          <ConversationsProvider>{children}</ConversationsProvider>
-                        </NativeExtensionRequestProvider>
-                      </RuntimeProvider>
-                    </CreditsProvider>
-                  </BillingProvider>
-                </CodeProvider>
-              </WorkspaceUiProvider>
-            </ProjectAccessProvider>
-          </ProjectMetadataProvider>
-        </ProjectStateProvider>
-      </StatusProvider>
-    </RequireAuth>
+    <WorkspaceUiProvider>
+      <CodeProvider>
+        <BillingProvider>
+          <CreditsProvider>
+            <RuntimeProvider>
+              <NativeExtensionRequestProvider>
+                <ConversationsProvider>{children}</ConversationsProvider>
+              </NativeExtensionRequestProvider>
+            </RuntimeProvider>
+          </CreditsProvider>
+        </BillingProvider>
+      </CodeProvider>
+    </WorkspaceUiProvider>
   );
 }
 
 export function StandaloneStudioProviders({ children }: { children: ReactNode }) {
   return (
-    <StudioProviders>
-      <WorkspaceTabsProvider>{children}</WorkspaceTabsProvider>
-    </StudioProviders>
+    <RequireAuth>
+      <StudioAccess>
+        <StudioProviders>
+          <WorkspaceTabsProvider>{children}</WorkspaceTabsProvider>
+        </StudioProviders>
+      </StudioAccess>
+    </RequireAuth>
   );
 }

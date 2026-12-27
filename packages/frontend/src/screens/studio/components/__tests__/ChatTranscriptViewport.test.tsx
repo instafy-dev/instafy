@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 
-import { act, createRef } from "react";
+import { act, createRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ChatTranscriptViewport } from "../ChatTranscriptViewport";
-import { useOpeningSpeakerLayout } from "../chatTranscriptIdentityLayout";
+import { ChatHistoryPlaceholder, ChatHistorySpacer, ChatTranscriptViewport } from "../ChatTranscriptViewport";
+import { useKeepOpeningSpeakerLabels } from "../chatTranscriptIdentityLayout";
 
 describe("ChatTranscriptViewport", () => {
   let container: HTMLDivElement;
@@ -25,49 +25,94 @@ describe("ChatTranscriptViewport", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  it("opens once with settled speakers and keeps the group layout if the lookup stalls", async () => {
+  it("shows a saved answer immediately and keeps its labels when a late directory arrives", async () => {
     const scrollContainerRef = createRef<HTMLDivElement>();
     type Lookup = "waiting" | "failed" | null;
     function Chat({ id, lookup }: { id: string | null; lookup: Lookup }) {
-      const layout = useOpeningSpeakerLayout(id, lookup);
+      const keepLabels = useKeepOpeningSpeakerLabels(id, lookup);
       return <ChatTranscriptViewport
         ariaLabel="Conversation"
         scrollContainerRef={scrollContainerRef}
-        waitingForSpeakers={layout === "waiting"}
-        identityLayout={lookup || layout === "participants" ? "participants" : "solo"}
+        identityLayout={lookup || keepLabels ? "participants" : "solo"}
       >
         <p>Saved answer</p>
       </ChatTranscriptViewport>;
     }
     const render = (id: string | null, lookup: Lookup) => act(() => root.render(<Chat id={id} lookup={lookup} />));
     const identity = () => container.querySelector("[data-chat-identity-layout]")?.getAttribute("data-chat-identity-layout");
+    render(null, "waiting");
+    expect(container.textContent).toBe("Saved answer");
+    render("a", "waiting");
+    expect(container.textContent).toBe("Saved answer");
+    expect(scrollContainerRef.current?.style.visibility).toBe("");
+    expect(identity()).toBe("participants");
+    render("a", null);
+    expect(identity()).toBe("participants");
+    render("b", null); // The next chat already knows its speakers.
+    expect(identity()).toBe("solo");
+    render("b", "waiting");
+    expect(container.textContent).toBe("Saved answer");
+    render("b", null);
+    expect(identity()).toBe("solo");
+    render("c", "failed");
+    render("c", null);
+    expect(identity()).toBe("participants");
+  });
+
+  it("keeps the existing composer and shows progress above readable messages only on a slow fetch", async () => {
+    const scrollContainerRef = createRef<HTMLDivElement>();
+    const render = (initial: boolean, busy = true) => act(async () => root.render(
+      <ChatTranscriptViewport ariaLabel="Conversation" scrollContainerRef={scrollContainerRef}>
+        <ChatHistorySpacer loadingEarlier={!initial && busy} />
+        {initial ? <ChatHistoryPlaceholder /> : <p>Recent answer</p>}
+      </ChatTranscriptViewport>,
+    ));
     vi.useFakeTimers();
     try {
-      render(null, "waiting"); // A new conversation does not wait for a directory.
-      expect(container.textContent).toBe("Saved answer");
-      render("a", "waiting");
-      act(() => vi.advanceTimersByTime(1380));
-      expect(container.textContent).toBe("Loading messages…");
-      render("a", null);
-      expect(container.textContent).toBe("Saved answer");
-      expect(identity()).toBe("solo");
-      render("a", "waiting"); // A refresh never hides an open conversation.
-      expect(container.textContent).toBe("Saved answer");
+      await render(true);
+      const placeholder = container.querySelector(".studio-chat-placeholder")!;
+      expect(placeholder.getAttribute("aria-hidden")).toBe("true");
+      expect(placeholder.querySelector(".border")).toBeNull();
+      expect(container.textContent).toBe("");
+      await act(async () => vi.advanceTimersByTime(300));
+      expect(container.textContent).toBe("Opening chat…");
+      await render(false);
+      expect(container.textContent).toBe("Recent answer");
+      expect(scrollContainerRef.current?.style.visibility).toBe("");
+      await act(async () => vi.advanceTimersByTime(300));
+      expect(container.querySelector(".chat-history-space [role=status]")?.textContent).toBe("Loading earlier messages…");
+      expect(container.querySelector("p")?.textContent).toBe("Recent answer");
+      await render(false, false);
+      expect(container.textContent).toBe("Recent answer");
+    } finally { vi.useRealTimers(); }
+  });
 
-      render("b", "waiting");
-      act(() => vi.advanceTimersByTime(2000));
-      expect(container.textContent).toBe("Saved answer");
-      render("b", null);
-      expect(identity()).toBe("participants");
-      render("c", "failed");
-      expect(container.textContent).toBe("Saved answer");
-      render("c", null); // A later successful refresh cannot move the visible rows.
-      expect(identity()).toBe("participants");
-      render("d", null);
-      expect(identity()).toBe("solo");
-    } finally {
-      vi.useRealTimers();
+  it("keeps a delayed desktop restore separate from loading history and offers Jump to latest", async () => {
+    const scrollContainerRef = createRef<HTMLDivElement>();
+    function Chat() {
+      const [restoring, setRestoring] = useState(true);
+      return <ChatTranscriptViewport ariaLabel="Conversation" scrollContainerRef={scrollContainerRef}
+        onSkipPositionRestore={restoring ? () => setRestoring(false) : undefined}>
+        <p>Latest message</p>
+      </ChatTranscriptViewport>;
     }
+    vi.useFakeTimers();
+    try {
+      await act(async () => root.render(<Chat />));
+      const scroller = scrollContainerRef.current!;
+      expect(scroller.style.visibility).toBe("hidden");
+      expect(scroller.hasAttribute("inert")).toBe(true);
+      expect(container.querySelector('[role="status"]')).toBeNull();
+      await act(async () => vi.advanceTimersByTime(300));
+      expect(container.querySelector('[role="status"]')?.textContent).toContain("Finding where you left off…");
+      const jump = container.querySelector("button")!;
+      expect(jump.textContent).toContain("Jump to latest");
+      await act(async () => { jump.focus(); jump.click(); });
+      expect(scroller.style.visibility).toBe("");
+      expect(scroller.hasAttribute("inert")).toBe(false);
+      expect(container.textContent).toBe("Latest message");
+      expect(document.activeElement).toBe(scroller);
+    } finally { vi.useRealTimers(); }
   });
 
   async function renderViewport(options: { scrollPaddingBottom?: number | null; header?: boolean; onScrollbarWidthChange?: (width: number) => void } = {}) {

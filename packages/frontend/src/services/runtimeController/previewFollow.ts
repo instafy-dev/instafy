@@ -146,9 +146,16 @@ async function followRequest(path: string, method: "GET" | "POST", options: Requ
 
 export type FollowSnapshot = { presence: FollowPresence | null; followers: FollowPerson[] };
 
+const followGone = (status: number) => status === 403 || status === 404 || status === 410;
+
 export async function getFollowState(projectId: string, previewId: string, signal?: AbortSignal): Promise<FollowSnapshot> {
-  const value = await followRequest(followPath(projectId, previewId), "GET", { signal });
-  return readSnapshot(value);
+  try {
+    return readSnapshot(await followRequest(followPath(projectId, previewId), "GET", { signal }));
+  } catch (error) {
+    // When access ends, drop the last presenter and roster just as the stream does.
+    if (error instanceof ControllerApiError && followGone(error.status)) return { presence: null, followers: [] };
+    throw error;
+  }
 }
 
 function readSnapshot(value: unknown): FollowSnapshot {
@@ -258,7 +265,7 @@ export function openFollowStream(projectId: string, previewId: string, handlers:
         method: "GET", headers, cache: "no-store", signal: current.signal,
       });
       if (closed || controller !== current) return;
-      if (response.status === 404 || response.status === 403 || response.status === 410) {
+      if (followGone(response.status)) {
         closed = true;
         handlers.onGone?.();
         return;

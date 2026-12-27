@@ -121,6 +121,9 @@ mechanism in `redis_bus.rs`, each with its own connection and queue.
   origin checks, and hands the frame's other messages over. `FollowControls.tsx` draws the chip and **Present** in the
   pane's browser bar (the same bar on desktop and phone), the ring around a followed frame and the tap ripples.
   `SitePreviewCard` says who presents and offers **Follow <name>**, which opens the pane already following.
+  Cards that open together for the same project and preview share one pending health check. The latest card
+  looks up the presenter when the site goes live and again after reconnect or resume. Studio ignores a delayed
+  answer if the presenter changed or that presentation ended. Losing access clears the presenter and viewer list.
 
 ## Studio ↔ site messages (v1)
 

@@ -553,13 +553,13 @@ export async function listControllerProjectsResult(params?: {
     const payload = (await budget.wait(() => response.json().catch(() => null))) as {
       projects?: ControllerProjectSummary[];
     } | null;
-    if (payload?.projects && Array.isArray(payload.projects)) {
-      return {
-        status: "success",
-        projects: payload.projects.filter(
-          (project) => typeof project.projectId === "string" && project.projectId.length > 0,
-        ),
-      };
+    // Filtering malformed rows could turn a failed read into an authoritative
+    // empty list and cause Studio to create a space during startup.
+    if (
+      Array.isArray(payload?.projects) &&
+      payload.projects.every((project) => typeof project?.projectId === "string" && project.projectId.trim().length > 0)
+    ) {
+      return { status: "success", projects: payload.projects };
     }
     throw new Error("list projects returned an invalid response");
   } catch (error) {

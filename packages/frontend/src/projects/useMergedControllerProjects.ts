@@ -7,6 +7,7 @@ import {
   type ControllerProjectSummary,
 } from "../sdk/instafy";
 import type { ProjectListItem } from "./useProjects";
+import { listLegacyControllerProjects } from "./listLegacyControllerProjects";
 import { PROJECT_ACCESS_REFRESH_EVENT, type ProjectAccessRefreshEventDetail } from "./projectAccessEvents";
 import { isUntitledSpaceName, UNTITLED_SPACE_NAME } from "./spaceName";
 
@@ -90,20 +91,6 @@ export function filterAccessibleProjectsByOrg(
     return projects;
   }
   return projects.filter((project) => project.orgId === orgId);
-}
-
-async function listLegacyControllerProjects(signal: AbortSignal): Promise<ControllerProjectSummary[]> {
-  const orgs = await controllerClient.organizations.list({ throwOnError: true, signal });
-  const results = await Promise.all(
-    orgs.map(async (org) => {
-      const result = await controllerClient.projects.listResult({ orgId: org.id, signal });
-      if (result.status !== "success") {
-        throw new Error("Unable to discover all organization spaces.");
-      }
-      return result.projects;
-    }),
-  );
-  return results.flat();
 }
 
 export function useMergedControllerProjects({

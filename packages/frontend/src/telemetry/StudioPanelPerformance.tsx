@@ -1,5 +1,6 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
-import { useStudioPerformanceContent } from "./useStudioPerformanceContent";
+import { OpeningStatusRef } from "../components/OpeningStatus";
+import { useStudioOpeningStatus, useStudioPerformanceContent } from "./useStudioPerformanceContent";
 
 type PanelDestination = {
   projectId: string | null;
@@ -25,13 +26,14 @@ export function StudioPanelPerformance({
   // Space hydration can temporarily select an existing Home tab while the
   // workspace still requests chat. That fallback is not the destination.
   const awaitingChatSelection = requestedPanel === "chat";
+  const openingStatus = useStudioOpeningStatus({ projectId, organizationId, conversationId: null }, enabled, "panel");
   const destination = useMemo(
     () => ({ projectId, organizationId, enabled, loading: loading || awaitingChatSelection, error }),
     [awaitingChatSelection, enabled, error, loading, organizationId, projectId],
   );
   return (
     <PanelPerformanceContext.Provider value={destination}>
-      {children}
+      <OpeningStatusRef.Provider value={openingStatus}>{children}</OpeningStatusRef.Provider>
       {deferred ? null : <StudioPanelPerformanceProbe />}
     </PanelPerformanceContext.Provider>
   );

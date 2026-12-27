@@ -185,7 +185,7 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
   const [restartable, setRestartable] = useState<boolean | null>(null);
   /** False when the person may not start the stopped machine (the controller says so up front). */
   const [canStart, setCanStart] = useState<boolean | null>(null);
-  const { waking: startPending, pending, begin, finish } = useSitePreviewWake(projectId, previewId);
+  const { key: previewKey, waking: startPending, pending, begin, finish } = useSitePreviewWake(projectId, previewId);
   const live = useRef<string | null>(null);
   const reminted = useRef(false);
   const mounted = useRef(true);
@@ -305,7 +305,7 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
       setPage(current => !folder ? null : current?.projectId === projectId && current.previewId === previewId &&
         current.folder === folder && current.runtimeId === runtimeId ? current : { projectId, previewId, folder, runtimeId });
       // The cards of this preview read it too, instead of asking themselves.
-      shareSitePreviewRecord(previewId, { preview });
+      shareSitePreviewRecord(previewKey, { preview });
       setRecord(current => current && current.title === preview.title && current.port === preview.port && current.path === preview.path
         ? current : { title: preview.title, port: preview.port, path: preview.path });
       setRestartable(preview.restartable === true);
@@ -319,9 +319,10 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
       if (signal?.aborted || !mounted.current || request !== healthRequest.current) return;
       const problem = sitePreviewProblem(cause);
       setPage(current => problem || current === undefined ? null : current);
+      if (problem === "missing" || problem === "no_access") shareSitePreviewRecord(previewKey, { gone: true });
       if (problem && problem !== "unavailable") setHealth(problem);
     }
-  }, [previewId, projectId]);
+  }, [previewId, previewKey, projectId]);
 
   // A preview that is gone or forbidden stays so: nothing more is asked until Reload.
   const healthSettled = health === "missing" || health === "no_access";
@@ -378,7 +379,7 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
         get: signal => getSitePreview(projectId, previewId, signal, { fresh: true }),
       });
       if (!mounted.current || controller.signal.aborted) return;
-      shareSitePreviewRecord(previewId, { opening });
+      shareSitePreviewRecord(previewKey, { opening });
       reminted.current = false;
       setHealth("checking");
       replaceSession();
@@ -386,20 +387,20 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
     } catch (cause) {
       if (mounted.current && !controller.signal.aborted) {
         const error = cause instanceof PreviewWakeError ? cause : new PreviewWakeError("Couldn't start it.");
-        shareSitePreviewRecord(previewId, { wakeError: error });
+        shareSitePreviewRecord(previewKey, { wakeError: error });
         wakeFailed(error);
       }
     } finally {
       finish(controller);
     }
-  }, [begin, canStart, checkHealth, finish, previewId, projectId, replaceSession, restartable, wakeFailed]);
+  }, [begin, canStart, checkHealth, finish, previewId, previewKey, projectId, replaceSession, restartable, wakeFailed]);
 
   // A card beside its open pane uses the same checks and Start again action.
   useEffect(() => {
     if (!visible || !sessionWaits || healthSettled) return;
     const check = () => { if (!pending()) void checkHealth(undefined, true); };
-    return registerSitePreviewPaneCheck(previewId, check, { projectId, wake: wakeSite, failed: wakeFailed });
-  }, [checkHealth, healthSettled, pending, previewId, projectId, sessionWaits, visible, wakeFailed, wakeSite]);
+    return registerSitePreviewPaneCheck(previewKey, check, { wake: wakeSite, failed: wakeFailed });
+  }, [checkHealth, healthSettled, pending, previewKey, sessionWaits, visible, wakeFailed, wakeSite]);
 
   // Shown again after being hidden: the session may have idled out meanwhile,
   // so check it at once, and allow one more re-mint.
@@ -572,8 +573,8 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
   // A card that started the site says "Starting…" until a pane shows its
   // page: this one while it holds the page, or none once it closes.
   const pageShown = frameShown && !frameLoading;
-  useLayoutEffect(() => (pageShown ? holdSitePreviewPage(previewId) : undefined), [pageShown, previewId]);
-  useEffect(() => () => shareSitePreviewPageShown(previewId), [previewId]);
+  useLayoutEffect(() => (pageShown ? holdSitePreviewPage(previewKey) : undefined), [pageShown, previewKey]);
+  useEffect(() => () => shareSitePreviewPageShown(previewKey), [previewKey]);
   const problem = problemText(shown);
   // In place of the site, the pane's message is the one signal: no pill beside it saying the same.
   const problemShown = down || problem !== null;

@@ -34,7 +34,7 @@ describe("WorkspaceHydratingFrame", () => {
     expect(frame()?.textContent).toBe("");
 
     await advance(1);
-    expect(frame()?.querySelector('[role="status"]')?.textContent).toBe("Loading chats…");
+    expect(frame()?.querySelector('[role="status"]')?.textContent).toBe("Opening chat…");
     // The status is announced, not held back inside a busy region.
     expect(frame()?.getAttribute("aria-busy")).toBe("false");
   });
@@ -50,7 +50,7 @@ describe("WorkspaceHydratingFrame", () => {
   it("waits out the delay again when the frame goes back to loading chats", async () => {
     await render(true);
     await advance(WORKSPACE_HYDRATING_STATUS_DELAY_MS);
-    expect(frame()?.textContent).toBe("Loading chats…");
+    expect(frame()?.textContent).toBe("Opening chat…");
 
     await render(false);
     expect(frame()?.textContent).toBe("");
@@ -58,7 +58,7 @@ describe("WorkspaceHydratingFrame", () => {
     expect(frame()?.textContent).toBe("");
     expect(frame()?.getAttribute("aria-busy")).toBe("true");
     await advance(WORKSPACE_HYDRATING_STATUS_DELAY_MS);
-    expect(frame()?.textContent).toBe("Loading chats…");
+    expect(frame()?.textContent).toBe("Opening chat…");
     expect(frame()?.getAttribute("aria-busy")).toBe("false");
   });
 });

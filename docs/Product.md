@@ -27,16 +27,27 @@ Password recovery confirmation appears directly below **Forgot password?**.
 Valid password-recovery callbacks open the reset form even when the auth server returns them
 to the homepage. Recovery intent is preserved before the auth client consumes the callback.
 
-Pending route and authentication handoffs use a neutral full-screen loading surface on the same
-warm paper (dark: the studio's dark canvas): one Octo swimming above “Getting things ready…”,
-without a wordmark. The canonical animation stops for reduced-motion preferences, and the loading
-surface disappears once the destination or login form is ready. Login forms keep their static Octo
-mark.
+Studio opens directly into the shape of the requested page. The first frame uses fixed labels,
+the saved sidebar width preference and a noninteractive outline of the chat and composer.
+It contains no account names, space names, chat titles, messages or draft text. After sign-in
+and notification account checks, Studio starts downloading the workspace and resolving access
+in parallel. The last space is remembered with its account. Older saved IDs are accepted only
+when the account's own workspace contains that space. Home, Team, account settings and team
+settings can open while the remembered space is being checked. Space-specific controls and
+the selected chat wait for the appropriate scope.
 
-Studio keeps that same loading surface while resolving the initial space, so entry does not
-flash a second loading card. A stalled space-access lookup times out, keeps write capabilities
-disabled, and recovers through the normal access refresh. The workspace shows a retry notice
-while access remains unresolved. Successful entry has no added minimum display time.
+Opening indicators wait 300 ms. Content appears as soon as it is ready, with no minimum wait.
+For public routes and sign-in, a longer handoff shows Octo swimming above “Getting things ready…”
+on the warm paper canvas. Login forms keep their static mark.
+
+A stalled space check keeps write capabilities disabled and offers Retry alongside automatic
+access refresh. A failed space list also offers Retry. Only a successful account-wide lookup
+with no eligible space can trigger automatic creation. Older servers can still return a space
+through team membership. An incomplete list leaves creation to the person using the app.
+
+When a signed-in desktop window is ready, a validated Studio link goes through its router,
+including unsaved-work checks. Cold starts, older clients and active Personal Browser sessions
+keep full document navigation. A failed desktop document load offers Try again.
 
 Once the workspace is open, loading stays inside the affected panel. File fetching and editor
 initialization use the same local status. Indicators announce their progress and respect
@@ -55,12 +66,11 @@ its code, and switching to chat or the personal browser keeps an active shared v
 An optional timing observer measures Studio startup and chat, space, and team switches; the
 public app sends no timing data by default. Its memory buffer holds at most 32 anonymous samples
 containing only the operation, outcome, duration, message-count bucket, narrow/wide viewport, and
-whether a readiness check was still waiting (`loadingShown`): no identities, URLs, or message content.
-That flag includes access checks, discovery, conversation selection, and content loading; it does
-not prove that a spinner was painted or indicate a cache hit or miss. Readiness means the selected main chat or panel
-has committed and had a paint opportunity, including its code download; it does not wait for
-every later panel-data refresh. Trusted build-time integrations can subscribe and choose their
-own opt-in transport.
+whether a loading status became visible in the selected destination (`loadingShown`). Samples
+exclude identities, URLs and message content. The flag excludes the anonymous startup frame,
+silent checks and later background work. Readiness means the selected chat or panel has
+committed and had a paint opportunity, including its code download and any requested reading
+position restore. Trusted build-time integrations can subscribe and choose their own opt-in transport.
 Run-thread tabs use their displayed message count and wait for their parent chat's initial
 history. Explicit chat-history retries start a new timing attempt after a failed navigation.
 
@@ -431,10 +441,11 @@ The least recently visited entries are released first. The active transcript can
 pages while being read; leaving it applies the inactive budget. This is a payload budget, not a
 cap on total browser memory, and histories are not persisted to disk by this cache.
 
-When hidden activity leaves too few messages to fill the first screen of a saved chat,
-Studio keeps showing the loading pill while it fetches earlier messages and positions the
-view. It shows the available messages if the request stalls for three seconds, fails, or a
-new turn starts. Loading earlier history never hides a chat that is already open.
+Studio shows available messages even if the participant list is still arriving or the first
+page leaves empty space. It can fetch earlier messages in the background while keeping the
+visible reply in place. A slow fetch shows “Loading earlier messages…” above the conversation.
+When restoring a specific desktop reading position, Studio offers **Jump to latest** so the
+reader can skip the wait.
 
 Rapid revisits reuse cached data immediately. While visible, the selected chat refreshes its
 newest page every 10 seconds. When a full page of messages has arrived, Studio reads one more

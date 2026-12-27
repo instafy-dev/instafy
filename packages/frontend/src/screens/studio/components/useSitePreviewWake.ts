@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 
+/** Card, pane and wake state share only within one project. */
+export type SitePreviewKey = string & { readonly sitePreview: unique symbol };
+
+export function sitePreviewKey(projectId: string | null, previewId: string): SitePreviewKey {
+  return JSON.stringify([projectId, previewId]) as SitePreviewKey;
+}
+
 // A stopped preview can be started from its pane and its card at the same
 // time. Share only the busy state. The initiating view owns the request.
-const active = new Map<string, AbortController>();
+const active = new Map<SitePreviewKey, AbortController>();
 const listeners = new Set<() => void>();
 function subscribe(listener: () => void) {
   listeners.add(listener);
@@ -13,7 +20,7 @@ function notify() {
 }
 
 export function useSitePreviewWake(projectId: string | null, previewId: string) {
-  const key = JSON.stringify([projectId, previewId]);
+  const key = sitePreviewKey(projectId, previewId);
   const pending = useCallback(() => active.has(key), [key]);
   const waking = useSyncExternalStore(subscribe, pending, () => false);
   const own = useRef<AbortController | null>(null);
@@ -38,5 +45,5 @@ export function useSitePreviewWake(projectId: string | null, previewId: string) 
       finish(controller);
     }
   }, [finish]);
-  return { waking, pending, begin, finish };
+  return { key, waking, pending, begin, finish };
 }

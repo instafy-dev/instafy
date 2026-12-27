@@ -72,12 +72,16 @@ describe("LoginPage entry handoff", () => {
 
   afterEach(async () => {
     await act(async () => root.unmount());
+    vi.useRealTimers();
     container.remove();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
   it("withholds the login form until session restoration finishes, then focuses email", async () => {
+    vi.useFakeTimers();
     await render();
+    expect(container.querySelector('input[type="email"],[role="status"]')).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(300));
     expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
     expect(container.querySelector('[data-octo-motion="thinking"]')?.getAttribute("data-octo-animated"))
       .toBe("true");

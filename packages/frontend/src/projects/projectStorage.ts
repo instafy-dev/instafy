@@ -14,12 +14,19 @@ function originalOwner(): string | null {
 // Keep pre-switcher keys only for their original login, when its workspace
 // scope confirms ownership. Never copy unowned pointers into a new login.
 const legacyOwner = originalOwner();
+
+// The last-space hint is now stored per user by the workspace store.
+// A secondary login must neither migrate nor clear the original bare hint.
+export function canUseLegacyProjectHint(scope: string): boolean {
+  return !accountSwitchingAvailable ||
+    (currentAccountSlot === DEFAULT_SLOT && (!legacyOwner || scope === legacyOwner));
+}
+
 function keysFor(scope: string | undefined) {
   const legacy = scope && scope !== "anonymous" && scope === legacyOwner;
   const suffix = !accountSwitchingAvailable || legacy ? "" : `:account:${currentAccountSlot}:${scope || "anonymous"}`;
   return {
     scope: accountSwitchingAvailable ? scope || "anonymous" : null,
-    lastProject: "instafy.lastProjectId" + suffix,
     pendingSwitch: "instafy.pendingProjectSwitch" + suffix,
     suppressCreate: "instafy.suppressProjectAutoCreate" + suffix,
     tabs: "instafy.workspace.tabs" + suffix,

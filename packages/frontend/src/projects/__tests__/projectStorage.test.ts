@@ -14,9 +14,11 @@ async function openStudio(selected: string, userId = selected === "default" ? "f
     user: { id: userId }, access_token: "unused", refresh_token: "unused", expires_at: 4_102_444_800,
   }));
   Reflect.deleteProperty(window, "__INSTAFY_PENDING_PROJECT_SWITCH__");
+  const { getLastProjectStorageKey, useWorkspaceStore } = await import("../../store");
   return {
-    storage: await import("../projectStorage"),
-    workspace: (await import("../../store")).useWorkspaceStore,
+    lastProject: getLastProjectStorageKey(userId),
+    canMigrateHint: (await import("../projectStorage")).canUseLegacyProjectHint(userId),
+    workspace: useWorkspaceStore,
     pending: await import("../../screens/pendingProjectSwitch"),
     creation: await import("../projectAutoCreate"),
     tabs: await import("../../workspace/workspaceTabPersistence"),
@@ -39,6 +41,8 @@ describe("resuming a project after switching logins", () => {
     localStorage.setItem("instafy.workspace.scope", "first");
     localStorage.setItem("instafy.workspace.user:first", JSON.stringify({ projects: {}, activeProjectId: firstProject }));
     const first = await openStudio("default");
+    expect(first.canMigrateHint).toBe(true);
+    localStorage.setItem(first.lastProject, firstProject);
     expect(first.workspace.getState().activeProjectId).toBe(firstProject);
     first.pending.writePendingProjectSwitch(firstProject);
     first.creation.suppressProjectAutoCreate();
@@ -48,7 +52,8 @@ describe("resuming a project after switching logins", () => {
     first.tabs.persistWorkspaceGitReviewState({ projects: { [firstProject]: { tabs: [] } } });
 
     const second = await openStudio(slot);
-    expect(localStorage.getItem(second.storage.projectStorage.lastProject)).toBeNull();
+    expect(second.canMigrateHint).toBe(false);
+    expect(localStorage.getItem(second.lastProject)).toBeNull();
     expect(second.workspace.getState().activeProjectId).toBe("");
     expect(second.pending.readPendingProjectSwitch()).toBeNull();
     expect(second.creation.isProjectAutoCreateSuppressed()).toBe(false);
@@ -56,16 +61,17 @@ describe("resuming a project after switching logins", () => {
     expect(second.tabs.loadPersistedWorkspaceGitReviews()).toBeNull();
     second.workspace.getState().setWorkspaceScope("second");
     second.workspace.getState().createProject({ projectId: secondProject });
-    localStorage.setItem(second.storage.projectStorage.lastProject, secondProject);
+    localStorage.setItem(second.lastProject, secondProject);
 
     const reopened = await openStudio(slot);
-    expect(localStorage.getItem(reopened.storage.projectStorage.lastProject)).toBe(secondProject);
+    expect(localStorage.getItem(reopened.lastProject)).toBe(secondProject);
     expect(reopened.workspace.getState().activeProjectId).toBe(secondProject);
     reopened.clear();
-    expect(localStorage.getItem(reopened.storage.projectStorage.lastProject)).toBeNull();
+    expect(localStorage.getItem("instafy.lastProjectId")).toBe(firstProject);
+    expect(localStorage.getItem(reopened.lastProject)).toBeNull();
 
     const original = await openStudio("default");
-    expect(localStorage.getItem(original.storage.projectStorage.lastProject)).toBe(firstProject);
+    expect(localStorage.getItem(original.lastProject)).toBe(firstProject);
     expect(original.workspace.getState().activeProjectId).toBe(firstProject);
     expect(original.pending.readPendingProjectSwitch()?.projectId).toBe(firstProject);
     expect(original.creation.isProjectAutoCreateSuppressed()).toBe(true);
@@ -78,11 +84,13 @@ describe("resuming a project after switching logins", () => {
     localStorage.setItem("instafy.workspace.scope", "first");
     localStorage.setItem("instafy.workspace.user:first", JSON.stringify({ projects: {}, activeProjectId: firstProject }));
     const replacement = await openStudio("default", "second");
-    expect(localStorage.getItem(replacement.storage.projectStorage.lastProject)).toBeNull();
+    expect(replacement.canMigrateHint).toBe(false);
+    expect(localStorage.getItem(replacement.lastProject)).toBeNull();
     expect(replacement.workspace.getState().activeProjectId).toBe("");
     replacement.workspace.getState().setWorkspaceScope("second");
-    localStorage.setItem(replacement.storage.projectStorage.lastProject, secondProject);
+    localStorage.setItem(replacement.lastProject, secondProject);
     const original = await openStudio("default", "first");
-    expect(localStorage.getItem(original.storage.projectStorage.lastProject)).toBe(firstProject);
+    expect(original.canMigrateHint).toBe(true);
+    expect(localStorage.getItem("instafy.lastProjectId")).toBe(firstProject);
   });
 });

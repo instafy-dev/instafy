@@ -73,8 +73,12 @@ describe("SharedBrowserCollaborationControls", () => {
   });
 
   it("keeps participants and release control inline on a wide surface", async () => {
-    await render({ compact: false, children: <button>Let Octo continue</button> });
-    expect(find("shared-browser-participants")?.getAttribute("aria-label")).toBe("In Shared Browser: Anna, you");
+    const participants = [participant("self", "Taylor"), participant("peer", "Anna lee"), participant("third", "Guest")];
+    await render({ compact: false, client: client({ state: { ...client().state!, participants } }), children: <button>Let Octo continue</button> });
+    const avatars = find("shared-browser-participants")!;
+    expect(avatars.getAttribute("aria-label")).toBe("In Shared Browser: Anna lee, Guest, you");
+    expect(avatars.textContent).toBe("AL");
+    expect(avatars.querySelectorAll("svg")).toHaveLength(2); // You and Guest.
     expect(status()?.textContent).toBe("You control");
     expect(container.textContent).toContain("Let Octo continue");
     expect(action()?.dataset.action).toBe("release");

@@ -95,6 +95,12 @@ describe("follow relay client", () => {
     expect(error.status).toBe(410);
   });
 
+  it("clears the roster after losing access, but leaves temporary failures distinguishable", async () => {
+    fetchMock.mockResolvedValueOnce(json(404, {})).mockResolvedValueOnce(json(503, {}));
+    await expect(getFollowState("project-1", "preview-1")).resolves.toEqual({ presence: null, followers: [] });
+    await expect(getFollowState("project-1", "preview-1")).rejects.toMatchObject({ status: 503 });
+  });
+
   it("reads GET follow and the presence event", async () => {
     fetchMock.mockResolvedValueOnce(json(200, {
       presentation: { presentationId: "pres-1", presenter: { id: "u-kim", name: "Kim" }, startedAt: "x", state: "away", seq: 4, payload: { a: 1 } },

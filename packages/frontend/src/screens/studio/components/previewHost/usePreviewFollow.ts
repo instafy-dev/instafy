@@ -4,7 +4,6 @@ import { ControllerApiError } from "../../../../services/runtimeController/core"
 import {
   FollowRateLimitedError,
   FollowReplacedError,
-  getFollowState,
   openFollowStream,
   sendFollowTap,
   sendFollowView,
@@ -36,10 +35,12 @@ import {
 import {
   applyFollowPresenceEvent,
   followEntry,
+  followAccountVersion,
   forgetOwnPresentation,
   ownPresentation,
   publishFollowRole,
   nextOwnSeq,
+  refreshFollowPresence,
   rememberOwnPresentation,
   setFollowPresence,
   takeFollowRequest,
@@ -96,7 +97,7 @@ export function usePreviewFollow(deps: Deps) {
   const [ripples, setRipples] = useState<FollowRipple[]>([]);
   const [locationLeftOut, setLocationLeftOut] = useState(false);
   const [checked, setChecked] = useState(false);
-  const fetchGeneration = useRef(0);
+  const pendingRead = useRef<AbortController | null>(null);
 
   // What the space knows → this pane's state.
   useEffect(() => { dispatch({ type: "self", id: deps.selfId ?? null }); }, [deps.selfId]);
@@ -107,22 +108,25 @@ export function usePreviewFollow(deps: Deps) {
   useEffect(() => () => publishFollowRole(previewId, "none"), [previewId]);
 
   const refresh = useCallback(async () => {
-    const generation = ++fetchGeneration.current;
+    pendingRead.current?.abort();
+    const controller = new AbortController();
+    pendingRead.current = controller;
     try {
-      const snapshot = await getFollowState(projectId, previewId);
-      // A present or stop since the request started is newer than this answer.
-      if (generation !== fetchGeneration.current) return;
-      setFollowPresence(previewId, snapshot.presence);
-      setFollowers(snapshot.followers);
+      const roster = await refreshFollowPresence(projectId, previewId, controller.signal);
+      if (roster && !controller.signal.aborted) setFollowers(roster);
     } catch {
       // An older controller without follow mode, or a passing error: nobody presents as far as we know.
     } finally {
-      if (generation === fetchGeneration.current) setChecked(true);
+      if (!controller.signal.aborted) setChecked(true);
     }
   }, [previewId, projectId]);
 
   // Once the site is on screen: is someone presenting it?
   const askedOnce = useRef(false);
+  useEffect(() => () => {
+    pendingRead.current?.abort();
+    askedOnce.current = false;
+  }, [refresh]);
   useEffect(() => {
     if (!frameOnScreen || askedOnce.current) return;
     askedOnce.current = true;
@@ -146,7 +150,7 @@ export function usePreviewFollow(deps: Deps) {
     const own = stateRef.current.ownPresentationId;
     if (own) forgetOwnPresentation(previewId, own);
     depsRef.current.postToFrame(buildPresentMessage(false));
-    fetchGeneration.current += 1;
+    pendingRead.current?.abort();
     if (reason === "replaced") dispatch({ type: "replaced", by, at: now() });
     // The relay ended it while this page was away (the phone went to the call screen): say so.
     else if (reason === "ended") dispatch({ type: "own-ended", at: now() });
@@ -258,9 +262,11 @@ export function usePreviewFollow(deps: Deps) {
 
   const present = useCallback(async () => {
     if (!depsRef.current.supportsView || stateRef.current.role === "presenting") return;
-    fetchGeneration.current += 1;
+    pendingRead.current?.abort();
+    const account = followAccountVersion();
     try {
       const result = await startPresenting(projectId, previewId);
+      if (account !== followAccountVersion()) return;
       const presence: FollowPresence = { presentationId: result.presentationId, presenter: result.presenter, state: "live", followers: 0 };
       seq.current = 0;
       latestView.current = null;
@@ -272,6 +278,7 @@ export function usePreviewFollow(deps: Deps) {
       // The site hears `present` from the effect below, once, as for a reloaded frame.
       setFollowPresence(previewId, presence);
     } catch (cause) {
+      if (account !== followAccountVersion()) return;
       depsRef.current.onError?.(cause instanceof ControllerApiError && cause.status === 429
         ? "You are presenting too many sites at once." : "Couldn't start presenting.");
     }

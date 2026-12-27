@@ -10,9 +10,11 @@ import { NO_MOUNTED_SITE_PREVIEWS, SITE_PREVIEW_HEALTH_POLL_MS, SITE_PREVIEW_HEA
 import { withHostQuery } from "../previewHost/hostMessages";
 import { SITE_LAYOUT_ANSWER_WAIT_MS } from "../previewHost/useSiteHost";
 import { waitForSitePreviewPage } from "../SitePreviewCard";
+import { sitePreviewKey } from "../useSitePreviewWake";
 import { resetFollowStoreForTests, setFollowPresence } from "../previewHost/followStore";
 
 const PREVIEW_ID = "11111111-1111-4111-8111-111111111111";
+const PREVIEW_KEY = sitePreviewKey("project-1", PREVIEW_ID);
 const FIRST = "https://p-aaaaaaaaaaaaaaaaaaaaaaaaaa--11111111111141118111111111111111.preview.localhost/";
 const SECOND = "https://p-bbbbbbbbbbbbbbbbbbbbbbbbbb--11111111111141118111111111111111.preview.localhost/";
 const THIRD = "https://p-cccccccccccccccccccccccccc--11111111111141118111111111111111.preview.localhost/";
@@ -458,7 +460,7 @@ describe("SitePreviewPane", () => {
   // line it opened with now stays until the site's first page.
   it("says it is opening the site until its first page loads, Loading… after that, and tells the cards once it has", async () => {
     const shown = vi.fn();
-    const stop = waitForSitePreviewPage(PREVIEW_ID, shown);
+    const stop = waitForSitePreviewPage(PREVIEW_KEY, shown);
     await render();
     expect(pane().dataset.state).toBe("live");
     expect(frame()).not.toBeNull();
@@ -695,12 +697,12 @@ describe("SitePreviewPane", () => {
     await render();
     await act(async () => frame()!.dispatchEvent(new Event("load")));
     const shownAlready = vi.fn();
-    const stopShownAlready = waitForSitePreviewPage(PREVIEW_ID, shownAlready);
+    const stopShownAlready = waitForSitePreviewPage(PREVIEW_KEY, shownAlready);
     expect(shownAlready).toHaveBeenCalledOnce();
     stopShownAlready();
     await click("[data-testid=site-preview-reload]");
     const closed = vi.fn();
-    const stopClosed = waitForSitePreviewPage(PREVIEW_ID, closed);
+    const stopClosed = waitForSitePreviewPage(PREVIEW_KEY, closed);
     expect(closed).not.toHaveBeenCalled();
     await act(async () => root.unmount());
     expect(closed).toHaveBeenCalledOnce();

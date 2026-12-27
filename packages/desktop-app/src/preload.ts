@@ -277,6 +277,15 @@ contextBridge.exposeInMainWorld("instafyDesktop", {
     ipcRenderer.on("instafy:authCallback", handler);
     return () => ipcRenderer.removeListener("instafy:authCallback", handler);
   },
+  onStudioLink: (listener: (path: string) => void): (() => void) => {
+    const handler = (_event: unknown, path: string) => listener(path);
+    ipcRenderer.on("instafy:studioLink", handler);
+    void ipcRenderer.invoke("instafy:studioLinkReady", true).catch(() => {});
+    return () => {
+      ipcRenderer.removeListener("instafy:studioLink", handler);
+      void ipcRenderer.invoke("instafy:studioLinkReady", false).catch(() => {});
+    };
+  },
   openExternalUrl: async (url: string): Promise<boolean> => {
     return (await ipcRenderer.invoke("instafy:openExternalUrl", url)) as boolean;
   },
