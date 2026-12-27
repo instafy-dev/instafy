@@ -71,6 +71,17 @@ describe("resolveChatTranscriptIdentityLayout", () => {
     })).toBe("participants");
   });
 
+  it("waits for people only when the loaded speakers could still be solo", () => {
+    const pending = input({ humanPeerContext: { resolved: false, hasHumanPeer: false } });
+    expect(resolveChatTranscriptIdentityLayout(pending)).toBe("unresolved");
+    for (const other of [
+      message({ role: "user", authorId: "teammate" }),
+      message({ metadata: { agent: { ...ownOctoStamp, id: OTHER_OCTO_ID } } }),
+    ]) {
+      expect(resolveChatTranscriptIdentityLayout({ ...pending, messages: [prompt, other] })).toBe("participants");
+    }
+  });
+
   it("uses solo layout when every reply and run carries the id of the rail's Octo", () => {
     const replies = [
       prompt,
@@ -155,7 +166,6 @@ describe("resolveChatTranscriptIdentityLayout", () => {
   it.each([
     { currentUserId: null },
     { humanPeerContext: null },
-    { humanPeerContext: { resolved: false, hasHumanPeer: false } },
     { humanPeerContext: { resolved: true, hasHumanPeer: true } },
     { historyLoaded: false },
     { rosterAgents: [] },
