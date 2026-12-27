@@ -9,6 +9,7 @@ export const REPLY_NOTIFICATIONS_ID = "reply-notifications";
 export function offerReplyNotifications(
   showStatus: StatusContextValue["showStatus"],
   enable: () => Promise<boolean>,
+  markSeen?: () => void,
 ) {
   const userId = getNotificationSession()?.userId;
   if (!userId) return;
@@ -29,5 +30,8 @@ export function offerReplyNotifications(
   };
   showStatus("Get notified when replies arrive?", "info", 15_000, {
     ...options, optionalAction: true, actionLabel: "Enable", onAction: request,
+    onShow: () => {
+      if (getNotificationSession()?.userId === userId) markSeen?.();
+    },
   });
 }
