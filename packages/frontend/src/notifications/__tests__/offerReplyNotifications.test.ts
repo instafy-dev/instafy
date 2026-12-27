@@ -34,3 +34,16 @@ it("ignores an offer queued before switching accounts", () => {
   show.mock.calls[0][3]?.onAction?.();
   expect(enable).not.toHaveBeenCalled();
 });
+
+it("drops a late permission result after leaving and returning to the original account", async () => {
+  const show = vi.fn<StatusContextValue["showStatus"]>();
+  const account = { userId: "a", accessToken: "before" };
+  setNotificationSession(account);
+  offerReplyNotifications(show, async () => {
+    setNotificationSession(null);
+    setNotificationSession(account);
+    return false;
+  });
+  await show.mock.calls[0][3]!.onAction!();
+  expect(show).toHaveBeenCalledTimes(2);
+});

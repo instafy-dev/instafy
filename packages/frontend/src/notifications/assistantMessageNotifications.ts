@@ -1,5 +1,5 @@
 import { routeNotificationClick } from "./notificationPresentation";
-import { notificationStorageKey, getNotificationSession, isNotificationSessionCurrent } from "./notificationSession";
+import { cancelPushRegistrations, getPushSessionReader, notificationStorageKey, getNotificationSession, isNotificationSessionCurrent } from "./notificationSession";
 import { canonicalNotificationUrl, safeNotificationBody } from "./notificationContract";
 import { Capacitor } from "@capacitor/core";
 import { ensureWebPushSubscriptionRegistered, hasActiveWebPushSubscription, unregisterWebPushSubscription } from "./webPushRegistration";
@@ -129,8 +129,8 @@ export function markBrowserNotificationsNudgeSeen() {
 }
 
 export async function enableBrowserMessageNotifications(): Promise<boolean> {
-  const session = getNotificationSession();
-  if (!session) return false;
+  const current = getPushSessionReader();
+  if (!current()) return false;
   if (typeof window === "undefined") {
     logNotificationDebug("enable browser notifications skipped: no window");
     return false;
@@ -140,19 +140,19 @@ export async function enableBrowserMessageNotifications(): Promise<boolean> {
     return false;
   }
   const permission = await Notification.requestPermission();
-  if (!isNotificationSessionCurrent(session)) return false;
+  if (!current()) return false;
   const granted = permission === "granted";
   logNotificationDebug("browser notification permission result", { permission, enabled: granted });
   const enabled = granted && await ensureWebPushSubscriptionRegistered();
-  if (!isNotificationSessionCurrent(session)) return false;
+  if (!current()) return false;
   logNotificationDebug("web push registration after permission", { success: enabled });
   setMessageNotificationsEnabled(enabled);
   return enabled;
 }
 
 export async function enableMessageNotifications(): Promise<boolean> {
-  const session = getNotificationSession();
-  if (!session) return false;
+  const current = getPushSessionReader();
+  if (!current()) return false;
   const desktop = getDesktopBridge();
   if (desktop) {
     setMessageNotificationsEnabled(true);
@@ -160,7 +160,7 @@ export async function enableMessageNotifications(): Promise<boolean> {
   }
   if (Capacitor.isNativePlatform()) {
     const ok = await requestNativePushTokenRegistered();
-    if (!isNotificationSessionCurrent(session)) return false;
+    if (!current()) return false;
     setMessageNotificationsEnabled(ok);
     return ok;
   }
@@ -168,6 +168,7 @@ export async function enableMessageNotifications(): Promise<boolean> {
 }
 
 export async function disableMessageNotifications(): Promise<boolean> {
+  cancelPushRegistrations();
   setMessageNotificationsEnabled(false);
   const [nativeOk, webOk] = await Promise.all([
     unregisterNativePushToken(),

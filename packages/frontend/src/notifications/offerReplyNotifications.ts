@@ -1,6 +1,6 @@
 import type { StatusContextValue } from "../status/StatusProvider";
 import { statusBehavior } from "../status/statusBehavior";
-import { getNotificationSession } from "./notificationSession";
+import { getNotificationSession, getPushSessionReader } from "./notificationSession";
 
 // Keep the offer and its result outside the transcript. Only the button may
 // request permission, and a queued offer must never enable a different account.
@@ -14,8 +14,9 @@ export function offerReplyNotifications(
   const request = async () => {
     if (getNotificationSession()?.userId !== userId) return;
     showStatus("Requesting permission…", "info", 15_000, options);
+    const current = getPushSessionReader();
     const enabled = await enable().catch(() => false);
-    if (getNotificationSession()?.userId !== userId) return;
+    if (!current()) return;
     if (enabled) {
       showStatus("Notifications enabled.", "success", 3_000, options);
     } else {

@@ -5,6 +5,7 @@ vi.mock("@capacitor/core", () => ({ Capacitor: { isNativePlatform: () => true, g
 vi.mock("../../sdk/instafy", () => ({ controllerClient: { notifications: { upsertNativePushToken: mocks.upsert, removeNativePushToken: mocks.remove } } }));
 vi.mock("@capacitor/push-notifications", () => ({ PushNotifications: { addListener: vi.fn(async (name: string, callback: (value: unknown) => void) => { mocks.listeners.set(name, callback); return { remove: vi.fn() }; }), register: mocks.register, unregister: mocks.unregister, checkPermissions: async () => ({ receive: "granted" }), requestPermissions: mocks.request } }));
 import { ensureNativePushTokenRegistered, requestNativePushTokenRegistered, unregisterNativePushToken } from "../nativePushRegistration";
+import { areMessageNotificationsEnabled, enableMessageNotifications } from "../assistantMessageNotifications";
 import { notificationStorageKey, setNotificationSession } from "../notificationSession";
 const SESSION = { userId: "11111111-1111-4111-8111-111111111111", accessToken: "old-user-token" };
 async function beginRegistration() {
@@ -77,6 +78,28 @@ describe("native push registration", () => {
     mocks.listeners.get("registration")?.({ value: "late-token" });
     await Promise.resolve();
     expect(mocks.upsert).toHaveBeenCalledTimes(2);
+  });
+  it("follows a token refresh before the iOS callback and while saving the token", async () => {
+    const pending = enableMessageNotifications();
+    await vi.waitFor(() => expect(mocks.register).toHaveBeenCalledOnce());
+    setNotificationSession({ ...SESSION, accessToken: "refreshed" });
+    mocks.upsert.mockImplementation(async () => {
+      setNotificationSession({ ...SESSION, accessToken: "refreshed-again" });
+      return { success: true };
+    });
+    mocks.listeners.get("registration")?.({ value: "ios-token" });
+    expect(await pending).toBe(true);
+    expect(mocks.upsert).toHaveBeenCalledWith(expect.objectContaining({ accessToken: "refreshed" }));
+    expect(mocks.remove).not.toHaveBeenCalled();
+    expect(areMessageNotificationsEnabled()).toBe(true);
+  });
+  it("rejects a late iOS token after signing out and back in to the same account", async () => {
+    const { pending } = await beginRegistration();
+    setNotificationSession(null);
+    setNotificationSession(SESSION);
+    mocks.listeners.get("registration")?.({ value: "ios-token" });
+    expect(await pending).toBe(false);
+    expect(mocks.upsert).not.toHaveBeenCalled();
   });
   it("shares one request and waits for controller acknowledgement before enabling the device", async () => {
     let finish!: (result: { success: boolean }) => void;
