@@ -6,10 +6,10 @@ import {
   type ProviderBindingRequestDetail,
 } from "../../screens/studio/components/providerBindingEvents";
 
-const readProjectProviderBindingStoreMock = vi.hoisted(() => vi.fn());
+const getProjectProviderBindingMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../runtimeController/providerBindings", () => ({
-  readProjectProviderBindingStore: readProjectProviderBindingStoreMock,
+  getProjectProviderBinding: getProjectProviderBindingMock,
 }));
 
 import {
@@ -36,7 +36,7 @@ function createBinding(
 
 describe("provider binding approval helpers", () => {
   beforeEach(() => {
-    readProjectProviderBindingStoreMock.mockReset();
+    getProjectProviderBindingMock.mockReset();
     const fakeWindow = new EventTarget() as EventTarget & {
       setTimeout: typeof setTimeout;
       clearTimeout: typeof clearTimeout;
@@ -73,12 +73,7 @@ describe("provider binding approval helpers", () => {
   });
 
   it("returns an existing binding without opening the approval flow", async () => {
-    readProjectProviderBindingStoreMock.mockResolvedValue({
-      version: 1,
-      bindings: {
-        demo: createBinding(),
-      },
-    });
+    getProjectProviderBindingMock.mockReturnValue(createBinding());
 
     await expect(
       ensureProjectProviderCapability({
@@ -99,10 +94,7 @@ describe("provider binding approval helpers", () => {
   });
 
   it("requests approval when the required capability is missing", async () => {
-    readProjectProviderBindingStoreMock.mockResolvedValue({
-      version: 1,
-      bindings: {},
-    });
+    getProjectProviderBindingMock.mockReturnValue(null);
 
     window.addEventListener(
       PROVIDER_BINDING_REQUEST_EVENT,

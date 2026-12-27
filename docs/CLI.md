@@ -378,11 +378,13 @@ routes instead of silently saving a local substitute. See [Space review](Space-R
 
 ### Provider bindings
 
-Project-scoped provider access is stored next to the linked space manifest at `.instafy/provider-bindings.json`.
+These commands keep a record of the file access that providers are meant to have in the linked
+project. It is stored next to the linked space manifest at `.instafy/provider-bindings.json`.
 
-The same file is also managed from Studio under Project Settings → Guests & access → Provider access, so CLI and Studio stay on one project-local binding record.
-Provider integrations consume that same record for mutating flows, so grant/revoke changes take
-effect in the active provider surface instead of being CLI-only metadata.
+The record is a note for the people and agents who work in that folder. Nothing in Instafy checks
+it: a grant gives a provider no access, and a revoke takes none away. Studio does not show it. There,
+a provider asks the person when it needs the space's files
+([Provider Project Binding](Architecture.md#provider-project-binding)).
 
 Inspect current bindings:
 
@@ -391,7 +393,7 @@ instafy space provider-bindings show
 instafy space provider-bindings show demo
 ```
 
-Grant a provider access to the linked project:
+Record a grant for a provider:
 
 ```bash
 instafy space provider-bindings grant demo \
@@ -401,7 +403,7 @@ instafy space provider-bindings grant demo \
   --capability project_content_write
 ```
 
-Revoke a provider binding:
+Remove a provider's grant from the record:
 
 ```bash
 instafy space provider-bindings revoke demo
@@ -509,20 +511,20 @@ The CLI is the first headless entrypoint for host-native hardware capabilities. 
 the same runtime/provider contracts and add approval UI on top, rather than implementing USB or BLE
 access only inside Electron views.
 
-Project-scoped hardware access is stored next to the linked space manifest at `.instafy/hardware-bindings.json`.
-This is separate from `.instafy/provider-bindings.json`: provider bindings grant project file access, while
-hardware bindings grant local host capability/device access. Studio project settings use the same file for
-manual local-device approval inside the same access card as provider file access; the CLI remains the
-headless/admin path.
+`instafy hardware bindings` keeps a record of the local devices that the linked project is meant to
+use. It is stored next to the linked space manifest at `.instafy/hardware-bindings.json`, separate
+from `.instafy/provider-bindings.json`. Nothing in Instafy checks this record either: the commands
+below list, probe and use a device without looking at it, and Studio does not show it. In Instafy
+Desktop, Space settings → Connections lists the serial devices of that computer and can probe them.
 
-Inspect current hardware bindings:
+Inspect the record:
 
 ```bash
 instafy hardware bindings show
 instafy hardware bindings show hardware.serial
 ```
 
-Grant serial discovery/probe access for the linked project:
+Record a grant for a serial device:
 
 ```bash
 instafy hardware bindings grant hardware.serial \
@@ -530,7 +532,7 @@ instafy hardware bindings grant hardware.serial \
   --device /dev/cu.usbserial-130
 ```
 
-Revoke hardware access:
+Remove the grant from the record:
 
 ```bash
 instafy hardware bindings revoke hardware.serial

@@ -1663,14 +1663,14 @@ export function SettingsPanel({ activeTab: fallbackTab, organizationId, onOrgani
             <div className="space-y-4" data-testid="project-providers-section">
               {!runtimeControllerEnabled ? (
                 <InlineNotice tone="warning" density="comfortable">
-                  Connect the runtime controller to manage provider and device grants.
+                  Connect the runtime controller to see this space's files and local hardware.
                 </InlineNotice>
               ) : null}
 
               {!activeProjectId ? (
                 <SettingsSurface>
                   <Text variant="body" tone="secondary">
-                    Select a space to manage provider and device access.
+                    Select a space to see its files and local hardware.
                   </Text>
                 </SettingsSurface>
               ) : null}
