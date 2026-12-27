@@ -829,6 +829,14 @@ describe("ChatComposerSurface", () => {
     expect(tray.hasAttribute("aria-busy")).toBe(false);
   });
 
+  it("keeps composer height stable when the chat panel reserves the iPhone safe area", async () => {
+    await act(async () => renderLayout({ panelOwnsSafeArea: true, nativeKeyboardOpen: true }));
+    const form = layoutNodes().textRow!.closest("form")!;
+    expect(form.style.paddingBottom).toBe("0.5rem");
+    await act(async () => renderLayout({ panelOwnsSafeArea: true, nativeKeyboardOpen: false }));
+    expect(form.style.paddingBottom).toBe("0.5rem");
+  });
+
   it("owns the chat safe area and retains composer controls across keyboard transitions", async () => {
     await act(async () => renderLayout({ compactBrowserViewport: true }));
     const before = layoutNodes();

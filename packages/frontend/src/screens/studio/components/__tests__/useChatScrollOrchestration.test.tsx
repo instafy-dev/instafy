@@ -1029,18 +1029,21 @@ describe("useChatScrollController", () => {
     expect((container.querySelector('[data-testid="anchor-scroll"]') as HTMLDivElement).scrollTop).toBe(600);
   });
 
-  it("pins reply growth before paint while leaving a reader who scrolled up alone", async () => {
+  it.each(["reply growth", "keyboard opening"])("pins %s before paint unless the reader scrolled up", async kind => {
     const rows = [{ id: "reply-draft:job", top: 0, height: 1000 }];
-    await act(async () => root.render(<AnchorHarness conversationId="live-growth" rows={rows} scrollHeight={1000} />));
+    await act(async () => root.render(<AnchorHarness conversationId={kind} rows={rows} scrollHeight={1000} />));
     const node = container.querySelector('[data-testid="anchor-scroll"]') as HTMLDivElement;
+    const resize = (change: number) => {
+      if (kind === "reply growth") Object.defineProperty(node, "scrollHeight", { value: 1000 + change, configurable: true });
+      else Object.defineProperty(node, "clientHeight", { value: 200 - change, configurable: true });
+      resizeCallback?.([], {} as ResizeObserver);
+    };
     expect(node.scrollTop).toBe(800);
-    Object.defineProperty(node, "scrollHeight", { get: () => 1098, configurable: true });
-    resizeCallback?.([], {} as ResizeObserver);
+    resize(98);
     expect(node.scrollTop).toBe(898);
     node.scrollTop = 740;
     node.dispatchEvent(new Event("scroll"));
-    Object.defineProperty(node, "scrollHeight", { get: () => 1158, configurable: true });
-    resizeCallback?.([], {} as ResizeObserver);
+    resize(158);
     expect(node.scrollTop).toBe(740);
   });
 

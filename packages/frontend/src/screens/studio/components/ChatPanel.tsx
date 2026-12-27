@@ -1005,7 +1005,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     return conversations.find((conversation) => conversation.localId === activeConversationId) ?? null;
   }, [activeConversationId, conversations]);
   const isAtLeastSmallViewport = useBreakpoint("sm");
-  const { showComposerNavigationButton, touchLikeInput } = useStudioNavigationPosture();
+  const { showComposerNavigationButton, showTouchBottomDock, touchLikeInput } = useStudioNavigationPosture();
+  const panelOwnsSafeArea = showTouchBottomDock && chatVisible && !splitSurfaces && Capacitor.getPlatform() === "ios";
   const compactBrowserViewport = !isAtLeastSmallViewport;
   const [browserPanelSize, setBrowserPanelSize] = useState<{
     width: number;
@@ -7723,6 +7724,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       className="relative flex h-full min-h-0 flex-col overflow-hidden"
       data-preview-compact={previewTabs}
       data-testid="chat-panel-root"
+      // Move the scroller and composer together. Measuring the extra home
+      // indicator space on the composer alone lags the iOS resize by a frame.
+      style={panelOwnsSafeArea ? { height: "calc(100% - max(0px, var(--instafy-safe-area-inset-bottom) - 0.5rem))" } : undefined}
     >
       {layoutNotice && (
         <div role="status" className="flex shrink-0 flex-wrap items-center justify-center gap-x-3 border-b border-slate-200 px-3 py-1 text-xs text-slate-600 dark:border-slate-800 dark:text-slate-300">
@@ -7974,6 +7978,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         onHelpUnblockGoal={handleHelpUnblockGoal}
         goalDetailsCollapseToken={goalDetailsCollapseToken}
         nativeKeyboardOpen={nativeKeyboardOpen}
+        panelOwnsSafeArea={panelOwnsSafeArea}
         onboardingInputLocked={onboardingInputLocked}
         onDragOver={handleComposerDragOver}
         onDrop={handleComposerDrop}

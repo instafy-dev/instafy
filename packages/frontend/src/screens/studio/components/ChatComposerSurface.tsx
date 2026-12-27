@@ -119,6 +119,7 @@ type ChatComposerSurfaceProps = {
   onHelpUnblockGoal: () => void;
   goalDetailsCollapseToken: number;
   nativeKeyboardOpen: boolean;
+  panelOwnsSafeArea?: boolean;
   onboardingInputLocked: boolean;
   onDragOver: DragEventHandler<HTMLDivElement>;
   onDrop: DragEventHandler<HTMLDivElement>;
@@ -332,6 +333,7 @@ export function ChatComposerSurface({
   onHelpUnblockGoal,
   goalDetailsCollapseToken,
   nativeKeyboardOpen,
+  panelOwnsSafeArea = false,
   onboardingInputLocked,
   onDragOver,
   onDrop,
@@ -1203,7 +1205,7 @@ export function ChatComposerSurface({
         {showLatestBar ? (
           <div
             className={`chat-latest-bar absolute inset-x-0 bottom-full flex justify-center pt-2 transition-[padding] duration-200 ease-out ${
-              composerHidden ? "pb-[max(var(--instafy-safe-area-inset-bottom),0.5rem)]" : "pb-2"
+              composerHidden && !panelOwnsSafeArea ? "pb-[max(var(--instafy-safe-area-inset-bottom),0.5rem)]" : "pb-2"
             }`}
             style={{ marginInlineEnd: gutter }}
           >
@@ -1228,7 +1230,7 @@ export function ChatComposerSurface({
           style={{
             "--chat-composer-viewport-height": `${visibleViewport.height}px`,
             "--chat-composer-pane-height": compactLayout.paneHeight ? `${compactLayout.paneHeight}px` : undefined,
-            paddingBottom: nativeKeyboardOpen
+            paddingBottom: nativeKeyboardOpen || panelOwnsSafeArea
               ? "0.5rem"
               : "max(var(--instafy-safe-area-inset-bottom), 0.5rem)",
           } as CSSProperties}

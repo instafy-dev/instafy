@@ -1,3 +1,4 @@
+import { Capacitor } from "@capacitor/core";
 import { isWorkspacePreviewTab } from "../../../workspace/workspacePreviewTabs";
 import { useCallback, useEffect, useMemo, useState, type RefObject } from "react";
 import { desktopTitleBarFree } from "../../../lib/desktopShell";
@@ -461,7 +462,11 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
         role={inlineDesktop && isLargeScreen ? "navigation" : undefined}
         aria-label={isGlobalPage ? "Team navigation" : `${resolvedProjectName} workspace navigation`}
         className={[
-          inlineDesktop && isLargeScreen ? "studio-desktop-tabbar" : "sticky top-0 z-40",
+          // iOS briefly pans sticky content offscreen on keyboard dismissal.
+          // The mobile header sits outside the scrolling transcript.
+          inlineDesktop && isLargeScreen ? "studio-desktop-tabbar"
+            : hasCompactNavigation && showTouchBottomDock && Capacitor.getPlatform() === "ios" ? "relative z-40"
+            : "sticky top-0 z-40",
           // On a shell that has vacated the title bar the tab strip IS the
           // title bar, so the header must not pad itself clear of the window
           // buttons -- that padding is what produced an empty band across the
