@@ -7,11 +7,30 @@ test("the first paint respects a saved collapse and rail-only destinations befor
   await page.addInitScript(() => localStorage.setItem("instafy.sidebar.collapsed.v1", "1"));
   await page.goto("/studio");
   await expect(page.locator("html")).toHaveAttribute("data-studio-entry", "collapsed");
-  for (const search of ["panel=home", "panel=settings&settingsTab=profile"]) {
+  for (const search of ["panel=home&projectId=space", "panel=settings&settingsTab=profile", "panel=settings&settingsTab=profile&projectId=%20"]) {
     await page.goto(`/studio?${search}`);
     await expect(page.locator("html")).toHaveAttribute("data-studio-entry", "global");
   }
+  await page.goto("/studio?panel=settings&settingsTab=profile&projectId=space");
+  await expect(page.locator("html")).toHaveAttribute("data-studio-entry", "collapsed");
 });
+
+for (const collapsed of [false, true]) {
+  test(`personal settings keep the space sidebar width during verification (collapsed=${collapsed})`, async ({ page }) => {
+    if (collapsed) await page.addInitScript(() => localStorage.setItem("instafy.sidebar.collapsed.v1", "1"));
+    const url = `${fixture}&tabs=1&panel=settings&settingsTab=profile&projectId=space&collapsed=${Number(collapsed)}`;
+    await page.goto(`${url}&entry=1`);
+    const entry = await page.locator(".studio-entry-body").boundingBox();
+    const workspace = page.locator(".studio-context-workspace > .studio-content-surface");
+    await page.goto(`${url}&pending=1`);
+    await expect(page.getByTestId("sidebar-organization-rail")).toBeVisible();
+    await expect(page.getByTestId("sidebar-context-navigation")).toHaveCount(0);
+    expect(await workspace.boundingBox()).toEqual(entry);
+    await page.goto(url);
+    await expect(page.getByTestId("sidebar-context-navigation")).toBeVisible();
+    expect(await workspace.boundingBox()).toEqual(entry);
+  });
+}
 
 for (const mode of ["expanded", "wide", "collapsed", "touch", "home"] as const) {
   test.describe(`Studio entry with ${mode} navigation`, () => {

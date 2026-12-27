@@ -14,8 +14,7 @@ const STUDIO_OPENING_DELAY_MS = 500;
 
 // Use only fixed labels here. A URL, the previous account's tabs and a remembered
 // space are not evidence that the viewer can read a particular conversation.
-function destination(search: string) {
-  const params = new URLSearchParams(search);
+function destination(params: URLSearchParams) {
   switch (params.get("panel")) {
     case "home": return "Home";
     case "team": return "Team";
@@ -83,8 +82,9 @@ export function StudioEntryFrame({ findingSpaces = false }: { findingSpaces?: bo
 
 function EntrySurface({ stage }: { stage: EntryStage }) {
   const { search } = useLocation();
-  const title = destination(search);
-  const global = title === "Home" || title === "Your settings";
+  const params = new URLSearchParams(search);
+  const title = destination(params);
+  const global = title === "Home" || (title === "Your settings" && !params.get("projectId")?.trim());
   const [collapsed] = useState(readStoredSidebarCollapsed);
   // StudioStartupGate already delays the more specific space lookup status.
   const showStatus = useOpeningStatusDue(true, STUDIO_OPENING_DELAY_MS) || stage === "finding";
