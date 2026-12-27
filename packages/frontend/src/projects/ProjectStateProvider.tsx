@@ -11,6 +11,7 @@ interface CreateProjectOptions {
 }
 
 interface ProjectStateContextValue {
+  workspaceScope: string;
   projects: Record<string, SiteBuilderState>;
   activeProjectId: string;
   createProject: (options?: CreateProjectOptions) => string;
@@ -24,6 +25,7 @@ interface ProjectStateContextValue {
 const ProjectStateContext = createContext<ProjectStateContextValue | null>(null);
 
 export function ProjectStateProvider({ children }: { children: ReactNode }) {
+  const [workspaceScope, setWorkspaceScope] = useState(useWorkspaceStore.getState().workspaceScope);
   const [projects, setProjects] = useState<Record<string, SiteBuilderState>>(() =>
     JSON.parse(JSON.stringify(useWorkspaceStore.getState().projects)) as Record<string, SiteBuilderState>
   );
@@ -38,14 +40,20 @@ export function ProjectStateProvider({ children }: { children: ReactNode }) {
       (store) => store.activeProjectId,
       (next) => setActiveProjectId(next)
     );
+    const unsubscribeScope = useWorkspaceStore.subscribe(
+      (store) => store.workspaceScope,
+      (next) => setWorkspaceScope(next)
+    );
     // Ensure we don't miss any store updates that may have occurred before the
     // subscriptions were registered (e.g. during initial bootstrap effects).
     const snapshot = useWorkspaceStore.getState();
     setProjects(JSON.parse(JSON.stringify(snapshot.projects)) as Record<string, SiteBuilderState>);
     setActiveProjectId(snapshot.activeProjectId);
+    setWorkspaceScope(snapshot.workspaceScope);
     return () => {
       unsubscribeProjects();
       unsubscribeActive();
+      unsubscribeScope();
     };
   }, []);
 
@@ -75,6 +83,7 @@ export function ProjectStateProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<ProjectStateContextValue>(
     () => ({
+      workspaceScope,
       projects,
       activeProjectId,
       createProject,
@@ -85,6 +94,7 @@ export function ProjectStateProvider({ children }: { children: ReactNode }) {
       removeProjectsByOrgId,
     }),
     [
+      workspaceScope,
       activeProjectId,
       createProject,
       projects,

@@ -46,7 +46,6 @@ function createCommandExecutionMessage(id: string): ChatMessage {
 }
 
 type HarnessProps = {
-  hasLiveActivity?: boolean;
   autoScrollSuspended?: boolean;
   clientHeight?: number;
   hasMoreHistory?: boolean;
@@ -71,7 +70,6 @@ function defineScrollMetrics(
 }
 
 function ScrollHarness({
-  hasLiveActivity,
   autoScrollSuspended = false,
   clientHeight = 200,
   hasMoreHistory = true,
@@ -85,7 +83,7 @@ function ScrollHarness({
   const {
     handleScrollContentRef,
     historyWindowUnderfilled,
-    fillingFirstScreen,
+    restoringPosition,
     requestOlderMessages,
     scrollContainerRef,
     scrollToBottom,
@@ -93,7 +91,6 @@ function ScrollHarness({
     showHistoryLoadButton,
   } = useChatScrollController({
     activeConversationId: "conv-test",
-    hasLiveActivity,
     historyVisit: visit("conv-test"),
     hasMoreHistory,
     isHistoryLoading,
@@ -108,7 +105,7 @@ function ScrollHarness({
     <div>
       <div
         data-testid="scroll-container"
-        data-filling={fillingFirstScreen}
+        data-restoring={restoringPosition}
         ref={(node) => {
           scrollContainerRef.current = node;
           if (node) {
@@ -179,7 +176,6 @@ function AnchorHarness({
     hasMoreHistory,
     isHistoryLoading,
     isInitialHistoryLoading: loading,
-    hasLiveActivity: live,
     loadOlderMessages,
     messages,
   });
@@ -216,7 +212,7 @@ function AnchorHarness({
         Object.defineProperty(node, "clientHeight", { get: height, configurable: true });
         node.getBoundingClientRect = () => ({ top: 0, bottom: height(), height: height() } as DOMRect);
       }
-    }} data-testid="anchor-scroll" data-filling={controller.fillingFirstScreen} data-above-latest={controller.aboveLatest} data-highlighted-message={controller.highlightedMessageId ?? undefined}>
+    }} data-testid="anchor-scroll" data-restoring={controller.restoringPosition} data-above-latest={controller.aboveLatest} data-highlighted-message={controller.highlightedMessageId ?? undefined}>
       <div ref={controller.handleScrollContentRef}>
         {rows.map((row) => (
           <div key={row.id} tabIndex={historyVisit?.messageId === row.id ? -1 : undefined} data-chat-scroll-message-id={row.id} ref={(node) => {
@@ -655,7 +651,7 @@ describe("useChatScrollController", () => {
 
   it("auto-loads older history while the loaded transcript underfills the viewport", async () => {
     const loadOlderMessages = vi.fn();
-    const filling = () => container.querySelector<HTMLElement>('[data-testid="scroll-container"]')!.dataset.filling;
+    const restoring = () => container.querySelector<HTMLElement>('[data-testid="scroll-container"]')!.dataset.restoring;
 
     await act(async () => {
       root.render(
@@ -668,7 +664,7 @@ describe("useChatScrollController", () => {
     });
 
     expect(loadOlderMessages).toHaveBeenCalledTimes(1);
-    expect(filling()).toBe("true");
+    expect(restoring()).toBe("false");
     expect(container.querySelector('[data-testid="history-underfilled"]')?.textContent).toBe("underfilled");
 
     await act(async () => {
@@ -682,7 +678,7 @@ describe("useChatScrollController", () => {
     });
 
     expect(loadOlderMessages).toHaveBeenCalledTimes(2);
-    expect(filling()).toBe("true");
+    expect(restoring()).toBe("false");
 
     await act(async () => {
       root.render(
@@ -696,43 +692,30 @@ describe("useChatScrollController", () => {
 
     expect(loadOlderMessages).toHaveBeenCalledTimes(2);
     expect(container.querySelector('[data-testid="history-underfilled"]')?.textContent).toBe("filled");
-    expect(filling()).toBe("false");
+    expect(restoring()).toBe("false");
 
     // A taller window can want another page, but the conversation is already open.
     await act(async () => root.render(<ScrollHarness loadOlderMessages={loadOlderMessages}
       messages={[createMessage("newest")]} scrollHeight={500} clientHeight={500} />));
-    expect(filling()).toBe("false");
+    expect(restoring()).toBe("false");
   });
 
-  it.each(["send", "timeout", "failure"])("releases the first screen on %s and keeps it visible", async reason => {
+  it("keeps a sparse page readable while loading older messages and after failure", async () => {
     const messages = [createMessage("newest")];
     const loadOlderMessages = vi.fn();
-    const render = (loading: boolean, live = false) => act(async () => root.render(
+    const render = (loading: boolean) => act(async () => root.render(
       <ScrollHarness messages={messages} scrollHeight={200} loadOlderMessages={loadOlderMessages}
-        isHistoryLoading={loading} hasLiveActivity={live} />,
+        isHistoryLoading={loading} />,
     ));
-    const filling = () => container.querySelector<HTMLElement>('[data-testid="scroll-container"]')!.dataset.filling;
-    vi.useFakeTimers();
-    try {
-      await render(false);
-      await render(true);
-      expect(filling()).toBe("true");
-      if (reason === "timeout") {
-        await act(async () => vi.advanceTimersByTime(4_000));
-        expect(filling()).toBe("true");
-        await act(async () => vi.advanceTimersByTime(6_000));
-      }
-      if (reason === "send") await render(true, true);
-      if (reason === "failure") {
-        await render(false);
-        expect(container.textContent).toContain("Load older messages");
-      }
-      expect(filling()).toBe("false");
-      await render(true);
-      expect(filling()).toBe("false");
-    } finally {
-      vi.useRealTimers();
-    }
+    const restoring = () => container.querySelector<HTMLElement>('[data-testid="scroll-container"]')!.dataset.restoring;
+    await render(false);
+    await render(true);
+    expect(loadOlderMessages).toHaveBeenCalledOnce();
+    expect(restoring()).toBe("false");
+    expect(container.textContent).not.toContain("Load older messages");
+    await render(false);
+    expect(restoring()).toBe("false");
+    expect(container.textContent).toContain("Load older messages");
   });
 
   it("keeps following new content if the reader returned to the bottom before older history landed", async () => {
@@ -875,11 +858,11 @@ describe("useChatScrollController", () => {
       ));
       await render(false);
       if (result === "loaded") {
-        expect(node().dataset.filling).toBe("true");
+        expect(node().dataset.restoring).toBe("true");
         await render(true);
       }
       expect(older).toHaveBeenCalledOnce();
-      expect(node().dataset.filling).toBe("false");
+      expect(node().dataset.restoring).toBe("false");
       expect(node().scrollTop).toBe(result === "loaded" ? 276 : 76);
     });
 
@@ -890,7 +873,7 @@ describe("useChatScrollController", () => {
       await act(async () => root.render(<AnchorHarness conversationId={localId} controllerId={controllerId}
         historyVisit={visit(localId, "cold-direct")} rows={[{ id, top: 350, height: 300 }, bottom]}
         scrollHeight={1200} hasMoreHistory />));
-      expect(node().dataset.filling).toBe("false");
+      expect(node().dataset.restoring).toBe("false");
       expect(node().scrollTop).toBe(426);
     });
 
@@ -903,14 +886,14 @@ describe("useChatScrollController", () => {
           scrollHeight={1200} hasMoreHistory loadOlderMessages={older} />,
       ));
       await render([bottom]);
-      expect(node().dataset.filling).toBe("true");
+      expect(node().dataset.restoring).toBe("true");
       expect(older).toHaveBeenCalledTimes(1);
       const mid = { id: "middle", top: 800, height: 200 };
       await render([mid, bottom]);
-      expect(node().dataset.filling).toBe("true");
+      expect(node().dataset.restoring).toBe("true");
       expect(older).toHaveBeenCalledTimes(2);
       await render([{ id, top: 100, height: 300 }, mid, bottom]);
-      expect(node().dataset.filling).toBe("false");
+      expect(node().dataset.restoring).toBe("false");
       expect(node().scrollTop).toBe(176);
       expect(node().dataset.aboveLatest).toBe("true");
       expect(older).toHaveBeenCalledTimes(2);
@@ -937,7 +920,7 @@ describe("useChatScrollController", () => {
       await render(visit(chat, "other-account", "another-user"));
       expect(node().scrollTop).toBe(1000);
       await render(visit(chat, "cold-missing"), true);
-      expect(node().dataset.filling).toBe("false");
+      expect(node().dataset.restoring).toBe("false");
       expect(node().scrollTop).toBe(1000);
       expect(older).not.toHaveBeenCalled();
     });
@@ -952,11 +935,30 @@ describe("useChatScrollController", () => {
       ));
       await render(false);
       await render(true);
-      expect(node().dataset.filling).toBe("true");
+      expect(node().dataset.restoring).toBe("true");
       await render(false);
-      expect(node().dataset.filling).toBe("false");
+      expect(node().dataset.restoring).toBe("false");
       expect(node().scrollTop).toBe(1000);
       expect(older).toHaveBeenCalledTimes(1);
+    });
+
+    it("jumps to latest on request even if the saved position arrives later", async () => {
+      const chat = "desktop-skip";
+      await quitReading(chat);
+      let controller: ReturnType<typeof useChatScrollController>;
+      const older = vi.fn();
+      const render = (rows: AnchorRow[]) => act(async () => root.render(
+        <AnchorHarness conversationId={chat} historyVisit={visit(chat, "skip")} rows={rows}
+          scrollHeight={1200} hasMoreHistory loadOlderMessages={older} onController={c => { controller = c; }} />,
+      ));
+      await render([bottom]);
+      expect(node().dataset.restoring).toBe("true");
+      await act(async () => controller.skipPositionRestore());
+      expect(node().dataset.restoring).toBe("false");
+      expect(node().scrollTop).toBe(1000);
+      await render([{ id, top: 100, height: 300 }, bottom]);
+      expect(node().scrollTop).toBe(1000);
+      expect(older).toHaveBeenCalledOnce();
     });
 
     it("does not refetch a stalled page or jump back to a late result", async () => {
@@ -973,7 +975,7 @@ describe("useChatScrollController", () => {
         await render([bottom]);
         expect(older).toHaveBeenCalledTimes(1);
         await act(async () => vi.advanceTimersByTime(8001));
-        expect(node().dataset.filling).toBe("false");
+        expect(node().dataset.restoring).toBe("false");
         expect(node().scrollTop).toBe(1000);
         await render([{ id, top: 100, height: 300 }, bottom]);
         expect(node().scrollTop).toBe(1000);

@@ -53,17 +53,20 @@ describe("Studio performance tracker", () => {
     expect(samples).toMatchObject([{ operation: "conversation_switch", outcome: "ready" }]);
   });
 
-  it("records loading once and waits for committed ready content", () => {
+  it("records a visible opening status once and waits for committed ready content", () => {
     tracker.beginConversation("project-private", "chat-private");
     expect(tracker.observe(content({ loading: true, messageCount: 0 }))).toBeNull();
-    vi.advanceTimersByTime(100);
+    vi.advanceTimersByTime(300);
+    const show = tracker.observeLoading(content());
+    show?.();
+    show?.();
     const complete = tracker.observe(content());
     expect(samples).toEqual([]);
     vi.advanceTimersByTime(32);
     complete?.();
     complete?.();
     expect(samples).toEqual([{
-      version: 1, operation: "conversation_switch", outcome: "ready", durationMs: 132,
+      version: 1, operation: "conversation_switch", outcome: "ready", durationMs: 332,
       loadingShown: true, messageCountBucket: "201-1000", viewport: "narrow",
     }]);
   });
@@ -71,7 +74,21 @@ describe("Studio performance tracker", () => {
   it.each([[0, "error"], [12, "ready"]] as const)("reports an error with %s retained messages as %s", (messageCount, outcome) => {
     tracker.begin("studio_startup");
     tracker.observe(content({ messageCount, loading: true, error: true }))?.();
-    expect(samples).toMatchObject([{ outcome, loadingShown: true }]);
+    expect(samples).toMatchObject([{ outcome, loadingShown: false }]);
+  });
+
+  it("ignores indicators from another destination, a hidden tab or a superseded visit", () => {
+    tracker.beginConversation("project-private", "chat-private");
+    const stale = tracker.observeLoading(content());
+    tracker.beginConversation("project-private", "other-chat");
+    expect(tracker.observeLoading(content())).toBeNull();
+    tracker.beginConversation("project-private", "chat-private");
+    stale?.();
+    visible = false;
+    tracker.observeLoading(content())?.();
+    visible = true;
+    tracker.observe(content())?.();
+    expect(samples.map(sample => sample.loadingShown)).toEqual([false, false, false]);
   });
 
   it("invalidates completion callbacks when rapidly leaving and returning to the same destination", () => {

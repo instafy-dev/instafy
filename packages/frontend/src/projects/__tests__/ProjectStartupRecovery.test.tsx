@@ -36,8 +36,10 @@ describe("remembered project startup recovery", () => {
     window.localStorage.clear();
     window.sessionStorage.clear();
     window.history.replaceState(null, "", "/studio");
-    useWorkspaceStore.setState({ projects: {}, activeProjectId: "" });
-    window.localStorage.setItem("instafy.lastProjectId", REMEMBERED_PROJECT_ID);
+    useWorkspaceStore.setState({ workspaceScope: "startup-user", projects: {}, activeProjectId: "" });
+    window.localStorage.setItem("instafy.lastProjectId", JSON.stringify({
+      workspaceScope: "startup-user", projectId: REMEMBERED_PROJECT_ID,
+    }));
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);

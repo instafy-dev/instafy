@@ -808,7 +808,13 @@ describe("strict controller membership discovery", () => {
     await expect(listControllerProjects()).resolves.toEqual([]);
   });
 
-  it.each([null, {}, { projects: "invalid" }])("rejects malformed project discovery %j", async (body) => {
+  it.each([
+    null,
+    {},
+    { projects: "invalid" },
+    { projects: [{}] },
+    { projects: [{ projectId: " " }] },
+  ])("rejects malformed project discovery %j", async (body) => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status: 200 })));
 
     await expect(listControllerProjectsResult()).resolves.toEqual({ status: "error" });

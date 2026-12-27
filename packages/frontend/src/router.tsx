@@ -18,6 +18,7 @@ import { AbusePage } from "./screens/AbusePage";
 import { RouteErrorPage } from "./screens/RouteErrorPage";
 import { RequireAuth } from "./components/RequireAuth";
 import { EntryLoadingScreen } from "./components/EntryLoadingScreen";
+import { StudioEntryBoundary, StudioEntryFrame } from "./components/StudioEntryFrame";
 import { NativeOtaAppReady } from "./mobile/ota/NativeOtaAppReady";
 import {
   subscribeToControllerReloadRequired,
@@ -27,7 +28,14 @@ import type { FrontendFeatureComposition } from "./features/frontendFeatureModul
 // The studio (and everything that pulls its provider graph) is code-split so
 // the marketing pages don't download the whole app. Route modules under
 // ./screens/routes bundle each page together with its providers.
-const StudioRoute = lazy(() => import("./screens/routes/StudioRoute"));
+const loadStudio = () => import("./screens/routes/StudioRoute");
+const StudioRoute = lazy(loadStudio);
+const StudioAccess = lazy(() => {
+  // Both downloads begin only after RequireAuth accepts this destination.
+  // StudioRoute reuses the module and surfaces any rejection to the route boundary.
+  void loadStudio().catch(() => undefined);
+  return import("./screens/routes/StudioAccess");
+});
 const LoginPage = lazy(() =>
   import("./screens/LoginPage").then((module) => ({ default: module.LoginPage })),
 );
@@ -141,7 +149,7 @@ export function createInstafyRouter(
           // A launch URL can arrive between rendering "/" and its effects.
           // Let the router cancel the default redirect when that happens.
           ...(Capacitor.isNativePlatform()
-            ? { loader: () => replace("/studio"), hydrateFallbackElement: <EntryLoadingScreen /> }
+            ? { loader: () => replace("/studio"), hydrateFallbackElement: <StudioEntryFrame /> }
             : { element: <LandingPage /> }),
         },
         {
@@ -213,11 +221,17 @@ export function createInstafyRouter(
         {
           path: "studio",
           element: (
-            <RequireAuth>
-              <LazyRoute>
-                <StudioRoute />
-              </LazyRoute>
-            </RequireAuth>
+            <StudioEntryBoundary>
+              <RequireAuth pending={<StudioEntryFrame />}>
+                <Suspense fallback={<StudioEntryFrame />}>
+                  <StudioAccess>
+                    <Suspense fallback={<StudioEntryFrame />}>
+                      <StudioRoute />
+                    </Suspense>
+                  </StudioAccess>
+                </Suspense>
+              </RequireAuth>
+            </StudioEntryBoundary>
           ),
         },
       ],

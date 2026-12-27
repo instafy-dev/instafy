@@ -18,9 +18,12 @@ import {
 import { hasSupabaseConfig } from "../lib/supabaseClient";
 import { getStudioVisitKey } from "../navigation/studioVisit";
 import { controllerClient } from "../sdk/instafy";
+import { StudioEntryFrame } from "../components/StudioEntryFrame";
 import { useWorkspaceStore } from "../store";
 import { isUUID } from "../utils/uuid";
+import { resolveSpaceIndependentPanel } from "../screens/studio/teamNavigation";
 import { POLLING_WAKE_MIN_GAP_MS, startGatedInterval, type GatedInterval } from "../runtime/pollingGate";
+import { listLegacyControllerProjects } from "./listLegacyControllerProjects";
 import { useProjectState } from "./ProjectStateProvider";
 import { useAuth } from "../providers/AuthProvider";
 import { clearProjectState } from "../workspace/projectClear";
@@ -55,13 +58,18 @@ import {
 export { PROJECT_ACCESS_REFRESH_EVENT } from "./projectAccessEvents";
 
 const LAST_PROJECT_STORAGE_KEY = "instafy.lastProjectId";
+
+function projectIdFromSearch(search: string): string | null {
+  const raw = new URLSearchParams(search).get("projectId")?.trim() ?? "";
+  return isUUID(raw) ? raw : null;
+}
+
 function readUrlProjectId(): string | null {
   if (typeof window === "undefined") {
     return null;
   }
   try {
-    const raw = new URLSearchParams(window.location.search).get("projectId")?.trim() ?? "";
-    return raw && isUUID(raw) ? raw : null;
+    return projectIdFromSearch(window.location.search);
   } catch {
     return null;
   }
@@ -74,6 +82,8 @@ const PROJECT_SUMMARY_RETRY_BACKOFF_MS = 5_000;
 // hidden, and on a return only when the last check is 30 s old or more.
 export const PROJECT_CAPABILITY_REFRESH_INTERVAL_MS = 60_000;
 
+type ProjectDiscoveryError = "error" | "unsupported";
+
 export interface ProjectAccessContextValue {
   projectInitialized: boolean;
   projectAccessPending: boolean;
@@ -84,12 +94,9 @@ export interface ProjectAccessContextValue {
    */
   projectAccessDeleted: boolean;
   projectAccessUnavailable: boolean;
-  /**
-   * The account has no space and one could not be made: the list came back
-   * empty (or unreadable) and the create failed. The studio then had nothing
-   * to work in and, until this flag, nothing to say about it: the composer
-   * simply stayed shut. `retryProjectBootstrap` runs the whole startup again.
-   */
+  /** No space could be chosen. Retry discovery without creating a new space. */
+  projectDiscoveryError: ProjectDiscoveryError | null;
+  /** Discovery confirmed there were no spaces and creating the first failed. */
   projectProvisionFailed: boolean;
   retryProjectBootstrap: () => void;
   projectCapabilitiesResolved: boolean;
@@ -106,39 +113,32 @@ export interface ProjectAccessContextValue {
 
 const ProjectAccessContext = createContext<ProjectAccessContextValue | null>(null);
 
-/**
- * A device that remembers nothing is not a new account. Before a space is
- * minted, the controller is asked which ones this account already has, and
- * the first live one is opened; minting is for an account with none. Found on
- * the first sign-in from a second device, which opened a fresh "Untitled
- * Space" instead of the one with the work in it. A list that fails or is
- * unsupported reads as "none", which is what happened before.
- */
-async function findExistingProjectId(
-  listProjects: typeof controllerClient.projects.listResult,
+// A device that remembers nothing can belong to a returning user. Only a
+// successful account-wide lookup can tell us to create a first space.
+async function findExistingProject(
   signal: AbortSignal,
   exclude: string | null = null,
-): Promise<string | null> {
+): Promise<{ status: "success"; projectId: string | null } | { status: ProjectDiscoveryError }> {
   try {
-    const result = await listProjects({ signal });
-    if (result.status !== "success") {
-      return null;
-    }
+    const result = await controllerClient.projects.listResult({ signal });
+    signal.throwIfAborted();
+    if (result.status === "error") return result;
+    const projects = result.status === "unsupported" ? await listLegacyControllerProjects(signal) : result.projects;
     // The last space worked in, when the list says which that is; the
     // controller orders by it too, so a list without the field falls back
     // to its order.
-    const live = result.projects
-      .filter(
-        (project) =>
-          isUUID(project.projectId) &&
-          project.projectId !== exclude &&
-          project.projectType !== "sandbox" &&
-          project.status !== "archived",
-      )
+    const live = projects.filter((project) => project.projectType !== "sandbox" && project.status !== "archived");
+    const candidates = live
+      .filter((project) => isUUID(project.projectId) && project.projectId !== exclude)
       .sort((a, b) => activityTime(b.lastActivityAt) - activityTime(a.lastActivityAt));
-    return live[0]?.projectId ?? null;
+    if (candidates.length) return { status: "success", projectId: candidates[0].projectId };
+    if (result.status === "unsupported") return result;
+    // A nonempty directory with only invalid or just-denied candidate IDs
+    // may be stale. Let the person retry before writing anything.
+    if (live.length) return { status: "error" };
+    return { status: "success", projectId: null };
   } catch {
-    return null;
+    return { status: "error" };
   }
 }
 
@@ -147,25 +147,32 @@ function activityTime(value: string | null | undefined): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-function readStoredProjectId(): string | null {
+function readStoredProjectId(scope: string, projects: Readonly<Record<string, unknown>>): string | null {
   try {
     if (typeof window === "undefined" || !window.localStorage) {
       return null;
     }
-    const value = window.localStorage.getItem(LAST_PROJECT_STORAGE_KEY);
-    return value && isUUID(value) ? value : null;
+    const raw = window.localStorage.getItem(LAST_PROJECT_STORAGE_KEY);
+    if (!raw) return null;
+    // Older versions stored a bare UUID. Only the current account's own
+    // snapshot can vouch for it, even when AuthProvider switched scope first.
+    if (isUUID(raw)) return Object.hasOwn(projects, raw) ? raw : null;
+    const value = JSON.parse(raw);
+    return value?.workspaceScope === scope && typeof value.projectId === "string" && isUUID(value.projectId)
+      ? value.projectId
+      : null;
   } catch {
     return null;
   }
 }
 
-function writeStoredProjectId(projectId: string | null | undefined) {
+function writeStoredProjectId(workspaceScope: string, projectId: string | null) {
   try {
     if (typeof window === "undefined" || !window.localStorage) {
       return;
     }
     if (projectId && isUUID(projectId)) {
-      window.localStorage.setItem(LAST_PROJECT_STORAGE_KEY, projectId);
+      window.localStorage.setItem(LAST_PROJECT_STORAGE_KEY, JSON.stringify({ workspaceScope, projectId }));
     } else {
       window.localStorage.removeItem(LAST_PROJECT_STORAGE_KEY);
     }
@@ -233,7 +240,7 @@ function syncProjectIdQueryParam(
       params.delete("conversationControllerId");
       changed = true;
     }
-    if (params.has("panel")) {
+    if (!resolveSpaceIndependentPanel(location.search) && params.has("panel")) {
       params.delete("panel");
       changed = true;
     }
@@ -257,9 +264,9 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
   const {
     create: createControllerProject,
     getSummaryResult: getControllerProjectSummaryResult,
-    listResult: listControllerProjectsResult,
   } = controllerClient.projects;
   const {
+    workspaceScope,
     projects,
     activeProjectId,
     createProject,
@@ -270,7 +277,13 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
     removeProjectsByOrgId,
   } = useProjectState();
   const { user } = useAuth();
+  // AuthProvider applies a new account's workspace snapshot in an effect.
+  // Until then even Home could read the previous person's local project list.
+  const accountScope = user?.id?.trim() || "anonymous";
+  const waitingForScope = workspaceScope !== accountScope;
   const location = useLocation();
+  const urlProjectId = projectIdFromSearch(location.search);
+  const localProjectId = hasSupabaseConfig ? null : activeProjectId;
   const navigate = useNavigate();
   // The data router holds the live location. Outside one (a plain
   // MemoryRouter in tests) the rendered location is the best available.
@@ -281,12 +294,10 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
   // The last space the controller said was deleted.
   const [lastDeletedProjectId, setLastDeletedProjectId] = useState<string | null>(null);
   const [projectAccessUnavailable, setProjectAccessUnavailable] = useState(false);
-  const [projectProvisionFailed, setProjectProvisionFailed] = useState(false);
+  const [bootstrapFailure, setBootstrapFailure] = useState<ProjectDiscoveryError | "provision" | null>(null);
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
   const retryProjectBootstrap = useCallback(() => {
-    setProjectProvisionFailed(false);
-    // Initialized is what the bootstrap effect skips on, so a retry clears it
-    // and the gate shows "Getting things ready" again while it runs.
+    setBootstrapFailure(null);
     setProjectInitialized(false);
     setBootstrapAttempt((attempt) => attempt + 1);
   }, []);
@@ -295,6 +306,7 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
     value: ProjectCapabilities;
   } | null>(null);
   const projectsRef = useRef(projects);
+  const activeProjectIdRef = useRef(activeProjectId);
   const projectCapabilitiesRef = useRef(projectCapabilities);
   const projectAccessPendingRef = useRef(projectAccessPending);
   const lastUrlProjectIdRef = useRef<string | null>(null);
@@ -312,12 +324,14 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
   const projectSummaryRetryBackoffRef = useRef<{ projectId: string; until: number } | null>(null);
   const activeRequestRef = useRef<symbol | null>(null);
   const orgHydrationRef = useRef<{ key: string; token: symbol } | null>(null);
-  const storedProjectIdRef = useRef<string | null>(null);
+  const [initialStoredProjectId] = useState(() => readStoredProjectId(accountScope, waitingForScope ? {} : projects));
+  const storedProjectIdRef = useRef<string | null>(initialStoredProjectId);
   const lastUserIdRef = useRef<string | null>(user?.id ?? null);
 
   useEffect(() => {
     projectsRef.current = projects;
-  }, [projects]);
+    activeProjectIdRef.current = activeProjectId;
+  }, [activeProjectId, projects]);
 
   useEffect(() => {
     projectCapabilitiesRef.current = projectCapabilities;
@@ -332,22 +346,15 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     // The account-reset effect below clears old workspace state. Do not copy
     // its active space into a newly signed-in account before that reset runs.
-    if (lastUserIdRef.current !== (user?.id ?? null) || (hasSupabaseConfig && !projectInitialized)) return;
+    if (waitingForScope || lastUserIdRef.current !== (user?.id ?? null) || (hasSupabaseConfig && !projectInitialized)) return;
     if (activeProjectId && isUUID(activeProjectId)) {
       recordProjectOpened(activeProjectId, undefined, user?.email ?? null);
     }
-  }, [activeProjectId, projectInitialized, user?.email, user?.id]);
+  }, [activeProjectId, projectInitialized, user?.email, user?.id, waitingForScope]);
 
   useEffect(() => {
     projectAccessPendingRef.current = projectAccessPending;
   }, [projectAccessPending]);
-
-  useEffect(() => {
-    if (storedProjectIdRef.current !== null) {
-      return;
-    }
-    storedProjectIdRef.current = readStoredProjectId();
-  }, []);
 
   useEffect(() => {
     const normalizedUserId = user?.id ?? null;
@@ -358,24 +365,31 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
     lastUserIdRef.current = normalizedUserId;
     if (previousUserId && normalizedUserId !== previousUserId) {
       clearProjectState();
+      activeProjectIdRef.current = "";
       storedProjectIdRef.current = null;
       lastResolvedProjectIdRef.current = null;
       lastUrlProjectIdRef.current = null;
       writtenUrlProjectIdRef.current = null;
       activeRequestRef.current = null;
       projectSummaryRetryBackoffRef.current = null;
-      writeStoredProjectId(null);
+      writeStoredProjectId(previousUserId, null);
       clearProjectAutoCreateSuppression();
       setProjectAccessBlocked(false);
       setLastDeletedProjectId(null);
       setProjectAccessUnavailable(false);
       setProjectAccessPending(false);
       setProjectCapabilities(null);
+      setBootstrapFailure(null);
       setProjectInitialized(false);
     }
   }, [user?.id]);
 
   useEffect(() => {
+    if (waitingForScope) return;
+    // Account reset can remove the previous project from the router before
+    // React publishes that navigation. Never open that old URL in a new scope.
+    const routedLocation = dataRouterRef.current?.state.location;
+    if (routedLocation && projectIdFromSearch(routedLocation.search) !== urlProjectId) return;
     if (!hasSupabaseConfig) {
       if (!projectInitialized) {
         setProjectInitialized(true);
@@ -383,35 +397,27 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
       setProjectAccessPending(false);
       setProjectAccessBlocked(false);
       setProjectAccessUnavailable(false);
-      if (activeProjectId) {
+      if (localProjectId) {
         setProjectCapabilities((current) =>
-          current?.projectId === activeProjectId
+          current?.projectId === localProjectId
             ? current
-            : { projectId: activeProjectId, value: ownerProjectCapabilities() },
+            : { projectId: localProjectId, value: ownerProjectCapabilities() },
         );
       }
       return;
     }
 
-    let urlProjectId: string | null = null;
-    try {
-      const params = new URLSearchParams(location.search);
-      const fromUrl = params.get("projectId");
-      if (fromUrl && isUUID(fromUrl.trim())) {
-        urlProjectId = fromUrl.trim();
-      }
-    } catch {
-      // ignore malformed URLs
-    }
-
+    // Selecting a deep link or clearing a denied space changes the store
+    // during this lookup. Restart only for a new URL choice or account.
+    // The capability refresh effect handles store-only switches separately.
     const pending = readPendingProjectSwitch();
     if (pending && urlProjectId && pending.projectId === urlProjectId) {
       clearPendingProjectSwitch();
     } else if (
       pending &&
       urlProjectId &&
-      pending.projectId === activeProjectId &&
-      urlProjectId !== activeProjectId &&
+      pending.projectId === activeProjectIdRef.current &&
+      urlProjectId !== activeProjectIdRef.current &&
       typeof pending.at === "number" &&
       Date.now() - pending.at < 1500
     ) {
@@ -467,7 +473,7 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
         createProject({
           projectId: urlProjectId,
         });
-      } else if (activeProjectId !== urlProjectId) {
+      } else if (activeProjectIdRef.current !== urlProjectId) {
         switchProject(urlProjectId);
       }
       lastUrlProjectIdRef.current = urlProjectId;
@@ -486,13 +492,23 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
     const requestId = Symbol("project-bootstrap");
     activeRequestRef.current = requestId;
 
+    const failDiscovery = (reason: ProjectDiscoveryError) => {
+      lastUrlProjectIdRef.current = urlProjectId;
+      projectSummaryRetryBackoffRef.current = null;
+      setProjectCapabilities(null);
+      setBootstrapFailure(reason);
+      setProjectAccessPending(false);
+      publishNoActiveProject();
+      setProjectInitialized(true);
+    };
+
     const selectRecoveryProject = (projectId: string) => {
       // A remembered UUID can outlive the user-scoped workspace snapshot. Keep
       // its local identity available for Retry without granting access or
       // creating a replacement project on the controller.
       if (!projectsRef.current[projectId]) {
         createProject({ projectId });
-      } else if (activeProjectId !== projectId) {
+      } else if (activeProjectIdRef.current !== projectId) {
         switchProject(projectId);
       }
       if (typeof window !== "undefined") {
@@ -502,7 +518,7 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
 
     const resolveProject = async () => {
       let targetProjectIdForBackoff: string | null = urlProjectId;
-      setProjectProvisionFailed(false);
+      setBootstrapFailure(null);
       setProjectAccessPending(true);
       setProjectAccessBlocked(false);
       setProjectAccessUnavailable(false);
@@ -512,14 +528,14 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
           urlProjectId ??
           lastResolvedProjectIdRef.current ??
           storedProjectIdRef.current ??
-          (activeProjectId || null);
+          (activeProjectIdRef.current || null);
 
         if (!targetProjectId || !isUUID(targetProjectId)) {
           if (isProjectAutoCreateSuppressed()) {
             storedProjectIdRef.current = null;
             lastResolvedProjectIdRef.current = null;
             lastUrlProjectIdRef.current = urlProjectId;
-            writeStoredProjectId(null);
+            writeStoredProjectId(workspaceScope, null);
             projectSummaryRetryBackoffRef.current = null;
             setProjectAccessPending(false);
             if (typeof window !== "undefined") {
@@ -533,15 +549,13 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
             setProjectInitialized(true);
             return;
           }
-          const existingProjectId = await findExistingProjectId(
-            listControllerProjectsResult,
-            abortController.signal,
-          );
+          const existing = await findExistingProject(abortController.signal);
           if (cancelled || activeRequestRef.current !== requestId) {
             return;
           }
-          if (existingProjectId) {
-            targetProjectId = existingProjectId;
+          if (existing.status !== "success") return failDiscovery(existing.status);
+          if (existing.projectId) {
+            targetProjectId = existing.projectId;
           } else {
             mintedProject = await createControllerProject({
               projectType: "customer",
@@ -576,10 +590,11 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
             projectSummaryResult.unauthorized);
         if (projectBlocked && !urlProjectId) {
           blockedProjectIdRef.current = null;
-          removeProject(targetProjectId);
+          targetProjectIdForBackoff = null;
+          removeProject(targetProjectId, { openFallback: false });
           storedProjectIdRef.current = null;
           lastResolvedProjectIdRef.current = null;
-          writeStoredProjectId(null);
+          writeStoredProjectId(workspaceScope, null);
           if (isProjectAutoCreateSuppressed()) {
             // Nothing else is looked up, so this lookup is over: a pending
             // flag left set kept "Loading this space's chats" on screen
@@ -590,21 +605,22 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
           }
           // The remembered space is gone or closed to this account; another
           // of its spaces comes before a new one.
-          const fallbackProjectId = await findExistingProjectId(
-            listControllerProjectsResult,
-            abortController.signal,
-            targetProjectId,
-          );
+          const fallback = await findExistingProject(abortController.signal, targetProjectId);
           if (cancelled || activeRequestRef.current !== requestId) {
             return;
           }
-          if (fallbackProjectId) {
-            targetProjectId = fallbackProjectId;
+          if (fallback.status !== "success") return failDiscovery(fallback.status);
+          if (fallback.projectId) {
+            targetProjectId = fallback.projectId;
+            targetProjectIdForBackoff = targetProjectId;
             projectSummaryResult = await getControllerProjectSummaryResult(targetProjectId, {
               signal: abortController.signal,
             });
             if (cancelled || activeRequestRef.current !== requestId) {
               return;
+            }
+            if (projectSummaryResult.notFound || projectSummaryResult.forbidden || projectSummaryResult.unauthorized) {
+              return failDiscovery("error");
             }
           } else {
             mintedProject = await createControllerProject({
@@ -643,7 +659,7 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
           removeProject(targetProjectId, { openFallback: false });
           if (storedProjectIdRef.current === targetProjectId) {
             storedProjectIdRef.current = null;
-            writeStoredProjectId(null);
+            writeStoredProjectId(workspaceScope, null);
           }
           if (lastResolvedProjectIdRef.current === targetProjectId) {
             lastResolvedProjectIdRef.current = null;
@@ -686,7 +702,7 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
         setProjectAccessBlocked(false);
 
         if (currentProjects[targetProjectId]) {
-          if (activeProjectId !== targetProjectId) {
+          if (activeProjectIdRef.current !== targetProjectId) {
             switchProject(targetProjectId);
           }
         } else {
@@ -723,7 +739,7 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
         lastResolvedProjectIdRef.current = targetProjectId;
         lastUrlProjectIdRef.current = urlProjectId;
         storedProjectIdRef.current = targetProjectId;
-        writeStoredProjectId(targetProjectId);
+        writeStoredProjectId(workspaceScope, targetProjectId);
         if (
           syncProjectIdQueryParam(
             navigateRef.current,
@@ -760,9 +776,7 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
           setProjectAccessPending(false);
           setProjectAccessBlocked(false);
           setProjectAccessUnavailable(Boolean(targetProjectIdForBackoff));
-          // No remembered space to fall back to: the account has none and
-          // making one failed. Say so rather than opening an empty studio.
-          setProjectProvisionFailed(!targetProjectIdForBackoff);
+          if (!targetProjectIdForBackoff) setBootstrapFailure("provision");
           if (typeof window !== "undefined") {
             const runtimeWindow = window as typeof window & {
               __INSTAFY_PROJECT_INITIALIZED__?: boolean;
@@ -785,40 +799,30 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
       abortController.abort();
     };
   }, [
-    activeProjectId,
+    localProjectId,
     bootstrapAttempt,
     createProject,
     createControllerProject,
     getControllerProjectSummaryResult,
-    listControllerProjectsResult,
-    location.search,
+    urlProjectId,
     projectInitialized,
     removeProject,
     setProjectName,
     setProjectOrg,
     switchProject,
     user?.id,
+    waitingForScope,
+    workspaceScope,
   ]);
 
   useEffect(() => {
-    if (!hasSupabaseConfig) {
+    if (!hasSupabaseConfig || waitingForScope) {
       return;
     }
-    if (!projectInitialized) {
+    if (!projectInitialized || projectAccessPendingRef.current || activeRequestRef.current) {
       return;
     }
     const currentUserId = user?.id ?? "guest";
-
-    let urlProjectId: string | null = null;
-    try {
-      const params = new URLSearchParams(location.search);
-      const fromUrl = params.get("projectId");
-      if (fromUrl && isUUID(fromUrl.trim())) {
-        urlProjectId = fromUrl.trim();
-      }
-    } catch {
-      // ignore malformed URLs
-    }
 
     const targetProjectId = urlProjectId ?? (activeProjectId && isUUID(activeProjectId) ? activeProjectId : null);
     if (!targetProjectId) {
@@ -837,7 +841,9 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
     }
 
     const currentProject = projectsRef.current[targetProjectId];
-    if (!currentProject || currentProject.org?.id) {
+    // The just-read summary may describe a personal space with no team.
+    // A second read on every panel change would return the same answer.
+    if (!currentProject || currentProject.org?.id || lastResolvedProjectIdRef.current === targetProjectId) {
       return;
     }
 
@@ -918,16 +924,18 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
     activeProjectId,
     createProject,
     getControllerProjectSummaryResult,
-    location.search,
+    urlProjectId,
     projectInitialized,
     setProjectName,
     setProjectOrg,
     user?.id,
+    waitingForScope,
   ]);
 
   useEffect(() => {
     if (
       !hasSupabaseConfig ||
+      waitingForScope ||
       !projectInitialized ||
       !activeProjectId ||
       !isUUID(activeProjectId) ||
@@ -1058,6 +1066,7 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
         projectSummaryRetryBackoffRef.current = null;
         setProjectAccessBlocked(false);
         setProjectAccessUnavailable(false);
+        setBootstrapFailure(null);
       } catch (error) {
         if (!abortController.signal.aborted && import.meta.env.DEV) {
           console.warn("Failed to refresh project access", error);
@@ -1167,15 +1176,15 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
       }
     }, PROJECT_CAPABILITY_REFRESH_INTERVAL_MS);
 
-    // An unavailable initial lookup releases the full-screen loader without
-    // granting capabilities. Recover promptly through this same access check.
+    // A warm link selects its new space before the lookup settles. Recheck
+    // the backoff when pending clears, even if the active ID did not change.
     const initialRetry = projectSummaryRetryBackoffRef.current;
-    if (initialRetry?.projectId === targetProjectId) {
+    if (!projectAccessPending && initialRetry?.projectId === targetProjectId) {
       scheduleRetry(Math.max(0, initialRetry.until - Date.now()));
     } else if (
       projectCapabilitiesRef.current?.projectId !== targetProjectId &&
       blockedProjectIdRef.current !== targetProjectId &&
-      !projectAccessPendingRef.current &&
+      !projectAccessPending &&
       readUrlProjectId() !== targetProjectId
     ) {
       // A store-only switch (no URL change) arrives with no capabilities and
@@ -1207,12 +1216,14 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
   }, [
     activeProjectId,
     getControllerProjectSummaryResult,
+    projectAccessPending,
     projectInitialized,
     removeProject,
     removeProjectsByOrgId,
     setProjectName,
     setProjectOrg,
     user?.id,
+    waitingForScope,
   ]);
 
   const activeCapabilities =
@@ -1224,16 +1235,9 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
     if (!projectAccessBlocked) {
       return false;
     }
-    let requestedProjectId: string | null = null;
-    try {
-      const raw = new URLSearchParams(location.search).get("projectId")?.trim() ?? "";
-      requestedProjectId = isUUID(raw) ? raw : null;
-    } catch {
-      // ignore malformed URLs
-    }
-    return requestedProjectId !== null &&
-      (requestedProjectId === lastDeletedProjectId || isProjectDeletedHere(requestedProjectId));
-  }, [lastDeletedProjectId, location.search, projectAccessBlocked]);
+    return urlProjectId !== null &&
+      (urlProjectId === lastDeletedProjectId || isProjectDeletedHere(urlProjectId));
+  }, [lastDeletedProjectId, urlProjectId, projectAccessBlocked]);
 
   const value = useMemo<ProjectAccessContextValue>(
     () => ({
@@ -1242,7 +1246,8 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
       projectAccessBlocked,
       projectAccessDeleted,
       projectAccessUnavailable,
-      projectProvisionFailed,
+      projectDiscoveryError: bootstrapFailure === "provision" ? null : bootstrapFailure,
+      projectProvisionFailed: bootstrapFailure === "provision",
       retryProjectBootstrap,
       projectCapabilitiesResolved: capabilitiesResolved,
       effectiveProjectRole: activeCapabilities?.effectiveRole ?? null,
@@ -1259,11 +1264,12 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
       projectAccessUnavailable,
       projectAccessPending,
       projectInitialized,
-      projectProvisionFailed,
+      bootstrapFailure,
       retryProjectBootstrap,
     ]
   );
 
+  if (waitingForScope) return <StudioEntryFrame />;
   return <ProjectAccessContext.Provider value={value}>{children}</ProjectAccessContext.Provider>;
 }
 

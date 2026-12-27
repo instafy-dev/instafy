@@ -63,6 +63,6 @@ describe("StudioLayout's presses on a chat", () => {
 
   // chatSwitchFrames.test.tsx draws the chat area as StudioLayout keys it.
   it("mounts the chat area once per active tab", () => {
-    expect(layout).toContain('<div key={activeWorkspaceTab?.id ?? "empty"} className="h-full"');
+    expect(layout).toContain('<div key={directPanel ? getTabIdForPanel(directPanel) : activeWorkspaceTab?.id ?? "empty"} className="h-full"');
   });
 });

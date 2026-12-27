@@ -10,6 +10,9 @@
     <script>
       (function () {
         try {
+          if (window.location.pathname === "/studio") {
+            document.documentElement.setAttribute("data-studio-entry", "");
+          }
           var params = new URLSearchParams(window.location.search);
           var mode = (params.get("mode") || "").trim().toLowerCase();
           var isExtensionMode = mode.indexOf("extension") === 0;

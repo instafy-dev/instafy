@@ -10,7 +10,6 @@ import {
 import type { BeforePrepend } from "../../../conversations/useConversationHistoryState";
 import { isUuid } from "../../../conversations/conversationMessageUtils";
 import { REPLY_DRAFT_ID_PREFIX } from "../../../conversations/replyDrafts";
-import { CONTROLLER_READ_BUDGET_MS } from "../../../services/runtimeController/readBudget";
 import type { ChatMessage } from "../types";
 import type { AiCredentialsGateState } from "./AiCredentialsStatusBubble";
 import { chatScrollSnapshotKey, chatTranscriptPrefix, type ChatArrivalHistory, type ChatScrollHistoryVisit } from "./chatScrollHistory";
@@ -132,7 +131,6 @@ type UseChatScrollControllerOptions = {
   hasMoreHistory: boolean;
   isHistoryLoading: boolean;
   isInitialHistoryLoading?: boolean;
-  hasLiveActivity?: boolean;
   loadOlderMessages: (beforePrepend: BeforePrepend) => void | Promise<unknown>;
   messages: ChatMessage[];
 };
@@ -204,7 +202,6 @@ export function useChatScrollController({
   hasMoreHistory,
   isHistoryLoading,
   isInitialHistoryLoading = false,
-  hasLiveActivity = false,
   loadOlderMessages,
   messages,
 }: UseChatScrollControllerOptions) {
@@ -228,8 +225,12 @@ export function useChatScrollController({
     ? desktopChatPosition(userId, projectId, activeConversationId, activeConversationControllerId)
     : null, [userId, projectId, activeConversationId, activeConversationControllerId]);
   const [abandoned, setAbandoned] = useState<typeof desktop>(null);
+  const [skipped, setSkipped] = useState<typeof desktop>(null);
   // A reply already running at launch can grow below a saved reading position.
-  const position = anchorSnapshotKey && conversationScrollSnapshots.has(anchorSnapshotKey) ? undefined : desktop?.initial;
+  // An explicit jump discards even a partially loaded turn. A failed page,
+  // on the other hand, can still restore a reply that's already present.
+  const position = desktop === skipped || (anchorSnapshotKey && conversationScrollSnapshots.has(anchorSnapshotKey))
+    ? undefined : desktop?.initial;
   const oldest = messages[0];
   // If the step that grouped a reply is unavailable, stop fetching but
   // still restore the reply itself when its page is already here.
@@ -266,7 +267,6 @@ export function useChatScrollController({
   const [layoutRevision, setLayoutRevision] = useState(0);
   const [historyWindowUnderfilled, setHistoryWindowUnderfilled] = useState(false);
   const [historyAutoFillExhausted, setHistoryAutoFillExhausted] = useState(false);
-  const [openingFill, setOpeningFill] = useState(false);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoScrollSuspendedRef = useRef(false);
@@ -624,7 +624,7 @@ export function useChatScrollController({
       restoringInitialHistoryRef.current = true;
       return;
     }
-    const underfilled = measureHistoryWindowUnderfill();
+    measureHistoryWindowUnderfill();
 
     if (autoScrollSuspendedRef.current) {
       cancelScrollAnimation();
@@ -640,11 +640,6 @@ export function useChatScrollController({
       autoScrollPendingRef.current = true;
       restoringInitialHistoryRef.current = true;
       return;
-    }
-    // A page of hidden events can leave just a few visible rows. Only the
-    // opening layout waits for auto-fill. Resizing an open chat never does.
-    if (conversationChanged || restoringInitialHistoryRef.current) {
-      setOpeningFill(underfilled && hasMoreHistory && !activeMessageTargetRef.current);
     }
     const targetMessageId = pendingMessageTargetRef.current;
     if (targetMessageId) {
@@ -720,7 +715,7 @@ export function useChatScrollController({
     }
     if (anchorSnapshotKey === scrollSnapshotKey) snapshot.clientWidth = node.clientWidth;
     saveCurrentConversationScrollSnapshot();
-  }, [scrollSnapshotKey, anchorSnapshotKey, position, restoringPosition, historyVisit?.messageId, applyHistoryScrollAnchor, cancelScrollAnimation, clearHistoryScrollAnchor, hasMoreHistory, isInitialHistoryLoading, layoutRevision, measureHistoryWindowUnderfill, messages, saveCurrentConversationScrollSnapshot, scrollToBottom, startHistoryScrollAnchor]);
+  }, [scrollSnapshotKey, anchorSnapshotKey, position, restoringPosition, historyVisit?.messageId, applyHistoryScrollAnchor, cancelScrollAnimation, clearHistoryScrollAnchor, isInitialHistoryLoading, layoutRevision, measureHistoryWindowUnderfill, messages, saveCurrentConversationScrollSnapshot, scrollToBottom, startHistoryScrollAnchor]);
 
   useEffect(() => () => { if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current); }, []);
 
@@ -1059,19 +1054,6 @@ export function useChatScrollController({
   const showHistoryLoadButton =
     hasMoreHistory && (!historyWindowUnderfilled || historyAutoFillExhausted);
 
-  const fillingFirstScreen = openingFill && !hasLiveActivity && hasMoreHistory && !showHistoryLoadButton;
-  useEffect(() => {
-    if (!openingFill) return;
-    if (!fillingFirstScreen) {
-      setOpeningFill(false);
-      return;
-    }
-    // Give the opening page request its normal read budget. Keep a single
-    // deadline across pages so a chain of sparse results cannot hide chat forever.
-    const timer = window.setTimeout(() => setOpeningFill(false), CONTROLLER_READ_BUDGET_MS);
-    return () => window.clearTimeout(timer);
-  }, [fillingFirstScreen, openingFill, scrollSnapshotKey]);
-
   const isHistoryReadingReady = useCallback((purpose: "measure" | "display" = "measure") => Boolean(scrollSnapshotKey
     && activeSnapshotKeyRef.current === scrollSnapshotKey && !pendingMessageTargetRef.current
     && !restoringInitialHistoryRef.current && !autoScrollPendingRef.current && !autoScrollSuspendedRef.current
@@ -1086,7 +1068,8 @@ export function useChatScrollController({
     isHistoryReadingReady,
     followLatest: !historyVisit?.messageId,
     historyWindowUnderfilled,
-    fillingFirstScreen: fillingFirstScreen || restoringPosition,
+    restoringPosition,
+    skipPositionRestore: () => setSkipped(desktop),
     lastComposerScrollTopRef,
     lastScrollHeightRef,
     pinnedScrollTopRef,

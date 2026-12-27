@@ -34,9 +34,9 @@ const summaryFor = (projectId: string) => ({
   unauthorized: false,
 });
 
-function deferredSummary() {
-  let resolve: (value: ReturnType<typeof summaryFor>) => void = () => {};
-  const promise = new Promise<ReturnType<typeof summaryFor>>((settle) => {
+function deferred<T = ReturnType<typeof summaryFor>>() {
+  let resolve: (value: T) => void = () => {};
+  const promise = new Promise<T>((settle) => {
     resolve = settle;
   });
   return { promise, resolve };
@@ -70,6 +70,9 @@ function RouteProbe() {
       data-state={JSON.stringify(location.state ?? null)}
       data-initialized={String(access.projectInitialized)}
       data-pending={String(access.projectAccessPending)}
+      data-unavailable={String(access.projectAccessUnavailable)}
+      data-write={String(access.canWriteProject)}
+      data-discovery-error={access.projectDiscoveryError ?? "none"}
       data-blocked={String(access.projectAccessBlocked)}
       data-deleted={String(access.projectAccessDeleted)}
       data-project-name={String(activeProjectName)}
@@ -131,7 +134,7 @@ describe("ProjectAccessProvider inside a real router", () => {
     window.history.replaceState(null, "", "/");
     // The space the person last worked in, remembered by the workspace store
     // across sign-in. Sign-in then lands on /studio with no projectId.
-    useWorkspaceStore.setState({ projects: {}, activeProjectId: "" });
+    useWorkspaceStore.setState({ workspaceScope: "router-user", projects: {}, activeProjectId: "" });
     useWorkspaceStore.getState().createProject({ projectId: PROJECT_ID, projectName: "Remembered space" });
     mocks.getSummaryResult.mockImplementation((projectId: string) => Promise.resolve(summaryFor(projectId)));
     container = document.createElement("div");
@@ -148,6 +151,7 @@ describe("ProjectAccessProvider inside a real router", () => {
     window.history.replaceState(null, "", "/");
     delete (window as RuntimeWindow).__INSTAFY_ACTIVE_PROJECT_ID__;
     delete (window as RuntimeWindow).__INSTAFY_PROJECT_INITIALIZED__;
+    vi.useRealTimers();
     vi.restoreAllMocks();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
@@ -190,8 +194,119 @@ describe("ProjectAccessProvider inside a real router", () => {
     expect(mocks.getSummaryResult).toHaveBeenCalledTimes(1);
   });
 
+  it("upgrades a legacy last-space hint corroborated by the same account's local projects", async () => {
+    useWorkspaceStore.getState().createProject({ projectId: OTHER_PROJECT_ID });
+    window.localStorage.setItem("instafy.lastProjectId", PROJECT_ID);
+    const router = renderAt({ pathname: "/studio" });
+    await act(async () => root.render(<RouterProvider router={router} />));
+    await settle();
+
+    expect(mocks.getSummaryResult).toHaveBeenCalledExactlyOnceWith(PROJECT_ID, expect.anything());
+    expect(routedProjectId(router)).toBe(PROJECT_ID);
+    expect(JSON.parse(window.localStorage.getItem("instafy.lastProjectId") ?? "null")).toEqual({
+      workspaceScope: "router-user", projectId: PROJECT_ID,
+    });
+  });
+
+  it("keeps one access check in flight when Home opens before a personal space is ready", async () => {
+    const lookup = deferred();
+    mocks.getSummaryResult.mockImplementation(() => lookup.promise.then((result) => ({
+      ...result,
+      summary: { ...result.summary, orgId: null, orgName: null },
+    })));
+    const router = renderAt({ pathname: "/studio" });
+    await act(async () => root.render(<RouterProvider router={router} />));
+    const signal = mocks.getSummaryResult.mock.calls[0][1].signal;
+
+    await act(async () => { await router.navigate("/studio?panel=home"); });
+    expect(signal.aborted).toBe(false);
+    await act(async () => lookup.resolve(summaryFor(PROJECT_ID)));
+    await settle();
+
+    expect(mocks.getSummaryResult).toHaveBeenCalledTimes(1);
+    expect(routedProjectId(router)).toBe(PROJECT_ID);
+    expect(new URLSearchParams(router.state.location.search).get("panel")).toBe("home");
+  });
+
+  it("checks a deep link once even when selecting the linked space changes the active space", async () => {
+    const lookup = deferred();
+    mocks.getSummaryResult.mockReturnValue(lookup.promise);
+    const router = renderAt({ pathname: "/studio", search: `?projectId=${OTHER_PROJECT_ID}` });
+    await act(async () => root.render(<RouterProvider router={router} />));
+    await act(async () => lookup.resolve(summaryFor(OTHER_PROJECT_ID)));
+    await settle();
+
+    expect(mocks.getSummaryResult).toHaveBeenCalledExactlyOnceWith(OTHER_PROJECT_ID, { signal: expect.any(AbortSignal) });
+    expect(useWorkspaceStore.getState().activeProjectId).toBe(OTHER_PROJECT_ID);
+  });
+
+  it("retries a delayed access failure five seconds after following a link in an open Studio", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const router = renderAt({ pathname: "/studio", search: `?projectId=${PROJECT_ID}` });
+    await act(async () => root.render(<RouterProvider router={router} />));
+    const probe = container.querySelector('[data-testid="route-probe"]');
+    expect(probe?.getAttribute("data-write")).toBe("true");
+
+    const lookup = deferred<typeof NOT_FOUND>();
+    mocks.getSummaryResult.mockClear().mockReturnValueOnce(lookup.promise);
+    const next = `/studio?projectId=${OTHER_PROJECT_ID}`;
+    window.history.replaceState(null, "", next);
+    await act(async () => { await router.navigate(next); });
+    expect(useWorkspaceStore.getState().activeProjectId).toBe(OTHER_PROJECT_ID);
+    expect(probe?.getAttribute("data-pending")).toBe("true");
+    expect(probe?.getAttribute("data-write")).toBe("false");
+    await act(async () => lookup.resolve({ ...NOT_FOUND, notFound: false }));
+    expect(probe?.getAttribute("data-unavailable")).toBe("true");
+    await act(async () => vi.advanceTimersByTimeAsync(4_999));
+    expect(mocks.getSummaryResult).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(mocks.getSummaryResult).toHaveBeenCalledTimes(2);
+    expect(mocks.getSummaryResult).toHaveBeenLastCalledWith(OTHER_PROJECT_ID, { signal: expect.any(AbortSignal) });
+    expect(probe?.getAttribute("data-unavailable")).toBe("false");
+    expect(probe?.getAttribute("data-write")).toBe("true");
+    await act(async () => vi.advanceTimersByTimeAsync(5_000));
+    expect(mocks.getSummaryResult).toHaveBeenCalledTimes(2);
+  });
+
+  it("clears the failed discovery message when New space opens a working space", async () => {
+    useWorkspaceStore.setState({ projects: {}, activeProjectId: "" });
+    mocks.listResult.mockResolvedValue({ status: "error" });
+    const router = renderAt({ pathname: "/studio" });
+    await act(async () => root.render(<RouterProvider router={router} />));
+    const probe = container.querySelector('[data-testid="route-probe"]');
+    expect(probe?.getAttribute("data-discovery-error")).toBe("error");
+
+    await act(async () => {
+      useWorkspaceStore.getState().createProject({ projectId: OTHER_PROJECT_ID, orgId: "org-1" });
+      const next = `/studio?projectId=${OTHER_PROJECT_ID}`;
+      window.history.replaceState(null, "", next);
+      await router.navigate(next);
+    });
+    await settle();
+    expect(probe?.getAttribute("data-discovery-error")).toBe("none");
+    expect(probe?.getAttribute("data-write")).toBe("true");
+    expect(mocks.getSummaryResult).toHaveBeenCalledExactlyOnceWith(OTHER_PROJECT_ID, { signal: expect.any(AbortSignal) });
+  });
+
+  it("stops on a failed fallback lookup after access to the remembered space was lost", async () => {
+    mocks.getSummaryResult.mockResolvedValue(NOT_FOUND);
+    const lookup = deferred<{ status: "error" }>();
+    mocks.listResult.mockReturnValue(lookup.promise);
+    const router = renderAt({ pathname: "/studio" });
+    await act(async () => root.render(<RouterProvider router={router} />));
+    await act(async () => lookup.resolve({ status: "error" }));
+    await settle();
+
+    expect(mocks.listResult).toHaveBeenCalledTimes(1);
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(useWorkspaceStore.getState().activeProjectId).toBe("");
+    expect(windowActiveProjectId()).toBeNull();
+    expect(container.querySelector('[data-testid="route-probe"]')?.getAttribute("data-discovery-error")).toBe("error");
+  });
+
   it("still looks up a space whose URL write another navigation overtook before it rendered", async () => {
-    const lookup = deferredSummary();
+    const lookup = deferred();
     mocks.getSummaryResult.mockImplementationOnce(() => lookup.promise);
     const router = renderAt({ pathname: "/studio" });
     await act(async () => root.render(<RouterProvider router={router} />));
@@ -226,7 +341,7 @@ describe("ProjectAccessProvider inside a real router", () => {
     expect(mocks.getSummaryResult).toHaveBeenCalledTimes(1);
 
     // A support link drops projectId, which starts another lookup.
-    const lookup = deferredSummary();
+    const lookup = deferred();
     mocks.getSummaryResult.mockImplementationOnce(() => lookup.promise);
     await act(async () => {
       await router.navigate("/studio?supportReportId=r1");
@@ -248,7 +363,7 @@ describe("ProjectAccessProvider inside a real router", () => {
   });
 
   it("leaves a navigation away from the studio where it went", async () => {
-    const lookup = deferredSummary();
+    const lookup = deferred();
     mocks.getSummaryResult.mockImplementationOnce(() => lookup.promise);
     const router = renderAt({ pathname: "/studio" });
     await act(async () => root.render(<RouterProvider router={router} />));
@@ -269,7 +384,7 @@ describe("ProjectAccessProvider inside a real router", () => {
   });
 
   it("leaves a newer entry that names another space to that space's own lookup", async () => {
-    const lookup = deferredSummary();
+    const lookup = deferred();
     mocks.getSummaryResult.mockImplementationOnce(() => lookup.promise);
     const router = renderAt({ pathname: "/studio" });
     await act(async () => root.render(<RouterProvider router={router} />));

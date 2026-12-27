@@ -513,6 +513,19 @@ html.marketing-canvas body {
   filter: saturate(1.14) brightness(1.12);
 }
 
+.studio-opening-dots { display: inline-flex; gap: 3px; flex: none; }
+.studio-opening-dots i { border-radius: 50%; width: 5px; height: 5px; background: var(--crew-1); }
+.studio-opening-dots i:nth-child(2) { background: var(--crew-2); animation-delay: 80ms; }
+.studio-opening-dots i:nth-child(3) { background: var(--crew-3); animation-delay: 160ms; }
+.studio-opening-dots i:nth-child(4) { background: var(--crew-4); animation-delay: 240ms; }
+@media (prefers-reduced-motion: no-preference) {
+  /* A single ripple, then leave the page still while people read. */
+  .studio-opening-dots i { animation-name: studio-opening; animation-duration: 480ms; }
+  @keyframes studio-opening {
+    45% { transform: translateY(-3px); }
+  }
+}
+
 /* Keep loading and live-status cues readable without continuous movement. This
    also covers raw refresh icons that use the shared Tailwind animation classes. */
 @media (prefers-reduced-motion: reduce) {

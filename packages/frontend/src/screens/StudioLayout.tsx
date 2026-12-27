@@ -15,6 +15,7 @@ import { isDefaultConversationTitle } from "../conversations/conversationAutoTit
 import { UUID_PATTERN, parseNotificationClickUrl } from "../notifications/notificationContract";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { useDesktopStudioLinks } from "../desktop/useDesktopStudioLinks";
 import { StudioNavigationProvider, useStudioNavigation } from "../navigation/useStudioNavigation";
 import { StudioHistoryControls } from "../navigation/StudioHistoryControls";
 import { StudioPanelScrollContainer, buildStudioPanelScrollIdentity } from "../navigation/StudioPanelScrollContainer";
@@ -145,6 +146,7 @@ import {
 } from "../runtime/desktopSpaceStart";
 import { INSTAFY_CLI_URL } from "../config/externalLinks";
 import { isWorkspaceLoadingChats, resolveMobileOverviewSection, resolveTopbarLocation, resolveWorkspaceEmptyState, useStudioNavigationPosture, type TopbarLocation } from "./studio/useStudioNavigationPosture";
+import { getTabIdForPanel } from "../workspace/workspaceTabFactories";
 import { WorkspaceTabsProvider, useWorkspaceTabs } from "../workspace/WorkspaceTabsProvider";
 import type { WorkspaceGitReviewSource } from "../workspace/gitReviewTypes";
 import { ConversationHistoryTab } from "../workspace/ConversationHistoryTab";
@@ -206,6 +208,7 @@ type GitReviewOpenDetail = {
 
 export function StudioLayout() {
   const { user } = useAuth();
+  useDesktopStudioLinks(user?.id ?? null);
   const location = useLocation();
   const restorePanelDestination = useStudioNavigation();
   return (
@@ -308,18 +311,27 @@ function StudioLayoutInner() {
   const {
     projectInitialized,
     projectAccessPending,
+    projectCapabilitiesResolved,
+    projectAccessUnavailable,
     projectAccessBlocked: projectAccessBlockedFromProject,
-    activeProjectName,
-    activeProjectId,
+    projectDiscoveryError,
+    projectProvisionFailed,
+    activeProjectName: storedProjectName,
+    activeProjectId: storedProjectId,
     canWriteProject,
   } = useProject();
   const { billing: creditBilling, controllerEnabled: creditsControllerEnabled } = useCredits();
   const { runtime, runtimeReady, effectiveRuntimeId, runtimeStatuses, showDesktopRuntimeHelp, localWorkspace, desktopOrigin, runs } =
     useRuntime();
 
+  // A remembered space can still be awaiting verification on an account page.
+  const activeProjectId = projectInitialized ? storedProjectId : "";
+  const activeProjectName = projectInitialized ? storedProjectName : null;
   const controllerProjectMissing =
-    runtime.controllerProjectMissing || projectAccessBlockedFromProject;
+    runtime.controllerProjectMissing || projectAccessBlockedFromProject || Boolean(projectDiscoveryError || projectProvisionFailed);
   const projectReadyForWorkspace = projectInitialized && !projectAccessPending;
+  const canUseCurrentSpace = projectReadyForWorkspace && !controllerProjectMissing &&
+    projectCapabilitiesResolved && !projectAccessUnavailable;
   const { createProject, projectList } = useProjects();
 
   useAutoDesktopSpeechTunnel({
@@ -445,10 +457,16 @@ function StudioLayoutInner() {
     }),
     [canWriteProject, currentUserId, openPanelTab, requestHistoryPush, showDesktopRuntimeHelp, showStatus],
   );
-  const isChatSurfaceVisible =
+  // The URL can already identify an account page before space-owned tabs
+  // hydrate. Keep it mounted through reconciliation, including a denied space.
+  const requestedOverview = resolveSpaceIndependentPanel(location.search);
+  const directPanel = controllerProjectMissing || !projectReadyForWorkspace ||
+    (requestedOverview !== activeWorkspaceTabPanel && peekUrlNavigation() === null)
+    ? requestedOverview : null;
+  const isChatSurfaceVisible = !directPanel && (
     activeWorkspaceTab?.kind === "conversation" ||
     activeWorkspaceTab?.kind === "jobThread" ||
-    (activeWorkspaceTab?.kind === "panel" && activeWorkspaceTab.panel === "chat");
+    (activeWorkspaceTab?.kind === "panel" && activeWorkspaceTab.panel === "chat"));
   // The participants drawer is an overlay opened from the chat roster facepile,
   // so it needs no width gate: it renders over the workspace content when open.
   const participantsDrawerOpen = useParticipantsDrawerOpen();
@@ -728,7 +746,7 @@ function StudioLayoutInner() {
   // While the open space is blocked, or none is open, the title names none.
   // While a prompt waits, here or in another chat, it says so instead.
   useStudioTabTitle(
-    activeProjectId && !controllerProjectMissing ? (activeProjectName ?? "").trim() : "",
+    activeProjectId && projectReadyForWorkspace && !controllerProjectMissing ? (activeProjectName ?? "").trim() : "",
     chatsAwaitingOk.size > 0 || (chatOnScreen !== null && conversationBrowser.attention),
   );
   const viewChatAwaitingOk = useCallback((chat: { conversationId: string; localId: string | null }) => {
@@ -1418,11 +1436,8 @@ function StudioLayoutInner() {
     setLeftDrawer("files");
   }, [isLargeScreen, leftDrawer, requestHistoryPush, setLeftDrawer]);
   const projectAccessBlocked = controllerProjectMissing;
-  // The picker stands in only for a blocked space's own pages. Route
-  // hydration waits for the space the URL names, which a blocked space never
-  // becomes, so a page no space owns opens from the URL itself.
-  const blockedSpaceIndependentPanel = projectAccessBlocked ? resolveSpaceIndependentPanel(location.search) : null;
-  const visiblePanel = blockedSpaceIndependentPanel ?? activePanel;
+  const showSpaceRecovery = !directPanel && Boolean(projectDiscoveryError || (!activeProjectId && projectProvisionFailed));
+  const visiblePanel = directPanel ?? activePanel;
   const sidebarActivePanel =
     leftDrawer === "files"
       ? "code"
@@ -1430,7 +1445,7 @@ function StudioLayoutInner() {
         ? "sourceControl"
         : visiblePanel;
   const shouldShowFilesWorkspace =
-    !projectAccessBlocked &&
+    !directPanel && !projectAccessBlocked &&
     (activeWorkspaceTab?.kind === "file" ||
       (activeWorkspaceTab?.kind === "panel" && activeWorkspaceTab.panel === "code"));
   const shouldRenderFilesExplorerPortal =
@@ -1456,7 +1471,7 @@ function StudioLayoutInner() {
       : topbarLocations[topbarLocation]
     : null;
 
-  const showChatActions = !projectAccessBlocked;
+  const showChatActions = canUseCurrentSpace;
 
   const workspaceTabsElement = null;
   const panelScrollReady = projectReadyForWorkspace &&
@@ -1464,7 +1479,7 @@ function StudioLayoutInner() {
     routedPanel === activeWorkspaceTabPanel;
   const panelScrollIdentity = buildStudioPanelScrollIdentity({
     userId: currentUserId, projectId: activeProjectId,
-    visitKey: getStudioVisitKey(location), panel: activeWorkspaceTabPanel ?? "projects",
+    visitKey: getStudioVisitKey(location), panel: directPanel ?? activeWorkspaceTabPanel ?? "projects",
     section: routedPanel === "settings"
       ? JSON.stringify({ ...resolveSettingsRoute(location.search, settingsTab), organizationId: settingsOrgId })
       : routedPanel === "team" ? navigationScope.orgKey : null,
@@ -1476,12 +1491,13 @@ function StudioLayoutInner() {
   const desktopPaneHeaderTarget = isLargeScreen && !sidebarCollapsed && !globalNavigationContext
     ? desktopDrawerHeaderTarget : null;
 
+  const visibleSettingsTab = directPanel ? resolveSettingsRoute(location.search, settingsTab).tab : settingsTab;
   const renderSpaceIndependentPanel = (panel: StudioPanel, organizationId: string | null) => panel === "home" ? (
-    <HomePanel canResumeConversation={projectReadyForWorkspace && !controllerProjectMissing} inboxItems={homeAttentionInboxItems} refreshInbox={refreshHomeAttentionCount} notifications={notificationCenter} supportReports={bugReportController.supportUnreadReports} supportLoading={bugReportController.supportNotificationsLoading} supportError={bugReportController.supportNotificationsError} refreshSupport={() => bugReportController.refreshSupportNotifications()} onOpenSupport={bugReportController.onOpenBugReportInbox} />
+    <HomePanel canResumeConversation={canUseCurrentSpace && conversationsProjectKey === activeProjectId} inboxItems={homeAttentionInboxItems} refreshInbox={refreshHomeAttentionCount} notifications={notificationCenter} supportReports={bugReportController.supportUnreadReports} supportLoading={bugReportController.supportNotificationsLoading} supportError={bugReportController.supportNotificationsError} refreshSupport={() => bugReportController.refreshSupportNotifications()} onOpenSupport={bugReportController.onOpenBugReportInbox} />
   ) : panel === "team" ? (
     <TeamPanel organizationId={navigationScope.orgKey === "personal" ? null : navigationScope.orgKey} />
   ) : panel === "settings" ? (
-    <SettingsPanel activeTab={settingsTab} organizationId={organizationId} onOrganizationChange={(id) => {
+    <SettingsPanel activeTab={visibleSettingsTab} organizationId={organizationId} onOrganizationChange={(id) => {
       navigateToDestination({ kind: "panel", panel: "settings", settingsTab: "org", settingsOrgId: id,
         settingsCategory: resolveSettingsRoute(window.location.search, "org").category });
     }} />
@@ -1489,16 +1505,19 @@ function StudioLayoutInner() {
 
   let workspaceContent: ReactNode;
   let workspaceContentIsLazy = false;
-  if (blockedSpaceIndependentPanel) {
-    workspaceContentIsLazy = blockedSpaceIndependentPanel !== "home";
+  if (directPanel) {
+    workspaceContentIsLazy = directPanel !== "home";
     const routedSettingsOrgId = routeParams.get("settingsOrgId")?.trim() ?? "";
     workspaceContent = (
       <div className="flex h-full flex-col overflow-hidden">
-        <div className="flex-1 overflow-y-auto" data-testid="studio-panel-scroll">
-          {renderSpaceIndependentPanel(blockedSpaceIndependentPanel, isUUID(routedSettingsOrgId) ? routedSettingsOrgId : null)}
-        </div>
+        <StudioPanelScrollContainer identity={panelScrollIdentity} ready={panelScrollReady} className="flex-1 overflow-y-auto" data-testid="studio-panel-scroll">
+          {renderSpaceIndependentPanel(directPanel, isUUID(routedSettingsOrgId) ? routedSettingsOrgId : null)}
+        </StudioPanelScrollContainer>
       </div>
     );
+  } else if (showSpaceRecovery) {
+    // The picker would start a second discovery loop and show a second Retry.
+    workspaceContent = <ProjectAccessRecoveryBanner onNewSpace={() => handleNewProject()} />;
   } else if (projectAccessBlocked) {
     const scroller = (
       <div className="flex-1 overflow-y-auto">
@@ -1631,7 +1650,7 @@ function StudioLayoutInner() {
       );
     }
   }
-  workspaceContent = <StudioDraftPanel value={blockedSpaceIndependentPanel ?? activeWorkspaceTabPanel ?? "chat"}>{workspaceContent}</StudioDraftPanel>;
+  workspaceContent = <StudioDraftPanel value={directPanel ?? activeWorkspaceTabPanel ?? "chat"}>{workspaceContent}</StudioDraftPanel>;
   const mobileOverviewDock = showMobileBottomDock && mobileOverviewSection ? (
     <MobileBottomDock
       activeSlot={mobileOverviewSection}
@@ -1663,11 +1682,11 @@ function StudioLayoutInner() {
       <StudioPanelPerformance
         projectId={activeProjectId}
         organizationId={activeProjectSummary?.orgId ?? null}
-        enabled={!activeProjectId || conversationsProjectKey === activeProjectId}
-        loading={!projectReadyForWorkspace || !workspaceContent || (!activeWorkspaceTab && !projectAccessBlocked)}
-        error={projectReadyForWorkspace && projectAccessBlocked && !blockedSpaceIndependentPanel}
+        enabled={Boolean(directPanel) || !activeProjectId || conversationsProjectKey === activeProjectId}
+        loading={!directPanel && (!projectReadyForWorkspace || !workspaceContent || (!activeWorkspaceTab && !projectAccessBlocked))}
+        error={projectReadyForWorkspace && projectAccessBlocked && !directPanel}
         deferred={workspaceContentIsLazy}
-        requestedPanel={blockedSpaceIndependentPanel ?? (projectAccessBlocked ? "projects" : activePanel)}
+        requestedPanel={directPanel ?? (projectAccessBlocked ? "projects" : activePanel)}
       >
         {workspaceContent}
       </StudioPanelPerformance>
@@ -1683,9 +1702,9 @@ function StudioLayoutInner() {
   ) : (
     <div className="studio-content-surface flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-slate-700 dark:text-slate-200">
       {workspaceTabsElement}
-      {conversationWorkspace ? <ConversationWorkspaceViews /> : null}
+      {conversationWorkspace && !directPanel ? <ConversationWorkspaceViews /> : null}
       <div className="flex-1 overflow-hidden">
-        <div key={activeWorkspaceTab?.id ?? "empty"} className="h-full" id={activeWorkspaceTab?.workspaceOwner ? "conversation-workspace-resource" : undefined} role={activeWorkspaceTab?.workspaceOwner ? "tabpanel" : undefined} aria-label={activeWorkspaceTab?.workspaceOwner ? activeWorkspaceTab.title : undefined}>
+        <div key={directPanel ? getTabIdForPanel(directPanel) : activeWorkspaceTab?.id ?? "empty"} className="h-full" id={activeWorkspaceTab?.workspaceOwner ? "conversation-workspace-resource" : undefined} role={activeWorkspaceTab?.workspaceOwner ? "tabpanel" : undefined} aria-label={activeWorkspaceTab?.workspaceOwner ? activeWorkspaceTab.title : undefined}>
           {workspaceContent}
         </div>
       </div>
@@ -1755,7 +1774,6 @@ function StudioLayoutInner() {
     else handleOpenHome();
   });
   const compactMobileSettingsHeader = conversationWorkspace && visiblePanel === "settings";
-  const visibleSettingsTab = blockedSpaceIndependentPanel ? resolveSettingsRoute(location.search, settingsTab).tab : settingsTab;
   const mobileSettingsTitle = visibleSettingsTab === "profile" ? "Your settings" : visibleSettingsTab === "project" ? "Space settings"
     : navigationScope.orgKey === "personal" ? "Personal settings" : "Team settings";
   const mobilePageTitle = topbarLocationOverride?.title ?? (compactMobileSettingsHeader ? mobileSettingsTitle : navigationScope.page === "workspace"
@@ -1993,7 +2011,7 @@ function StudioLayoutInner() {
               <MobileStudioHistoryControls history={mobileHistory} />
               <h1 className="min-w-0 flex-1 truncate text-sm font-semibold text-slate-700 dark:text-slate-200">{mobilePageTitle}</h1>
             </div> : null}
-            {!showMobileLeftDrawerOverlay && !(!isLargeScreen && shouldShowFilesWorkspace && filesMobileView === "tree") ? <ProjectAccessRecoveryBanner>
+            {!showSpaceRecovery && !showMobileLeftDrawerOverlay && !(!isLargeScreen && shouldShowFilesWorkspace && filesMobileView === "tree") ? <ProjectAccessRecoveryBanner>
               {(!homeOverview && !accountOverview) || leftDrawer === "files" || leftDrawer === "sourceControl" ? <WorkspaceAvailabilityBanner /> : null}
             </ProjectAccessRecoveryBanner> : null}
             {/* relative: the participants drawer overlays the right edge of the

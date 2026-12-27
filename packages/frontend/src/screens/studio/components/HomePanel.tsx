@@ -12,6 +12,7 @@ import { Button, IconButton } from "../../../components/Button";
 import { FeedRow } from "../../../components/FeedRow";
 import { Heading } from "../../../components/Heading";
 import { usePageTitleInNavigation } from "../../../components/PageTitleContext";
+import { DelayedOpeningStatus } from "../../../components/OpeningStatus";
 import { Spinner } from "../../../components/Spinner";
 import { Text } from "../../../components/Text";
 import { useConversations } from "../../../conversations/ConversationsProvider";
@@ -241,18 +242,23 @@ interface HomePanelProps {
   refreshInbox?: (options?: { force?: boolean }) => Promise<NotificationInboxItem[]>;
 }
 
+const noConversations: ReturnType<typeof useConversations>["conversations"] = [];
+
 export function HomePanel({ canResumeConversation = true, inboxItems: sharedInboxItems = [], refreshInbox, notifications, supportReports, supportLoading = false, supportError, refreshSupport, onOpenSupport }: HomePanelProps = {}) {
   const titleInNavigation = usePageTitleInNavigation();
-  const { projectList, activeProjectId } = useProjects();
+  const { projectList, activeProjectId: storedProjectId } = useProjects();
   const {
-    conversations,
+    conversations: storedConversations,
     activeConversationId,
     projectKey: conversationsProjectKey,
     createConversation,
     markConversationRead,
     setConversationControllerId,
   } = useConversations();
-  const runs = useOptionalRuntimeState()?.runs;
+  const activeProjectId = canResumeConversation ? storedProjectId : null;
+  const conversations = canResumeConversation ? storedConversations : noConversations;
+  const runtime = useOptionalRuntimeState();
+  const runs = canResumeConversation ? runtime?.runs : undefined;
   const { showStatus } = useStatus();
   const { conversationWorkspace, openConversationTab, requestUrlPush } = useWorkspaceTabs();
   const { userEmail, onStartNewProject, onStartNewConversation, onOpenOrgSettings } = useWorkspaceControls();
@@ -781,7 +787,7 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
               Replies, runs and changes from every space you belong to show up here.
             </Text>
             <div className="flex flex-wrap gap-2">
-              <Button variant="primary" size="sm" radius="xl" className="gap-2" onPress={startChat} data-testid="home-start-first-chat">
+              <Button variant="primary" size="sm" radius="xl" className="gap-2" onPress={startChat} isDisabled={!canResumeConversation} data-testid="home-start-first-chat">
                 <ChatLines className="h-4 w-4" aria-hidden="true" />
                 Start a chat
               </Button>
@@ -871,7 +877,7 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
             ) : null}
 
             {activityListedAbove ? null : <section data-testid="home-recent-section">
-              <LaneHeader label="Recent activity" action={feedLoading ? <span role="status" aria-label="Loading activity"><Spinner size="xs" /></span> : null} />
+              <LaneHeader label="Recent activity" action={feedLoading ? <DelayedOpeningStatus>Loading activity…</DelayedOpeningStatus> : null} />
               {activityEvents.length === 0 && !feedLoading && !feedError ? (
                 <Text as="p" variant="body" tone="muted" className={`py-2 ${LANE_INSET_CLASS}`} data-testid="home-recent-empty">
                   {moreHistory ? "No recent activity in the loaded history." : "Quiet so far."}

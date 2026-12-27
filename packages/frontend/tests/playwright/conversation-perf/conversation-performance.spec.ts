@@ -46,7 +46,11 @@ test("cold stalled reads cancel when switching away and recover through explicit
   const controller = await installConversationFixture(page);
   controller.mode = "stalled";
   await page.getByTestId("tab-2").click();
-  await expect(page.getByTestId("loading")).toBeVisible();
+  const loading = page.getByTestId("chat-message-scroll").getByTestId("loading");
+  await expect(loading.locator(".studio-chat-placeholder")).toBeVisible();
+  await expect(page.getByTestId("chat-message-row")).toHaveCount(0);
+  await expect(loading.getByRole("status")).toHaveText("Opening chat…");
+  await expect(loading.getByRole("status")).toBeVisible();
   const failures: string[] = [];
   page.on("requestfailed", (request) => { if (request.url().includes("/messages?")) failures.push(request.failure()?.errorText ?? "failed"); });
   await navigate(page, "tab", 1);

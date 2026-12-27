@@ -429,17 +429,20 @@ The motion must disappear under `prefers-reduced-motion: reduce`, and compact
 chat layouts show the same animated avatar, tile included, beside the
 thinking status because the avatar gutter is intentionally hidden on phones.
 
-Full-screen route and authentication loading may reuse the canonical swimming
+Public route and authentication handoffs lasting at least 300 ms may reuse the canonical swimming
 cycle while the requested route or session restoration is pending. Show a single
 decorative Octo above the polite status text “Getting things ready…” without a
 wordmark. Reduced motion keeps this mark still, and the loading screen disappears
 when the destination or login form is ready. This exception does not animate login
 form logos, header logos, or runtime-waiting states.
 
-Initial Studio space resolution uses this same surface. After the workspace is visible, keep
-loading indicators local to their content instead of replacing the full screen. Local spinners,
-pulsing activity indicators, and status-text shimmer stop under reduced-motion preferences;
-their static label or icon remains visible. Loading text must remain legible in both themes.
+Studio opens on its own canvas with a static Octo in the wide rail, a generic destination
+label and quiet shapes where conversation content will appear. Use the same frame throughout
+session restoration, code loading and initial space resolution. After 300 ms, show one polite
+status with four small dots in crew order. Let the dots rise once in sequence and then rest.
+Keep subsequent loading indicators beside the affected content. Never hold back ready content
+to finish an animation. Under reduced motion the dots, spinners and activity cues stay still.
+Status text must remain legible in both themes.
 
 Cub is the landing hero's pen-drawn octopus, an illustration tier like the
 glossy tentacle artwork it replaces: he is not the logo, he never stands in for
