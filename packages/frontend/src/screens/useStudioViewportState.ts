@@ -51,7 +51,7 @@ export function useStudioViewportState({
   trackKeyboard,
   trackPreviewKeyboard = trackKeyboard,
 }: { trackKeyboard: boolean; trackPreviewKeyboard?: boolean }) {
-  const [state, setState] = useState<{ viewportHeightPx: number | null; keyboardOpen: boolean; previewKeyboardOpen: boolean }>({
+  const [state, setState] = useState<{ viewportHeightPx: number | null; rotating?: boolean; keyboardOpen: boolean; previewKeyboardOpen: boolean }>({
     viewportHeightPx: null, keyboardOpen: false, previewKeyboardOpen: false,
   });
 
@@ -62,6 +62,9 @@ export function useStudioViewportState({
     const closedHeights = new Map<string, number>();
     const awaitingRestoration = new Set<string>();
     const viewport = window.visualViewport;
+    const keyboardViewports = new Map<number, number>();
+    let turnFromWidth: number | null = null;
+    let hidePending = false;
     let keyboard: NativeKeyboard | null = null;
     let leadTimer: ReturnType<typeof setTimeout> | null = null;
     let dismissed: { frame: Element; width: number; height: number } | null = null;
@@ -160,15 +163,28 @@ export function useStudioViewportState({
           if (!focused && height + offsetTop >= closedHeight - 1) awaitingRestoration.delete(key);
         }
       }
+      // WebKit can lay out the portrait page while UIKit still clips it to landscape.
+      let rotating = followsAnnouncedKeyboard && !keyboard &&
+        window.screen.orientation?.type.startsWith("landscape") && innerHeight > innerWidth;
+      let open = keyboardOpen;
+      if (turnFromWidth !== null && innerWidth !== turnFromWidth && hasFocusedTextEditor()) {
+        rotating = true;
+        // iOS can report just 13px or the full screen before it reannounces
+        // the keyboard. Use the last open size or share the screen on first turn.
+        if (!keyboard) {
+          height = keyboardViewports.get(innerWidth) ?? turnFromWidth / 2;
+          open = true;
+        }
+      }
       // Let 100dvh follow a desktop resize in the same frame. A pixel override
       // would leave the composer at the old bottom until React commits. For a
       // focused touch preview, commit height and compact chrome together so
       // an IME resize cannot briefly squash the frame and scroll its form.
       const measured = resolveStudioViewportHeightPx(height);
       const viewportHeightPx = !trackKeyboard && !previewFocused && measured === window.innerHeight ? null : measured;
-      setState(previous => previous.viewportHeightPx === viewportHeightPx && previous.keyboardOpen === keyboardOpen &&
-        previous.previewKeyboardOpen === previewKeyboardOpen
-        ? previous : { viewportHeightPx, keyboardOpen, previewKeyboardOpen });
+      setState(previous => previous.rotating === rotating && previous.viewportHeightPx === viewportHeightPx &&
+        previous.keyboardOpen === open && previous.previewKeyboardOpen === previewKeyboardOpen
+        ? previous : { viewportHeightPx, rotating, keyboardOpen: open, previewKeyboardOpen });
     };
     const schedule = () => {
       if (frameId !== null) return;
@@ -178,26 +194,44 @@ export function useStudioViewportState({
     const announce = (next: NativeKeyboard | null) => {
       keyboard = next;
       if (leadTimer !== null) clearTimeout(leadTimer);
-      leadTimer = next && setTimeout(() => {
+      leadTimer = next || turnFromWidth !== null ? setTimeout(() => {
+        turnFromWidth = null;
         leadTimer = null;
         // An open keyboard still needs its original height for dismissal.
         if (keyboard && "closingAtHeight" in keyboard) keyboard = null;
         schedule();
-      }, NATIVE_KEYBOARD_LEAD_MS);
+      }, NATIVE_KEYBOARD_LEAD_MS) : null;
       // WebKit can hold animation frames while the keyboard moves.
       if (frameId !== null && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(frameId);
       applyViewport();
     };
     const onKeyboardWillShow = (event: Event) => {
       const height = Number((event as Event & { keyboardHeight?: unknown }).keyboardHeight);
+      if (!Number.isFinite(height) || height <= 0) {
+        turnFromWidth = null;
+        return announce(null);
+      }
       const key = viewportKey();
       // If the opening event was missed, the web view is already shrunk.
       if (keyboardOpen && keyboard?.key !== key) return;
       // Preserve the first height across keyboard changes and interrupted hides.
       const fullHeight = keyboard?.key === key ? keyboard.fullHeight : window.innerHeight;
-      announce(Number.isFinite(height) && height > 0 ? { key, fullHeight, keyboardHeight: height } : null);
+      announce({ key, fullHeight, keyboardHeight: height });
+    };
+    const onKeyboardSettled = (event: Event) => {
+      // Capacitor queues will-hide. During rotation did-hide arrives first.
+      if (event.type === "keyboardDidHide" && !hidePending && keyboard &&
+          "keyboardHeight" in keyboard && window.innerHeight < keyboard.fullHeight - 1) {
+        keyboardViewports.set(window.innerWidth, window.innerHeight);
+        turnFromWidth = window.innerWidth;
+        announce(null);
+      } else {
+        turnFromWidth = null;
+      }
+      hidePending = false;
     };
     const onKeyboardWillHide = () => {
+      hidePending = true;
       const key = viewportKey();
       announce(keyboard?.key === key && window.innerHeight < keyboard.fullHeight - 1
         ? { key, fullHeight: keyboard.fullHeight, closingAtHeight: window.innerHeight }
@@ -217,6 +251,8 @@ export function useStudioViewportState({
     if (followsAnnouncedKeyboard) {
       window.addEventListener("keyboardWillShow", onKeyboardWillShow);
       window.addEventListener("keyboardWillHide", onKeyboardWillHide);
+      window.addEventListener("keyboardDidHide", onKeyboardSettled);
+      window.addEventListener("keyboardDidShow", onKeyboardSettled);
     }
     return () => {
       window.removeEventListener("resize", schedule);
@@ -229,12 +265,15 @@ export function useStudioViewportState({
       viewport?.removeEventListener("scroll", schedule);
       window.removeEventListener("keyboardWillShow", onKeyboardWillShow);
       window.removeEventListener("keyboardWillHide", onKeyboardWillHide);
+      window.removeEventListener("keyboardDidHide", onKeyboardSettled);
+      window.removeEventListener("keyboardDidShow", onKeyboardSettled);
       if (leadTimer !== null) clearTimeout(leadTimer);
       if (frameId !== null && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(frameId);
     };
   }, [trackKeyboard, trackPreviewKeyboard]);
 
   return {
+    rotating: state.rotating || undefined,
     viewportHeightPx: state.viewportHeightPx,
     keyboardOpen: trackKeyboard && state.keyboardOpen,
     previewKeyboardOpen: (trackPreviewKeyboard && state.previewKeyboardOpen) || undefined,

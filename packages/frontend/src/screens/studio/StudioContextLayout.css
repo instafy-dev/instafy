@@ -7,6 +7,18 @@
   --studio-working-surface: white;
 }
 .dark .studio-context-layout { --studio-working-surface: var(--color-studio-dark-panel); }
+
+/* Match the opening window in portrait. Contract early in landscape so a
+   late WebKit resize still clears the moving keyboard. */
+.studio-context-layout[data-rotating] {
+  transition: height 230ms ease-in-out, min-height 230ms ease-in-out;
+}
+@media (orientation: landscape) {
+  .studio-context-layout[data-rotating] {
+    transition-duration: 150ms;
+    transition-timing-function: ease-out;
+  }
+}
 /* Page content, docked panes and search share the same flat working surface.
    The surrounding shell owns the outline; pages do not add another frame. */
 .studio-content-surface,

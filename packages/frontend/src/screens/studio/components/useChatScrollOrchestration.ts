@@ -970,10 +970,10 @@ export function useChatScrollController({
         startHistoryScrollAnchor(node, snapshot.anchor);
         applyHistoryScrollAnchor(true);
       }
-      // Pin before paint both when a reply grows and when a keyboard
-      // shrinks the viewport under an otherwise unchanged transcript.
+      // Pin before paint in either direction. On rotation WebKit can leave
+      // scrollTop beyond the new bottom for a frame after text reflows.
       if (node && shouldAutoScrollRef.current && hasNotScrolledUpFromPin(node, pinnedScrollTopRef.current) &&
-          (node.scrollHeight > lastScrollHeightRef.current || node.scrollHeight - node.clientHeight - node.scrollTop >= 1)) {
+          (node.scrollHeight > lastScrollHeightRef.current || Math.abs(node.scrollHeight - node.clientHeight - node.scrollTop) >= 1)) {
         if (frameId !== null) window.cancelAnimationFrame(frameId);
         syncBottomState();
       } else {
