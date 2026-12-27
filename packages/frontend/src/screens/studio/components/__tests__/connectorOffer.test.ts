@@ -12,6 +12,7 @@ describe("Connect suggestions on an ordinary draft", () => {
     "Can you furnish the room I scanned?",
     "I scanned my living room. Show me how this table would fit.",
     "Show me this Gaussian PLY",
+    "Give me a guided tour of `uploads/exhibit.SPLAT`",
   ])("recognises a specific request, %s", text => {
     expect(suggestedConnector(text)?.skillName).toBe("instafy-spatial");
   });
@@ -24,6 +25,7 @@ describe("Connect suggestions on an ordinary draft", () => {
     "Make me a 3D table", "What is my layout?", "Order some furniture", "A plywood stool",
     "Draw a room scanner", "Show me a table.glb", "Read my notes",
     "Open my room scan in augmented reality", "/goal open my room scan", "@octo my room scan",
+    "Start a guided tour", "Design an exhibit", "Rename file.splat.bak",
     "Rename file.spz.bak", "Read https://example.com/room.spz",
   ])("ignores weak, conflicting or directed prompts, %s", text => {
     expect(suggestedConnector(text)).toBeNull();

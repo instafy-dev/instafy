@@ -7,7 +7,8 @@ touches them, and publishing a turn never includes them.
 ## Adding a file to a space from chat
 
 In a writable hosted space, choose **+ → Add file to space** for a document, dataset,
-media file or 3D asset up to 20 MiB. Check the name and size before pressing **Save to space**.
+media file or 3D asset up to 20 MiB. This includes Gaussian scans in `.spz`, `.ply` and
+`.splat` files. Check the name and size before pressing **Save to space**.
 Everyone with access to the space can see that file and its history, even from a private chat.
 The picker saves a new path in `uploads/` and adds the path to the current draft. The
 message waits for Send. Clearing the draft leaves the saved file in the space.

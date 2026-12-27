@@ -269,6 +269,8 @@ describe("filterConnectors", () => {
   it("finds the 3D plugins by what people want to do", () => {
     expect(ids(filterConnectors("augmented reality"))).toEqual(["instafy-ar"]);
     expect(ids(filterConnectors("room scan"))).toEqual(["instafy-spatial"]);
+    expect(ids(filterConnectors("spark"))).toEqual(["instafy-spatial"]);
+    expect(ids(filterConnectors("exhibit"))).toEqual(["instafy-spatial"]);
   });
 
   it("matches a category label such as Code", () => {
