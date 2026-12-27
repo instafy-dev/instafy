@@ -11,7 +11,7 @@ type CommonOptions = {
   json?: boolean;
 };
 
-type Evidence = { conversationId: string; messageId?: string };
+type Evidence = { conversationId: string; messageId?: string; projectId?: string };
 type Proposal = { key: string; title: string; reason: string; prompt: string; message?: string; evidence: Evidence[] };
 type Recommendation = Proposal & {
   id: string;
@@ -124,9 +124,13 @@ async function readProposal(file: string): Promise<Proposal> {
     prompt: text(input.prompt, "Recommendation prompt", 4000),
     ...(input.message === undefined ? {} : { message: text(input.message, "Recommendation message", 4000) }),
     evidence: input.evidence.map((value) => {
-      const entry = object(value, ["conversationId", "messageId"], "Evidence");
+      const entry = object(value, ["conversationId", "messageId", "projectId"], "Evidence");
+      if (entry.projectId !== undefined && entry.messageId !== undefined) {
+        throw new Error("Connected chat evidence requires projectId and conversationId only.");
+      }
       return {
         conversationId: uuid(entry.conversationId, "Evidence conversationId"),
+        ...(entry.projectId === undefined ? {} : { projectId: uuid(entry.projectId, "Evidence projectId") }),
         ...(entry.messageId === undefined ? {} : { messageId: uuid(entry.messageId, "Evidence messageId") }),
       };
     }),

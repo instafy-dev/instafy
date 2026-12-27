@@ -68,6 +68,7 @@ import {
   agentsList,
 } from "./agents.js";
 import { chatPrompt } from "./chat.js";
+import { connectionsBriefing } from "./connections.js";
 import { recommendationsCurrent, recommendationsDismiss, recommendationsList, recommendationsRemind, recommendationsSubmit } from "./recommendations.js";
 import { grepConversationMessages, showConversationContext } from "./conversation-grep.js";
 import {
@@ -887,6 +888,28 @@ providersProbeCommand
       process.exit(1);
     }
   });
+
+const connectionsCommand = program
+  .command("connections")
+  .description("Read recent activity from connected spaces");
+failWithGroupHelp(connectionsCommand);
+
+const briefingCommand = connectionsCommand.command("briefing")
+  .description("List recent shared chats from spaces connected to this space")
+  .option("--json", "Include chat IDs and short message excerpts as JSON");
+addSpaceOption(briefingCommand, "Source space UUID (defaults to .instafy/space.json or SPACE_ID)");
+addServerUrlOptions(briefingCommand);
+addAccessTokenOptions(briefingCommand, "Instafy access token");
+briefingCommand.action(async (opts) => {
+  try {
+    await connectionsBriefing({
+      space: resolveSpaceIdOption(opts), controllerUrl: opts.serverUrl, accessToken: opts.accessToken, json: opts.json,
+    });
+  } catch (error) {
+    console.error(kleur.red(String(error)));
+    process.exit(1);
+  }
+});
 
 const recommendationsCommand = program
   .command("recommendations")

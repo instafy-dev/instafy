@@ -106,6 +106,7 @@ const SPACE_COMMANDS: Array<{ args: string[]; code: number }> = [
   { args: ["agents", "context", "list"], code: 1 },
   { args: ["diagnostics", "runtime-events"], code: 1 },
   { args: ["recommendations", "list"], code: 1 },
+  { args: ["connections", "briefing"], code: 1 },
 ];
 
 describe("a space id cannot move a request to another route", () => {

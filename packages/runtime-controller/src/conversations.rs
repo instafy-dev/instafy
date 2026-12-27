@@ -238,6 +238,27 @@ pub(crate) struct ConversationRecord {
     pub(crate) updated_at: DateTime<Utc>,
 }
 
+impl ConversationRecord {
+    pub(crate) fn is_active_for(&self, user_id: Uuid) -> bool {
+        let key = format!("instafy_conversation_lifecycle_v1_{user_id}");
+        let lifecycle = self
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get(&key));
+        let status = lifecycle.and_then(|value| {
+            value
+                .as_str()
+                .or_else(|| value.get("status").and_then(|value| value.as_str()))
+        });
+        !matches!(
+            status
+                .map(|value| value.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("archived" | "hidden" | "deleted")
+        )
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ConversationMessageRow {
     pub(crate) id: Uuid,

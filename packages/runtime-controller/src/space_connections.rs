@@ -1,0 +1,571 @@
+//! Directional, owner-approved reads of shared chat excerpts. There is no
+//! transitive access, project credential or change to normal chat permissions.
+use axum::{
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    routing::{delete, get},
+    Json, Router,
+};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use tokio_postgres::Transaction;
+use uuid::Uuid;
+
+use crate::{
+    active_job_auth::{
+        authorize_active_job_if_scoped, ActiveJobAuthorization, ActiveJobProjectAccess,
+    },
+    agent::before_speaking::NOT_HELD_BACK_SQL,
+    auth::{authenticate_request, require_user_session},
+    bad_request,
+    conversations::SHOWN_CONTENT_SQL,
+    database_unavailable, forbidden,
+    message_search::LIFECYCLE_WHITESPACE,
+    not_found, ApiError, AppState,
+};
+
+type Error = (StatusCode, Json<ApiError>);
+type Response<T> = Result<Json<T>, Error>;
+
+pub(crate) fn router() -> Router<AppState> {
+    Router::new()
+        .route("/projects/:project_id/connections", get(list).post(grant))
+        .route("/projects/:project_id/connections/briefing", get(briefing))
+        .route(
+            "/projects/:project_id/connections/:connection_id",
+            delete(revoke),
+        )
+        .route(
+            "/projects/:project_id/connections/:target_project_id/chats/:conversation_id",
+            get(check_link),
+        )
+        .layer(axum::middleware::map_response(
+            |mut response: axum::response::Response| async move {
+                response.headers_mut().insert(
+                    axum::http::header::CACHE_CONTROL,
+                    axum::http::HeaderValue::from_static("no-store"),
+                );
+                response
+            },
+        ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Grant {
+    target_project_id: Uuid,
+    #[serde(default)]
+    include_reviews: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Connection {
+    id: Uuid,
+    target_project_id: Uuid,
+    target_name: String,
+    include_reviews: bool,
+}
+
+#[derive(Serialize)]
+struct Connections {
+    connections: Vec<Connection>,
+}
+
+#[derive(Serialize)]
+struct Revoked {
+    revoked: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Link {
+    project_id: Uuid,
+    conversation_id: Uuid,
+}
+
+fn storage(error: impl std::fmt::Display) -> Error {
+    database_unavailable("Space connections", error)
+}
+
+fn unavailable() -> Error {
+    not_found("Connected chat unavailable")
+}
+
+// Lock both ends through the read or grant so a concurrent transfer cannot
+// change either audience. Membership, even team ownership, is insufficient.
+const OWNED: &str = "p.owner_user_id = $1 and p.project_type = 'customer'
+    and p.status = 'active' and (p.expires_at is null or p.expires_at > clock_timestamp())";
+const NAME: &str = "coalesce(nullif(left(btrim(p.name), 160), ''), 'Untitled space')";
+
+pub(crate) async fn owned_project(
+    tx: &Transaction<'_>,
+    owner: Uuid,
+    id: Uuid,
+) -> Result<String, Error> {
+    let row = tx
+        .query_opt(
+            &format!("select {NAME} from projects p where p.id = $2 and {OWNED} for share"),
+            &[&owner, &id],
+        )
+        .await
+        .map_err(storage)?
+        .ok_or_else(|| forbidden("Only your own active spaces can be connected"))?;
+    Ok(row.get(0))
+}
+
+const MAX_SPACES: usize = 8;
+
+// The source is checked independently. Only the interactive owner gets
+// management IDs. A review's result omits even the names of other grants.
+async fn current(
+    tx: &Transaction<'_>,
+    owner: Uuid,
+    source: Uuid,
+    review: bool,
+) -> Result<Vec<Connection>, Error> {
+    let rows = tx
+        .query(
+            &format!(
+                "select g.id, g.target_project_id, {NAME}, g.include_reviews
+                 from space_connections g join projects p on p.id = g.target_project_id
+                 where g.owner_user_id = $1 and g.source_project_id = $2 and {OWNED}
+                   and g.revoked_at is null and (not $3::boolean or g.include_reviews)
+                 order by g.created_at, g.id limit {MAX_SPACES} for share of p,g"
+            ),
+            &[&owner, &source, &review],
+        )
+        .await
+        .map_err(storage)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| Connection {
+            id: row.get(0),
+            target_project_id: row.get(1),
+            target_name: row.get(2),
+            include_reviews: row.get(3),
+        })
+        .collect())
+}
+
+async fn list(
+    State(state): State<AppState>,
+    Path(source): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response<Connections> {
+    let owner = require_user_session(&authenticate_request(&state.config, &headers).await?)?;
+    let mut db = state.pool.get().await.map_err(storage)?;
+    let tx = db.transaction().await.map_err(storage)?;
+    owned_project(&tx, owner, source).await?;
+    let connections = current(&tx, owner, source, false).await?;
+    tx.commit().await.map_err(storage)?;
+    Ok(Json(Connections { connections }))
+}
+
+async fn grant(
+    State(state): State<AppState>,
+    Path(source): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<Grant>,
+) -> Response<Connection> {
+    let owner = require_user_session(&authenticate_request(&state.config, &headers).await?)?;
+    let target = body.target_project_id;
+    if source == target {
+        return Err(bad_request("Choose a different space to connect"));
+    }
+    let mut db = state.pool.get().await.map_err(storage)?;
+    let tx = db.transaction().await.map_err(storage)?;
+    owned_project(&tx, owner, source).await?;
+    let target_name = owned_project(&tx, owner, target).await?;
+    // Serialize the count and insertion across simultaneous requests from
+    // different clients. Retrying never changes a grant's review permission.
+    tx.query_one(
+        "select pg_advisory_xact_lock(hashtextextended('space-connections:' || $1::uuid::text,0))",
+        &[&source],
+    )
+    .await
+    .map_err(storage)?;
+    let connections = current(&tx, owner, source, false).await?;
+    let full = connections.len() >= MAX_SPACES;
+    if let Some(existing) = connections
+        .into_iter()
+        .find(|c| c.target_project_id == target)
+    {
+        if existing.include_reviews != body.include_reviews {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(ApiError::new(
+                    "Disconnect the space before changing review access",
+                )),
+            ));
+        }
+        tx.commit().await.map_err(storage)?;
+        return Ok(Json(existing));
+    }
+    if full {
+        return Err(bad_request(format!("Connect up to {MAX_SPACES} spaces")));
+    }
+    let id = tx
+        .query_one(
+            "insert into space_connections(owner_user_id,source_project_id,target_project_id,include_reviews)
+             values($1,$2,$3,$4) returning id",
+            &[&owner,&source,&target,&body.include_reviews],
+        )
+        .await
+        .map_err(storage)?
+        .get(0);
+    tx.commit().await.map_err(storage)?;
+    Ok(Json(Connection {
+        id,
+        target_project_id: target,
+        target_name,
+        include_reviews: body.include_reviews,
+    }))
+}
+
+async fn revoke(
+    State(state): State<AppState>,
+    Path((source, id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Response<Revoked> {
+    let owner = require_user_session(&authenticate_request(&state.config, &headers).await?)?;
+    // Keep withdrawal possible even if a space has expired. A stale button
+    // cannot affect a later grant between the same two spaces.
+    let db = state.pool.get().await.map_err(storage)?;
+    let count = db
+        .execute(
+            "update space_connections set revoked_at = clock_timestamp()
+             where owner_user_id = $1 and source_project_id = $2 and id = $3 and revoked_at is null",
+            &[&owner, &source, &id],
+        )
+        .await
+        .map_err(storage)?;
+    Ok(Json(Revoked {
+        revoked: count == 1,
+    }))
+}
+
+// $1 is always the viewer. Keep the two historical lifecycle formats and
+// Studio's whitespace semantics in sync with personal recent chats.
+const VISIBLE_ROOT: &str =
+    "c.parent_conversation_id is null and coalesce(c.root_conversation_id,c.id) = c.id
+    and lower(btrim(coalesce(
+        c.metadata -> ('instafy_conversation_lifecycle_v1_' || $1::uuid::text) ->> 'status',
+        c.metadata ->> ('instafy_conversation_lifecycle_v1_' || $1::uuid::text), ''), $2::text))
+        not in ('archived','deleted','hidden')";
+const SHARED_CHAT: &str =
+    "c.visibility = 'public' and c.thread_kind is null and c.internal_purpose is null";
+
+async fn check_link(
+    State(state): State<AppState>,
+    Path((source, target, chat)): Path<(Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Response<Link> {
+    let owner = require_user_session(&authenticate_request(&state.config, &headers).await?)?;
+    let mut db = state.pool.get().await.map_err(storage)?;
+    let tx = db.transaction().await.map_err(storage)?;
+    check_chat(&tx, owner, source, target, chat, false).await?;
+    tx.commit().await.map_err(storage)?;
+    Ok(Json(Link {
+        project_id: target,
+        conversation_id: chat,
+    }))
+}
+
+// Check again when a review is submitted, listed or due for a reminder.
+// A past briefing or a link copied from a chat never grants access.
+pub(crate) async fn validate_source(
+    tx: &Transaction<'_>,
+    owner: Uuid,
+    source_project_id: Uuid,
+    target_project_id: Uuid,
+    conversation_id: Uuid,
+) -> Result<(), Error> {
+    check_chat(
+        tx,
+        owner,
+        source_project_id,
+        target_project_id,
+        conversation_id,
+        true,
+    )
+    .await
+}
+
+async fn check_chat(
+    tx: &Transaction<'_>,
+    owner: Uuid,
+    source: Uuid,
+    target: Uuid,
+    chat: Uuid,
+    review: bool,
+) -> Result<(), Error> {
+    owned_project(tx, owner, source).await?;
+    tx.query_opt(
+        &format!(
+            "select c.id from space_connections g
+             join projects p on p.id = g.target_project_id
+             join conversations c on c.project_id = p.id
+             where g.owner_user_id = $1 and g.source_project_id = $3 and g.target_project_id = $4
+               and g.revoked_at is null and (not $6::boolean or g.include_reviews)
+               and c.id = $5 and {OWNED} and {VISIBLE_ROOT} and {SHARED_CHAT}
+             for share of p,g,c"
+        ),
+        &[
+            &owner,
+            &LIFECYCLE_WHITESPACE,
+            &source,
+            &target,
+            &chat,
+            &review,
+        ],
+    )
+    .await
+    .map_err(storage)?
+    .ok_or_else(unavailable)?;
+    Ok(())
+}
+
+// Called only after active_job_auth has established the job's live lease and
+// subject. Reuse the same audience lock as Home: a private chat with another
+// participant is not an owner-only destination.
+async fn job_is_review(tx: &Transaction<'_>, job: &ActiveJobAuthorization) -> Result<bool, Error> {
+    let denied = || forbidden("Connected spaces require an owner-only private chat or review");
+    if job.subject_context().is_service_role || job.root_conversation_id != job.conversation_id {
+        return Err(denied());
+    }
+    let chat = crate::recommendations::validate_private_root(
+        tx,
+        &job.project_id,
+        &job.subject_user_id,
+        &job.conversation_id,
+    )
+    .await
+    .map_err(|error| match error.0 {
+        StatusCode::CONFLICT => denied(),
+        _ => error,
+    })?;
+    if !chat.is_active_for(job.subject_user_id) {
+        return Err(denied());
+    }
+    // conversation_goals::bind_dispatch stamps userTurn on a send from
+    // the owner's session, even without an active goal. Dispatch strips
+    // caller-supplied stamps. Continuations and background jobs act as the
+    // same subject but cannot use the interactive permission.
+    // A real review has both a controller-stamped dispatch and the owner's
+    // matching managed schedule. A once-only schedule can already be paused
+    // while the turn runs. Its deletion invalidates the association.
+    let lease = job.lease();
+    tx.query_opt(
+        "select case
+            when c.thread_kind is null and c.internal_purpose is null
+              and j.payload #> '{metadata,_controllerGoal,userTurn}' = 'true'::jsonb
+              and j.payload #>> '{metadata,_controllerGoal,ownerUserId}' = c.created_by::text
+              and j.payload #>> '{metadata,_controllerGoal,takesOver}' is null
+              and j.payload #>> '{metadata,researchAgentId}' is null
+              and j.payload #>> '{metadata,parallelCheck}' is null
+              and j.payload #>> '{metadata,automation}' is null
+              and j.payload #>> '{metadata,spaceReview}' is null
+              and not exists (select from automations a where a.conversation_id = c.id)
+              then false
+            when c.thread_kind = 'automation' and c.internal_purpose = 'space_review'
+              and j.payload #>> '{metadata,spaceReview,enforcedBy}' = 'runtime-controller'
+              and exists (
+                select from automations a
+                where a.id::text = j.payload #>> '{metadata,spaceReview,automationId}'
+                  and a.project_id = c.project_id and a.conversation_id = c.id
+                  and a.user_id = c.created_by and a.mode = 'space_review'
+                  and a.result_visibility = 'private' for share of a skip locked)
+              then true
+         end
+         from agent_jobs j join conversations c on c.id = j.conversation_id
+         where j.id = $1 and c.id = $2 and j.project_id = c.project_id
+           and j.grant_ids is null and j.parent_job_id is null and j.plan_group_id is null
+           and j.leased_by_runtime_id = $3 and j.lease_attempts = $4
+           and j.status = 'leased' and j.lease_expires_at > clock_timestamp()
+         for share of j",
+        &[&job.job_id, &chat.id, &lease.runtime_id, &lease.attempt],
+    )
+    .await
+    .map_err(storage)?
+    .and_then(|row| row.get::<_, Option<bool>>(0))
+    .ok_or_else(denied)
+}
+
+pub(crate) async fn require_review(
+    tx: &Transaction<'_>,
+    job: &ActiveJobAuthorization,
+) -> Result<(), Error> {
+    if !job_is_review(tx, job).await? {
+        return Err(forbidden(
+            "Connected evidence requires a private space review",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct Briefing {
+    spaces: Vec<Space>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Space {
+    project_id: Uuid,
+    name: String,
+    chats: Vec<Chat>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Chat {
+    conversation_id: Uuid,
+    title: Option<String>,
+    updated_at: DateTime<Utc>,
+    last_run_status: Option<String>,
+    messages: Vec<Message>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Message {
+    role: String,
+    content: String,
+    created_at: DateTime<Utc>,
+}
+
+async fn briefing(
+    State(state): State<AppState>,
+    Path(source): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response<Briefing> {
+    let context = authenticate_request(&state.config, &headers).await?;
+    let mut db = state.pool.get().await.map_err(storage)?;
+    let tx = db.transaction().await.map_err(storage)?;
+    let job =
+        authorize_active_job_if_scoped(&tx, &state, &context, ActiveJobProjectAccess::Read).await?;
+    let (owner, review) = match job {
+        Some(job) => {
+            job.ensure_project_id(&source)?;
+            (job.subject_user_id, job_is_review(&tx, &job).await?)
+        }
+        None => (require_user_session(&context)?, false),
+    };
+    owned_project(&tx, owner, source).await?;
+    let spaces = current(&tx, owner, source, review)
+        .await?
+        .into_iter()
+        .map(|connection| Space {
+            project_id: connection.target_project_id,
+            name: connection.target_name,
+            chats: Vec::new(),
+        })
+        .collect();
+    let result = read_chats(&tx, owner, spaces).await?;
+    tx.commit().await.map_err(storage)?;
+    Ok(Json(result))
+}
+
+// Only ordinary visible text, including the final agent_message adapter
+// form. Project the displayed user text, never an expanded /goal instruction.
+// Filtering precedes LIMIT so tool telemetry cannot crowd out the answer.
+const TEXT_MESSAGE: &str = "
+    m.role in ('user','assistant') and (m.role = 'user' or m.created_by is null)
+    and m.metadata #> '{presentation,hidden}' is distinct from 'true'::jsonb
+    and m.metadata #> '{details,presentation,hidden}' is distinct from 'true'::jsonb
+    and m.metadata ->> 'evidenceCheck' is distinct from 'reading'
+    and m.metadata #>> '{prompt_metadata,automation}' is null
+    and coalesce(jsonb_typeof(m.metadata #> '{prompt_metadata,displayContent}'),'string') in ('string','null')
+    and coalesce(jsonb_typeof(m.metadata -> 'displayContent'),'string') in ('string','null')
+    and m.metadata ->> 'goalContinuation' is null and m.metadata ->> 'goal_continuation' is null
+    and m.metadata #>> '{prompt_metadata,goal_continuation}' is null
+    and (jsonb_typeof(m.metadata #> '{prompt_metadata,goalContinuation}') is distinct from 'object'
+         or m.metadata #>> '{prompt_metadata,goalContinuation,source}' = 'manual_resume')
+    and lower(btrim(coalesce(m.metadata #>> '{multiAgentPlan,role}',
+                            m.metadata #>> '{multi_agent_plan,role}', ''), $2)) <> 'worker'
+    and (coalesce(m.metadata->>'kind', '') in ('','text','message','assistant_message','user_message')
+         or (m.role = 'assistant' and m.metadata->>'kind' = 'update'
+             and m.metadata #>> '{details,kind}' = 'agent_message'
+             and m.metadata #>> '{details,event,item,phase}' = 'final_answer'))
+    and coalesce(m.metadata #>> '{details,kind}', '') in ('','runtime_selection','agent_message')
+    and lower(btrim(coalesce(m.metadata #>> '{details,event,item,phase}', ''))) <> 'commentary'
+    and not coalesce((m.metadata->'details') ?| array['messageType','message_type','type','details'], false)
+    and (coalesce(m.metadata->>'messageType',m.metadata->>'message_type','')
+           in ('','text','message','assistant_message','user_message','agent_message')
+         or (m.role = 'assistant' and coalesce(m.metadata->>'messageType',m.metadata->>'message_type') = 'status'
+             and m.metadata #>> '{details,kind}' = 'agent_message'))";
+
+async fn read_chats(
+    tx: &Transaction<'_>,
+    owner: Uuid,
+    mut spaces: Vec<Space>,
+) -> Result<Briefing, Error> {
+    if spaces.is_empty() {
+        return Ok(Briefing { spaces });
+    }
+    let ids = spaces
+        .iter()
+        .map(|space| space.project_id)
+        .collect::<Vec<_>>();
+    // One bounded query across all targets. Select roots first, then text.
+    // Preserve empty spaces and chats and return messages oldest first.
+    let rows = tx.query(
+        &format!(
+            "select s.ord, c.id, c.title, c.at, r.status, m.role, m.words, m.created_at
+             from unnest($3::uuid[]) with ordinality as s(project_id,ord)
+             cross join lateral (
+                select c.id, c.project_id, coalesce(c.last_message_at,c.created_at) as at,
+                       case when jsonb_typeof(c.metadata->'title') = 'string'
+                            then left(c.metadata->>'title', 160) end as title
+                from conversations c
+                where c.project_id = s.project_id and {VISIBLE_ROOT} and {SHARED_CHAT}
+                order by at desc,c.id desc limit 4 for share of c
+             ) c
+             left join lateral (
+                select status from runs
+                where project_id = c.project_id and conversation_id = c.id
+                order by created_at desc,id desc limit 1
+             ) r on true
+             left join lateral (
+                select m.id, m.role, left(shown.content,500) as words, m.created_at
+                from conversation_messages m
+                cross join lateral (
+                    select case m.role when 'user' then {SHOWN_CONTENT_SQL} else m.content end as content
+                ) shown
+                where m.project_id = c.project_id and m.conversation_id = c.id
+                  and {NOT_HELD_BACK_SQL} and {TEXT_MESSAGE} and btrim(shown.content) <> ''
+                order by m.created_at desc,m.id desc limit 3
+             ) m on true
+             order by s.ord, c.at desc, c.id desc, m.created_at, m.id"
+        ),
+        &[&owner, &LIFECYCLE_WHITESPACE, &ids],
+    ).await.map_err(storage)?;
+    for row in rows {
+        let chats = &mut spaces[row.get::<_, i64>("ord") as usize - 1].chats;
+        let conversation_id = row.get("id");
+        if chats
+            .last()
+            .is_none_or(|chat| chat.conversation_id != conversation_id)
+        {
+            chats.push(Chat {
+                conversation_id,
+                title: row.get("title"),
+                updated_at: row.get("at"),
+                last_run_status: row.get("status"),
+                messages: Vec::new(),
+            });
+        }
+        if let (Some(chat), Some(role)) = (chats.last_mut(), row.get::<_, Option<String>>("role")) {
+            chat.messages.push(Message {
+                role,
+                content: row.get("words"),
+                created_at: row.get("created_at"),
+            });
+        }
+    }
+    Ok(Briefing { spaces })
+}
+
+#[cfg(test)]
+mod tests;

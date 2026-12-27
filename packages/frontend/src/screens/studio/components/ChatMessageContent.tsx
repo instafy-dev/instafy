@@ -1512,6 +1512,13 @@ const MessageContentBody = memo(function MessageContentBody({
       if (!conversationId) {
         return;
       }
+      if (reference.connectedProjectId) {
+        if (!openConversationMessage?.({ projectId, connectedProjectId: reference.connectedProjectId, conversationControllerId: conversationId })) {
+          showStatus("This connected chat is unavailable here.", "info", 3500, { forceVisible: true });
+        }
+        // Never reinterpret a refused connected reference in the current space.
+        return;
+      }
       const localConversationId = resolveConversationLocalId(conversationId)?.trim() ?? "";
       const exactMessageId = reference.kind === "message" ? reference.messageId?.trim() : null;
       if (exactMessageId && openConversationMessage?.({ projectId, conversationControllerId: conversationId, messageId: exactMessageId })) {
@@ -1556,7 +1563,9 @@ const MessageContentBody = memo(function MessageContentBody({
           : "Referenced message");
     const referenceKindLabel =
       reference.kind === "conversation" ? "conversation" : reference.kind === "thread" ? "thread" : "message";
-    const canNavigate = Boolean(resolveConversationLocalId(reference.conversationId)?.trim());
+    const canNavigate = reference.connectedProjectId
+      ? Boolean(openConversationMessage && projectId)
+      : Boolean(resolveConversationLocalId(reference.conversationId)?.trim());
     const stableTargetLabel =
       reference.kind === "message" && reference.messageId
         ? `${reference.conversationId}/${reference.messageId}`
@@ -1564,7 +1573,7 @@ const MessageContentBody = memo(function MessageContentBody({
     const actionLabel = canNavigate
       ? `Open referenced ${referenceKindLabel}: ${label}`
       : `Referenced ${referenceKindLabel} is unavailable: ${label}`;
-    const title = `${actionLabel}\nStable ${referenceKindLabel} id: ${stableTargetLabel}`;
+    const title = reference.connectedProjectId ? actionLabel : `${actionLabel}\nStable ${referenceKindLabel} id: ${stableTargetLabel}`;
     if (isOwnMessage) {
       return (
         <Link key={key} onPress={() => handleConversationReferenceClick(reference)}
@@ -1622,7 +1631,9 @@ const MessageContentBody = memo(function MessageContentBody({
       );
     }
 
-    const canNavigate = Boolean(resolveConversationLocalId(reference.conversationId)?.trim());
+    const canNavigate = reference.connectedProjectId
+      ? Boolean(openConversationMessage && projectId)
+      : Boolean(resolveConversationLocalId(reference.conversationId)?.trim());
     const actionLabel = canNavigate
       ? "Open quoted source"
       : "Quoted source is unavailable here";

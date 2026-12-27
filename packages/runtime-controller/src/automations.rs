@@ -1072,7 +1072,8 @@ async fn execute_automation_once(
         thread_kind: Some("automation".to_string()),
         conversation_is_new: false,
         prompt_text: if record.mode == MODE_SPACE_REVIEW {
-            SPACE_REVIEW_PROMPT.to_string()
+            // Keep the stored prompt stable. Editors send it back when changing the schedule.
+            format!("{SPACE_REVIEW_PROMPT} Include only connections enabled for scheduled reviews, using the skill's connected briefing instructions.")
         } else {
             record.prompt_text.clone()
         },

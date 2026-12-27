@@ -184,6 +184,10 @@ verification and another owner decision to reconnect.
 
 ## Space review mode
 
+The owner can include [connected spaces](Space-Connections.md#request-a-check-in)
+in this same review. Connecting a space alone leaves it out of scheduled runs.
+Enable **Include in space reviews** to add it to the next review.
+
 Create a review schedule explicitly; no schedule is enabled automatically:
 
 ```bash

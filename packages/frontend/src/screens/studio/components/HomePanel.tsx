@@ -49,6 +49,7 @@ import { arrangeHomeSections, homeChatKey, homeConversationChatKey } from "../ho
 import { useWorkspaceControls } from "../workspaceControls";
 import { CHAT_COLUMN_CLASS_NAME } from "./ChatColumn";
 import { ChatMessageAvatar } from "./ChatMessageAvatar";
+import { HomeChatActions } from "./HomeChatActions";
 import { SettingsShell } from "./SettingsShell";
 import { resolveHomeRecentConversationNavigationTarget } from "./homeRecentConversationNavigation";
 
@@ -703,6 +704,7 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
     );
   };
 
+  const homeActions = <HomeChatActions activeProjectId={activeProjectId} onOpen={openConversationById} />;
   return (
     <SettingsShell title="Home" hideTitle testId="home-panel">
       <div className={`${CHAT_COLUMN_CLASS_NAME} @container/home min-w-0 space-y-4`}>
@@ -750,7 +752,8 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
               Home
             </Heading>
           )}
-        </header> : null}
+          {homeActions}
+        </header> : homeActions}
 
         {showResumeConversation ? (
           <section aria-label="Continue working" data-testid="home-continue-working">

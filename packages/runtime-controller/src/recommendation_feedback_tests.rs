@@ -675,3 +675,121 @@ async fn recommendation_feedback_due_reminders_recheck_current_privacy_and_acces
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn connected_review_requires_opt_in_and_revocation_cancels_the_reminder() -> anyhow::Result<()>
+{
+    let _guard = DUE_SWEEP.lock().await;
+    let f = Fixture::new().await?;
+    let owner = &f.tokens[0];
+    let db = f.state.pool.get().await?;
+    db.execute(
+        "update projects set owner_user_id=$2 where id=$1",
+        &[&f.other_project, &f.users[0]],
+    )
+    .await?;
+    db.execute(
+        "update conversations set metadata='{\"title\":\"Launch decision\"}' where id=$1",
+        &[&f.other],
+    )
+    .await?;
+    let (status, automation) = f.request(owner, "POST", &format!("/projects/{}/automations",f.project),
+        json!({"name":"Check launch","mode":"space_review","scheduleKind":"once","runAt":(Utc::now()+chrono::Duration::days(1)).to_rfc3339(),"status":"paused","runtimeMode":"existing"})).await?;
+    assert_eq!(status, StatusCode::OK, "{automation}");
+    let anchor = Uuid::parse_str(automation["conversationId"].as_str().context("anchor")?)?;
+    let (job, job_id) = f
+        .job(
+            anchor,
+            vec![
+                "prompt.execute".into(),
+                "job.token.workspace-separated".into(),
+            ],
+        )
+        .await?;
+    db.execute("update agent_jobs set payload=payload || $2 where id=$1",
+        &[&job_id, &PgJson(json!({"metadata":{"spaceReview":{"enforcedBy":"runtime-controller","automationId":automation["id"]}}}))]).await?;
+    let mut body = proposal(f.other);
+    body["evidence"][0]["projectId"] = json!(f.other_project);
+    body["message"] = json!("The launch is waiting on your decision.");
+    let path = f.path();
+    let connections = format!("/projects/{}/connections", f.project);
+    let grant = |include| {
+        f.request(
+            owner,
+            "POST",
+            &connections,
+            json!({"targetProjectId":f.other_project,"includeReviews":include}),
+        )
+    };
+    let (status, first) = grant(false).await?;
+    assert!(status.is_success(), "{first}");
+    assert_eq!(
+        f.request(&job, "POST", &path, body.clone()).await?.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        f.request(&job, "GET", &format!("{connections}/briefing"), Value::Null)
+            .await?,
+        (StatusCode::OK, json!({"spaces":[]}))
+    );
+    let revoke = |item: &Value| format!("{connections}/{}", item["id"].as_str().unwrap());
+    assert!(f
+        .request(owner, "DELETE", &revoke(&first), Value::Null)
+        .await?
+        .0
+        .is_success());
+    let (status, second) = grant(true).await?;
+    assert!(status.is_success(), "{second}");
+    let mut bad = body.clone();
+    bad["evidence"][0]["messageId"] = json!(f.message);
+    assert_eq!(
+        f.request(&job, "POST", &path, bad).await?.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        f.request(owner, "POST", &path, body.clone()).await?.0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, delivered) = f.request(&job, "POST", &path, body.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{delivered}");
+    assert_eq!(
+        f.request(&job, "POST", &path, body).await?.1["id"],
+        delivered["id"]
+    );
+    let records = f.list(owner).await?;
+    assert_eq!(records.len(), 1);
+    let chat = Uuid::parse_str(
+        records[0]["deliveredConversationId"]
+            .as_str()
+            .context("chat")?,
+    )?;
+    let posted: String = db
+        .query_one(
+            "select content from conversation_messages where conversation_id=$1",
+            &[&chat],
+        )
+        .await?
+        .get(0);
+    assert!(posted.contains(&format!(
+        "[[conversation:{}/{}|Launch decision]]",
+        f.other_project, f.other
+    )));
+    patch_feedback(
+        &f,
+        owner,
+        chat,
+        remind_at(&(Utc::now() + chrono::Duration::hours(2)).to_rfc3339()),
+    )
+    .await?;
+    assert!(f
+        .request(owner, "DELETE", &revoke(&second), Value::Null)
+        .await?
+        .0
+        .is_success());
+    assert!(f.list(owner).await?.is_empty());
+    make_due(&f, &delivered).await?;
+    assert_eq!(deliver_due_reminders(&f.state).await?, 0);
+    assert!(read_feedback(&f, chat).await?["remindAt"].is_null());
+    drop(db);
+    f.cleanup().await
+}

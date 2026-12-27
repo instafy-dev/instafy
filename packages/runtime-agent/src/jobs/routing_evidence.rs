@@ -1002,7 +1002,10 @@ fn lookup_leaf(argv: &[&str]) -> bool {
     }
     matches!(
         &argv[1..],
-        ["conversation", "list", ..] | ["agents", "context", "list", ..]
+        ["conversation", "list", ..]
+            | ["agents", "context", "list", ..]
+            | ["connections", "briefing"]
+            | ["connections", "briefing", "--json"]
     ) || matches!(&argv[1..],["conversation","search",query,..] if !query.is_empty() && !query.starts_with('-'))
         || matches!(&argv[1..], ["conversation", "show", args @ ..] if conversation_show_reads(args))
 }
@@ -1319,9 +1322,11 @@ mod tests {
             routing_evidence_progress(None, &[command(lookup, "completed", Some(0))])
                 .context_retrieval
         );
-        // Without a target, `conversation show` reads the job's own conversation.
+        // Briefings and `conversation show` both support scoped reads without a target.
         // Option values are not targets, so they neither block nor fake the lookup.
         for text in [
+            "instafy connections briefing",
+            "instafy connections briefing --json",
             "instafy conversation show --json",
             "instafy conversation show --include-threads --json",
             "instafy conversation show",
@@ -1349,6 +1354,10 @@ mod tests {
             "instafy chat --conversation a hello",
             "instafy agents context upsert --context fake",
             "instafy conversation delete a",
+            "instafy connections briefing --help",
+            "instafy connections briefing --json -h",
+            "instafy connections list",
+            "echo instafy connections briefing --json",
             "instafy conversation search --help",
             "instafy conversation search --json",
             "instafy conversation show --help",

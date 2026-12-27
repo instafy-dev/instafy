@@ -60,6 +60,7 @@ mod events;
 mod geo;
 mod git_events;
 mod group_participation;
+mod home;
 mod imports;
 mod integrations;
 mod job_trigger;
@@ -105,6 +106,7 @@ mod send_queue;
 mod sign_in_room;
 mod site_intent;
 mod skills_discovery;
+mod space_connections;
 mod speech_proxy;
 mod state;
 mod system_turns;
@@ -606,6 +608,8 @@ async fn main() -> anyhow::Result<()> {
         .merge(bug_reports::router())
         .merge(dispatch::router())
         .merge(automations::router())
+        .merge(home::router())
+        .merge(space_connections::router())
         .merge(recommendations::router())
         .merge(projects::router())
         .merge(multi_agent_settings::router())
