@@ -4,6 +4,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "./deferred";
 import type { ControllerSitePreview } from "../../../../services/runtimeController/previews";
 import { ConversationPreviewContext, type ConversationPreviewOpener } from "../../../../workspace/ConversationPreviewContext";
 import { SitePreviewCard, shareSitePreviewRecord } from "../SitePreviewCard";
@@ -90,7 +91,7 @@ describe("SitePreviewCard health and Follow", () => {
   });
 
   it("keeps a pending health check when the first card leaves before it answers", async () => {
-    const initial = Promise.withResolvers<ControllerSitePreview>();
+    const initial = deferred<ControllerSitePreview>();
     mocks.getSitePreview.mockReturnValueOnce(initial.promise);
     await render([first, last]);
     expect(mocks.getSitePreview).toHaveBeenCalledOnce();
@@ -102,7 +103,7 @@ describe("SitePreviewCard health and Follow", () => {
   });
 
   it("keeps a pane answer and card election in their own project", async () => {
-    const pending = Promise.withResolvers<ControllerSitePreview>();
+    const pending = deferred<ControllerSitePreview>();
     mocks.getSitePreview.mockReturnValue(pending.promise);
     await render([
       first,
@@ -144,7 +145,7 @@ describe("SitePreviewCard health and Follow", () => {
   });
 
   it("keeps a newer event over a slow lookup and catches a missed stop on reconnect", async () => {
-    const initial = Promise.withResolvers<unknown>();
+    const initial = deferred<unknown>();
     mocks.getFollowState.mockReturnValueOnce(initial.promise);
     await render();
     await act(async () => applyFollowPresenceEvent(SITE, "pres-kim", { presentationId: "pres-kim", presenter: kim, state: "away", followers: 0 }));
@@ -159,7 +160,7 @@ describe("SitePreviewCard health and Follow", () => {
   });
 
   it.each(["aborted", "empty"])("keeps the card's lookup unless a later pane lookup answers (%s)", async outcome => {
-    const initial = Promise.withResolvers<unknown>();
+    const initial = deferred<unknown>();
     mocks.getFollowState.mockReturnValueOnce(initial.promise);
     await render();
     const pane = new AbortController();
@@ -173,7 +174,7 @@ describe("SitePreviewCard health and Follow", () => {
   });
 
   it.each(["stop", "empty roster"])("ignores a delayed first lookup after a newer %s", async change => {
-    const initial = Promise.withResolvers<unknown>();
+    const initial = deferred<unknown>();
     mocks.getFollowState.mockReturnValueOnce(initial.promise);
     await render();
     await act(async () => {

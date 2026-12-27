@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "./deferred";
 import { createInitialRuntimeStoreState, runtimeReducer } from "../../../../runtime/runtimeStore";
 import { ControllerApiError } from "../../../../services/runtimeController/core";
 import type { ControllerSitePreview } from "../../../../services/runtimeController/previews";
@@ -295,8 +296,8 @@ describe("SitePreviewCard", () => {
   });
 
   it("reads plain Stopped, not pressable, until the controller says whether a press can start the site", async () => {
-    let answer: (value: ControllerSitePreview) => void = () => {};
-    mocks.getSitePreview.mockReturnValue(new Promise<ControllerSitePreview>((resolve) => { answer = resolve; }));
+    const answer = deferred<ControllerSitePreview>();
+    mocks.getSitePreview.mockReturnValue(answer.promise);
     mocks.runtime = { tunnelGrants: { [PREVIEW_ID]: { id: PREVIEW_ID, tunnelId: "tunnel-1", status: "revoked" } }, runtimeStatuses: [] };
     await render();
     // Not known yet: "ask Octo" would send the reader off to spend a turn on a
@@ -304,7 +305,7 @@ describe("SitePreviewCard", () => {
     expect(status().textContent).toBe("Stopped");
     expect(disabled()).toBe(true);
     expect(container.querySelector("[data-testid=preview-card-open-icon]")).toBeNull();
-    await act(async () => answer(server({ status: "revoked", restartable: true })));
+    await act(async () => answer.resolve(server({ status: "revoked", restartable: true })));
     expect(status().textContent).toBe("Stopped · opening restarts it");
     expect(disabled()).toBe(false);
     expect(container.querySelector("[data-testid=preview-card-open-icon]")).not.toBeNull();
@@ -383,7 +384,7 @@ describe("SitePreviewCard", () => {
   });
 
   it("asks again when the preview gets a new picture, from the latest card only", async () => {
-    const initial = Promise.withResolvers<ControllerSitePreview>();
+    const initial = deferred<ControllerSitePreview>();
     mocks.getSitePreview.mockReturnValueOnce(initial.promise).mockResolvedValue(server({ summary: "Latest picture" }));
     // Two messages, with the latest drawn in chat and in a run thread.
     await act(async () => root.render(
@@ -510,7 +511,7 @@ describe("SitePreviewCard", () => {
 
   it("tells every card of a preview what its pane found, while none of them asks", async () => {
     vi.useFakeTimers();
-    const initial = Promise.withResolvers<ControllerSitePreview>();
+    const initial = deferred<ControllerSitePreview>();
     mocks.getSitePreview.mockReturnValue(initial.promise);
     opener = { ...opener!, visiblePreviewId: PREVIEW_ID };
     await render(3);

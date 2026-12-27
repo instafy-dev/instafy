@@ -2,6 +2,7 @@
 import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "./deferred";
 import { SitePreviewPane } from "../SitePreviewPane";
 import { useSiteHost } from "../previewHost/useSiteHost";
 import { resetLocationSitesForTests, setLocationSitesAccount } from "../previewHost/locationSites";
@@ -226,7 +227,7 @@ describe("SitePreviewPane follow mode", () => {
 
     it("discards a late Present result from the previous account", async () => {
       setFollowAccount("u-lena");
-      const start = Promise.withResolvers<unknown>();
+      const start = deferred<unknown>();
       mocks.startPresenting.mockReturnValueOnce(start.promise);
       await renderAcked();
       await present();
