@@ -782,7 +782,10 @@ Exit codes:
   client's last log lines.
 - The server makes its own port decision as well; the local rules only refuse earlier.
 - Inside an agent job, the CLI uses the job's own token and sends it only to
-  `CONTROLLER_BASE_URL`; a different `--server-url` is refused.
+  `CONTROLLER_BASE_URL`. A different `--server-url` is refused. A long turn can outlive this
+  access while the person's Studio session is still valid. If preview access expires, a new turn
+  can retry the preview on the same files. A runtime's `close` waits for server approval before
+  stopping the site and tunnel, so a denied request leaves a working preview intact.
 - `list` shows the space's open previews from the server. Its `status` is the preview's (`active`
   while it is open), not whether the site answers: `check` does that. `--json` rows carry `restartable`
   when the server sends it. A preview whose machine stopped or restarted is not listed; its card reads

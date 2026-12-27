@@ -16,6 +16,7 @@ import { fetchWithControllerAuth } from "./controller-fetch.js";
 import {
   resolveRuntimeBoundControllerUrl,
   resolveRuntimeControllerCredential,
+  type RuntimeControllerCredential,
 } from "./runtime-controller-binding.js";
 
 type TunnelResponse = {
@@ -274,6 +275,7 @@ export type ResolvedTunnelToken = {
   source: AccessTokenSource;
   profile: string | null;
   runtimeControllerUrl: string | null;
+  runtimeKind?: RuntimeControllerCredential["kind"];
 };
 
 export function resolveTunnelControllerUrl(
@@ -325,6 +327,7 @@ export function resolveControllerToken(
       source: "env",
       profile: null,
       runtimeControllerUrl: runtimeCredential.controllerUrl,
+      runtimeKind: runtimeCredential.kind,
     };
   }
 
