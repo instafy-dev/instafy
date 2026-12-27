@@ -336,6 +336,10 @@ to Web Push only when the controller has confirmed registration for that tab's
 login and the service worker accepts that login. A tab on a different login
 can still show in-app alerts according to its preferences. Signing out of
 that tab leaves the other login's confirmed subscription in place.
+When a web alert is clicked, the service worker asks open tabs which one
+has the matching login before sending the destination. That tab checks
+the login again and opens the destination in place. If no tab responds
+with a match, the browser can open a new tab. The link cannot switch logins.
 
 Clicking a Desktop alert returns to the window that presented it. Studio checks
 that the login still exists and that its controller still lists the exact event

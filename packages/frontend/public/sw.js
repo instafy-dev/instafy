@@ -20,20 +20,11 @@ const PRECACHE_URLS = [
   "/icon.png?v=5",
 ];
 
-async function broadcastPushDebug(payload) {
-  try {
-    const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    await Promise.all(
-      windows.map((client) => {
-        try {
-          return client.postMessage({ type: SW_PUSH_DEBUG_EVENT, ...payload });
-        } catch {
-          return undefined;
-        }
-      }),
-    );
-  } catch {
-    // ignore debug broadcast failures
+function broadcastPush(windows, payload) {
+  for (const { client, owner } of windows) {
+    if (owner !== "match") continue;
+    try { client.postMessage(payload); }
+    catch { /* The tab closed. Still show the system notification. */ }
   }
 }
 
@@ -276,6 +267,24 @@ const SAFE_NOTIFICATION_TEMPLATES = new Map([
   ["You’re invited to a live group. Open the chat to join.", "Group invitation"],
   ["Someone joined your live group.", "Group update"],
 ]);
+// A browser has one push registration, but each tab has its own login. Ask
+// without sending the destination. Frozen tabs and older clients may not reply.
+async function notificationWindows(accountId) {
+  const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  return Promise.all(windows.filter(client => client.frameType !== "nested").map(client =>
+    new Promise(resolve => {
+      const { port1, port2 } = new MessageChannel();
+      const timeout = setTimeout(() => finish(null), 500);
+      function finish(owner) {
+        clearTimeout(timeout);
+        port1.close();
+        resolve({ client, owner });
+      }
+      port1.onmessage = event => finish(event.data);
+      try { client.postMessage({ type: "instafy:notification-owner", accountId }, [port2]); }
+      catch { finish(null); }
+    })));
+}
 self.addEventListener("push", (event) => {
   event.waitUntil((async () => {
     let payload;
@@ -285,14 +294,14 @@ self.addEventListener("push", (event) => {
     if (!url) return;
     try {
       if (!(await notificationAccountAndClaim(payload.accountId, payload.eventId, false))) return;
-      const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-      for (const client of windows) client.postMessage({ type: "instafy:notification-received", accountId: payload.accountId, eventId: payload.eventId, url });
+      const windows = await notificationWindows(payload.accountId);
       // userVisibleOnly requires displaying every valid push, including retries
       // and focused windows (WebKit can revoke permission for silent pushes).
       // The stable tag replaces an earlier OS notification where supported.
       // matchAll awaited above; a sign-out or account switch may have happened
       // meanwhile. The atomic second account check must gate presentation too.
       if (!(await notificationAccountAndClaim(payload.accountId, payload.eventId, true))) return;
+      broadcastPush(windows, { type: "instafy:notification-received", accountId: payload.accountId, eventId: payload.eventId, url });
       const title = SAFE_NOTIFICATION_TEMPLATES.get(payload.body);
       await self.registration.showNotification(title ?? "Instafy", {
         body: title ? payload.body : "You have a new notification.",
@@ -300,11 +309,11 @@ self.addEventListener("push", (event) => {
         renotify: false,
         data: { url, eventId: payload.eventId, accountId: payload.accountId },
       });
-      await broadcastPushDebug({ phase: "shown", eventId: payload.eventId });
+      broadcastPush(windows, { type: SW_PUSH_DEBUG_EVENT, phase: "shown", eventId: payload.eventId });
     } catch { /* Fail closed; durable notification remains in the center. */ }
   })());
 });
-async function notificationClickAccountAllowed(accountId) {
+async function notificationClickAccount(accountId) {
   try {
     const db = await notificationDatabase();
     const account = await new Promise((resolve, reject) => {
@@ -312,8 +321,8 @@ async function notificationClickAccountAllowed(accountId) {
       request.onsuccess = () => { db.close(); resolve(request.result); };
       request.onerror = () => { db.close(); reject(request.error); };
     });
-    return !account || account === accountId;
-  } catch { return false; }
+    return !account ? "signed-out" : account === accountId ? "match" : null;
+  } catch { return null; }
 }
 self.addEventListener("notificationclick", (event) => {
   event.notification?.close?.();
@@ -327,17 +336,19 @@ self.addEventListener("notificationclick", (event) => {
     target.searchParams.set("notificationEventId", payload.eventId.toLowerCase());
     target.searchParams.set("notificationAccountId", payload.accountId.toLowerCase());
     const destination = `${target.pathname}${target.search}`;
-    if (!(await notificationClickAccountAllowed(payload.accountId))) return;
-    const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    if (!(await notificationClickAccount(payload.accountId))) return;
+    const windows = await notificationWindows(payload.accountId);
     // Revalidate after the asynchronous window lookup, including signed-out
     // clicks that changed to a different signed-in account during the lookup.
-    if (!(await notificationClickAccountAllowed(payload.accountId))) return;
-    for (const client of windows) {
-      if ("focus" in client && "navigate" in client) {
-        await client.navigate(destination);
-        await client.focus();
-        return;
-      }
+    const allowed = await notificationClickAccount(payload.accountId);
+    if (!allowed) return;
+    const targetTab = windows.find(({ owner }) => owner === allowed);
+    if (targetTab) {
+      const { client } = targetTab;
+      if (allowed === "signed-out") await client.navigate(destination);
+      else client.postMessage({ type: "instafy:notification-click", accountId: payload.accountId, eventId: payload.eventId, url });
+      await client.focus();
+      return;
     }
     if (self.clients.openWindow) await self.clients.openWindow(destination);
   })());

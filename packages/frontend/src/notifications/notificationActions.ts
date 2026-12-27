@@ -1,4 +1,5 @@
 import { Capacitor } from "@capacitor/core";
+import { currentAccountSlot, isCurrentAccountSelected, storedAccount } from "../auth/accountSlots";
 import { getAppRouter } from "../navigation/appRouterBridge";
 import { announceNotificationReceived, NOTIFICATION_NAVIGATE_EVENT, NOTIFICATION_RECEIVED_EVENT, routeNotificationClick } from "./notificationPresentation";
 import { getNotificationSession } from "./notificationSession";
@@ -25,8 +26,18 @@ export function installNotificationActionListeners(): () => void {
     const owner = getNotificationSession();
     if (!disposed && owner && payload?.accountId === owner.userId) announceNotificationReceived(owner.userId, payload.url);
   };
-  const onMessage = ({ data }: MessageEvent) => {
+  const onMessage = ({ data, ports }: MessageEvent) => {
     if (data?.type === NOTIFICATION_RECEIVED_EVENT) receive(data);
+    if (data?.type === "instafy:notification-owner") {
+      const session = getNotificationSession();
+      const owner = !isCurrentAccountSelected() ? null
+        : session ? (session.userId === data.accountId ? "match" : null)
+          : storedAccount(currentAccountSlot) ? null : "signed-out";
+      ports[0]?.postMessage(owner);
+    }
+    // The login may have changed since the ownership check.
+    if (data?.type === "instafy:notification-click" && isCurrentAccountSelected() &&
+        data.accountId && getNotificationSession()?.userId === data.accountId) routeNotificationClick(data);
   };
   navigator.serviceWorker?.addEventListener("message", onMessage);
   if (Capacitor.isNativePlatform()) {
