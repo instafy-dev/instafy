@@ -162,11 +162,29 @@ type ConversationScrollSnapshot = {
   scrollTop: number;
   clientWidth: number;
   wasAtBottom: boolean;
-  followedDraft?: { jobId: string; height: number };
+  followedDraft?: { jobId: string; height: number; characters: number };
   anchor: MessageScrollAnchor | null;
   revealedMessageId: string | null;
   arrivals: ChatArrivalHistory;
 };
+
+// The same words can wrap very differently by the time the reader clicks View.
+// Count rendered text across Markdown and shimmer spans without retaining the reply.
+function readDraftEnd(body: Element | null, characters: number): number | undefined {
+  if (!body || !characters) return;
+  const walker = body.ownerDocument.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+  for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+    const length = text.textContent?.length ?? 0;
+    if (characters <= length) {
+      const range = body.ownerDocument.createRange();
+      range.setStart(text, characters - 1);
+      range.setEnd(text, characters);
+      const rect = range.getBoundingClientRect();
+      return rect.height ? rect.top - body.getBoundingClientRect().top : undefined;
+    }
+    characters -= length;
+  }
+}
 
 // A previous visit may have used a different width without this scroller resizing.
 function restoreScrollPosition(node: HTMLDivElement, snapshot: ConversationScrollSnapshot) {
@@ -363,7 +381,11 @@ export function useChatScrollController({
       scrollTop: node.scrollTop,
       clientWidth: node.clientWidth,
       wasAtBottom: followsBottom,
-      followedDraft: draft && jobId ? { jobId, height: draft.getBoundingClientRect().height } : undefined,
+      followedDraft: draft && jobId ? {
+        jobId,
+        height: draft.getBoundingClientRect().height,
+        characters: draft.querySelector("[data-chat-reply-body]")?.textContent?.length ?? 0,
+      } : undefined,
       anchor: followsBottom ? null : readVisibleMessageAnchor(node, historyPaginationRef.current.pending),
       revealedMessageId: activeMessageTargetRef.current,
       arrivals: arrivalHistoryRef.current,
@@ -622,14 +644,15 @@ export function useChatScrollController({
     // View on a reply notice resumes the same answer with some overlap.
     // Switching tabs normally still follows the moving end.
     if (node && historyVisit?.resume === "reply" && anchorSnapshotKey !== scrollSnapshotKey && snapshot?.followedDraft) {
-      const { jobId, height } = snapshot.followedDraft;
+      const { jobId, height, characters } = snapshot.followedDraft;
       const reply = messages.findLast(message => message.role === "assistant");
       const row = reply?.metadata?.jobId === jobId ? findOpenedMessageRow(node, reply.id) : null;
       const messageId = row?.dataset.chatScrollMessageId;
       if (row && messageId) {
         const body = row.querySelector("[data-chat-reply-body]");
         const inset = body ? body.getBoundingClientRect().top - row.getBoundingClientRect().top : 0;
-        const offset = readTranscriptTopInset(node) - inset - Math.max(0, height - node.clientHeight / 3);
+        const end = readDraftEnd(body, characters) ?? height;
+        const offset = readTranscriptTopInset(node) - inset - Math.max(0, end - node.clientHeight / 3);
         snapshot = { ...snapshot, wasAtBottom: false, anchor: { messageId, offset } };
       }
     }

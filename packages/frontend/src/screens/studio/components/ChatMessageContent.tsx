@@ -1939,7 +1939,7 @@ const MessageContentBody = memo(function MessageContentBody({
   const bodyClass = className ?? `${textVariants[bodyVariant]} break-words [overflow-wrap:anywhere]`;
   return (
     <div
-      data-chat-reply-body={isAssistantReply || undefined}
+      data-chat-reply-body={isAssistantReply || isReplyDraft || undefined}
       // Opening Markdown like ** can arrive before any visible characters.
       className={`min-w-0 max-w-full ${isReplyDraft ? "min-h-[1lh]" : ""} ${bodyClass}`}
     >
