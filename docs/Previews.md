@@ -99,7 +99,7 @@ runtime   instafy preview open --port N --title T
 Studio    Open → controller POST …/previews/:pid/view            → viewer URL, kept in memory only
             → <iframe src="https://p-<label>--<tunnel hex>.<PREVIEW_DOMAIN>/">
 Traefik   HostRegexp router → forwardAuth → broker GET /preview-auth
-            → controller POST /tunnel-broker/hooks/preview-auth  (cached ≤ 30 s)
+            → controller POST /tunnel-broker/hooks/preview-auth  (cached by broker ≤ 5 s)
             → rathole → 127.0.0.1:N in the space's machine
 ```
 
@@ -501,13 +501,19 @@ skips itself when the broker does not report private previews, so it skips in CI
   its job, run, machine and lease; copies of those fields from the client are ignored. Ports used by the machine's own
   services are denied, plus `PREVIEW_DENY_PORTS`. At most 16 open previews and 30 creates a minute per machine; a wake
   that would reconnect a stopped or closed preview past the 16 fails with the same "Close one first".
-- **View.** Space members with read access who pass the private-runtime check. This is checked when a session is
-  minted, again through the broker hook at least every 30 s, and on every pane heartbeat (about once a minute).
+- **View.** The controller checks membership and private-runtime access when it mints a session, on every broker
+  hook and on each pane heartbeat (about once a minute). Only the broker caches an allow, per capability, for up
+  to 5 s from the start of the hook request. Concurrent requests for the same capability share one lookup.
+  The broker checks only on incoming requests.
 - **Capability.** Each Open mints a 130-bit label, bound to one person and one preview and stored only as a hash. At
   most 5 live sessions per person and preview, and 20 mints a minute. A session lasts 30 min idle and 12 h at most. A
   pane's session is kept alive only by its heartbeat, never by traffic through the site; the broker hook never extends
-  one. Closing the pane, closing the preview, stopping the machine or removing the member revokes it. New requests stop
-  within 30 s.
+  one. Closing the pane, closing the preview, stopping the machine or removing the member blocks new requests
+  within 5 s. Forward auth cannot cut off existing WebSockets or event streams. [Bound sites](Bound-Sites.md)
+  reconnect their streams every minute.
+- **Upgrades.** The hook format is unchanged. Upgrade all controllers and brokers before relying on the 5 s bound.
+  Older controllers may reuse a membership check for 30 s. Older brokers honor the shorter TTL from an updated
+  controller, but measure it from the reply and may still hold earlier allows until they expire.
 - **Paths.** A private tunnel has no router on its bare `<uuid>.<TUNNEL_DOMAIN>` host (404). An unknown, expired or
   revoked label gets 401. Every private router has the auth middleware, and a render test fails if one does not.
   Service-worker scripts get 403.

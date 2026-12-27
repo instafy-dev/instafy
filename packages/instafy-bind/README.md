@@ -383,7 +383,7 @@ All relative to the site root, under `__bind/`:
 - **Preview mode (`--preview`).** For a site shown in Studio's preview card. There is no viewer token: the site
   backend holds no credential, and the tunnel broker's forwardAuth on the per-Open capability host
   (`p-<label>--<tunnel id>.<preview domain>`) is the auth, letting only space members with a live preview session
-  through. It checks a request when it starts (an allow is cached up to 30 s), which is why event streams end after
+  through. It checks a request when it starts (an allow is cached up to 5 s), which is why event streams end after
   60 s and reconnect. `instafy preview open --port <port>` connects that private tunnel to `127.0.0.1:<port>`;
   Traefik routes it by the capability host and keeps the `Host` header. The binder must listen on localhost and answers only
   loopback `Host` names and a capability host whose tunnel id is a preview the CLI recorded for this port in

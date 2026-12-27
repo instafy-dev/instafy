@@ -3,7 +3,7 @@
 //! A preview host is `p-<label>--<tunnel hex>.<PREVIEW_DOMAIN>`: the 26-char base32 label is
 //! the capability, minted by the controller and stored there only as `sha256(label)`. The
 //! broker never decides access itself; it asks the controller hook and caches the answer
-//! briefly, so revocation reaches open panes within the allow TTL.
+//! briefly, so revocation applies to new requests within the allow TTL.
 
 use std::{
     collections::HashMap,
@@ -28,8 +28,8 @@ use crate::{
 
 const LABEL_LEN: usize = 26;
 const TUNNEL_HEX_LEN: usize = 32;
-/// The controller also caps `ttlSeconds` at 30; the broker enforces it regardless.
-const MAX_ALLOW_TTL: Duration = Duration::from_secs(30);
+/// Also cap responses from controllers that send a longer `ttlSeconds`.
+const MAX_ALLOW_TTL: Duration = Duration::from_secs(5);
 const DENY_TTL: Duration = Duration::from_secs(5);
 const ALLOW_CAPACITY: usize = 4096;
 /// Denials live in their own, smaller map, so a flood of made-up labels can only evict other
@@ -42,7 +42,7 @@ const MISS_PER_SECOND: f64 = 10.0;
 const MISS_BUCKETS_CAPACITY: usize = 4096;
 /// A key the hook allowed this recently is re-asked outside the tunnel's miss budget when its
 /// cached allow expires. Only the hook can put a key here, so a flood of made-up labels (anyone
-/// who knows the tunnel's hex can send them) cannot lock members out once their 30 s allow
+/// who knows the tunnel's hex can send them) cannot lock members out once their cached allow
 /// lapses. The hook is still asked every time, so revocation keeps its delay.
 const KNOWN_KEY_WINDOW: Duration = Duration::from_secs(10 * 60);
 
@@ -89,9 +89,9 @@ pub(crate) fn capability_hash(label: &str) -> String {
 }
 
 type DecisionKey = (Uuid, String);
-/// The hook's answer for one key, shared by every request that missed the cache while it was
-/// being asked. `None` means the hook could not be asked or the tunnel was over its miss limit.
-type InFlight = Arc<OnceCell<Option<PreviewAuthDecision>>>;
+/// The allow deadline shared by requests waiting on the same hook call.
+/// Denials, errors and throttled misses all return `None`.
+type InFlight = Arc<OnceCell<Option<Instant>>>;
 
 /// Bounded allow and deny caches keyed by (tunnel, capability hash), plus what keeps cache
 /// misses cheap: one hook call at a time per key, and a miss budget per tunnel. When a map is
@@ -158,8 +158,13 @@ impl DecisionCache {
         true
     }
 
-    /// Allows live for the hook's `ttlSeconds` (at most 30 s), denials for 5 s.
-    fn record(&self, key: DecisionKey, decision: PreviewAuthDecision, now: Instant) {
+    /// Return the deadline for the waiting requests as well as caching the decision.
+    fn record(
+        &self,
+        key: DecisionKey,
+        decision: PreviewAuthDecision,
+        now: Instant,
+    ) -> Option<Instant> {
         let (ttl, map, capacity) = if decision.allow {
             (
                 Duration::from_secs(decision.ttl_seconds.max(0) as u64).min(MAX_ALLOW_TTL),
@@ -198,7 +203,8 @@ impl DecisionCache {
         other.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
         if ttl.is_zero() {
             map.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
-            return;
+            // Zero TTL allows the current request without caching the result.
+            return decision.allow.then_some(now + MAX_ALLOW_TTL);
         }
         let mut entries = map.lock().unwrap_or_else(|e| e.into_inner());
         if entries.len() >= capacity && !entries.contains_key(&key) {
@@ -220,6 +226,7 @@ impl DecisionCache {
                 last_used: now,
             },
         );
+        decision.allow.then_some(now + ttl)
     }
 
     /// The shared lookup for `key`, created by the first request that misses.
@@ -306,7 +313,7 @@ pub async fn preview_auth(State(state): State<AppState>, headers: HeaderMap) -> 
 
     // A page load misses for every asset at once; they all wait on one hook call.
     let lookup = cache.join(&key);
-    let decision = *lookup
+    let allow_until = *lookup
         .get_or_init(|| async {
             let now = Instant::now();
             if !cache.recently_allowed(&key, now) && !cache.admit_miss(key.0, now) {
@@ -319,8 +326,10 @@ pub async fn preview_auth(State(state): State<AppState>, headers: HeaderMap) -> 
             };
             match check_preview_auth(state.http(), hook, &request).await {
                 Ok(decision) => {
-                    cache.record(key.clone(), decision, Instant::now());
-                    Some(decision)
+                    // Start an allow before the lookup. A slow reply must not extend
+                    // an old permission past revocation. Cache denials from receipt.
+                    let since = if decision.allow { now } else { Instant::now() };
+                    cache.record(key.clone(), decision, since)
                 }
                 Err(error) => {
                     // Not cached, so access resumes as soon as the controller answers again.
@@ -331,7 +340,7 @@ pub async fn preview_auth(State(state): State<AppState>, headers: HeaderMap) -> 
         })
         .await;
     cache.leave(&key, &lookup);
-    decision_response(decision.is_some_and(|decision| decision.allow))
+    decision_response(allow_until.is_some_and(|until| Instant::now() < until))
 }
 
 /// `GET /preview-error/:status`: the page Traefik's errors middleware shows for 502-504.
@@ -561,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn caches_allows_for_hook_ttl_capped_at_thirty_seconds() {
+    fn caches_allows_for_hook_ttl_capped_at_five_seconds() {
         let cache = DecisionCache::new();
         let now = Instant::now();
         let short = (Uuid::nil(), "short".to_string());
@@ -570,7 +579,7 @@ mod tests {
             short.clone(),
             PreviewAuthDecision {
                 allow: true,
-                ttl_seconds: 10,
+                ttl_seconds: 2,
             },
             now,
         );
@@ -578,15 +587,15 @@ mod tests {
             long.clone(),
             PreviewAuthDecision {
                 allow: true,
-                ttl_seconds: 3600,
+                ttl_seconds: 30,
             },
             now,
         );
 
-        assert_eq!(cache.get(&short, now + Duration::from_secs(9)), Some(true));
-        assert_eq!(cache.get(&short, now + Duration::from_secs(10)), None);
-        assert_eq!(cache.get(&long, now + Duration::from_secs(29)), Some(true));
-        assert_eq!(cache.get(&long, now + Duration::from_secs(30)), None);
+        assert_eq!(cache.get(&short, now + Duration::from_secs(1)), Some(true));
+        assert_eq!(cache.get(&short, now + Duration::from_secs(2)), None);
+        assert_eq!(cache.get(&long, now + Duration::from_secs(4)), Some(true));
+        assert_eq!(cache.get(&long, now + Duration::from_secs(5)), None);
     }
 
     #[test]
@@ -757,21 +766,19 @@ mod tests {
         (format!("http://{addr}/hook"), calls, seen)
     }
 
-    /// Like [`spawn_hook`], but each answer takes `delay`.
-    async fn spawn_slow_hook(
-        decision: serde_json::Value,
-        delay: Duration,
-    ) -> (String, Arc<AtomicUsize>) {
+    /// The first lookup gets a delayed allow. Later lookups see a revocation.
+    async fn spawn_slow_allow(ttl: u64, delay: Duration) -> (String, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
         let calls_in = calls.clone();
         let app = Router::new().route(
             "/hook",
             post(move || {
-                let (decision, calls) = (decision.clone(), calls_in.clone());
+                let first = calls_in.fetch_add(1, Ordering::SeqCst) == 0;
                 async move {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    tokio::time::sleep(delay).await;
-                    Json(decision)
+                    if first {
+                        tokio::time::sleep(delay).await;
+                    }
+                    Json(serde_json::json!({"allow": first, "ttlSeconds": ttl}))
                 }
             }),
         );
@@ -825,11 +832,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_misses_share_one_hook_call() {
-        let (url, calls) = spawn_slow_hook(
-            serde_json::json!({"allow": true, "ttlSeconds": 30}),
-            Duration::from_millis(200),
-        )
-        .await;
+        let (url, calls) = spawn_slow_allow(30, Duration::from_millis(200)).await;
         let state = test_state(Some(url));
         let headers = forwarded(&host(LABEL, HEX, "preview.localhost"));
         let requests = (0..8).map(|_| {
@@ -840,6 +843,23 @@ mod tests {
             assert_eq!(request.await.unwrap(), StatusCode::OK);
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_late_allow_cannot_restart_its_ttl() {
+        let (url, calls) = spawn_slow_allow(1, Duration::from_millis(1100)).await;
+        let state = test_state(Some(url));
+        let headers = forwarded(&host(LABEL, HEX, "preview.localhost"));
+        let request = || preview_auth(State(state.clone()), headers.clone());
+        let (first, second) = tokio::join!(request(), request());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(first.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(second.status(), StatusCode::UNAUTHORIZED);
+        // The stale answer was discarded. The next request sees a fresh denial,
+        // which the broker can safely reuse.
+        assert_eq!(request().await.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(request().await.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
