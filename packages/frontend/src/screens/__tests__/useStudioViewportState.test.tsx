@@ -416,6 +416,54 @@ describe("Studio viewport and software-keyboard state", () => {
     await keyboardWillShow(336); await resize(464, 464);
   };
 
+  it("keeps the focused composer in view across both halves of an iPhone turn", async () => {
+    await openIosKeyboard();
+    const turn = async (width: number, height: number) => {
+      // Capacitor forwards did-hide before the queued will-hide on rotation.
+      window.dispatchEvent(new Event("keyboardDidHide"));
+      await keyboardWillHide();
+      vi.stubGlobal("innerWidth", width);
+      viewport.width = width;
+      await resize(height, height);
+      expect(state.rotating).toBe(true);
+      expect(state.keyboardOpen).toBe(true);
+    };
+    await turn(800, 13);
+    expect(state.viewportHeightPx).toBe(200);
+    vi.stubGlobal("screen", { orientation: { type: "landscape-primary", angle: 90 } });
+    await resize(400, 400);
+    await keyboardWillShow(200);
+    window.dispatchEvent(new Event("keyboardDidShow"));
+    expect(state).toMatchObject({ viewportHeightPx: 200, keyboardOpen: true });
+    await resize(200, 200);
+
+    await turn(400, 800);
+    expect(state.viewportHeightPx).toBe(464);
+    vi.stubGlobal("screen", { orientation: { type: "portrait-primary", angle: 0 } });
+    await keyboardWillShow(336);
+    expect(state.viewportHeightPx).toBe(464);
+    window.dispatchEvent(new Event("keyboardDidShow"));
+    await resize(464, 464);
+    expect(state).toEqual({ viewportHeightPx: 464, keyboardOpen: true });
+  });
+
+  it.each(["timeout", "hardware keyboard"])("drops the rotation estimate on %s", async reason => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    await openIosKeyboard();
+    window.dispatchEvent(new Event("keyboardDidHide"));
+    await keyboardWillHide();
+    vi.stubGlobal("innerWidth", 800);
+    viewport.width = 800;
+    await resize(400, 400);
+    expect(state.viewportHeightPx).toBe(200);
+    if (reason === "timeout") {
+      vi.advanceTimersByTime(NATIVE_KEYBOARD_LEAD_MS); await flush();
+    } else {
+      await keyboardWillShow(0);
+    }
+    expect(state).toEqual({ viewportHeightPx: 400, keyboardOpen: false });
+  });
+
   it("restores Studio synchronously on hide, before the web view grows", async () => {
     await openIosKeyboard();
     container.querySelector("input")!.blur(); await flush();
@@ -472,6 +520,7 @@ describe("Studio viewport and software-keyboard state", () => {
   it("retains the original height when the keyboard reopens during dismissal", async () => {
     await openIosKeyboard();
     await keyboardWillHide(); await keyboardWillShow(336);
+    window.dispatchEvent(new Event("keyboardDidHide")); // The first dismissal finishes late.
     expect(state).toEqual({ viewportHeightPx: 464, keyboardOpen: true });
     await keyboardWillHide();
     expect(state).toEqual({ viewportHeightPx: 800, keyboardOpen: false });

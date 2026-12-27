@@ -246,7 +246,7 @@ function StudioLayoutInner() {
   const location = useLocation();
   const [searchRequest, setSearchRequest] = useState<StudioSearchRequest & { key: string } | null>(null);
   const navigate = useNavigate();
-  const { viewportHeightPx, keyboardOpen, previewKeyboardOpen } = useStudioViewportState({
+  const { viewportHeightPx, rotating, keyboardOpen, previewKeyboardOpen } = useStudioViewportState({
     trackKeyboard: showTouchBottomDock,
     // A wide landscape phone can already show the view tabs in its header.
     trackPreviewKeyboard: touchLikeInput,
@@ -1869,6 +1869,7 @@ function StudioLayoutInner() {
     <ControllerNoticeActionsProvider value={controllerNoticeActionsValue}>
       <div
         className="studio-context-layout relative flex h-screen min-h-screen overflow-hidden bg-slate-50 dark:bg-[var(--color-studio-dark-canvas)]"
+        data-rotating={rotating}
         data-preview-keyboard={previewKeyboardOpen ? (shortPreview ? "short" : "open") : undefined}
         data-preview-field-only={previewFieldOnly || undefined}
         data-conversation-workspace={conversationWorkspace}

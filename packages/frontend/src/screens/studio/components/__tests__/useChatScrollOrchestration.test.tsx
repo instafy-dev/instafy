@@ -1050,6 +1050,16 @@ describe("useChatScrollController", () => {
     expect(node.scrollTop).toBe(740);
   });
 
+  it("clamps the old WebKit pin before paint when rows rewrap into a shorter transcript", async () => {
+    const rows = [{ id: "last", top: 0, height: 701 }];
+    await act(async () => root.render(<AnchorHarness conversationId="rotate" rows={rows} scrollHeight={701} />));
+    const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    expect(node.scrollTop).toBe(501);
+    Object.defineProperty(node, "scrollHeight", { value: 437, configurable: true });
+    resizeCallback?.([], {} as ResizeObserver);
+    expect(node.scrollTop).toBe(237);
+  });
+
   it("defers streaming pins during a touch and catches up only if the reader stayed put", async () => {
     let controller: ReturnType<typeof useChatScrollController>;
     const render = (height: number) => act(async () => root.render(<AnchorHarness conversationId="live-swipe"
