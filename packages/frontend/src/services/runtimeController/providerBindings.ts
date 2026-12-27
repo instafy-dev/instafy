@@ -6,7 +6,7 @@ import type {
 } from "@instafy/sdk/provider-project-binding";
 import { fetchLocalWorkspacePresence } from "./origins";
 import {
-  readWorkspaceFileFromController,
+  readWorkspaceFileAt,
   writeWorkspaceFileToController,
 } from "./workspaceFiles";
 
@@ -37,13 +37,20 @@ function createEmptyStore(): ProviderProjectBindingStore {
   };
 }
 
-async function readProjectProviderBindingStoreOrEmpty(
+/** The file was read, but it does not hold a list. */
+class BrokenBindingsFileError extends Error {}
+
+/**
+ * The list a change starts from. A broken file starts over; a list that could
+ * not be read gives null, so the change never drops grants it has not seen.
+ */
+async function readProjectProviderBindingStoreForChange(
   params: WorkspaceAccessParams,
-): Promise<ProviderProjectBindingStore> {
+): Promise<ProviderProjectBindingStore | null> {
   try {
     return await readProjectProviderBindingStore(params);
-  } catch {
-    return createEmptyStore();
+  } catch (error) {
+    return error instanceof BrokenBindingsFileError ? createEmptyStore() : null;
   }
 }
 
@@ -114,7 +121,7 @@ function normalizeBinding(providerId: string, value: unknown): ProviderProjectBi
 
 function normalizeBindingStore(value: unknown): ProviderProjectBindingStore {
   if (!value || typeof value !== "object") {
-    throw new Error("Provider bindings file must contain a JSON object.");
+    throw new BrokenBindingsFileError("Provider bindings file must contain a JSON object.");
   }
   const record = value as Record<string, unknown>;
   const bindingsRecord =
@@ -188,25 +195,31 @@ async function writeBindingStore(
 export async function readProjectProviderBindingStore(
   params: WorkspaceAccessParams,
 ): Promise<ProviderProjectBindingStore> {
-  const response = await readWorkspaceFileFromController({
+  const read = await readWorkspaceFileAt({
     projectId: params.projectId,
     path: PROVIDER_BINDINGS_PATH,
     accessToken: params.accessToken ?? null,
     runtimeId: params.runtimeId ?? null,
   });
 
-  if (!response) {
-    return createEmptyStore();
+  if (!read?.ok) {
+    // Only the origin's own `not_found` means that nothing is saved yet. A
+    // machine or a tunnel that is gone answers with a 404 as well.
+    if (read?.error.code === "not_found") {
+      return createEmptyStore();
+    }
+    throw new Error("Couldn't load provider access.");
   }
+  const response = read.file;
   if (!response.isText || typeof response.contentText !== "string") {
-    throw new Error("Provider bindings file must be UTF-8 text.");
+    throw new BrokenBindingsFileError("Provider bindings file must be UTF-8 text.");
   }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(response.contentText);
   } catch (error) {
-    throw new Error(
+    throw new BrokenBindingsFileError(
       `Provider bindings file is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
@@ -227,7 +240,10 @@ export async function upsertProjectProviderBinding(
     throw new Error("At least one project content capability is required.");
   }
 
-  const store = await readProjectProviderBindingStoreOrEmpty(params);
+  const store = await readProjectProviderBindingStoreForChange(params);
+  if (!store) {
+    return null;
+  }
   const existing = store.bindings[providerId] ?? null;
   const timestamp = new Date().toISOString();
   const rootUri =
@@ -260,7 +276,10 @@ export async function revokeProjectProviderBinding(
     throw new Error("Provider id is required.");
   }
 
-  const store = await readProjectProviderBindingStoreOrEmpty(params);
+  const store = await readProjectProviderBindingStoreForChange(params);
+  if (!store) {
+    return false;
+  }
   if (!store.bindings[providerId]) {
     return true;
   }

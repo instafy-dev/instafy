@@ -12,7 +12,11 @@ const useProjectMock = vi.hoisted(() => vi.fn());
 const showStatusMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../runtimeController/workspaceFiles", () => ({
-  readWorkspaceFileFromController: readMock,
+  // readMock answers with the file, or null when there is none.
+  readWorkspaceFileAt: async (params: unknown) => {
+    const file = await readMock(params);
+    return file ? { ok: true, file } : { ok: false, notFound: true, error: { code: "not_found" } };
+  },
   writeWorkspaceFileToController: writeMock,
 }));
 
@@ -334,6 +338,48 @@ describe("provider binding approval flow", () => {
     );
     expect(getActionButton("provider-binding-save")).toBeFalsy();
     expect(writeMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the request open and writes nothing when the stored bindings cannot be loaded", async () => {
+    readMock.mockRejectedValue(new Error("connection lost"));
+
+    await act(async () => {
+      root.render(<ProviderBindingApprovalHost />);
+      await Promise.resolve();
+    });
+
+    let outcome!: Promise<unknown>;
+    await act(async () => {
+      outcome = ensureProjectProviderCapability({
+        projectId: "project-1",
+        providerId: "demo",
+        projectAccess: PROJECT_ACCESS,
+        requiredCapability: "project_content_write",
+        timeoutMs: 2_000,
+      }).catch((error: unknown) => error);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      getActionButton("provider-binding-save")?.dispatchEvent(
+        new MouseEvent("click", { bubbles: true }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(showStatusMock.mock.calls).toEqual([["Unable to save provider access.", "error", 4000]]);
+    expect(writeMock).not.toHaveBeenCalled();
+    expect(getActionButton("provider-binding-save")).toBeTruthy();
+
+    await act(async () => {
+      getActionButton("provider-binding-cancel")?.dispatchEvent(
+        new MouseEvent("click", { bubbles: true }),
+      );
+      await Promise.resolve();
+    });
+    await expect(outcome).resolves.toEqual(new Error("Provider access was not approved for demo."));
   });
 
   it("still allows approval when the stored bindings file cannot be read", async () => {

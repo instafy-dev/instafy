@@ -37,13 +37,20 @@ function createEmptyStore(): LocalHardwareBindingStore {
   };
 }
 
-async function readProjectHardwareBindingStoreOrEmpty(
+/** The file was read, but it does not hold a list. */
+class BrokenBindingsFileError extends Error {}
+
+/**
+ * The list a change starts from. A broken file starts over; a list that could
+ * not be read gives null, so the change never drops grants it has not seen.
+ */
+async function readProjectHardwareBindingStoreForChange(
   params: WorkspaceAccessParams,
-): Promise<LocalHardwareBindingStore> {
+): Promise<LocalHardwareBindingStore | null> {
   try {
     return await readProjectHardwareBindingStore(params);
-  } catch {
-    return createEmptyStore();
+  } catch (error) {
+    return error instanceof BrokenBindingsFileError ? createEmptyStore() : null;
   }
 }
 
@@ -148,7 +155,7 @@ function normalizeBinding(bindingKey: string, value: unknown): LocalHardwareBind
 
 function normalizeBindingStore(value: unknown): LocalHardwareBindingStore {
   if (!value || typeof value !== "object") {
-    throw new Error("Hardware bindings file must contain a JSON object.");
+    throw new BrokenBindingsFileError("Hardware bindings file must contain a JSON object.");
   }
   const record = value as Record<string, unknown>;
   const bindingsRecord =
@@ -217,25 +224,31 @@ export function createSerialHardwareResourceGrant(path: string): LocalHardwareRe
 export async function readProjectHardwareBindingStore(
   params: WorkspaceAccessParams,
 ): Promise<LocalHardwareBindingStore> {
-  const response = await controllerClient.workspace.files.read({
+  const read = await controllerClient.workspace.files.readAt({
     projectId: params.projectId,
     path: HARDWARE_BINDINGS_PATH,
     accessToken: params.accessToken ?? null,
     runtimeId: params.runtimeId ?? null,
   });
 
-  if (!response) {
-    return createEmptyStore();
+  if (!read?.ok) {
+    // Only the origin's own `not_found` means that nothing is saved yet. A
+    // machine or a tunnel that is gone answers with a 404 as well.
+    if (read?.error.code === "not_found") {
+      return createEmptyStore();
+    }
+    throw new Error("Couldn't load local device access.");
   }
+  const response = read.file;
   if (!response.isText || typeof response.contentText !== "string") {
-    throw new Error("Hardware bindings file must be UTF-8 text.");
+    throw new BrokenBindingsFileError("Hardware bindings file must be UTF-8 text.");
   }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(response.contentText);
   } catch (error) {
-    throw new Error(
+    throw new BrokenBindingsFileError(
       `Hardware bindings file is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
@@ -259,7 +272,10 @@ export async function upsertProjectHardwareBinding(
     throw new Error("At least one local hardware capability is required.");
   }
 
-  const store = await readProjectHardwareBindingStoreOrEmpty(params);
+  const store = await readProjectHardwareBindingStoreForChange(params);
+  if (!store) {
+    return null;
+  }
   const runtimeHostId = normalizeString(params.runtimeHostId);
   const bindingId = createHardwareBindingKey(providerId, runtimeHostId);
   const existing = store.bindings[bindingId] ?? (!runtimeHostId ? store.bindings[providerId] : null) ?? null;
@@ -292,7 +308,10 @@ export async function revokeProjectHardwareBinding(
   }
 
   const bindingId = normalizeString(params.bindingId) ?? createHardwareBindingKey(providerId, params.runtimeHostId);
-  const store = await readProjectHardwareBindingStoreOrEmpty(params);
+  const store = await readProjectHardwareBindingStoreForChange(params);
+  if (!store) {
+    return false;
+  }
   if (!store.bindings[bindingId]) {
     return true;
   }

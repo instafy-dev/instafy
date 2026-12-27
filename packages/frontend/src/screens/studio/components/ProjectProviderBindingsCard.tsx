@@ -108,6 +108,7 @@ function combinedCountLabel(options: {
   providerCount: number;
   hardwareCount: number;
   loading: boolean;
+  failed: boolean;
 }): string {
   if (options.loading) {
     return "Loading…";
@@ -119,7 +120,10 @@ function combinedCountLabel(options: {
   if (options.hardwareCount > 0) {
     parts.push(`${options.hardwareCount} machine${options.hardwareCount === 1 ? "" : "s"}`);
   }
-  return parts.length > 0 ? parts.join(" · ") : "No access";
+  if (parts.length > 0) {
+    return parts.join(" · ");
+  }
+  return options.failed ? "Couldn't load" : "No access";
 }
 
 function normalizeText(value: unknown): string | null {
@@ -557,8 +561,16 @@ export function ProjectProviderBindingsCard({
         providerCount: providerBindings.length,
         hardwareCount: groupHardwareBindingsByHost(hardwareBindings).length,
         loading: providerLoading || hardwareLoading,
+        failed: Boolean(providerError || hardwareError),
       }),
-    [hardwareBindings, hardwareLoading, providerBindings.length, providerLoading],
+    [
+      hardwareBindings,
+      hardwareError,
+      hardwareLoading,
+      providerBindings.length,
+      providerError,
+      providerLoading,
+    ],
   );
   const hardwareHostGroups = useMemo(
     () => groupHardwareBindingsByHost(hardwareBindings),

@@ -5,7 +5,11 @@ const writeMock = vi.hoisted(() => vi.fn());
 const fetchLocalWorkspacePresenceMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../runtimeController/workspaceFiles", () => ({
-  readWorkspaceFileFromController: readMock,
+  // readMock answers with the file, or null when there is none.
+  readWorkspaceFileAt: async (params: unknown) => {
+    const file = await readMock(params);
+    return file ? { ok: true, file } : { ok: false, notFound: true, error: { code: "not_found" } };
+  },
   writeWorkspaceFileToController: writeMock,
 }));
 

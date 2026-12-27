@@ -287,6 +287,54 @@ describe("ProjectProviderBindingsCard", () => {
     expect(container.textContent).toContain("No access");
   });
 
+  it("shows lists that could not be loaded as errors, not as empty lists", async () => {
+    readProjectProviderBindingStoreMock.mockRejectedValue(
+      new Error("Couldn't load provider access."),
+    );
+    readProjectHardwareBindingStoreMock.mockRejectedValue(
+      new Error("Couldn't load local device access."),
+    );
+
+    await act(async () => {
+      root.render(<ProjectProviderBindingsCard projectId="project-1" />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const textOf = (testId: string) =>
+      container.querySelector(`[data-testid="${testId}"]`)?.textContent;
+    expect(textOf("project-provider-bindings-error")).toBe("Couldn't load provider access.");
+    expect(textOf("project-hardware-bindings-error")).toBe("Couldn't load local device access.");
+    expect(textOf("project-provider-bindings-count")).toBe("Couldn't load");
+    expect(container.textContent).not.toContain("No providers yet.");
+    expect(container.textContent).not.toContain("No grants yet.");
+  });
+
+  it("says that access could not be revoked and keeps it in the list", async () => {
+    readProjectProviderBindingStoreMock.mockResolvedValue(createProviderBindingStore());
+    revokeProjectProviderBindingMock.mockResolvedValue(false);
+
+    await act(async () => {
+      root.render(<ProjectProviderBindingsCard projectId="project-1" />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      container
+        .querySelector('[data-testid="project-provider-binding-revoke-demo"]')
+        ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(showStatusMock.mock.calls).toEqual([
+      ["Unable to revoke provider access.", "error", 4000],
+    ]);
+    expect(
+      container.querySelector('[data-testid="project-provider-binding-demo"]'),
+    ).not.toBeNull();
+  });
+
   it("grants host-local IO access from the local runtime card", async () => {
     readProjectProviderBindingStoreMock.mockResolvedValue({ version: 1, bindings: {} });
     readProjectHardwareBindingStoreMock.mockResolvedValue({ version: 1, bindings: {} });
