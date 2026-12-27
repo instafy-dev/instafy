@@ -103,6 +103,17 @@ describe("retained Studio sessions", () => {
     expect(await api.switchAccount(second)).toBe(false);
   });
 
+  it("rebuilds the selected account's notification route from canonical IDs", async () => {
+    const api = await import("../session");
+    vi.stubGlobal("window", { localStorage, sessionStorage, location: { replace } });
+    const event = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const path = `/studio?notificationAccountId=${second.userId}&notificationEventId=${event}&projectId=${slot}`;
+    expect(await api.switchAccount(second, path)).toBe(true);
+    expect(replace).toHaveBeenCalledExactlyOnceWith(
+      `/studio?projectId=${slot}&notificationEventId=${event}&notificationAccountId=${second.userId}`,
+    );
+  });
+
   it("checks destination access again after confirmation and supersedes older presses", async () => {
     const api = await import("../session");
     const guard = vi.fn();

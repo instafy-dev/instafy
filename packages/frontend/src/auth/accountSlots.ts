@@ -59,11 +59,13 @@ export function rememberCurrentAccount() {
   }
 }
 
-export function selectAccount(slot: string, path: string): boolean {
+export function selectAccount(slot: string, page: "studio" | "login", params: URLSearchParams): boolean {
   if (!accountSwitchingAvailable || !isSlot(slot) || !isCurrentAccountSelected()) return false;
   try {
+    // Only the query can vary. A return address never supplies the navigation path.
+    const path = page === "login" ? "/login" : "/studio";
     window.sessionStorage.setItem(selectionKey, slot);
-    window.location.replace(path);
+    window.location.replace(params.size ? `${path}?${params}` : path);
     return true;
   } catch {
     try { window.sessionStorage.setItem(selectionKey, currentAccountSlot); } catch { /* Storage is unavailable. */ }

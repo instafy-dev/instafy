@@ -1,7 +1,7 @@
 import type { Session, SupabaseClient } from "@supabase/supabase-js";
 import { accountAuth, supabase } from "../lib/supabaseClient";
 import type { AccountChangeGuard } from "../navigation/accountNavigation";
-import { canonicalNotificationUrl, parseNotificationClickUrl } from "../notifications/notificationContract";
+import { buildNotificationClickUrl, canonicalNotificationUrl, parseNotificationClickUrl } from "../notifications/notificationContract";
 import { generateUUID } from "../utils/uuid";
 import {
   accountSwitchingAvailable,
@@ -157,14 +157,16 @@ export async function switchAccount(
   options?: { isCurrent: () => boolean; revalidate?: () => Promise<boolean> },
 ): Promise<boolean> {
   const click = parseNotificationClickUrl(path);
-  const target = click ? (click.accountId === account.userId ? path : null) : canonicalNotificationUrl(path);
+  if (click && click.accountId !== account.userId) return false;
+  const target = click ? buildNotificationClickUrl({ ...click, url: click.resourceUrl }) : canonicalNotificationUrl(path);
   if (!target) return false;
+  const params = new URLSearchParams(target.split("?")[1]);
   const source = storedAccount(currentAccountSlot)?.userId;
   if (!await getAccountSession(account)) return false;
   const current = () => (options?.isCurrent() ?? true) &&
     isAccountSignedIn(account) && storedAccount(currentAccountSlot)?.userId === source;
   if (!current()) return false;
-  const proceed = () => current() && selectAccount(account.slot, target);
+  const proceed = () => current() && selectAccount(account.slot, "studio", params);
   if (!guard) return proceed();
   return guard(proceed, async () => {
     if (!current() || !await getAccountSession(account) || !current()) return false;
@@ -176,5 +178,5 @@ export function startAddingAccount(redirect?: string): boolean {
   const params = new URLSearchParams({ mode: "add-account" });
   const path = redirect && canonicalNotificationUrl(redirect);
   if (path) params.set("redirect", path);
-  return selectAccount(generateUUID(), `/login?${params}`);
+  return selectAccount(generateUUID(), "login", params);
 }
