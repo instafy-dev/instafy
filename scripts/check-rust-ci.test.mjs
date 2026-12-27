@@ -944,6 +944,7 @@ test('hosted runtime-agent cache only normalizes exact, successfully compiled Co
   const env = {
     PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
     GITHUB_OUTPUT: file('out'), CARGO_TARGET_DIR: file('.cargo-target'), CI_CACHE_RUNNER: 'github-hosted',
+    ImageOS: 'ubuntu24', ImageVersion: '20261213.1.0',
   };
   const git = (...args) => {
     const run = spawnSync('git', args, { cwd, env, encoding: 'utf8' });
@@ -952,6 +953,10 @@ test('hosted runtime-agent cache only normalizes exact, successfully compiled Co
   };
   const commit = ['-c', 'user.name=Local', '-c', 'user.email=local@example.invalid', 'commit', '-qm', 'fixture'];
   const tree = file('codex/codex-rs'), watched = path.join(tree, 'core'), manifest = path.join(watched, 'Cargo.toml');
+  const lock = file('packages/runtime-agent/Cargo.lock');
+  const secondLock = file('packages/another/Cargo.lock');
+  for (const item of [lock, secondLock]) fs.mkdirSync(path.dirname(item), { recursive: true });
+  fs.writeFileSync(lock, 'initial');
   fs.mkdirSync(watched, { recursive: true });
   fs.writeFileSync(manifest, 'old');
   const link = path.join(watched, 'link');
@@ -971,10 +976,22 @@ test('hosted runtime-agent cache only normalizes exact, successfully compiled Co
   };
   run('key', { GITHUB_SHA: '0'.repeat(40) }, false);
   run('key', { CI_CACHE_RUNNER: 'self-hosted' }, false);
+  const time = name => fs.lstatSync(name).mtimeMs;
+  for (const override of [{ ImageOS: '' }, { ImageVersion: ' ' }]) {
+    const options = { ...override, GITHUB_OUTPUT: file('unknown') };
+    run('key', options);
+    options.CODEX_CACHE_PREFIX = fs.readFileSync(options.GITHUB_OUTPUT, 'utf8').match(/^prefix=(codex-[a-f0-9]{64}-)\n$/u)[1];
+    fs.mkdirSync(env.CARGO_TARGET_DIR);
+    run('record', options);
+    const before = time(manifest);
+    run('prepare', { ...options, EXACT_HIT: 'true' });
+    assert.equal(time(manifest), before, 'retain checkout times when the image is unknown');
+    fs.rmSync(env.CARGO_TARGET_DIR, { recursive: true });
+    fs.unlinkSync(options.GITHUB_OUTPUT);
+  }
   run('key');
   const key = fs.readFileSync(env.GITHUB_OUTPUT, 'utf8').match(/^prefix=(codex-[a-f0-9]{64}-)\n$/u)[1];
   env.CODEX_CACHE_PREFIX = key;
-  const time = name => fs.lstatSync(name).mtimeMs;
   const original = time(manifest), originalMode = fs.statSync(manifest).mode;
   run('prepare');
   assert.equal(time(manifest), original, 'a cold build has no prior result');
@@ -985,6 +1002,9 @@ test('hosted runtime-agent cache only normalizes exact, successfully compiled Co
   fs.writeFileSync(manifest, 'new');
   run('record', {}, false);
   fs.writeFileSync(manifest, 'old');
+  fs.writeFileSync(lock, 'changed during compilation');
+  run('record', {}, false);
+  fs.writeFileSync(lock, 'initial');
   run('record');
   const marker = file('.cargo-target/.codex-sources');
   assert.equal(fs.readFileSync(marker, 'utf8'), key);
@@ -994,6 +1014,10 @@ test('hosted runtime-agent cache only normalizes exact, successfully compiled Co
   run('prepare', { EXACT_HIT: 'false' }, false);
   const extra = path.join(watched, 'added');
   for (const [edit, undo] of [
+    [() => fs.renameSync(lock, secondLock), () => fs.renameSync(secondLock, lock)],
+    [() => fs.writeFileSync(secondLock, 'other'), () => fs.unlinkSync(secondLock)],
+    [() => fs.symlinkSync(lock, secondLock), () => fs.unlinkSync(secondLock)],
+    [() => fs.writeFileSync(lock, 'different'), () => fs.writeFileSync(lock, 'initial')],
     [() => fs.writeFileSync(extra, 'added'), () => fs.unlinkSync(extra)],
     [() => fs.mkdirSync(extra), () => fs.rmdirSync(extra)],
     [() => fs.renameSync(manifest, extra), () => fs.renameSync(extra, manifest)],

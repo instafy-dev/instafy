@@ -28,7 +28,25 @@ assert.equal(git('ls-tree', 'HEAD', '--', 'codex'), '160000 commit ' + pin + '\t
 // directories, and a tracked file can change without moving the gitlink.
 const digest = data => createHash('sha256').update(data).digest('hex');
 const hash = createHash('sha256').update(digest(fs.readFileSync(import.meta.filename))).update(pin);
-hash.update(JSON.stringify([process.env.ImageOS, process.env.ImageVersion]));
+const runnerImage = [process.env.ImageOS, process.env.ImageVersion];
+hash.update(JSON.stringify(runnerImage));
+// Actions hashes packages/*/Cargo.lock before restore. Recheck the same
+// inputs before touching source times and before recording a successful build.
+assert.ok(stat('packages')?.isDirectory());
+let hasRuntimeLock = false;
+for (const name of fs.readdirSync('packages').sort()) {
+  const dir = path.join('packages', name);
+  const entry = fs.lstatSync(dir);
+  assert.ok(!entry.isSymbolicLink(), 'unexpected package link');
+  if (!entry.isDirectory()) continue;
+  const lock = path.join(dir, 'Cargo.lock');
+  const info = stat(lock);
+  if (!info) continue;
+  assert.ok(info.isFile(), 'expected a regular package lock');
+  if (name === 'runtime-agent') hasRuntimeLock = true;
+  hash.update(JSON.stringify([lock, digest(fs.readFileSync(lock))]));
+}
+assert.ok(hasRuntimeLock, 'missing runtime-agent lock');
 const files = [];
 function visit(file) {
   const info = fs.lstatSync(file);
@@ -60,11 +78,11 @@ if (action === 'key') {
   fs.appendFileSync(process.env.GITHUB_OUTPUT, 'prefix=' + prefix + '\n');
 } else {
   assert.ok(action === 'prepare' || action === 'record');
-  assert.equal(prefix, CODEX_CACHE_PREFIX, 'Codex inputs changed during CI');
+  assert.equal(prefix, CODEX_CACHE_PREFIX, 'Cargo cache inputs changed during CI');
   if (EXACT_HIT === 'true') {
     assert.ok(stat(marker)?.isFile(), 'missing successful build record');
     assert.equal(fs.readFileSync(marker, 'utf8'), prefix);
-    if (action === 'prepare') {
+    if (action === 'prepare' && runnerImage.every(value => value?.trim())) {
       // Only a matching immutable cache entry can use the fixed old timestamp.
       for (const file of files) fs.utimesSync(file, 946684800, 946684800);
     }
