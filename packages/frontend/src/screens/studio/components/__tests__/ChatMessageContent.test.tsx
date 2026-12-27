@@ -997,6 +997,44 @@ describe("ChatMessageContent", () => {
     expect(container.textContent).toContain("After");
   });
 
+  it("holds the next numbered marker until its text arrives without flashing a paragraph", async () => {
+    for (const marker of ["2", "2.", "2. "]) {
+      await act(async () => {
+        root.render(<MessageContent isReplyDraft content={`1. Puffin\n\n${marker}`} />);
+      });
+      expect(container.querySelector("p")).toBeNull();
+      expect(container.querySelector("li .chat-reply-tail")?.textContent).toBe("Puffin");
+    }
+    await act(async () => {
+      root.render(<MessageContent isReplyDraft content={"1. Puffin\n\n2. Gannet"} />);
+    });
+    expect(container.querySelectorAll("li")).toHaveLength(2);
+    expect(container.querySelector("li .chat-reply-tail")?.textContent).toBe("Gannet");
+  });
+
+  it("counts outer items through sublists and preserves numbers outside the live marker", async () => {
+    const list = "8) Birds\n   - Puffin\n9) Fish\n";
+    for (const marker of ["1", "10", "10)"]) {
+      await act(async () => {
+        root.render(<MessageContent isReplyDraft content={list + marker} />);
+      });
+      expect(container.querySelector("p")).toBeNull();
+      expect(container.querySelector("ol ul li")?.textContent).toBe("Puffin");
+    }
+    for (const tail of ["11", "10.5", "10\n", "10\n  "]) {
+      await act(async () => {
+        root.render(<MessageContent isReplyDraft content={list + tail} />);
+      });
+      expect(container.querySelector("p")?.textContent).toBe(tail.trim());
+    }
+    for (const props of [{ isStoppedReply: true }, { isAssistantReply: true }]) {
+      await act(async () => {
+        root.render(<MessageContent {...props} content={list + "10)"} />);
+      });
+      expect(container.querySelector("p")?.textContent).toBe("10)");
+    }
+  });
+
   it("styles a growing list title before its closing stars arrive", async () => {
     for (const title of ["*", "**", "**Sunset", "**Sunset Spin*", "**Sunset Spin**"]) {
       await act(async () => {
