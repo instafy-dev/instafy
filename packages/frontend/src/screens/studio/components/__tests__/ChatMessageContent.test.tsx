@@ -997,6 +997,29 @@ describe("ChatMessageContent", () => {
     expect(container.textContent).toContain("After");
   });
 
+  it("keeps a possible first marker visible with list spacing only while its line is open", async () => {
+    const renderTail = async (tail: string, props: Partial<React.ComponentProps<typeof MessageContent>> = { isReplyDraft: true }) => {
+      await act(async () => {
+        root.render(<MessageContent {...props} content={`Island birds\n\n${tail}`} />);
+      });
+      return container.querySelector("p:last-child");
+    };
+    for (const marker of ["1", "1.", "1. ", "1)"]) {
+      const paragraph = await renderTail(marker);
+      expect(paragraph?.textContent).toBe(marker.trim());
+      expect(paragraph?.className).toContain("mt-2");
+    }
+    await renderTail("1. Atlantic");
+    expect(container.querySelector("ol li .chat-reply-tail")?.textContent).toBe("Atlantic");
+
+    for (const number of ["1.5", "2026", "1 more", "1.\n", "1\n  "]) {
+      expect((await renderTail(number))?.className).toContain("mt-4");
+    }
+    for (const props of [{ isStoppedReply: true }, { isAssistantReply: true }]) {
+      expect((await renderTail("1.", props))?.className).toContain("mt-4");
+    }
+  });
+
   it("holds the next numbered marker until its text arrives without flashing a paragraph", async () => {
     for (const marker of ["2", "2.", "2. "]) {
       await act(async () => {

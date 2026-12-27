@@ -2153,6 +2153,9 @@ const MessageContentBody = memo(function MessageContentBody({
           }
         }
         const heading = block.kind === "heading" ? headingTags[block.level - 1] : null;
+        // Keep a possible "1." visible, but give it list spacing until the line resolves.
+        const firstMarker = isReplyDraft && block === draftEnd &&
+          /^[ \t]*1[.)]?$/.test(paragraph) && !/\n[ \t]*$/.test(displayContent);
         return (
           <Text
             as={heading ?? "p"}
@@ -2160,7 +2163,7 @@ const MessageContentBody = memo(function MessageContentBody({
             variant={heading ? "subtitleStrong" : bodyVariant}
             tone="inherit"
             className={[
-              blockIndex > 0 ? "mt-4" : "",
+              firstMarker ? blockSpacingClassName : blockIndex > 0 ? "mt-4" : "",
               PROSE_MEASURE_CLASS,
               "whitespace-pre-wrap break-words [overflow-wrap:anywhere]",
             ]
