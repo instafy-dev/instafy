@@ -2,7 +2,6 @@
 //! leave behind, and how a command is stopped.
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
 use std::fs;
 use std::time::SystemTime;
 
@@ -11,8 +10,9 @@ use tempfile::TempDir;
 
 use super::super::tests::test_lease_job;
 use super::super::{
-    routing_pre_observation_commands_for_workspace as commands_for,
-    run_agent_routing_pre_observation, run_single_agent_routing_pre_observation_command as observe,
+    RoutingPreObservationProgram, routing_pre_observation_commands_for_workspace as commands_for,
+    routing_pre_observation_output, run_agent_routing_pre_observation,
+    run_single_agent_routing_pre_observation_command as observe,
 };
 use super::*;
 
@@ -291,24 +291,11 @@ async fn run(dir: &Path, line: &str) -> Vec<Output> {
     let before = files();
     let mut outputs = Vec::new();
     for command in commands {
-        outputs.push(output_of(dir, &command.program, &command.args).await);
+        let output = routing_pre_observation_output(dir, &command, Duration::from_secs(60)).await;
+        outputs.push(output.expect("ends in time").expect("starts"));
     }
     assert!(files() == before, "changed a file: {line}");
     outputs
-}
-
-/// Runs `program` in `dir` like a pre-observation, with no git configuration but the repository's.
-async fn output_of(dir: &Path, program: &str, arguments: &[impl AsRef<OsStr>]) -> Output {
-    let mut process = Command::new(program);
-    for key in origin_http_server::git::REPOSITORY_ENV {
-        process.env_remove(key);
-    }
-    process
-        .args(arguments)
-        .current_dir(dir)
-        .envs(NO_OTHER_CONFIG);
-    let output = output_within(&mut process, dir, Duration::from_secs(60)).await;
-    output.expect("ends in time").expect("starts")
 }
 
 /// What every file and folder in `dir` holds, but for git's index when it may be `any_index`.
@@ -441,18 +428,18 @@ async fn git_reads_only_a_repository_of_the_folder_itself() {
         assert!(commands_for(&folder, line).is_empty(), "accepted: {line}");
     }
     assert!(!commands_for(&folder, "ls").is_empty());
-    // Where the runtime does not read the repository itself, the command would start the CLI.
+    // It has no `.instafy/.git`, which is what this form reads.
     assert!(commands_for(outer.path(), "instafy git status").is_empty());
 
-    // It has what looks like a repository and is none, so git would look further up.
+    // It has what looks like a repository and is none, so plain git would look further up.
     fs::create_dir(folder.join(".git")).unwrap();
-    for output in run(&folder, "git rev-parse --show-toplevel").await {
-        assert_eq!(output.status.code(), Some(128));
-        assert_eq!(String::from_utf8_lossy(&output.stdout), "");
-    }
-    // The job itself runs it like that too, and passes on what git says.
     let command = commands_for(&folder, "git rev-parse --show-toplevel").remove(0);
     let observation = observe(&folder, command).await;
+    assert_eq!(observation.exit_code, None);
+    assert!(observation.output.contains("no git repository"));
+    // What git says of a command that fails is passed on.
+    let command = commands_for(outer.path(), "git rev-parse --verify none").remove(0);
+    let observation = observe(outer.path(), command).await;
     assert_eq!(observation.exit_code, Some(128));
     assert!(observation.output.starts_with("[stderr]"));
 }
@@ -606,16 +593,6 @@ mod unix {
         }
     }
 
-    /// git takes the folders above which it is not to look as a list with a colon between them.
-    #[test]
-    fn git_is_refused_below_a_folder_with_a_colon_in_its_name() {
-        let parent = tempfile::tempdir().unwrap();
-        let folder = parent.path().join("up:per/space");
-        fs::create_dir_all(folder.join(".git")).unwrap();
-        assert!(commands_for(&folder, "git status").is_empty());
-        assert!(!commands_for(&folder, "ls").is_empty());
-    }
-
     #[tokio::test]
     async fn git_asks_no_server_for_what_a_clone_left_out() {
         let origin = space(".git");
@@ -631,15 +608,6 @@ mod unix {
         for output in run(&clone, "git log -p -1").await {
             assert_eq!(output.status.code(), Some(128));
         }
-
-        // A git that does not know the first of the two variables goes by the second alone. This
-        // address asks for a transport with an empty name, for which git starts `git remote-`.
-        git(&clone, "config remote.origin.url ::x");
-        git(&clone, "config alias.remote- !:>started");
-        let script = "test \"$GIT_NO_LAZY_FETCH\" = 1 && unset GIT_NO_LAZY_FETCH && git log -p -1";
-        let output = output_of(&clone, "sh", &["-c", script]).await;
-        assert_eq!(output.status.code(), Some(128));
-        assert!(!clone.join("started").exists());
     }
 
     #[tokio::test]
@@ -655,10 +623,10 @@ mod unix {
         assert!(observation.output.starts_with("not run"));
     }
 
-    fn sh(dir: &Path, script: &str) -> Command {
+    fn sh(dir: &Path, script: &str) -> Box<Command> {
         let mut process = Command::new("sh");
         process.args(["-c", script]).current_dir(dir);
-        process
+        Box::new(process)
     }
 
     /// The process ids a script wrote down: its own and that of what it started.
@@ -684,7 +652,7 @@ mod unix {
             let dir = space.path();
             let mut limit = Duration::from_millis(250);
             let pids = loop {
-                let result = output_within(&mut sh(dir, script), dir, limit).await;
+                let result = output_within(sh(dir, script), limit).await;
                 assert!(result.is_err(), "not stopped: {script}");
                 if let Some(pids) = pids(dir) {
                     break pids;
@@ -720,7 +688,8 @@ mod unix {
     async fn the_limit_of_an_observation_is_ten_seconds() {
         let space = tempfile::tempdir().unwrap();
         let mut command = commands_for(space.path(), "pwd").remove(0);
-        (command.program, command.args) = ("sleep".to_string(), vec!["600".to_string()]);
+        command.program = RoutingPreObservationProgram::Named("sleep".to_string());
+        command.args = vec!["600".to_string()];
         // The clock goes on by itself whenever there is nothing to do but wait.
         let start = tokio::time::Instant::now();
         let observation = observe(space.path(), command).await;
@@ -732,8 +701,8 @@ mod unix {
     async fn a_command_ends_with_its_job() {
         let space = tempfile::tempdir().unwrap();
         let dir = space.path();
-        let mut process = sh(dir, "echo $$ > pids; sleep 600 & echo $! >> pids; wait");
-        let job = output_within(&mut process, dir, Duration::from_secs(600));
+        let process = sh(dir, "echo $$ > pids; sleep 600 & echo $! >> pids; wait");
+        let job = output_within(process, Duration::from_secs(600));
         let running = eventually("the command to run", Duration::from_secs(30), || {
             pids(dir).is_some()
         });
@@ -754,8 +723,8 @@ mod unix {
         let dir = space.path();
         let first = runtime();
         first.block_on(async {
-            let mut process = sh(dir, "echo $$ > pids; echo $$ >> pids; exec sleep 600");
-            let job = output_within(&mut process, dir, Duration::from_secs(600));
+            let process = sh(dir, "echo $$ > pids; echo $$ >> pids; exec sleep 600");
+            let job = output_within(process, Duration::from_secs(600));
             let running = eventually("the command to run", Duration::from_secs(30), || {
                 pids(dir).is_some()
             });
@@ -782,7 +751,7 @@ mod unix {
         // As under a runtime that has an input of its own, which does not end.
         let (input, _open) = std::io::pipe().unwrap();
         process.stdin(input);
-        let output = output_within(&mut process, space.path(), Duration::from_secs(30)).await;
+        let output = output_within(process, Duration::from_secs(30)).await;
         let output = output.expect("ends in time").expect("starts");
         assert_eq!(output.status.code(), Some(0));
         assert_eq!(output.stdout, b"");

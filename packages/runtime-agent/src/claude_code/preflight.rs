@@ -55,7 +55,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use tokio::process::Command;
 use unicode_normalization::UnicodeNormalization;
 
 use super::FailureCode;
@@ -340,47 +339,60 @@ fn root_names(root: &Path) -> Result<Vec<String>, LaneFailure> {
     Ok(names)
 }
 
-/// `git` in the repository the pre-flight reads, as the job's own git commands run it: hooks and
-/// the file monitor off, pathspecs literal, no optional locks, and only the allowlisted
-/// environment, since a teammate can write the repository's settings.
-fn git_command(folder: &Path, repository: Repository, args: &[&str]) -> Command {
-    let mut command = Command::new("git");
-    command.args([
-        "-c",
-        "core.hooksPath=/dev/null",
-        "-c",
-        "core.fsmonitor=false",
-        "--literal-pathspecs",
-    ]);
-    if repository == Repository::Instafy {
-        command
-            .arg("--git-dir")
-            .arg(folder.join(".instafy").join(".git"))
-            .arg("--work-tree")
-            .arg(folder);
-    }
-    command.args(args).current_dir(folder);
-    crate::model_environment::apply_allowlisted_tokio_environment(&mut command, &[]);
+/// The refusal of a folder whose repository the pre-flight cannot read. What stopped it is
+/// logged and not sent: its words name the folder by its absolute path, which can name the OS
+/// user.
+const REPOSITORY_UNREADABLE: &str = "git couldn't list this space's files, so Instafy couldn't check them: the folder's git repository could not be read.";
+
+/// `git` in the repository the pre-flight reads, as the job's own git commands run it
+/// ([`crate::git_env::isolated`]): it reads none of the repository's settings that could name a
+/// program, since a teammate can write them, with pathspecs literal and no optional locks.
+/// `None` when the repository cannot be read.
+async fn git_command(
+    folder: &Path,
+    repository: Repository,
+    args: &[&str],
+) -> Option<crate::git_env::IsolatedCommand> {
+    let git_dir = match repository {
+        Repository::Instafy => folder.join(".instafy").join(".git"),
+        Repository::Folder => folder.join(".git"),
+    };
+    let mut command = crate::git_env::isolated_async(&git_dir, folder)
+        .await
+        .inspect_err(|error| {
+            tracing::warn!(
+                error = %format!("{error:#}"),
+                "the pre-flight could not read the folder's repository"
+            );
+        })
+        .ok()?
+        .into_command();
     command
+        .arg("--literal-pathspecs")
+        .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    command
+    Some(command)
 }
 
 /// Every tracked file, with whether it is a symbolic link (mode 120000), from
 /// `git ls-files --stage -z`.
 async fn tracked_files(folder: &Path, repository: Repository) -> Result<Vec<Entry>, LaneFailure> {
-    let mut command = git_command(folder, repository, &["ls-files", "--stage", "-z"]);
-    let output = match tokio::time::timeout(GIT_TIMEOUT, command.output()).await {
-        Ok(Ok(output)) => output,
-        Ok(Err(error)) => {
+    let listing = async {
+        let mut command = git_command(folder, repository, &["ls-files", "--stage", "-z"]).await?;
+        Some(command.output().await)
+    };
+    let output = match tokio::time::timeout(GIT_TIMEOUT, listing).await {
+        Ok(Some(Ok(output))) => output,
+        Ok(Some(Err(error))) => {
             return Err(failed(format!(
                 "Instafy couldn't run git to check this space's folder: {error}"
             )));
         }
+        Ok(None) => return Err(failed(REPOSITORY_UNREADABLE)),
         Err(_) => {
             return Err(failed(
                 "git took too long to list this space's files, so Instafy couldn't check them.",
@@ -1578,6 +1590,37 @@ mod tests {
         write(space.path(), ".env", "SECRET=1\n");
         git(space.path(), &["add", "claude-plugin"]);
         assert_eq!(code_of(space.path()).await, None);
+    }
+
+    /// The pre-flight lists the folder's files by a git that runs no program the repository's
+    /// settings name: a filter and a file monitor a teammate planted there do not run, in a folder
+    /// whose repository is its own `.git` or its `.instafy/.git`. This is a guard: they did not run
+    /// before either, when the listing read those settings with the file monitor turned off by name.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_pre_flight_runs_nothing_the_repository_names() {
+        use crate::git_env::test_support::{PLANTED_ATTRIBUTES, Planted};
+        let outside = tempfile::tempdir().unwrap();
+        let planted = Planted::new(outside.path());
+        let own = seeded_space();
+        let instafy = seeded_space();
+        std::fs::create_dir(instafy.path().join(".instafy")).unwrap();
+        std::fs::rename(
+            instafy.path().join(".git"),
+            instafy.path().join(".instafy/.git"),
+        )
+        .unwrap();
+        for (folder, git_dir) in [(own.path(), ".git"), (instafy.path(), ".instafy/.git")] {
+            planted.define_in(&folder.join(git_dir));
+            write(
+                folder,
+                &format!("{git_dir}/info/attributes"),
+                PLANTED_ATTRIBUTES,
+            );
+            write(folder, "notes.txt", "a text file\n");
+            assert_eq!(code_of(folder).await, None, "{git_dir}");
+            assert_eq!(planted.ran(), Vec::<String>::new(), "{git_dir}");
+        }
     }
 
     #[cfg(unix)]

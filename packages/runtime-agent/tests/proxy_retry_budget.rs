@@ -21,6 +21,8 @@ use uuid::Uuid;
 
 #[path = "support/code_mode_host.rs"]
 mod code_mode_host_support;
+#[path = "support/fixture_git.rs"]
+mod fixture_git;
 
 const CHILD_MARKER: &str = "INSTAFY_PROXY_RETRY_TEST_CHILD";
 const API_KEY: &str = "inert-local-retry-test-key";
@@ -1253,7 +1255,7 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
     if scenario == "tool_write_on_no_change_turn" {
         // A space's folder is a git checkout: the turn reads what it changed
         // from git's status.
-        let initialized = runtime_agent::git_env::git_command()
+        let initialized = fixture_git::git_command()
             .args(["init", "--quiet"])
             .arg(&workspace)
             .output()?;

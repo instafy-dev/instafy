@@ -504,22 +504,26 @@ async fn removed_skill_files(workspace_dir: &Path, imported: &[ImportedSkill]) -
     if workspace.open_dir(".instafy/.git").is_err() {
         return Vec::new();
     }
-    let mut git = super::workspace_git_command(
-        workspace_dir,
-        &[
-            "status",
-            "--porcelain=v2",
-            "-z",
-            "--no-renames",
-            "--untracked-files=no",
-            "--",
-        ],
-    );
-    git.args(&folders)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .kill_on_drop(true);
-    let Ok(Ok(output)) =
-        tokio::time::timeout(std::time::Duration::from_secs(10), git.output()).await
+    let status = async {
+        let mut git = super::workspace_git_command(
+            workspace_dir,
+            &[
+                "status",
+                "--porcelain=v2",
+                "-z",
+                "--no-renames",
+                "--untracked-files=no",
+                "--ignore-submodules=dirty",
+                "--",
+            ],
+        )
+        .await?;
+        git.args(&folders)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .kill_on_drop(true);
+        anyhow::Ok(git.output().await?)
+    };
+    let Ok(Ok(output)) = tokio::time::timeout(std::time::Duration::from_secs(10), status).await
     else {
         return Vec::new();
     };
@@ -3818,6 +3822,46 @@ mod tests {
         request.skill_name = Some("other".into());
         assert!(import_skills(&space, &request).await.is_err());
         assert!(other.read_dir().unwrap().next().is_none());
+    }
+
+    /// An update asks git which files of the folder it replaced are gone from it. That git runs no
+    /// program the space's repository names.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_look_for_removed_files_runs_nothing_the_repository_names() {
+        use crate::git_env::test_support::{
+            PLANTED_ATTRIBUTES, Planted, instafy_space, plain_instafy_git, printed, write,
+        };
+        let temp = tempdir().expect("temp dir");
+        let space = temp.path().join("space");
+        let [guide, kept, gone] =
+            ["SKILL.md", "kept.txt", "gone.txt"].map(|name| format!(".agents/skills/solo/{name}"));
+        instafy_space(
+            &space,
+            &[(&guide, "old guide"), (&kept, "old"), (&gone, "old")],
+        );
+        let planted = Planted::new(&temp.path().join("planted"));
+        planted.define_in(&space.join(".instafy/.git"));
+        write(&space.join(".gitattributes"), PLANTED_ATTRIBUTES);
+        let source = write_single_skill(&space, "incoming/solo");
+        // As long as the saved file: git has to read it, through its filter, to tell them apart.
+        write(&space.join(&source).join("kept.txt"), "new");
+        let mut request = import_request(&source, Some("solo"), false);
+        request.overwrite = true;
+        let imported = import_skills(&space, &request).await.expect("update");
+        assert!(imported[0].replaced);
+        printed(plain_instafy_git(&space).args(["status", "--porcelain"]));
+        assert!(
+            planted.ran().contains(&"clean".to_string()),
+            "plain git ran only {:?}",
+            planted.ran()
+        );
+        planted.forget();
+
+        let removed = super::removed_skill_files(&space, &imported).await;
+
+        assert_eq!(removed, [gone]);
+        assert_eq!(planted.ran(), Vec::<String>::new());
     }
 
     /// A link in the space must not lead the import to delete or move anything outside it.

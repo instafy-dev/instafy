@@ -4,15 +4,16 @@
 //! The commands are proposals of the routing model, or came with the message, and nobody is asked
 //! first. So `git`, `instafy git` and `ls` run only when each of their arguments is on the lists
 //! here ([`accepted_words`]) and every path stays in the space's folder ([`fits_workspace`]), and
-//! no command gets input or runs past its limit ([`output_within`]).
+//! no command gets input or runs past its limit ([`output_within`]). The git is the runtime's own
+//! ([`crate::git_env`]), which runs nothing that a repository's settings name.
 //!
 //! The lists hold the common ways to read, not all that git can do. A command that is refused
 //! costs only this shortcut: none of the turn's proposals runs then, and the main agent makes the
 //! observations itself, under its own permissions (docs/Multi-Agent-Evaluation.md, "Routing
 //! Preflight Contract").
 
-use std::ffi::OsString;
 use std::io;
+use std::ops::DerefMut;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::process::{Output, Stdio};
@@ -280,8 +281,7 @@ fn is_format(format: &str) -> bool {
 /// Whether an accepted `command` stays in the space's folder: the paths of `git` and `ls` and the
 /// folder `find` starts in lie in it, and git has a repository to read there. That is the one the
 /// folder's `.git` names, which for a linked worktree lies elsewhere, or without a `.git` the
-/// folder's own `.instafy/.git`. `instafy git` needs the latter, which the runtime reads with git
-/// itself; elsewhere the command would start the CLI.
+/// folder's own `.instafy/.git`. `instafy git` reads the latter in any folder that has one.
 pub(super) fn fits_workspace(workspace_dir: &Path, command: &str) -> bool {
     let all_inside = |paths: &[&str]| {
         paths.iter().map(|path| path.len()).sum::<usize>() <= MAX_PATHS_LENGTH
@@ -297,13 +297,12 @@ pub(super) fn fits_workspace(workspace_dir: &Path, command: &str) -> bool {
     };
     let tokens = tokens.iter().map(String::as_str).collect::<Vec<_>>();
     let can_run_here = match tokens.as_slice() {
-        ["git", ..] | ["instafy", "git", ..]
-            if super::workspace_uses_instafy_canonical_git(workspace_dir) =>
-        {
+        ["git", ..] if !super::workspace_uses_instafy_canonical_git(workspace_dir) => {
+            workspace_dir.join(".git").exists()
+        }
+        ["git", ..] | ["instafy", "git", ..] => {
             workspace_dir.join(".instafy/.git").is_dir() && all_inside(&[".instafy/.git"])
         }
-        ["git", ..] => workspace_dir.join(".git").exists() && ceiling(workspace_dir).is_some(),
-        ["instafy", "git", ..] => false,
         ["ls", ..] => true,
         // `pwd` and the other commands of the CLI name no path.
         _ => return true,
@@ -344,39 +343,21 @@ fn resolves_inside(folder: &Path, path: &str) -> bool {
     false
 }
 
-/// What GIT_CEILING_DIRECTORIES has to say so that git uses no repository above the folder. `None`
-/// where that cannot be said: in the variable, a `:` stands between two folders.
-fn ceiling(workspace_dir: &Path) -> Option<OsString> {
-    let folder = workspace_dir.canonicalize().ok()?;
-    std::env::join_paths(folder.parent()).ok()
-}
-
 /// The command was still running at its limit and was stopped.
 #[derive(Debug)]
 pub(super) struct Stopped;
 
 /// Runs `process`, a command in the space's folder, to its end or for as long as `limit`, and
-/// returns what it wrote. It gets no input, and a git takes no lock it can do without, uses no
-/// repository above the folder and asks no server for what a partial clone left out.
+/// returns what it wrote. It gets no input.
 pub(super) async fn output_within(
-    process: &mut Command,
-    workspace_dir: &Path,
+    mut process: impl DerefMut<Target = Command> + Send + 'static,
     limit: Duration,
 ) -> Result<io::Result<Output>, Stopped> {
     process
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        // Not every git knows the first of these two. The second lists the transports git may use,
-        // and the one on it has a slash in its name, which no address can ask for. An empty list
-        // would allow a transport with an empty name, and the address `::x` asks for that one.
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .env("GIT_ALLOW_PROTOCOL", "/")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    if let Some(ceiling) = ceiling(workspace_dir) {
-        process.env("GIT_CEILING_DIRECTORIES", ceiling);
-    }
     // A group of its own, so that what the command starts can be ended with it. A signal to the
     // runtime's own group does not reach it.
     #[cfg(unix)]
@@ -389,7 +370,13 @@ pub(super) async fn output_within(
     // is dropped with it, and the command is stopped as at its limit. The end of the runtime drops
     // that task as well, and then `kill_on_drop` ends the command.
     let (_job, job_dropped) = oneshot::channel::<()>();
-    tokio::spawn(watch(child, limit, job_dropped))
+    let watched = async move {
+        let output = watch(child, limit, job_dropped).await;
+        // The runtime's own git reads a temporary folder that goes with its command.
+        drop(process);
+        output
+    };
+    tokio::spawn(watched)
         .await
         .unwrap_or_else(|error| Ok(Err(io::Error::other(error))))
 }

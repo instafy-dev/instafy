@@ -1563,7 +1563,7 @@ mod tests {
     use super::*;
 
     fn git_in(folder: &Path, args: &[&str]) {
-        let output = std::process::Command::new("git")
+        let output = crate::git_env::git_command()
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
             .args(args)
             .current_dir(folder)
