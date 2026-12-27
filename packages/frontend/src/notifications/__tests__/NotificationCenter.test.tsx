@@ -63,6 +63,25 @@ beforeEach(async () => {
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
 describe("notification center", () => {
+  it("clears the offer only on account change without marking a queued reply seen", async () => {
+    await act(async () => root.render(<Harness token="refreshed" />));
+    expect(mocks.hide).not.toHaveBeenCalledWith("reply-notifications");
+    mocks.foreground = true;
+    await act(async () => {
+      window.dispatchEvent(new Event(RECEIVED));
+      await vi.dynamicImportSettled();
+    });
+    const queued = mocks.show.mock.calls.at(-1)![3];
+    // Closing a visible offer can synchronously promote the next toast.
+    mocks.hide.mockImplementationOnce((id) => {
+      if (id === "reply-notifications") queued.onShow();
+    });
+    mocks.list.mockResolvedValue(page([]));
+    await act(async () => root.render(<Harness key={B} userId={B} />));
+    expect(mocks.hide).toHaveBeenCalledWith("reply-notifications");
+    expect(mocks.state).not.toHaveBeenCalledWith(expect.objectContaining({ action: "seen" }));
+  });
+
   it.each(["chat", "preview"])("acknowledges a targeted invite on the foreground %s without repeating it", surface => {
     mocks.foreground = true;
     const close = surface === "chat" ? registerOpenConversation(B) : registerOpenPreviewSession(B, "preview");
