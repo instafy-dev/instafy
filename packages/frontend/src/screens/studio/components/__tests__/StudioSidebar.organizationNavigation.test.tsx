@@ -1419,11 +1419,16 @@ describe("StudioSidebar organization navigation", () => {
     expect(portal.querySelector('[data-testid="sidebar-org-selector"]')).not.toBeNull();
   });
 
-  it("tells the spaces drawer while the account's space list is still loading", async () => {
+  it("shows the current space immediately and announces a slow list in the drawer", async ({ onTestFinished }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
     const loadingStatus = () => portal.querySelector('[data-testid="sidebar-project-discovery-loading"]');
     fixture.discoveryLoading = true;
     await render({ workspaceSwitcherOpen: true, workspaceSwitcherInitialMode: "spaces" });
     expect(portal.querySelector('[data-testid="sidebar-project-current-space-a"]')).not.toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(299));
+    expect(loadingStatus()).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(1));
     expect(loadingStatus()?.textContent).toBe("Loading spaces…");
 
     fixture.discoveryLoading = false;

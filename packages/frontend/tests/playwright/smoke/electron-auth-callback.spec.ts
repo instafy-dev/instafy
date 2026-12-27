@@ -24,6 +24,7 @@ const NON_AUTH_DEEP_LINK = "instafy://studio?projectId=11111111-1111-4111-8111-1
 type AuthBridge = {
   consumePendingAuthCallback?: () => Promise<string | null>;
   onAuthCallback?: (listener: (url: string) => void) => () => void;
+  onStudioLink?: (listener: (path: string) => void) => () => void;
   windowChrome?: string;
   titleBarFree?: boolean;
 };
@@ -117,7 +118,7 @@ test.describe("Electron auth callback transport", () => {
       },
     });
     const page = await electronApp.firstWindow();
-    await page.waitForLoadState("domcontentloaded");
+    await page.waitForURL(`${fixtureOrigin}/studio*`, { waitUntil: "domcontentloaded" });
     return page;
   };
 
@@ -172,6 +173,28 @@ test.describe("Electron auth callback transport", () => {
       return (await d?.consumePendingAuthCallback?.()) ?? null;
     });
     expect(pending).toBeNull();
+  });
+
+  test("a mounted Studio receives the link in place, an older frontend still loads the document", async () => {
+    const page = await launchWithDeepLink();
+    await page.evaluate(async () => {
+      const bridge = (window as Window & { instafyDesktop?: AuthBridge }).instafyDesktop!;
+      bridge.onStudioLink!((path) => { document.title = path; });
+      // Wait until Electron has handled the subscription before delivering the link.
+      await bridge.consumePendingAuthCallback!();
+    });
+    const open = () => electronApp!.evaluate(({ app }, link) => {
+      app.emit("open-url", { preventDefault() {} } as Electron.Event, link);
+    }, NON_AUTH_DEEP_LINK);
+    await open();
+    const target = NON_AUTH_DEEP_LINK.replace("instafy://", "/");
+    await expect(page).toHaveTitle(target);
+    expect(page.url()).toBe(`${fixtureOrigin}/studio`);
+
+    // No listener in the next document. A stale opt-in would lose this click.
+    await page.reload();
+    await open();
+    await page.waitForURL(fixtureOrigin + target);
   });
 
   test("reports the window chrome the integrated title bar depends on", async () => {

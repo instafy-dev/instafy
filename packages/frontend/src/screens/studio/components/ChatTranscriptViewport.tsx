@@ -1,5 +1,6 @@
 import {
   useLayoutEffect,
+  useRef,
   useState,
   type CSSProperties,
   type MouseEventHandler,
@@ -7,6 +8,8 @@ import {
   type RefObject,
   type UIEventHandler,
 } from "react";
+import { Button } from "../../../components/Button";
+import { ChatEntryPlaceholder } from "../../../components/StudioEntryFrame";
 import { ChatLoadingPill } from "./ChatLoadingPill";
 import "./ChatTranscriptViewport.css";
 import "./ChatReadingLayout.css";
@@ -14,6 +17,26 @@ import "./ChatReadingLayout.css";
 // The 32px presence controls have 8px above and below them. Keep transcript
 // padding and programmatic message reveals below the same readable edge.
 const CHAT_TRANSCRIPT_HEADER_INSET_PX = 48;
+
+/** The real composer is already mounted while the first page opens. */
+export function ChatHistoryPlaceholder({ targeted = false }: { targeted?: boolean }) {
+  return (
+    <div className="flex flex-col gap-5">
+      <ChatLoadingPill>{targeted ? "Loading messages…" : "Opening chat…"}</ChatLoadingPill>
+      <ChatEntryPlaceholder showComposer={false} />
+    </div>
+  );
+}
+
+export function ChatHistorySpacer({ loadingEarlier }: { loadingEarlier: boolean }) {
+  return (
+    <div className="relative flex-1">
+      {loadingEarlier && <div className="chat-history-space absolute inset-0">
+        <ChatLoadingPill>Loading earlier messages…</ChatLoadingPill>
+      </div>}
+    </div>
+  );
+}
 
 /**
  * The message scroll container.
@@ -32,8 +55,7 @@ export function ChatTranscriptViewport({
   onScrollbarWidthChange,
   scrollContainerRef,
   scrollPaddingBottom,
-  waitingForSpeakers,
-  fillingFirstScreen,
+  onSkipPositionRestore,
 }: {
   ariaLabel: string;
   children: ReactNode;
@@ -43,8 +65,8 @@ export function ChatTranscriptViewport({
   onScroll?: UIEventHandler<HTMLDivElement>;
   onScrollbarWidthChange?: (width: number) => void;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
-  waitingForSpeakers?: boolean;
-  fillingFirstScreen?: boolean;
+  /** Only a specific saved reading position may obscure a loaded transcript. */
+  onSkipPositionRestore?: () => void;
   scrollPaddingBottom?: CSSProperties["paddingBottom"] | null;
 }) {
   const [scrollbarWidth, setScrollbarWidth] = useState(0);
@@ -66,12 +88,20 @@ export function ChatTranscriptViewport({
     };
   }, [onScrollbarWidthChange, scrollContainerRef]);
 
+  const restoringPosition = Boolean(onSkipPositionRestore);
+  const focusAfterJump = useRef(false);
+  useLayoutEffect(() => {
+    if (restoringPosition || !focusAfterJump.current) return;
+    focusAfterJump.current = false;
+    scrollContainerRef.current?.focus({ preventScroll: true });
+  }, [restoringPosition, scrollContainerRef]);
+
   const scrollStyle: CSSProperties = {};
   if (header) {
     scrollStyle.paddingTop = CHAT_TRANSCRIPT_HEADER_INSET_PX;
     scrollStyle.scrollPaddingTop = CHAT_TRANSCRIPT_HEADER_INSET_PX;
   }
-  if (fillingFirstScreen) scrollStyle.visibility = "hidden";
+  if (restoringPosition) scrollStyle.visibility = "hidden";
   if (scrollPaddingBottom) {
     scrollStyle.paddingBottom = scrollPaddingBottom;
   }
@@ -88,22 +118,30 @@ export function ChatTranscriptViewport({
         data-testid="chat-message-scroll"
         aria-label={ariaLabel}
         role="log"
-        inert={fillingFirstScreen}
+        inert={restoringPosition}
         tabIndex={-1}
         onScroll={onScroll}
         onContextMenu={onContextMenu}
         ref={scrollContainerRef}
         style={scrollStyle}
       >
-        {waitingForSpeakers ? (
-          <div className="flex min-h-full flex-col justify-end">
-            <ChatLoadingPill>Loading messages…</ChatLoadingPill>
-          </div>
-        ) : children}
+        {children}
       </div>
-      {fillingFirstScreen ? (
-        <div className="pointer-events-none absolute inset-x-0" style={{ bottom: scrollPaddingBottom ?? 0 }}>
-          <ChatLoadingPill>Loading messages…</ChatLoadingPill>
+      {onSkipPositionRestore ? (
+        <div className="absolute inset-x-0 flex items-center justify-center" style={{
+          top: header ? CHAT_TRANSCRIPT_HEADER_INSET_PX : 0,
+          bottom: scrollPaddingBottom ?? 0,
+        }}>
+          <ChatLoadingPill action={
+            <Button variant="ghost" preset="inline" onPress={event => {
+              focusAfterJump.current = event.target === event.target.ownerDocument.activeElement;
+              onSkipPositionRestore();
+            }}>
+              Jump to latest
+            </Button>
+          }>
+            Finding where you left off…
+          </ChatLoadingPill>
         </div>
       ) : null}
     </div>

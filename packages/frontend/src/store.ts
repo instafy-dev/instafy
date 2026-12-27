@@ -37,6 +37,12 @@ function getWorkspaceStorageKey(scope: string): string {
   return `${WORKSPACE_STORAGE_PREFIX}:${scope}`;
 }
 
+// Keep the small recovery hint in the same workspace namespace even when
+// the larger editor snapshot cannot be written.
+export function getLastProjectStorageKey(scope: string): string {
+  return `${getWorkspaceStorageKey(scope)}.lastProjectId`;
+}
+
 function loadWorkspaceScope(): string {
   try {
     if (typeof window === "undefined" || !window.localStorage) {

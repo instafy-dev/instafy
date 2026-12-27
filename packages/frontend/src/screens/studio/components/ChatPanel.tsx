@@ -29,6 +29,7 @@ import { OctoScrollMotionScope } from "../../../components/OctoMark";
 import { Spinner } from "../../../components/Spinner";
 import { useBreakpoint } from "../../../hooks/useBreakpoint";
 import { useStudioChatPerformance } from "../../../telemetry/useStudioChatPerformance";
+import { useStudioOpeningStatus } from "../../../telemetry/useStudioPerformanceContent";
 import { useConversationNotificationRead } from "../../../notifications/useConversationNotificationRead";
 import {
   addFloatingSurfaceViewportChangeListener,
@@ -157,7 +158,7 @@ import { ChatBubbleRow } from "./ChatBubbleRow";
 import { AssistantSpeakerIdentityLabel } from "./AssistantSpeakerIdentityPill";
 import { browserTurnArrival } from "./browserTurnArrival";
 import { ChatColumn } from "./ChatColumn";
-import { ChatLoadingPill } from "./ChatLoadingPill";
+import { OpeningStatusRef } from "../../../components/OpeningStatus";
 import { ChatMessageContextToolbar } from "./ChatMessageContextToolbar";
 import { ChatMessageHistoryControls } from "./ChatMessageHistoryControls";
 import { useStudioSearchReturn } from "./StudioSearchReturnContext";
@@ -503,8 +504,8 @@ import {
   writeBrowserSessionTransport,
   writeBrowserTransportPreference,
 } from "./browserTransportPreference";
-import { ChatTranscriptViewport } from "./ChatTranscriptViewport";
-import { resolveChatTranscriptIdentityLayout, useOpeningSpeakerLayout } from "./chatTranscriptIdentityLayout";
+import { ChatHistoryPlaceholder, ChatHistorySpacer, ChatTranscriptViewport } from "./ChatTranscriptViewport";
+import { resolveChatTranscriptIdentityLayout, useKeepOpeningSpeakerLabels } from "./chatTranscriptIdentityLayout";
 import { resolveSharedBrowserControlOwner } from "./sharedBrowserControlOwner";
 import { useSharedBrowserApprovalTransport } from "./useSharedBrowserApprovalTransport";
 import { useChatBrowserHandoff } from "./useChatBrowserHandoff";
@@ -2471,13 +2472,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   ]);
   const speakerLookup = !conversationHumanPeerContext.resolved ? "waiting"
     : resolvedIdentityLayout === "unresolved" ? rosterLookup : null;
-  const openingSpeakers = useOpeningSpeakerLayout(
+  const keepSpeakerLabels = useKeepOpeningSpeakerLabels(
     !jobThread && !messageTargetActive && hasResolvedRecentHistory && recentMessages.length
       ? activeConversationEntry?.controllerId ?? null : null,
     activeConversationEntry?.messages.length ? null : speakerLookup,
   );
-  const waitingForSpeakers = openingSpeakers === "waiting";
-  const chatTranscriptIdentityLayout = openingSpeakers === "participants" || resolvedIdentityLayout === "unresolved"
+  const chatTranscriptIdentityLayout = keepSpeakerLabels || resolvedIdentityLayout === "unresolved"
     ? "participants" : resolvedIdentityLayout;
   const chatScrollMutationIdentity = JSON.stringify([
     location.key, currentUserId, activeProjectId, conversationsProjectKey,
@@ -2487,7 +2487,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     autoScrollSuspendedRef,
     autoScrollPendingRef,
     arrivalHistoryRef,
-    fillingFirstScreen,
+    restoringPosition,
+    skipPositionRestore,
     handleScrollContentRef,
     highlightedMessageId,
     isHistoryReadingReady,
@@ -2512,10 +2513,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       conversationsProjectKey === activeProjectId && activeConversationId
       ? { userId: currentUserId, projectId: activeProjectId, conversationId: activeConversationId, artifactId: filterId ?? undefined }
       : undefined,
-    hasMoreHistory: hasMoreHistory && !waitingForSpeakers,
+    hasMoreHistory,
     isHistoryLoading,
-    isInitialHistoryLoading: isInitialHistoryLoading || waitingForSpeakers,
-    hasLiveActivity: Boolean(activeConversationEntry?.messages.length || isAssistantTyping || isAssistantDispatching),
+    isInitialHistoryLoading,
     loadOlderMessages,
     messages,
   });
@@ -6891,16 +6891,23 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     openJobThreadTab({ conversationId: normalizedJobThread.conversationId, jobId });
   }, [normalizedJobThread, openJobThreadTab, requestUrlPush]);
 
-  const beginHistoryRetry = useStudioChatPerformance({
+  const showPositionRecovery = restoringPosition && !jobThread && !messageTargetActive && !filterId &&
+    !displayedHistoryError && !remoteConversationHistoryError && !showingSend && !replyDrafts.messages.length;
+  const performanceDestination = {
     projectId: activeProjectId,
     organizationId: activeOrgId,
     conversationId: normalizedJobThread?.conversationId ?? activeConversationId,
+  };
+  const openingChat = isInitialHistoryLoading || showPositionRecovery;
+  const openingStatus = useStudioOpeningStatus(performanceDestination, conversationsProjectKey === activeProjectId && openingChat);
+  const beginHistoryRetry = useStudioChatPerformance({
+    ...performanceDestination,
     selectedConversationId: activeConversationId,
     messageCount: normalizedJobThread ? jobThreadMessages.length : messages.length,
     projectInitialized,
     projectAccessPending,
     conversationListResolved: remoteConversationHistoryResolved,
-    initialHistoryLoading: isInitialHistoryLoading,
+    initialHistoryLoading: openingChat,
     error: Boolean(initialHistoryError || remoteConversationHistoryError),
     enabled: conversationsProjectKey === activeProjectId,
   });
@@ -7248,12 +7255,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       ) : null}
       <ArtifactMessageFilter {...messageFilter} />
       <ChatScrollSnapshotBoundary identity={chatScrollMutationIdentity} messages={messages} capture={recordScrollPosition}>
+      <OpeningStatusRef.Provider value={openingStatus}>
       <ChatTranscriptViewport
         ariaLabel={conversationLabel}
-        waitingForSpeakers={waitingForSpeakers}
-        fillingFirstScreen={fillingFirstScreen && !jobThread && !messageTargetActive && !filterId &&
-          !waitingForSpeakers && !isInitialHistoryLoading && !displayedHistoryError && !remoteConversationHistoryError &&
-          !showingSend && !replyDrafts.messages.length}
+        onSkipPositionRestore={showPositionRecovery ? skipPositionRestore : undefined}
         identityLayout={chatTranscriptIdentityLayout}
         onScrollbarWidthChange={setChatScrollbarWidth}
         onScroll={handleScroll}
@@ -7285,7 +7290,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         >
           <div ref={handleScrollContentRef} className="flex min-h-full flex-col gap-2.5">
           {pinChatMessagesToBottom && !gettingStartedTopAnchorActive ? (
-            <div className="flex-1" />
+            <ChatHistorySpacer loadingEarlier={hasMoreHistory && isHistoryLoading && !showHistoryLoadButton &&
+              !openingChat && !filterId && !displayedHistoryError && !remoteConversationHistoryError} />
           ) : null}
           {/* Sits after the bottom-anchoring spacer so it rides directly above
               the oldest rendered message. Placed before it, an underfilled
@@ -7352,7 +7358,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               </ChatBubbleRow>
             ) : null}
             {(messageTargetActive || !shouldShowGettingStarted) && !sendingFirstMessage && isInitialHistoryLoading && !initialHistoryError && !remoteConversationHistoryError ? (
-              <ChatLoadingPill>Loading messages…</ChatLoadingPill>
+              <ChatHistoryPlaceholder targeted={messageTargetActive} />
             ) : null}
             {displayedHistoryError || remoteConversationHistoryError ? (
               <div className="flex justify-center px-2 py-1" role="alert" data-testid="chat-history-error">
@@ -7549,6 +7555,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           </div>
         </OctoScrollMotionScope>
       </ChatTranscriptViewport>
+      </OpeningStatusRef.Provider>
       </ChatScrollSnapshotBoundary>
       </div>
   );

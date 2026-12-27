@@ -78,7 +78,7 @@ describe("selected Studio panel readiness", () => {
         projectInitialized: true, projectAccessPending: accessPending,
         conversationListResolved: listResolved, initialHistoryLoading: historyLoading,
       });
-      return <div>{historyLoading ? "Loading messages" : `${messageCount} messages`}</div>;
+      return <div>{historyLoading ? null : `${messageCount} messages`}</div>;
     }
     studioPerformance.begin(operation, destination);
     await act(async () => root.render(
@@ -115,7 +115,7 @@ describe("selected Studio panel readiness", () => {
     await act(async () => root.render(<Chat listResolved historyLoading={false} messageCount={50} />));
     await paint();
     await paint();
-    expect(samples).toEqual([expect.objectContaining({ operation, outcome: "ready", messageCountBucket: "1-50", loadingShown: true })]);
+    expect(samples).toEqual([expect.objectContaining({ operation, outcome: "ready", messageCountBucket: "1-50", loadingShown: false })]);
   });
 
   it("still completes a legitimately empty chat after its list and history are resolved", async () => {
@@ -161,7 +161,7 @@ describe("selected Studio panel readiness", () => {
     await paint();
     expect(samples.at(-1)).toEqual(expect.objectContaining({
       operation: errorPainted ? "conversation_switch" : "studio_startup",
-      outcome: "ready", messageCountBucket: "1-50", loadingShown: true,
+      outcome: "ready", messageCountBucket: "1-50", loadingShown: false,
     }));
   });
 
@@ -174,7 +174,7 @@ describe("selected Studio panel readiness", () => {
         messageCount, projectInitialized: true, projectAccessPending: false,
         conversationListResolved: true, initialHistoryLoading: loading, error,
       });
-      return <div>{messageCount ? `${messageCount} thread rows` : "Loading run"}</div>;
+      return <div>{messageCount ? `${messageCount} thread rows` : null}</div>;
     }
     studioPerformance.begin("studio_startup", destination);
     studioPerformance.beginConversation(destination.projectId, "thread-parent");
@@ -190,7 +190,7 @@ describe("selected Studio panel readiness", () => {
     await paint();
     await paint();
     expect(samples).toEqual([expect.objectContaining({
-      operation: "studio_startup", outcome: "ready", messageCountBucket: "1-50", loadingShown: true,
+      operation: "studio_startup", outcome: "ready", messageCountBucket: "1-50", loadingShown: false,
     })]);
   });
 
@@ -208,7 +208,7 @@ describe("selected Studio panel readiness", () => {
     await act(async () => module.resolve({ default: () => <div>Settings ready</div> }));
     await paint();
     await paint();
-    expect(samples).toEqual([expect.objectContaining({ operation: "space_switch", outcome: "ready", loadingShown: true })]);
+    expect(samples).toEqual([expect.objectContaining({ operation: "space_switch", outcome: "ready", loadingShown: false })]);
   });
 
   it("records a committed failed panel as an error instead of a timeout", async () => {
@@ -252,7 +252,7 @@ describe("selected Studio panel readiness", () => {
     ));
     await paint();
     await paint();
-    expect(samples).toEqual([expect.objectContaining({ operation: "organization_switch", outcome: "ready", loadingShown: true })]);
+    expect(samples).toEqual([expect.objectContaining({ operation: "organization_switch", outcome: "ready", loadingShown: false })]);
   });
 
   it("cannot finish a conversation switch and cancels readiness when the selected panel unmounts", async () => {
@@ -305,6 +305,6 @@ describe("selected Studio panel readiness", () => {
     });
     await paint();
     await paint();
-    expect(samples).toEqual([expect.objectContaining({ outcome: "ready", loadingShown: true })]);
+    expect(samples).toEqual([expect.objectContaining({ outcome: "ready", loadingShown: false })]);
   });
 });

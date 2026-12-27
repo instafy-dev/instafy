@@ -17,10 +17,10 @@ import { isRecord } from "../../../utils/isRecord";
 
 export type ChatTranscriptIdentityLayout = "solo" | "participants";
 
-// A saved page can beat the roster. Keep the existing loading state briefly
-// instead of showing and then stripping a heading from every solo reply.
-// A failed or stalled lookup leaves names visible for this visit, even if it recovers.
-export function useOpeningSpeakerLayout(savedChatId: string | null, lookup: "waiting" | "failed" | null) {
+// A saved page can beat the roster. Show the messages with names straight
+// away and keep those labels for this visit so the text doesn't jump when
+// a late lookup confirms a solo chat.
+export function useKeepOpeningSpeakerLabels(savedChatId: string | null, lookup: "waiting" | "failed" | null) {
   const [opened, setOpened] = useState<{ id: string; keepLabels: boolean } | null>(null);
   const current = opened?.id === savedChatId ? opened : null;
   useEffect(() => {
@@ -28,16 +28,9 @@ export function useOpeningSpeakerLayout(savedChatId: string | null, lookup: "wai
       setOpened(null);
       return;
     }
-    if (current) return;
-    if (lookup !== "waiting") {
-      setOpened({ id: savedChatId, keepLabels: lookup === "failed" });
-      return;
-    }
-    const timer = window.setTimeout(() => setOpened({ id: savedChatId, keepLabels: true }), 1500);
-    return () => window.clearTimeout(timer);
+    if (!current) setOpened({ id: savedChatId, keepLabels: Boolean(lookup) });
   }, [savedChatId, current, lookup]);
-  if (current?.keepLabels) return "participants";
-  return savedChatId && !current && lookup === "waiting" ? "waiting" : "ready";
+  return current?.keepLabels ?? Boolean(savedChatId && lookup);
 }
 
 type IdentityLayoutInput = {

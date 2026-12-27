@@ -1,5 +1,5 @@
 import { resolveDesktopNotificationClickTargetUrl, resolveDesktopNotificationBody } from "./deepLinks";
-import { registerStudioWindow, getStudioWindow, getStudioWindows, focusMainWindow } from "./desktopWindows";
+import { registerStudioWindow, getStudioWindow, getStudioWindows, focusMainWindow, loadStudioDocument, sendStudioLink } from "./desktopWindows";
 import {
   STUDIO_LOCATION_PROMPT,
   createStudioPermissionHandlers,
@@ -7,7 +7,7 @@ import {
   type StoredStudioLocationConsent,
   type StudioLocationPermissionState,
 } from "./studioPermissions";
-import { BrowserWindow, Menu, Notification, app, dialog, ipcMain, net, powerMonitor, shell } from "electron";
+import { BrowserWindow, Menu, Notification, app, dialog, ipcMain, nativeTheme, net, powerMonitor, shell } from "electron";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -439,6 +439,7 @@ type StudioRendererGenerationLease = {
 type StudioRendererGenerationState = {
   generation: number;
   acceptsIpc: boolean;
+  listensForStudioLinks?: boolean;
 };
 
 const studioRendererGenerations = new Map<number, StudioRendererGenerationState>();
@@ -692,13 +693,33 @@ let pendingDesktopDeepLinkTargetUrl: string | null = null;
 // its pending URL. It expires ten minutes after it arrives.
 const heldDesktopAuthCallback = createHeldDesktopAuthCallback();
 
+function loadStudio(window: BrowserWindow, target: string) {
+  void loadStudioDocument(window, target, async () => {
+    const { response } = await dialog.showMessageBox(window, {
+      type: "warning",
+      message: "Couldn’t open Instafy",
+      detail: "Check your internet connection and try again.",
+      buttons: ["Try again", "Cancel"],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    return response === 0;
+  });
+}
+
 function openUrlInMainWindow(targetUrl: string) {
   const existingWindow = getStudioWindow();
   if (!existingWindow) {
     createMainWindow(targetUrl);
     return;
   }
-  void existingWindow.loadURL(targetUrl);
+  // An older frontend has no listener. Keep document navigation for an
+  // owned Personal Browser so its existing revocation boundary still runs.
+  const renderer = studioRendererGenerations.get(existingWindow.webContents.id);
+  if (!renderer?.acceptsIpc || !renderer.listensForStudioLinks || personalBrowserHost?.getStatus().ownerId ||
+      !sendStudioLink(existingWindow, targetUrl, getAllowedOrigin())) {
+    loadStudio(existingWindow, targetUrl);
+  }
   focusMainWindow(existingWindow);
 }
 
@@ -746,7 +767,7 @@ function createMainWindow(initialUrl?: string) {
   const mainWindow = new BrowserWindow({
     width: 1240,
     height: 780,
-    backgroundColor: "#0b0b0d",
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#141414" : "#f8f8f6",
     // No stock title bar on macOS: the traffic lights float over the app's
     // own chrome and content runs flush to the top, like every polished Mac
     // Electron app. Because hiding the bar removes the only way to drag the
@@ -853,7 +874,7 @@ function createMainWindow(initialUrl?: string) {
     }
   });
 
-  void mainWindow.loadURL(startUrl);
+  loadStudio(mainWindow, startUrl);
   return mainWindow;
 }
 
@@ -2382,6 +2403,14 @@ app.whenReady().then(() => {
     return heldDesktopAuthCallback.take();
   });
 
+  ipcMain.handle("instafy:studioLinkReady", (event, ready: unknown) => {
+    assertAllowedCaller(event);
+    const state = studioRendererGenerations.get(event.sender.id);
+    if (state?.acceptsIpc && event.senderFrame === event.sender.mainFrame) {
+      state.listensForStudioLinks = ready === true;
+    }
+  });
+
   // The sanctioned way out to a browser. Restricted to http/https so a
   // compromised renderer cannot use it to launch arbitrary schemes, and
   // explicit so OAuth no longer depends on the will-navigate guard catching a
@@ -2916,7 +2945,7 @@ app.whenReady().then(() => {
           const window = getStudioWindow();
           if (window) {
             const visible = await window.webContents.executeJavaScript(READ_VISIBLE_SUPABASE_SESSION_SCRIPT);
-            if (visible?.userId && visible.userId !== payload.accountId) return;
+            if (window !== getStudioWindow() || (visible?.userId && visible.userId !== payload.accountId)) return;
           }
           openUrlInMainWindow(target);
         })().catch(() => {});

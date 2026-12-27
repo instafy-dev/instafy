@@ -7,7 +7,7 @@ import {
 } from "react";
 import { LazyBoundary } from "../components/LazyBoundary";
 import { Button } from "../components/Button";
-import { LoadingStatus } from "../components/LoadingStatus";
+import { DelayedOpeningStatus } from "../components/OpeningStatus";
 import { StudioPanelPerformanceProbe } from "../telemetry/StudioPanelPerformance";
 
 /** Keep optional panel downloads and their failures inside the selected panel. */
@@ -30,7 +30,7 @@ export function lazyStudioPanel<Props extends object>(
     }, []);
     const loading = renderFallback(
       <div className="flex h-full min-h-24 items-center justify-center p-4" data-testid="studio-panel-loading">
-        <LoadingStatus>Loading {label.toLowerCase()}…</LoadingStatus>
+        <DelayedOpeningStatus>Loading {label.toLowerCase()}…</DelayedOpeningStatus>
       </div>,
       props,
     );

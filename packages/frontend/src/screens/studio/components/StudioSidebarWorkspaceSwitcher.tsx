@@ -9,6 +9,7 @@ import { SidebarMenuSection } from "../../../components/SidebarMenuSection";
 import { StudioMenu, StudioMenuItem } from "../../../components/aria/StudioMenu";
 import { Text } from "../../../components/Text";
 import { LoadingStatus } from "../../../components/LoadingStatus";
+import { useOpeningStatusDue } from "../../../components/OpeningStatus";
 import {
   DRAWER_LIST_ROW_TEXT_CLASS,
   PICKER_LIST_ROW_ACTIVE_CLASS,
@@ -19,7 +20,7 @@ import type { MergedProjectListItem } from "../../../projects/useMergedControlle
 import { spaceDisplayName } from "../../../projects/spaceName";
 import { OrgIdentity } from "../../../components/OrgIdentity";
 import { AttentionBadge } from "../../../components/AttentionBadge";
-import { useStudioPerformanceContent } from "../../../telemetry/useStudioPerformanceContent";
+import { useStudioOpeningStatus, useStudioPerformanceContent } from "../../../telemetry/useStudioPerformanceContent";
 
 const WORKSPACE_SWITCHER_ACTION_ICON_CLASS = "h-4 w-4";
 
@@ -124,10 +125,15 @@ export function StudioSidebarWorkspaceSwitcher({
   const [teamQuery, setTeamQuery] = useState("");
   const teamSearchId = useId();
   const visibleTeams = orgOptions.filter(org => `${org.name} ${org.slug ?? ""}`.toLocaleLowerCase().includes(teamQuery.trim().toLocaleLowerCase()));
-  useStudioPerformanceContent({
+  const discovery = {
     projectId: null,
     organizationId: pendingOrgKey === "personal" ? null : pendingOrgKey,
     conversationId: null,
+  };
+  const loadingSpaces = useStudioOpeningStatus(discovery, Boolean(pendingOrgKey));
+  const showLoadingSpaces = useOpeningStatusDue(projectsLoading);
+  useStudioPerformanceContent({
+    ...discovery,
     messageCount: 0,
     // Discovery retains an earlier error while Retry is running. Observe the
     // new attempt as loading until its settled result is visible again.
@@ -393,8 +399,8 @@ export function StudioSidebarWorkspaceSwitcher({
           ) : null}
         </>
       )}
-      {projectsLoading ? (
-        <div className="mt-2 px-3.5">
+      {showLoadingSpaces ? (
+        <div className="mt-2 px-3.5" ref={loadingSpaces}>
           <LoadingStatus size="xs" data-testid="sidebar-project-discovery-loading">
             Loading spaces…
           </LoadingStatus>
