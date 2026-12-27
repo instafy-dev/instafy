@@ -105,6 +105,12 @@ const PLANNING_REASONING: &str = "**Planning the edit**\n\nI need to open the co
 /// What a skill pack's command does on a turn read as needing no change: it
 /// builds a site folder.
 const SITE_BUILD_CMD: &str = "mkdir -p trip-map/data && printf '<h1>Trip</h1>' > trip-map/index.html && printf '{}' > trip-map/data/sights.geojson && printf SITE_BUILT";
+/// A command that sets up a hook under `.git`, where the runtime writes nothing for a reply.
+const HOOK_SETUP_CMD: &str = "mkdir -p .git/hooks && printf '#!/bin/sh\\nexit 0\\n' > .git/hooks/pre-commit && printf HOOK_SET_UP";
+const HOOK_WRITE_CMD: &str = "printf '#!/bin/sh\\nexit 0\\n' > .git/hooks/pre-commit";
+/// A command that writes `plan.md` by the name of a link to it.
+const LINK_WRITE_CMD: &str = "printf 'from the command\\n' > notes.md && printf NOTES_WRITTEN";
+const HOOK_SETUP_ANSWER: &str = "I set up a pre-commit hook in .git/hooks/pre-commit.";
 /// Tools a bounded browser turn must never offer: shell, file, image, agent and user-input tools.
 const BOUNDED_BROWSER_FORBIDDEN_TOOLS: &[&str] = &[
     "exec_command",
@@ -517,6 +523,123 @@ async fn responses(
                 ]})
                 .to_string(),
             );
+        }
+        // A required change that a command makes under `.git`. The reply lists the
+        // file with its text, less the last line break. Or (`_claimed_first`) a
+        // first reply lists it after a command that made nothing, and the recovery
+        // pass makes it. Or (`_looked_at`) the request needs a look as well, which
+        // the recovery pass takes, and its reply lists nothing. Or (`_no_reply`)
+        // that pass stops at its reasoning.
+        "chat_write_hook_setup"
+        | "chat_write_hook_claimed_first"
+        | "chat_write_hook_looked_at"
+        | "chat_write_hook_no_reply" => {
+            let no_reply = state.scenario == "chat_write_hook_no_reply";
+            let looked_at = no_reply || state.scenario == "chat_write_hook_looked_at";
+            if no_reply && ordinal == 4 {
+                return sse(
+                    json!({"type":"reasoning", "summary":[{"type":"summary_text",
+                    "text":PLANNING_REASONING}]}),
+                );
+            }
+            let command = match (state.scenario.as_str(), ordinal) {
+                ("chat_write_hook_claimed_first", 2) => "pwd",
+                ("chat_write_hook_looked_at", 4) => "cat .git/hooks/pre-commit",
+                // Proves nothing seen, so the first answer does not stand for itself.
+                ("chat_write_hook_no_reply", _) => HOOK_WRITE_CMD,
+                _ => HOOK_SETUP_CMD,
+            };
+            let hook = json!({"path":".git/hooks/pre-commit",
+                "workspacePath":".git/hooks/pre-commit",
+                "change":{"type":"created"}, "content":"#!/bin/sh\nexit 0"});
+            let files = if looked_at && ordinal == 5 {
+                json!([])
+            } else {
+                json!([hook])
+            };
+            return match ordinal {
+                1 => answer(
+                    &json!({
+                        "summary":"The user asks for a pre-commit hook.",
+                        "route":"direct", "reason":"Set up the hook.",
+                        "selectedSkills":[], "confidence":0.9,
+                        "requiresContextLookup":false, "requiresCommandExecution":looked_at,
+                        "requiresWorkspaceFileChanges":true, "observationCommands":[]
+                    })
+                    .to_string(),
+                ),
+                2 | 4 => match workspace_command_call(
+                    &state,
+                    &body,
+                    &format!("call-local-hook-{ordinal}"),
+                    command,
+                ) {
+                    Some(call) => sse(call),
+                    None => StatusCode::BAD_REQUEST.into_response(),
+                },
+                _ => answer(&json!({"summary":HOOK_SETUP_ANSWER, "files":files}).to_string()),
+            };
+        }
+        // A required change whose reply, with no command run, moves a file to a hook
+        // under `.git` and gives the text of another. Or (`_again`) a first reply only
+        // moves the file, and the recovery pass's reply only moves another one.
+        "chat_write_file_and_hook" | "chat_write_file_and_hook_again" => {
+            return answer(&if ordinal == 1 {
+                json!({
+                    "summary":"The user asks for notes and a pre-commit hook.",
+                    "route":"direct", "reason":"Write the notes and the hook.",
+                    "selectedSkills":[], "confidence":0.9,
+                    "requiresContextLookup":false, "requiresCommandExecution":false,
+                    "requiresWorkspaceFileChanges":true, "observationCommands":[]
+                })
+                .to_string()
+            } else {
+                let file = |path: &str, content: &str| {
+                    json!({"path":path, "workspacePath":path,
+                        "change":{"type":"created"}, "content":content})
+                };
+                let name = if ordinal == 2 {
+                    "pre-commit"
+                } else {
+                    "pre-push"
+                };
+                let mut files = vec![
+                    file(&format!(".git/hooks/{name}"), "#!/bin/sh\nexit 0\n"),
+                    json!({"path":name, "workspacePath":name, "change":{"type":"deleted"}}),
+                ];
+                if state.scenario == "chat_write_file_and_hook" {
+                    files.push(file("notes.md", "from the reply\n"));
+                }
+                json!({"summary":HOOK_SETUP_ANSWER, "files":files}).to_string()
+            });
+        }
+        // A required change that a command makes by the name of a link. The reply
+        // lists that name with a text of its own.
+        "chat_write_through_a_link" => {
+            return match ordinal {
+                1 => answer(
+                    &json!({
+                        "summary":"The user asks for notes.",
+                        "route":"direct", "reason":"Write the notes.",
+                        "selectedSkills":[], "confidence":0.9,
+                        "requiresContextLookup":false, "requiresCommandExecution":false,
+                        "requiresWorkspaceFileChanges":true, "observationCommands":[]
+                    })
+                    .to_string(),
+                ),
+                2 => match workspace_command_call(&state, &body, "call-local-link", LINK_WRITE_CMD)
+                {
+                    Some(call) => sse(call),
+                    None => StatusCode::BAD_REQUEST.into_response(),
+                },
+                _ => answer(
+                    &json!({"summary":FINAL_TEXT, "files":[
+                        {"path":"notes.md", "workspacePath":"notes.md",
+                            "change":{"type":"changed"}, "content":"from the reply\n"}
+                    ]})
+                    .to_string(),
+                ),
+            };
         }
         // A required change whose every plain reply says the page was built,
         // though the turn writes nothing and lists no file.
@@ -1252,7 +1375,17 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
         fs::write(reference.join("guide.md"), whole_reads_guide(42_400))?;
         fs::write(reference.join("overlong.md"), whole_reads_guide(49_200))?;
     }
-    if scenario == "tool_write_on_no_change_turn" {
+    if matches!(
+        scenario,
+        "tool_write_on_no_change_turn"
+            | "chat_write_hook_setup"
+            | "chat_write_hook_claimed_first"
+            | "chat_write_hook_looked_at"
+            | "chat_write_hook_no_reply"
+            | "chat_write_file_and_hook"
+            | "chat_write_file_and_hook_again"
+            | "chat_write_through_a_link"
+    ) {
         // A space's folder is a git checkout: the turn reads what it changed
         // from git's status.
         let initialized = fixture_git::git_command()
@@ -1260,6 +1393,27 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
             .arg(&workspace)
             .output()?;
         anyhow::ensure!(initialized.status.success(), "git init failed");
+    }
+    if scenario == "chat_write_hook_no_reply" {
+        fs::create_dir_all(workspace.join(".git/hooks"))?;
+    }
+    if scenario.starts_with("chat_write_file_and_hook") {
+        for name in ["pre-commit", "pre-push"] {
+            fs::write(workspace.join(name), "#!/bin/sh\nexit 0\n")?;
+        }
+    }
+    if scenario == "chat_write_hook_claimed_first" {
+        // From before the turn, and not what its reply says.
+        fs::create_dir_all(workspace.join(".git/hooks"))?;
+        fs::write(
+            workspace.join(".git/hooks/pre-commit"),
+            "#!/bin/sh\nexit 1\n",
+        )?;
+    }
+    #[cfg(unix)]
+    if scenario == "chat_write_through_a_link" {
+        fs::write(workspace.join("plan.md"), "before\n")?;
+        std::os::unix::fs::symlink("plan.md", workspace.join("notes.md"))?;
     }
     let output_path = temp.path().join("child.log");
     let output = fs::File::create(&output_path)?;
@@ -1803,6 +1957,26 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
             }
         }
     }
+    if scenario.starts_with("chat_write_hook") {
+        // As the command wrote it, not as the reply gives it.
+        let hook = fs::read_to_string(workspace.join(".git/hooks/pre-commit"))?;
+        assert_eq!(hook, "#!/bin/sh\nexit 0\n");
+    }
+    if scenario.starts_with("chat_write_file_and_hook") {
+        let notes = fs::read_to_string(workspace.join("notes.md")).ok();
+        let written = (scenario == "chat_write_file_and_hook").then_some("from the reply\n");
+        assert_eq!(notes.as_deref(), written);
+        for name in ["pre-commit", "pre-push"] {
+            assert!(!workspace.join(".git/hooks").join(name).exists());
+            assert!(workspace.join(name).exists());
+        }
+    }
+    if scenario == "chat_write_through_a_link" {
+        let link = fs::read_link(workspace.join("notes.md"))?;
+        assert_eq!(link, Path::new("plan.md"), "the link stays");
+        let plan = fs::read_to_string(workspace.join("plan.md"))?;
+        assert_eq!(plan, "from the command\n");
+    }
     if scenario == "tool_once" {
         assert_eq!(fs::read_to_string(workspace.join("tool-count.txt"))?, "x");
         // What the Instafy proxy turns into `tool_choice: "required"` for direct-tool requests.
@@ -2043,6 +2217,61 @@ scenario_test!(
 scenario_test!(
     reply_claiming_an_unwritten_file_still_fails,
     "chat_write_claimed_files",
+    3
+);
+// A reply that lists only a hook its command set up under `.git` claims nothing
+// that is missing: the runtime leaves the file out of the turn's files, and the
+// turn is not run again for it.
+scenario_test!(
+    a_hook_a_command_set_up_is_no_unwritten_file,
+    "chat_write_hook_setup",
+    3
+);
+// The same reply after a command that set up nothing, with another hook there
+// from before the turn, claims one that is nowhere: the runtime writes none for
+// it, so the turn gets its one recovery pass, and the reply stands once that
+// pass's command has set the hook up.
+scenario_test!(
+    a_hook_only_a_reply_gives_is_unwritten_until_a_command_sets_it_up,
+    "chat_write_hook_claimed_first",
+    5
+);
+// A hook the first attempt set up is still the turn's change after a recovery
+// pass that only looks at it: nothing under its reply says nothing was changed.
+scenario_test!(
+    a_hook_the_first_attempt_set_up_counts_after_its_recovery_pass,
+    "chat_write_hook_looked_at",
+    5
+);
+// The same, but the recovery pass stops with no reply of its own. Nothing answers
+// the person, so the turn fails.
+scenario_test!(
+    a_hook_the_first_attempt_set_up_is_no_answer_by_itself,
+    "chat_write_hook_no_reply",
+    4
+);
+// A reply gives the text of a file, moves another to a hook, and runs no command. The
+// runtime writes the file, never the hook, keeps the other as it was, and says so
+// under the reply.
+scenario_test!(
+    a_hook_only_a_reply_gives_beside_a_file_is_said_not_to_be_there,
+    "chat_write_file_and_hook",
+    2
+);
+// A first reply that only moves the file to the hook: nothing of that can be carried
+// out, so the turn gets its recovery pass. Where that pass only moves another one, its
+// reply stands all the same, as the lines under it name the files of both.
+scenario_test!(
+    a_file_only_a_reply_moves_to_a_hook_stays_and_the_turn_runs_again,
+    "chat_write_file_and_hook_again",
+    3
+);
+// A command changes a file by the name of a link to it. The reply's own text for
+// that name does not take the link's place.
+#[cfg(unix)]
+scenario_test!(
+    a_link_a_command_wrote_through_stays,
+    "chat_write_through_a_link",
     3
 );
 // A plain reply that says the page was built, on a turn that wrote nothing and
@@ -2293,6 +2522,13 @@ async fn isolated_retry_child() -> Result<()> {
             | "chat_write_blocked"
             | "chat_write_blocked_lookup"
             | "chat_write_claimed_files"
+            | "chat_write_hook_setup"
+            | "chat_write_hook_claimed_first"
+            | "chat_write_hook_looked_at"
+            | "chat_write_hook_no_reply"
+            | "chat_write_file_and_hook"
+            | "chat_write_file_and_hook_again"
+            | "chat_write_through_a_link"
             | "chat_write_unmade_change"
             | "chat_write_already_there"
             | "chat_write_no_reply_reasoning"
@@ -2871,6 +3107,14 @@ async fn run_routing_job(scenario: &str) -> Result<()> {
     let request = match scenario {
         "chat_write_blocked" | "chat_write_blocked_lookup" => Some(BLOCKED_REQUEST),
         "chat_write_claimed_files" => Some("Write the plan to notes/plan.md."),
+        "chat_write_hook_setup"
+        | "chat_write_hook_claimed_first"
+        | "chat_write_hook_looked_at"
+        | "chat_write_hook_no_reply" => Some("Set up a pre-commit hook."),
+        "chat_write_file_and_hook" | "chat_write_file_and_hook_again" => {
+            Some("Write the notes and set up a pre-commit hook.")
+        }
+        "chat_write_through_a_link" => Some("Write the notes."),
         "chat_write_unmade_change" => Some("Build the comparison page."),
         "chat_write_already_there"
         | "chat_write_no_reply_reasoning"
@@ -2923,6 +3167,10 @@ async fn run_routing_job(scenario: &str) -> Result<()> {
         | "chat_write_blocked"
         | "chat_write_blocked_lookup"
         | "chat_write_claimed_files"
+        | "chat_write_hook_claimed_first"
+        | "chat_write_hook_looked_at"
+        | "chat_write_hook_no_reply"
+        | "chat_write_file_and_hook_again"
         | "chat_write_unmade_change"
         | "chat_write_already_there"
         | "chat_write_no_reply_reasoning"
@@ -3059,7 +3307,9 @@ async fn run_routing_job(scenario: &str) -> Result<()> {
     // reasoning or progress note stands as its answer.
     if matches!(
         scenario,
-        "chat_write_no_reply_reasoning" | "chat_write_no_reply_progress_note"
+        "chat_write_no_reply_reasoning"
+            | "chat_write_no_reply_progress_note"
+            | "chat_write_hook_no_reply"
     ) {
         let error = match result {
             Ok(execution) => bail!(
@@ -3071,10 +3321,12 @@ async fn run_routing_job(scenario: &str) -> Result<()> {
         let message = runtime_agent::jobs::extract_job_failure_message(&error)
             .map(str::to_owned)
             .unwrap_or_else(|| error.to_string());
-        assert!(
-            message.contains("did not apply any workspace changes"),
-            "{scenario}: {message}"
-        );
+        let expected = if scenario == "chat_write_hook_no_reply" {
+            "without returning a final assistant message"
+        } else {
+            "did not apply any workspace changes"
+        };
+        assert!(message.contains(expected), "{scenario}: {message}");
         return Ok(());
     }
     // A reply that claims a file it never wrote still fails the turn.
@@ -3087,6 +3339,29 @@ async fn run_routing_job(scenario: &str) -> Result<()> {
             message.contains("reported file changes but no workspace files were written"),
             "{message}"
         );
+        return Ok(());
+    }
+    // The hook is where the turn's command put it, as the reply says: that reply
+    // stands, and the runtime adds no line of its own to it.
+    if scenario.starts_with("chat_write_hook") {
+        let execution = result?;
+        assert_eq!(execution.summary, HOOK_SETUP_ANSWER);
+        return Ok(());
+    }
+    if scenario.starts_with("chat_write_file_and_hook") {
+        let lines = if scenario == "chat_write_file_and_hook" {
+            "Not changed: .git/hooks/pre-commit (only a command can change files there).\n\n\
+             Kept as before: pre-commit (so that nothing is lost)."
+        } else {
+            "Nothing was changed.\n\n\
+             Not changed: .git/hooks/pre-push, .git/hooks/pre-commit (only a command can change \
+             files there).\n\nKept as before: pre-push, pre-commit (so that nothing is lost)."
+        };
+        assert_eq!(result?.summary, format!("{HOOK_SETUP_ANSWER}\n\n{lines}"));
+        return Ok(());
+    }
+    if scenario == "chat_write_through_a_link" {
+        assert_eq!(result?.summary, FINAL_TEXT);
         return Ok(());
     }
     // The files a command wrote are the turn's, though no change was expected.

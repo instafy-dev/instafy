@@ -258,6 +258,23 @@ pub(crate) fn unfinished_save_line(paths: &[String]) -> &'static str {
     }
 }
 
+/// The sentences for what a reply lists and nothing carried out: `not_changed`, files
+/// where only the turn's tools can change any (below a link, or among the runtime's
+/// own), and `held_back`, what the reply deletes or gives a new text for where that
+/// could have lost a file or a text.
+pub(crate) fn not_changed_sentences(not_changed: &[String], held_back: &[String]) -> Vec<String> {
+    let sentence = |what: &str, paths: &[String], why: &str| {
+        (!paths.is_empty()).then(|| format!("{what}: {} ({why})", describe_paths(paths)))
+    };
+    let not_changed = sentence(
+        "Not changed",
+        not_changed,
+        "only a command can change files there",
+    );
+    let held_back = sentence("Kept as before", held_back, "so that nothing is lost");
+    not_changed.into_iter().chain(held_back).collect()
+}
+
 /// Append each sentence (with a full stop) to the end of `summary`, on a new
 /// paragraph, unless the summary already says it.
 pub(crate) fn append_not_saved(summary: &mut String, sentences: &[String]) {

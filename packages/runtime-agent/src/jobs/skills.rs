@@ -4,7 +4,6 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use origin_http_server::workspace_fs::WorkspaceDir;
 use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value as JsonValue, json};
@@ -498,7 +497,7 @@ async fn removed_skill_files(workspace_dir: &Path, imported: &[ImportedSkill]) -
     if folders.is_empty() || !super::workspace_uses_instafy_canonical_git(workspace_dir) {
         return Vec::new();
     }
-    let Ok(workspace) = open_skill_workspace(workspace_dir) else {
+    let Ok(workspace) = super::open_space_folder(workspace_dir) else {
         return Vec::new();
     };
     if workspace.open_dir(".instafy/.git").is_err() {
@@ -1151,11 +1150,6 @@ fn build_help_execution(reason: Option<String>) -> JobExecution {
     }
 }
 
-// Only the trusted space root may itself be a link. Resolve no descendant here.
-fn open_skill_workspace(root: &Path) -> std::io::Result<WorkspaceDir> {
-    WorkspaceDir::open(&root.canonicalize()?)
-}
-
 /// Import every skill in the source. A source with a root `SKILL.md` is one skill (and
 /// honours `--name`); otherwise every directory holding a `SKILL.md` is a skill. Name
 /// conflicts are checked for all skills before any file is written.
@@ -1239,7 +1233,7 @@ async fn import_skills(
         }
     };
 
-    let workspace = open_skill_workspace(workspace_dir)?;
+    let workspace = super::open_space_folder(workspace_dir)?;
     let is_pack = plans.len() > 1;
     for plan in &plans {
         let relative_dir = plan
@@ -1423,7 +1417,7 @@ fn stage_skill_plan(staging_root: &Path, plan: &SkillWritePlan) -> Result<PathBu
 /// An empty place in [`REPLACED_SKILLS_DIR`], reached without following a link inside the space.
 /// Its `.gitignore` keeps it out of the git status of a folder that is somebody's own repository.
 fn place_for_replaced_skill(workspace_dir: &Path, name: &str) -> std::io::Result<PathBuf> {
-    let workspace = open_skill_workspace(workspace_dir)?;
+    let workspace = super::open_space_folder(workspace_dir)?;
     let replaced = workspace.create_dir_all(REPLACED_SKILLS_DIR)?;
     replaced.replace_file(".gitignore", &mut &b"*\n"[..], false)?;
     match replaced.remove(name) {
