@@ -57,15 +57,39 @@ export function extractRecoveryRefsFromMetadata(
   return Array.from(refs);
 }
 
-/** Every recovery ref reported by these messages, sorted, for change detection. */
+/** Every recovery ref or confirmed backup revision reported by these messages, sorted, for change detection. */
 export function collectRecoveryRefs(
   messages: ReadonlyArray<{ metadata?: Record<string, unknown> | null }>,
 ): string[] {
   const refs = new Set<string>();
   for (const message of messages) {
+    const backup = failedTurnBackup(message.metadata);
+    if (backup) refs.add(backup.rev);
     for (const ref of extractRecoveryRefsFromMetadata(message.metadata ?? null)) {
       refs.add(ref);
     }
   }
   return Array.from(refs).sort();
+}
+
+export interface FailedTurnBackup {
+  projectId: string;
+  originId: string;
+  rev: string;
+}
+
+/** An index into the authorized recovery list, never a source of paths or write targets. */
+export function failedTurnBackup(metadata: Record<string, unknown> | null | undefined): FailedTurnBackup | null {
+  if (metadata?.source !== "agent" || metadata.outcome !== "failed" || !Array.isArray(metadata.artifacts)) {
+    return null;
+  }
+  for (const artifact of metadata.artifacts) {
+    if (!isRecord(artifact) || artifact.kind !== "workspace/unsaved") continue;
+    const { projectId, originId, rev } = artifact;
+    if (typeof projectId === "string" && projectId.trim() && typeof originId === "string" && originId.trim() &&
+        typeof rev === "string" && /^[a-f0-9]{40}$/.test(rev)) {
+      return { projectId, originId, rev };
+    }
+  }
+  return null;
 }

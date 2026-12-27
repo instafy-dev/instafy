@@ -176,6 +176,20 @@ describe("useRunFailureAutoRetry", () => {
     });
   }
 
+  it("leaves a failed turn with a workspace backup for review without resending the request", async () => {
+    const autoRetry = vi.fn();
+    const prompt = userMessage("Build a model");
+    const props = { conversationKey: "conv-1", isBusy: false, autoRetry };
+    await render({ ...props, messages: [prompt] });
+    const failure = failureMessage("failure-1", MISSING_FINAL_MESSAGE, 2);
+    failure.metadata = { ...failure.metadata, artifacts: [
+      { kind: "workspace/unsaved", projectId: "space", originId: "folder", rev: "a".repeat(40) },
+    ] };
+    await rerender({ ...props, messages: [prompt, failure] });
+    expect(autoRetry).not.toHaveBeenCalled();
+    expect(latestScheduledAutoRetry).toBeNull();
+  });
+
   it("(a) auto-retries once for a transient failure that appears after mount", async () => {
     const autoRetry = vi.fn().mockResolvedValue(undefined);
     const prompt = userMessage("Build me a landing page");
@@ -626,6 +640,23 @@ describe("useRunFailureAutoRetry", () => {
       expect(autoRetry).not.toHaveBeenCalled();
       expect(latestScheduledAutoRetry).toBeNull();
       expect(latestAutoRetryingKey).toBeNull();
+    });
+
+    it("cancels a countdown if the same failure gains a confirmed backup", async () => {
+      const autoRetry = vi.fn().mockResolvedValue(true);
+      const prompt = userMessage("Make a table");
+      const props = { conversationKey: "conv-1", isBusy: false, autoRetry };
+      await render({ ...props, messages: [prompt] });
+      const failure = failureMessage("failure-1", PROVIDER_RATE_LIMITED_RETRYABLE, 2);
+      await rerender({ ...props, messages: [prompt, failure] });
+      expect(latestScheduledAutoRetry?.key).toBe("failure-1");
+      await advance(19_000);
+      const receipt = { kind: "workspace/unsaved", projectId: "space", originId: "machine", rev: "a".repeat(40) };
+      const updated = { ...failure, metadata: { ...failure.metadata, artifacts: [receipt] } };
+      await rerender({ ...props, messages: [prompt, updated] });
+      expect(latestScheduledAutoRetry).toBeNull();
+      await advance(60_000);
+      expect(autoRetry).not.toHaveBeenCalled();
     });
 
     it("drops the countdown when someone sends a message after the failure", async () => {

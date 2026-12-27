@@ -708,7 +708,14 @@ sending. See [Work from a saved version](Artifact-Context.md#work-from-a-saved-v
   and the first write of its default files) read `Space created`, and History lists them, one
   after another, as one: the newest, which holds the space as its setup left it. A later write
   of newer default files reads `Defaults refreshed`.
-- **Unsaved work** (History only): work kept on `refs/instafy/recovery/*`, listed with
+- A failed turn can also offer one exact rolling save while its machine is
+  running. The sender needs write access in the active space. Studio matches
+  the receipt to the authorized recovery list by project, origin and revision,
+  including when History hides the live slot. Confirmation saves the whole
+  backup, which can include earlier edits. The list shows up to 200 paths.
+  The request pins the listed ref and revision. A moved slot or conflict
+  stops the restore without overwriting newer files or resending the turn.
+- **Unsaved work** in History: work kept on `refs/instafy/recovery/*`, listed with
   `GET /git/recovery`. It includes what Undo of a stopped turn's unsaved change put back
   (`undone`, from a workspace runtime's or Desktop origin's `POST /git/revert {paths, keep: true,
   expected}`), titled "Edits undone from the chat" once the next save, refresh or stop has pushed

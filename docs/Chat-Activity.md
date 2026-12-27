@@ -226,6 +226,14 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
   Details. Only a failed
   turn with nothing to show below keeps the "Run failed" marker; "Run needs attention" stays in
   the header.
+- Once a running thread has completed at least three steps, its activity
+  line also counts completed steps. The count does not predict time left
+  and stays out of the live announcement.
+- A failed turn with a confirmed workspace backup skips automatic retry.
+  The sender can review the matching unsaved files and save the entire
+  backup as a version without stopping the machine. The review explains
+  that it can include earlier work. Cancel writes nothing. Retrying the
+  request is a separate action. See [Git Service](Git-Service.md).
 - A failed turn shows a short explanation and an action when one is available
   (`RunFailureMessageBody`). The sender can retry a single unambiguous assignment
   with **Retry @name**. For a shared or ambiguous prompt, a skipped step or a Persistent

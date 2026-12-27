@@ -1420,6 +1420,12 @@ node's checkout a cache.
   confirmed save held it, with nothing deferred and nothing local-only. A
   save that did not land is recorded on the job as a `working-state`
   artifact (`durable: false` and a fixed error code).
+  If a job fails and the last confirmed, unchanged state holds unsaved
+  files, the runtime can attach a `workspace/unsaved` receipt with just
+  the project, origin and revision. A failed save, a deferred file or
+  loss of the lease cannot produce that receipt. The slot may move
+  or disappear later. Studio checks the recovery list again before
+  offering the copy. A receipt grants no access and contains no paths.
 - A slot a person removed (or restored) is gone from canonical while the
   folder's record still names it: its paths are not saved again until they
   change, and a stop that saves the folder, like every shutdown, stores no

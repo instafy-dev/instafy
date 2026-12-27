@@ -605,6 +605,9 @@ export function AgentJobThreadPreviewLayout({
   const activityLine = (
     <TurnActivityLine
       text={lineText}
+      completedSteps={lineLive && shouldAnimateThreadLiveState && !browserApproval
+        ? detailItems.filter((item) => item.kind === "step" && item.step.state === "done").length
+        : 0}
       live={lineLive}
       animate={shouldAnimateThreadLiveState}
       interactive={activityLineOpensDetails}

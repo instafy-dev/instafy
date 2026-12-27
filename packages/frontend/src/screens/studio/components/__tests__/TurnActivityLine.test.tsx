@@ -12,13 +12,14 @@ const DONE = "Looked up 14 places, read 6 pages, built the map";
 const DETAILS_ID = "turn-details";
 
 /** The line as a turn mounts it, with the Details it opens and closes. */
-function Turn({ text, live = false, interactive = true }: { text: string; live?: boolean; interactive?: boolean }) {
+function Turn({ text, live = false, interactive = true, steps }: { text: string; live?: boolean; interactive?: boolean; steps?: number }) {
   const [open, setOpen] = useState(false);
   return (
     <>
       <TurnActivityLine
         text={text}
         live={live}
+        completedSteps={steps}
         animate={live}
         interactive={interactive}
         detailsOpen={open}
@@ -46,6 +47,18 @@ describe("TurnActivityLine", () => {
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
+  });
+
+  it("counts completed steps during long turns without repeating the count in announcements", async () => {
+    const progress = () => container.querySelector('[data-testid="turn-activity-progress"]');
+    await act(async () => root.render(<Turn live text="Thinking…" steps={2} />));
+    expect(progress()).toBeNull();
+    await act(async () => root.render(<Turn live text="Thinking…" steps={5} />));
+    expect(progress()?.textContent).toContain("5 steps done");
+    expect(container.querySelector("button")?.getAttribute("aria-label")).toContain("5 steps done");
+    expect(container.querySelector('[aria-live="polite"]')?.textContent).not.toContain("steps");
+    await act(async () => root.render(<Turn text={DONE} steps={5} />));
+    expect(progress()).toBeNull();
   });
 
   afterEach(async () => {

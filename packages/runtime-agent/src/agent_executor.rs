@@ -296,7 +296,7 @@ impl AgentExecutor {
         drop(reply_draft_task);
         if let Some(saves) = saves.as_ref() {
             let _step = crate::turn_phases::span(job.id, crate::turn_phases::Phase::TurnEndSave);
-            rolling_saves::finish_job(saves, ticker, &mut result).await;
+            result = rolling_saves::finish_job(saves, ticker, result).await;
         }
 
         {

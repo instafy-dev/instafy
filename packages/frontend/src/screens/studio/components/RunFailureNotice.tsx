@@ -1,5 +1,7 @@
 import {
   createContext,
+  lazy,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -37,8 +39,14 @@ import { useOptionalRuntimeState } from "../../../runtime/RuntimeStateProvider";
 import type { ControllerAgentProfile } from "../../../sdk/instafy";
 import type { ChatMessage } from "../types";
 import { extractAgentIdentityFromMetadata } from "./chatAssistantIdentity";
+import { failedTurnBackup } from "../../../workspace/unsavedWorkSignals";
 import { TurnActivityLine } from "./TurnActivityLine";
 import type { ScheduledRunFailureAutoRetry } from "./useRunFailureAutoRetry";
+
+// Keep the workspace versioning providers out of ordinary chat rows.
+const FailedTurnRecovery = lazy(() => import("./FailedTurnRecovery").then(
+  ({ FailedTurnRecovery }) => ({ default: FailedTurnRecovery }),
+));
 
 export type RunFailureRetryContextValue = {
   /** Message id of the failure whose resend is currently in flight, if any. */
@@ -430,6 +438,7 @@ export function RunFailureMessageBody({
     () => isRetryWithdrawn?.(message) ?? false,
     [isRetryWithdrawn, message],
   );
+  const backup = sender && !superseded && !retryPending ? failedTurnBackup(message.metadata) : null;
   const needsAi = presentation.kind === "needs_ai";
   // A spent usage window reopens in hours or days, so a resend now would fail
   // the same way, unless the agent's next turns use another sign-in with
@@ -608,6 +617,11 @@ export function RunFailureMessageBody({
       ) : (
         <div className="min-w-0 space-y-1.5">
           <p className="whitespace-pre-wrap break-words text-sm">{friendlyText}</p>
+          {backup ? (
+            <Suspense fallback={null}>
+              <FailedTurnRecovery key={backup.rev} backup={backup} />
+            </Suspense>
+          ) : null}
           {missingInput ? <p className="text-sm">{missingInput.guidance}</p> : null}
           {sender && presentation.usedNoCredits ? (
             <p data-testid="run-failure-no-credits" className="text-xs text-slate-500 dark:text-slate-400">
@@ -673,7 +687,7 @@ export function RunFailureMessageBody({
                 isPending={retryPending}
                 isDisabled={otherRetryInFlight}
               >
-                {handle ? `Retry @${handle}` : "Try again"}
+                {handle ? `Retry @${handle}` : backup ? "Retry request" : "Try again"}
               </Button>
             ) : null}
             {showRetried ? (
