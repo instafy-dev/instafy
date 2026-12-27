@@ -128,9 +128,10 @@ export function ChatTranscriptViewport({
         {children}
       </div>
       {onSkipPositionRestore ? (
-        <div className="absolute inset-x-0 flex items-center justify-center" style={{
+        <div className="chat-reading-inset absolute inset-x-0 grid grid-rows-[1fr_auto] items-center overflow-hidden" style={{
           top: header ? CHAT_TRANSCRIPT_HEADER_INSET_PX : 0,
           bottom: scrollPaddingBottom ?? 0,
+          marginInlineEnd: scrollbarWidth,
         }}>
           <ChatLoadingPill action={
             <Button variant="ghost" preset="inline" onPress={event => {
@@ -142,6 +143,8 @@ export function ChatTranscriptViewport({
           }>
             Finding where you left off…
           </ChatLoadingPill>
+          {/* Keep the first-page skeleton above the composer while the status is delayed. */}
+          <ChatEntryPlaceholder showComposer={false} />
         </div>
       ) : null}
     </div>
