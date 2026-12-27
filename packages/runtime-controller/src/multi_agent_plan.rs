@@ -1560,7 +1560,8 @@ where
                 .get::<_, Option<PgJson<JsonValue>>>("opened_previews")
                 .map(|value| opened_previews_from_json(&value.0))
                 .unwrap_or_default(),
-            acting_tool_count: row.get("acting_tool_count"),
+            retry_blocked_by_effects: row.get::<_, i64>("acting_tool_count") > 0
+                || crate::agent::workspace_backup(&artifacts).is_some(),
             retried_as: None,
             rerun_of: plan_meta.and_then(RerunReason::of),
             unfinished_note: turn_continuation::continuation_request_from_artifacts(&artifacts)
@@ -2784,9 +2785,9 @@ pub(crate) struct SiblingJobSnapshot {
     last_message: Option<String>,
     /// Preview cards this job opened, as (title, grant status), oldest first.
     previews: Vec<(String, String)>,
-    /// The run's tool calls that act rather than read: commands, MCP tool calls and file changes
-    /// (every recorded tool update but a web search).
-    acting_tool_count: i64,
+    /// The run acted (commands, MCP calls or file changes) or reported
+    /// unsaved work. Neither is safe to replay automatically.
+    retry_blocked_by_effects: bool,
     /// The job of the group that ran this one's agent again (its result stands for this one's),
     /// and why.
     retried_as: Option<(Uuid, RerunReason)>,
@@ -4445,7 +4446,7 @@ mod tests {
             initial_evidence_gaps: None,
             last_message: None,
             previews: Vec::new(),
-            acting_tool_count: 0,
+            retry_blocked_by_effects: false,
             retried_as: None,
             rerun_of: None,
             unfinished_note: None,
@@ -4577,7 +4578,7 @@ mod tests {
                 }])),
                 last_message: None,
                 previews: Vec::new(),
-                acting_tool_count: 0,
+                retry_blocked_by_effects: false,
                 retried_as: None,
                 rerun_of: None,
                 unfinished_note: None,
@@ -4608,7 +4609,7 @@ mod tests {
                 initial_evidence_gaps: None,
                 last_message: None,
                 previews: Vec::new(),
-                acting_tool_count: 0,
+                retry_blocked_by_effects: false,
                 retried_as: None,
                 rerun_of: None,
                 unfinished_note: None,
@@ -4731,7 +4732,7 @@ mod tests {
                 initial_evidence_gaps: None,
                 last_message: None,
                 previews: Vec::new(),
-                acting_tool_count: 0,
+                retry_blocked_by_effects: false,
                 retried_as: None,
                 rerun_of: None,
                 unfinished_note: None,
@@ -4750,7 +4751,7 @@ mod tests {
                 initial_evidence_gaps: None,
                 last_message: None,
                 previews: Vec::new(),
-                acting_tool_count: 0,
+                retry_blocked_by_effects: false,
                 retried_as: None,
                 rerun_of: None,
                 unfinished_note: None,

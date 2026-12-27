@@ -339,7 +339,9 @@ impl RollingSaves {
             _ => None,
         };
         let artifact = turn_end_artifact(&outcome).or_else(|| {
-            let state = state.filter(|s| failed && s.durable && !s.changed && s.unsaved > 0)?;
+            // A clean checkout can have a local commit ahead of main.
+            // Its confirmed slot matters even with no dirty paths.
+            let state = state.filter(|s| failed && s.durable && !s.changed)?;
             let rev = state.recovery_rev.as_deref()?;
             Some(json!({
                 "kind": "workspace/unsaved",

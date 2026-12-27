@@ -410,7 +410,11 @@ fn a_publish_that_moves_only_main_is_a_change() {
     let state = fx.save(PersistReason::Tick);
     assert!(state.durable && state.error.is_none(), "{state:?}");
     assert_eq!(fx.slot_file("notes.md").as_deref(), Some("agent work\n"));
-    assert!(!fx.state().changed);
+    let cached = fx.state();
+    assert!(!cached.changed);
+    assert_eq!(cached.unsaved, 0);
+    assert!(cached.recovery_rev.is_some());
+    assert_eq!(cached.recovery_rev, state.recovery_rev);
 
     ig(&fx.ws, &["push", "-q", "origin", "HEAD:main"]);
     ig(&fx.ws, &["fetch", "-q", "origin"]);

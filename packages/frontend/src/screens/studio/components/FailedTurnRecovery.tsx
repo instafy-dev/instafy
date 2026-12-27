@@ -8,7 +8,7 @@ import { useActiveWorkspaceVersioning } from "../../../workspace/useActiveWorksp
 import { useWorkspaceAvailability } from "../../../workspace/WorkspaceAvailabilityProvider";
 import type { FailedTurnBackup } from "../../../workspace/unsavedWorkSignals";
 import { useUnsavedWork } from "../../../workspace/unsavedWorkStore";
-import { formatFileCount, restoreSuccessCopy } from "./versioningCopy";
+import { restoreSuccessCopy } from "./versioningCopy";
 
 /**
  * A failed hosted turn can leave a confirmed workspace snapshot. History
@@ -89,10 +89,10 @@ export function FailedTurnRecovery({ backup }: { backup: FailedTurnBackup }) {
             isOpen={review}
             title="Save this work as a version?"
             body={capped
-              ? "Only the first 200 files are listed. Saving includes the entire workspace backup, including any earlier edits."
-              : "This workspace backup may include earlier edits. Saving it won’t run the request again."}
+              ? "Only the first 200 files are listed. Saving applies the whole backup, including any earlier edits and deletions."
+              : "Saving applies the whole workspace backup, including any earlier edits and deletions. It won’t run the request again."}
             cancelLabel="Cancel"
-            confirmLabel={capped ? "Save all files" : `Save ${formatFileCount(entry.paths.length)}`}
+            confirmLabel="Save all changes"
             confirmDisabled={loading || busy}
             onCancel={() => setReview(false)}
             onConfirm={() => void save()}

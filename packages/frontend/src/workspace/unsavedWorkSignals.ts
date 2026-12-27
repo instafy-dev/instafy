@@ -87,7 +87,7 @@ export function failedTurnBackup(metadata: Record<string, unknown> | null | unde
     if (!isRecord(artifact) || artifact.kind !== "workspace/unsaved") continue;
     const { projectId, originId, rev } = artifact;
     if (typeof projectId === "string" && projectId.trim() && typeof originId === "string" && originId.trim() &&
-        typeof rev === "string" && /^[a-f0-9]{40}$/.test(rev)) {
+        typeof rev === "string" && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(rev)) {
       return { projectId, originId, rev };
     }
   }

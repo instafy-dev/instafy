@@ -117,7 +117,7 @@ pub(crate) fn rate_limit_retry_wait(
     workers: &[SiblingJobSnapshot],
 ) -> Option<Duration> {
     let failed = workers.iter().find(|worker| worker.id == job_id)?;
-    if failed.status != "failed" || failed.retried_as.is_some() || failed.acting_tool_count > 0 {
+    if failed.status != "failed" || failed.retried_as.is_some() || failed.retry_blocked_by_effects {
         return None;
     }
     let wait = short_rate_limit_wait(failed.error_message.as_deref())?;
@@ -381,7 +381,7 @@ mod tests {
             initial_evidence_gaps: None,
             last_message: None,
             previews: Vec::new(),
-            acting_tool_count: 0,
+            retry_blocked_by_effects: false,
             retried_as: None,
             rerun_of: None,
             unfinished_note: None,
@@ -465,9 +465,9 @@ mod tests {
     fn a_run_that_acted_before_the_rate_limit_is_not_started_again() {
         // A replay could repeat what its commands, MCP tools or file changes did.
         let mut acted = worker("tokyo", "failed", Some(EVIDENCE));
-        acted.acting_tool_count = 1;
+        acted.retry_blocked_by_effects = true;
         assert_eq!(rate_limit_retry_wait(acted.id, &[acted.clone()]), None);
-        acted.acting_tool_count = 0;
+        acted.retry_blocked_by_effects = false;
         assert!(rate_limit_retry_wait(acted.id, &[acted.clone()]).is_some());
     }
 

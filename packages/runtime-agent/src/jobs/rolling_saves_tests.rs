@@ -812,7 +812,8 @@ async fn a_failed_turn_names_only_a_confirmed_unsaved_snapshot_without_its_files
         let controller_url = controller(&seen, origin_id, None).await;
         let endpoint = origin(&seen, (200, snapshot.clone())).await;
         let probe = if cached {
-            let state: WorkingState = serde_json::from_value(snapshot.clone()).unwrap();
+            let mut state: WorkingState = serde_json::from_value(snapshot.clone()).unwrap();
+            state.unsaved = 0; // A clean local commit ahead of main.
             WorkingStateProbe::new(move || {
                 let state = state.clone();
                 async move { Ok(state) }

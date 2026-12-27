@@ -60,6 +60,8 @@ afterEach(async () => {
 it("only accepts a failed agent's receipt and refreshes the list on a new revision", () => {
   const meta = { source: "agent", outcome: "failed", artifacts: [{ kind: "workspace/unsaved", ...backup }] };
   expect(failedTurnBackup(meta)).toEqual(backup);
+  const longer = { ...meta.artifacts[0], rev: "b".repeat(64) };
+  expect(failedTurnBackup({ ...meta, artifacts: [longer] })?.rev).toEqual(longer.rev);
   expect(collectRecoveryRefs([{ metadata: meta }])).toEqual([backup.rev]);
   expect(failedTurnBackup({ ...meta, source: "user" })).toBeNull();
   expect(failedTurnBackup({ ...meta, outcome: "succeeded" })).toBeNull();
@@ -71,6 +73,8 @@ it("reviews paths then saves just the listed revision on confirmation and refres
   expect(find("review")?.textContent).toContain("2 unsaved files");
   await press("review");
   expect(find("save")?.textContent).toContain("lamp.blend");
+  expect(find("save")?.textContent).toContain("deletions");
+  expect(find("save-confirm")?.textContent).toContain("Save all changes");
   expect(find("save")?.textContent).toContain("lamp.glb");
   await press("save-cancel");
   expect(mocks.restoreRecovery).not.toHaveBeenCalled();
