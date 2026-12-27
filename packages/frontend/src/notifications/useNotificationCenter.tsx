@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { controllerClient } from "../sdk/instafy";
 import { useStatus } from "../status/useStatus";
 import { statusBehavior } from "../status/statusBehavior";
@@ -7,6 +7,7 @@ import { claimNotificationPresentation, NOTIFICATION_RECEIVED_EVENT } from "./no
 import { NOTIFICATION_PREFERENCES_CHANGED_EVENT } from "./notificationPreferencesEvents";
 import { NOTIFICATION_FEED_CHANGED_EVENT } from "./notificationFeedEvents";
 import { areMessageNotificationsEnabled, isAppInForeground, notifyAssistantMessage } from "./assistantMessageNotifications";
+import { REPLY_NOTIFICATIONS_ID } from "./offerReplyNotifications";
 import { useGatedInterval } from "../runtime/pollingGate";
 import { announceConversationReplies, isConversationOpen, onConversationOpened } from "./openConversations";
 import { listenForPreviewSessionNotifications } from "./previewSessionNotifications";
@@ -110,6 +111,15 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName,
   const pollRef = useRef<((options?: { check?: boolean }) => Promise<void>) | null>(null);
   const { showStatus, hideStatus } = useStatus();
 
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      // Closing the offer can synchronously promote another toast from this account.
+      mounted.current = false;
+      hideStatus(REPLY_NOTIFICATIONS_ID);
+    };
+  }, [userId, hideStatus]);
+
   const localPreferences = useCallback((category: ProductNotification["category"]) => {
     const prefs = preferencesRef.current?.session === session ? preferencesRef.current.value : null;
     return prefs?.preferences.some(p => p.category === category && p.channel === "local" && !p.enabled) ? null : prefs;
@@ -197,8 +207,7 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName,
     return promise;
   }, [accessToken, current, patch, session, userId]);
 
-  useEffect(() => {
-    mounted.current = true;
+  useLayoutEffect(() => {
     const toasts = replyByToast.current;
     const stop = onConversationOpened(conversationId => {
       // Remove queued replies before closing the visible one can promote them.
@@ -208,7 +217,6 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName,
     });
     return () => {
       stop();
-      mounted.current = false;
       requests.current += 1;
       if (inFlight.current?.session === session) inFlight.current = null;
       for (const id of toasts.keys()) hideStatus(id);
