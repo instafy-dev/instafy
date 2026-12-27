@@ -282,8 +282,9 @@ push remains unavailable; its in-app category preferences are still editable.
 Eligible browsers can offer notifications after a new AI reply. On iOS the
 offer follows the third new answer. History, progress and computer handoffs
 do not count. The offer appears above the chat without moving the conversation.
-Only **Enable** starts the permission request. Dismissing it leaves the device
-switch available in Settings.
+If another notice keeps the offer queued until it expires, the next eligible
+reply can offer it again. Only **Enable** starts the permission request.
+Dismissing the offer leaves the device switch available in Settings.
 
 ## Home and navigation
 

@@ -138,7 +138,10 @@ import {
   shouldOfferBrowserNotificationsNudge,
 } from "../../../notifications/assistantMessageNotifications";
 import { offerReplyNotifications } from "../../../notifications/offerReplyNotifications";
-import { recordGenuineAssistantResponseAndMaybeOfferNativeNotifications } from "../../../notifications/nativeNotificationsNudge";
+import {
+  markNativeNotificationsNudgeSeen,
+  recordGenuineAssistantResponseAndMaybeOfferNativeNotifications,
+} from "../../../notifications/nativeNotificationsNudge";
 import {
   createNotificationNudgeConversationObservation,
   observeNotificationNudgeAssistantResponses,
@@ -6605,13 +6608,17 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
     if (!result.freshAssistantResponse || aiOnboardingOpen || credentialGateState) return;
 
-    if (Capacitor.isNativePlatform()) {
-      if (!recordGenuineAssistantResponseAndMaybeOfferNativeNotifications()) return;
-    } else {
-      if (!shouldOfferBrowserNotificationsNudge()) return;
-      markBrowserNotificationsNudgeSeen();
+    const native = Capacitor.isNativePlatform();
+    const eligible = native
+      ? recordGenuineAssistantResponseAndMaybeOfferNativeNotifications()
+      : shouldOfferBrowserNotificationsNudge();
+    if (eligible) {
+      offerReplyNotifications(
+        showStatus,
+        enableMessageNotifications,
+        native ? markNativeNotificationsNudgeSeen : markBrowserNotificationsNudgeSeen,
+      );
     }
-    offerReplyNotifications(showStatus, enableMessageNotifications);
   }, [
     activeConversationId,
     aiOnboardingOpen,

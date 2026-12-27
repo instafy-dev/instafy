@@ -2,7 +2,7 @@
 
 import { Capacitor } from "@capacitor/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { recordGenuineAssistantResponseAndMaybeOfferNativeNotifications } from "../nativeNotificationsNudge";
+import { markNativeNotificationsNudgeSeen, recordGenuineAssistantResponseAndMaybeOfferNativeNotifications } from "../nativeNotificationsNudge";
 
 vi.mock("@capacitor/core", () => ({
   Capacitor: {
@@ -21,6 +21,9 @@ describe("native notifications nudge", () => {
     expect(recordGenuineAssistantResponseAndMaybeOfferNativeNotifications()).toBe(false);
     expect(recordGenuineAssistantResponseAndMaybeOfferNativeNotifications()).toBe(false);
     expect(recordGenuineAssistantResponseAndMaybeOfferNativeNotifications()).toBe(true);
+    // An offer queued behind another notice can expire before it appears.
+    expect(recordGenuineAssistantResponseAndMaybeOfferNativeNotifications()).toBe(true);
+    markNativeNotificationsNudgeSeen();
     expect(recordGenuineAssistantResponseAndMaybeOfferNativeNotifications()).toBe(false);
   });
 
