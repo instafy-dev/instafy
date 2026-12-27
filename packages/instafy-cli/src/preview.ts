@@ -530,6 +530,17 @@ async function controllerRequest(params: {
       throw previewsUnavailable();
     }
     if (response.status === 401 || response.status === 403) {
+      // Runtime commands cannot replace their controller grant with a person's login.
+      const kind = params.auth.runtimeKind;
+      if (kind) {
+        const expired = response.status === 401 && /expired/i.test(extractControllerErrorMessage(text) ?? "");
+        const who = kind === "job" ? "This turn" : "This machine";
+        const reason = expired
+          ? `${who}'s preview access expired.`
+          : `${who}'s preview request was denied (${response.status}).`;
+        const retry = kind === "job" && expired ? " Retry the preview in a new turn using the existing files." : "";
+        throw new PreviewCommandError(`${reason} Studio sign-in is separate.${retry}`, 1);
+      }
       throw formatAuthRejectedError({
         status: response.status,
         responseBody: text,
@@ -612,6 +623,8 @@ async function closePreviewOnServer(
     auth,
     method: "POST",
     route: previewsRoute(projectId, previewId, "close"),
+    // A close can hold the machine’s preview lock while waiting for approval.
+    timeoutMs: 10_000,
     body: {},
     retryCommand: `instafy preview close ${previewId}`,
   });
@@ -1513,8 +1526,8 @@ async function openPreviewPorts(params: {
     });
     rows = Array.isArray(listed.body) ? listed.body : [];
   } catch (error) {
-    // Previews are off: say so before anything is started.
-    if (error instanceof PreviewCommandError && error.exitCode === PREVIEW_EXIT_UNAVAILABLE) throw error;
+    // A definite refusal (previews disabled, runtime access denied) is not an empty list.
+    if (error instanceof PreviewCommandError) throw error;
     return ports;
   }
   const runtimeId = readEnv("RUNTIME_ID");
@@ -2138,35 +2151,42 @@ export async function previewClose(opts: PreviewCloseOptions): Promise<PreviewCl
   if (!previewId) {
     throw new Error("Preview id is required. Use `instafy preview list` to find it.");
   }
-  let siteStopped = false;
-  const entry = await withStateLock(async () => {
-    const removed = removePreviewState(previewId);
-    if (removed) {
-      await stopClient(removed);
-      // The site `--start` (or a wake) started for it stops too; a site started some other way is left running.
-      siteStopped = await stopSite(removed.startedPid, removed.startedCommand);
-    }
-    return removed;
-  });
+  return withStateLock(async () => {
+    const entry = readStateFile().previews.find((preview) => preview.previewId === previewId);
+    const closeOnServer = () => {
+      const projectId = entry?.projectId ?? resolveProject({ project: opts.project });
+      const { auth, controllerUrl } = resolveAuth(
+        { ...opts, controllerUrl: opts.controllerUrl ?? entry?.controllerUrl },
+        `instafy preview close ${previewId}`,
+      );
+      return closePreviewOnServer(controllerUrl, auth, projectId, previewId);
+    };
 
-  const projectId = entry?.projectId ?? resolveProject({ project: opts.project });
-  try {
-    const { auth, controllerUrl } = resolveAuth(
-      { ...opts, controllerUrl: opts.controllerUrl ?? entry?.controllerUrl },
-      `instafy preview close ${previewId}`,
-    );
-    await closePreviewOnServer(controllerUrl, auth, projectId, previewId);
-  } catch (error) {
-    // The local client (and the site) is already stopped; keep a record so a retry by id finds the space.
+    // A long turn can outlive its scoped access. Ask the controller while the same
+    // entry is locked, before stopping a working site or removing its tunnel.
+    const scoped = !opts.controllerToken?.trim() && resolveRuntimeControllerCredential();
+    if (scoped) await closeOnServer();
+
+    let siteStopped = false;
     if (entry) {
-      const { startedPid: _pid, startedCommand: _command, ...rest } = entry;
-      await withStateLock(async () => upsertPreviewState({ ...(siteStopped ? rest : entry), pid: -1 }));
+      await stopClient(entry);
+      siteStopped = await stopSite(entry.startedPid, entry.startedCommand);
     }
-    throw error;
-  }
-
-  removeWorkdir(previewId);
-  return { ok: true, previewId, siteStopped };
+    if (!scoped) {
+      // A person can still stop their own local processes while offline.
+      try {
+        await closeOnServer();
+      } catch (error) {
+        if (entry) {
+          const { startedPid: _pid, startedCommand: _command, ...rest } = entry;
+          upsertPreviewState({ ...(siteStopped ? rest : entry), pid: -1 });
+        }
+        throw error;
+      }
+    }
+    forgetPreview(previewId);
+    return { ok: true, previewId, siteStopped };
+  });
 }
 
 export function printPreviewOpen(result: PreviewOpenResult, json: boolean) {
