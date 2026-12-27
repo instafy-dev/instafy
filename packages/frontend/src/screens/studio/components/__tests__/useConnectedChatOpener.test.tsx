@@ -67,6 +67,7 @@ describe("connected chat navigation", () => {
     await act(async () => { open(reference); });
     expect(navigate).not.toHaveBeenCalled();
     expect(showStatus).toHaveBeenCalledTimes(2);
+    expect(showStatus).toHaveBeenCalledWith(expect.stringContaining("space connection"), "info", 4000, { forceVisible: true });
   });
 
   it("ignores a delayed response after leaving the visit or changing accounts", async () => {

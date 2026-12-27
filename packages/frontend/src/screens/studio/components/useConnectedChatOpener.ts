@@ -36,7 +36,9 @@ export function useConnectedChatOpener(
       if (!account.isCurrent()) return;
       navigate({ kind: "conversation", projectId: target, conversationControllerId: chat });
     }).catch(() => {
-      if (account.isCurrent()) showStatus("Couldn’t open this chat. Check the space connection and try again.", "info", 4000);
+      if (account.isCurrent()) {
+        showStatus("Couldn’t open this chat. Check the space connection and try again.", "info", 4000, { forceVisible: true });
+      }
     });
     return true;
   }, [accessToken, activeProjectId, conversationsProjectKey, navigate, showStatus, userId]);
