@@ -376,41 +376,6 @@ work around a limit with a new key or by dropping `message`. JSON output is the 
 The CLI cannot accept or dismiss a proposal. An older controller reports unsupported fields or
 routes instead of silently saving a local substitute. See [Space review](Space-Review.md).
 
-### Provider bindings
-
-These commands keep a record of the file access that providers are meant to have in the linked
-project. It is stored next to the linked space manifest at `.instafy/provider-bindings.json`.
-
-The record is a note for the people and agents who work in that folder. Nothing in Instafy checks
-it: a grant gives a provider no access, and a revoke takes none away. Studio does not show it. There,
-a provider asks the person when it needs the space's files
-([Provider Project Binding](Architecture.md#provider-project-binding)).
-
-Inspect current bindings:
-
-```bash
-instafy space provider-bindings show
-instafy space provider-bindings show demo
-```
-
-Record a grant for a provider:
-
-```bash
-instafy space provider-bindings grant demo \
-  --purpose "Persist provider state and session summaries" \
-  --prefix ".instafy/providers/demo/" \
-  --capability project_content_read \
-  --capability project_content_write
-```
-
-Remove a provider's grant from the record:
-
-```bash
-instafy space provider-bindings revoke demo
-```
-
-This is a project-local binding record, not a second storage system. The project filesystem remains the persistence boundary.
-
 ### Server URL
 
 The default server URL is `http://127.0.0.1:8788` (local dev). Override via `--server-url`, `INSTAFY_SERVER_URL`, or `instafy config set controller-url https://controller.instafy.dev`.
@@ -511,32 +476,9 @@ The CLI is the first headless entrypoint for host-native hardware capabilities. 
 the same runtime/provider contracts and add approval UI on top, rather than implementing USB or BLE
 access only inside Electron views.
 
-`instafy hardware bindings` keeps a record of the local devices that the linked project is meant to
-use. It is stored next to the linked space manifest at `.instafy/hardware-bindings.json`, separate
-from `.instafy/provider-bindings.json`. Nothing in Instafy checks this record either: the commands
-below list, probe and use a device without looking at it, and Studio does not show it. In Instafy
-Desktop, Space settings → Connections lists the serial devices of that computer and can probe them.
-
-Inspect the record:
-
-```bash
-instafy hardware bindings show
-instafy hardware bindings show hardware.serial
-```
-
-Record a grant for a serial device:
-
-```bash
-instafy hardware bindings grant hardware.serial \
-  --purpose "Probe attached USB serial devices" \
-  --device /dev/cu.usbserial-130
-```
-
-Remove the grant from the record:
-
-```bash
-instafy hardware bindings revoke hardware.serial
-```
+Instafy has no grants for devices. The operating system decides which ones you can open, and these
+commands show what it allows. In Instafy Desktop, Space settings → Connections lists the serial
+devices of that computer and can probe them.
 
 List serial devices visible to the current host:
 

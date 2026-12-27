@@ -89,7 +89,6 @@ deploying the controller that reads these columns.
 - Read-only discovery may stay available before binding. Mutating provider workflows should require writable project access.
 - In Studio, a feature module calls `ensureProjectProviderCapability` before it writes provider state into the project. The first time, and again when more access is needed than was allowed, this opens an approval dialog with the provider's purpose and the access it requests. The call fails unless the person allows it. Studio remembers the answer for that space and provider until it is reloaded or someone else signs in; it is saved nowhere, and no page lists it.
 - The approval is a question to the person, not access control: the controller and the space's machine decide what a request may do, and do not know about it.
-- `instafy space provider-bindings` keeps a record of the same shape in `.instafy/provider-bindings.json` inside the linked project. Nothing in Instafy checks it, and Studio cannot reach it: a space's machine refuses requests for `.instafy/`.
 - The remaining host gap is generic provider-context injection into provider `initialize`. The approval flow exists, but no feature module in this repository calls it yet.
 
 ## Provider Request Queue
@@ -566,9 +565,8 @@ remain usable for sending, removing and reordering, but Studio blocks Edit befor
 - `@instafy/sdk/hardware-provider` defines the first shared host-hardware contract for serial access (`hardware.serial`).
 - `instafy hardware serial list` and `instafy hardware serial probe --device <path>` are the initial headless surface for USB/serial visibility and permission checks.
 - Runtime-native IO is lazy and on-demand. Project-specific hardware observations belong in compact agent context cards, not in a runtime-wide inventory, skill file, or `.instafy/host-actions.json`; relevant cards can be injected into runtime prompts as soft hints.
-- `instafy hardware bindings grant/show/revoke` keeps a record of the local hardware a project is meant to use in `.instafy/hardware-bindings.json`, keyed by hardware provider id. This record is intentionally separate from `.instafy/provider-bindings.json`, which is about project content. Nothing checks it before a device is listed, probed or used.
-- In Instafy Desktop, Studio lists and probes the serial devices of that computer in Space settings → Connections. It asks Desktop for them, and neither reads nor changes the record.
-- Desktop should layer richer approval UX over the same provider contract. Headless environments should grant/configure the same capability through CLI or project policy.
+- In Instafy Desktop, Studio lists and probes the serial devices of that computer in Space settings → Connections. It asks Desktop for them.
+- Desktop should layer approval UX over the same provider contract. Until then Instafy has no grants for devices: the operating system decides who can open one.
 - Docker runtimes only see serial devices that are explicitly mapped into the container. macOS BLE/CoreBluetooth should use a host-native bridge because permissions are tied to the signed app/helper identity.
 
 ### Runtime agent images (flavors)

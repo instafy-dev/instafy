@@ -84,6 +84,31 @@ describe("@instafy/cli UX", () => {
     expect(result.stderr).toContain("instafy space init");
   });
 
+  it.each([
+    ["space provider-bindings", "demo", "provider-bindings.json"],
+    ["hardware bindings", "hardware.serial", "hardware-bindings.json"],
+  ])("says that `instafy %s` was removed, whatever follows it", (command, provider, file) => {
+    const [group, name] = command.split(" ");
+    const cwd = makeTempDir("instafy-cli-removed-");
+    const record = path.join(cwd, ".instafy", file);
+    const saved = JSON.stringify({ version: 1, bindings: { [provider]: { providerId: provider } } });
+    fs.mkdirSync(path.join(cwd, ".instafy"));
+    fs.writeFileSync(path.join(cwd, ".instafy", "space.json"), JSON.stringify({ spaceId: "space-test" }));
+    fs.writeFileSync(record, saved);
+
+    for (const args of [["--help"], ["revoke", provider, "--path", cwd, "--json"]]) {
+      const result = runCli([group, name, ...args], { cwd });
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toBe(
+        `error: 'instafy ${command}' was removed. It only kept a record, which nothing in Instafy checked. It never gave or took away access.\n`,
+      );
+    }
+    // The old record is the person's file: it stays as it is.
+    expect(fs.readFileSync(record, "utf8")).toBe(saved);
+    expect(runCli([group, "--help"], { cwd }).stdout).not.toContain("bindings");
+  });
+
   it("installs git credential helper on login (so git can auth without manual tokens)", () => {
     const gitCheck = spawnSync("git", ["--version"], { encoding: "utf8" });
     if (gitCheck.status !== 0) {
