@@ -4,6 +4,7 @@ import type { ChatMessage } from "../../types";
 import {
   agentJobThreadAcknowledgementIds,
   collapseLifecycleMessages,
+  selectChatMessageRows,
   shouldDisplayChatMessage,
   shouldDisplayJobThreadMessage,
   synthesizeAgentJobThreadMessages,
@@ -296,6 +297,23 @@ describe("chatMessagePresentation", () => {
     const rows = synthesizeAgentJobThreadMessages(collapsedAll, collapsedAll.filter((message) => shouldDisplayChatMessage(message)));
     expect(rows.map((row) => row.id)).toEqual(["agent-job-thread:job-1"]);
     expect(agentJobThreadAcknowledgementIds(rows[0]!)).toEqual(["stop-notice"]);
+  });
+
+  it("keeps the previous tail and moves only a passive computer handoff into its run’s activity", () => {
+    const sent = createMessage({ id: "sent", role: "user", content: "Hello" });
+    const handoff = (kind: string, runId?: string) => createMessage({
+      id: "notice", content: "Machine notice", metadata: {
+        source: "controller", kind: "runtime_alert", runId,
+        details: { reason: "runtime_not_ready", runsOn: { kind, ownerUserId: "ME" } },
+      },
+    });
+    const rows = [sent, handoff("computer", "turn")];
+    const { visible, computerLabels } = selectChatMessageRows(rows, "me");
+    expect(visible).toEqual([sent]);
+    expect([...computerLabels]).toEqual([["turn", "Keep your computer on"]]);
+    expect(selectChatMessageRows(rows, "other").computerLabels.get("turn")).toContain("sender’s computer");
+    const actionable = [handoff("machine", "turn"), handoff("computer")];
+    expect(selectChatMessageRows(actionable, "me").visible).toEqual(actionable);
   });
 
   it("removes a stale runtime alert once the same run later produces agent output", () => {

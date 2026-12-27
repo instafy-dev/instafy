@@ -172,7 +172,7 @@ export function resolveSingleAgentTypingStatus(input: {
   runStatus: RunRecord["status"] | null;
   agentName: string;
   waiting: { label: string; ariaLabel: string };
-  setupLabel?: string | null;
+  progressLabel?: string | null;
 }): { label: string; ariaLabel: string } {
   const { state, waiting } = input;
   if (input.runStatus === "awaiting_approval" && state?.label) {
@@ -181,8 +181,8 @@ export function resolveSingleAgentTypingStatus(input: {
   if (state?.phase === "compacting") {
     return { label: COMPACTION_STATUS_LABEL, ariaLabel: `${input.agentName} is reorganizing context` };
   }
-  if (input.setupLabel && waiting.label === THINKING_LINE) {
-    return { label: input.setupLabel, ariaLabel: `${input.agentName} status: ${input.setupLabel}` };
+  if (input.progressLabel && waiting.label === THINKING_LINE) {
+    return { label: input.progressLabel, ariaLabel: `${input.agentName} status: ${input.progressLabel}` };
   }
   return { label: waiting.label, ariaLabel: waiting.ariaLabel };
 }

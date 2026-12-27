@@ -31,7 +31,7 @@ describe("the typing row before a turn's first step", () => {
   });
 
   it("names setup in place of thinking and preserves a workspace or approval wait", () => {
-    const setup = { state: null, agentName: "Octo", runStatus: "in_progress" as const, setupLabel: "Setting up Writer…", waiting };
+    const setup = { state: null, agentName: "Octo", runStatus: "in_progress" as const, progressLabel: "Setting up Writer…", waiting };
     expect(resolveSingleAgentTypingStatus(setup)).toEqual({
       label: "Setting up Writer…", ariaLabel: "Octo status: Setting up Writer…",
     });
