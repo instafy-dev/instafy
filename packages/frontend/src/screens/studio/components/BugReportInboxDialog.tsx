@@ -18,6 +18,7 @@ import {
 } from "../../../sdk/instafy";
 import { writeClipboardText } from "../../../runtime/runtimeMenuShared";
 import { useStatus } from "../../../status/useStatus";
+import { isUUID } from "../../../utils/uuid";
 import { NOTIFICATION_RECEIVED_EVENT } from "../../../notifications/notificationPresentation";
 import { SupportAutomationProgress } from "./SupportAutomationProgress";
 
@@ -49,6 +50,16 @@ interface BugReportInboxDialogProps {
   onReportIssue?: () => void;
   onOpenDiagnostics?: () => void;
   onSupportActivityAcknowledged?: () => void;
+}
+
+function supportReceipt({ id, createdAt }: ControllerBugReportDetail): string | null {
+  if (!isUUID(id) || id !== id.trim() || typeof createdAt !== "string") return null;
+  const timestamp = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+  if (!timestamp.test(createdAt)) return null;
+  // Reject invalid calendar days without rounding the original timestamp to milliseconds.
+  const day = new Date(createdAt.slice(0, 10)).getUTCDate();
+  if (day !== Number(createdAt.slice(8, 10))) return null;
+  return JSON.stringify({ id, createdAt });
 }
 
 function formatBugReportTimestamp(value: string | null): string {
@@ -569,6 +580,31 @@ export function BugReportInboxDialog({
     setDetailRefreshEpoch((current) => current + 1);
   }, [loadReports]);
 
+  const receipt = selectedReport && selectedReport.id === selectedReportId &&
+    currentUserId && isUserSessionCurrent(currentUserId) ? supportReceipt(selectedReport) : null;
+
+  const handleCopy = async (kind: "id" | "receipt") => {
+    if (!isOpen || !currentUserId || !selectedReport) return;
+    const isCurrent = () => mountedRef.current && selectedReportIdRef.current === selectedReport.id &&
+      isUserSessionCurrent(currentUserId);
+    const value = kind === "id" ? selectedReport.id : receipt;
+    if (!value || !isCurrent()) return;
+    try {
+      await writeClipboardText(value);
+      if (!isCurrent()) return;
+      showStatus(kind === "id" ? "Support report id copied." : "Support receipt copied.", "success", 2500, {
+        presentation: "confirmation",
+      });
+    } catch {
+      if (!isCurrent()) return;
+      showStatus(
+        kind === "id" ? "Unable to copy support report id." : "Unable to copy support receipt.",
+        "error",
+        3500,
+      );
+    }
+  };
+
   const normalizedReply = reply.trim();
   const replyCharacterCount = Array.from(normalizedReply).length;
   const replyTooLong = replyCharacterCount > MAX_SUPPORT_MESSAGE_LENGTH;
@@ -786,30 +822,23 @@ export function BugReportInboxDialog({
                     </div>
                     <Heading level={3}>{selectedReport.message}</Heading>
                   </div>
-                  <Button
-                    onPress={async () => {
-                      const copyUserId = currentUserId;
-                      if (!isUserSessionCurrent(copyUserId)) return;
-                      try {
-                        await writeClipboardText(selectedReport.id);
-                        if (!mountedRef.current || !isUserSessionCurrent(copyUserId)) return;
-                        showStatus("Support report id copied.", "success", 2500, { presentation: "confirmation" });
-                      } catch (error) {
-                        if (!mountedRef.current || !isUserSessionCurrent(copyUserId)) return;
-                        showStatus(
-                          error instanceof Error ? error.message : "Unable to copy support report id.",
-                          "error",
-                          3500,
-                        );
-                      }
-                    }}
-                    variant="outline"
-                    size="sm"
-                    radius="full"
-                  >
-                    <ClipboardCheck className="h-4 w-4" aria-hidden="true" />
-                    Copy id
-                  </Button>
+                  <div className="flex flex-wrap gap-2">
+                    <Button onPress={() => handleCopy("id")} variant="outline" size="sm" radius="full">
+                      <ClipboardCheck className="h-4 w-4" aria-hidden="true" />
+                      Copy id
+                    </Button>
+                    {receipt ? (
+                      <Button
+                        data-testid="support-copy-receipt"
+                        onPress={() => handleCopy("receipt")}
+                        variant="outline"
+                        size="sm"
+                        radius="full"
+                      >
+                        Copy receipt
+                      </Button>
+                    ) : null}
+                  </div>
                 </div>
 
                 {selectedReport.automationProgress && selectedReport.id === selectedReportId &&
