@@ -14,7 +14,8 @@
           if (window.location.pathname === "/studio") {
             // Match StudioEntryFrame before React mounts. Only read the layout preference.
             var panel = params.get("panel");
-            var globalPage = panel === "home" || (panel === "settings" && params.get("settingsTab") === "profile");
+            var profile = panel === "settings" && params.get("settingsTab") === "profile";
+            var globalPage = panel === "home" || (profile && !(params.get("projectId") || "").trim());
             var sidebar = globalPage ? "global" : "expanded";
             try {
               if (!globalPage && window.localStorage.getItem("instafy.sidebar.collapsed.v1") === "1") {

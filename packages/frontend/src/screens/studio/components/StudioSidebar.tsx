@@ -114,6 +114,7 @@ export interface StudioSidebarProps {
   onActiveTeamChange?: (team: { key: string; name: string; avatarUrl: string | null; accentColor?: string | null }) => void;
   onActivateProject?: (projectId: string, orgKey: string) => void;
   hideContext?: boolean;
+  reserveContext?: boolean;
   mobileNavigation?: MobileSidebarNavigation;
   runSidebarAction?: (action: () => void) => void;
   /** Compact context pickers can live above the independent navigation rail. */
@@ -153,6 +154,7 @@ export function StudioSidebar({
   onActiveTeamChange,
   onActivateProject,
   hideContext = false,
+  reserveContext = false,
   mobileNavigation,
   runSidebarAction,
   navigationPresentation = "tiles",
@@ -1641,7 +1643,7 @@ export function StudioSidebar({
           })}
         </ul>
       </StudioSidebarMobileDrillIn>
-      </nav> : null}
+      </nav> : reserveContext ? <div aria-hidden="true" className={`shrink-0 ${widthClass}`} /> : null}
       {desktopRail ? workspacePanel : null}
       <NewTeamDialog open={newTeamOpen} onClose={() => setNewTeamOpen(false)} onCreated={handleTeamCreated} />
     </>

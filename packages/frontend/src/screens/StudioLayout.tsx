@@ -1812,6 +1812,10 @@ function StudioLayoutInner() {
   useNativeBackButtonAction(search.open, () => search.closeSearch(), 200);
   const contextHomeActive = navigationScope.page === "home";
   const accountOverview = navigationScope.page === "account";
+  // Settings can open before space access resolves. A space link reserves
+  // the sidebar's width without exposing its controls during that check.
+  const reserveContext = accountOverview && !projectInitialized && Boolean(routeParams.get("projectId")?.trim());
+  const railOnly = globalNavigationContext && !reserveContext;
   const handleAccountReturn = () => runStudioNavigation(() => {
     if (mobileHistory.canGoBack) mobileHistory.goBack();
     else handleOpenHome();
@@ -1870,7 +1874,7 @@ function StudioLayoutInner() {
         data-conversation-workspace={conversationWorkspace}
         data-search-open={search.open}
         data-wide={isLargeScreen}
-        data-linked-navigation={isLargeScreen && !globalNavigationContext && !search.open}
+        data-linked-navigation={isLargeScreen && !railOnly && !search.open}
         data-titlebar-free={desktopTitleBarFree()}
         style={{
           ...viewportHeightStyle,
@@ -1941,7 +1945,7 @@ function StudioLayoutInner() {
           {isLargeScreen ? <StudioDesktopHeader contextRef={setDesktopContextTarget} searchTriggerRef={desktopSearchTriggerRef}
             searchOpen={search.open} onSearch={search.openSearch} orgContext={navigationScope.page === "workspace" || navigationScope.page === "team"} orgName={activeTeamName} accentColor={selectedTeamMetadata?.accentColor}
             drawerHeaderRef={setDesktopDrawerHeaderTarget} drawerWidth={leftDrawer ? leftDrawerWidth : 0}
-            navigationCollapsed={sidebarCollapsed} onToggleSidebar={handleToggleSidebar} navigationHidden={globalNavigationContext && !homeShortcuts} homeOverview={homeOverview} onHomeReturn={handleHomeReturn}
+            navigationCollapsed={sidebarCollapsed} onToggleSidebar={handleToggleSidebar} navigationHidden={railOnly && !homeShortcuts} homeOverview={homeOverview} onHomeReturn={handleHomeReturn}
             accountOverview={accountOverview} onAccountReturn={handleAccountReturn}>
             <StudioTopBar newChatInSidebar inlineDesktop />
           </StudioDesktopHeader> : null}
@@ -1970,6 +1974,7 @@ function StudioLayoutInner() {
                 onActivateProject={handleActivateProject}
                 onActiveTeamChange={handleActiveTeamChange}
                 hideContext={globalNavigationContext}
+                reserveContext={reserveContext && !search.open}
                 onOpenConversationHistory={handleOpenConversationHistory}
                 isConversationHistoryActive={isConversationHistoryActive}
                 workspaceSwitcherOpen={leftDrawer === "workspaces"}
