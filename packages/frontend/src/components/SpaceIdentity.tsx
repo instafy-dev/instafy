@@ -1,6 +1,5 @@
-import { useState } from "react";
 import { normalizeSpaceAvatarUrl, normalizeSpaceColor, normalizeSpaceIcon } from "@instafy/sdk/project-identity";
-import { normalizeIdentityImageSrc } from "../utils/identityImageSrc";
+import { useIdentityImage } from "./useIdentityImage";
 
 const COLOR_CLASSES = {
   slate: "bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-100",
@@ -22,14 +21,12 @@ export function SpaceIdentity({ name, icon, color, avatarUrl, showInitial = true
   showInitial?: boolean;
   className?: string;
 }) {
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const imageUrl = normalizeIdentityImageSrc(avatarUrl?.startsWith("blob:") ? avatarUrl : normalizeSpaceAvatarUrl(avatarUrl));
-  const image = imageUrl !== failedUrl ? imageUrl : null;
+  const image = useIdentityImage(avatarUrl?.startsWith("blob:") ? avatarUrl : normalizeSpaceAvatarUrl(avatarUrl));
   const symbol = normalizeSpaceIcon(icon) ?? (showInitial ? Array.from(name?.trim() || "S")[0].toLocaleUpperCase() : null);
   if (!image && !symbol) return null;
   return <span
     aria-hidden="true"
     data-testid="space-identity"
     className={`inline-flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-lg text-sm font-semibold ${COLOR_CLASSES[normalizeSpaceColor(color) ?? "slate"]} ${className}`}
-  >{image ? <img src={image} alt="" draggable={false} className="h-full w-full object-cover" onError={() => setFailedUrl(image)} /> : symbol}</span>;
+  >{image ?? symbol}</span>;
 }

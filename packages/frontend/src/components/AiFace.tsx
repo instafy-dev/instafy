@@ -1,11 +1,11 @@
-import { useState, type HTMLAttributes } from "react";
+import type { HTMLAttributes } from "react";
 
 import { formatAiAccessibleName } from "./AiTag";
 import { OCTO_COIN_CLASS, OCTO_COIN_MARK_CLASS, OctoCoin } from "./OctoCoin";
 import { OctoHatchling } from "./OctoHatchling";
 import type { OctoMarkMotion } from "./OctoMark";
 import { resolveAiFace, type AiFaceIdentity, type ResolvedAiFace } from "../utils/aiFace";
-import { normalizeIdentityImageSrc } from "../utils/identityImageSrc";
+import { useIdentityImage } from "./useIdentityImage";
 
 /** Who the face is for (resolved by resolveAiFace), or a face resolved already: a picker's choice, an upload preview. */
 type AiFaceSource = { identity: AiFaceIdentity; face?: never } | { face: ResolvedAiFace; identity?: never };
@@ -51,29 +51,15 @@ export function AiFace({
   ...rest
 }: AiFaceProps) {
   const resolved = face ?? resolveAiFace(identity ?? {});
-  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const image = useIdentityImage(resolved.kind === "picture" ? resolved.src : null);
   const name = label?.trim();
   const accessibility = name
     ? { role: "img", "aria-label": formatAiAccessibleName(name), "aria-hidden": undefined }
     : { "aria-hidden": true };
   const tileClassName = [inline ? "inline-flex" : "flex", OCTO_COIN_CLASS, className].filter(Boolean).join(" ");
 
-  if (resolved.kind === "picture") {
-    const src = normalizeIdentityImageSrc(resolved.src);
-    if (src && src !== failedSrc) {
-      return (
-        <span {...accessibility} {...rest} data-testid={testId} className={tileClassName}>
-          <img
-            src={src}
-            alt=""
-            className="h-full w-full object-cover"
-            decoding="async"
-            draggable={false}
-            onError={() => setFailedSrc(src)}
-          />
-        </span>
-      );
-    }
+  if (image) {
+    return <span {...accessibility} {...rest} data-testid={testId} className={tileClassName}>{image}</span>;
   }
 
   const drawn = resolved.kind === "picture" ? resolved.fallback : resolved;

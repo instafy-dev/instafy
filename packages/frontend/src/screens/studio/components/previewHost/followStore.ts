@@ -80,14 +80,18 @@ export async function refreshFollowPresence(projectId: string, previewId: string
  */
 export function applyFollowPresenceEvent(previewId: string, presentationId: string | null, presence: FollowPresence | null, reason: FollowEndReason | null = null) {
   if (presentationId && endedPresentations.includes(presentationId)) return;
+  const current = followEntry(previewId).presence;
   if (!presence) {
     if (presentationId) {
       endedPresentations.push(presentationId);
       if (endedPresentations.length > 64) endedPresentations.shift();
     }
-    const current = followEntry(previewId).presence;
     if (current && presentationId && current.presentationId !== presentationId) return;
     if (!current) return; // already gone (the follow stream's end got here first, with its reason)
+  } else if (current?.presenter.avatarUrl && !presence.presenter.avatarUrl &&
+    current.presentationId === presence.presentationId && current.presenter.id === presence.presenter.id) {
+    // Project events omit photos. Only a full relay snapshot can clear this presenter's photo.
+    presence = { ...presence, presenter: { ...presence.presenter, avatarUrl: current.presenter.avatarUrl } };
   }
   setFollowPresence(previewId, presence, reason);
 }

@@ -149,18 +149,18 @@ export function usePreviewFollow(deps: Deps) {
   const endOwn = useCallback((reason: "stopped" | "replaced" | "gone" | "ended", by: FollowPerson | null = null) => {
     const own = stateRef.current.ownPresentationId;
     if (own) forgetOwnPresentation(previewId, own);
-    depsRef.current.postToFrame(buildPresentMessage(false));
     pendingRead.current?.abort();
     if (reason === "replaced") dispatch({ type: "replaced", by, at: now() });
     // The relay ended it while this page was away (the phone went to the call screen): say so.
     else if (reason === "ended") dispatch({ type: "own-ended", at: now() });
     else dispatch({ type: "stop-presenting" });
-    setLocationLeftOut(false);
     // Who presents now: the relay's answer only named them.
     if (reason === "replaced") void refresh();
   }, [now, previewId, refresh]);
 
-  const handleSendError = useCallback((cause: unknown, retry: string | null) => {
+  const handleSendError = useCallback((presentationId: string, cause: unknown, retry: string | null) => {
+    // A reply from the previous presenter can arrive after a handoff.
+    if (presentationId !== stateRef.current.ownPresentationId) return;
     if (cause instanceof FollowReplacedError) { endOwn("replaced", cause.presenter); return; }
     if (cause instanceof FollowRateLimitedError) {
       coalescer.current?.pauseUntil(cause.retryAt);
@@ -194,41 +194,41 @@ export function usePreviewFollow(deps: Deps) {
   useEffect(() => {
     const before = lastOwn.current;
     lastOwn.current = state.ownPresentationId;
-    if (before && before !== state.ownPresentationId) forgetOwnPresentation(previewId, before);
+    if (!before || before === state.ownPresentationId) return;
+    forgetOwnPresentation(previewId, before);
+    // Presence can announce a takeover before any request fails. Sites
+    // ignore incoming views while they still think they are presenting.
+    if (!state.ownPresentationId) {
+      depsRef.current.postToFrame(buildPresentMessage(false));
+      latestView.current = null;
+      setLocationLeftOut(false);
+    }
   }, [previewId, state.ownPresentationId]);
 
   useEffect(() => {
     if (!presenting) return;
-    const sender = createCoalescer<string>({
-      send: payloadJson => {
-        if (!isAppForeground()) return;
-        lastSentAt.current = now();
-        void sendFollowView(projectId, previewId, { presentationId: presenting, seq: nextSeq(presenting), payloadJson })
-          .catch(cause => handleSendError(cause, payloadJson));
-      },
-      now,
-    });
+    const sendView = (payloadJson?: string) => {
+      if (!isAppForeground() || presenting !== stateRef.current.ownPresentationId) return;
+      lastSentAt.current = now();
+      void sendFollowView(projectId, previewId, { presentationId: presenting, seq: nextSeq(presenting), payloadJson })
+        .catch(cause => handleSendError(presenting, cause, payloadJson ?? null));
+    };
+    const sender = createCoalescer<string>({ send: sendView, now });
     coalescer.current = sender;
     lastSentAt.current = now();
     if (resumeBeat.current && isAppForeground()) {
       resumeBeat.current = false;
-      void sendFollowView(projectId, previewId, { presentationId: presenting, seq: nextSeq(presenting) }).catch(cause => handleSendError(cause, null));
+      sendView();
     }
     // Heartbeat: a presenter who sends no view stays "live" while the page is visible.
     const heartbeat = window.setInterval(() => {
-      if (!isAppForeground() || now() - lastSentAt.current < FOLLOW_HEARTBEAT_MS) return;
-      lastSentAt.current = now();
-      void sendFollowView(projectId, previewId, { presentationId: presenting, seq: nextSeq(presenting) })
-        .catch(cause => handleSendError(cause, null));
+      if (now() - lastSentAt.current >= FOLLOW_HEARTBEAT_MS) sendView();
     }, 1_000);
     // Back from the background: the latest view at once, so followers see "live" again.
     const onVisible = () => {
       if (!isAppForeground()) return;
       if (latestView.current) sender.push(latestView.current);
-      else {
-        lastSentAt.current = now();
-        void sendFollowView(projectId, previewId, { presentationId: presenting, seq: nextSeq(presenting) }).catch(cause => handleSendError(cause, null));
-      }
+      else sendView();
     };
     // Leaving the page ends it for everyone (followStore's pagehide, docs/Follow-Mode.md).
     const unsubscribe = subscribeForeground(onVisible);
@@ -440,7 +440,7 @@ export function usePreviewFollow(deps: Deps) {
     tapTimes.current.push(at);
     const presentationId = current.ownPresentationId;
     void sendFollowTap(projectId, previewId, { presentationId, seq: nextSeq(presentationId), payloadJson: JSON.stringify(tap) })
-      .catch(cause => handleSendError(cause, null));
+      .catch(cause => handleSendError(presentationId, cause, null));
     return true;
   }, [handleSendError, nextSeq, now, personInteracted, previewId, projectId]);
 
