@@ -33,10 +33,12 @@ It contains no account names, space names, chat titles, messages or draft text. 
 and notification account checks, Studio starts downloading the workspace and resolving access
 in parallel. The last space is remembered with its account. Older saved IDs are accepted only
 when the account's own workspace contains that space. Home, Team, account settings and team
-settings can open while the remembered space is being checked. Space-specific controls and
-the selected chat wait for the appropriate scope.
+settings can open while the remembered space is being checked. Studio waits for access to
+the selected space before fetching chat history. Once access is confirmed, a direct link
+can load messages while the chat list is still arriving.
 
-Opening indicators wait 300 ms. Content appears as soon as it is ready, with no minimum wait.
+“Opening Studio…” waits 500 ms so quick returns stay quiet. Other opening indicators wait
+300 ms. Content appears as soon as it is ready, with no minimum wait.
 For public routes and sign-in, a longer handoff shows Octo swimming above “Getting things ready…”
 on the warm paper canvas. Login forms keep their static mark.
 

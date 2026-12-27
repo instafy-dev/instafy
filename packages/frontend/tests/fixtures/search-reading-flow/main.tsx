@@ -57,7 +57,7 @@ function Conversation({ onReturnToLatest }: { onReturnToLatest: () => void }) {
   const root = useRef<HTMLDivElement>(null);
   const attempted = useRef(false);
   const messages = useMemo(() => target ? [...olderMessages, ...newerMessages.slice(0, pageCount * 4)] : [...olderMessages, ...newerMessages], [pageCount, target]);
-  const visit = resolveChatScrollHistoryVisit({ location, userId: "review-user", projectId: PROJECT_ID,
+  const visit = resolveChatScrollHistoryVisit({ location, canReadHistory: true, userId: "review-user", projectId: PROJECT_ID,
     conversationsProjectKey: PROJECT_ID, conversationId: CONVERSATION_ID, conversationControllerId: null });
   const scroll = useChatScrollController({ activeConversationId: CONVERSATION_ID, historyVisit: visit,
     hasMoreHistory: false, isHistoryLoading: false, loadOlderMessages: noop, messages });

@@ -438,8 +438,9 @@ form logos, header logos, or runtime-waiting states.
 
 Studio opens on its own canvas with a static Octo in the wide rail, a generic destination
 label and quiet shapes where conversation content will appear. Use the same frame throughout
-session restoration, code loading and initial space resolution. After 300 ms, show one polite
-status with four small dots in crew order. Let the dots rise once in sequence and then rest.
+session restoration, code loading and initial space resolution. Wait 500 ms before showing
+“Opening Studio…”. A space lookup lasting 300 ms can show “Finding your spaces…” in its place.
+Use one polite status with four small dots in crew order. Let the dots rise once in sequence and then rest.
 Keep subsequent loading indicators beside the affected content. Never hold back ready content
 to finish an animation. Under reduced motion the dots, spinners and activity cues stay still.
 Status text must remain legible in both themes.

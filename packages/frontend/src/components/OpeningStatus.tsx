@@ -6,16 +6,16 @@ export const OPENING_STATUS_DELAY_MS = 300;
 export const OpeningStatusRef = createContext<RefCallback<HTMLElement> | undefined>(undefined);
 
 /** Delay just the indicator. A fast load never needs to mount or announce it. */
-export function useOpeningStatusDue(pending = true) {
+export function useOpeningStatusDue(pending = true, delayMs = OPENING_STATUS_DELAY_MS) {
   const [due, setDue] = useState(false);
   useEffect(() => {
     if (!pending) {
       setDue(false);
       return;
     }
-    const timer = window.setTimeout(() => setDue(true), OPENING_STATUS_DELAY_MS);
+    const timer = window.setTimeout(() => setDue(true), delayMs);
     return () => window.clearTimeout(timer);
-  }, [pending]);
+  }, [pending, delayMs]);
   return pending && due;
 }
 

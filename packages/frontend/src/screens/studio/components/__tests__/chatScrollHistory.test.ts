@@ -3,12 +3,19 @@ import { getStudioVisitKey } from "../../../../navigation/studioVisit";
 import { chatScrollSnapshotKey, resolveChatScrollHistoryVisit } from "../chatScrollHistory";
 
 const input = {
+  canReadHistory: true,
   location: { key: "first-entry", search: "?projectId=project-a&conversationId=chat-a&panel=chat" },
   userId: "user-a", projectId: "project-a", conversationsProjectKey: "project-a",
   conversationId: "chat-a", conversationControllerId: "remote-a",
 };
 
 describe("chat history visit identity", () => {
+  it("waits for space access before targeting a message on a matching chat link", () => {
+    const location = { ...input.location, search: input.location.search + "&messageId=old-message" };
+    expect(resolveChatScrollHistoryVisit({ ...input, location, canReadHistory: false })).toBeNull();
+    expect(resolveChatScrollHistoryVisit({ ...input, location })?.messageId).toBe("old-message");
+  });
+
   it("resumes the chat behind the mobile history drawer unless targeting a message", () => {
     const search = input.location.search + "&workspaceTab=history";
     const visit = (suffix: string) => resolveChatScrollHistoryVisit({ ...input,
