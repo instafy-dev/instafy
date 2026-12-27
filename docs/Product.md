@@ -27,8 +27,9 @@ Password recovery confirmation appears directly below **Forgot password?**.
 Valid password-recovery callbacks open the reset form even when the auth server returns them
 to the homepage. Recovery intent is preserved before the auth client consumes the callback.
 
-Studio opens directly into the shape of the requested page. The first frame uses fixed labels,
-the saved sidebar width preference and a noninteractive outline of the chat and composer.
+Studio opens directly into the shape of the requested page. The first frame shows a generic
+destination label and a noninteractive outline of the chat and composer. It reserves the
+saved sidebar width without showing navigation controls until they are ready.
 It contains no account names, space names, chat titles, messages or draft text. After sign-in
 and notification account checks, Studio starts downloading the workspace and resolving access
 in parallel. The last space is remembered with its account. Older saved IDs are accepted only

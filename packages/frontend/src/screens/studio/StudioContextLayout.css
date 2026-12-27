@@ -1,6 +1,6 @@
 /* Keep the desktop tab strip on the expanded navigation's content edge. */
 .studio-context-layout {
-  --studio-context-height: 52px;
+  --studio-context-height: var(--studio-desktop-header-height);
   --studio-context-column-width: 14rem;
   --studio-context-inset: 8px;
   --studio-navigation-bend: 14px;
@@ -13,7 +13,7 @@
 .studio-context-search-screen { background: var(--studio-working-surface); }
 .studio-context-header {
   position: absolute;
-  left: calc(64px + var(--instafy-safe-area-inset-left));
+  left: calc(var(--studio-organization-width) + var(--instafy-safe-area-inset-left));
   right: var(--instafy-safe-area-inset-right);
   top: var(--studio-context-top);
   height: var(--studio-context-height);
@@ -67,7 +67,7 @@
 }
 .studio-desktop-drawer-header:empty { background: transparent; border-right-color: transparent; }
 .studio-desktop-drawer-header > * { width: 100%; }
-.studio-context-header[data-navigation-collapsed="true"] .studio-desktop-drawer-header { --studio-navigation-width: 4rem; }
+.studio-context-header[data-navigation-collapsed="true"] .studio-desktop-drawer-header { --studio-navigation-width: var(--studio-collapsed-width); }
 .studio-context-header[data-navigation-hidden="true"] .studio-desktop-drawer-header { --studio-navigation-width: 0px; }
 .dark .studio-desktop-drawer-header:not(:empty) { background: var(--color-studio-dark-panel); border-color: var(--color-studio-dark-divider); }
 .studio-desktop-tabs { flex: 1; min-width: 0; align-self: flex-end; margin-bottom: -1px; }
@@ -126,7 +126,6 @@
 .dark .studio-context-header, .dark .studio-context-search-mobile { background: var(--color-studio-dark-rail); border-color: var(--color-studio-dark-divider); color: var(--color-slate-100); }
 .dark .studio-context-mobile-picker { border-color: var(--color-studio-dark-divider); }
 @media (pointer: coarse) {
-  .studio-context-layout { --studio-context-height: 64px; }
   .studio-context-slot .studio-search-field { min-height: 48px; }
   .studio-context-header .studio-desktop-search-trigger { min-height: 44px; min-width: 44px; }
   .studio-desktop-context .studio-breadcrumb-trigger { min-height: 44px; }
@@ -143,14 +142,10 @@
 .studio-context-layout[data-wide="true"] {
   /* Wider names must not force a second header row. Grow navigation and its
      matching context column together, preserving content at medium widths. */
-  --studio-context-column-width: 15rem;
+  --studio-context-column-width: var(--studio-expanded-width);
   --studio-navigation-divider: var(--color-slate-200);
   --studio-navigation-surface: var(--color-slate-50);
   --studio-organization-surface: var(--color-slate-50);
-}
-/* Five labeled tools need the wider column at touch target sizes. */
-@media (min-width: 1280px), (pointer: coarse) {
-  .studio-context-layout[data-wide="true"] { --studio-context-column-width: 17rem; }
 }
 .dark .studio-context-layout[data-wide="true"] {
   --studio-navigation-divider: var(--color-studio-dark-divider);
@@ -171,7 +166,7 @@
   background: var(--studio-navigation-surface);
 }
 .studio-context-layout[data-wide="true"] .studio-context-header[data-navigation-collapsed="true"] {
-  --studio-header-navigation-width: 4rem;
+  --studio-header-navigation-width: var(--studio-collapsed-width);
 }
 .studio-context-layout[data-wide="true"] .studio-context-header[data-navigation-hidden="true"],
 .studio-context-layout[data-wide="true"] .studio-context-header[data-search-open="true"] {

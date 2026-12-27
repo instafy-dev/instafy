@@ -17,7 +17,7 @@
   background: var(--color-studio-dark-rail);
   color: var(--color-slate-200);
 }
-.studio-entry-rail, .studio-entry-nav { display: none; }
+.studio-entry-rail { display: none; }
 .studio-entry-title {
   display: flex;
   align-items: center;
@@ -41,28 +41,29 @@ html[data-studio-entry] #root:empty::after {
 }
 @media (min-width: 900px) {
   .studio-entry, html[data-studio-entry] #root:empty {
-    --entry-top: calc(52px + var(--instafy-safe-area-inset-top));
-    --entry-rail: 64px;
-    --entry-nav: 15rem;
+    --entry-safe-top: var(--instafy-safe-area-inset-top);
+    --entry-top: calc(var(--studio-desktop-header-height) + var(--entry-safe-top));
+    --entry-rail: var(--studio-organization-width);
+    --entry-nav: var(--studio-expanded-width);
   }
-  .studio-entry[data-collapsed="true"] { --entry-nav: 4rem; }
-  .studio-entry[data-global="true"] { --entry-nav: 0px; }
+  .studio-entry[data-studio-entry="collapsed"], html[data-studio-entry="collapsed"] #root:empty {
+    --entry-nav: var(--studio-collapsed-width);
+  }
+  .studio-entry[data-studio-entry="global"], html[data-studio-entry="global"] #root:empty { --entry-nav: 0px; }
+  .studio-entry[data-titlebar-free="true"] { --entry-safe-top: 0px; }
+  .studio-entry[data-titlebar-free="true"] .studio-entry-rail { margin-top: var(--entry-top); }
   .studio-entry-rail {
-    display: flex;
+    display: grid;
+    grid-template-rows: var(--studio-desktop-header-height);
+    place-items: center;
+    flex: none;
     width: var(--entry-rail);
-    padding-top: calc(var(--instafy-safe-area-inset-top) + 14px);
-    justify-content: center;
+    padding-top: var(--entry-safe-top);
+    /* Leave room for the real sidebar without drawing temporary controls. */
+    margin-right: var(--entry-nav);
     background: var(--entry-line);
   }
-  .studio-entry-nav {
-    display: block;
-    width: var(--entry-nav);
-    padding: var(--entry-top) 1.125rem 0;
-    font-size: .875rem;
-    color: var(--color-slate-600);
-  }
-  .dark .studio-entry-nav { color: var(--color-slate-400); }
-  .studio-entry-title { padding-left: 1.75rem; align-items: flex-end; }
+  .studio-entry-title { padding: var(--entry-safe-top) 1rem 0 1.75rem; align-items: flex-end; }
   .studio-entry-title > span {
     height: calc(100% - 7px);
     padding: 0 .875rem;
@@ -79,7 +80,4 @@ html[data-studio-entry] #root:empty::after {
     box-shadow: inset 1px 0 var(--entry-line);
     border-top-left-radius: 1rem;
   }
-}
-@media (min-width: 1280px), (min-width: 900px) and (pointer: coarse) {
-  .studio-entry, html[data-studio-entry] #root:empty { --entry-nav: 17rem; }
 }

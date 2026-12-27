@@ -438,7 +438,8 @@ when the destination or login form is ready. This exception does not animate log
 form logos, header logos, or runtime-waiting states.
 
 Studio opens on its own canvas with a static Octo in the wide rail, a generic destination
-label and quiet shapes where conversation content will appear. Use the same frame throughout
+label and quiet shapes where conversation content will appear. Leave the space for the
+sidebar clear until the real navigation appears. Use the same frame throughout
 session restoration, code loading and initial space resolution. Wait 500 ms before showing
 “Opening Studio…”. A space lookup lasting 300 ms can show “Finding your spaces…” in its place.
 Use one polite status with four small dots in crew order. Let the dots rise once in sequence and then rest.

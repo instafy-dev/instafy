@@ -2,6 +2,38 @@ import { expect, test, type Locator } from "@playwright/test";
 
 const fixture = "/tests/fixtures/context-hierarchy/index.html?sidebar=actual";
 
+test("the first paint respects a saved collapse and rail-only destinations before React starts", async ({ page }) => {
+  await page.route("**/src/main.tsx*", route => route.fulfill({ contentType: "application/javascript", body: "" }));
+  await page.addInitScript(() => localStorage.setItem("instafy.sidebar.collapsed.v1", "1"));
+  await page.goto("/studio");
+  await expect(page.locator("html")).toHaveAttribute("data-studio-entry", "collapsed");
+  for (const search of ["panel=home", "panel=settings&settingsTab=profile"]) {
+    await page.goto(`/studio?${search}`);
+    await expect(page.locator("html")).toHaveAttribute("data-studio-entry", "global");
+  }
+});
+
+for (const mode of ["expanded", "wide", "collapsed", "touch", "home"] as const) {
+  test.describe(`Studio entry with ${mode} navigation`, () => {
+    test.use({ hasTouch: mode === "touch" });
+    test("keeps the workspace in place when the real sidebar appears", async ({ page }) => {
+      await page.setViewportSize({ width: mode === "wide" || mode === "collapsed" ? 1440 : 1024, height: 900 });
+      if (mode === "collapsed") {
+        await page.addInitScript(() => localStorage.setItem("instafy.sidebar.collapsed.v1", "1"));
+      }
+      const url = `${fixture}&tabs=1${mode === "collapsed" ? "&collapsed=1" : mode === "home" ? "&panel=home&home=1" : ""}`;
+      await page.goto(`${url}&entry=1`);
+      const body = page.locator(".studio-entry-body");
+      await expect(body).toBeVisible();
+      const opening = await body.boundingBox();
+      await page.goto(url);
+      const workspace = page.locator(".studio-context-workspace > .studio-content-surface");
+      await expect(workspace).toBeVisible();
+      expect(await workspace.boundingBox()).toEqual(opening);
+    });
+  });
+}
+
 async function center(locator: Locator) {
   const box = await locator.boundingBox();
   if (!box) throw new Error("Missing control geometry");
