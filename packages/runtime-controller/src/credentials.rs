@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
+use tokio::sync::OwnedMutexGuard;
 use tokio::time::timeout;
 use tokio_postgres::{types::Json as PgJson, GenericClient, Row, Transaction};
 use uuid::Uuid;
@@ -3158,17 +3159,40 @@ async fn get_internal_credential(
         return managed_ai_internal_credential(&state.config).map(Json);
     }
 
+    // The in-process lock avoids duplicate work on one controller. The row
+    // lock below is the cross-controller authority: rotating refresh tokens
+    // are not safe under a process-local mutex alone.
+    let refresh_lock = state.credential_refresh_locks.lock_for(credential_id).await;
+    let refresh_guard = refresh_lock.lock_owned().await;
+
+    // In a task of its own, so a caller that goes away meanwhile cannot lose
+    // the login: ChatGPT takes a refresh token once, and until the next one is
+    // stored only this lease has it.
+    tokio::spawn(lease_user_credential(
+        state,
+        refresh_guard,
+        credential_id,
+        query.force_refresh,
+    ))
+    .await
+    .unwrap_or_else(|error| {
+        Err(internal_error(format!(
+            "credential lease task failed: {error}"
+        )))
+    })
+}
+
+async fn lease_user_credential(
+    state: AppState,
+    _refresh_guard: OwnedMutexGuard<()>,
+    credential_id: Uuid,
+    force_refresh: bool,
+) -> Result<Json<InternalCredentialResponse>, (StatusCode, Json<ApiError>)> {
     let keys = state
         .config
         .credential_keys
         .as_ref()
         .ok_or_else(|| internal_error("CREDENTIAL_ENCRYPTION_KEY is not configured"))?;
-
-    // The in-process lock avoids duplicate work on one controller. The row
-    // lock below is the cross-controller authority: rotating refresh tokens
-    // are not safe under a process-local mutex alone.
-    let refresh_lock = state.credential_refresh_locks.lock_for(credential_id).await;
-    let _refresh_guard = refresh_lock.lock().await;
 
     let mut connection = state
         .pool
@@ -3181,13 +3205,17 @@ async fn get_internal_credential(
         ))
     })?;
 
+    // Held against another lease, a revoke or a re-encryption until the
+    // commit, but not against the key-share lock a new job takes for its
+    // foreign key to this row: a message need not wait for a renewal to be
+    // accepted.
     let row = transaction
         .query_opt(
             "select kind, nonce_b64, ciphertext_b64, metadata
              from user_credentials
              where id = $1 and revoked_at is null
              limit 1
-             for update",
+             for no key update",
             &[&credential_id],
         )
         .await
@@ -3221,7 +3249,7 @@ async fn get_internal_credential(
     // https://auth.openai.com/oauth/token, and the resulting failure was
     // reported to the user as a Codex problem.
     let auth_json_to_persist = if kind == CREDENTIAL_KIND_CODEX_AUTH_JSON {
-        maybe_refresh_codex_oauth_access_token(&state, &parsed, query.force_refresh).await?
+        maybe_refresh_codex_oauth_access_token(&state, &parsed, force_refresh).await?
     } else {
         maybe_refresh_gemini_oauth_access_token(&metadata).await?
     };
@@ -3542,9 +3570,11 @@ async fn request_codex_oauth_refresh(
         .map_err(|error| format!("Codex OAuth refresh request failed: {error}"))?;
 
     let status = response.status();
-    let body = response
-        .text()
+    // The refresh token is spent once the answer has started, and only the
+    // rest of the answer has the next one: giving up early would lose it.
+    let body = timeout(Duration::from_secs(60), response.text())
         .await
+        .map_err(|_| "Codex OAuth refresh response timed out".to_string())?
         .map_err(|error| format!("Codex OAuth refresh response invalid: {error}"))?;
 
     if !status.is_success() {
@@ -5486,3 +5516,7 @@ mod reconnect_tests;
 #[cfg(test)]
 #[path = "credentials_proxy_wait_tests.rs"]
 mod proxy_wait_tests;
+
+#[cfg(test)]
+#[path = "credentials_renewal_tests.rs"]
+mod renewal_tests;

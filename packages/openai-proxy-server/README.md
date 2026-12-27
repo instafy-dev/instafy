@@ -127,7 +127,8 @@ is still set, with or without controller integration.
 
 Standalone local mode may read and refresh the operator's own `auth.json`. In
 controller-integrated mode, the controller is the only refresh-token authority: the proxy gets a
-short-lived access/API-key lease and never receives the stored refresh token.
+short-lived access/API-key lease and never receives the stored refresh token. The controller
+finishes and stores a renewal it has started even if the proxy's request ends first.
 
 ### Static credentials with a controller
 
