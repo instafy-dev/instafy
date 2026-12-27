@@ -110,7 +110,7 @@ export function useConversation(): UseConversationResult {
   const { showStatus } = useStatus();
   const {
     activeProjectId, projectInitialized, projectAccessPending, projectAccessBlocked,
-    projectAccessUnavailable, projectCapabilitiesResolved, projectDiscoveryError, projectProvisionFailed,
+    projectAccessConfirmed, projectDiscoveryError, projectProvisionFailed,
   } = useProject();
   const { user } = useAuth();
   const {
@@ -125,12 +125,9 @@ export function useConversation(): UseConversationResult {
 
   // A URL can seed a chat even on the missing-space page. Both recent and
   // targeted reads wait for the space, independently of the chat list.
-  // Existing capabilities survive a failed refresh. Older controllers may
-  // omit them altogether on a successful lookup.
-  const canReadHistory = projectInitialized && Boolean(activeProjectId) && projectKey === activeProjectId &&
+  const canReadHistory = projectInitialized && projectAccessConfirmed && Boolean(activeProjectId) && projectKey === activeProjectId &&
     !projectAccessPending && !projectAccessBlocked && !runtime.controllerProjectMissing &&
-    !projectDiscoveryError && !projectProvisionFailed &&
-    (!projectAccessUnavailable || projectCapabilitiesResolved);
+    !projectDiscoveryError && !projectProvisionFailed;
 
   const {
     messages,

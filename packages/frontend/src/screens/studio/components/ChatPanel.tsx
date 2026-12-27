@@ -6913,7 +6913,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     selectedConversationId: activeConversationId,
     messageCount: normalizedJobThread ? jobThreadMessages.length : messages.length,
     projectInitialized,
-    projectAccessPending,
+    projectAccessPending: projectAccessPending || !canReadHistory,
     conversationListResolved: remoteConversationHistoryResolved,
     initialHistoryLoading: openingChat,
     error: Boolean(initialHistoryError || remoteConversationHistoryError),

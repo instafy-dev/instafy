@@ -12,7 +12,7 @@ const SPACE = "11111111-2222-4333-8444-555555555555";
 const CHAT = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 const LINK = `/studio?projectId=${SPACE}&conversationControllerId=${CHAT}`;
 const ready = {
-  activeProjectId: SPACE, projectInitialized: true, projectCapabilitiesResolved: true,
+  activeProjectId: SPACE, projectInitialized: true, projectAccessConfirmed: true, projectCapabilitiesResolved: true,
   projectAccessPending: false, projectAccessBlocked: false, projectAccessUnavailable: false,
 };
 let project = ready;
@@ -91,7 +91,7 @@ describe("prompt bootstrap on a direct chat link", () => {
   });
 
   it("waits for the first successful access check, then reads while the chat list is pending", async () => {
-    await render({ projectAccessUnavailable: true, projectCapabilitiesResolved: false });
+    await render({ projectAccessUnavailable: true, projectAccessConfirmed: false, projectCapabilitiesResolved: false });
     await render({ activeProjectId: "another-space" });
     expect(mocks.listMessages).not.toHaveBeenCalled();
     await render();
@@ -101,9 +101,12 @@ describe("prompt bootstrap on a direct chat link", () => {
     expect(mocks.listMessages).toHaveBeenCalledTimes(2);
   });
 
-  it("reads a successful older controller's chat even when its space summary has no capability fields", async () => {
+  it("keeps a legacy chat readable if a later refresh fails without capability fields", async () => {
     await render({ projectCapabilitiesResolved: false });
     expect(mocks.listMessages).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ conversationId: CHAT }));
+    await render({ projectCapabilitiesResolved: false, projectAccessUnavailable: true });
+    await act(async () => vi.advanceTimersByTimeAsync(10_001));
+    expect(mocks.listMessages).toHaveBeenCalledTimes(2);
   });
 
   it("cancels the outstanding read if the space is blocked and resumes once access returns", async () => {

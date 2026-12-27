@@ -112,6 +112,7 @@ function AccessProbe() {
       data-write={String(access.canWriteProject)}
       data-share={String(access.canShareProject)}
       data-resolved={String(access.projectCapabilitiesResolved)}
+      data-confirmed={String(access.projectAccessConfirmed)}
       data-blocked={String(access.projectAccessBlocked)}
       data-deleted={String(access.projectAccessDeleted)}
       data-initialized={String(access.projectInitialized)}
@@ -337,6 +338,22 @@ describe("ProjectAccessProvider capability refresh", () => {
     });
   });
 
+  it("keeps a successful legacy space check through an unavailable refresh without granting writes", async () => {
+    mocks.getSummaryResult
+      .mockResolvedValueOnce({ ...summaryFor("viewer"), summary: { projectId: PROJECT_ID, projectName: "Legacy space" } })
+      .mockResolvedValueOnce({ summary: null, notFound: false, forbidden: false, unauthorized: false });
+    await act(async () => root.render(
+      <ProjectAccessProvider><AccessProbe /><ProjectAccessRecoveryBanner /></ProjectAccessProvider>,
+    ));
+    const probe = container.querySelector('[data-testid="access-probe"]');
+    expect(probe?.getAttribute("data-confirmed")).toBe("true");
+    await act(async () => { window.dispatchEvent(new Event(STREAM_RECONNECTED_EVENT)); });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe("Couldn’t check access. Retrying…");
+    expect(probe?.getAttribute("data-confirmed")).toBe("true");
+    expect(probe?.getAttribute("data-resolved")).toBe("false");
+    expect(probe?.getAttribute("data-write")).toBe("false");
+  });
+
   it.each(["unavailable", "rejected"])("recovers from an initial %s lookup without keeping the full-screen loader or granting access", async (failure) => {
     vi.useFakeTimers();
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
@@ -359,6 +376,7 @@ describe("ProjectAccessProvider capability refresh", () => {
     expect(probe?.getAttribute("data-initialized")).toBe("true");
     expect(probe?.getAttribute("data-pending")).toBe("false");
     expect(probe?.getAttribute("data-resolved")).toBe("false");
+    expect(probe?.getAttribute("data-confirmed")).toBe("false");
     expect(probe?.getAttribute("data-write")).toBe("false");
     expect(probe?.getAttribute("data-blocked")).toBe("false");
     expect(container.querySelector('[data-testid="entry-loading-screen"]')).toBeNull();
@@ -370,6 +388,7 @@ describe("ProjectAccessProvider capability refresh", () => {
     expect(mocks.getSummaryResult).toHaveBeenCalledTimes(2);
     expect(probe?.getAttribute("data-role")).toBe("viewer");
     expect(probe?.getAttribute("data-resolved")).toBe("true");
+    expect(probe?.getAttribute("data-confirmed")).toBe("true");
     expect(probe?.getAttribute("data-write")).toBe("false");
     expect(mocks.createControllerProject).not.toHaveBeenCalled();
     expect(mocks.removeProject).not.toHaveBeenCalled();

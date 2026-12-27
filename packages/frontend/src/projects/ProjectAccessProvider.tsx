@@ -94,6 +94,8 @@ export interface ProjectAccessContextValue {
    */
   projectAccessDeleted: boolean;
   projectAccessUnavailable: boolean;
+  /** The active space was confirmed, even if an older server omitted write capabilities. */
+  projectAccessConfirmed: boolean;
   /** No space could be chosen. Retry discovery without creating a new space. */
   projectDiscoveryError: ProjectDiscoveryError | null;
   /** Discovery confirmed there were no spaces and creating the first failed. */
@@ -302,7 +304,7 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
   }, []);
   const [projectCapabilities, setProjectCapabilities] = useState<{
     projectId: string;
-    value: ProjectCapabilities;
+    value: ProjectCapabilities | null;
   } | null>(null);
   const projectsRef = useRef(projects);
   const activeProjectIdRef = useRef(activeProjectId);
@@ -729,11 +731,7 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
         const resolvedCapabilities = mintedProject
           ? ownerProjectCapabilities()
           : resolveProjectCapabilities(projectSummary, user?.id ?? null);
-        if (resolvedCapabilities) {
-          setProjectCapabilities({ projectId: targetProjectId, value: resolvedCapabilities });
-        } else {
-          setProjectCapabilities(null);
-        }
+        setProjectCapabilities({ projectId: targetProjectId, value: resolvedCapabilities });
 
         lastResolvedProjectIdRef.current = targetProjectId;
         lastUrlProjectIdRef.current = urlProjectId;
@@ -875,9 +873,7 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
           return;
         }
         const resolvedCapabilities = resolveProjectCapabilities(summary, user?.id ?? null);
-        if (resolvedCapabilities) {
-          setProjectCapabilities({ projectId: targetProjectId, value: resolvedCapabilities });
-        }
+        setProjectCapabilities({ projectId: targetProjectId, value: resolvedCapabilities });
         useWorkspaceStore.getState().setProjectIdentity(targetProjectId, summary);
         const resolvedName = summary.projectName?.trim() ?? "";
         if (resolvedName) {
@@ -1044,11 +1040,7 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
 
         useWorkspaceStore.getState().setProjectIdentity(targetProjectId, result.summary);
         const refreshedCapabilities = resolveProjectCapabilities(result.summary, user.id);
-        setProjectCapabilities(
-          refreshedCapabilities
-            ? { projectId: targetProjectId, value: refreshedCapabilities }
-            : null,
-        );
+        setProjectCapabilities({ projectId: targetProjectId, value: refreshedCapabilities });
         if (projectSummaryRetryBackoffRef.current?.projectId === targetProjectId) {
           const projectName = result.summary.projectName?.trim();
           if (projectName) {
@@ -1225,10 +1217,10 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
     waitingForScope,
   ]);
 
-  const activeCapabilities =
-    activeProjectId && projectCapabilities?.projectId === activeProjectId
-      ? projectCapabilities.value
-      : null;
+  const confirmedSpace = activeProjectId && projectCapabilities?.projectId === activeProjectId
+    ? projectCapabilities : null;
+  const activeCapabilities = confirmedSpace?.value ?? null;
+  const projectAccessConfirmed = !hasSupabaseConfig || confirmedSpace !== null;
   const capabilitiesResolved = !hasSupabaseConfig || activeCapabilities !== null;
   const projectAccessDeleted = useMemo(() => {
     if (!projectAccessBlocked) {
@@ -1245,6 +1237,7 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
       projectAccessBlocked,
       projectAccessDeleted,
       projectAccessUnavailable,
+      projectAccessConfirmed,
       projectDiscoveryError: bootstrapFailure === "provision" ? null : bootstrapFailure,
       projectProvisionFailed: bootstrapFailure === "provision",
       retryProjectBootstrap,
@@ -1258,6 +1251,7 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
     [
       activeCapabilities,
       capabilitiesResolved,
+      projectAccessConfirmed,
       projectAccessBlocked,
       projectAccessDeleted,
       projectAccessUnavailable,
