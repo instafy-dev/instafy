@@ -1,7 +1,8 @@
 ---
 name: instafy-conversation-history
-description: Find earlier Instafy conversations in this space or brief the person on recent shared chats across connected spaces.
+description: Find earlier chats in this space or summarize what happened recently in shared chats across connected spaces.
 context_parent: instafy-skill-router
+routing_keywords: across spaces, across my spaces, across all my spaces, across all spaces, connected spaces, my other spaces, across projects, across my projects, other chat, earlier chat, previous chat, another chat, prior conversation, previous conversation, earlier conversation, other conversation, another conversation, chat history, conversation history, we talked about
 ---
 
 # Conversation history lookup

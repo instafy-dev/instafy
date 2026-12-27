@@ -414,6 +414,8 @@ const LEGACY_AUTOMATIONS_SHA256: &[&str] = &[
     "e1cddf3f688c1945fcc8325d0dcb1d8426e53fccc848cf97878eec3326efa64d", // v4
     // From before it asked with buttons about a repeat faster than every hour.
     "02e465c1e6838f2755edb128a79a9364a8098e715316099ff71df8c24bbfd5d1", // v5
+    // Before the guide distinguished a schedule from permission to review connected chats.
+    "88fd8efcaf05865f4ede08adb615fa5a35b58f81f9ba09f493cebe785c014e64", // v6
 ];
 const PERSISTENT_CONTEXTS_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -4748,10 +4750,44 @@ mod tests {
     }
 
     #[test]
+    fn questions_across_spaces_use_history_without_scheduling_a_review() {
+        let workspace = tempdir().expect("workspace");
+        ensure_project_memory_scaffold(workspace.path());
+        for request in [
+            "What changed across my spaces, and what needs my attention next?",
+            "What has happened recently across my spaces, what is important to look into next?",
+            "What changed across all my spaces?",
+        ] {
+            let snapshot = super::super::format_project_memory_snapshot(workspace.path(), request)
+                .expect("connected chat memory snapshot");
+            assert!(
+                snapshot.text.contains(CONVERSATION_HISTORY_TEMPLATE.trim()),
+                "{request}"
+            );
+            assert!(
+                snapshot
+                    .text
+                    .contains("instafy connections briefing --json"),
+                "{request}"
+            );
+            assert!(
+                !snapshot.text.contains(AUTOMATIONS_TEMPLATE.trim()),
+                "{request}"
+            );
+            assert!(
+                !snapshot.text.contains(SPACE_REVIEW_TEMPLATE.trim()),
+                "{request}"
+            );
+        }
+    }
+
+    #[test]
     fn explicit_space_review_scheduling_loads_the_automation_workflow() {
         let workspace = tempdir().expect("workspace");
         ensure_project_memory_scaffold(workspace.path());
         for request in [
+            "Review my connected spaces every morning at 9. Only reach out when there’s an unresolved decision I can make.",
+            "Review this space and its connections every morning at 9 Paris time. Only bring up unresolved work that needs me.",
             "Start weekly space reviews on Fridays at 09:00 Europe/Vienna.",
             "Set up check-ins every Friday at 9 and review this space now.",
             "Please check this space every Friday at 09:00 Europe/Vienna and open a private chat when there is something useful to pick up. Check once now too.",
