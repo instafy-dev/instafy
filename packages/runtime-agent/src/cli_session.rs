@@ -20,7 +20,8 @@ pub fn config_path() -> Option<PathBuf> {
     resolve_config_path(std::env::var_os(CONFIG_PATH_ENV), home_dir())
 }
 
-fn home_dir() -> Option<PathBuf> {
+/// The home folder of whoever uses this computer: `HOME`, else `USERPROFILE`, as on Windows.
+pub(crate) fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .filter(|value| !value.is_empty())
         .or_else(|| std::env::var_os("USERPROFILE").filter(|value| !value.is_empty()))

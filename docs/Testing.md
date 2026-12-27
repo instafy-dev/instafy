@@ -778,8 +778,9 @@ function in one of them passes the gate; finding that code still takes an audit.
 Every module that `packages/runtime-agent/tests/proxy_integration.rs` declares, and
 every test at its top level, runs under one filter of the runtime-agent test step or
 is named in `scripts/check-rust-ci.test.mjs` with the reason it does not: the five
-live probes need a switch and the machine's Codex login, and the shared code-mode host
-support module's one test runs with `proxy_retry_budget`. The live probes run on a
+live probes need a switch and the machine's Codex login, the shared code-mode host
+support module's one test runs with `proxy_retry_budget`, and the module with plain git
+for the fixtures holds no test. The live probes run on a
 thread with a 16 MiB stack, so a hand run reaches its switch in a debug build. The two
 embedded-proxy cases (`codex_embedded_`) stage the code-mode host for the own-AI
 default, the code-mode-only model the runtime falls back to for a job that names no
