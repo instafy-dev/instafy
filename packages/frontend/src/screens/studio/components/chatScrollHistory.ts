@@ -13,7 +13,7 @@ export type ChatScrollHistoryVisit = {
   jobId?: string | null;
   messageId?: string | null;
   artifactId?: string;
-  resume?: boolean;
+  resume?: boolean | "reply";
 };
 
 /** A filtered transcript has different rows and therefore its own reading position.
@@ -67,7 +67,7 @@ export function resolveChatScrollHistoryVisit({
   const { state } = location;
   // Opening Chats on a phone creates a route before a chat is selected.
   // Keep the transcript behind the drawer at its current position too.
-  const resume = !messageId && (params.get("workspaceTab") === "history" ||
-    (state !== null && typeof state === "object" && "instafyResumeChat" in state && state.instafyResumeChat === true));
+  const intent = state && typeof state === "object" && "instafyResumeChat" in state && state.instafyResumeChat;
+  const resume = !messageId && (intent === "reply" ? intent : intent === true || params.get("workspaceTab") === "history");
   return { key: getStudioVisitKey(location), userId, projectId, conversationId, jobId, messageId, resume };
 }

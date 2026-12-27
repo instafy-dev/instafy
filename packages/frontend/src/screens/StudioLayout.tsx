@@ -520,9 +520,9 @@ function StudioLayoutInner() {
     const scope = conversationSurfaceScope(currentUserId, activeProjectId, chat.localId);
     updateConversationSurfaces(scope, state => selectConversationView(state, "chat"));
   }, [activeProjectId, conversationsProjectKey, currentUserId, updateConversationSurfaces]);
-  const navigateFromNotification = useCallback((url: string) => {
+  const navigateFromNotification = useCallback((url: string, resume?: "reply") => {
     showNotificationChat(new URL(url, "https://instafy.invalid").searchParams);
-    navigate(url);
+    navigate(url, resume ? { state: { instafyResumeChat: resume } } : undefined);
   }, [navigate, showNotificationChat]);
   const guardAccountChange = useStudioGuardedAccountChange();
   useLayoutEffect(() => invalidateAccountNavigation, [location.key, currentUserId]);

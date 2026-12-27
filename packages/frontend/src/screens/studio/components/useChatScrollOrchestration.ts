@@ -161,6 +161,7 @@ type ConversationScrollSnapshot = {
   scrollTop: number;
   clientWidth: number;
   wasAtBottom: boolean;
+  followedDraft?: { jobId: string; height: number };
   anchor: MessageScrollAnchor | null;
   revealedMessageId: string | null;
   arrivals: ChatArrivalHistory;
@@ -329,7 +330,7 @@ export function useChatScrollController({
   }, []);
 
   const [aboveLatest, setAboveLatest] = useState(false);
-  const saveCurrentConversationScrollSnapshot = useCallback(() => {
+  const saveCurrentConversationScrollSnapshot = useCallback((leaving = false) => {
     const snapshotKey = activeSnapshotKeyRef.current;
     const node = scrollContainerRef.current;
     if (!snapshotKey || !node || node.clientHeight <= 0 || restoringInitialHistoryRef.current || pendingMessageTargetRef.current || autoScrollSuspendedRef.current || autoScrollPendingRef.current) {
@@ -352,11 +353,16 @@ export function useChatScrollController({
     const followsBottom = !activeMessageTargetRef.current
       && (distanceFromBottom <= AUTO_SCROLL_BOTTOM_THRESHOLD_PX || stillPinned);
     setAboveLatest(!followsBottom && !activeMessageTargetRef.current);
+    // Only measure the draft on departure, never on every token or scroll.
+    const draft = leaving && followsBottom
+      ? node.querySelector<HTMLElement>(`[data-chat-scroll-message-id^="${REPLY_DRAFT_ID_PREFIX}"]`) : null;
+    const jobId = draft?.dataset.chatScrollMessageId?.slice(REPLY_DRAFT_ID_PREFIX.length);
     conversationScrollSnapshots.delete(snapshotKey);
     conversationScrollSnapshots.set(snapshotKey, {
       scrollTop: node.scrollTop,
       clientWidth: node.clientWidth,
       wasAtBottom: followsBottom,
+      followedDraft: draft && jobId ? { jobId, height: draft.getBoundingClientRect().height } : undefined,
       anchor: followsBottom ? null : readVisibleMessageAnchor(node, historyPaginationRef.current.pending),
       revealedMessageId: activeMessageTargetRef.current,
       arrivals: arrivalHistoryRef.current,
@@ -607,6 +613,20 @@ export function useChatScrollController({
     }
     const node = scrollContainerRef.current;
     let snapshot = anchorSnapshotKey ? conversationScrollSnapshots.get(anchorSnapshotKey) : null;
+    // View on a reply notice resumes the same answer with some overlap.
+    // Switching tabs normally still follows the moving end.
+    if (node && historyVisit?.resume === "reply" && anchorSnapshotKey !== scrollSnapshotKey && snapshot?.followedDraft) {
+      const { jobId, height } = snapshot.followedDraft;
+      const reply = messages.findLast(message => message.role === "assistant");
+      const row = reply?.metadata?.jobId === jobId ? findOpenedMessageRow(node, reply.id) : null;
+      const messageId = row?.dataset.chatScrollMessageId;
+      if (row && messageId) {
+        const body = row.querySelector("[data-chat-reply-body]");
+        const inset = body ? body.getBoundingClientRect().top - row.getBoundingClientRect().top : 0;
+        const offset = readTranscriptTopInset(node) - inset - Math.max(0, height - node.clientHeight / 3);
+        snapshot = { ...snapshot, wasAtBottom: false, anchor: { messageId, offset } };
+      }
+    }
     if (!snapshot && position && node) {
       const rowId = findOpenedMessageRow(node, position.anchor.messageId)?.dataset.chatScrollMessageId;
       if (rowId) snapshot = {
@@ -715,7 +735,7 @@ export function useChatScrollController({
     }
     if (anchorSnapshotKey === scrollSnapshotKey) snapshot.clientWidth = node.clientWidth;
     saveCurrentConversationScrollSnapshot();
-  }, [scrollSnapshotKey, anchorSnapshotKey, position, restoringPosition, historyVisit?.messageId, applyHistoryScrollAnchor, cancelScrollAnimation, clearHistoryScrollAnchor, isInitialHistoryLoading, layoutRevision, measureHistoryWindowUnderfill, messages, saveCurrentConversationScrollSnapshot, scrollToBottom, startHistoryScrollAnchor]);
+  }, [scrollSnapshotKey, anchorSnapshotKey, position, restoringPosition, historyVisit?.messageId, historyVisit?.resume, applyHistoryScrollAnchor, cancelScrollAnimation, clearHistoryScrollAnchor, isInitialHistoryLoading, layoutRevision, measureHistoryWindowUnderfill, messages, saveCurrentConversationScrollSnapshot, scrollToBottom, startHistoryScrollAnchor]);
 
   useEffect(() => () => { if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current); }, []);
 
