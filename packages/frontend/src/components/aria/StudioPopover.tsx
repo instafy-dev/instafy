@@ -1,4 +1,4 @@
-import { useContext, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
+import { useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   DEFAULT_SLOT,
   Dialog,
@@ -12,6 +12,8 @@ import {
   DARK_FLOATING_SHADOW_CLASS,
   DARK_FLOATING_SOLID_BG_CLASS,
 } from "../../theme/darkSurfaces";
+import { connectPopover } from "./popoverJoin";
+import "./StudioPopover.css";
 
 const POPOVER_BASE =
   [
@@ -27,14 +29,20 @@ type TriggerRefLike = { current: Element | null };
 export type StudioPopoverProps = PopoverProps & {
   /** Shared geometry for anchored actions or a trigger-width field picker. */
   layout?: "menu" | "form";
+  /** Join navigation pickers to the trigger. Form pickers join only at matching widths. */
+  joinTrigger?: boolean;
   /** Disconnected floating content, such as message bubbles, owns its surfaces. */
   surface?: "default" | "none";
 };
 
 const POPOVER_LAYOUT_CLASSES = {
-  menu: "p-2 min-w-[min(12rem,var(--studio-popover-max-width))] max-w-[var(--studio-popover-max-width)]",
-  form: "p-2 min-w-[min(var(--trigger-width),var(--studio-popover-max-width))] max-w-[var(--studio-popover-max-width)]",
+  menu: "min-w-[min(12rem,var(--studio-popover-max-width))]",
+  form: "min-w-[min(var(--trigger-width),var(--studio-popover-max-width))]",
 };
+
+// Tighten just the edge facing the trigger, including when React Aria flips placement.
+const ANCHORED_SURFACE =
+  "data-[placement=top]:rounded-b-lg data-[placement=bottom]:rounded-t-lg data-[placement=left]:rounded-r-lg data-[placement=right]:rounded-l-lg";
 
 function isRecord(value: unknown): value is Record<PropertyKey, unknown> {
   return typeof value === "object" && value !== null;
@@ -49,6 +57,7 @@ export function StudioPopover({
   className,
   style,
   layout,
+  joinTrigger = layout === "form",
   surface = "default",
   offset,
   containerPadding,
@@ -60,6 +69,8 @@ export function StudioPopover({
   const [popoverNode, setPopoverNode] = useState<HTMLElement | null>(null);
   const contextValue = useContext(PopoverContext);
   const resolvedContainerPadding = containerPadding ?? (layout ? 8 : undefined);
+  const joinPath = useRef<SVGPathElement>(null);
+  const canJoin = joinTrigger && layout && surface === "default" && offset === undefined;
 
   useLayoutEffect(() => {
     if (!layout || !popoverNode) return;
@@ -101,7 +112,7 @@ export function StudioPopover({
     };
   }, [layout, popoverNode, resolvedContainerPadding]);
 
-  const resolvedCloseOnInteractOutside = useMemo(() => {
+  const resolvedTriggerRef = useMemo(() => {
     const context = (() => {
       if (!isRecord(contextValue) || !("slots" in contextValue)) {
         return contextValue;
@@ -115,9 +126,16 @@ export function StudioPopover({
     })();
 
     const contextTriggerRef = isRecord(context) && "triggerRef" in context ? context.triggerRef : null;
-    const resolvedTriggerRef: TriggerRefLike | null =
-      triggerRef ?? (isTriggerRefLike(contextTriggerRef) ? contextTriggerRef : null);
+    return triggerRef ?? (isTriggerRefLike(contextTriggerRef) ? contextTriggerRef : null);
+  }, [contextValue, triggerRef]);
 
+  useLayoutEffect(() => {
+    const button = resolvedTriggerRef?.current;
+    if (!canJoin || !popoverNode || !button || !joinPath.current) return;
+    return connectPopover(popoverNode, button, joinPath.current, layout === "form");
+  }, [canJoin, layout, popoverNode, resolvedTriggerRef]);
+
+  const resolvedCloseOnInteractOutside = useMemo(() => {
     return (element: Element) => {
       if (resolvedTriggerRef?.current?.contains(element)) {
         return false;
@@ -127,7 +145,7 @@ export function StudioPopover({
       }
       return true;
     };
-  }, [contextValue, shouldCloseOnInteractOutside, triggerRef]);
+  }, [resolvedTriggerRef, shouldCloseOnInteractOutside]);
 
   return (
     <Popover
@@ -135,7 +153,7 @@ export function StudioPopover({
       data-studio-popover=""
       data-studio-popover-layout={layout}
       ref={setPopoverNode}
-      offset={offset ?? (layout ? 6 : undefined)}
+      offset={offset ?? (layout ? 2 : undefined)}
       containerPadding={resolvedContainerPadding}
       isNonModal={isNonModal}
       triggerRef={triggerRef}
@@ -145,17 +163,26 @@ export function StudioPopover({
         ...value,
       })) : style}
       className={composeRenderProps(className, (value) =>
-        `${surface === "none" ? "relative flex min-h-0 flex-col outline-none" : POPOVER_BASE}${layout ? ` ${POPOVER_LAYOUT_CLASSES[layout]}` : ""}${value ? ` ${value}` : ""}`
+        [
+          surface === "none" ? "relative flex min-h-0 flex-col outline-none" : POPOVER_BASE,
+          layout && `p-2 max-w-[var(--studio-popover-max-width)] ${POPOVER_LAYOUT_CLASSES[layout]}`,
+          layout && surface === "default" && ANCHORED_SURFACE,
+          value,
+        ].filter(Boolean).join(" ")
       )}
       children={composeRenderProps(children, (resolvedChildren) => (
         <>
           {surface === "default" ? <div
             aria-hidden="true"
+            data-studio-popover-surface=""
             className={[
               "pointer-events-none absolute inset-0 rounded-[inherit] border border-slate-200/70 bg-white/[0.98] shadow-[inherit]",
               `${DARK_FLOATING_SOLID_BG_CLASS} dark:border-transparent`,
             ].join(" ")}
           /> : null}
+          {canJoin ? <svg aria-hidden="true" data-studio-popover-join="" focusable="false">
+            <path ref={joinPath} />
+          </svg> : null}
           {/* Flex shrinking accounts for the popover's own padding when React
               Aria limits its height. Keep decoration outside the scroll area;
               the small gutter preserves focus rings without moving content. */}

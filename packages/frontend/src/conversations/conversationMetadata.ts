@@ -7,6 +7,14 @@ import { isRecord } from "../utils/isRecord";
 
 export type ConversationVisibility = "public" | "private";
 
+export const CONVERSATION_LIFECYCLE_CHANGED = "instafy:conversation-lifecycle";
+export type ConversationLifecycleChange = {
+  userId: string;
+  conversationId: string;
+  status: ConversationLifecycleStatus;
+  settled: boolean;
+};
+
 export type ConversationLifecycleStatus =
   | "active"
   | "archived"

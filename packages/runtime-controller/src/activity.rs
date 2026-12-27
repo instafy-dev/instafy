@@ -26,6 +26,8 @@ use crate::auth::{authenticate_request, require_user_session};
 use crate::conversations::{build_conversation_last_message_preview, ConversationRecord};
 use crate::{bad_request, internal_error, ApiError, AppState};
 
+mod recent_chats;
+
 pub(crate) const KIND_CONVERSATION_REPLY: &str = "conversation.reply";
 pub(crate) const KIND_CONVERSATION_CREATED: &str = "conversation.created";
 pub(crate) const KIND_RUN_STARTED: &str = "run.started";
@@ -54,6 +56,7 @@ const MAX_LIMIT: i64 = 200;
 pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .route("/me/activity", get(list_my_activity))
+        .route("/me/recent-chats", get(recent_chats::list))
         .route("/me/activity/seen", post(mark_my_activity_seen))
 }
 

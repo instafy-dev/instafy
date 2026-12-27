@@ -36,6 +36,7 @@ async function mountNavigation(page: Page, width: number, height: number, bottom
   }, { width, height, bottom });
   const main = `
     import '/src/styles/tailwind.css';
+    import '/src/screens/studio/StudioContextLayout.css';
     import ReactNS from '${deps.react}';
     import ReactDomNS from '${deps.reactDomClient}';
     import {createBrowserRouter,RouterProvider,useLocation} from '${router}';
@@ -98,10 +99,10 @@ async function mountNavigation(page: Page, width: number, height: number, bottom
             h('input',{'aria-label':'Synthetic retained draft',value:draft,onChange:e=>setDraft(e.target.value),style:{display:'block',width:'100%',minHeight:48,border:'1px solid #64748b'}})),
           posture.showTouchBottomDock&&overview&&!viewport.keyboardOpen?h(MobileBottomDock,{activeSlot:overview,homeAttentionCount:2,
             onHomePress:()=>go({kind:'panel',panel:'home'}),onChatPress:openChats,onProjectsPress:()=>go({kind:'panel',panel:'projects'})}):null),
-        // As Studio lays it out: compact while the bottom drawer shows the
-        // sidebar, whose handle closes it, and a footer Close in its other views.
+        // Stand in for the context controls, using Studio's real sheet layout.
         drawer?h(StudioMobileSidebarOverlay,{onClose:closeDrawer,presentation:bottom?'bottom':'side',
-          compact:bottom&&drawer==='sidebar',showCloseFooter:drawer!=='sidebar'},
+          showCloseFooter:drawer!=='sidebar',
+          contextBar:bottom&&drawer==='sidebar'?h('button',{style:{minHeight:56},onClick:()=>go({kind:'panel',panel:'home'})},'Home'):null},
           h('nav',{'aria-label':'Inert sidebar',style:{position:'relative',width:288,height:'100%',display:'flex',flexDirection:'column',gap:8,padding:12}},
             h('button',{onClick:()=>go({kind:'panel',panel:'code'}),style:{minHeight:48}},'Files'),
             h('button',{onClick:openChats,style:{minHeight:48}},'All chats'),
@@ -337,8 +338,23 @@ for (const layout of [
     await expect(page.getByTestId("mobile-sidebar-surface")).toHaveAttribute("data-presentation", "bottom");
     await expect(drawer.getByTestId("mobile-navigation-sheet-handle")).toHaveAccessibleName("Close navigation");
     await expect(drawer.getByTestId("mobile-navigation-sheet-close")).toHaveCount(0);
+    const sheet = page.getByTestId("mobile-sidebar-surface");
+    const home = drawer.getByRole("button", { name: "Home", exact: true });
+    const homeBox = (await home.boundingBox())!;
+    expect(homeBox.y + homeBox.height).toBe(layout.height - layout.bottom);
+    const initialHeight = (await sheet.boundingBox())!.height;
+    if (layout.height > 500) {
+      const handle = (await drawer.getByTestId("mobile-navigation-sheet-handle").boundingBox())!;
+      await page.mouse.move(handle.x + 80, handle.y + 22);
+      await page.mouse.down();
+      await page.mouse.move(handle.x + 80, handle.y - 60, { steps: 4 });
+      await page.mouse.up();
+      expect((await sheet.boundingBox())!.height).toBeGreaterThan(initialHeight);
+      expect(await home.boundingBox()).toEqual(homeBox);
+    }
     await drawer.getByRole("button", { name: "Spaces", exact: true }).tap();
     await expect(spaces).toBeVisible();
+    await expect(home).toHaveCount(0);
     const drawerClose = drawer.getByTestId("mobile-navigation-sheet-close");
     await expect(drawerClose).toHaveAccessibleName("Close navigation");
     const drawerCloseBox = await drawerClose.boundingBox();

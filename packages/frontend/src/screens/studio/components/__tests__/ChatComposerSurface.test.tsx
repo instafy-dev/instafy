@@ -229,7 +229,7 @@ function createProps(
     providerTriggerNoticeProps: null,
     showComposerNavigationButton: false,
     onOpenNavigation: () => undefined,
-    homeAttentionCount: 0,
+    hasUnreadChats: false,
     composerActionMenuProps: {} as never,
     onOpenImagePicker: () => undefined,
     sendingAttachment: false,
@@ -1083,7 +1083,7 @@ describe("ChatComposerSurface", () => {
     const renderNavigation = (value: string) =>
       renderLayout({
         showComposerNavigationButton: true,
-        homeAttentionCount: 2,
+        hasUnreadChats: true,
         chatInputProps: { value } as never,
         sendButtonVariant: value ? "primary" : "ghost",
       });
@@ -1094,14 +1094,14 @@ describe("ChatComposerSurface", () => {
     expect(layoutNodes().leading?.firstElementChild).toBe(navigation);
     expect(navigation?.getAttribute("aria-label")).toBe("Open navigation");
     expect(navigation?.className.split(" ")).toContain("bg-transparent");
-    expect(navigation?.querySelector('[data-testid="chat-composer-navigation-badge"]')?.textContent).toBe("2");
+    expect(navigation?.querySelector('[data-testid="chat-composer-navigation-badge"]')?.textContent).toBe("");
     const navigationClass = navigation?.className;
 
     await act(async () => renderNavigation("Ship it"));
     expect(layoutNodes().navigation).toBe(navigation);
     expect(layoutNodes().leading?.firstElementChild).toBe(navigation);
     expect(navigation?.className).toBe(navigationClass);
-    expect(navigation?.querySelector('[data-testid="chat-composer-navigation-badge"]')?.textContent).toBe("2");
+    expect(navigation?.querySelector('[data-testid="chat-composer-navigation-badge"]')?.textContent).toBe("");
     expect(container.querySelectorAll('[data-testid="chat-composer-navigation-button"]')).toHaveLength(1);
   });
 
@@ -1134,7 +1134,7 @@ describe("ChatComposerSurface", () => {
         onOpenNavigation, onSubmit,
       }));
       const navigation = layoutNodes().navigation as HTMLButtonElement;
-      expect(navigation.getAttribute("aria-label")).toBe("Open navigation");
+      expect(navigation.getAttribute("aria-label")).toBe("Switch chats");
       expect(navigation.getAttribute("aria-haspopup")).toBe("dialog");
       expect(layoutNodes().leading?.firstElementChild).toBe(navigation);
       expect(layoutNodes().trailing?.contains(layoutNodes().menu)).toBe(true);
@@ -1154,7 +1154,7 @@ describe("ChatComposerSurface", () => {
       nativeKeyboardOpen,
       onOpenNavigation,
       onSubmit,
-      homeAttentionCount: 2,
+      hasUnreadChats: true,
       chatInputProps: { value } as never,
     });
     await act(async () => renderMobile("", false));

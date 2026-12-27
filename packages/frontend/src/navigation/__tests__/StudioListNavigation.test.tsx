@@ -1,9 +1,19 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { BrowserRouter, useLocation, useNavigate, type NavigateOptions } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_HOME_LIST_STATE, useStudioListNavigation } from "../StudioListNavigation";
+
+const savedUser = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+vi.mock("../../auth/accountSlots", () => ({
+  currentAccountSlot: "default",
+  storedAccount: () => ({ userId: savedUser }),
+  storedAccounts: () => [],
+}));
+vi.mock("../../services/runtimeController/core", () => ({
+  controllerBaseUrl: "https://controller.example.test", isAccountSwitchingAllowed: () => true,
+}));
 
 describe("list origins and visit state", () => {
   let root: Root;
@@ -34,6 +44,7 @@ describe("list origins and visit state", () => {
   });
   afterEach(async () => {
     await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks();
+    vi.unstubAllEnvs(); localStorage.clear();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
   it("returns across spaces to the filtered, expanded Home visit and supports Forward", async () => {
@@ -94,6 +105,27 @@ describe("list origins and visit state", () => {
     expect(navigation.recentChatKeys).toEqual([JSON.stringify(["space-a", "chat-a"])]);
     // The new account may visit the current URL, but inherits no other team's history.
   });
+  it("restores Home's visit order after reload and follows a different tab without rewriting its visit", async () => {
+    vi.stubEnv("VITE_SUPABASE_URL", "https://test.example.test");
+    user = savedUser;
+    await render();
+    const projectId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const conversationId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const other = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    await push(`projectId=${projectId}&conversationControllerId=${conversationId}`);
+    await push(`panel=home&projectId=${projectId}&conversationControllerId=${other}`);
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render();
+    expect(navigation.recentChatKeys).toEqual([JSON.stringify([projectId, conversationId])]);
+    const key = Object.keys(localStorage).find(name => name.startsWith("instafy.recentChats."))!;
+    const stored = JSON.stringify([{ projectId, conversationId: other, visitedAt: Date.now() }]);
+    localStorage.setItem(key, stored);
+    await act(async () => window.dispatchEvent(new StorageEvent("storage", { key })));
+    expect(navigation.recentChatKeys).toEqual([JSON.stringify([projectId, other])]);
+    expect(localStorage.getItem(key)).toBe(stored);
+  });
+
   it("guards double presses and actions from a stale browser entry", async () => {
     await push("projectId=space-b&conversationId=chat-b");
     const go = vi.spyOn(window.history, "go").mockImplementation(() => undefined);
@@ -101,5 +133,19 @@ describe("list origins and visit state", () => {
     expect(go).toHaveBeenCalledTimes(1);
     window.history.pushState({ idx: 2, key: "ahead" }, "", "/studio?panel=settings");
     navigation.returnToList(); expect(go).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a visit in memory when the browser refuses writes, including an effect replay", async () => {
+    vi.stubEnv("VITE_SUPABASE_URL", "https://test.example.test");
+    const projectId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const conversationId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    user = savedUser;
+    await act(async () => root.unmount());
+    window.history.replaceState({ idx: 0, key: "chat" }, "", `/studio?projectId=${projectId}&conversationControllerId=${conversationId}`);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("storage blocked"); });
+    root = createRoot(container);
+    await act(async () => root.render(<StrictMode><BrowserRouter><Harness /></BrowserRouter></StrictMode>));
+    await push("panel=home");
+    expect(navigation.recentChatKeys).toEqual([JSON.stringify([projectId, conversationId])]);
   });
 });

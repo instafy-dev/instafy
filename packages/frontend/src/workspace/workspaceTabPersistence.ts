@@ -1,8 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
-
-const WORKSPACE_TABS_STORAGE_KEY = "instafy.workspace.tabs";
-const WORKSPACE_GIT_REVIEW_STORAGE_KEY = "instafy.workspace.git-review-tabs";
+import { projectStorage } from "../projects/projectStorage";
 
 export interface PersistedWorkspaceProjectState {
   conversations: string[];
@@ -38,7 +36,7 @@ export function loadPersistedWorkspaceTabs(): PersistedWorkspaceTabsState | null
     return null;
   }
   try {
-    const raw = window.localStorage.getItem(WORKSPACE_TABS_STORAGE_KEY);
+    const raw = window.localStorage.getItem(projectStorage.tabs);
     if (!raw) {
       return null;
     }
@@ -98,7 +96,6 @@ export function loadPersistedWorkspaceTabs(): PersistedWorkspaceTabsState | null
 // copy back would restore them. The list is stored next to the tabs, so other
 // tabs read it too, and keeps the latest DELETED_SPACES_LIMIT ids. A space
 // created again in this browser is saved again.
-const DELETED_SPACES_STORAGE_KEY = "instafy.workspace.tabs.deleted-spaces";
 const DELETED_SPACES_LIMIT = 50;
 
 function loadDeletedSpaceIds(): string[] {
@@ -106,7 +103,7 @@ function loadDeletedSpaceIds(): string[] {
     return [];
   }
   try {
-    const parsed: unknown = JSON.parse(window.localStorage.getItem(DELETED_SPACES_STORAGE_KEY) ?? "[]");
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(projectStorage.deletedSpaces) ?? "[]");
     return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
   } catch {
     return [];
@@ -119,10 +116,10 @@ function persistDeletedSpaceIds(projectIds: readonly string[]) {
   }
   try {
     if (projectIds.length === 0) {
-      window.localStorage.removeItem(DELETED_SPACES_STORAGE_KEY);
+      window.localStorage.removeItem(projectStorage.deletedSpaces);
     } else {
       window.localStorage.setItem(
-        DELETED_SPACES_STORAGE_KEY,
+        projectStorage.deletedSpaces,
         JSON.stringify(projectIds.slice(-DELETED_SPACES_LIMIT)),
       );
     }
@@ -168,7 +165,7 @@ export function persistWorkspaceTabsState(state: PersistedWorkspaceTabsState) {
   }
   const projects = withoutProjects(state.projects, new Set(loadDeletedSpaceIds()));
   try {
-    window.localStorage.setItem(WORKSPACE_TABS_STORAGE_KEY, JSON.stringify({ ...state, projects }));
+    window.localStorage.setItem(projectStorage.tabs, JSON.stringify({ ...state, projects }));
   } catch (error) {
     console.warn("[workspace-tabs] failed to persist tabs:", error);
   }
@@ -179,7 +176,7 @@ export function loadPersistedWorkspaceGitReviews(): PersistedWorkspaceGitReviewS
     return null;
   }
   try {
-    const raw = window.sessionStorage.getItem(WORKSPACE_GIT_REVIEW_STORAGE_KEY);
+    const raw = window.sessionStorage.getItem(projectStorage.reviews);
     if (!raw) {
       return null;
     }
@@ -210,7 +207,7 @@ export function persistWorkspaceGitReviewState(
   }
   try {
     window.sessionStorage.setItem(
-      WORKSPACE_GIT_REVIEW_STORAGE_KEY,
+      projectStorage.reviews,
       JSON.stringify(state),
     );
   } catch (error) {

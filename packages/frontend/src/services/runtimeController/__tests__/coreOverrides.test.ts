@@ -69,6 +69,7 @@ describe("runtime controller override containment", () => {
 
     const core = await import("../core");
 
+    expect(core.isAccountSwitchingAllowed()).toBe(true);
     expect(core.controllerBaseUrl).toBe(canonicalControllerUrl);
     expect(await core.resolveControllerAccessToken(null)).toBe("ambient-session-token");
     expect(window.location.search).toBe("?keep=1");
@@ -84,6 +85,7 @@ describe("runtime controller override containment", () => {
 
     const core = await import("../core");
 
+    expect(core.isAccountSwitchingAllowed()).toBe(false);
     expect(core.controllerBaseUrl).toBe("http://localhost:8788/prefix");
     expect(await core.resolveControllerAccessToken("unrelated-token")).toBe(
       "injected-token",

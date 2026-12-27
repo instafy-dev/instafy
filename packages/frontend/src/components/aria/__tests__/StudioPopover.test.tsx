@@ -7,6 +7,7 @@ import { Button } from "../../Button";
 import { FormPickerPopover } from "../../FormPicker";
 import { StudioDialogPopover, StudioPopover, type StudioPopoverProps } from "../StudioPopover";
 import { StudioMenu, StudioMenuItem } from "../StudioMenu";
+import { popoverJoin } from "../popoverJoin";
 
 const { renderedPopoverProps } = vi.hoisted(() => ({ renderedPopoverProps: vi.fn() }));
 vi.mock("react-aria-components", async (importOriginal) => {
@@ -31,6 +32,30 @@ function MenuFixture({ onSelect, popoverProps }: { onSelect: (id: string) => voi
     </StudioPopover>
   </MenuTrigger>;
 }
+
+describe("picker joins", () => {
+  const box = (left: number, top: number, width: number, height: number) =>
+    ({ left, top, width, height, bottom: top + height, right: left + width });
+  const panel = box(100, 100, 200, 160);
+
+  it("uses the actual offset of a shifted button and rounds only the free shoulders", () => {
+    const centered = popoverJoin(panel, box(150, 262, 100, 44), "top", false)!;
+    expect(centered.path.match(/C /g)).toHaveLength(2);
+    const aligned = popoverJoin(panel, box(100, 54, 100, 44), "bottom", false)!;
+    expect(aligned.path.match(/C /g)).toHaveLength(1);
+    const field = popoverJoin(panel, box(100, 54, 200, 44), "bottom", true)!;
+    expect(field.path).not.toContain("C ");
+    expect(popoverJoin(panel, box(100, 54, 100, 44), "bottom", true)).toBeNull();
+  });
+
+  it("supports either side of the compact rail and falls back when an anchor no longer fits", () => {
+    expect(popoverJoin(panel, box(54, 100, 44, 44), "right", false)).not.toBeNull();
+    expect(popoverJoin(panel, box(302, 216, 44, 44), "left", false)).not.toBeNull();
+    expect(popoverJoin(panel, box(302, 230, 44, 44), "left", false)).toBeNull();
+    expect(popoverJoin(panel, box(106, 48, 120, 44), "bottom", false)).toBeNull();
+    expect(popoverJoin(panel, box(106, 54, 120, 44), "", false)).toBeNull();
+  });
+});
 
 describe("StudioPopover content scrolling boundary", () => {
   let container: HTMLDivElement;
@@ -79,7 +104,7 @@ describe("StudioPopover content scrolling boundary", () => {
     expect(popover.classList.contains("z-50")).toBe(true);
     expect(popover.style.width).toBe("240px");
     expect(popover.style.getPropertyValue("--studio-popover-max-width")).toBe("calc(100vw - 16px)");
-    expect(renderedPopoverProps.mock.lastCall?.[0]).toMatchObject({ offset: 6, containerPadding: 8 });
+    expect(renderedPopoverProps.mock.lastCall?.[0]).toMatchObject({ offset: 2, containerPadding: 8 });
     expect(renderedPopoverProps.mock.lastCall?.[0]).not.toHaveProperty("layout");
   });
 
@@ -89,6 +114,27 @@ describe("StudioPopover content scrolling boundary", () => {
     expect(renderedPopoverProps.mock.lastCall?.[0]).toMatchObject({ offset: 0, containerPadding: 24 });
     expect(document.querySelector<HTMLElement>('[data-testid="menu-popover"]')!.style.getPropertyValue("--studio-popover-max-width"))
       .toBe("calc(100vw - 48px)");
+  });
+
+  it("joins an opted-in picker, clears a stale join, and restores a separate trigger on dismissal", async () => {
+    await act(async () => root.render(<MenuFixture onSelect={vi.fn()} popoverProps={{ joinTrigger: true }} />));
+    await click("menu-trigger");
+    const button = container.querySelector<HTMLElement>('[data-testid="menu-trigger"]')!;
+    const menu = document.querySelector<HTMLElement>('[data-testid="menu-popover"]')!;
+    vi.spyOn(button, "getBoundingClientRect").mockReturnValue(new DOMRect(80, 252, 100, 44));
+    vi.spyOn(menu, "getBoundingClientRect").mockReturnValue(new DOMRect(30, 50, 200, 200));
+    await act(async () => { menu.dataset.placement = "top"; });
+    expect(menu.dataset.studioPopoverJoined).toBe("top");
+    expect(button.dataset.studioPopoverAnchor).toBe("top");
+    expect(menu.querySelector("[data-studio-popover-join] path")?.getAttribute("d")).toContain("C ");
+    await act(async () => { menu.dataset.placement = "bottom"; });
+    expect(menu.dataset.studioPopoverJoined).toBeUndefined();
+    expect(button.dataset.studioPopoverAnchor).toBeUndefined();
+    await act(async () => { menu.dataset.placement = "top"; });
+    expect(button.dataset.studioPopoverAnchor).toBe("top");
+    await act(async () => menu.querySelector<HTMLElement>('[role="menuitemradio"]')!.focus());
+    await key("Escape");
+    expect(button.dataset.studioPopoverAnchor).toBeUndefined();
   });
 
   it("leaves legacy popover geometry and padding unchanged unless a layout is requested", async () => {
@@ -131,6 +177,7 @@ describe("StudioPopover content scrolling boundary", () => {
     </DialogTrigger>));
     await click("field-trigger");
     expect(document.querySelector('[data-testid="field-popover"]')?.getAttribute("data-studio-popover-layout")).toBe("form");
+    expect(document.querySelector('[data-studio-popover-join]')).toBeNull();
     expect(renderedPopoverProps.mock.lastCall?.[0]).toMatchObject({ placement: "top start", offset: 10, containerPadding: 8, isNonModal: true });
   });
 

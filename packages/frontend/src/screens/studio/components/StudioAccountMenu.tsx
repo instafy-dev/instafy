@@ -10,6 +10,10 @@ import {
 } from "react";
 import { useProfile } from "../../../profile/ProfileProvider";
 import { useAuth } from "../../../providers/AuthProvider";
+import { accountSwitchingAvailable, startAddingAccount, switchAccount, type StudioAccount } from "../../../auth/session";
+import { useSignedInAccounts } from "../../../auth/useSignedInAccounts";
+import { useStudioGuardedAccountChange } from "../../../navigation/StudioDraftNavigationGuard";
+import { isAccountSwitchingAllowed } from "../../../services/runtimeController/core";
 import { useStatus } from "../../../status/useStatus";
 import { useNativeBackButtonAction } from "../../../native/useNativeBackButtonAction";
 import { useStudioDesktopLayout } from "../useStudioDesktopLayout";
@@ -32,6 +36,7 @@ import { DESKTOP_APP_PUBLIC_LATEST_URL } from "../../../updates/desktopReleaseMa
 import { useAppUpdateMetadata } from "../../../updates/useAppUpdateMetadata";
 import { useDesktopReleaseLookup } from "../../../updates/useDesktopReleaseLookup";
 import { StudioSidebarAccountSection } from "./StudioSidebarAccountSection";
+import { beginAccountNavigation } from "../../../navigation/accountNavigation";
 
 export interface StudioAccountMenuProps {
   presentation?: "sidebar" | "header";
@@ -64,6 +69,28 @@ export function StudioAccountMenu({
   const isLargeScreen = useStudioDesktopLayout();
   const localFooterRef = useRef<HTMLDivElement | null>(null);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const canSwitch = Boolean(user?.id && user.email) && accountSwitchingAvailable && isAccountSwitchingAllowed();
+  const signedIn = useSignedInAccounts(profileMenuOpen && canSwitch);
+  const guardAccountChange = useStudioGuardedAccountChange();
+  const selectAccount = async (account?: StudioAccount) => {
+    if (!isAccountSwitchingAllowed()) return;
+    const latest = beginAccountNavigation();
+    const isCurrent = () => latest() && isAccountSwitchingAllowed();
+    if (!account) {
+      guardAccountChange(() => {
+        if (!isCurrent()) return false;
+        if (!startAddingAccount()) {
+          showStatus("Couldn’t add an account. Check your browser storage settings.", "error", 4000);
+          return false;
+        }
+        return true;
+      });
+      return;
+    }
+    if (!await switchAccount(account, "/studio", guardAccountChange, { isCurrent }).catch(() => false) && isCurrent()) {
+      showStatus("Couldn’t switch accounts. Try signing in again.", "error", 4000);
+    }
+  };
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
   const [updateDialogShowDetails, setUpdateDialogShowDetails] = useState(false);
   const [updateActionPending, setUpdateActionPending] = useState(false);
@@ -291,6 +318,10 @@ export function StudioAccountMenu({
       clearUpdateLongPress={clearUpdateLongPress}
       onOpenProfileSettings={onOpenProfileSettings}
       onOpenSupport={onOpenBugReportInbox}
+      accountSwitcher={canSwitch ? {
+        others: signedIn.filter(account => account.userId !== user?.id && account.email),
+        onSelect: selectAccount,
+      } : undefined}
       onSignOut={handleSignOut}
       updateDialogOpen={updateDialogOpen}
       onUpdateDialogOpenChange={setUpdateDialogOpen}

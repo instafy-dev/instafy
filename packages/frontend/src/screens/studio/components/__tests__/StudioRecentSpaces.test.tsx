@@ -174,6 +174,22 @@ describe("StudioRecentSpaces", () => {
     expect(document.querySelector('[data-testid="sidebar-recent-spaces-popover"]')).toBeNull();
   });
 
+  it("shows only a chosen image or icon beside the compact space name, even after an image fails", async () => {
+    const space = { id: "current", name: "Website", color: "blue", avatarUrl: "https://example.test/website.png" };
+    const props = { presentation: "path" as const, compactPath: true };
+    const identity = () => container.querySelector('[data-testid="sidebar-space-button"] [data-testid="space-identity"]');
+    await render({ ...props, spaces: [space] });
+    const image = identity()!.querySelector("img")!;
+    expect(image.getAttribute("src")).toBe(space.avatarUrl);
+    await act(async () => { image.dispatchEvent(new Event("error")); });
+    expect(identity()).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-space-button"]')?.textContent).toBe("Website");
+    await render({ ...props, spaces: [{ ...space, icon: "🌱" }] });
+    expect(identity()?.textContent).toBe("🌱");
+    await render({ ...props, spaces: [{ ...space, avatarUrl: null, icon: null }] });
+    expect(identity()).toBeNull();
+  });
+
   it("keeps the current breadcrumb identity in sync with appearance changes, clearing and space switching", async () => {
     await render({ presentation: "path", spaces: [{ id: "current", name: "Website", icon: "📚", color: "pink" }] });
     const identity = () => container.querySelector('[data-testid="sidebar-space-button"] [data-testid="space-identity"]')!;
@@ -260,6 +276,7 @@ describe("StudioRecentSpaces", () => {
     expect(trigger?.getAttribute("aria-label")).toBe("Choose space: Website");
     expect(trigger?.getAttribute("title")).toBe("Choose space: Website");
     expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+    expect(trigger?.hasAttribute("aria-haspopup")).toBe(false);
     expect(trigger?.querySelector('[data-testid="space-identity"]')?.textContent).toBe("W");
     expect(trigger?.textContent).toBe("WWebsite");
     const list = container.querySelector('[data-testid="sidebar-recent-spaces-list"]');
@@ -297,6 +314,7 @@ describe("StudioRecentSpaces", () => {
     const trigger = container.querySelector('[data-testid="sidebar-space-button"]');
     expect(trigger?.textContent).toBe("W");
     expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger?.getAttribute("aria-haspopup")).toBe("dialog");
     expect(rowIds()).toEqual([]);
     await click("sidebar-space-button");
     expect(trigger?.getAttribute("aria-expanded")).toBe("true");

@@ -7,6 +7,7 @@ const config = createStyleReviewConfig({
     ...RUN_STOP_FIXTURE_STUBS,
     "/src/lib/supabaseClient.ts": `
       import { downloadFixtureAttachment } from "/tests/fixtures/search-reading-flow/scenario.ts";
+      export const accountAuth = () => undefined;
       export const hasSupabaseConfig = true;
       export const supabase = { auth: { onAuthStateChange() { return { data: { subscription: { unsubscribe() {} } } }; } }, storage: { from(bucket) {
         if (bucket !== "chat-attachments") throw new Error("Unexpected fixture storage bucket");

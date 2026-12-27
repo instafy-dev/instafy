@@ -146,8 +146,9 @@ pub(crate) struct ProjectConversationsQuery {
 /// The most conversations one list request can name in `includeIds`.
 const MAX_INCLUDED_CONVERSATIONS: usize = 20;
 
-fn parse_included_conversation_ids(
+pub(crate) fn parse_included_conversation_ids(
     raw: Option<&str>,
+    limit: usize,
 ) -> Result<Vec<Uuid>, (StatusCode, Json<ApiError>)> {
     let ids = raw
         .unwrap_or_default()
@@ -157,7 +158,7 @@ fn parse_included_conversation_ids(
         .map(Uuid::from_str)
         .collect::<Result<Vec<Uuid>, _>>()
         .map_err(|_| bad_request("includeIds must be comma-separated UUIDs"))?;
-    if ids.len() > MAX_INCLUDED_CONVERSATIONS {
+    if ids.len() > limit {
         return Err(bad_request("includeIds names too many conversations"));
     }
     Ok(ids)
@@ -605,7 +606,8 @@ pub(crate) async fn list_project_conversations(
 
     let project_id = Uuid::from_str(project_id_raw.trim())
         .map_err(|_| bad_request("projectId must be a valid UUID"))?;
-    let included_ids = parse_included_conversation_ids(params.include_ids.as_deref())?;
+    let included_ids =
+        parse_included_conversation_ids(params.include_ids.as_deref(), MAX_INCLUDED_CONVERSATIONS)?;
 
     let mut connection = state
         .pool

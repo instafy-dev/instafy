@@ -1,4 +1,4 @@
-import { resolveDesktopNotificationClickTargetUrl, resolveDesktopNotificationBody } from "./deepLinks";
+import { createDesktopNotificationPresenter, type DesktopNotificationPayload } from "./desktopNotifications";
 import { registerStudioWindow, getStudioWindow, getStudioWindows, focusMainWindow, loadStudioDocument, sendStudioLink } from "./desktopWindows";
 import {
   STUDIO_LOCATION_PROMPT,
@@ -137,14 +137,6 @@ import {
   attestPersonalBrowserIdentity,
   resolvePersonalBrowserRuntimeConnection,
 } from "./personalBrowserIdentity";
-
-type DesktopNotificationPayload = {
-  title: string;
-  body?: string;
-  url?: string;
-  eventId?: string;
-  accountId?: string;
-};
 
 type DesktopRuntimeStartRequest = {
   projectId: string;
@@ -2930,30 +2922,18 @@ app.whenReady().then(() => {
     });
   });
 
-  ipcMain.handle(
-    "instafy:notify",
-    async (event, payload: DesktopNotificationPayload) => {
-      assertAllowedCaller(event);
-      const target = resolveDesktopNotificationClickTargetUrl(payload, getStartUrl());
-      const session = await resolveVisibleSupabaseSession(event);
-      if (!target || !session?.userId || session.userId !== payload?.accountId ||
-        typeof payload.eventId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(payload.eventId)) return false;
-      if (getStudioWindows().some((window) => window.isFocused())) return false;
-      const notification = new Notification({ title: "Instafy", body: resolveDesktopNotificationBody(payload.body) });
-      notification.on("click", () => {
-        void (async () => {
-          const window = getStudioWindow();
-          if (window) {
-            const visible = await window.webContents.executeJavaScript(READ_VISIBLE_SUPABASE_SESSION_SCRIPT);
-            if (window !== getStudioWindow() || (visible?.userId && visible.userId !== payload.accountId)) return;
-          }
-          openUrlInMainWindow(target);
-        })().catch(() => {});
-      });
-      notification.show();
-      return true;
-    }
-  );
+  const presentNotification = createDesktopNotificationPresenter({
+    native: Notification,
+    getWindows: getStudioWindows,
+    getStartUrl,
+    focus: focusMainWindow,
+    openLegacyTarget: openUrlInMainWindow,
+    visibleSessionScript: READ_VISIBLE_SUPABASE_SESSION_SCRIPT,
+  });
+  ipcMain.handle("instafy:notify", (event, payload: DesktopNotificationPayload) => {
+    assertAllowedCaller(event);
+    return presentNotification(event, payload);
+  });
 
   ipcMain.handle("instafy:codexAuthJsonStatus", async (event) => {
     assertAllowedCaller(event);

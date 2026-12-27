@@ -78,7 +78,7 @@ export function StudioSidebarTeamMenu({
   return (
     <MenuTrigger isOpen={open} onOpenChange={setOpen}>
       {trigger}
-      <StudioPopover placement={compact ? "right top" : mobile || path ? "bottom start" : "bottom end"} layout="menu"
+      <StudioPopover placement={compact ? "right top" : mobile || path ? "bottom start" : "bottom end"} layout="menu" joinTrigger
         className={mobile ? "w-56" : "w-52"} data-testid="sidebar-team-menu">
         {path ? <div className="mb-1 break-words px-2 py-2 text-sm font-semibold text-slate-900 dark:text-slate-100">{teamName}</div> : null}
         <StudioMenu aria-label={`Team actions: ${teamName}`} className="space-y-1"

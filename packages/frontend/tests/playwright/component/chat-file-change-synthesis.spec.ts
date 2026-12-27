@@ -95,7 +95,7 @@ async function mountFixture(page: Page, scenario: Scenario): Promise<void> {
     route.fulfill(js(`export const useOptionalProjectAccess = () => window.__changeFixture.access;`)),
   );
   await page.route("**/src/lib/supabaseClient.ts*", (route) =>
-    route.fulfill(js("export const hasSupabaseConfig = false; export const supabase = {};")),
+    route.fulfill(js("export const hasSupabaseConfig = false; export const accountAuth = () => undefined; export const supabase = {};")),
   );
   await page.route("**/src/features/applicationFrontendFeatureComposition.ts*", (route) => route.fulfill(js(`
     import { createFrontendApplicationComposition } from "/src/features/frontendApplicationComposition.ts";

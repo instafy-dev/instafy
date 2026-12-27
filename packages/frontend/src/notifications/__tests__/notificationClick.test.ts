@@ -23,6 +23,43 @@ const A = { userId: "11111111-1111-4111-8111-111111111111", accessToken: "a" };
 const B = { userId: "22222222-2222-4222-8222-222222222222", accessToken: "b" };
 beforeEach(() => setNotificationSession(null));
 describe("notification clicks and session generation", () => {
+  it("matches the active web tab and checks the owner again when a click arrives", () => {
+    const serviceWorker = new EventTarget();
+    vi.stubGlobal("navigator", { serviceWorker });
+    const router = createMemoryRouter([{ path: "/studio" }], { initialEntries: ["/studio"] });
+    const release = registerAppRouter(router);
+    const navigate = vi.spyOn(router, "navigate");
+    const stop = installNotificationActionListeners();
+    try {
+      const postMessage = vi.fn();
+      const probe = () => serviceWorker.dispatchEvent(Object.assign(new Event("message"), {
+        data: { type: "instafy:notification-owner", accountId: A.userId }, ports: [{ postMessage }],
+      }));
+      const data = { type: "instafy:notification-click", accountId: A.userId, eventId: B.userId, url: "/studio" };
+      const click = () => serviceWorker.dispatchEvent(new MessageEvent("message", { data }));
+      probe();
+      expect(postMessage).toHaveBeenLastCalledWith("signed-out");
+      setNotificationSession(A);
+      probe();
+      expect(postMessage).toHaveBeenLastCalledWith("match");
+      setNotificationSession(B);
+      click();
+      probe();
+      expect(postMessage).toHaveBeenLastCalledWith(null);
+      setNotificationSession(null);
+      click();
+      expect(navigate).not.toHaveBeenCalled();
+      setNotificationSession(A);
+      click();
+      expect(navigate).toHaveBeenCalledOnce();
+      expect(navigate.mock.calls[0][0]).toBe(buildNotificationClickUrl(data));
+    } finally {
+      stop();
+      release();
+      router.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
   it("preserves a retained cold tap, routes a warm tap in place and never navigates on foreground delivery", async () => {
     const router = createMemoryRouter([{ path: "/studio" }], { initialEntries: ["/studio"] });
     const release = registerAppRouter(router);

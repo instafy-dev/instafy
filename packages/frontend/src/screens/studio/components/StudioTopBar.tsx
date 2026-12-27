@@ -102,6 +102,7 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
     activeTeamName,
     activeTeamAvatarUrl,
     organizationChatTabs,
+    onOpenChatNavigation,
     onBrowseChats,
     topbarLocationOverride,
   } = useWorkspaceControls();
@@ -667,6 +668,7 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
           onOpenPicker={onToggleSidebar ?? mobileNavigation.onOpenPicker}
           title={mobilePageHeader?.title ?? mobileChatTitle}
           conversationSwitcher={showConversationQuickTabs && !mobilePageHeader && !topbarLocationOverride && !controllerProjectMissing ? {
+            onOpenChatNavigation,
             tabs: openChatTabs.map(tab => ({ ...tab, spaceName: "spaceName" in tab ? tab.spaceName : resolvedProjectName })),
             activeId: activeChatTabId,
             onSelect: selectOpenChat,

@@ -71,6 +71,7 @@ describe("mobile sidebar visible controls", () => {
     viewport.dispatchEvent(new Event("resize")); await flush();
     expect(sheetStyle?.bottom).toBe(382);
     expect(sheetStyle?.height).toBe("min(36rem, 280.8px)");
+    expect(sheetStyle?.maxHeight).toBe("calc(360px - var(--instafy-safe-area-inset-top) - 12px)");
   });
 
   it("centers only the focused search with measured trailing space, preserving focus and value", async () => {
@@ -93,6 +94,24 @@ describe("mobile sidebar visible controls", () => {
     container.querySelector("button")!.focus(); await flush();
     expect(port().scrollTop).toBe(10);
     expect(port().style.getPropertyValue("--sidebar-focused-search-space")).toBe("");
+  });
+
+  it("reveals the focused filter in the outer scroll area when a short keyboard layout combines the header and list", async () => {
+    await render();
+    const body = port();
+    const list = document.createElement("div");
+    list.setAttribute("data-sidebar-scrollport", "");
+    list.style.overflowY = "visible";
+    body.append(list);
+    list.append(field());
+    installGeometry();
+    field().focus();
+    viewport.height = 180;
+    viewport.dispatchEvent(new Event("resize"));
+    await flush();
+    expect(body.scrollTop).toBe(330);
+    expect(list.scrollTop).toBe(0);
+    expect(document.activeElement).toBe(field());
   });
 
   it("leaves focused controls outside the drawer and non-scrollport inputs alone", async () => {

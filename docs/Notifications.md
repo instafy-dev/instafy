@@ -286,6 +286,71 @@ If another notice keeps the offer queued until it expires, the next eligible
 reply can offer it again. Only **Enable** starts the permission request.
 Dismissing the offer leaves the device switch available in Settings.
 
+### Multiple logins on web and Desktop
+
+Open the account menu and choose **Add account** to sign in again. The same
+menu lists other signed-in accounts. A switch reloads Studio with the selected
+login, after checking for unsaved work. Each tab keeps its own selection.
+Signing out leaves other logins available on the sign-in screen. Only keep
+accounts signed in together on a device you control. Anyone with access to
+that browser profile can resume those accounts.
+
+Each login keeps its own notification settings, projects, chats and Home feed.
+The original login keeps its existing storage key. New logins have separate
+sessions and sign-in verifiers. Switching is unavailable in the native mobile
+app, in embedded Studio, and for injected controller credentials.
+
+The expanded Studio sidebar combines recent chats from signed-in accounts.
+It shows each chat's space and adds an email for a different login. Unread
+dots reflect the owning account's inbox and reply notifications. Opening the
+list or canceling a switch leaves replies unread. A switch rechecks the
+destination with the owning login. When the user confirms leaving unsaved
+work, Studio verifies the login and destination again before discarding edits.
+
+The browser remembers up to 24 visits per login and controller using only
+space IDs, conversation IDs and visit times. A saved visit alone cannot
+display a title or provide access. The controller's `GET /me/recent-chats`
+returns the latest 24 personal root chats, accessible visits supplied in
+`includeIds`, and older unread conversations. It checks project and private
+chat access and excludes hidden, deleted, archived, automation and internal
+chats. A lookup with `conversationId` checks one destination. Each request
+uses one login. Only the local UI combines the results.
+
+Upgrade the controller with the frontend. If a controller lacks this route
+or cannot return the list, the sidebar offers Retry and omits that login’s
+shortcuts. The full history stays available. Studio keeps the list in memory
+between drawer openings, refreshes the current login on notification changes
+and checks other signed-in logins every 30 seconds while active.
+
+With a Studio window open and Desktop in the background, the app checks each
+enabled login's newest 25 unread events every 30 seconds. The operating system
+can delay checks. Other logins start at the first successful notification
+snapshot in the current window so old unread items do not generate a burst
+of alerts. The app applies each account's device and category settings and
+marks an event seen only after the native shell confirms presentation.
+An open Desktop chat must have window focus to mark incoming replies read.
+Minimized windows can still report visible chat rows to Electron.
+Older Desktop shells continue to use the active login.
+
+Web tabs share one browser push subscription. A focused tab leaves presentation
+to Web Push only when the controller has confirmed registration for that tab's
+login and the service worker accepts that login. A tab on a different login
+can still show in-app alerts according to its preferences. Signing out of
+that tab leaves the other login's confirmed subscription in place.
+When a web alert is clicked, the service worker asks open tabs which one
+has the matching login before sending the destination. That tab checks
+the login again and opens the destination in place. If no tab responds
+with a match, the browser can open a new tab. The link cannot switch logins.
+
+Clicking a Desktop alert returns to the window that presented it. Studio checks
+that the login still exists and that its controller still lists the exact event
+and destination before switching. The account selector stays out of URLs.
+A copied link cannot change logins. A signed-out account, revoked destination,
+or canceled switch leaves the event unread. Choosing another chat or moving
+to another page cancels a pending alert lookup. If Studio asks you to leave
+unfinished work, it checks access again when you confirm. A failed check
+preserves your drafts.
+
 ## Home and navigation
 
 Home is the single catch-up surface on browser, mobile and Desktop. Unread updates
@@ -331,11 +396,12 @@ newer activity. Mutation callers pin their account and access token across async
 work and reject a substituted controller credential.
 
 Reading a normal conversation acknowledges the persisted message IDs actually
-visible in the chat viewport while the document and chat pane are visible;
-offscreen messages and messages covered by a dialog are not acknowledged. A
-message that lands while its conversation is open, in Chat or in its Browser
-view, with the document visible, is acknowledged as it lands: the person is in
-that chat. The history the conversation opened on never is. The
+visible in the chat viewport while the document and chat pane are visible.
+Offscreen messages and messages covered by a dialog are not acknowledged. A
+new message that lands while its conversation is open in Chat or Browser
+view counts as read when the document is visible. Desktop also requires
+window focus for both kinds of acknowledgement. Opening a conversation does
+not automatically mark its history read. The
 account-pinned `POST /me/notifications/conversation-read` endpoint accepts a
 `conversationId`, at most 100 `messageIds`, and `expectedUserId`; it rechecks
 current access and marks only that user's matching `conversation.reply` events

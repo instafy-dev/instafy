@@ -137,7 +137,7 @@ function createProps({
     providerTriggerNoticeProps: null,
     showComposerNavigationButton: false,
     onOpenNavigation: () => undefined,
-    homeAttentionCount: 0,
+    hasUnreadChats: false,
     composerActionMenuProps: {
       pendingNewBrowser: false,
       onOpenBrowser: () => undefined,

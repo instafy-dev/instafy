@@ -5,7 +5,7 @@ const exportsFrom = (names: string) => `export { ${names} } from ${JSON.stringif
 export const WORKSPACE_SURFACE_STUBS: Record<string, string> = {
   "/src/assistants/localBuiltInAssistantCatalog.ts": RUN_STOP_FIXTURE_STUBS["/src/assistants/localBuiltInAssistantCatalog.ts"],
   "virtual:instafy/frontend-feature-manifest": "export const APPLICATION_FRONTEND_FEATURE_MODULES = [];",
-  "/src/lib/supabaseClient.ts": `export const hasSupabaseConfig = false; export const supabase = new Proxy({}, { get() { throw new Error("No storage transport in this local UI review"); } });`,
+  "/src/lib/supabaseClient.ts": RUN_STOP_FIXTURE_STUBS["/src/lib/supabaseClient.ts"],
   "/src/projects/useProject.ts": exportsFrom("useProject"),
   "/src/projects/useProjects.ts": exportsFrom("useProjects"),
   "/src/runtime/useRuntime.ts": exportsFrom("useRuntime"),

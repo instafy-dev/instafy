@@ -7,6 +7,7 @@ import { StudioDesktopHeader } from "../StudioDesktopHeader";
 import { useStudioSearch } from "../useStudioSearch";
 
 function Harness({ docked = false, homeOverview = false, accountOverview = false, onHomeReturn, onAccountReturn, orgContext = true }: { orgContext?: boolean; docked?: boolean; homeOverview?: boolean; accountOverview?: boolean; onHomeReturn?: () => void; onAccountReturn?: () => void }) {
+  const [collapsed, setCollapsed] = useState(false);
   const [drawerHeader, setDrawerHeader] = useState<HTMLDivElement | null>(null);
   const [context, setContext] = useState<HTMLDivElement | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -15,7 +16,7 @@ function Harness({ docked = false, homeOverview = false, accountOverview = false
     space: homeOverview || accountOverview ? null : { id: "space", name: "Space" }, records: [], returnFocusRef: trigger,
   });
   return <>
-    <StudioDesktopHeader orgContext={orgContext} orgName="Workshop" accentColor="violet" homeOverview={homeOverview} accountOverview={accountOverview} onHomeReturn={onHomeReturn} onAccountReturn={onAccountReturn} contextRef={setContext} drawerWidth={docked ? 280 : 0} drawerHeaderRef={setDrawerHeader} searchTriggerRef={trigger} searchOpen={search.open} onSearch={search.openSearch}>
+    <StudioDesktopHeader navigationCollapsed={collapsed} onToggleSidebar={() => setCollapsed(!collapsed)} orgContext={orgContext} orgName="Workshop" accentColor="violet" homeOverview={homeOverview} accountOverview={accountOverview} onHomeReturn={onHomeReturn} onAccountReturn={onAccountReturn} contextRef={setContext} drawerWidth={docked ? 280 : 0} drawerHeaderRef={setDrawerHeader} searchTriggerRef={trigger} searchOpen={search.open} onSearch={search.openSearch}>
       <button data-testid="workspace-tab">Conversation</button>
     </StudioDesktopHeader>
     {context ? createPortal(search.open ? search.renderControl() : homeOverview || accountOverview ? null : <button>Choose space</button>, context) : null}
@@ -50,6 +51,21 @@ describe("Single-row desktop search", () => {
     return event;
   }
 
+  it("keeps the collapse toggle beside search at both sidebar widths and hides it on Home", async () => {
+    await act(async () => root.render(<Harness />));
+    const toggle = () => container.querySelector<HTMLButtonElement>('[data-testid="sidebar-drawer-toggle"]');
+    const button = toggle()!;
+    expect(button.previousElementSibling).toBe(trigger());
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    button.focus();
+    await act(async () => button.click());
+    expect(document.activeElement).toBe(button);
+    expect(toggle()).toBe(button);
+    expect(button.getAttribute("aria-label")).toBe("Expand sidebar");
+    await act(async () => root.render(<Harness homeOverview />));
+    expect(toggle()).toBeNull();
+  });
+
   it("colors organization context while leaving global Home neutral", async () => {
     await act(async () => root.render(<Harness />));
     expect(container.querySelector("header")?.getAttribute("data-org-accent")).toBe("violet");
@@ -66,7 +82,7 @@ describe("Single-row desktop search", () => {
     const tab = container.querySelector('[data-testid="workspace-tab"]');
     const controls = Array.from(container.querySelectorAll("button"));
     expect(controls.map(button => button.getAttribute("aria-label") ?? button.textContent))
-      .toEqual(["Choose space", "Search", "Conversation"]);
+      .toEqual(["Choose space", "Search", "Collapse sidebar", "Conversation"]);
     expect(input()).toBeNull();
     await act(async () => trigger().click());
     expect(document.activeElement).toBe(input());

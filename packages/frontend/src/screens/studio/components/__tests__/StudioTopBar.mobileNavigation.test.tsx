@@ -77,6 +77,16 @@ describe("StudioTopBar mobile navigation integration", () => {
     expect(header.classList.contains("sticky")).toBe(true);
   });
 
+  it("opens the shared chat sheet from the title without a second picker", async () => {
+    const onOpenChatNavigation = vi.fn();
+    mocks.controls.mockReturnValue({ ...mocks.controls(), onOpenChatNavigation });
+    mocks.tabs.mockReturnValue({ ...mocks.tabs(), conversationWorkspace: true });
+    await render();
+    await click("mobile-chat-switcher-trigger");
+    expect(onOpenChatNavigation).toHaveBeenCalledOnce();
+    expect(query("mobile-chat-switcher")).toBeNull();
+  });
+
   it("waits for the saved chat title and skips a stale New chat tab label", async () => {
     mocks.tabs.mockReturnValue({ ...mocks.tabs(), conversationWorkspace: true,
       tabs: [{ id: "tab-a", kind: "conversation", conversationId: "chat-a", title: "New chat" }] });

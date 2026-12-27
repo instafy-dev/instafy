@@ -70,7 +70,7 @@ export function useOrganizationChatTabs({ userId, orgKey, projects, projectId, r
   // Account changes must never paint the preceding user's labels, even for one render.
   const state = useMemo(() => snapshot.userId === userId ? snapshot.state : read(userId), [snapshot, userId]);
   const project = projects.find(item => item.id === projectId);
-  const known = useMemo(() => new Map(conversations.filter(chat => chat.lifecycleStatus !== "deleted")
+  const known = useMemo(() => new Map(conversations.filter(chat => chat.lifecycleStatus !== "deleted" && chat.lifecycleStatus !== "hidden")
     .map(chat => [chat.localId, chat])), [conversations]);
   const nextProject = useMemo(() => {
     if (!userId || !ready || !project || !projectId) return null;

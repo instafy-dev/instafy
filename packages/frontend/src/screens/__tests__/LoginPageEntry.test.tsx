@@ -17,6 +17,14 @@ const auth = vi.hoisted(() => ({
   signInAnonymously: vi.fn(),
 }));
 
+const accounts = vi.hoisted(() => ({
+  retained: [] as { slot: string; userId: string; email: string }[],
+  switchAccount: vi.fn(async () => true),
+}));
+vi.mock("../../auth/session", () => ({ accountSwitchingAvailable: true, switchAccount: accounts.switchAccount }));
+vi.mock("../../auth/useSignedInAccounts", () => ({
+  useSignedInAccounts: (enabled: boolean) => enabled ? accounts.retained : [],
+}));
 vi.mock("../../providers/AuthProvider", () => ({ useAuth: () => auth }));
 vi.mock("../login/useNativeGithubAuth", () => ({
   OAUTH_PROVIDER_LABELS: { github: "GitHub", google: "Google" },
@@ -53,6 +61,8 @@ describe("LoginPage entry handoff", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     auth.loading = true;
     auth.user = null;
+    accounts.retained = [];
+    accounts.switchAccount.mockClear();
     window.localStorage.clear();
     window.sessionStorage.clear();
     container = document.createElement("div");
@@ -98,6 +108,48 @@ describe("LoginPage entry handoff", () => {
     expect(container.querySelector('[data-testid="studio-destination"]')?.textContent)
       .toBe("/studio?projectId=project-1");
     expect(container.querySelector('input[type="email"]')).toBeNull();
+  });
+
+  it("opens a blank add-account form with a way back to the signed-in login", async () => {
+    const account = { slot: "slot-1", userId: "user-1", email: "work@example.test" };
+    accounts.retained = [account];
+    window.localStorage.setItem("instafy.rememberedAccounts", JSON.stringify([account]));
+    await render("/login?mode=add-account");
+    auth.loading = false;
+    await render("/login?mode=add-account");
+    expect(container.textContent).toContain("Add account");
+    expect(container.querySelector<HTMLInputElement>('input[type="email"]')?.value).toBe("");
+    const back = container.querySelector<HTMLButtonElement>('[data-testid="login-resume-account"]');
+    expect(back?.textContent).toBe("Continue as work@example.test");
+    await act(async () => back?.click());
+    expect(accounts.switchAccount).toHaveBeenCalledWith(account, "/studio", expect.any(Function));
+    expect(auth.signInWithPassword).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("preserves a notification only when the chosen login owns it (match: %s)", async match => {
+    auth.loading = false;
+    const owner = "20000000-0000-4000-8000-000000000001";
+    const account = { slot: "slot-2", userId: match ? owner : "someone-else", email: "work@example.test" };
+    accounts.retained = [account];
+    const url = `/studio?notificationAccountId=${owner}&notificationEventId=20000000-0000-4000-8000-000000000002`;
+    await render(`/login?redirect=${encodeURIComponent(url)}`);
+    expect(accounts.switchAccount).not.toHaveBeenCalled();
+    const resume = container.querySelector<HTMLButtonElement>('[data-testid="login-resume-account"]');
+    await act(async () => resume?.click());
+    expect(accounts.switchAccount).toHaveBeenCalledWith(account, match ? url : "/studio", expect.any(Function));
+  });
+
+  it("shows a signed-in account once and keeps the login form available after it expires", async () => {
+    auth.loading = false;
+    accounts.retained = [{ slot: "slot-1", userId: "user-1", email: "work@example.test" }];
+    window.localStorage.setItem("instafy.rememberedAccounts", JSON.stringify(accounts.retained));
+    accounts.switchAccount.mockResolvedValueOnce(false);
+    await render("/login");
+    expect(container.querySelector('[aria-label="Continue with password as work@example.test"]')).toBeNull();
+    const resume = container.querySelector<HTMLButtonElement>('[data-testid="login-resume-account"]');
+    await act(async () => resume?.click());
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("no longer available");
+    expect(container.textContent).toContain("Log in to another account");
   });
 
   it("keeps password recovery available for a signed-in session", async () => {

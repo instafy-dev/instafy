@@ -7,7 +7,7 @@ vi.mock("../../sdk/instafy", () => ({ controllerClient: { notifications: { list:
 vi.mock("../../status/useStatus", () => ({ useStatus: () => ({ showStatus: mocks.show, hideStatus: mocks.hide }) }));
 vi.mock("../notificationPresentation", () => ({ NOTIFICATION_RECEIVED_EVENT: "instafy:notification-received", claimNotificationPresentation: vi.fn(async () => true) }));
 vi.mock("../assistantMessageNotifications", () => ({ areMessageNotificationsEnabled: () => false, enableMessageNotifications: async () => true, isAppInForeground: () => mocks.foreground, notifyAssistantMessage: vi.fn() }));
-vi.mock("../webPushRegistration", () => ({ hasActiveWebPushSubscription: async () => mocks.subscription }));
+vi.mock("../webPushRegistration", () => ({ hasActiveWebPushSubscription: async (owner: string) => mocks.subscription && owner === A }));
 const listSessions = vi.hoisted(() => vi.fn());
 vi.mock("../../services/runtimeController/previewSessions", () => ({
   PREVIEW_SESSION_EVENT: "instafy:preview-session",
@@ -326,6 +326,14 @@ describe("notification center", () => {
     });
     expect(mocks.show).not.toHaveBeenCalled();
     expect(mocks.state).not.toHaveBeenCalledWith(expect.objectContaining({ action: "seen" }));
+  });
+
+  it("keeps the in-app alert for a tab whose login does not own the browser subscription", async () => {
+    mocks.foreground = true; mocks.subscription = true;
+    await act(async () => root.render(<Harness userId={B} />));
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(mocks.show).toHaveBeenCalledWith("Support replied to your report.", "info", 10_000,
+      expect.objectContaining({ id: `notification:${B}:${A}` }));
   });
 
   it("presents from the unread page a refresh already fetched (2 list calls, not 3)", async () => {

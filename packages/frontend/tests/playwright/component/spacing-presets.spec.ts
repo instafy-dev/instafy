@@ -1,4 +1,18 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
+
+async function expectJoinedField(field: Locator, picker: Locator, side: "top" | "bottom") {
+  await expect(picker).toHaveAttribute("data-placement", side);
+  await expect(picker).toHaveAttribute("data-studio-popover-joined");
+  await expect(field).toHaveAttribute("data-studio-popover-anchor");
+  const anchor = (await field.boundingBox())!;
+  const panel = (await picker.boundingBox())!;
+  expect(Math.abs(anchor.x - panel.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs(anchor.width - panel.width)).toBeLessThanOrEqual(1);
+  // The decoration bridges the small positioning offset without overlapping the control.
+  const gap = side === "bottom" ? panel.y - anchor.y - anchor.height : anchor.y - panel.y - panel.height;
+  expect(gap).toBeGreaterThanOrEqual(-1);
+  expect(gap).toBeLessThanOrEqual(3);
+}
 
 for (const {width,hasTouch} of [{width:390,hasTouch:true},{width:1280,hasTouch:false},{width:2560,hasTouch:false}]) {
   test.describe(`spacing at ${width}px`, () => {
@@ -12,24 +26,44 @@ for (const {width,hasTouch} of [{width:390,hasTouch:true},{width:1280,hasTouch:f
         await expect(page.getByRole('heading',{name:'Workspace controls',exact:true})).toBeVisible();
         await page.screenshot({animations:'disabled',path:testInfo.outputPath('page.png')});
         const quick=page.getByRole('button',{name:'Quick menu',exact:true});
+        const closedBox=(await quick.boundingBox())!;
         await quick.click();
         const menu=page.getByTestId('spacing-menu');
         await expect(menu).toBeVisible();
+        await expect(menu).not.toHaveAttribute('data-studio-popover-joined');
+        await expect(quick).not.toHaveAttribute('data-studio-popover-anchor');
         await menu.evaluate(el=>Promise.all(el.getAnimations().map(animation=>animation.finished)));
         const menuBox=(await menu.boundingBox())!;
         expect(menuBox.x).toBeGreaterThanOrEqual(8);
         expect(menuBox.x+menuBox.width).toBeLessThanOrEqual(width-8);
         const triggerBox=(await quick.boundingBox())!;
         // Overlay positioning rounds to physical pixels; allow one CSS pixel.
-        expect(Math.abs(menuBox.y-triggerBox.y-triggerBox.height-6)).toBeLessThanOrEqual(1);
+        expect(Math.abs(menuBox.y-triggerBox.y-triggerBox.height-2)).toBeLessThanOrEqual(1);
+        expect(triggerBox).toEqual(closedBox);
         await page.screenshot({animations:'disabled',path:testInfo.outputPath('menu.png')});
         await page.getByRole('menuitem',{name:'Manage access',exact:true}).click();
         await expect(quick).toBeFocused();
         await expect(page.getByRole('status')).toHaveText('Manage access');
-        await page.getByRole('button',{name:'Scope',exact:true}).click();
-        await expect(page.getByTestId('spacing-picker')).toBeVisible();
+        const scope=page.getByRole('button',{name:'Scope',exact:true});
+        const chevron=scope.locator('svg');
+        const closedRotation=await chevron.evaluate(el=>getComputedStyle(el).rotate);
+        await scope.click();
+        const picker=page.getByTestId('spacing-picker');
+        await expect(picker).toBeVisible();
+        await expect(chevron).toHaveCSS('rotate','180deg');
+        await expectJoinedField(scope,picker,'bottom');
+        // Leave the field visible but force its open menu to flip above it.
+        const fieldBox=(await scope.boundingBox())!;
+        await page.setViewportSize({width,height:Math.ceil(fieldBox.y+fieldBox.height+24)});
+        await expectJoinedField(scope,picker,'top');
+        await page.setViewportSize({width,height:900});
+        await expectJoinedField(scope,picker,'bottom');
         await page.getByRole('menuitemradio',{name:'All team spaces',exact:true}).click();
-        await expect(page.getByRole('button',{name:'Scope',exact:true})).toContainText('All team spaces');
+        await expect(picker).toHaveCount(0);
+        await expect(scope).not.toHaveAttribute('data-studio-popover-anchor');
+        await expect(scope).toBeFocused();
+        await expect(scope).toContainText('All team spaces');
+        await expect(chevron).toHaveCSS('rotate',closedRotation);
         const editorTrigger=page.getByRole('button',{name:'Open editor',exact:true});
         await editorTrigger.click();
         const editor=page.getByRole('dialog',{name:'Workspace editor',exact:true});

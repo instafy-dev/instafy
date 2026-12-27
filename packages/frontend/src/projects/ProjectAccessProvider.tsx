@@ -23,6 +23,7 @@ import { getLastProjectStorageKey, useWorkspaceStore } from "../store";
 import { isUUID } from "../utils/uuid";
 import { resolveSpaceIndependentPanel } from "../screens/studio/teamNavigation";
 import { POLLING_WAKE_MIN_GAP_MS, startGatedInterval, type GatedInterval } from "../runtime/pollingGate";
+import { canUseLegacyProjectHint } from "./projectStorage";
 import { listLegacyControllerProjects } from "./listLegacyControllerProjects";
 import { useProjectState } from "./ProjectStateProvider";
 import { useAuth } from "../providers/AuthProvider";
@@ -156,6 +157,7 @@ function readStoredProjectId(scope: string, projects: Readonly<Record<string, un
     if (stored && isUUID(stored)) return stored;
     // Older versions stored a bare UUID. Only the current account's own
     // snapshot can vouch for it, even when AuthProvider switched scope first.
+    if (!canUseLegacyProjectHint(scope)) return null;
     const legacy = window.localStorage.getItem(LEGACY_LAST_PROJECT_KEY);
     return legacy && isUUID(legacy) && Object.hasOwn(projects, legacy) ? legacy : null;
   } catch {
@@ -174,7 +176,7 @@ function writeStoredProjectId(workspaceScope: string, projectId: string | null) 
     } else {
       window.localStorage.removeItem(key);
     }
-    window.localStorage.removeItem(LEGACY_LAST_PROJECT_KEY);
+    if (canUseLegacyProjectHint(workspaceScope)) window.localStorage.removeItem(LEGACY_LAST_PROJECT_KEY);
   } catch {
     // ignore storage failures
   }

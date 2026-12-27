@@ -254,9 +254,18 @@ For overlays, let the shared shell own the viewport clearance and use these pres
   `divider` adds a separator when fixed actions need that boundary.
   `StudioDialogHeader wrapTitle` lets a confirmation question wrap beside Close;
   resource titles retain their existing single-line truncation by default.
-- `StudioPopover layout="menu"` supplies 8px padding, a 6px trigger gap and 8px
+- `StudioPopover layout="menu"` supplies 8px padding, a 2px trigger gap and 8px
   viewport clearance. Its 192px minimum width is clamped to the available viewport.
   `layout="form"` uses the same spacing and follows the trigger's width, also clamped.
+  For team and space pickers, set `joinTrigger` to connect the button to the
+  panel with a continuous surface. A form picker joins by default only when
+  both edges align with its field. Use `joinTrigger={false}` to opt out.
+  The join follows actual placement after a flip or resize. If the trigger
+  protrudes past the panel, the surface stays separate. Action menus keep
+  the gap and tighter corners facing the button. An explicit `offset` keeps
+  the surfaces separate. Shared buttons stay still while expanded. On popup
+  triggers, the down chevron turns up while open. Use `aria-haspopup` and
+  `aria-expanded` to distinguish popups from inline disclosures.
   Explicit `offset` and `containerPadding` remain supported. Omitting `layout`
   preserves legacy geometry; do not apply menu padding around a rich form that
   already owns its inset.

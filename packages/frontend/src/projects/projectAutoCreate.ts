@@ -1,4 +1,4 @@
-const SUPPRESS_AUTO_CREATE_STORAGE_KEY = "instafy.suppressProjectAutoCreate";
+import { projectStorage } from "./projectStorage";
 
 function canUseStorage(): boolean {
   return typeof window !== "undefined" && Boolean(window.localStorage);
@@ -9,7 +9,7 @@ export function suppressProjectAutoCreate() {
     return;
   }
   try {
-    window.localStorage.setItem(SUPPRESS_AUTO_CREATE_STORAGE_KEY, "1");
+    window.localStorage.setItem(projectStorage.suppressCreate, "1");
   } catch {
     // ignore storage failures
   }
@@ -20,7 +20,7 @@ export function clearProjectAutoCreateSuppression() {
     return;
   }
   try {
-    window.localStorage.removeItem(SUPPRESS_AUTO_CREATE_STORAGE_KEY);
+    window.localStorage.removeItem(projectStorage.suppressCreate);
   } catch {
     // ignore storage failures
   }
@@ -31,7 +31,7 @@ export function isProjectAutoCreateSuppressed(): boolean {
     return false;
   }
   try {
-    return window.localStorage.getItem(SUPPRESS_AUTO_CREATE_STORAGE_KEY) === "1";
+    return window.localStorage.getItem(projectStorage.suppressCreate) === "1";
   } catch {
     return false;
   }

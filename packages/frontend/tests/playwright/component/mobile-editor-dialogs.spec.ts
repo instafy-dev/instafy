@@ -15,7 +15,7 @@ async function mountEditors(page: Page) {
   // authenticated backend; any accidental upload must fail rather than send.
   await page.route("**/src/lib/supabaseClient.ts*", route => route.fulfill({
     contentType: "application/javascript",
-    body: `export const supabase = {storage:{from(){throw Error('No uploads in the editor layout fixture')}}};`,
+    body: `export const accountAuth = () => undefined; export const supabase = {storage:{from(){throw Error('No uploads in the editor layout fixture')}}};`,
   }));
   await page.addInitScript(() => {
     const viewport = Object.assign(new EventTarget(), {

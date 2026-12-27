@@ -14,19 +14,22 @@ const COLOR_CLASSES = {
 } as const;
 
 /** Decorative identity; the adjoining space name provides the accessible label. */
-export function SpaceIdentity({ name, icon, color, avatarUrl, className = "" }: {
+export function SpaceIdentity({ name, icon, color, avatarUrl, showInitial = true, className = "" }: {
   name?: string | null;
   icon?: string | null;
   color?: string | null;
   avatarUrl?: string | null;
+  showInitial?: boolean;
   className?: string;
 }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const imageUrl = normalizeIdentityImageSrc(avatarUrl?.startsWith("blob:") ? avatarUrl : normalizeSpaceAvatarUrl(avatarUrl));
-  const symbol = normalizeSpaceIcon(icon) ?? Array.from(name?.trim() || "S")[0].toLocaleUpperCase();
+  const image = imageUrl !== failedUrl ? imageUrl : null;
+  const symbol = normalizeSpaceIcon(icon) ?? (showInitial ? Array.from(name?.trim() || "S")[0].toLocaleUpperCase() : null);
+  if (!image && !symbol) return null;
   return <span
     aria-hidden="true"
     data-testid="space-identity"
     className={`inline-flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-lg text-sm font-semibold ${COLOR_CLASSES[normalizeSpaceColor(color) ?? "slate"]} ${className}`}
-  >{imageUrl && imageUrl !== failedUrl ? <img src={imageUrl} alt="" draggable={false} className="h-full w-full object-cover" onError={() => setFailedUrl(imageUrl)} /> : symbol}</span>;
+  >{image ? <img src={image} alt="" draggable={false} className="h-full w-full object-cover" onError={() => setFailedUrl(image)} /> : symbol}</span>;
 }
