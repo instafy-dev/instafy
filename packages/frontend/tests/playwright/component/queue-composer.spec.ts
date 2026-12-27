@@ -15,7 +15,7 @@ const settledBoxShadow = (locator: Locator) => locator.evaluate(async node => {
   return getComputedStyle(node).boxShadow;
 });
 
-async function openFixture(page: Page, options: { width: number; theme?: string; count?: number; draft?: string; readonly?: boolean; stash?: boolean; utilities?: boolean; attachments?: number; sending?: boolean; messages?: boolean; reopen?: boolean }) {
+async function openFixture(page: Page, options: { width: number; theme?: string; count?: number; draft?: string; readonly?: boolean; stash?: boolean; utilities?: boolean; attachments?: number; sending?: boolean; messages?: boolean; reopen?: "studio" | "workspace" }) {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   for (const [path, body] of Object.entries(RUN_STOP_FIXTURE_STUBS)) {
@@ -32,7 +32,7 @@ async function openFixture(page: Page, options: { width: number; theme?: string;
   if (options.utilities) params.set("utilities", "1");
   if (options.attachments !== undefined) params.set("attachments", String(options.attachments));
   if (options.sending) params.set("sending", "1");
-  if (options.reopen) params.set("reopen", "1");
+  if (options.reopen) params.set("reopen", options.reopen);
   if (options.messages) params.set("messages", "1");
   await page.goto(`${fixture}&${params}`, { waitUntil: "domcontentloaded" });
   if (options.reopen) await expect(openSavedChat(page)).toBeVisible();
@@ -42,9 +42,22 @@ async function openFixture(page: Page, options: { width: number; theme?: string;
   return { errors, cdp };
 }
 
+for (const reopen of ["studio", "workspace"] as const) {
+  test(`the ${reopen} placeholder reserves the empty composer above the iPhone safe area`, async ({ page }) => {
+    const { errors } = await openFixture(page, { width: 402, reopen });
+    await page.evaluate(() => document.documentElement.style.setProperty("--instafy-safe-area-inset-bottom", "34px"));
+    const pill = await page.locator(".studio-chat-placeholder > :last-child").boundingBox();
+    await openSavedChat(page).click();
+    const composer = await page.getByTestId("chat-composer-surface").boundingBox();
+    expect(pill!.height).toBe(composer!.height);
+    expect(pill!.y + pill!.height).toBe(page.viewportSize()!.height - 34);
+    expect(errors).toEqual([]);
+  });
+}
+
 test("reopening a chat with a wrapping draft pins the last reply from the first frame", async ({ page }) => {
   const draft = "Which one is best for a clear night?";
-  const { errors } = await openFixture(page, { width: 402, reopen: true, draft });
+  const { errors } = await openFixture(page, { width: 402, reopen: "workspace", draft });
   // Click and sample in the same browser task so Playwright cannot miss the first frame.
   const frames = await openSavedChat(page).evaluate(async (button: HTMLButtonElement) => {
     button.click();
@@ -76,7 +89,7 @@ test("reopening a chat with a wrapping draft pins the last reply from the first 
 
 test("sending a multiline draft collapses the composer on the first empty frame", async ({ page }) => {
   const draft = "Suggest a walk by the lake, with a quiet place to stop for lunch and a shorter route back.";
-  const { errors } = await openFixture(page, { width: 402, reopen: true, draft });
+  const { errors } = await openFixture(page, { width: 402, reopen: "workspace", draft });
   await openSavedChat(page).click();
   await expect(page.getByTestId("chat-composer-text-row")).toHaveAttribute("data-multiline", "true");
   const frames = await editor(page).evaluate(async input => {

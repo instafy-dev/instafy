@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { MemoryRouter } from "react-router-dom";
+import { StudioEntryFrame } from "../../../src/components/StudioEntryFrame";
+import { WorkspaceHydratingFrame } from "../../../src/screens/studio/components/WorkspaceHydratingFrame";
 import { Globe, Page } from "iconoir-react";
 import { ConversationSurfaceTabs, type ConversationSurface } from "../../../src/workspace/ConversationSurfaceLayout";
 import { browserViewTabDetails } from "../../../src/workspace/browserViewTab";
@@ -63,7 +66,14 @@ function MobileComposerReview() {
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [imageLightbox]);
   const controller = useChatRunStop({ conversationId: null, targets: [], canStop: false, viewerUserId: null });
-  if (query.has("reopen")) return reopen ? <ReturningChat controller={controller} /> : <button onClick={() => setReopen(true)}>Open saved chat</button>;
+  if (query.has("reopen")) return reopen ? <ReturningChat controller={controller} /> : (
+    <div className="h-dvh">
+      {query.get("reopen") === "studio"
+        ? <MemoryRouter><StudioEntryFrame /></MemoryRouter>
+        : <WorkspaceHydratingFrame loadingChats />}
+      <button className="fixed top-0" onClick={() => setReopen(true)}>Open saved chat</button>
+    </div>
+  );
   return <main className="relative flex h-dvh min-h-0 flex-col bg-white text-slate-900 dark:bg-[var(--color-studio-dark-panel)] dark:text-slate-100">
     <header className="px-5 py-4 text-sm font-medium">Website research <span className="block text-xs font-normal text-slate-500">Local composer preview</span></header>
     {header ? <ConversationSurfaceTabs presentation="header" chatPanelId="review-chat" activeId={activeId} resourceId="browser"

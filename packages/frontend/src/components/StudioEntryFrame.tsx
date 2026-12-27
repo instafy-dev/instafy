@@ -2,6 +2,7 @@ import { createContext, useContext, useLayoutEffect, useState, type ReactNode } 
 import { ChatLines, Clock, GitBranch, Page } from "iconoir-react";
 import { useLocation } from "react-router-dom";
 import { desktopTitleBarFree, DESKTOP_TITLE_BAR_HEIGHT_PX } from "../lib/desktopShell";
+import { CHAT_INPUT_CONTROL_HEIGHT_CLASS } from "../screens/studio/components/chat-input/chatInputGrowth";
 import { readStoredSidebarCollapsed } from "../screens/studio/sidebarPreference";
 import { ChatsIcon } from "./AppIcons";
 import { OctoMark } from "./OctoMark";
@@ -27,12 +28,20 @@ function destination(search: string) {
 
 /** Reserve the reading column and composer without creating a temporary editable chat. */
 export function ChatEntryPlaceholder({ showComposer = true }: { showComposer?: boolean }) {
+  // Inside the transcript the reading column and live composer already provide the insets.
+  const layout = showComposer
+    ? "studio-chat-standalone mb-[max(var(--instafy-safe-area-inset-bottom),0.5rem)]"
+    : "w-full mb-2";
   return (
-    <div aria-hidden="true" className="studio-chat-placeholder">
+    <div aria-hidden="true" className={`studio-chat-placeholder mx-auto mt-auto opacity-80 ${layout}`}>
       <div className="ml-auto h-8 w-2/5 rounded-2xl bg-slate-100 dark:bg-white/5" />
       <div className="mt-5 h-2.5 w-3/5 rounded-full bg-slate-100 dark:bg-white/5" />
       <div className="mt-3 h-2.5 w-1/3 rounded-full bg-slate-100 dark:bg-white/5" />
-      {showComposer && <div className="mt-5 h-12 rounded-full border border-slate-200 dark:border-white/10" />}
+      {showComposer && (
+        <div className="mt-5 rounded-full border border-slate-200 p-1.5 dark:border-white/10">
+          <div className={CHAT_INPUT_CONTROL_HEIGHT_CLASS} />
+        </div>
+      )}
     </div>
   );
 }

@@ -118,10 +118,17 @@ describe("Studio overview destination policy", () => {
 });
 
 describe("resolveWorkspaceEmptyState", () => {
-  const base = { hasActiveTab: false, conversationTabsReady: false, historyError: false, projectAccessBlocked: false };
+  const base = { hasActiveTab: false, conversationTabsReady: false, restoringChat: false, historyError: false, projectAccessBlocked: false };
 
   it("paints a quiet frame while a space's conversation tabs are still hydrating", () => {
     expect(resolveWorkspaceEmptyState(base)).toBe("hydrating");
+  });
+
+  it("keeps the composer while the selected chat is still being restored after history arrives", () => {
+    const restoring = { ...base, conversationTabsReady: true, restoringChat: true };
+    expect(resolveWorkspaceEmptyState(restoring)).toBe("hydrating");
+    expect(resolveWorkspaceEmptyState({ ...restoring, hasActiveTab: true })).toBeNull();
+    expect(resolveWorkspaceEmptyState({ ...restoring, historyError: true })).toBe("empty");
   });
 
   it("keeps the real empty state once tabs are ready and none is open", () => {

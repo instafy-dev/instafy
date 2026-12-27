@@ -1457,6 +1457,8 @@ function StudioLayoutInner() {
   const workspaceEmptyState = shouldShowFilesWorkspace ? null : resolveWorkspaceEmptyState({
     hasActiveTab: Boolean(activeWorkspaceTab),
     conversationTabsReady,
+    // History can be ready one render before the provider applies the selected tab.
+    restoringChat: routedPanel === "chat" && Boolean(activeProjectId) && conversations.length > 0 && !conversationTabsRestored,
     historyError: Boolean(remoteConversationHistoryError),
     projectAccessBlocked,
   });
