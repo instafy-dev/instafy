@@ -36,8 +36,8 @@ use crate::skill_packs::activity::{
 pub const MAX_SCRIPT_BYTES: usize = 16 * 1024;
 /// How deep `bash -c '<script>'` inside a script is followed.
 const MAX_NESTED_SHELLS: usize = 2;
-const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash"];
-const SHELL_SCRIPT_FLAGS: &[&str] = &["-c", "-lc", "-cl"];
+pub(crate) const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash"];
+pub(crate) const SHELL_SCRIPT_FLAGS: &[&str] = &["-c", "-lc", "-cl"];
 const BROWSER_MCP_SERVERS: &[&str] = &[
     "instafy_shared_browser",
     "instafy_personal_browser",
@@ -326,7 +326,7 @@ const PLUMBING: BuiltinLabel = BuiltinLabel {
 };
 /// Programs that only print what is there and change nothing. Anything written to a file
 /// (`echo hi > a.html`) is not a look; see [`Matcher::visit`].
-const LOOK_PROGRAMS: &[&str] = &[
+pub(crate) const LOOK_PROGRAMS: &[&str] = &[
     "pwd", "ls", "cat", "head", "tail", "wc", "rg", "grep", "find", "cd", "echo", "printf", "true",
     "test", "[", "sleep", "which", "stat", "realpath", "dirname", "basename",
 ];
@@ -424,6 +424,8 @@ struct Scan {
     /// also when that is not 0, where `&&` and `set -e` only say that it exited 0 when the step
     /// did (`instafy web search … > r.json && jq … r.json` exits as jq did).
     ends_labelled: bool,
+    /// Every command it read ([`script_commands`]).
+    commands: Vec<Vec<Word>>,
 }
 
 impl Scan {
@@ -493,9 +495,9 @@ fn activity_json(found: Vec<Found>) -> Option<JsonValue> {
 
 /// A shell word as the script spells it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Word {
+pub(crate) struct Word {
     /// The word with quotes removed and any `$NAME` / `${NAME}` left as written.
-    text: String,
+    pub(crate) text: String,
     /// Contains a parameter expansion: its value is only known when the shell runs it.
     dynamic: bool,
     /// Contains a command or process substitution, or a construct that is never looked inside.
@@ -515,7 +517,7 @@ impl Word {
     }
 
     /// The word's exact value, when it has one.
-    fn exact(&self) -> Option<&str> {
+    pub(crate) fn exact(&self) -> Option<&str> {
         (!self.dynamic && !self.opaque).then_some(self.text.as_str())
     }
 
@@ -616,7 +618,7 @@ fn append_word(word: &mut Word, part: Word) {
     word.opaque |= part.opaque;
 }
 
-fn basename(program: &str) -> &str {
+pub(crate) fn basename(program: &str) -> &str {
     program.rsplit('/').next().unwrap_or(program)
 }
 
@@ -1008,6 +1010,7 @@ impl<'a> Matcher<'a> {
             scan.other = true;
             return;
         }
+        scan.commands.push(words.to_vec());
         let look = || {
             let mut look = Found::builtin(&PLUMBING, Some(1));
             if in_loop {
@@ -1565,6 +1568,14 @@ fn command_words(node: Node<'_>, src: &str) -> Option<Vec<Word>> {
         }
     }
     (!words.is_empty()).then_some(words)
+}
+
+/// The commands a script runs, as far as labels follow it: each one's words, at least one, without
+/// what runs before its program (`env`, `timeout 5`).
+pub(crate) fn script_commands(script: &str) -> Vec<Vec<Word>> {
+    let mut scan = Scan::default();
+    Matcher::new(&[]).label_script(script, false, false, 0, &mut scan);
+    scan.commands
 }
 
 fn scan_command_with(packs: &[PackActivity], argv: Option<&JsonValue>, command: &str) -> Scan {

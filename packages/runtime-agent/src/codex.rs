@@ -7767,21 +7767,21 @@ const PAGE_HOLD_AFTER_MATCHER: &str = "Bash";
 /// takes longer lets the step through, and the turn's end puts it back.
 const PAGE_HOLD_TIMEOUT_SECONDS: u64 = 30;
 
-/// The program Codex's hooks start, when not this process's own executable.
+/// The program the hooks start, when not this process's own executable.
 static CLAUDE_GUARD_PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
-/// Makes Codex's hooks (the guard's, and a turn's page hooks) start `program`, runtime-agent's own
-/// executable, rather than this process's. Only for a process that is not runtime-agent's
-/// executable, such as an integration test's, which does not know the hooks' flags. The first call
-/// wins.
+/// Makes Codex's hooks (the guard's, and a turn's page hooks) and Claude Code's
+/// ([`crate::claude_code::moves`]) start `program`, runtime-agent's own executable, rather than this
+/// process's. Only for a process that is not runtime-agent's executable, such as an integration
+/// test's, which does not know the hooks' flags. The first call wins.
 #[doc(hidden)]
 pub fn use_claude_guard_program(program: PathBuf) {
     let _ = CLAUDE_GUARD_PROGRAM.set(program);
 }
 
-/// The program Codex's hooks start: this runtime's own executable.
+/// The program Codex's and Claude Code's hooks start: this runtime's own executable.
 #[cfg(unix)]
-fn hook_program() -> std::io::Result<String> {
+pub(crate) fn hook_program() -> std::io::Result<String> {
     let program = match CLAUDE_GUARD_PROGRAM.get() {
         Some(program) => program.clone(),
         None => std::env::current_exe()?,
@@ -7839,7 +7839,7 @@ fn page_hold_command_for(program: &str, hold: &str) -> String {
 
 /// `text` as one word of a POSIX shell.
 #[cfg(unix)]
-fn single_quoted(text: &str) -> String {
+pub(crate) fn single_quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 

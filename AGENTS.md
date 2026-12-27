@@ -29,9 +29,9 @@ release signing and deployment configuration do not belong here.
   gateway that sign-in uses. Instafy never reads, stores, refreshes, forwards or proxies that
   sign-in, sets no `ANTHROPIC_*` or `CLAUDE_*` variable for it but the person's own
   `CLAUDE_CONFIG_DIR`, gives it no Instafy token or project secret, sends it nothing but the
-  turn's own text, and sends no other model traffic around the proxy. Claude Code's own
-  permission settings, not runtime-agent's folder containment, bound what its tools do. Do not
-  widen this exception.
+  turn's own text and a fixed hint when it declines to move a file, and sends no other model
+  traffic around the proxy. Claude Code's own permission settings, not runtime-agent's folder
+  containment, bound what its tools do. Do not widen this exception.
 
 ## Security invariants
 
