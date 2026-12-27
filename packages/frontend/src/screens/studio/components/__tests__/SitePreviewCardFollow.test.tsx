@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ControllerSitePreview } from "../../../../services/runtimeController/previews";
 import { ConversationPreviewContext, type ConversationPreviewOpener } from "../../../../workspace/ConversationPreviewContext";
 import { SitePreviewCard, shareSitePreviewRecord } from "../SitePreviewCard";
-import { applyFollowPresenceEvent, followEntry, publishFollowRole, resetFollowStoreForTests, setFollowAccount, setFollowPresence } from "../previewHost/followStore";
+import { applyFollowPresenceEvent, followEntry, publishFollowRole, refreshFollowPresence, resetFollowStoreForTests, setFollowAccount, setFollowPresence } from "../previewHost/followStore";
 import { sitePreviewKey } from "../useSitePreviewWake";
 
 const SITE = "11111111-1111-4111-8111-111111111111";
@@ -156,6 +156,20 @@ describe("SitePreviewCard health and Follow", () => {
     await act(async () => { reconnect("project-1"); });
     expect(mocks.getFollowState).toHaveBeenCalledTimes(2);
     expect(q("[data-testid=preview-ready-follow]")).toBeNull();
+  });
+
+  it.each(["aborted", "empty"])("keeps the card's lookup unless a later pane lookup answers (%s)", async outcome => {
+    const initial = Promise.withResolvers<unknown>();
+    mocks.getFollowState.mockReturnValueOnce(initial.promise);
+    await render();
+    const pane = new AbortController();
+    await act(async () => {
+      const reading = refreshFollowPresence("project-1", SITE, pane.signal);
+      if (outcome === "aborted") pane.abort();
+      await reading;
+      initial.resolve({ presence: { presentationId: "pres-kim", presenter: kim, state: "live", followers: 0 }, followers: [] });
+    });
+    expect(q("[data-testid=preview-ready-follow]")?.textContent).toBe(outcome === "aborted" ? "Follow Kim" : undefined);
   });
 
   it.each(["stop", "empty roster"])("ignores a delayed first lookup after a newer %s", async change => {

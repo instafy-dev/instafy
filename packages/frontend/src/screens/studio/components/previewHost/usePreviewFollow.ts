@@ -35,6 +35,7 @@ import {
 import {
   applyFollowPresenceEvent,
   followEntry,
+  followAccountVersion,
   forgetOwnPresentation,
   ownPresentation,
   publishFollowRole,
@@ -262,8 +263,10 @@ export function usePreviewFollow(deps: Deps) {
   const present = useCallback(async () => {
     if (!depsRef.current.supportsView || stateRef.current.role === "presenting") return;
     pendingRead.current?.abort();
+    const account = followAccountVersion();
     try {
       const result = await startPresenting(projectId, previewId);
+      if (account !== followAccountVersion()) return;
       const presence: FollowPresence = { presentationId: result.presentationId, presenter: result.presenter, state: "live", followers: 0 };
       seq.current = 0;
       latestView.current = null;
@@ -275,6 +278,7 @@ export function usePreviewFollow(deps: Deps) {
       // The site hears `present` from the effect below, once, as for a reloaded frame.
       setFollowPresence(previewId, presence);
     } catch (cause) {
+      if (account !== followAccountVersion()) return;
       depsRef.current.onError?.(cause instanceof ControllerApiError && cause.status === 429
         ? "You are presenting too many sites at once." : "Couldn't start presenting.");
     }

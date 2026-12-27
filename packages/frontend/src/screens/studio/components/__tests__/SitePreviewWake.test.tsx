@@ -433,6 +433,10 @@ describe("a card beside its open pane", () => {
     // The pane's four checks a minute, and nothing more from the card.
     expect(mocks.getSitePreview).toHaveBeenCalledTimes(4);
     expect(text("[data-testid=preview-ready-status]")).toBe("Stopped · opening restarts it");
+    mocks.getSitePreview.mockRejectedValueOnce(apiError(403));
+    await advance(15_000);
+    expect(container.querySelector<HTMLElement>("[data-testid=site-preview-pane]")!.dataset.state).toBe("no_access");
+    expect(text("[data-testid=preview-ready-status]")).toBe("Stopped · ask Octo to start it again");
   });
 
   it("has the pane check the site when a turn ends, so the pane and the card say Stopped at once", async () => {

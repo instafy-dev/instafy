@@ -319,6 +319,7 @@ export function SitePreviewPane({ projectId, conversationId, sessionCandidates, 
       if (signal?.aborted || !mounted.current || request !== healthRequest.current) return;
       const problem = sitePreviewProblem(cause);
       setPage(current => problem || current === undefined ? null : current);
+      if (problem === "missing" || problem === "no_access") shareSitePreviewRecord(previewKey, { gone: true });
       if (problem && problem !== "unavailable") setHealth(problem);
     }
   }, [previewId, previewKey, projectId]);

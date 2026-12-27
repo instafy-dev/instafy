@@ -31,11 +31,15 @@ function update(previewId: string, change: (entry: FollowEntry) => FollowEntry) 
   for (const listener of listeners) listener();
 }
 
-const pendingReads = new Map<string, AbortSignal>();
+const pendingReads = new Map<string, Set<AbortSignal>>();
 const samePresence = (a: FollowPresence | null, b: FollowPresence | null) => JSON.stringify(a) === JSON.stringify(b);
 
 export function setFollowPresence(previewId: string, presence: FollowPresence | null, endReason: FollowEndReason | null = null) {
   pendingReads.delete(previewId);
+  writePresence(previewId, presence, endReason);
+}
+
+function writePresence(previewId: string, presence: FollowPresence | null, endReason: FollowEndReason | null) {
   update(previewId, entry => samePresence(entry.presence, presence) && (entry.endReason ?? null) === endReason
     ? entry : { ...entry, presence, endReason: presence ? null : endReason });
 }
@@ -46,18 +50,26 @@ export function publishFollowRole(previewId: string, role: FollowRole) {
 
 const endedPresentations: string[] = [];
 
-/** The pane and card share one presenter. A later lookup or event wins,
- * including an empty roster that changes no visible state. */
+/** A new event invalidates all reads, even an empty roster. A pane or card
+ * lookup only supersedes earlier reads once it succeeds. */
 export async function refreshFollowPresence(projectId: string, previewId: string, signal: AbortSignal) {
-  pendingReads.set(previewId, signal);
+  const reads = pendingReads.get(previewId) ?? new Set<AbortSignal>();
+  pendingReads.set(previewId, reads);
+  reads.add(signal);
   try {
     const { presence, followers } = await getFollowState(projectId, previewId, signal);
-    if (signal.aborted || pendingReads.get(previewId) !== signal) return;
+    if (signal.aborted || pendingReads.get(previewId) !== reads || !reads.has(signal)) return;
     if (presence && endedPresentations.includes(presence.presentationId)) return;
-    setFollowPresence(previewId, presence);
+    // Set iteration follows request order. Keep later reads in flight.
+    for (const earlier of reads) {
+      if (earlier === signal) break;
+      reads.delete(earlier);
+    }
+    writePresence(previewId, presence, null);
     return followers;
   } finally {
-    if (pendingReads.get(previewId) === signal) pendingReads.delete(previewId);
+    reads.delete(signal);
+    if (!reads.size && pendingReads.get(previewId) === reads) pendingReads.delete(previewId);
   }
 }
 
@@ -171,10 +183,17 @@ export function followEntry(previewId: string): FollowEntry {
  */
 let account: string | null = null;
 const accountListeners = new Set<() => void>();
+let accountVersion = 0;
+
+/** Presentation starts belong to the signed-in session, even across pane remounts. */
+export function followAccountVersion() {
+  return accountVersion;
+}
 
 export function setFollowAccount(userId: string | null) {
   if (account === userId) return;
   account = userId;
+  accountVersion++;
   clearFollowState();
   for (const listener of accountListeners) listener();
 }
