@@ -198,6 +198,28 @@ describe("transcript padding under the composer", () => {
     expect(scroller.style.paddingBottom).toBe("78px");
   });
 
+  it("ignores the old portrait frame during rotation but still clears a visual-only keyboard", async () => {
+    const viewport = Object.assign(new EventTarget(), { height: FRAME_BOTTOM, offsetTop: 0 });
+    vi.stubGlobal("visualViewport", viewport);
+    vi.stubGlobal("innerHeight", FRAME_BOTTOM);
+    overlayTop = FRAME_BOTTOM - 66;
+    await act(async () => root.render(<Harness mountScroller />));
+    expect(reported).toBe("78px");
+
+    // Both viewports shrink one frame before the transcript and its composer.
+    viewport.height -= 460;
+    vi.stubGlobal("innerHeight", viewport.height);
+    viewport.dispatchEvent(new Event("resize"));
+    await flushFrames();
+    expect(reported).toBe("78px");
+
+    // The same visual height with a full-height layout is a real obstruction.
+    vi.stubGlobal("innerHeight", FRAME_BOTTOM);
+    window.dispatchEvent(new Event("resize"));
+    await flushFrames();
+    expect(reported).toBe("472px");
+  });
+
   it("keeps keyboard reveals above the latest row without changing the scroll range", async () => {
     await act(async () => root.render(<Harness mountScroller />));
     const scroller = container.querySelector<HTMLElement>('[data-testid="scroller"]')!;

@@ -465,7 +465,10 @@ export function useChatComposerLayoutState({
       if (scrollContainer.clientHeight > 0 && scrollContainer.scrollHeight <= scrollContainer.clientHeight) {
         showComposer();
       }
-      const visualViewport = window.visualViewport;
+      // On rotation both viewports shrink before the portrait frame reflows.
+      // Only a visual viewport shorter than the layout can add keyboard overlap.
+      const viewport = window.visualViewport;
+      const occluded = viewport && Math.ceil(viewport.height + viewport.offsetTop) < window.innerHeight;
       const frameRect = frame.getBoundingClientRect();
       // Reserve the bottom-aligned composer even if measured partway through its slide.
       const overlayRect = overlay.getBoundingClientRect();
@@ -473,8 +476,8 @@ export function useChatComposerLayoutState({
         getChatScrollObstructionPaddingPx({
           scrollContainerBottom: frameRect.bottom,
           composerOverlayTop: Math.min(overlayRect.top, frameRect.bottom - overlayRect.height),
-          visualViewportHeight: visualViewport ? visualViewport.height : null,
-          visualViewportOffsetTop: visualViewport ? visualViewport.offsetTop : null,
+          visualViewportHeight: occluded ? viewport.height : null,
+          visualViewportOffsetTop: occluded ? viewport.offsetTop : null,
         }),
         Math.max(0, Math.floor(frameRect.height)),
       );
