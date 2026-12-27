@@ -1,9 +1,11 @@
-import { getNotificationSession, isNotificationSessionCurrent } from "./notificationSession";
+import { createPushRegistrationQueue, getNotificationSession, getPushSessionReader } from "./notificationSession";
 import { logNotificationDebug } from "./notificationsDebug";
 import {
   type WebPushSubscriptionPayload,
   controllerClient,
 } from "../sdk/instafy";
+
+const mutateWebSubscription = createPushRegistrationQueue();
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array {
   const padded = base64String.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(base64String.length / 4) * 4, "=");
@@ -94,9 +96,9 @@ export async function unregisterWebPushSubscription(session = getNotificationSes
   }
 
   if (!session) return false;
-  const removed = await controllerClient.notifications.removeWebPushSubscription({
+  const removed = await mutateWebSubscription(() => controllerClient.notifications.removeWebPushSubscription({
     endpoint, accessToken: session.accessToken,
-  });
+  }));
   return removed.success;
 }
 
@@ -119,8 +121,8 @@ function extractSubscriptionPayload(subscription: PushSubscription): WebPushSubs
 }
 
 export async function ensureWebPushSubscriptionRegistered(): Promise<boolean> {
-  const session = getNotificationSession();
-  if (!session) return false;
+  const current = getPushSessionReader();
+  if (!current()) return false;
   if (!canUseWebPush()) {
     logNotificationDebug("web push registration skipped: API unavailable");
     return false;
@@ -146,6 +148,7 @@ export async function ensureWebPushSubscriptionRegistered(): Promise<boolean> {
   }
 
   let subscription = await registration.pushManager.getSubscription();
+  if (!current()) return false;
   if (!subscription) {
     try {
       const applicationServerKey = urlBase64ToUint8Array(publicKey);
@@ -165,19 +168,22 @@ export async function ensureWebPushSubscriptionRegistered(): Promise<boolean> {
     return false;
   }
 
-  if (!isNotificationSessionCurrent(session)) return false;
-  const stored = await controllerClient.notifications.upsertWebPushSubscription({
-    accessToken: session.accessToken,
-    subscription: payload,
-    userAgent: typeof navigator !== "undefined" ? navigator.userAgent : undefined,
+  return mutateWebSubscription(async () => {
+    const session = current();
+    if (!session) return false;
+    const stored = await controllerClient.notifications.upsertWebPushSubscription({
+      accessToken: session.accessToken,
+      subscription: payload,
+      userAgent: typeof navigator !== "undefined" ? navigator.userAgent : undefined,
+    });
+    if (!current() && stored.success) {
+      await controllerClient.notifications.removeWebPushSubscription({ endpoint: payload.endpoint, accessToken: session.accessToken });
+      return false;
+    }
+    logNotificationDebug("web push registration upsert result", {
+      success: stored.success,
+      error: stored.error ?? null,
+    });
+    return stored.success;
   });
-  if (getNotificationSession()?.userId !== session.userId) {
-    await controllerClient.notifications.removeWebPushSubscription({ endpoint: payload.endpoint, accessToken: session.accessToken });
-    return false;
-  }
-  logNotificationDebug("web push registration upsert result", {
-    success: stored.success,
-    error: stored.error ?? null,
-  });
-  return stored.success;
 }
