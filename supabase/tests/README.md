@@ -11,8 +11,13 @@ The runner requires local PostgreSQL binaries (`initdb`, `pg_ctl`, and `psql`). 
 cluster in a temporary directory, listens only on its private Unix socket, applies
 the entire public migration history, and removes the cluster when it finishes.
 It never reads `DATABASE_URL`, configuration files, or deployment credentials.
-The minimal local `auth.users` fixture supplies the Supabase identity columns used
-by the public migrations and controller tests; it does not simulate Supabase Auth.
+First it applies `plain_postgres_bootstrap.sql`, which stands in for what the
+migrations and the controller take from Supabase: the roles `anon`, `authenticated`
+and `service_role`, Supabase's default grants to them on new objects in `public`,
+`auth.uid()`, and the `auth.users` columns that the migrations, the controller and
+its tests use. It does not simulate Supabase Auth. The controller's tests on a stock
+server start from the same file; see
+[Controller tests on plain PostgreSQL](../../docs/Testing.md#controller-tests-on-plain-postgresql).
 
 The SQL fixtures cover source/outbox transaction rollback, the customer support
 reply/read/resolve/reopen lifecycle, exact resolution transitions, all initial
@@ -28,6 +33,17 @@ The Python harness also runs
 concurrent producers, concurrent support resolutions, concurrent `SKIP LOCKED`
 claims, lease recovery, stale-token fencing, bounded retry exhaustion, and replay
 of the notification migration without changing existing state.
+
+The `automation_connections.sql` fixture checks two separate owners,
+spaces and tasks. It rejects the wrong installation, repository or action,
+a second live connection, an expired project and activity from before
+enrollment. Replacing a revoked connection does not authorize an old event.
+The proposal fixture checks API role isolation, an accepted metadata offer,
+separate consent while paused, event ordering, exact target, lock state and
+irreversible revocation. Revoking proposals preserves metadata access.
+To exercise the owner API and completed Support checks with a simulated
+provider, add `--controller-test automation_connections_` and
+`--controller-test completed_proposal_` to the command above.
 
 The same run also executes `org_credit_ledger_idempotency.sql`. It posts repeated
 burn and credit keys, with and without `on conflict do nothing`, and checks that a
@@ -80,6 +96,12 @@ while the space is live, but not once it is deleted, and still reads their promp
 `has_project_access` and `has_conversation_access` refuse the deleted space, its onboarding AI
 choice reads as unsettled and cannot be settled, and nobody may change its picture. The service
 role still reads every row. It also rolls back.
+
+`support_automation_route_retirement.sql` checks that a disabled route
+still reserves its reporter. Explicit retirement requires a paused, drained
+destination, preserves the old binding and events, and allows a new disabled
+route for the same reporter. Account deletion still clears both references.
+The fixture rolls back.
 
 The cluster has no Supabase Storage, so the replay also proves that
 `20261003120000_chat_attachments.sql` succeeds without it and only reports a notice. The

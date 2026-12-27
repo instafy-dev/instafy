@@ -1,6 +1,6 @@
 # Instafy Studio Desktop App (Electron)
 
-This package wraps the Instafy Studio web app in an Electron shell.
+This package wraps the Instafy Studio web app in an Electron shell. The macOS build requires macOS 13 or later on Apple silicon.
 
 ## Desktop-only features (minimal parity)
 
@@ -51,6 +51,13 @@ pnpm --filter @instafy/desktop-app start
 
 On macOS, the launcher now opens a patched temporary app bundle so Bluetooth scans can use a
 real app-bundle `Info.plist` instead of the stock Electron bundle metadata.
+
+Closing the last Studio window on macOS leaves the app running. Starting it again reopens
+a window in the same process. After a full quit, macOS can still send a Dock or Finder
+reopen to the exiting process. For up to 20 seconds, a small helper in the installed app
+watches for that activation and reopens Studio once the old process has exited. It skips
+updates and custom profiles. If Studio does not appear, wait for the process to exit before
+opening it again so two copies do not write to the same profile.
 
 If you want to point the desktop app at production (no local server needed):
 

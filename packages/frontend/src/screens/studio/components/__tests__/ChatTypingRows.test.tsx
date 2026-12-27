@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act } from "react";
+import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RETRYING_STATUS_DISPLAY_TEXT } from "../../../../conversations/runFailurePresentation";
@@ -73,6 +73,24 @@ describe("ChatTypingRows", () => {
     renderAssistantAvatar: () => <span data-testid="assistant-avatar" />,
   };
 
+  it("uses the freed draft space only until the sent message arrives", async () => {
+    const render = (padding: string, sendingMessage: boolean, id = "previous") => act(async () => {
+      root.render(<ChatTypingRows {...soloStatusProps} isAssistantTyping={false} sendingMessage={sendingMessage}
+        composerPadding={padding} latestDisplayedMessageId={id} />);
+    });
+    const sending = () => container.querySelector<HTMLElement>('[data-testid="chat-message-sending"]')!;
+    await render("186px", false);
+    await render("78px", true);
+    expect(sending().style.height).toBe("calc(108px - 0.625rem)");
+    await render("78px", true, "sent");
+    expect(sending().style.height).toBe("");
+
+    // Desktop can commit the cleared draft and the new message together.
+    await render("186px", false, "sent");
+    await render("78px", true, "next");
+    expect(sending().style.height).toBe("");
+  });
+
   it("shows a single send status until the assistant takes over", async () => {
     const sending = () => container.querySelector('[data-testid="chat-message-sending"]');
     const typing = () => container.querySelector('[data-testid="assistant-typing-indicator"]');
@@ -87,6 +105,33 @@ describe("ChatTypingRows", () => {
     await act(async () => root.render(<ChatTypingRows {...soloStatusProps} />));
     expect(sending()).toBeNull();
     expect(typing()?.textContent).toContain("Thinking…");
+  });
+
+  // A turn that waits for hours for a computer kept its line, but a message
+  // sent meanwhile left the box and showed nothing until the chat had it.
+  it("shows a send under the line of a turn that waits, which stays", async () => {
+    const row = (props: Partial<Parameters<typeof ChatTypingRows>[0]>) => act(async () => root.render(
+      <ChatTypingRows {...soloStatusProps} typingIndicatorState={{ phase: "waiting", label: null }}
+        typingStatusLabel="Waiting for your computer…" typingStatusNote={<button type="button">Start</button>}
+        keepStatusWhileSending {...props} />));
+    const line = () => container.querySelector('[data-testid="assistant-typing-indicator"]');
+    await row({});
+    const waiting = line();
+    expect(waiting?.textContent).toContain("Waiting for your computer…");
+    expect(container.querySelector('[data-testid="chat-message-sending"]')).toBeNull();
+    await row({ sendingMessage: true });
+    expect(line()).toBe(waiting);
+    expect(container.querySelector('[data-testid="assistant-typing-note"] button')).not.toBeNull();
+    const sending = container.querySelector('[data-testid="chat-message-sending"]');
+    expect(sending?.textContent).toBe("Sending…");
+    expect(waiting!.compareDocumentPosition(sending!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The newest row can take the line's place, as a stopped turn's does, but says nothing of the send.
+    await row({ sendingMessage: true, isAssistantTypingCoveredByJobThreadPreview: true });
+    expect(line()).toBeNull();
+    expect(container.querySelector('[data-testid="chat-message-sending"]')?.textContent).toBe("Sending…");
+    await row({});
+    expect(line()?.textContent).toContain("Waiting for your computer…");
+    expect(container.querySelector('[data-testid="chat-message-sending"]')).toBeNull();
   });
 
   it.each([
@@ -1082,55 +1127,20 @@ describe("ChatTypingRows", () => {
     expect(container.querySelector('[data-testid="assistant-typing-indicator"]')).toBeNull();
   });
 
-  it("clears the assistant status immediately when suppressed", async () => {
-    vi.useFakeTimers();
-    await act(async () => {
-      root.render(
-        <ChatTypingRows
-          peerTypingLabel={null}
-          isAssistantTyping
-          isAssistantTypingCoveredByJobThreadPreview={false}
-          typingAgents={[]}
-          hasMultipleTypingAgents={false}
-          typingAgentHandle="octo"
-          typingAgentAvatarSeed="octo"
-          typingIndicatorState={{ phase: "thinking", label: "Thinking…" }}
-          typingStatusLabel="Thinking…"
-          typingStatusAriaLabel="Thinking"
-          isThinkingLabelExpanded={false}
-          onToggleThinkingLabel={() => undefined}
-          latestDisplayedMessageId="message-1"
-          renderAssistantAvatar={() => <span data-testid="assistant-avatar" />}
-        />,
-      );
-    });
-
-    expect(container.querySelector('[data-testid="assistant-typing-indicator"]')).toBeInstanceOf(HTMLElement);
-
-    await act(async () => {
-      root.render(
-        <ChatTypingRows
-          peerTypingLabel={null}
-          isAssistantTyping
-          isAssistantTypingCoveredByJobThreadPreview={false}
-          typingAgents={[]}
-          hasMultipleTypingAgents={false}
-          typingAgentHandle="octo"
-          typingAgentAvatarSeed="octo"
-          typingIndicatorState={{ phase: "thinking", label: "Thinking…" }}
-          typingStatusLabel="Thinking…"
-          typingStatusAriaLabel="Thinking"
-          suppressAssistantStatus
-          isThinkingLabelExpanded={false}
-          onToggleThinkingLabel={() => undefined}
-          latestDisplayedMessageId="message-1"
-          renderAssistantAvatar={() => <span data-testid="assistant-avatar" />}
-        />,
-      );
-    });
-
-    expect(container.querySelector('[data-testid="assistant-typing-indicator"]')).toBeNull();
-    expect(container.querySelector('[data-testid="assistant-avatar"]')).toBeNull();
+  it("removes the status before the transcript measures the first reply", async () => {
+    const status = () => container.querySelector('[data-testid="assistant-typing-indicator"]');
+    const avatar = () => container.querySelector('[data-testid="assistant-avatar"]');
+    const statusPresent: boolean[] = [];
+    function Transcript({ replying }: { replying: boolean }) {
+      useLayoutEffect(() => { statusPresent.push(Boolean(status())); }, [replying]);
+      return <ChatTypingRows {...soloStatusProps} identityLayout="participants" suppressAssistantStatus={replying} />;
+    }
+    await act(async () => root.render(<Transcript replying={false} />));
+    expect(avatar()).toBeInstanceOf(HTMLElement);
+    await act(async () => root.render(<Transcript replying />));
+    expect(statusPresent).toEqual([true, false]);
+    expect(status()).toBeNull();
+    expect(avatar()).toBeNull();
   });
 });
 
@@ -1407,6 +1417,78 @@ describe("the typing row after a job thread's reply", () => {
     expect(resolveJobThreadTypingCoverage(failed, [run("run-2", "job-retry")], [])).toBe("none");
     const pending = { ...failed, metadata: { ...(failed.metadata as Record<string, unknown>), autoRetryPending: true } };
     expect(resolveJobThreadTypingCoverage(pending, [run("run-2", "job-retry")], [])).toBe("live");
+  });
+
+  // What the controller writes when someone presses Stop: each turn it ended.
+  const stopOf = (...ended: Array<[runId: string, jobId: string]>): ChatMessage => ({
+    id: "stop-1",
+    role: "assistant",
+    content: "Stopped @octo.",
+    timestamp: 4,
+    messageType: "run_cancellation",
+    metadata: {
+      source: "controller",
+      kind: "run_cancellation",
+      messageType: "run_cancellation",
+      runId: ended[0][0],
+      details: { stopRequested: true, runIds: ended.map(([runId]) => runId), jobIds: ended.map(([, jobId]) => jobId) },
+    },
+  });
+  const withMetadata = (row: ChatMessage, metadata: Record<string, unknown>): ChatMessage => ({
+    ...row,
+    metadata: { ...(row.metadata as Record<string, unknown>), ...metadata },
+  });
+
+  it("lets a stopped turn cover its own run alone, never what goes on beside it", () => {
+    // A Stop leaves the turn without a last word. Its row read as at work from
+    // then on, and hid the line of a turn that waited for a computer.
+    const own = run("run-1", JOB_ID);
+    const waiting: RunRecord = {
+      ...run("run-2", "job-claudy"),
+      status: "queued",
+      metadata: { jobId: "job-claudy", aiAccessMode: "claude-code", claudeCode: { version: 1 } },
+    };
+    const stop = stopOf(["run-1", JOB_ID]);
+    const stopped = withMetadata(threadRow([reasoning]), { stopNotice: stop });
+    // Stopped before it had shown anything, its notice is the newest row.
+    for (const row of [stopped, stop]) {
+      expect(resolveJobThreadTypingCoverage(row, [waiting], [])).toBe("none");
+      expect(resolveJobThreadTypingCoverage(row, [own, waiting], [])).toBe("none");
+      // Its own run's record has not caught up with the Stop yet.
+      expect(resolveJobThreadTypingCoverage(row, [own], [])).toBe("answered");
+      // The turn Retry started, before its run's record is here.
+      expect(resolveJobThreadTypingCoverage(row, [], [])).toBe("none");
+    }
+    expect(isTranscriptTailActiveTurnOutcome(stopped, [own], [])).toBe(true);
+    expect(isTranscriptTailActiveTurnOutcome(stopped, [waiting], [])).toBe(false);
+  });
+
+  it("ends a resend, or a hand-back, that was stopped before it showed anything", () => {
+    const stop = stopOf(["run-9", "job-9"], ["run-2", "job-next"]);
+    const other = [run("run-3", "job-other")];
+    const resent = withMetadata(threadRow([reasoning]), { autoRetryPending: true, autoRetryRunId: "run-2" });
+    const handedBack = withMetadata(threadRow([reasoning]), { handBackPending: true, handBackRunId: "run-2" });
+    for (const row of [resent, handedBack]) {
+      expect(resolveJobThreadTypingCoverage(row, other, [])).toBe("live");
+      expect(resolveJobThreadTypingCoverage(withMetadata(row, { stopNotice: stop }), other, [])).toBe("none");
+    }
+    // Continue sent the stopped build again: the row is at work once more.
+    const continued = withMetadata(handedBack, { stopNotice: stop, handBackRunId: "run-4" });
+    expect(resolveJobThreadTypingCoverage(continued, other, [])).toBe("live");
+  });
+
+  it("lets a turn that ended without a last word hide nobody else's", () => {
+    // Its row reads "Status unavailable": the machine went silent, say.
+    const quiet = threadRow([{ ...reasoning, metadata: { ...(reasoning.metadata as object), runId: "run-1" } }]);
+    expect(resolveJobThreadTypingCoverage(quiet, [run("run-2", "job-next")], [])).toBe("none");
+    // At work, by its job or by the run its messages name, or before any
+    // run's record is here, it still covers them.
+    expect(resolveJobThreadTypingCoverage(quiet, [run("run-1", JOB_ID), run("run-2", "job-next")], [])).toBe("live");
+    expect(resolveJobThreadTypingCoverage(quiet, [{ ...run("run-1", ""), metadata: {} }], [])).toBe("live");
+    expect(resolveJobThreadTypingCoverage(quiet, [], [])).toBe("live");
+    // A thread's row is always the last, whichever turn of the chat is newer.
+    expect(resolveJobThreadTypingCoverage(withMetadata(quiet, { threadLocalId: "thread-1" }), [run("run-2", "job-next")], []))
+      .toBe("live");
   });
 
   it("lets a plain reply cover its own run when the turn posted no job thread", () => {

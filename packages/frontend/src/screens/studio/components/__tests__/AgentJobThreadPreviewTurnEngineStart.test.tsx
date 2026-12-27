@@ -9,11 +9,15 @@ import {
   recordRunsStartedByPromptSentFromThisPage,
   rememberPromptSentFromThisPage,
 } from "../../../../conversations/sentPromptRegistry";
+import type { ViewerSignIns } from "../../../../conversations/aiSignIns";
+import { registeredTurnEngines } from "../../../../features/turnEngineRegistry";
 import type { ChatMessage } from "../../types";
 import { AgentJobThreadPreviewLayout } from "../AgentJobThreadPreviewLayout";
+import { ChatRuntimeActivityContext } from "../chatRuntimeActivityContext";
 import { RunFailureRetryProvider } from "../RunFailureNotice";
 import { useAgentJobThreadPreviewState } from "../useAgentJobThreadPreviewState";
 import { useRunFailureRetryActions } from "../useRunFailureRetryActions";
+import { ACTIVITY_LABEL_HOLD_MS } from "../useSteadyActivityLabel";
 
 // docs/Local-Engine-Turns.md 5.7, 11.14: a Claude Code turn's row reads
 // "Waiting for your computer…" while no computer has taken it, and "Starting
@@ -40,6 +44,7 @@ const live = vi.hoisted(() => ({
   conversationMessages: [] as ChatMessage[],
   viewerId: "user-sam",
   otherRuns: {} as Record<string, RunRecord>,
+  signIns: null as ViewerSignIns | null,
 }));
 
 function inProgressRun(): RunRecord {
@@ -124,9 +129,13 @@ function Turn({ threadMessages }: { threadMessages: ChatMessage[] }) {
     humanLabelByUserId: NAMES,
   });
   return (
-    <RunFailureRetryProvider value={retry}>
-      <Row threadMessages={threadMessages} />
-    </RunFailureRetryProvider>
+    <ChatRuntimeActivityContext.Provider
+      value={{ workspaceStarting: false, workspaceStartingSince: null, runtimeLimitRunIds: new Set(), waitingTurnSignIns: live.signIns }}
+    >
+      <RunFailureRetryProvider value={retry}>
+        <Row threadMessages={threadMessages} />
+      </RunFailureRetryProvider>
+    </ChatRuntimeActivityContext.Provider>
   );
 }
 
@@ -187,6 +196,7 @@ describe("a turn row before its first step", () => {
     live.conversationMessages = [];
     live.viewerId = SAM;
     live.otherRuns = {};
+    live.signIns = null;
     forgetPromptsSentFromThisPageForTests();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
@@ -286,6 +296,30 @@ describe("a turn row before its first step", () => {
     live.otherRuns = { [EARLIER_RUN]: runOf(EARLIER_RUN, "success", null) };
     live.runMetadata = { jobId: JOB_ID, ...STAMP, initiatingUserId: SAM, ...TAKES_TURNS };
     await render({ ...STAMP, runId: JOB_ID }, firstNote());
+    expect(activityLine()).toBe("Waiting for your computer…");
+  });
+
+  // docs/Local-Engine-Turns.md 5.3, 11.20: the row says what the typing row
+  // says, from the viewer's own sign-ins as the chat watches them.
+  it("waits for the limit the controller recorded on the turn's login, until the chat's list says it has room", async () => {
+    const WORK = "6f1c2a43-7b7e-4c51-9a0e-2d4b1f6a8c01";
+    const engine = registeredTurnEngines().find((entry) => entry.id === "claude-code")!;
+    const listed = (limitResetsAt?: string): ViewerSignIns => ({
+      connections: null,
+      engines: [{ engine, signIns: [{ id: WORK, label: "Work", ...(limitResetsAt ? { limitResetsAt } : {}) }] }],
+    });
+    live.runStatus = "queued";
+    live.runMetadata = { jobId: JOB_ID, ...STAMP, claudeCode: { version: 1, loginId: WORK }, initiatingUserId: SAM };
+    live.signIns = listed(new Date(Date.now() + 60 * 60_000).toISOString());
+    const note = firstNote();
+    await render({ ...STAMP, runId: JOB_ID }, note);
+    expect(activityLine()).toMatch(/^Waiting for your Claude plan's limit to reset at .+…$/u);
+    live.signIns = listed();
+    await render({ ...STAMP, runId: JOB_ID }, note);
+    // The row keeps each line up for a moment (useSteadyActivityLabel).
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, ACTIVITY_LABEL_HOLD_MS));
+    });
     expect(activityLine()).toBe("Waiting for your computer…");
   });
 

@@ -2,6 +2,7 @@ import { createContext, useContext, useState, type ReactNode } from "react";
 import { Button } from "../../../components/Button";
 import { Text } from "../../../components/Text";
 import type { ReplyDraft } from "../../../conversations/replyDrafts";
+import { joinWithAnd } from "../../../utils/joinWithAnd";
 import type { ChatMessage } from "../types";
 import { MessageContent } from "./ChatMessageContent";
 import { readChatRunStopNotice } from "./controllerConversationNotice";
@@ -11,6 +12,8 @@ type StopNoticeContextValue = {
   stoppedReplies?: ReadonlyMap<string, ReplyDraft[]>;
   viewerUserId: string | null;
   humanLabelByUserId: ReadonlyMap<string, string>;
+  /** The chat names its speakers, as one with several agents or people does. */
+  namesSpeakers?: boolean;
   continueLabel: (message: ChatMessage) => string | null;
   onContinue: (message: ChatMessage) => Promise<boolean>;
 };
@@ -78,15 +81,24 @@ export function ChatRunStopActions({ notice, announce = false }: { notice: ChatM
   );
 }
 
+/** What the Stop of a turn that has no row says: "Stopped", and whose turn it was once `named`. */
+function stoppedWords(message: ChatMessage, named: boolean): string {
+  const agents = named ? readChatRunStopNotice(message).handles.map((handle) => `@${handle}`) : [];
+  return agents.length > 0 ? `Stopped ${joinWithAnd(agents)}` : "Stopped";
+}
+
 /**
  * A Stop of a turn that has no row (it was stopped before it showed
  * anything): the one row that says so, as a stopped turn's own row does. A
- * turn with a row says it there (synthesizeAgentJobThreadMessages).
+ * turn with a row says it there (synthesizeAgentJobThreadMessages), under its
+ * agent's name; this one has no header, so in a chat that names its speakers
+ * it names the agent itself.
  */
 export function ChatRunStopNotice({ message }: { message: ChatMessage }) {
+  const namesSpeakers = useContext(Context)?.namesSpeakers === true;
   return (
     <div className="flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 px-1 py-1" data-testid="chat-run-stop-notice">
-      <Text as="span" variant="caption" tone="muted" role="status">Stopped</Text>
+      <Text as="span" variant="caption" tone="muted" role="status">{stoppedWords(message, namesSpeakers)}</Text>
       <ChatRunStopActions notice={message} />
     </div>
   );

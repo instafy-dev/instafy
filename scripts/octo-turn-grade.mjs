@@ -267,15 +267,17 @@ export function usageOf(jobs) {
   return { reported, ...total, byPhase };
 }
 
-const SEARCH_COMMAND_RE = /^\s*(rg|grep|find|fd|ls|cat\s+\S*SKILL\.md\s*$)\b/;
+// Split ordinary pipelines and command lists, leaving quoted search patterns such as 'map|scene' intact.
+const SHELL_PARTS = /(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^;&|\n'"\\])+/g;
+const LOOKUP_OR_PRINT_RE = /^\s*(?:#|\[{1,2}\s|(?:(?:\/usr)?\/bin\/)?(?:rg|grep|find|fd|ls|cat|sed|head|tail|stat|test|echo|printf)(?:\s|$))/;
 
-/** The skills one shell command used: it runs something from a skill's folder (`.agents/skills/<name>/`). Searching
- *  for a skill's files or reading only its SKILL.md is not using it. Exported for the tests. */
+/** A guide read is not an invocation. A lookup and an invocation can share a shell command. */
 export function skillsOfCommand(command) {
-  const used = new Set();
-  if (SEARCH_COMMAND_RE.test(String(command))) return used;
-  for (const match of String(command).matchAll(/\.agents\/skills\/([\w.-]+)\//g)) used.add(match[1]);
-  return used;
+  return shellActivity(String(command)).skills;
+}
+
+function skillsInPath(text) {
+  return [...redactText(text).matchAll(/\.agents\/skills\/([\w.-]+)\/(?!SKILL\.md\b)[\w.-]/g)].map((match) => match[1]);
 }
 
 // Looking something up live: an HTTP client (curl, wget, HTTPie's `http`), the CLI's browser or fetch commands, or
@@ -297,11 +299,66 @@ export function replySourceLinks(text) {
     .filter((url) => !REPLY_FORBIDDEN_RE.test(url));
 }
 
+// A shell's script can be followed by positional arguments. Use the script, not the last argument.
+// For direct invocations check the actual program and operands without treating literal text as shell.
+function commandActivity(item) {
+  const argv = item.command_argv;
+  if (!Array.isArray(argv) || !argv.length || !argv.every((word) => typeof word === "string")) {
+    return shellActivity(String(item.command ?? ""));
+  }
+  const program = path.basename(argv[0]);
+  const preview = program === "instafy" && argv[1] === "preview";
+  let entry = argv[0];
+  let inline = "";
+  if (/^(?:node|nodejs|python[\d.]*|bash|sh|zsh|dash|ruby|bun|deno)$/.test(program)) {
+    let i = 1;
+    while (argv[i]?.startsWith("-")) {
+      const flag = argv[i++];
+      if (flag === "--") break;
+      if (["bash", "sh", "zsh", "dash"].includes(program) && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(flag)) {
+        return shellActivity(argv[i] ?? "");
+      }
+      if (["-e", "--eval", "-p", "--print", "-c", "-m"].includes(flag)) {
+        inline = argv[i] ?? "";
+        break;
+      }
+    }
+    entry = inline ? "" : argv[i];
+  }
+  return {
+    // Do not copy direct arguments such as request headers into the report.
+    display: program,
+    skills: skillsInPath(entry),
+    research: ["curl", "wget", "http", "https"].includes(program)
+      || (["node", "nodejs", "bun", "deno"].includes(program) && /\bfetch\(/.test(inline))
+      || (program === "instafy" && ["browser", "fetch", "web", "search"].includes(argv[1])),
+    open: preview && argv[2] === "open",
+    check: preview && argv[2] === "check",
+  };
+}
+
+function shellActivity(command) {
+  const skills = new Set();
+  const activity = { display: command, skills, research: false, open: false, check: false };
+  for (const part of command.match(SHELL_PARTS) ?? []) {
+    if (LOOKUP_OR_PRINT_RE.test(part)) continue;
+    for (const skill of skillsInPath(part)) skills.add(skill);
+    activity.research ||= RESEARCH_COMMAND_RE.test(part.trim());
+    activity.open ||= /\binstafy\s+preview\s+open\b/.test(part);
+    activity.check ||= /\binstafy\s+preview\s+check\b/.test(part);
+  }
+  return activity;
+}
+
 /** Commands, skills touched through commands, and research activity from every job's run log. */
 export function runLogOf(jobs) {
   const commands = [];
   let truncated = false;
   let toolCalls = 0;
+  const skillsUsed = new Set();
+  let researchCommands = 0;
+  let previewOpenOk = false;
+  let previewCheckOk = false;
   for (const job of jobs) {
     for (const artifact of artifactsOf(job, "codex/run-log")) {
       if (artifact.metadata?.truncated) truncated = true;
@@ -312,30 +369,30 @@ export function runLogOf(jobs) {
         if (event?.type === "tool.activity" && event.phase === "call") toolCalls += 1;
         const item = event?.item;
         if (event?.type !== "item.completed" || item?.type !== "command_execution") continue;
-        const argv = Array.isArray(item.command_argv) ? item.command_argv : null;
-        const command = String(argv?.at(-1) ?? item.command ?? "");
+        const activity = commandActivity(item);
+        for (const skill of activity.skills) skillsUsed.add(skill);
+        if (activity.research) researchCommands += 1;
+        if (item.exit_code === 0 && activity.open) previewOpenOk = true;
+        if (item.exit_code === 0 && activity.check) previewCheckOk = true;
         commands.push({
           jobId: job.id,
           role: job.agentRole ?? "lead",
-          command: redactText(command).slice(0, 400),
+          command: redactText(activity.display).slice(0, 400),
           exitCode: typeof item.exit_code === "number" ? item.exit_code : null,
           output: redactText(String(item.aggregated_output ?? "")).slice(0, 600),
         });
       }
     }
   }
-  const skillsUsed = new Set();
-  for (const { command } of commands) for (const skill of skillsOfCommand(command)) skillsUsed.add(skill);
-  const ok = (re) => commands.some((c) => re.test(c.command) && c.exitCode === 0);
   return {
     truncated,
     toolCalls,
     commandCount: commands.length,
     failedCommands: commands.filter((c) => c.exitCode !== null && c.exitCode !== 0).length,
-    researchCommands: commands.filter((c) => RESEARCH_COMMAND_RE.test(c.command)).length,
+    researchCommands,
     skillsUsed: [...skillsUsed].sort(),
-    previewOpenOk: ok(/\binstafy\s+preview\s+open\b/),
-    previewCheckOk: ok(/\binstafy\s+preview\s+check\b/),
+    previewOpenOk,
+    previewCheckOk,
     commands,
   };
 }

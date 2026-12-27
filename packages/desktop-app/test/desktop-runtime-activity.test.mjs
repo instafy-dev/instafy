@@ -8,6 +8,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const packageRoot = path.resolve(__dirname, "..");
 const modulePath = path.join(packageRoot, "dist", "desktopRuntimeActivity.js");
 const {
+  DESKTOP_RUNTIME_PROCESS_EXIT_REASON,
   DESKTOP_RUNTIME_SPACE_DELETED_EXIT_CODE,
   DesktopRuntimeHttpError,
   assertDesktopRuntimeResumed,
@@ -18,6 +19,7 @@ const {
   canResumeDesktopRuntimeAfterFailedQuit,
   confirmDesktopRuntimeReplacement,
   createDesktopQuitWaitControl,
+  desktopRuntimeExitedByItself,
   desktopRuntimeExitedForDeletedSpace,
   readDesktopRuntimeActiveJobCount,
   resolveDesktopRuntimeControllerCredentialAction,
@@ -397,6 +399,18 @@ test("only the runtime's space-deleted exit status reads as a deleted space", ()
   ]) {
     assert.equal(desktopRuntimeExitedForDeletedSpace(exit), false, JSON.stringify(exit));
   }
+});
+
+test("a runtime exited by itself only when Desktop asked for no stop of it and its space was not deleted", () => {
+  // A crash, or a kill from outside: Studio may start the space again.
+  assert.equal(desktopRuntimeExitedByItself({ spaceDeleted: false, stopAskedFor: false }), true);
+  // The person's Stop, a replaced runtime or a quit, also when the process took its time to end.
+  assert.equal(desktopRuntimeExitedByItself({ spaceDeleted: false, stopAskedFor: true }), false);
+  // A deleted space is never started again.
+  assert.equal(desktopRuntimeExitedByItself({ spaceDeleted: true, stopAskedFor: false }), false);
+  assert.equal(desktopRuntimeExitedByItself({ spaceDeleted: true, stopAskedFor: true }), false);
+  // The controller's record of such a stop keeps the reason it always had.
+  assert.equal(DESKTOP_RUNTIME_PROCESS_EXIT_REASON, "desktop_runtime_process_exit");
 });
 
 test("a failed quit resumes only before signals and while the runtime root is alive", () => {

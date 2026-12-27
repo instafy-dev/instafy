@@ -16,6 +16,7 @@ import {
   turnEngineReplySignIn,
   viewerConnectionsSnapshot,
   viewerHasSeveralSignIns,
+  viewerListedConnectionLabel,
   viewerSignInLabel,
   viewerSignInsScopeFor,
   viewerSignInsSnapshot,
@@ -89,6 +90,25 @@ describe("the sign-in a turn ran on", () => {
     expect(viewerSignInLabel({ claudeCodeLoginId: LOGIN.id }, signIns)).toBe("Studio Max");
     expect(viewerSignInLabel({ credentialId: SOMEONE_ELSES }, signIns)).toBeNull();
     expect(viewerSignInLabel({ claudeCodeLoginId: SOMEONE_ELSES }, signIns)).toBeNull();
+  });
+
+  it("names a connection to send its owner to only while Your AI still lists it", async () => {
+    // Before a list, nothing is named.
+    expect(viewerListedConnectionLabel({ credentialId: WORK }, viewerSignInsSnapshot())).toBeNull();
+    setViewerConnections("user-1", [
+      connection(WORK, "Work ChatGPT"),
+      connection(PERSONAL, "Personal", { revokedAt: "2026-11-01T00:00:00Z" }),
+    ]);
+    setClaudeCodeLoginsLoaderForTests(async () => ({ success: true, logins: [LOGIN] }));
+    await loadClaudeCodeLogins();
+    const signIns = viewerSignInsSnapshot();
+    expect(viewerListedConnectionLabel({ credentialId: WORK }, signIns)).toBe("Work ChatGPT");
+    // One removed or replaced since still names the turns it ran, but has no row to go to.
+    expect(viewerSignInLabel({ credentialId: PERSONAL }, signIns)).toBe("Personal");
+    expect(viewerListedConnectionLabel({ credentialId: PERSONAL }, signIns)).toBeNull();
+    // An engine's sign-in is not a connection, and someone else's names nothing.
+    expect(viewerListedConnectionLabel({ claudeCodeLoginId: LOGIN.id }, signIns)).toBeNull();
+    expect(viewerListedConnectionLabel({ credentialId: SOMEONE_ELSES }, signIns)).toBeNull();
   });
 
   it("counts connections and every engine's sign-ins together, unknown until the lists say", async () => {

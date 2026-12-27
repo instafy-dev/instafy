@@ -17,29 +17,45 @@ export interface ConversationReplyNotifiedDetail {
   conversationIds: string[];
 }
 
-const openCounts = new Map<string, number>();
+// A registration belongs to one mounted surface. Two panes can show the
+// same chat, and either may close first.
+type Surface = { conversationId: string; invitations: boolean; previewId?: string };
+const visible = new Set<Surface>();
+const opened = new Set<(conversationId: string) => void>();
+const normalize = (id: string) => id.trim().toLowerCase();
 
-function normalize(conversationId: string): string {
-  return conversationId.trim().toLowerCase();
+function register(surface: Surface): () => void {
+  if (surface.conversationId) {
+    visible.add(surface);
+    if (surface.previewId === undefined) opened.forEach(listener => listener(surface.conversationId));
+  }
+  return () => { visible.delete(surface); };
 }
 
-/** Marks a conversation as shown in a visible chat surface until the returned cleanup runs. */
-export function registerOpenConversation(conversationId: string): () => void {
-  const key = normalize(conversationId);
-  if (!key) return () => {};
-  openCounts.set(key, (openCounts.get(key) ?? 0) + 1);
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    const next = (openCounts.get(key) ?? 1) - 1;
-    if (next > 0) openCounts.set(key, next);
-    else openCounts.delete(key);
-  };
+export function onConversationOpened(listener: (conversationId: string) => void): () => void {
+  opened.add(listener);
+  return () => { opened.delete(listener); };
+}
+
+/** A Browser turn shows replies. Only a transcript with group cards shows invitations. */
+export function registerOpenConversation(conversationId: string, invitations = true): () => void {
+  return register({ conversationId: normalize(conversationId), invitations });
 }
 
 export function isConversationOpen(conversationId: string | null | undefined): boolean {
-  return Boolean(conversationId) && openCounts.has(normalize(conversationId!));
+  const id = normalize(conversationId ?? "");
+  return [...visible].some(surface => surface.conversationId === id && surface.previewId === undefined);
+}
+
+/** A preview can show its own invitation while the transcript is hidden. */
+export function registerOpenPreviewSession(conversationId: string, previewId: string): () => void {
+  return register({ conversationId: normalize(conversationId), invitations: true, previewId: normalize(previewId) });
+}
+
+export function isPreviewInvitationVisible(conversationId: string, previewId: string): boolean {
+  const id = normalize(conversationId);
+  return [...visible].some(surface => surface.conversationId === id && surface.invitations &&
+    (surface.previewId === undefined || surface.previewId === normalize(previewId)));
 }
 
 export function announceConversationReplies(conversationIds: Iterable<string>): void {
@@ -53,5 +69,5 @@ export function announceConversationReplies(conversationIds: Iterable<string>): 
 
 /** Test-only reset. */
 export function resetOpenConversationsForTests(): void {
-  openCounts.clear();
+  visible.clear();
 }

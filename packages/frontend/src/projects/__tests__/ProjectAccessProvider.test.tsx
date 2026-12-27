@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   recordProjectOpened: vi.fn(),
   useAuth: vi.fn(),
   listProjects: vi.fn(),
+  listOrganizations: vi.fn(),
   navigate: vi.fn(),
   // Mutable per test: the startup path under test is the one with nothing
   // remembered, so a test can empty the active project and the URL.
@@ -39,6 +40,7 @@ vi.mock("../../lib/supabaseClient", () => ({
 
 vi.mock("../../sdk/instafy", () => ({
   controllerClient: {
+    organizations: { list: mocks.listOrganizations },
     projects: {
       create: mocks.createControllerProject,
       getSummaryResult: mocks.getSummaryResult,
@@ -49,6 +51,7 @@ vi.mock("../../sdk/instafy", () => ({
 
 vi.mock("../ProjectStateProvider", () => ({
   useProjectState: () => ({
+    workspaceScope: mocks.useAuth().user.id,
     projects: {
       ...mocks.otherProjects,
       [PROJECT_ID]: {
@@ -109,10 +112,12 @@ function AccessProbe() {
       data-write={String(access.canWriteProject)}
       data-share={String(access.canShareProject)}
       data-resolved={String(access.projectCapabilitiesResolved)}
+      data-confirmed={String(access.projectAccessConfirmed)}
       data-blocked={String(access.projectAccessBlocked)}
       data-deleted={String(access.projectAccessDeleted)}
       data-initialized={String(access.projectInitialized)}
       data-pending={String(access.projectAccessPending)}
+      data-discovery-error={access.projectDiscoveryError ?? "none"}
       data-provision-failed={String(access.projectProvisionFailed)}
       data-attachments={access.chatAttachments ?? "unknown"}
     />
@@ -175,7 +180,7 @@ describe("ProjectAccessProvider capability refresh", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  it("keeps the shared Octo gate visible until the initial project lookup settles", async () => {
+  it("shows a quiet studio frame and withholds workspace content until access settles", async () => {
     const lookup = deferred<ReturnType<typeof summaryFor>>();
     mocks.getSummaryResult.mockReturnValueOnce(lookup.promise);
     await act(async () => root.render(
@@ -186,9 +191,11 @@ describe("ProjectAccessProvider capability refresh", () => {
     ));
 
     const probe = container.querySelector('[data-testid="access-probe"]');
-    expect(container.querySelector('[data-testid="entry-loading-screen"]')).not.toBeNull();
-    expect(container.querySelector('[data-octo-motion="thinking"]')).not.toBeNull();
-    expect(container.querySelector('[role="status"]')?.textContent).toBe("Getting things ready…");
+    const frame = container.querySelector('[data-testid="studio-entry-frame"]');
+    expect(frame).not.toBeNull();
+    expect(frame?.querySelector('[role="status"]')).toBeNull();
+    expect(container.querySelector('[data-testid="entry-loading-screen"]')).toBeNull();
+    expect(container.textContent).not.toContain("Getting things ready");
     expect(container.textContent).not.toContain("Workspace ready");
     expect(probe?.getAttribute("data-initialized")).toBe("false");
     expect(probe?.getAttribute("data-pending")).toBe("true");
@@ -202,7 +209,7 @@ describe("ProjectAccessProvider capability refresh", () => {
     expect(probe?.getAttribute("data-pending")).toBe("false");
     expect(probe?.getAttribute("data-role")).toBe("viewer");
     expect(probe?.getAttribute("data-write")).toBe("false");
-    expect(container.querySelector('[data-testid="entry-loading-screen"]')).toBeNull();
+    expect(container.querySelector('[data-testid="studio-entry-frame"]')).toBeNull();
     expect(container.textContent).toContain("Workspace ready");
   });
 
@@ -331,6 +338,22 @@ describe("ProjectAccessProvider capability refresh", () => {
     });
   });
 
+  it("keeps a successful legacy space check through an unavailable refresh without granting writes", async () => {
+    mocks.getSummaryResult
+      .mockResolvedValueOnce({ ...summaryFor("viewer"), summary: { projectId: PROJECT_ID, projectName: "Legacy space" } })
+      .mockResolvedValueOnce({ summary: null, notFound: false, forbidden: false, unauthorized: false });
+    await act(async () => root.render(
+      <ProjectAccessProvider><AccessProbe /><ProjectAccessRecoveryBanner /></ProjectAccessProvider>,
+    ));
+    const probe = container.querySelector('[data-testid="access-probe"]');
+    expect(probe?.getAttribute("data-confirmed")).toBe("true");
+    await act(async () => { window.dispatchEvent(new Event(STREAM_RECONNECTED_EVENT)); });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe("Couldn’t check access. Retrying…");
+    expect(probe?.getAttribute("data-confirmed")).toBe("true");
+    expect(probe?.getAttribute("data-resolved")).toBe("false");
+    expect(probe?.getAttribute("data-write")).toBe("false");
+  });
+
   it.each(["unavailable", "rejected"])("recovers from an initial %s lookup without keeping the full-screen loader or granting access", async (failure) => {
     vi.useFakeTimers();
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
@@ -353,6 +376,7 @@ describe("ProjectAccessProvider capability refresh", () => {
     expect(probe?.getAttribute("data-initialized")).toBe("true");
     expect(probe?.getAttribute("data-pending")).toBe("false");
     expect(probe?.getAttribute("data-resolved")).toBe("false");
+    expect(probe?.getAttribute("data-confirmed")).toBe("false");
     expect(probe?.getAttribute("data-write")).toBe("false");
     expect(probe?.getAttribute("data-blocked")).toBe("false");
     expect(container.querySelector('[data-testid="entry-loading-screen"]')).toBeNull();
@@ -364,6 +388,7 @@ describe("ProjectAccessProvider capability refresh", () => {
     expect(mocks.getSummaryResult).toHaveBeenCalledTimes(2);
     expect(probe?.getAttribute("data-role")).toBe("viewer");
     expect(probe?.getAttribute("data-resolved")).toBe("true");
+    expect(probe?.getAttribute("data-confirmed")).toBe("true");
     expect(probe?.getAttribute("data-write")).toBe("false");
     expect(mocks.createControllerProject).not.toHaveBeenCalled();
     expect(mocks.removeProject).not.toHaveBeenCalled();
@@ -853,7 +878,7 @@ describe("ProjectAccessProvider capability refresh", () => {
     await act(async () => root.render(<ProjectAccessProvider><AccessProbe /></ProjectAccessProvider>));
 
     const probe = container.querySelector('[data-testid="access-probe"]');
-    expect(mocks.removeProject).toHaveBeenCalledWith(PROJECT_ID);
+    expect(mocks.removeProject).toHaveBeenCalledWith(PROJECT_ID, { openFallback: false });
     expect(probe?.getAttribute("data-initialized")).toBe("true");
     expect(probe?.getAttribute("data-pending")).toBe("false");
     expect(mocks.listProjects).not.toHaveBeenCalled();
@@ -938,7 +963,8 @@ describe("ProjectAccessProvider startup with nothing remembered", () => {
     expect(mocks.createControllerProject).not.toHaveBeenCalled();
     expect(mocks.createProject).toHaveBeenCalledWith(expect.objectContaining({ projectId: EXISTING_ID }));
     expect(mocks.getSummaryResult).toHaveBeenCalledWith(EXISTING_ID, expect.anything());
-    expect(window.localStorage.getItem("instafy.lastProjectId")).toBe(EXISTING_ID);
+    expect(window.localStorage.getItem("instafy.workspace.user:user-1.lastProjectId")).toBe(EXISTING_ID);
+    expect(window.localStorage.getItem("instafy.lastProjectId")).toBeNull();
     expect(container.querySelector('[data-testid="access-probe"]')?.getAttribute("data-initialized")).toBe("true");
   });
 
@@ -1025,11 +1051,101 @@ describe("ProjectAccessProvider startup with nothing remembered", () => {
     expect(container.querySelector('[data-testid="project-provision-failed"]')).toBeNull();
   });
 
-  it("still mints when the list cannot be read, as before", async () => {
-    mocks.listProjects.mockResolvedValue({ status: "error" });
+  it("explains a slow first space lookup while keeping the composer unavailable", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.listProjects.mockReturnValue(new Promise(() => {}));
+      await act(async () => root.render(
+        <ProjectAccessProvider>
+          <StudioStartupGate><textarea /></StudioStartupGate>
+        </ProjectAccessProvider>,
+      ));
+      expect(container.querySelector("textarea, [role=status]")).toBeNull();
+      await act(async () => vi.advanceTimersByTimeAsync(300));
+      expect(container.querySelector("[role=status]")?.textContent).toBe("Finding your spaces…");
+      expect(container.querySelector("textarea")).toBeNull();
+      expect(mocks.createControllerProject).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries discovery in place and reopens existing work after a failed list", async () => {
+    mocks.listProjects
+      .mockResolvedValueOnce({ status: "error" })
+      .mockResolvedValueOnce({ status: "success", projects: [{ projectId: EXISTING_ID }] });
+    await act(async () => root.render(
+      <ProjectAccessProvider>
+        <AccessProbe />
+        <ProjectAccessRecoveryBanner />
+      </ProjectAccessProvider>,
+    ));
+    await settle();
+
+    const probe = container.querySelector('[data-testid="access-probe"]');
+    expect(probe?.getAttribute("data-initialized")).toBe("true");
+    expect(probe?.getAttribute("data-pending")).toBe("false");
+    expect(probe?.getAttribute("data-write")).toBe("false");
+    expect(probe?.getAttribute("data-discovery-error")).toBe("error");
+    expect(probe?.getAttribute("data-provision-failed")).toBe("false");
+    expect(mocks.createProject).not.toHaveBeenCalled();
+    expect(mocks.listOrganizations).not.toHaveBeenCalled();
+    const retry = container.querySelector<HTMLButtonElement>('[data-testid="project-discovery-failed"] button');
+    expect(retry?.textContent).toBe("Retry");
+    await act(async () => retry!.click());
+    await settle();
+
+    expect(mocks.createControllerProject).not.toHaveBeenCalled();
+    expect(mocks.getSummaryResult).toHaveBeenCalledWith(EXISTING_ID, expect.anything());
+    expect(mocks.createProject).toHaveBeenCalledWith(expect.objectContaining({ projectId: EXISTING_ID }));
+    expect(probe?.getAttribute("data-discovery-error")).toBe("none");
+    expect(container.querySelector('[data-testid="project-discovery-failed"]')).toBeNull();
+  });
+
+  it.each(["timeout", "malformed", "unsupported", "team list failure"])("does not mint on %s", async (failure) => {
+    if (failure === "timeout") mocks.listProjects.mockRejectedValue(new DOMException("Timeout", "TimeoutError"));
+    if (failure === "malformed") {
+      mocks.listProjects.mockResolvedValue({ status: "success", projects: [{ projectId: "malformed" }] });
+    }
+    if (failure === "unsupported" || failure === "team list failure") {
+      mocks.listProjects.mockResolvedValueOnce({ status: "unsupported" }).mockResolvedValue({ status: "error" });
+      mocks.listOrganizations.mockResolvedValue(failure === "unsupported" ? [] : [{ id: "org-1" }]);
+    }
     await act(async () => root.render(<ProjectAccessProvider><AccessProbe /></ProjectAccessProvider>));
     await settle();
 
-    expect(mocks.createControllerProject).toHaveBeenCalledTimes(1);
+    const probe = container.querySelector('[data-testid="access-probe"]');
+    expect(probe?.getAttribute("data-discovery-error")).toBe(failure === "unsupported" ? "unsupported" : "error");
+    expect(mocks.createControllerProject).not.toHaveBeenCalled();
+    expect(mocks.createProject).not.toHaveBeenCalled();
   });
+
+  it("checks access to an existing team space on a controller without account-wide listing", async () => {
+    mocks.listProjects
+      .mockResolvedValueOnce({ status: "unsupported" })
+      .mockResolvedValueOnce({ status: "success", projects: [{ projectId: EXISTING_ID }] });
+    mocks.listOrganizations.mockResolvedValue([{ id: "org-1" }]);
+    await act(async () => root.render(<ProjectAccessProvider><AccessProbe /></ProjectAccessProvider>));
+    await settle();
+
+    expect(mocks.listProjects).toHaveBeenLastCalledWith({ orgId: "org-1", signal: expect.any(AbortSignal) });
+    expect(mocks.getSummaryResult).toHaveBeenCalledWith(EXISTING_ID, expect.anything());
+    expect(mocks.createProject).toHaveBeenCalledWith(expect.objectContaining({ projectId: EXISTING_ID }));
+    expect(mocks.createControllerProject).not.toHaveBeenCalled();
+  });
+
+  it.each(["panel=home", "panel=team", "panel=settings&settingsTab=profile", "panel=settings&settingsTab=org"])(
+    "keeps %s open when a new account's first space becomes ready",
+    async (search) => {
+      mocks.locationSearch = `?${search}`;
+      mocks.listProjects.mockResolvedValue({ status: "success", projects: [] });
+      await act(async () => root.render(<ProjectAccessProvider><AccessProbe /></ProjectAccessProvider>));
+      await settle();
+
+      const params = new URLSearchParams(mocks.navigate.mock.calls[0][0].search);
+      expect(params.get("projectId")).toBe(MINTED_ID);
+      params.delete("projectId");
+      expect(params.toString()).toBe(search);
+    },
+  );
 });

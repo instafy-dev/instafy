@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { MemoryRouter } from "react-router-dom";
+import { StudioEntryFrame } from "../../../src/components/StudioEntryFrame";
+import { WorkspaceHydratingFrame } from "../../../src/screens/studio/components/WorkspaceHydratingFrame";
 import { Globe, Page } from "iconoir-react";
 import { ConversationSurfaceTabs, type ConversationSurface } from "../../../src/workspace/ConversationSurfaceLayout";
 import { browserViewTabDetails } from "../../../src/workspace/browserViewTab";
@@ -28,6 +31,7 @@ const messages = Array.from({ length: 40 }, (_, i) => ({
 function ReturningChat({ controller }: { controller: ChatRunStopController }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const composerOverlayRef = useRef<HTMLDivElement>(null);
+  const [scrollbarInset, setScrollbarInset] = useState(0);
   const draft = useState(query.get("draft") ?? "");
   const history = { activeConversationId: pendingTab.conversationId, hasMoreHistory: false, isHistoryLoading: false };
   const scroll = useChatScrollController({ ...history, messages, pendingTab, historyVisit: null, loadOlderMessages: () => {} });
@@ -39,13 +43,13 @@ function ReturningChat({ controller }: { controller: ChatRunStopController }) {
     voiceHoldActive: false, voiceInputListening: false,
   });
   return <div ref={rootRef} className="relative flex h-dvh flex-col overflow-hidden">
-    <ChatTranscriptViewport ariaLabel="Saved chat" scrollContainerRef={scroll.scrollContainerRef}
+    <ChatTranscriptViewport ariaLabel="Saved chat" scrollContainerRef={scroll.scrollContainerRef} onScrollbarWidthChange={setScrollbarInset}
       scrollPaddingBottom={layout.chatScrollPaddingBottom} onScroll={layout.handleScroll}>
       <div ref={scroll.handleScrollContentRef}>
         {messages.map(message => <div key={message.id} className="h-12" data-chat-scroll-message-id={message.id}>{message.content}</div>)}
       </div>
     </ChatTranscriptViewport>
-    <Composer controller={controller} draftState={draft} readOnly={false} recording={false}
+    <Composer controller={controller} scrollbarInset={scrollbarInset} draftState={draft} readOnly={false} recording={false}
       overlayProps={{ composerOverlayRef, onCompactLayoutChange: layout.syncComposerOverlap }} />
   </div>;
 }
@@ -63,7 +67,14 @@ function MobileComposerReview() {
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [imageLightbox]);
   const controller = useChatRunStop({ conversationId: null, targets: [], canStop: false, viewerUserId: null });
-  if (query.has("reopen")) return reopen ? <ReturningChat controller={controller} /> : <button onClick={() => setReopen(true)}>Open saved chat</button>;
+  if (query.has("reopen")) return reopen ? <ReturningChat controller={controller} /> : (
+    <div className="h-dvh">
+      {query.get("reopen") === "studio"
+        ? <MemoryRouter><StudioEntryFrame /></MemoryRouter>
+        : <WorkspaceHydratingFrame loadingChats />}
+      <button className="fixed top-0" onClick={() => setReopen(true)}>Open saved chat</button>
+    </div>
+  );
   return <main className="relative flex h-dvh min-h-0 flex-col bg-white text-slate-900 dark:bg-[var(--color-studio-dark-panel)] dark:text-slate-100">
     <header className="px-5 py-4 text-sm font-medium">Website research <span className="block text-xs font-normal text-slate-500">Local composer preview</span></header>
     {header ? <ConversationSurfaceTabs presentation="header" chatPanelId="review-chat" activeId={activeId} resourceId="browser"

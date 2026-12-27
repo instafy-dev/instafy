@@ -57,6 +57,7 @@ function extractLexicalText(node: unknown): string {
     return "";
   }
   const typed = node as LexicalSerializedNode;
+  if (typed.type === "linebreak") return "\n";
   if (typeof typed.text === "string") {
     return typed.text;
   }
@@ -75,7 +76,8 @@ function extractPlainTextFromEditorState(parsed: unknown): string {
   const typedRoot = root as LexicalSerializedNode;
   const children = typedRoot.children;
   if (Array.isArray(children)) {
-    return children.map(extractLexicalText).join("\n");
+    // Match Lexical's root text. A paragraph boundary is two line breaks.
+    return children.map(extractLexicalText).join("\n\n");
   }
   return extractLexicalText(root);
 }

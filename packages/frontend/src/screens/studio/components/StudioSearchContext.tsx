@@ -23,8 +23,8 @@ export function StudioSearchContext({ scope, context, onBroaden }: {
   return <span className="studio-search-context" data-testid="studio-search-context" onClick={event => event.stopPropagation()}>
     {scope !== "all" ? <StudioSearchScopeChip className="studio-scope-picker-chip">
       {context.team}
-      <IconButton variant="ghost" tone="muted" size="xs" className="studio-scope-remove" aria-label="Search all orgs" title="Search all orgs" onPress={() => onBroaden("all", true)}><Xmark aria-hidden="true" /></IconButton>
-    </StudioSearchScopeChip> : <Button variant="secondary" size="xs" radius="lg" elevation="none" className="studio-all-scope-picker" aria-label="Choose team or space" onPress={context.onBrowseTeams}>All orgs<NavArrowDown aria-hidden="true" /></Button>}
+      <IconButton variant="ghost" tone="muted" size="xs" className="studio-scope-remove" aria-label="Search all teams" title="Search all teams" onPress={() => onBroaden("all", true)}><Xmark aria-hidden="true" /></IconButton>
+    </StudioSearchScopeChip> : <Button variant="secondary" size="xs" radius="lg" elevation="none" className="studio-all-scope-picker" aria-label="Choose team or space" onPress={context.onBrowseTeams}>All teams<NavArrowDown aria-hidden="true" /></Button>}
     {scope === "space" ? <>
       <Text as="span" variant="caption" tone="subtle" className="studio-search-separator" aria-hidden="true">/</Text>
       <StudioSearchScopeChip className="studio-scope-picker-chip">

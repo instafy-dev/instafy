@@ -51,6 +51,7 @@ describe("StudioSidebarWorkspaceSwitcher team rows", () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     await act(async () => {
       root.unmount();
     });
@@ -188,10 +189,13 @@ describe("StudioSidebarWorkspaceSwitcher team rows", () => {
   });
 
   it("says the space list is still loading instead of letting the known spaces read as all of them", async () => {
+    vi.useFakeTimers();
     const current = { id: "qa", name: "Frontend QA", orgId: "acme", orgName: "Acme Co", state: null, isRemoteOnly: false };
     const loadingStatus = () => container.querySelector('[data-testid="sidebar-project-discovery-loading"]');
     await render(root, { mode: "spaces", currentOrgProject: current, projectsLoading: true });
     expect(container.querySelector('[data-testid="sidebar-project-current-qa"]')).not.toBeNull();
+    expect(loadingStatus()).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(300));
     expect(loadingStatus()?.getAttribute("role")).toBe("status");
     expect(loadingStatus()?.textContent).toBe("Loading spaces…");
 
@@ -275,7 +279,7 @@ describe("StudioSidebarWorkspaceSwitcher team rows", () => {
       await render(root, { ...pending, projectsError: "Couldn't load spaces.", onRetryProjects });
       await paint();
       await paint();
-      expect(samples).toMatchObject([{ operation: "organization_switch", outcome: "error", loadingShown: true }]);
+      expect(samples).toMatchObject([{ operation: "organization_switch", outcome: "error", loadingShown: false }]);
       await act(async () => {
         container.querySelector<HTMLButtonElement>('[data-testid="sidebar-project-discovery-retry"]')?.click();
       });
@@ -287,8 +291,8 @@ describe("StudioSidebarWorkspaceSwitcher team rows", () => {
       await paint();
       await paint();
       expect(samples).toMatchObject([
-        { operation: "organization_switch", outcome: "error", loadingShown: true },
-        { operation: "organization_switch", outcome: "error", loadingShown: true },
+        { operation: "organization_switch", outcome: "error", loadingShown: false },
+        { operation: "organization_switch", outcome: "error", loadingShown: false },
       ]);
     } finally {
       stop();

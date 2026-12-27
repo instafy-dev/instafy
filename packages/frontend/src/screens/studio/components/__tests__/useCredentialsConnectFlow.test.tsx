@@ -12,6 +12,8 @@ const controllerMocks = vi.hoisted(() => ({
   test: vi.fn(),
 }));
 
+const agentMocks = vi.hoisted(() => ({ remove: vi.fn() }));
+
 const deviceAuthMocks = vi.hoisted(() => ({
   begin: vi.fn(),
   cancel: vi.fn(),
@@ -29,6 +31,7 @@ vi.mock("../../../../sdk/instafy", () => ({
   controllerBaseUrl: "http://controller.test",
   runtimeControllerEnabled: true,
   controllerClient: {
+    agents: agentMocks,
     credentials: controllerMocks,
   },
 }));
@@ -206,6 +209,54 @@ describe("useCredentialsConnectFlow API-key verification", () => {
       7000,
     );
     expect(controllerMocks.revoke).toHaveBeenCalledWith("credential-1");
+    // The controller said it made no agent for it, so there is none to remove.
+    expect(agentMocks.remove).not.toHaveBeenCalled();
+  });
+
+  // Each mistyped key used to leave an agent behind, on the default AI.
+  describe("removes the agent made with a connection whose check fails", () => {
+    const connect = () => act(async () => {
+      await captured?.connectModalProps.onConnectApiKey("deepseek");
+    });
+
+    beforeEach(() => {
+      controllerMocks.createCodex.mockResolvedValue({
+        success: true,
+        credentialId: "credential-1",
+        agentId: "agent-1",
+      });
+      agentMocks.remove.mockResolvedValue({ success: true });
+    });
+
+    it.each([
+      ["a refused key", () => controllerMocks.test.mockResolvedValue({ success: true, ok: false })],
+      ["a check that could not run", () => controllerMocks.test.mockResolvedValue({ success: false })],
+      ["a check that broke", () => controllerMocks.test.mockRejectedValue(new Error("offline"))],
+    ])("after %s", async (_case, fail) => {
+      fail();
+      await connect();
+      expect(controllerMocks.revoke).toHaveBeenCalledExactlyOnceWith("credential-1");
+      expect(agentMocks.remove).toHaveBeenCalledExactlyOnceWith("agent-1");
+      expect(showStatus).toHaveBeenLastCalledWith(expect.any(String), "error", expect.any(Number));
+    });
+
+    it("only once the connection itself is gone", async () => {
+      controllerMocks.test.mockResolvedValue({ success: true, ok: false });
+      controllerMocks.revoke.mockResolvedValueOnce({ success: false, error: "offline" });
+      await connect();
+      expect(agentMocks.remove).not.toHaveBeenCalled();
+      const action = showStatus.mock.lastCall?.[3] as { actionLabel: string; onAction: () => void };
+      expect(action.actionLabel).toBe("Remove it");
+      await act(async () => action.onAction());
+      expect(agentMocks.remove).toHaveBeenCalledExactlyOnceWith("agent-1");
+      expect(loadCredentials).toHaveBeenCalledOnce();
+    });
+
+    it("but keeps it when the check passes", async () => {
+      controllerMocks.test.mockResolvedValue({ success: true, ok: true });
+      await connect();
+      expect(agentMocks.remove).not.toHaveBeenCalled();
+    });
   });
 
   it("reports success and advances only after verification passes", async () => {
@@ -266,18 +317,20 @@ describe("useCredentialsConnectFlow replace ordering", () => {
   let root: Root;
   let showStatus: Mock;
   let isDefault: Mock;
+  let loadCredentials: Mock;
+  let notifyAiConfigChanged: Mock;
   let calls: string[];
 
-  async function mount() {
+  async function mount(isCredentialDefault = isDefault as unknown as (id: string) => boolean) {
     await act(async () => {
       root.render(
         <Harness
           options={{
             userPresent: true,
-            loadCredentials: vi.fn().mockResolvedValue(undefined),
-            notifyAiConfigChanged: vi.fn(),
+            loadCredentials,
+            notifyAiConfigChanged,
             showStatus,
-            isCredentialDefault: isDefault as unknown as (id: string) => boolean,
+            isCredentialDefault,
           }}
         />,
       );
@@ -312,9 +365,11 @@ describe("useCredentialsConnectFlow replace ordering", () => {
     });
     controllerMocks.revoke.mockImplementation(async () => {
       calls.push("revoke");
-      return { success: true };
+      return { success: true, replaced: true };
     });
     isDefault = vi.fn().mockReturnValue(false);
+    loadCredentials = vi.fn().mockResolvedValue(undefined);
+    notifyAiConfigChanged = vi.fn();
     showStatus = vi.fn();
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -338,12 +393,31 @@ describe("useCredentialsConnectFlow replace ordering", () => {
     expect(calls).toEqual(["create", "test", "revoke"]);
   });
 
-  it("never lets the replacement default itself into place", async () => {
+  it("never lets the replacement default itself into place, nor make an agent of its own", async () => {
     // The controller auto-defaults a new credential when the user has none,
-    // which would flip a managed-AI user into BYOC behind their back.
+    // which would flip a managed-AI user into BYOC behind their back. And it
+    // takes over the old one's agents, so one more would be left over.
     await replaceWith();
     expect(controllerMocks.createCodex).toHaveBeenCalledWith(
-      expect.objectContaining({ makeDefault: false }),
+      expect.objectContaining({ makeDefault: false, makeAgent: false }),
+    );
+  });
+
+  it("removes the old connection by naming the one that takes its agents over", async () => {
+    await replaceWith();
+    expect(controllerMocks.revoke).toHaveBeenCalledExactlyOnceWith("old-credential", {
+      replacementId: "new-credential",
+    });
+    expect(showStatus).toHaveBeenLastCalledWith("Connection replaced.", "success", 3000);
+  });
+
+  it("says where the agents went when an older controller moved them to the default", async () => {
+    controllerMocks.revoke.mockResolvedValue({ success: true, replaced: false });
+    await replaceWith();
+    expect(showStatus).toHaveBeenLastCalledWith(
+      "Connection replaced. Agents pinned to the old one now use the default. Their backups were cleared.",
+      "warning",
+      6500,
     );
   });
 
@@ -371,32 +445,77 @@ describe("useCredentialsConnectFlow replace ordering", () => {
     expect(calls.indexOf("setDefault")).toBeLessThan(calls.indexOf("revoke"));
   });
 
-  it("keeps the old credential when promotion fails", async () => {
+  const UNREPLACED = 'Connected, but "Old key" could not be replaced yet. Its agents still use it.';
+
+  async function tryAgain() {
+    expect(showStatus).toHaveBeenLastCalledWith(
+      UNREPLACED,
+      "warning",
+      7000,
+      expect.objectContaining({ actionLabel: "Try again" }),
+    );
+    calls = [];
+    loadCredentials.mockClear();
+    notifyAiConfigChanged.mockClear();
+    const action = showStatus.mock.lastCall?.[3] as { onAction: () => void };
+    await act(async () => action.onAction());
+    expect(showStatus).toHaveBeenLastCalledWith("Connection replaced.", "success", 3000);
+    expect(loadCredentials).toHaveBeenCalledExactlyOnceWith({ silent: true });
+    expect(notifyAiConfigChanged).toHaveBeenCalledOnce();
+  }
+
+  it("keeps the old credential when promotion fails, and tries both steps again when asked", async () => {
     isDefault.mockReturnValue(true);
-    controllerMocks.setDefault.mockImplementation(async () => {
-      calls.push("setDefault");
-      return { success: false, error: "nope" };
-    });
+    controllerMocks.setDefault.mockResolvedValueOnce({ success: false, error: "nope" });
     await replaceWith();
     expect(calls).not.toContain("revoke");
-    expect(showStatus).toHaveBeenCalledWith(
-      expect.stringContaining("could not be made the default"),
-      "warning",
-      expect.any(Number),
-    );
+    await tryAgain();
+    expect(calls).toEqual(["setDefault", "revoke"]);
   });
 
-  it("says so when the old credential could not be removed", async () => {
-    controllerMocks.revoke.mockImplementation(async () => {
-      calls.push("revoke");
-      return { success: false, error: "nope" };
-    });
+  it("offers to finish the replacement when the old credential could not be removed", async () => {
+    // Removing it by hand instead would leave its agents on the default.
+    controllerMocks.revoke.mockResolvedValueOnce({ success: false, error: "nope" });
     await replaceWith();
-    expect(showStatus).toHaveBeenCalledWith(
-      expect.stringContaining("could not be removed"),
-      "warning",
-      expect.any(Number),
-    );
+    await tryAgain();
+    expect(calls).toEqual(["revoke"]);
+    expect(controllerMocks.revoke).toHaveBeenLastCalledWith("old-credential", {
+      replacementId: "new-credential",
+    });
+  });
+
+  it("tells the dialog which key it replaces and the name the new one keeps", async () => {
+    const target = { id: "old-credential", label: "Old key", savedLabel: "Old key" };
+    await act(async () => captured?.openConnectModalToReplace(target, "zai"));
+    expect(captured?.connectModalProps.connectModalStep).toBe("zai");
+    expect(captured?.connectModalProps.replacingKey).toEqual({ label: "Old key", savedLabel: "Old key" });
+    expect(captured?.connectModalProps.signInAgainOf).toBeNull();
+    // A name the rules now refuse is not kept, so it is not suggested either.
+    await act(async () => captured?.openConnectModalToReplace({ ...target, savedLabel: "ann@example.com" }, "zai"));
+    expect(captured?.connectModalProps.replacingKey).toEqual({ label: "Old key", savedLabel: null });
+    await act(async () => captured?.openConnectModalAtStep("zai"));
+    expect(captured?.connectModalProps.replacingKey).toBeNull();
+  });
+
+  it("goes back to the connections, not to a chooser that would add one", async () => {
+    await act(async () => {
+      captured?.openConnectModalToReplace({ id: "old-credential", label: "Old key" }, "deepseek");
+    });
+    await act(async () => captured?.connectModalProps.onBack());
+    expect(captured?.connectModalProps.connectModalOpen).toBe(false);
+    expect(captured?.connectModalProps.replacingKey).toBeNull();
+  });
+
+  it("asks for the default again when it tries again, from the list as it is by then", async () => {
+    // The settings page passes a new function with each list it loads. The
+    // first try made the new key the default; since then another took it.
+    isDefault.mockReturnValue(true);
+    controllerMocks.revoke.mockResolvedValueOnce({ success: false, error: "nope" });
+    await replaceWith();
+    expect(calls).toEqual(["create", "test", "setDefault"]);
+    await mount(() => false);
+    await tryAgain();
+    expect(calls).toEqual(["revoke"]);
   });
 
   it("abandons the replace when the reader switches provider", async () => {
@@ -859,7 +978,9 @@ describe("useCredentialsConnectFlow names", () => {
 
   it("names an API-key replacement after the replaced connection unless the person types a name", async () => {
     expect((await replaceDeepseekKey("Team key"))?.label).toBe("Team key");
-    expect(controllerMocks.revoke).toHaveBeenLastCalledWith("old-credential");
+    expect(controllerMocks.revoke).toHaveBeenLastCalledWith("old-credential", {
+      replacementId: "new-credential",
+    });
     expect((await replaceDeepseekKey("Team key", "  Night key "))?.label).toBe("Night key");
     // A connection saved without a name has none to keep.
     expect((await replaceDeepseekKey(null))?.label).toBe("DeepSeek");

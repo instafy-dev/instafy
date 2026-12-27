@@ -44,12 +44,24 @@ export function homeNotificationIsUnread(item: ProductNotification): boolean {
 /**
  * Whether this notification alone lists its row under Unread. A failed run
  * is shown in its chat as the turn's failure block and is read with the chat,
- * but reading a chat marks only its replies read, so its failure stayed unread
- * after the person had read it. The chat's own unread state (its inbox row, an
- * unread reply) lists it instead; a failure only names the row's status.
+ * but an older controller marks only the chat's replies read, so its failure
+ * stayed unread after the person had read it. The chat's own unread state (its
+ * inbox row, an unread reply) lists it instead; a failure only names the row's
+ * status.
  */
 export function homeNotificationMakesUnread(item: ProductNotification): boolean {
   return homeNotificationIsUnread(item) && item.eventName !== "run.failed";
+}
+
+/**
+ * A reply, its row in the feed and its notification are written together, or a
+ * moment apart. What is older than that is about something else.
+ */
+const SAME_UPDATE_MS = 5_000;
+
+/** Whether something from `at` can be what a notification from `notifiedAt` is about, or is newer still. */
+export function isAsNewAsNotification(at: number | null, notifiedAt: number | null): boolean {
+  return (at ?? 0) >= (notifiedAt ?? 0) - SAME_UPDATE_MS;
 }
 
 /** Live activity and unrelated events with the same project URL never merge. */
@@ -103,15 +115,19 @@ export function mergeHomeNotificationEvents(
       if (event.kind === "run_finished" || event.kind === "automation_completed") return "completed";
       return event.kind;
     };
-    const outcomeChanged = latestNotification && outcome(notification) !== outcome(preferred);
+    // A notification says only that there is something new. An older reply's
+    // words and face are not what a teammate wrote since.
+    const outdated = !isAsNewAsNotification(preferred.at, notification.at) ||
+      (latestNotification && outcome(notification) !== outcome(preferred));
     const sameFailure = outcome(notification) === "failed" && outcome(preferred) === "failed";
     const merged: HomeFeedEvent = {
       ...preferred,
       lane,
       kind: latestKind,
       // An old run's failure text is not the description of a later success.
-      // Keep content-rich previews only while they describe the same outcome.
-      preview: outcomeChanged ? notification.preview : preferred.preview,
+      // Keep content-rich previews only while they describe the same update.
+      preview: outdated ? notification.preview : preferred.preview,
+      actor: outdated ? notification.actor : preferred.actor,
       statusLabel: latestNotification
         ? sameFailure ? preferred.statusLabel ?? notification.statusLabel : notification.statusLabel
         : preferred.statusLabel,

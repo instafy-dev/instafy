@@ -24,6 +24,11 @@ const RELEASE_ARTIFACT_ALLOWLIST = String.raw`
 description = "Supabase publishable keys are intentionally browser-visible"
 targetRules = ["generic-api-key"]
 regexes = ['''^sb_publishable_[A-Za-z0-9_-]{20,}$''']
+
+[[allowlists]]
+description = "Property assignments in minified code are not keys"
+targetRules = ["generic-api-key"]
+regexes = ['''^[A-Za-z_]\w{0,2}=[A-Za-z_]\w{0,2}(?:\.[A-Za-z]+)+$''']
 `;
 
 function scannerEnvironment() {

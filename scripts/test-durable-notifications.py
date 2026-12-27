@@ -56,20 +56,7 @@ def main():
             command = [str(PG/'psql'), '-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-h', str(sock), '-p', str(port), '-U', 'postgres', '-d', 'postgres']
             def sql(value):
                 return run(command, input=value)
-            sql("""
-                create role anon; create role authenticated; create role service_role;
-                create schema auth;
-                create table auth.users(
-                  id uuid primary key, email text, instance_id uuid, aud text, role text,
-                  encrypted_password text, email_confirmed_at timestamptz,
-                  last_sign_in_at timestamptz, confirmation_token text, recovery_token text,
-                  email_change_token_new text, email_change text,
-                  raw_app_meta_data jsonb not null default '{}',
-                  raw_user_meta_data jsonb not null default '{}', is_super_admin boolean,
-                  created_at timestamptz, updated_at timestamptz);
-                create function auth.uid() returns uuid language sql stable as
-                  'select nullif(current_setting(''request.jwt.claim.sub'',true),'''')::uuid';
-            """)
+            sql((ROOT/'supabase/tests/plain_postgres_bootstrap.sql').read_text())
             files = sorted((ROOT/'supabase/migrations').glob('*.sql'))
             for migration in files:
                 sql('begin;\n' + migration.read_text() + '\ncommit;')
@@ -79,6 +66,8 @@ def main():
                 sql('create database notification_controller_tests template postgres;')
             sql((ROOT/'supabase/tests/durable_notifications.sql').read_text())
             print('PASS: support lifecycle, transactional rollback, preferences, account isolation, privacy, all producers, quiet runs, monotonic state, revocation')
+            sql((ROOT/'supabase/tests/automation_connections.sql').read_text())
+            print('PASS: automation connection isolation, revocation and no backfill')
             sql((ROOT/'supabase/tests/org_credit_ledger_idempotency.sql').read_text())
             print('PASS: a repeated credit ledger idempotency key adds no row and never moves the balance')
             sql((ROOT/'supabase/tests/reserved_managed_credential_id.sql').read_text())
@@ -89,6 +78,8 @@ def main():
             print('PASS: only the controller writes credential rows; owners still read their own')
             sql((ROOT/'supabase/tests/deleted_space_access.sql').read_text())
             print('PASS: a deleted space is hidden from its owner, members and team; live spaces and the service role still read')
+            sql((ROOT/'supabase/tests/support_automation_route_retirement.sql').read_text())
+            print('PASS: retiring a disabled Support route preserves its history and releases only the reporter')
             sql((ROOT/'supabase/tests/user_deletion.sql').read_text())
             print('PASS: a person who invited others or made invite links can be deleted; the records forget who acted')
             # The cluster has no Storage, so the chat attachments migration took its

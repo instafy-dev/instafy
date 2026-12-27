@@ -6,11 +6,12 @@ import { Checkbox } from "../../../components/Checkbox";
 import { StudioPopover } from "../../../components/aria/StudioPopover";
 import type { AgentMentionMenu } from "./useComposerAgentOptions";
 import type { PartnerPicker } from "./useAutomaticPartner";
+import type { partnerMachineHint } from "./agentMachine";
 import { Select } from "../../../components/Select";
 import { Text } from "../../../components/Text";
 import { guardedReview, type AgentReview } from "../../../conversations/agentReview";
 import { agentSteps } from "../../../conversations/agentHandoff";
-import type { ResolvedPromptAgentSelection } from "../../../conversations/assistantMentions";
+import { routedAgentMentions, type ResolvedPromptAgentSelection } from "../../../conversations/assistantMentions";
 import { DARK_PANEL_SOFT_BG_CLASS } from "../../../theme/darkSurfaces";
 import { splitAgentDraft, type AgentHandoff } from "./agentHandoffDraft";
 import { firstRouteWarning, routeWarning, type AgentRoute } from "./agentRoute";
@@ -19,6 +20,9 @@ type PreviewProps = {
   draft: string;
   menu?: AgentMentionMenu;
   partnerPicker?: PartnerPicker;
+  onOpenConnections?: () => void;
+  machineHint?: ReturnType<typeof partnerMachineHint>;
+  onCheckMachines?: () => void;
   selection: ResolvedPromptAgentSelection;
   routes: ReadonlyMap<string, AgentRoute>;
   handoff: AgentHandoff | null;
@@ -61,11 +65,14 @@ export function savedChangeAction(
   } : null;
 }
 
-function AgentOptions({ menu, recipient, picker, partnerPicker, review, onReviewChange, addReply }: {
+function AgentOptions({ menu, recipient, picker, partnerPicker, setupAction, machineHint, onCheckMachines, review, onReviewChange, addReply }: {
   menu: AgentMentionMenu;
   recipient: AgentRoute;
   picker: ReactNode;
   partnerPicker?: PartnerPicker;
+  setupAction?: ReactNode;
+  machineHint?: PreviewProps["machineHint"];
+  onCheckMachines?: () => void;
   review?: AgentReview;
   onReviewChange: PreviewProps["onReviewChange"];
   addReply?: ReactNode;
@@ -86,7 +93,8 @@ function AgentOptions({ menu, recipient, picker, partnerPicker, review, onReview
           {recipient.provider ?? "Provider unavailable"}{recipient.backup ? " (backup)" : ""}
           {recipient.accountLabel ? ` · ${recipient.accountLabel}` : ""}
         </Text>
-        {partnerPicker && (
+        {setupAction}
+        {partnerPicker && !partnerPicker.setup && (
           <div className="space-y-1">
             <label htmlFor={`${id}-partner`}>Ask for help if useful</label>
             <Select native size="sm" id={`${id}-partner`} aria-describedby={`${id}-partner-note`}
@@ -96,8 +104,22 @@ function AgentOptions({ menu, recipient, picker, partnerPicker, review, onReview
               {partnerPicker.partners.map(agent => <option key={agent.id} value={agent.id}>@{agent.handle}</option>)}
             </Select>
             <Text id={`${id}-partner-note`} variant="caption" tone="muted">
-              Can edit a separate part of this task.
+              The helper can see your full message and edit a separate part of the task.
+              In private chats, it can also check evidence without editing the space.
             </Text>
+            {machineHint && (
+              <>
+                <Text as="p" variant="caption" tone="muted">
+                  For help, sync this space on two private machines in Instafy Desktop. Otherwise @{recipient.handle} works alone.
+                </Text>
+                {machineHint !== "instructions" && onCheckMachines && (
+                  <Button type="button" variant="text" size="xs" tone="accent"
+                    onPress={() => { menu.close(); onCheckMachines(); }}>
+                    {machineHint === "desktop" ? "Set up this computer" : "Check machines"}
+                  </Button>
+                )}
+              </>
+            )}
           </div>
         )}
         {review?.mode === "feedback" ? (
@@ -127,7 +149,7 @@ function AgentOptions({ menu, recipient, picker, partnerPicker, review, onReview
 
 export function AgentRoutePreview({
   selection, routes, draft, menu, partnerPicker, nextDraft, handoff, onDraft, onManage, onWait, disabled, canEdit, busy,
-  reviewDraft, reviewRefusal, onReviewChange,
+  reviewDraft, reviewRefusal, onReviewChange, onOpenConnections, machineHint, onCheckMachines,
 }: PreviewProps) {
   // Only the unsent follow-up is persisted with the chat's draft. Undo is local.
   const [undo, setUndo] = useState<{ first: string; original: string } | null>(null);
@@ -149,10 +171,14 @@ export function AgentRoutePreview({
     draft.trim() && quote && !draft.includes(quote) && !busy;
   const canJoin = nextDraft && canEdit && undo?.first === draft;
   const canRestore = nextDraft && canEdit && !draft.trim();
-  const showRoute = !!target && !!draft.trim();
+  // An attachment is part of the message before any words are.
+  const showRoute = !!target && (!!draft.trim() || active.some((route) => route.issue === "attachments"));
   const selected = menu?.target && routes.get(menu.target.handle);
   const leading = !multi && !!target && draft.match(/^@([a-z0-9_-]+)(?:\s|$)/i)?.[1]?.toLowerCase() === target;
-  const picker = selected?.handle === target && leading && steps.length <= 1 && canEdit && routes.size > 1 ? (
+  // Changing the first of two identical tags would address two people.
+  const canSwitch = selected?.handle === target && leading && canEdit && routes.size > 1 &&
+    routedAgentMentions(draft, explicitMentionedHandles).length === 1;
+  const picker = canSwitch ? (
     <Select native size="sm" tone="ghost" fullWidth={false} className="inline-block max-w-full align-middle"
       selectClassName="field-sizing-content pl-0 font-semibold" aria-label="Change recipient"
       value={target} onChange={(event) => {
@@ -175,9 +201,25 @@ export function AgentRoutePreview({
       Add @{handoff.handle}’s {handoff.shortened ? "excerpt" : "reply"}{handoff.revision && !reviewDraft ? " + saved version" : ""}
     </Button>
   ) : null;
+  const setup = partnerPicker?.setup;
+  const setupAction = selected?.handle === target && menu && setup && (!setup.switchTo || canSwitch) &&
+    onOpenConnections && canEdit && !reviewDraft && !busy ? (
+    <div>
+      <Text as="p" variant="caption" tone="muted">{setup.hint}</Text>
+      <Button type="button" variant="text" size="xs" tone="accent" className="max-w-full" onPress={() => {
+        menu.close();
+        if (setup.switchTo) menu.target?.edit({ recipient: setup.switchTo });
+        else if (setup.edit) onManage(target);
+        else onOpenConnections();
+      }}>
+        <span className="truncate">{setup.switchTo ? `Use @${setup.switchTo}` : setup.edit ? `Edit @${target}` : "Open Your AI"}</span>
+      </Button>
+    </div>
+  ) : null;
   const options = selected && menu ? (
     <AgentOptions menu={menu} recipient={selected} picker={picker} onReviewChange={onReviewChange}
       partnerPicker={selected.handle === target ? partnerPicker : undefined}
+      setupAction={setupAction} machineHint={machineHint} onCheckMachines={onCheckMachines}
       review={selected.handle === target && !multi ? reviewDraft : undefined}
       addReply={selected.handle === target ? addReply : undefined} />
   ) : null;

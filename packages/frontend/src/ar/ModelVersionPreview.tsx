@@ -74,7 +74,7 @@ export default function ModelVersionPreview({ bytes, label, framingRadius, camer
     <div className="min-w-0 space-y-1">
       <div className="relative overflow-hidden rounded-xl bg-slate-100">
         <canvas aria-label={label} aria-description="Drag to orbit. Shift-drag or drag with two fingers to pan. Pinch or scroll to zoom." ref={canvas}
-          className="block h-[26dvh] min-h-44 w-full touch-none cursor-grab active:cursor-grabbing sm:h-[min(42dvh,26rem)]" />
+          className="block h-[26dvh] min-h-44 w-full touch-none cursor-grab active:cursor-grabbing sm:h-[var(--model-preview-height,min(42dvh,26rem))]" />
         {error ? (
           <p className="absolute inset-0 overflow-auto bg-slate-100 p-2 text-sm text-slate-700 sm:p-4" role="alert">{error}</p>
         ) : dimensions ? (

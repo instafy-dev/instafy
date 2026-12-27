@@ -615,7 +615,8 @@ try {
       ok(!/—/.test(none), `${label}: a dash is never drawn as a value: ${none}`);
       const blocked = (await page.locator("#row-blocked").innerText()).replace(/\s+/g, " ");
       ok(/(Price unknown|Unknown) · shop-two\.example blocks automated price checks/.test(blocked), `${label}: a blocked shop says why: ${blocked}`);
-      ok(!/€399/.test(await page.locator("#row-nosrc").innerText()), `${label}: a price without its page is not shown, nor counted`);
+      const remembered = (await page.locator("#row-nosrc").innerText()).replace(/\s+/g, " ");
+      ok(/€399, not checked/.test(remembered), `${label}: a remembered price is labelled and excluded from the limit. ${remembered}`);
       eq(page.errors, [], `${label}: no console errors`);
       if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `compare-limit-${label}.png`), fullPage: true });
       await page.locator('.seg input[value="all"]').check({ force: true });

@@ -1,5 +1,7 @@
 import type { ChatMessage } from "../screens/studio/types";
+import type { RunRecord } from "../types";
 import { isRecord } from "../utils/isRecord";
+import { messageAgentHandle } from "./runFailurePresentation";
 
 export type ConversationGoalStatus =
   | "active"
@@ -310,6 +312,36 @@ export function parseGoalCommand(input: string): GoalCommand | null {
   return { kind: "set", objective: rest };
 }
 
+/**
+ * Whether a goal command starts a turn. Every other one only changes the saved
+ * goal, or reads it, so it needs no agent, AI connection, credits or machine.
+ */
+export function goalCommandStartsTurn(command: GoalCommand): boolean {
+  return command.kind === "set" || command.kind === "edit" || command.kind === "resume";
+}
+
+/**
+ * `/goal resume` and nothing more, as the goal bar's button sends it. It names
+ * no agent, so the goal goes on with its own ({@link latestGoalAgentHandle}).
+ */
+export function isPlainGoalResume(prompt: string): boolean {
+  return /^\/goal\s+resume$/i.test(prompt.trim());
+}
+
+/** Why a goal stopped: what a blocked or canceled one says of itself. Null for any other. */
+function whatStoppedGoal(goal: ConversationGoal): string | null {
+  return goal.status === "blocked" || goal.status === "canceled" ? goal.progressSummary : null;
+}
+
+/**
+ * What is left of a goal's latest word on itself once a person sets it going.
+ * Why it stopped is over then: the turn that sets it going is told instead
+ * ({@link resolveGoalCommandDispatch}).
+ */
+function progressAfterGoingOn(goal: ConversationGoal): string | null {
+  return whatStoppedGoal(goal) ? null : goal.progressSummary;
+}
+
 export function applyGoalCommand(
   currentGoal: ConversationGoal | null,
   command: GoalCommand,
@@ -341,7 +373,11 @@ export function applyGoalCommand(
       const goal = currentGoal
         ? updateConversationGoal(
             currentGoal,
-            { objective: command.objective, status: "active" },
+            {
+              objective: command.objective,
+              status: "active",
+              progressSummary: progressAfterGoingOn(currentGoal),
+            },
             userId,
           )
         : createConversationGoal(command.objective, userId);
@@ -373,7 +409,11 @@ export function applyGoalCommand(
         };
       }
       return {
-        goal: updateConversationGoal(currentGoal, { status: "active" }, userId),
+        goal: updateConversationGoal(
+          currentGoal,
+          { status: "active", progressSummary: progressAfterGoingOn(currentGoal) },
+          userId,
+        ),
         changed: true,
         message: "Goal resumed.",
       };
@@ -494,13 +534,15 @@ function extractMessageRunId(message: ChatMessage): string | null {
   return normalizeString(metadata?.runId ?? metadata?.run_id);
 }
 
-function extractPromptGoalId(message: ChatMessage): string | null {
+type PromptOf = Pick<ChatMessage, "role" | "metadata">;
+
+function extractPromptGoalId(message: PromptOf): string | null {
   const metadata = isRecord(message.metadata) ? message.metadata : null;
   const promptMetadata = resolvePromptMetadataRecord(metadata);
   return extractGoalMetadataId(promptMetadata?.goal) ?? extractGoalMetadataId(metadata?.goal);
 }
 
-function resolveGoalContinuationRecord(message: ChatMessage): Record<string, unknown> | null {
+function resolveGoalContinuationRecord(message: PromptOf): Record<string, unknown> | null {
   if (message.role !== "user") {
     return null;
   }
@@ -515,6 +557,74 @@ function resolveGoalContinuationRecord(message: ChatMessage): Record<string, unk
         : isRecord(promptMetadata?.goal_continuation)
           ? promptMetadata.goal_continuation
           : null;
+}
+
+/**
+ * A goal's next step, which the controller starts by itself: a prompt in the
+ * name of the person whose goal it is, in Instafy's words to the agent. The
+ * chat reads it as one line ({@link automaticGoalStepLine}), never as a
+ * message of theirs. To go on with a goal by hand (`/goal resume`, or the goal
+ * bar's button) is the person's own.
+ */
+export function isAutomaticGoalStep(message: PromptOf): boolean {
+  const continuation = resolveGoalContinuationRecord(message);
+  return continuation !== null && normalizeString(continuation.source) !== "manual_resume";
+}
+
+/** The goal an automatic step goes on with; null for any other message. */
+export function automaticGoalStepGoalId(message: PromptOf): string | null {
+  return isAutomaticGoalStep(message)
+    ? extractGoalMetadataId(resolveGoalContinuationRecord(message)) ?? extractPromptGoalId(message)
+    : null;
+}
+
+/** What the chat says for an automatic step, in place of what the agent was told; null for any other message. */
+export function automaticGoalStepLine(message: PromptOf): string | null {
+  if (!isAutomaticGoalStep(message)) {
+    return null;
+  }
+  const metadata = isRecord(message.metadata) ? message.metadata : null;
+  const goal = [resolvePromptMetadataRecord(metadata)?.goal, metadata?.goal].find(isRecord);
+  const objective = normalizeString(goal?.objective);
+  return objective ? `Continuing the goal: ${objective}` : "Continuing the goal";
+}
+
+/** Whether a prompt's metadata, or its run's, is of a `/goal` command. */
+function isOfGoalCommand(metadata: Record<string, unknown> | null | undefined): boolean {
+  return isRecord(metadata?.command) && metadata.command.type === "goal";
+}
+
+/**
+ * The command (`/goal …`) that starts a goal's turn, as the person sent it,
+ * from the turn's prompt metadata. The turn's own text is Instafy's, to the
+ * agent. Null for any other prompt.
+ */
+export function goalTurnCommandText(promptMetadata: Record<string, unknown> | null | undefined): string | null {
+  return isOfGoalCommand(promptMetadata) ? normalizeString(promptMetadata?.displayContent) : null;
+}
+
+/**
+ * The agent a goal is with: the one its latest own turn ran on, started by a
+ * `/goal` command or as the goal's next step. A direct message carries the
+ * chat's goal too, and tells nothing about it. Read from the runs, because a
+ * turn of many steps pushes its own prompt off the page of messages that a
+ * reload brings back. Null when that turn ran on several agents, or when it
+ * isn't among these runs.
+ */
+export function latestGoalAgentHandle(
+  goal: Pick<ConversationGoal, "id"> | null | undefined,
+  runs: ReadonlyArray<Pick<RunRecord, "promptId" | "createdAt" | "metadata">>,
+): string | null {
+  const startedAt = (run: Pick<RunRecord, "createdAt">) => Date.parse(run.createdAt ?? "") || 0;
+  const turns = runs
+    .filter(({ metadata }) =>
+      goal && extractGoalMetadataId(metadata?.goal) === goal.id &&
+      (isOfGoalCommand(metadata) || resolveGoalContinuationRecord({ role: "user", metadata }) !== null))
+    .sort((left, right) => startedAt(right) - startedAt(left));
+  const handles = new Set(turns
+    .filter((run) => run === turns[0] || (run.promptId !== null && run.promptId === turns[0].promptId))
+    .map(messageAgentHandle));
+  return handles.size === 1 ? [...handles][0] || null : null;
 }
 
 function extractGoalContinuationTurn(message: ChatMessage): number | null {
@@ -736,12 +846,19 @@ function appendGoalExecutionGuidance(lines: string[]): void {
   );
 }
 
-export function buildGoalStartPrompt(args: { goal: ConversationGoal }): string {
+function appendWhatStoppedGoal(lines: string[], stoppedBy: string | null | undefined): void {
+  if (stoppedBy) {
+    lines.push("", `What stopped it before: ${stoppedBy}`);
+  }
+}
+
+export function buildGoalStartPrompt(args: { goal: ConversationGoal; stoppedBy?: string | null }): string {
   const lines = [
     `Start the active goal: ${args.goal.objective}`,
     "",
     "Work toward the goal now.",
   ];
+  appendWhatStoppedGoal(lines, args.stoppedBy);
   appendGoalExecutionGuidance(lines);
   lines.push(
     "",
@@ -756,6 +873,7 @@ export function buildGoalContinuationPrompt(args: {
   maxTurns?: number;
   stagnation?: GoalStagnationAssessment | null;
   messages?: ChatMessage[];
+  stoppedBy?: string | null;
 }): string {
   const maxTurns = args.maxTurns ?? DEFAULT_GOAL_CONTINUATION_MAX_TURNS;
   const lines = [
@@ -763,6 +881,7 @@ export function buildGoalContinuationPrompt(args: {
     "",
     `This is automatic goal continuation turn ${args.turn} of ${maxTurns}.`,
   ];
+  appendWhatStoppedGoal(lines, args.stoppedBy);
   const reviewContext = args.messages
     ? buildGoalReviewContext({ goal: args.goal, messages: args.messages })
     : null;
@@ -957,12 +1076,15 @@ function latestUserMessageBeforeError(
 export function resolveGoalCommandDispatch(args: {
   command: GoalCommand;
   goal: ConversationGoal | null;
+  /** The goal as it was before the command, which says what had stopped it. */
+  previousGoal?: ConversationGoal | null;
   messages?: ChatMessage[];
 }): GoalCommandDispatch | null {
-  const { command, goal } = args;
+  const { command, goal, previousGoal } = args;
+  const stoppedBy = goal && previousGoal?.id === goal.id ? whatStoppedGoal(previousGoal) : null;
   if ((command.kind === "set" || command.kind === "edit") && goal?.status === "active") {
     return {
-      input: buildGoalStartPrompt({ goal }),
+      input: buildGoalStartPrompt({ goal, stoppedBy }),
       continuationTurn: null,
     };
   }
@@ -974,6 +1096,7 @@ export function resolveGoalCommandDispatch(args: {
         goal,
         turn: continuationTurn,
         messages,
+        stoppedBy,
       }),
       continuationTurn,
     };

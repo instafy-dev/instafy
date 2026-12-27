@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, type RefObject } from "react";
+import { isAppForeground, subscribeForeground } from "../../../../mobile/appForeground";
+import { useCallback, useLayoutEffect, useRef, type RefObject } from "react";
 
 /**
  * How long after focus moved into the frame an ask still counts as that click, in a browser without
@@ -27,24 +28,56 @@ export function frameHasUserGesture({ frame, doc, nav, focusEnteredAt, now }: {
   return focusEnteredAt !== null && now - focusEnteredAt < FRAME_GESTURE_MS;
 }
 
-/** {@link frameHasUserGesture} for one pane's frame, as a stable function. */
-export function useFrameGesture(frame: RefObject<HTMLIFrameElement | null>): () => boolean {
+/** WebKit can clear activation between focus entering the frame and delivery
+ * of the resulting postMessage. Bridge just that handoff, for layout only. */
+const NAVIGATION_HANDOFF_MS = 1_000;
+
+export function useFrameGesture(frame: RefObject<HTMLIFrameElement | null>, visible: boolean, documentKey: string) {
   const focusEnteredAt = useRef<number | null>(null);
-  useEffect(() => {
+  const navigationTap = useRef<{ frame: HTMLIFrameElement; at: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!visible) return;
+    let timer: number | undefined;
+    const clear = () => {
+      window.clearTimeout(timer);
+      focusEnteredAt.current = null;
+      navigationTap.current = null;
+    };
     // Focus moving into a frame blurs this window; the frame is the active element right after.
     const onBlur = () => {
-      window.setTimeout(() => {
+      clear();
+      if (!isAppForeground()) return;
+      const target = frame.current;
+      navigationTap.current = target && document.activeElement === target
+        && (navigator as ActivationNavigator).userActivation?.isActive
+        ? { frame: target, at: performance.now() } : null;
+      timer = window.setTimeout(() => {
         if (frame.current && document.activeElement === frame.current) focusEnteredAt.current = Date.now();
       }, 0);
     };
     window.addEventListener("blur", onBlur);
-    return () => window.removeEventListener("blur", onBlur);
-  }, [frame]);
-  return useCallback(() => frameHasUserGesture({
+    window.addEventListener("focus", clear);
+    const unsubscribe = subscribeForeground(clear);
+    return () => {
+      clear();
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", clear);
+      unsubscribe();
+    };
+  }, [frame, visible, documentKey]);
+  const userGesture = useCallback(() => isAppForeground() && frameHasUserGesture({
     frame: frame.current,
     doc: document,
     nav: navigator as ActivationNavigator,
     focusEnteredAt: focusEnteredAt.current,
     now: Date.now(),
   }), [frame]);
+  const navigationGesture = useCallback(() => {
+    const tap = navigationTap.current;
+    navigationTap.current = null;
+    if (!isAppForeground()) return false;
+    return userGesture() || (tap !== null && tap.frame === frame.current && document.activeElement === tap.frame
+      && performance.now() - tap.at < NAVIGATION_HANDOFF_MS);
+  }, [frame, userGesture]);
+  return { userGesture, navigationGesture };
 }

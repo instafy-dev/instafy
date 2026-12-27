@@ -45,7 +45,7 @@ import { wasRunStartedByPromptSentFromThisPage } from "../../../conversations/se
 import type { ChatMessage } from "../types";
 import { BROWSER_BUILD_REQUEST_NOTE_KEY, isUnsentBrowserNoticePrompt, readBrowserHandBackOf } from "./browserHandBack";
 import { extractMessageDetails, getMessageType } from "./chatMessageMetadata";
-import { getControllerConversationNoticeKind } from "./controllerConversationNotice";
+import { getControllerConversationNoticeKind, readChatRunStopNotice } from "./controllerConversationNotice";
 import {
   browserRequestContinuedKeys,
   browserRequestFromMessage,
@@ -190,7 +190,10 @@ export function resolveRoutedBrowserFold(messages: readonly ChatMessage[], turnO
     const jobId = stringField(message, ["jobId", "job_id"]);
     const runId = stringField(message, ["runId", "run_id"]);
     if (jobId && runId && !jobByRunId.has(runId)) jobByRunId.set(runId, jobId);
-    if (runId && endsARunWithoutItsJob(message)) runsEndedWithoutAJob.add(runId);
+    if (endsARunWithoutItsJob(message)) {
+      // A Stop of several turns names each of their runs, and only one as its own.
+      for (const ended of [runId, ...readChatRunStopNotice(message).runIds]) if (ended) runsEndedWithoutAJob.add(ended);
+    }
     if (jobId && isRecord(extractMessageDetails(message.metadata)?.[BROWSER_BUILD_REQUEST_NOTE_KEY])) {
       jobsThatRequestedABuild.add(jobId);
     }

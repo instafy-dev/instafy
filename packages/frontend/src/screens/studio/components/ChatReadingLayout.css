@@ -33,3 +33,20 @@
      width rather than subtracting the composer's padding from it twice. */
   max-width: calc(56rem + 2 * var(--chat-reading-inline-inset));
 }
+
+/* Keep a whole line clear of the action, including while the composer slides.
+   Leave the scrollbar uncovered and keep the bar out of the scroll range. */
+.chat-latest-bar,
+.chat-latest-base {
+  background: var(--studio-working-surface);
+  pointer-events: auto;
+}
+
+.chat-latest-bar {
+  mask-image: linear-gradient(transparent, #000 0.5rem);
+}
+
+@media (forced-colors: active) {
+  .chat-latest-bar,
+  .chat-latest-base { background-color: Canvas; }
+}

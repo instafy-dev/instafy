@@ -231,7 +231,7 @@ describe("shake issue report opening", () => {
     await advance(100);
     expect(container.querySelector('[role="dialog"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="screenshot-count"]')?.textContent).toBe("0");
-    expect(mocks.showStatus).toHaveBeenCalledWith("Screenshot unavailable", "info", 4000);
+    expect(mocks.showStatus).toHaveBeenCalledWith("Screenshot unavailable", "warning", 4000);
   });
 
   it("opens after the capture deadline, ignores a late screenshot, and allows another shake", async () => {
@@ -242,7 +242,7 @@ describe("shake issue report opening", () => {
     await advance(3100);
     expect(container.querySelector('[role="dialog"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="screenshot-count"]')?.textContent).toBe("0");
-    expect(mocks.showStatus).toHaveBeenCalledWith(expect.stringContaining("timed out"), "info", 4000);
+    expect(mocks.showStatus).toHaveBeenCalledWith(expect.stringContaining("timed out"), "warning", 4000);
 
     await closeReport();
     await act(async () => dispatchOpenBugReport({ message: "Manual report" }));

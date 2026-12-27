@@ -17,6 +17,7 @@ import {
   shareNearbyInvite,
 } from "../../../sharing/nearbyInviteShare";
 import type { PreparedEmailInvite } from "../../../sharing/preparedEmailInvite";
+import { statusBehavior } from "../../../status/statusBehavior";
 import { useStatus } from "../../../status/useStatus";
 import type { ComposerInviteRole } from "./ComposerInviteAccessControls";
 import { ComposerInviteProjectAccessSection } from "./ComposerInviteProjectAccessSection";
@@ -359,7 +360,9 @@ export function useComposerAccessInvites({
       if (!inviteUrl && nearbyInviteShareRequiresPreparedUrl()) {
         inviteUrl = await ensureNearbyInviteUrl(shareRole);
         onOpenAccessQr(shareRole);
-        showStatus("Invite ready. Tap Share in the QR screen.", "info", 3000);
+        showStatus("Invite ready. Tap Share in the QR screen.", "info", 3000, {
+          behavior: statusBehavior.informational,
+        });
         return;
       }
       inviteUrl = inviteUrl ?? (await ensureNearbyInviteUrl(shareRole));

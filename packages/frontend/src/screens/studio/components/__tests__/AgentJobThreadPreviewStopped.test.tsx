@@ -215,6 +215,15 @@ describe("a run a person stopped", () => {
     expect(container.textContent).toContain("Stopped");
   });
 
+  // Scrolled up to, or opened from search: neither its run nor its notice is
+  // among the newest ones this page keeps, but the notice is folded into its row.
+  it("reads Stopped for an old turn by the notice its row holds", async () => {
+    const card = threadCard();
+    await act(async () => root.render(<Thread message={{ ...card, metadata: { ...card.metadata, stopNotice: stopNotice() } }} />));
+    expect(container.textContent).not.toContain("Status unavailable");
+    expect(container.textContent).toContain("Stopped");
+  });
+
   // A stopped turn has no reply. With nothing else to show, its body fell back
   // to the newest update that was not a command, a file change's raw
   // "Applied file changes: <paths>".

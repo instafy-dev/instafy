@@ -1,3 +1,4 @@
+import { ConversationMessageContext } from "../../../../workspace/ConversationMessageContext";
 import { ConversationPreviewContext } from "../../../../workspace/ConversationPreviewContext";
 import { ConversationFileContext } from "../../../../workspace/ConversationFileContext";
 // @vitest-environment jsdom
@@ -156,6 +157,25 @@ describe("ChatMessageContent", () => {
       .toEqual(["@custom-agent", "@supplied-agent", "@octo"]);
   });
 
+  it("keeps a connected citation scoped even when a local ID appears to match", async () => {
+    const open = vi.fn(() => false);
+    const target = "e9aac03b-ab7d-4596-89a6-aeac5744b723";
+    const chat = "f72f60cc-91c3-4629-9870-8d0b46618ff1";
+    resolveConversationByController.mockReturnValue({ localId: "wrong-chat" });
+    await act(async () => root.render(
+      <ConversationMessageContext.Provider value={open}>
+        <MessageContent projectId="current" content={`Waiting for [[conversation:${target}/${chat}|Launch review]].`} />
+      </ConversationMessageContext.Provider>,
+    ));
+    const chip = container.querySelector<HTMLButtonElement>('[data-testid="chat-message-inline-reference"]')!;
+    expect(chip.textContent).toBe("Launch review");
+    expect(chip.title).not.toContain(chat);
+    chip.click();
+    expect(open).toHaveBeenCalledWith({ projectId: "current", connectedProjectId: target, conversationControllerId: chat });
+    expect(openConversationTab).not.toHaveBeenCalled();
+    expect(showStatusMock).toHaveBeenCalledOnce();
+  });
+
   it("renders inline conversation, thread, and message references and opens the containing conversation", async () => {
     resolveConversationByController.mockImplementation((controllerId: string) => {
       if (controllerId === "conversation-controller-789") {
@@ -288,7 +308,7 @@ describe("ChatMessageContent", () => {
     const selectedText = "Check the project name.\nThe setup still mentions the old name.\nRun setup again.";
     const content = "> Check the project name.\n> The setup still mentions the old name.\n> Run setup again.\n\nFix just the example.";
     const metadata = { prompt_metadata: { replyContext: {
-      kind: "message_selection", conversationId: "source-chat", messageId: "source-reply", selectedText,
+      kind: "message_selection", conversationId: "source-chat", messageId: "4c65f0ae-1709-418c-81bd-f697a113f456", selectedText,
     } } };
     await act(async () => root.render(<MessageContent content={content} isOwnMessage metadata={metadata} />));
     const toggle = container.querySelector<HTMLButtonElement>('[data-testid="chat-selected-quote-toggle"]')!;
@@ -399,7 +419,7 @@ describe("ChatMessageContent", () => {
             replyContext: {
               kind: "message_selection",
               conversationId: "conversation-controller-123",
-              messageId: "message-456",
+              messageId: "4c65f0ae-1709-418c-81bd-f697a113f456",
               action: "explain_more",
               selectedText: "Selected source text.",
               textStart: 10,
@@ -417,7 +437,7 @@ describe("ChatMessageContent", () => {
     );
     expect(sourceButton).not.toBeNull();
     expect(sourceButton?.getAttribute("data-conversation-id")).toBe("conversation-controller-123");
-    expect(sourceButton?.getAttribute("data-message-id")).toBe("message-456");
+    expect(sourceButton?.getAttribute("data-message-id")).toBe("4c65f0ae-1709-418c-81bd-f697a113f456");
     expect(sourceButton?.getAttribute("aria-label")).toBe("Open quoted source");
 
     sourceButton?.click();
@@ -444,7 +464,7 @@ describe("ChatMessageContent", () => {
               reply_context: {
                 kind: "message_selection",
                 conversation_id: "conversation-controller-456",
-                message_id: "message-789",
+                message_id: "4c65f0ae-1709-418c-81bd-f697a113f789",
                 action: "summarize",
                 selected_text: "Selected source text.",
               },
@@ -459,13 +479,36 @@ describe("ChatMessageContent", () => {
     );
     expect(sourceButton).not.toBeNull();
     expect(sourceButton?.getAttribute("data-conversation-id")).toBe("conversation-controller-456");
-    expect(sourceButton?.getAttribute("data-message-id")).toBe("message-789");
+    expect(sourceButton?.getAttribute("data-message-id")).toBe("4c65f0ae-1709-418c-81bd-f697a113f789");
 
     sourceButton?.click();
 
     expect(requestUrlPush).toHaveBeenCalledTimes(1);
     expect(openConversationTab).toHaveBeenCalledWith("conversation-local-456");
     expect(showStatusMock).not.toHaveBeenCalled();
+  });
+
+  // Quotes from an agent's turn used to name the row the chat draws it as.
+  it("offers no way to a quoted source that no saved message can be found by", async () => {
+    resolveConversationByController.mockImplementation(() => ({ localId: "conversation-local-456" }));
+    await act(async () => {
+      root.render(
+        <MessageContent
+          content={"> Selected source text.\n\nExplain more"}
+          metadata={{
+            replyContext: {
+              kind: "message_selection",
+              conversationId: "conversation-controller-456",
+              messageId: "agent-job-thread:4c65f0ae-1709-418c-81bd-f697a113f789",
+              selectedText: "Selected source text.",
+            },
+          }}
+        />,
+      );
+    });
+
+    expect(container.querySelector("blockquote")).not.toBeNull();
+    expect(container.querySelector('[data-testid="chat-message-quote-source-reference"]')).toBeNull();
   });
 
   it("keeps hand-typed quote blocks decorative when no source metadata exists", async () => {
@@ -952,6 +995,67 @@ describe("ChatMessageContent", () => {
     expect(container.textContent).not.toContain("```");
     expect(container.textContent).toContain("Before");
     expect(container.textContent).toContain("After");
+  });
+
+  it("keeps a possible first marker visible with list spacing only while its line is open", async () => {
+    const renderTail = async (tail: string, props: Partial<React.ComponentProps<typeof MessageContent>> = { isReplyDraft: true }) => {
+      await act(async () => {
+        root.render(<MessageContent {...props} content={`Island birds\n\n${tail}`} />);
+      });
+      return container.querySelector("p:last-child");
+    };
+    for (const marker of ["1", "1.", "1. ", "1)"]) {
+      const paragraph = await renderTail(marker);
+      expect(paragraph?.textContent).toBe(marker.trim());
+      expect(paragraph?.className).toContain("mt-2");
+    }
+    await renderTail("1. Atlantic");
+    expect(container.querySelector("ol li .chat-reply-tail")?.textContent).toBe("Atlantic");
+
+    for (const number of ["1.5", "2026", "1 more", "1.\n", "1\n  "]) {
+      expect((await renderTail(number))?.className).toContain("mt-4");
+    }
+    for (const props of [{ isStoppedReply: true }, { isAssistantReply: true }]) {
+      expect((await renderTail("1.", props))?.className).toContain("mt-4");
+    }
+  });
+
+  it("holds the next numbered marker until its text arrives without flashing a paragraph", async () => {
+    for (const marker of ["2", "2.", "2. "]) {
+      await act(async () => {
+        root.render(<MessageContent isReplyDraft content={`1. Puffin\n\n${marker}`} />);
+      });
+      expect(container.querySelector("p")).toBeNull();
+      expect(container.querySelector("li .chat-reply-tail")?.textContent).toBe("Puffin");
+    }
+    await act(async () => {
+      root.render(<MessageContent isReplyDraft content={"1. Puffin\n\n2. Gannet"} />);
+    });
+    expect(container.querySelectorAll("li")).toHaveLength(2);
+    expect(container.querySelector("li .chat-reply-tail")?.textContent).toBe("Gannet");
+  });
+
+  it("counts outer items through sublists and preserves numbers outside the live marker", async () => {
+    const list = "8) Birds\n   - Puffin\n9) Fish\n";
+    for (const marker of ["1", "10", "10)"]) {
+      await act(async () => {
+        root.render(<MessageContent isReplyDraft content={list + marker} />);
+      });
+      expect(container.querySelector("p")).toBeNull();
+      expect(container.querySelector("ol ul li")?.textContent).toBe("Puffin");
+    }
+    for (const tail of ["11", "10.5", "10\n", "10\n  "]) {
+      await act(async () => {
+        root.render(<MessageContent isReplyDraft content={list + tail} />);
+      });
+      expect(container.querySelector("p")?.textContent).toBe(tail.trim());
+    }
+    for (const props of [{ isStoppedReply: true }, { isAssistantReply: true }]) {
+      await act(async () => {
+        root.render(<MessageContent {...props} content={list + "10)"} />);
+      });
+      expect(container.querySelector("p")?.textContent).toBe("10)");
+    }
   });
 
   it("styles a growing list title before its closing stars arrive", async () => {
@@ -1652,6 +1756,30 @@ describe("ChatMessageContent", () => {
 
     const menu = document.querySelector('[data-testid="chat-message-file-reference-menu"]');
     expect(menu?.getAttribute("aria-label")).toBe("File actions for notes/persistence-check.md:3");
+  });
+
+  it("does not show a delayed hover preview over a file just opened in chat", async () => {
+    vi.useFakeTimers();
+    const open = vi.fn();
+    await act(async () => {
+      root.render(
+        <ConversationFileContext.Provider value={open}>
+          <MessageContent content="Inspect `walk.md`." projectId="project-1" />
+        </ConversationFileContext.Provider>,
+      );
+    });
+    const chip = container.querySelector<HTMLButtonElement>('[data-testid="chat-message-file-reference-inline"]')!;
+    await act(async () => {
+      // A quick click and a WebKit tap both send mouseover just before click.
+      chip.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      chip.click();
+    });
+    await act(async () => { vi.advanceTimersByTime(600); });
+
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ path: "walk.md" }));
+    expect(document.querySelector('[data-testid="chat-message-file-reference-preview"]')).toBeNull();
+    expect(readWorkspaceFile).not.toHaveBeenCalled();
   });
 
   it("previews workspace file references on hover without navigating", async () => {

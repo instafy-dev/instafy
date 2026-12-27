@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { goalTurnCommandText } from "../../../conversations/conversationGoals";
 import { withDefaultInteractiveWorkspaceExpectations } from "../../../conversations/conversationRuntimeExpectations";
 import type { SubmitConversationRuntimeOverride } from "../../../conversations/useConversation";
 import { CONTROLLER_RUNTIME_IDLE_TTL_SECONDS_DEFAULT } from "../../../services/runtimeController/core";
@@ -28,6 +29,7 @@ export type ServerQueuedChatSendItem = QueuedChatSendItem & {
 };
 
 export type EnqueueServerSendQueuePayload = {
+  expectedUserId?: string | null;
   message: string;
   composerMessage?: string;
   editorState?: string | null;
@@ -162,13 +164,14 @@ export function mapServerSendQueueEntryToQueuedItem(
   const restored = readQueuedComposerMetadata(metadata, promptText);
   return {
     id: entry.id,
-    message: restored.composer?.message ?? promptText,
+    message: restored.composer?.message ?? goalTurnCommandText(metadata) ?? promptText,
     editorState: restored.composer?.editorState ?? null,
     createdAt: Number.isFinite(createdAtMs) ? createdAtMs : Date.now(),
     targetAgentHandles: entry.targetAgentHandles,
     browserPageTarget: restored.composer?.browserPageTarget ?? null,
     browserLaunchMode: restored.composer?.browserLaunchMode ?? null,
     metadata: restored.metadata,
+    ...(typeof metadata?.clientMessageId === "string" ? { clientMessageId: metadata.clientMessageId } : {}),
     ...(runtimeOverride ? { runtimeOverride } : {}),
     source: "server",
     status: entry.status,
@@ -228,17 +231,18 @@ export function useChatServerSendQueue({
     };
   }, []);
 
-  const refreshServerSendQueue = useCallback(async () => {
+  /** Whether the controller answered, where there is a queue to ask it for. */
+  const refreshServerSendQueue = useCallback(async (): Promise<boolean> => {
     const conversationId = conversationControllerId;
     if (!runtimeControllerEnabled || !conversationId) {
       if (conversationControllerIdRef.current === conversationId) {
         setServerSendQueueEntries([]);
         setHydratedConversationId(null);
       }
-      return;
+      return true;
     }
     if (conversationControllerIdRef.current !== conversationId) {
-      return;
+      return true;
     }
     const generation = queueGenerationRef.current;
     const epoch = ++refreshEpochRef.current;
@@ -250,6 +254,7 @@ export function useChatServerSendQueue({
       setHydratedConversationId(conversationId);
       setServerSendQueueEntries(entries);
     }
+    return entries !== null;
   }, [conversationControllerId, runtimeControllerEnabled]);
 
   useEffect(() => {
@@ -276,9 +281,13 @@ export function useChatServerSendQueue({
       }
       void refreshServerSendQueue();
     };
+    // Those events are missed while the connection is cut.
+    const handleReconnected = () => void refreshServerSendQueue();
     window.addEventListener(CONVERSATION_SEND_QUEUE_EVENT, handler);
+    window.addEventListener("instafy:controller-stream-reconnected", handleReconnected);
     return () => {
       window.removeEventListener(CONVERSATION_SEND_QUEUE_EVENT, handler);
+      window.removeEventListener("instafy:controller-stream-reconnected", handleReconnected);
     };
   }, [conversationControllerId, refreshServerSendQueue, serverQueueEnabled]);
 
@@ -300,6 +309,7 @@ export function useChatServerSendQueue({
       const clientSendId = createConversationClientSendId();
       try {
         const entry = await enqueueSendQueueEntry({
+          expectedUserId: payload.expectedUserId,
           clientSendId,
           conversationId,
           message,
@@ -409,6 +419,11 @@ export function useChatServerSendQueue({
       const result = await dispatchSendQueueEntryNow({
         conversationId,
         entryId,
+      }).catch(async (error: unknown) => {
+        // The controller finishes a send whose answer is lost. If the entry
+        // stayed listed, the next press would stop the turn that answers it.
+        await refreshServerSendQueue();
+        throw error;
       });
       if (!result) {
         return false;

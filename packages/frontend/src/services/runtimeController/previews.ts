@@ -44,6 +44,9 @@ export type ControllerSitePreview = {
   canStart?: boolean | null;
   /** One line of facts for the card, as `instafy preview open --summary` gave it. Plain text. */
   summary?: string | null;
+  /** A card hint only. The visible frame still has to opt into shared location. */
+  sharedLocation?: boolean;
+  previewGeneration?: string;
   /** The page's own `<meta name="description">`, read when its picture was taken. Plain text. */
   pageDescription?: string | null;
   /** A signed-in member's single-preview read can identify the workspace page for History. */
@@ -74,9 +77,15 @@ export function mapSitePreviewThumbnailEvent(value: unknown): SitePreviewThumbna
 /** A member-only capability address. Keep it in memory only: never store, log or show it. */
 export type SitePreviewViewer = {
   viewerUrl: string;
+  /** Which open this viewer belongs to. Older controllers omit it and cannot host group sessions. */
+  previewGeneration?: string;
   idleTimeoutSeconds: number | null;
   expiresAt: string | null;
 };
+
+export function isPreviewGeneration(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+}
 
 /**
  * What the record alone says about the site. `pending` is a tunnel that is not
@@ -164,13 +173,13 @@ export function mapSitePreviewThumbnail(value: unknown): SitePreviewThumbnail | 
   return { version, width, height, capturedAt: readString(value.capturedAt) };
 }
 
-function previewPath(projectId: string, previewId: string, suffix = "") {
+export function previewPath(projectId: string, previewId: string, suffix = "") {
   return `/projects/${encodeURIComponent(projectId)}/previews/${encodeURIComponent(previewId)}${suffix}`;
 }
 
-type PreviewRequestOptions = { body?: unknown; signal?: AbortSignal; keepalive?: boolean };
+type PreviewRequestOptions = { body?: unknown; signal?: AbortSignal; keepalive?: boolean; beforeSend?: () => void };
 
-async function previewRequest(path: string, method: "GET" | "POST", fallback: string, { body, signal, keepalive }: PreviewRequestOptions = {}): Promise<unknown> {
+export async function previewRequest(path: string, method: "GET" | "POST", fallback: string, { body, signal, keepalive, beforeSend }: PreviewRequestOptions = {}): Promise<unknown> {
   if (!runtimeControllerEnabled) {
     // A Studio with no controller offers no previews: the same answer as a controller with previews switched off.
     throw new ControllerApiError({ status: 503, message: "Runtime controller is not configured.", code: SITE_PREVIEWS_UNAVAILABLE_CODE, details: null });
@@ -181,6 +190,9 @@ async function previewRequest(path: string, method: "GET" | "POST", fallback: st
   }
   const headers: Record<string, string> = { authorization: `Bearer ${context.accessToken}`, accept: "application/json" };
   if (body !== undefined) headers["content-type"] = "application/json";
+  // Resolving the session can refresh credentials. Recheck time-sensitive
+  // data after that wait, immediately before serializing the request.
+  beforeSend?.();
   const response = await fetch(`${context.baseUrl}${path}`, {
     method, headers, signal, body: body === undefined ? undefined : JSON.stringify(body),
     ...(keepalive ? { keepalive: true } : {}),
@@ -230,6 +242,8 @@ export function mapControllerSitePreview(value: unknown): ControllerSitePreview 
     wake: mapSitePreviewWake(value.wake),
     canStart: typeof value.canStart === "boolean" ? value.canStart : null,
     summary: sitePreviewFactsText(value.summary),
+    ...(value.sharedLocation === true && isPreviewGeneration(value.previewGeneration)
+      ? { sharedLocation: true, previewGeneration: value.previewGeneration } : {}),
     pageDescription: sitePreviewFactsText(value.pageDescription),
     ...(typeof value.pageFolder === "string" && PAGE_FOLDER.test(value.pageFolder) ? { pageFolder: value.pageFolder } : {}),
     thumbnail: mapSitePreviewThumbnail(value.thumbnail),
@@ -347,6 +361,7 @@ export async function createSitePreviewViewer(projectId: string, previewId: stri
   }
   return {
     viewerUrl: parsed.toString(),
+    ...(isRecord(value) && isPreviewGeneration(value.previewGeneration) ? { previewGeneration: value.previewGeneration } : {}),
     idleTimeoutSeconds: isRecord(value) ? readNumber(value.idleTimeoutSeconds) : null,
     expiresAt: isRecord(value) ? readString(value.expiresAt) : null,
   };

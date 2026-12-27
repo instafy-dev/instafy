@@ -34,9 +34,11 @@ import { useProjects } from "../../../projects/useProjects";
 import { useAuth } from "../../../providers/AuthProvider";
 import { stopConversationJobs } from "../../../services/runtimeController/conversationStop";
 import { ControllerApiError } from "../../../services/runtimeController/core";
+import { useConversations } from "../../../conversations/ConversationsProvider";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
 import { AutomationIntervalField, INTERVAL_HOURS_ERROR, isWholeHours } from "./AutomationIntervalField";
 import { AutomationRunHistoryProvider, AutomationRunStatus, automationRunHistoryKey } from "./AutomationRunStatus";
+import { AutomationConnections } from "./AutomationConnections";
 import { DeleteAutomationDialog } from "./DeleteAutomationDialog";
 import {
   AUTOMATIONS_QUICK_REFRESH_MS,
@@ -161,7 +163,9 @@ function formatSchedule(automation: ControllerAutomation): string {
     return "Once";
   }
   if (automation.scheduleKind === "weekly") {
-    const dayLabel = automation.byDay.length > 0 ? automation.byDay.map((day) => day.toUpperCase()).join(" ") : "WEEKLY";
+    // The controller keeps the days in the alphabet's order.
+    const days = WEEK_DAYS.filter((day) => automation.byDay.includes(day.code));
+    const dayLabel = days.length > 0 ? days.map((day) => day.code.toUpperCase()).join(" ") : "WEEKLY";
     const hour = typeof automation.byHour === "number" ? automation.byHour : 9;
     const minute = typeof automation.byMinute === "number" ? automation.byMinute : 0;
     const padded = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
@@ -288,6 +292,7 @@ export function AutomationsPanel() {
 function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId: string | null; userId: string | null }) {
   const fieldId = useId();
   const { openConversationTab, requestUrlPush } = useWorkspaceTabs();
+  const { createConversation, resolveConversationByController } = useConversations();
   const { showStatus } = useStatus();
   const queryClient = useQueryClient();
   const queryKey = useMemo(() => ["project-automations", userId, activeProjectId] as const, [userId, activeProjectId]);
@@ -394,10 +399,26 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
   };
 
   const openThread = (automation: ControllerAutomation) => {
-    if (!automation.conversationId) return;
+    const threadId = automation.conversationId;
+    if (!threadId) return;
+    // An automation names its thread by the controller's ID. The page may know
+    // that chat by an ID of its own, as one that a live message brought, or
+    // not yet at all: a new automation's thread comes with the next chat list.
+    const thread = resolveConversationByController(threadId) ?? createConversation({
+      localId: threadId,
+      controllerId: threadId,
+      title: automation.name,
+      visibility: automation.resultVisibility === "team" ? "public" : "private",
+      threadKind: "automation",
+      select: false,
+    });
+    if (thread.lifecycleStatus === "deleted") {
+      showStatus("This thread is in the Trash. Restore it in Chats to open it.", "warning", 5000);
+      return;
+    }
     // Explicit user navigation must supersede the currently routed panel.
     requestUrlPush();
-    openConversationTab(automation.conversationId);
+    openConversationTab(thread.localId, { fallbackConversation: thread });
   };
 
   const persistDraft = async () => {
@@ -557,6 +578,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
     }
   };
 
+  const editing = editorOpen && draft.id ? automations.find(({ id }) => id === draft.id) : null;
   const editorTitle = draft.id ? "Edit automation" : "Create automation";
   const editorBody = (
     <StudioDialogBody scrollable={desktopEditor}>
@@ -735,6 +757,15 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
           isDisabled={saving}
           data-testid="automation-silent-when-nothing-to-report-toggle"
         />
+        {editing?.mode === "prompt" && editing.resultVisibility === "private" &&
+          userId && editing.userId === userId && editing.projectId === activeProjectId ? (
+          <AutomationConnections
+            key={editing.id}
+            automation={editing}
+            disabled={saving}
+            setup={editing.status === "paused" && !draft.enabled}
+          />
+        ) : null}
       </SettingsFormLayout>
     </StudioDialogBody>
   );

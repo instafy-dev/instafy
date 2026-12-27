@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 
-import { act, createRef } from "react";
+import { act, createRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ChatTranscriptViewport } from "../ChatTranscriptViewport";
+import { ChatHistoryPlaceholder, ChatHistorySpacer, ChatTranscriptViewport } from "../ChatTranscriptViewport";
+import { useOpeningSpeakerLayout } from "../chatTranscriptIdentityLayout";
 
 describe("ChatTranscriptViewport", () => {
   let container: HTMLDivElement;
@@ -22,6 +23,115 @@ describe("ChatTranscriptViewport", () => {
     });
     container.remove();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  it("settles a saved solo layout before showing text, without a second wait on refresh", () => {
+    const scrollContainerRef = createRef<HTMLDivElement>();
+    type Layout = "solo" | "participants" | "unresolved";
+    function Chat({ id, layout, live }: { id: string | null; layout: Layout; live: boolean }) {
+      const opening = useOpeningSpeakerLayout(id, layout, !live);
+      return <ChatTranscriptViewport
+        ariaLabel="Conversation"
+        scrollContainerRef={scrollContainerRef}
+        identityLayout={opening ?? "participants"}
+      >
+        {opening ? <p>Saved answer</p> : <ChatHistoryPlaceholder />}
+      </ChatTranscriptViewport>;
+    }
+    const render = (id: string | null, layout: Layout, live = false) =>
+      act(() => root.render(<Chat id={id} layout={layout} live={live} />));
+    const identity = () => container.querySelector("[data-chat-identity-layout]")?.getAttribute("data-chat-identity-layout");
+    vi.useFakeTimers();
+    try {
+      render(null, "unresolved");
+      expect(container.textContent).toBe("Saved answer");
+      render("a", "unresolved");
+      act(() => { vi.advanceTimersByTime(350); });
+      expect(container.textContent).toBe("Opening chat…");
+      render("a", "solo");
+      expect(container.textContent).toBe("Saved answer");
+      expect(identity()).toBe("solo");
+      render("a", "unresolved");
+      expect(container.textContent).toBe("Saved answer");
+      render("b", "participants");
+      expect(container.textContent).toBe("Saved answer");
+      render("c", "unresolved");
+      act(() => { vi.advanceTimersByTime(350); });
+      render("c", "unresolved");
+      act(() => { vi.advanceTimersByTime(150); });
+      expect(container.textContent).toBe("Saved answer");
+      render("c", "solo");
+      expect(identity()).toBe("participants");
+      render("d", "unresolved");
+      render("d", "unresolved", true);
+      expect(container.textContent).toBe("Saved answer");
+      render("d", "solo");
+      expect(identity()).toBe("participants");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("keeps the existing composer and shows progress above readable messages only on a slow fetch", async () => {
+    const scrollContainerRef = createRef<HTMLDivElement>();
+    const render = (initial: boolean, busy = true) => act(async () => root.render(
+      <ChatTranscriptViewport ariaLabel="Conversation" scrollContainerRef={scrollContainerRef}>
+        <ChatHistorySpacer loadingEarlier={!initial && busy} />
+        {initial ? <ChatHistoryPlaceholder /> : <p>Recent answer</p>}
+      </ChatTranscriptViewport>,
+    ));
+    vi.useFakeTimers();
+    try {
+      await render(true);
+      const placeholder = container.querySelector(".studio-chat-placeholder")!;
+      expect(placeholder.getAttribute("aria-hidden")).toBe("true");
+      expect(placeholder.querySelector(".border")).toBeNull();
+      expect(container.textContent).toBe("");
+      await act(async () => vi.advanceTimersByTime(300));
+      expect(container.textContent).toBe("Opening chat…");
+      await render(false);
+      expect(container.textContent).toBe("Recent answer");
+      expect(scrollContainerRef.current?.style.visibility).toBe("");
+      await act(async () => vi.advanceTimersByTime(300));
+      expect(container.querySelector(".chat-history-space [role=status]")?.textContent).toBe("Loading earlier messages…");
+      expect(container.querySelector("p")?.textContent).toBe("Recent answer");
+      await render(false, false);
+      expect(container.textContent).toBe("Recent answer");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("keeps a placeholder visible from the first page through desktop restore and offers Jump to latest", async () => {
+    const scrollContainerRef = createRef<HTMLDivElement>();
+    function Chat({ loading }: { loading: boolean }) {
+      const [restoring, setRestoring] = useState(true);
+      return <ChatTranscriptViewport ariaLabel="Conversation" scrollContainerRef={scrollContainerRef}
+        onSkipPositionRestore={!loading && restoring ? () => setRestoring(false) : undefined}>
+        {loading ? <ChatHistoryPlaceholder /> : <p>Latest message</p>}
+      </ChatTranscriptViewport>;
+    }
+    vi.useFakeTimers();
+    try {
+      await act(async () => root.render(<Chat loading />));
+      const scroller = scrollContainerRef.current!;
+      expect(scroller.querySelector(".studio-chat-placeholder")).not.toBeNull();
+
+      await act(async () => root.render(<Chat loading={false} />));
+      expect(scroller.style.visibility).toBe("hidden");
+      expect(scroller.hasAttribute("inert")).toBe(true);
+      const placeholder = container.querySelector(".studio-chat-placeholder");
+      expect(placeholder?.getAttribute("aria-hidden")).toBe("true");
+      expect(scroller.contains(placeholder)).toBe(false);
+      expect(container.querySelector('[role="status"]')).toBeNull();
+      await act(async () => vi.advanceTimersByTime(300));
+      expect(container.querySelector(".studio-chat-placeholder")).toBe(placeholder);
+      expect(container.querySelector('[role="status"]')?.textContent).toBe("Finding where you left off…");
+      const jump = container.querySelector("button")!;
+      expect(jump.textContent).toContain("Jump to latest");
+      await act(async () => { jump.focus(); jump.click(); });
+      expect(scroller.style.visibility).toBe("");
+      expect(scroller.hasAttribute("inert")).toBe(false);
+      expect(container.querySelector(".studio-chat-placeholder")).toBeNull();
+      expect(container.textContent).toBe("Latest message");
+      expect(document.activeElement).toBe(scroller);
+    } finally { vi.useRealTimers(); }
   });
 
   async function renderViewport(options: { scrollPaddingBottom?: number | null; header?: boolean; onScrollbarWidthChange?: (width: number) => void } = {}) {

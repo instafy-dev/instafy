@@ -21,10 +21,12 @@ import {
   buildClaudeCodeLoginConsentDialog,
   claudeCodeSharedEnv,
   parseClaudeCodeConsentRecord,
+  parseClaudeCodeEarlierRecord,
   parseClaudeCodeLoginId,
   parseClaudeCodeLoginLabel,
   type ClaudeCodeConsentLogin,
   type ClaudeCodeConsentRecord,
+  type ClaudeCodeEarlierRecord,
 } from "./consent";
 import {
   CLAUDE_CODE_DETECT_TIMEOUT_MS,
@@ -81,7 +83,10 @@ export type ClaudeCodeDesktopStatus = Readonly<{
   supported: boolean;
   /** `path` is a program Desktop can use, with login-shell values it can use. */
   found: boolean;
-  /** While the lane is on, the path in use; otherwise what Find or Locate turned up. */
+  /**
+   * While the lane is on, the path in use; otherwise what Find or Locate
+   * turned up or, without that, the program this account used here before.
+   */
   path?: string;
   /** At least one login has this account's consent on this computer, for the current words. */
   consented: boolean;
@@ -258,6 +263,9 @@ export function createClaudeCodeDesktopFeatureModule(
   // What Find or Locate turned up, which Use Claude Code on this computer confirms. Kept
   // in memory per controller and user: a found path is not a consent.
   const candidates = new Map<string, Candidate>();
+  // What each account turned off in this Desktop session, kept the same way: the
+  // program, and each login's folder until a Find reads the login shell again.
+  const turnedOff = new Map<string, ClaudeCodeEarlierRecord>();
 
   const accountKey = (host: DesktopExtensionHostContext): string | null =>
     host.session && host.controllerOrigin
@@ -288,6 +296,19 @@ export function createClaudeCodeDesktopFeatureModule(
   const readRecord = (host: DesktopExtensionHostContext): ClaudeCodeConsentRecord | null => {
     const record = parseClaudeCodeConsentRecord(host.consentStore?.read() ?? null);
     return record && record.osUser === osAccount().username ? record : null;
+  };
+
+  // While the lane is off, what this account confirmed on this computer
+  // before: its stored record, whose logins then all agreed to other words
+  // (4.2), or the one it turned off in this Desktop session. It is no
+  // consent: only the consent dialog turns the lane on.
+  const readEarlierRecord = (host: DesktopExtensionHostContext): ClaudeCodeEarlierRecord | null => {
+    const stored = parseClaudeCodeEarlierRecord(host.consentStore?.read() ?? null);
+    if (stored && stored.osUser === osAccount().username) {
+      return stored;
+    }
+    const key = accountKey(host);
+    return (key && turnedOff.get(key)) || null;
   };
 
   // Every key spelled out, so a record is written in exactly the shape that
@@ -346,6 +367,43 @@ export function createClaudeCodeDesktopFeatureModule(
       fs: files,
     });
     return shellSetting ? { problem: "shell_setting_unusable", shellSetting } : {};
+  };
+
+  // While the lane is off, the program this account used on this computer
+  // before, as long as it passes its checks. It counts as found where Find or
+  // Locate turned up no program, so a person whose `claude` is an alias
+  // needn't locate it again.
+  const usedBefore = (host: DesktopExtensionHostContext): string | null => {
+    const program = readEarlierRecord(host)?.binaryPath;
+    return program && !check(host, program, {}).problem ? program : null;
+  };
+
+  // A program with no find of its own, one the person picked or used here
+  // before, comes with the login shell's PATH and D26 values, as a found one
+  // does. Without a Find in this session, read them now; a shell that fails
+  // leaves them empty, as for Find.
+  const keepAsFound = async (account: Account, binaryPath: string): Promise<Candidate> => {
+    const previous = candidates.get(account.key);
+    const shell =
+      previous ?? (await runClaudeCodeLoginShell(loginShellOptions()).catch(() => null));
+    const found = Object.freeze({
+      binaryPath,
+      pathEntries: shell?.pathEntries ?? Object.freeze([]),
+      env: shell?.env ?? Object.freeze({}),
+      shellAnswered: previous ? previous.shellAnswered : shell !== null,
+    });
+    candidates.set(account.key, found);
+    return found;
+  };
+
+  // Turns the lane off for this account: the record goes, and stays in memory
+  // only to turn the lane on again as it was, through the consent dialog.
+  const turnOff = (host: DesktopExtensionHostContext, account: Account): void => {
+    const record = readRecord(host);
+    if (record) {
+      turnedOff.set(account.key, record);
+    }
+    account.store.remove();
   };
 
   // Why a login's folder would make its turns refuse, by the checks
@@ -501,7 +559,8 @@ export function createClaudeCodeDesktopFeatureModule(
   // While the lane is on, the path in use, and beside it what the last Find
   // or Locate turned up when that is anything else, or new login-shell values
   // the program in use needs; otherwise what Find or Locate turned up, whose
-  // login shell's `CLAUDE_CONFIG_DIR` is checked as the first login's folder.
+  // login shell's `CLAUDE_CONFIG_DIR` is checked as the first login's folder,
+  // or, where they turned up no program, the one this account used here before.
   // So a change the shell rolls back never shows as made, and a find that is
   // not in use never shows as in use.
   const answer = (
@@ -515,14 +574,15 @@ export function createClaudeCodeDesktopFeatureModule(
     const found = shown !== undefined ? shown : key ? candidates.get(key) ?? null : null;
     const record = readRecord(host);
     if (!record) {
-      if (!found) {
+      const binaryPath = found?.binaryPath ?? usedBefore(host);
+      if (!found && !binaryPath) {
         return Object.freeze({ supported: true, found: false, consented: false, logins: NO_LOGINS });
       }
-      const checked = check(host, found.binaryPath, found.env);
+      const checked = check(host, binaryPath, found?.env ?? {});
       return Object.freeze({
         supported: true,
         found: !checked.problem,
-        ...(found.binaryPath ? { path: found.binaryPath } : {}),
+        ...(binaryPath ? { path: binaryPath } : {}),
         consented: false,
         ...checked,
         logins: NO_LOGINS,
@@ -577,6 +637,12 @@ export function createClaudeCodeDesktopFeatureModule(
                 shellAnswered: detection.shellAnswered,
               }),
             );
+            // The person may look again because their login shell names
+            // another folder now: a login they turned off takes that one.
+            const off = turnedOff.get(account.key);
+            if (off) {
+              turnedOff.set(account.key, Object.freeze({ ...off, logins: Object.freeze([]) }));
+            }
             return answer(host);
           },
 
@@ -616,21 +682,7 @@ export function createClaudeCodeDesktopFeatureModule(
               }
               return answer(host);
             }
-            // The picked program comes with the login shell's PATH and D26
-            // values, as a found one does. Without a Find in this session,
-            // read them now; a shell that fails leaves them empty, as for Find.
-            const shell =
-              previous ??
-              (await runClaudeCodeLoginShell(loginShellOptions()).catch(() => null));
-            candidates.set(
-              account.key,
-              Object.freeze({
-                binaryPath: chosen,
-                pathEntries: shell?.pathEntries ?? Object.freeze([]),
-                env: shell?.env ?? Object.freeze({}),
-                shellAnswered: previous ? previous.shellAnswered : shell !== null,
-              }),
-            );
+            await keepAsFound(account, chosen);
             return answer(host);
           },
 
@@ -638,7 +690,8 @@ export function createClaudeCodeDesktopFeatureModule(
            * With no record, `{loginId, label}`: the native consent dialog for
            * the person's first login, in the folder the latest Find or
            * Locate read from the login shell's `CLAUDE_CONFIG_DIR`, or the
-           * usual folder when it set none; on OK, the record with that one
+           * usual folder when it set none; a login set up here before keeps
+           * the folder it had. On OK, the record with that one
            * login. While the lane is on it needs no payload: it confirms
            * another program or new login-shell values for every login, as
            * before logins (4.1), and never adds a login.
@@ -683,22 +736,29 @@ export function createClaudeCodeDesktopFeatureModule(
               return answer(host);
             }
             const login = requireLogin(payload);
-            if (!candidate?.binaryPath) {
+            const binaryPath = candidate?.binaryPath ?? usedBefore(host);
+            if (!binaryPath) {
               throw new Error("Find the claude program on this computer first.");
             }
-            // The login shell's `CLAUDE_CONFIG_DIR` is checked here as the
-            // first login's folder, with the program and the other values.
-            if (check(host, candidate.binaryPath, candidate.env).problem) {
+            const found = candidate?.binaryPath ? candidate : await keepAsFound(account, binaryPath);
+            const env = claudeCodeSharedEnv(found.env);
+            // A login set up here before keeps its folder, while that passes its
+            // checks: the login shell may name another login's.
+            const before = readEarlierRecord(host)?.logins.find((entry) => entry.id === login.id);
+            const keepsFolder =
+              before !== undefined && (before.configDir === null || !folderProblem(host, before.configDir));
+            const configDir = keepsFolder ? before.configDir : found.env.CLAUDE_CONFIG_DIR ?? null;
+            // Otherwise the login shell's `CLAUDE_CONFIG_DIR` is checked here as
+            // the first login's folder, with the program and the other values.
+            if (check(host, binaryPath, keepsFolder ? env : found.env).problem) {
               return answer(host);
             }
-            const configDir = candidate.env.CLAUDE_CONFIG_DIR ?? null;
-            const env = claudeCodeSharedEnv(candidate.env);
             const choice = await host.dialogs.showMessageBox(
               buildClaudeCodeLoginConsentDialog({
                 email,
                 label: login.label,
                 otherAccounts: account.store.hasOtherAccounts(),
-                binaryPath: candidate.binaryPath,
+                binaryPath,
                 configDir,
                 env,
               }),
@@ -715,8 +775,8 @@ export function createClaudeCodeDesktopFeatureModule(
               current
                 ? withLogin(current, consented)
                 : Object.freeze({
-                    binaryPath: candidate.binaryPath,
-                    pathEntries: candidate.pathEntries,
+                    binaryPath,
+                    pathEntries: found.pathEntries,
                     env,
                     osUser: osAccount().username,
                     logins: Object.freeze([consented]),
@@ -802,7 +862,7 @@ export function createClaudeCodeDesktopFeatureModule(
             const record = readRecord(host);
             const remaining = record?.logins.filter((login) => login.id !== id) ?? [];
             if (record && remaining.length === 0) {
-              account.store.remove();
+              turnOff(host, account);
             } else if (record && remaining.length < record.logins.length) {
               writeRecord(account, { ...record, logins: Object.freeze(remaining) });
             }
@@ -810,7 +870,7 @@ export function createClaudeCodeDesktopFeatureModule(
           },
 
           disable(_payload: unknown, host: DesktopExtensionHostContext) {
-            requireAccount(host).store.remove();
+            turnOff(host, requireAccount(host));
             return answer(host);
           },
         }),

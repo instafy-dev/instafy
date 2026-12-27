@@ -103,7 +103,7 @@ export function useChatConversationInviteState({
     async (member: MentionableUser) => {
       const controllerId = activeConversation?.controllerId ?? null;
       if (!controllerId) {
-        showStatus("Start a private chat before inviting teammates here.", "info", 4000);
+        showStatus("Start a private chat before inviting teammates here.", "warning", 4000);
         return;
       }
       const targetUserId = typeof member.userId === "string" ? member.userId.trim() : "";

@@ -124,6 +124,19 @@ function warnings(routes: readonly AgentRoute[], now: number) {
   return routes.filter((route) => route.resetsAt ? route.resetsAt > now : !!route.issue);
 }
 
+function attachmentWarning({ handle, engine, provider }: AgentRoute) {
+  const why = engine && provider ? `runs on ${provider}, which can’t take attachments yet` : "can’t use this attachment here";
+  return `@${handle} ${why}. Remove it or change AI.`;
+}
+
+/** Why a message can't take its attachments to these agents, or null when each of them can take it. */
+export function attachmentRefusal(routes: ReadonlyMap<string, AgentRoute>, handles: readonly string[]): string | null {
+  return handles.flatMap((handle) => {
+    const route = routes.get(handle);
+    return route?.issue === "attachments" ? [attachmentWarning(route)] : [];
+  }).join(" ") || null;
+}
+
 export function firstRouteWarning(routes: readonly AgentRoute[], now: number) {
   const affected = warnings(routes, now);
   return affected.find((route) => route.blocked || !route.backup) ?? affected[0];
@@ -134,7 +147,7 @@ export function routeWarning(routes: readonly AgentRoute[], now: number) {
   if (!affected.length) return null;
   return affected.map((route) => {
     const handle = "@" + route.handle;
-    if (route.issue === "attachments") return `${handle} can’t use this attachment here. Remove it or change AI.`;
+    if (route.issue === "attachments") return attachmentWarning(route);
     if (route.issue === "unavailable") return `${handle}’s AI isn’t enabled. Change AI.`;
     const waiting = route.blocked ?? !route.backup;
     const reason = route.issue === "missing"

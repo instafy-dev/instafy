@@ -15,12 +15,14 @@ import {
   OpenNewWindow,
   PlugTypeC,
   Plus,
+  Ruler,
   Safari,
   Search,
   Send,
   SoundHigh,
   SoundOff,
   Terminal,
+  Upload,
 } from "iconoir-react";
 import { DialogTrigger } from "react-aria-components";
 import { Badge } from "../../../components/Badge";
@@ -31,7 +33,7 @@ import { StudioMenuAction, StudioMenuSeparator, moveStudioMenuActionFocus } from
 import { StudioDialogPopover } from "../../../components/aria/StudioPopover";
 import { useNativeBackButtonAction } from "../../../native/useNativeBackButtonAction";
 import { CHAT_SLASH_COMMANDS } from "../../../conversations/slashCommands";
-import { AVAILABLE_FEATURED_CONNECTORS, type ProductConnector } from "./connectors";
+import { AVAILABLE_FEATURED_CONNECTORS, isConnectorInstalled, type ProductConnector } from "./connectors";
 
 type ComposerActionMenuView = "main" | "commands" | "connect";
 
@@ -103,7 +105,9 @@ export function ComposerActionMenu({
   queueDisabled = false,
   stashDisabled = false,
   onUploadImage,
+  onAddSpaceFile,
   onScanPhotos,
+  onMeasureSpace,
   uploadImageDisabled = false,
   uploadImageUnavailableReason = null,
   onInsertSuggestion,
@@ -151,7 +155,9 @@ export function ComposerActionMenu({
   // (Tab also accepts the inline ghost suggestion from the keyboard). The
   // composer passes each handler only while it applies.
   onUploadImage?: () => void;
+  onAddSpaceFile?: () => void;
   onScanPhotos?: () => void;
+  onMeasureSpace?: () => void;
   uploadImageDisabled?: boolean;
   /** Shown under "Upload image", which is then off, when this server can't store attachments. */
   uploadImageUnavailableReason?: string | null;
@@ -265,8 +271,7 @@ export function ComposerActionMenu({
             />
             {AVAILABLE_FEATURED_CONNECTORS.map((connector) => {
               const Mark = connector.mark;
-              const installed =
-                connector.kind === "skill" && installedSkillNames.has(connector.skillName);
+              const installed = isConnectorInstalled(connector, installedSkillNames);
               return (
                 <ActionRow
                   key={connector.id}
@@ -275,7 +280,7 @@ export function ComposerActionMenu({
                   end={
                     installed ? (
                       <Badge tone="success" size="xs">
-                        Connected
+                        Installed
                       </Badge>
                     ) : undefined
                   }
@@ -334,11 +339,21 @@ export function ComposerActionMenu({
                 testId="composer-action-menu-upload-image"
               />
             ) : null}
+            {!mutationDisabled && onAddSpaceFile && <ActionRow
+              icon={<Upload className="h-4 w-4" aria-hidden="true" />}
+              title="Add file to space"
+              onPress={() => { closeMenu(); onAddSpaceFile(); }}
+              testId="composer-action-menu-add-space-file" />}
             {!mutationDisabled && onScanPhotos && <ActionRow
               icon={<CubeScan className="h-4 w-4" aria-hidden="true" />}
               title="Scan from photos"
               onPress={() => { closeMenu(); onScanPhotos(); }}
               testId="composer-action-menu-scan-photos" />}
+            {!mutationDisabled && onMeasureSpace && <ActionRow
+              icon={<Ruler className="h-4 w-4" aria-hidden="true" />}
+              title="Measure a space"
+              onPress={() => { closeMenu(); onMeasureSpace(); }}
+              testId="composer-action-menu-measure-space" />}
             {!mutationDisabled && onStartVoiceInput ? (
               <ActionRow
                 icon={<Microphone className="h-4 w-4" aria-hidden="true" />}
@@ -367,7 +382,7 @@ export function ComposerActionMenu({
                 testId="composer-action-menu-voice-replies"
               />
             ) : null}
-            {(onExpandDraft || onInsertSuggestion || (!mutationDisabled && (onUploadImage || onScanPhotos || onStartVoiceInput || onToggleVoiceReplies))) &&
+            {(onExpandDraft || onInsertSuggestion || (!mutationDisabled && (onUploadImage || onAddSpaceFile || onScanPhotos || onMeasureSpace || onStartVoiceInput || onToggleVoiceReplies))) &&
             (!mutationDisabled || showInviteAction) ? (
               <StudioMenuSeparator />
             ) : null}

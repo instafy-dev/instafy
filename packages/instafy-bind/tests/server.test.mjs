@@ -313,7 +313,10 @@ test("reads need the viewer token: records, bound.json and written data; handler
     assert.equal((await fetch(`${binder.url}/__bind/client.js`)).status, 200);
     const health = await (await fetch(`${binder.url}/__bind/health`)).json();
     assert.equal(health.viewer, false);
-    assert.equal((await (await fetch(`${binder.url}/__bind/health`, { headers: { "x-bind-token": token } })).json()).viewer, true);
+    assert.equal(health.lastEventId, undefined);
+    const viewer = await (await fetch(`${binder.url}/__bind/health`, { headers: { "x-bind-token": token } })).json();
+    assert.equal(viewer.viewer, true);
+    assert.ok(viewer.lastEventId > 0);
   } finally {
     await binder.close();
     cleanup(dir);

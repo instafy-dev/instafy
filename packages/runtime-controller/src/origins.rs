@@ -3,7 +3,7 @@ use std::str::FromStr;
 
 use anyhow::{anyhow, Context, Result};
 use axum::{
-    body::{to_bytes, Body, Bytes},
+    body::{to_bytes, Body, Bytes, HttpBody},
     extract::{
         ws::{Message as WsMessage, WebSocket, WebSocketUpgrade},
         Path, Query, Request, State,
@@ -39,6 +39,10 @@ use crate::projects::{
     ensure_project_access, ensure_project_scoped_write_access, ensure_project_write_access,
     ensure_scoped_project_match, load_project_record, parse_optional_uuid_param, space_deleted,
     ProjectRecord,
+};
+use crate::proxy_read::{
+    forward, relay, within_idle, ReceivedBody, ORIGIN_PROXY_IDLE_TIMEOUT,
+    ORIGIN_PROXY_MAX_BODY_BYTES,
 };
 use crate::runtime::{
     RUNTIME_TOKEN_DEFAULT_SCOPES, RUNTIME_TOKEN_GIT_MINT_SCOPE,
@@ -3600,7 +3604,6 @@ const ORIGIN_PROXY_WRITE_SCOPES: &[&str] = &["fs.write"];
 const ORIGIN_PROXY_BROWSER_VIEW_SCOPES: &[&str] = &["browser.view"];
 const ORIGIN_PROXY_BROWSER_CONTROL_SCOPES: &[&str] = &["browser.control"];
 const ORIGIN_PROXY_BROWSER_INTERACTIVE_SCOPES: &[&str] = &["browser.view", "browser.control"];
-const ORIGIN_PROXY_MAX_BODY_BYTES: usize = 300 * 1024 * 1024;
 const ORIGIN_PROXY_WEBRTC_BODY_BYTES: usize = 256 * 1024;
 const ORIGIN_PROXY_BROWSER_APPROVAL_BODY_BYTES: usize = 16 * 1024;
 /// `POST browser/host/start` takes `{"version":1}`; origin caps it at 1 KiB.
@@ -4205,20 +4208,6 @@ fn is_exact_browser_page_action(path: &str, action: &str) -> bool {
     )
 }
 
-pub(crate) fn is_hop_by_hop_header(name: &str) -> bool {
-    matches!(
-        name,
-        "connection"
-            | "keep-alive"
-            | "proxy-authenticate"
-            | "proxy-authorization"
-            | "te"
-            | "trailer"
-            | "transfer-encoding"
-            | "upgrade"
-    )
-}
-
 #[instrument(skip_all)]
 async fn proxy_origin_vnc_ws(
     State(state): State<AppState>,
@@ -4604,10 +4593,6 @@ async fn proxy_origin_request(
         method == Method::GET && canonical_path.normalized == "browser/capabilities";
     let is_webrtc_offer =
         method == Method::POST && canonical_path.normalized == "browser/webrtc/offer";
-    let is_browser_approval_decision =
-        method == Method::POST && canonical_path.normalized == "browser/approval/decision";
-    let is_browser_host_start =
-        method == Method::POST && canonical_path.normalized == BROWSER_HOST_START_PATH;
     let request_body_limit =
         origin_proxy_request_body_limit(&method, canonical_path.normalized.as_str());
 
@@ -4658,43 +4643,8 @@ async fn proxy_origin_request(
     let (base, host_override) = resolve_origin_proxy_upstream_endpoint(&origin.endpoint);
     let url = build_origin_proxy_upstream_url(&base, &canonical_path, forwarded_query.as_deref())?;
 
-    let upstream_method = reqwest::Method::from_bytes(method.as_str().as_bytes())
-        .map_err(|_| bad_request("invalid proxy method"))?;
-    let mut builder = state
-        .origin_proxy_client
-        .request(upstream_method, url)
-        .bearer_auth(&token);
-    if let Some(host) = host_override
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
-    {
-        builder = builder.header("host", host);
-    }
-
-    if let Some(value) = headers
-        .get(header::ACCEPT)
-        .and_then(|value| value.to_str().ok())
-    {
-        builder = builder.header("accept", value);
-    }
-    if let Some(value) = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-    {
-        builder = builder.header("content-type", value);
-    }
-    if let Some(value) = headers
-        .get(header::RANGE)
-        .and_then(|value| value.to_str().ok())
-    {
-        builder = builder.header("range", value);
-    }
-    if let Some(value) = headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|value| value.to_str().ok())
-    {
-        builder = builder.header("if-none-match", value);
-    }
+    let client = &state.origin_proxy_client;
+    let mut builder = forward(client, &method, url, host_override, &headers)?.bearer_auth(&token);
     if let Some(value) = forwardable_instafy_client(&headers) {
         builder = builder.header(INSTAFY_CLIENT_HEADER, value);
     }
@@ -4731,95 +4681,42 @@ async fn proxy_origin_request(
         }
     }
 
-    let body = to_bytes(request.into_body(), request_body_limit)
-        .await
-        .map_err(|error| {
-            if is_webrtc_offer {
-                (
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    Json(ApiError::new("WebRTC offer exceeds 256 KiB")),
-                )
-            } else if is_browser_approval_decision {
-                (
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    Json(ApiError::new("browser approval decision exceeds 16 KiB")),
-                )
-            } else if is_browser_host_start {
-                (
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    Json(ApiError::new("browser host start request exceeds 4 KiB")),
-                )
-            } else {
-                internal_error(format!("failed to read origin proxy request body: {error}"))
-            }
-        })?;
+    let mut body = ReceivedBody::receive(request.into_body(), request_body_limit).await?;
 
     // A personal chat retry is still the ordinary, leased git/sync. Only
     // the controller associates the origin's answer with the conversation.
-    let mut body = body;
-    let chat_save = if method == Method::POST && canonical_path.normalized == "git/sync" {
-        chat_save::ChatSave::take_request(&claims, &mut body)
-    } else {
-        None
+    let chat_save = match &mut body {
+        ReceivedBody::Memory(body)
+            if method == Method::POST && canonical_path.normalized == "git/sync" =>
+        {
+            chat_save::ChatSave::take_request(&claims, body)
+        }
+        _ => None,
     };
-    let idle = crate::proxy_read::ORIGIN_PROXY_IDLE_TIMEOUT;
-    let mut upstream = crate::proxy_read::send_within_idle(builder.body(body), idle)
+    let sent = body.attach_to(builder).send();
+    let upstream = within_idle(ORIGIN_PROXY_IDLE_TIMEOUT, sent)
         .await
         .map_err(|error| bad_gateway(format!("origin proxy request failed: {error}")))?;
+    let mut response = relay(upstream, ORIGIN_PROXY_IDLE_TIMEOUT).await?;
 
-    let status = upstream.status();
-    let headers = upstream.headers().clone();
-    let bytes = if is_webrtc_offer {
-        let mut bounded = Vec::new();
-        while let Some(chunk) = crate::proxy_read::next_chunk_within_idle(&mut upstream, idle)
+    // The one answer that is read here, and not only passed on. One too long to be held
+    // goes on as it is: it lists what was left out, and such a save gets no receipt.
+    let held = response.body().size_hint().exact().is_some();
+    if let Some(chat_save) = chat_save.filter(|_| held && response.status().is_success()) {
+        let body = std::mem::take(response.body_mut());
+        let mut bytes = to_bytes(body, usize::MAX)
             .await
-            .map_err(|error| {
-                bad_gateway(format!(
-                    "failed to read origin proxy response body: {error}"
-                ))
-            })?
-        {
-            if bounded.len().saturating_add(chunk.len()) > ORIGIN_PROXY_WEBRTC_BODY_BYTES {
-                return Err(bad_gateway("WebRTC answer exceeds 256 KiB"));
-            }
-            bounded.extend_from_slice(&chunk);
-        }
-        Bytes::from(bounded)
-    } else {
-        crate::proxy_read::read_body_within_idle(upstream, idle)
-            .await
-            .map_err(|error| {
-                bad_gateway(format!(
-                    "failed to read origin proxy response body: {error}"
-                ))
-            })?
-    };
-
-    // A failed receipt must not hide a successful save, or cause a retry of it.
-    let mut headers = headers;
-    let mut bytes = bytes;
-    if let Some(chat_save) = chat_save.filter(|_| status.is_success()) {
+            .map_err(|error| internal_error(error.to_string()))?;
+        // A failed receipt must not hide a successful save, or cause a retry of it.
         if let Ok(mut report @ JsonValue::Object(_)) = serde_json::from_slice(&bytes) {
             let recorded = chat_save.record(&state, &report).await;
             report["chatSaveRecorded"] = JsonValue::Bool(recorded);
-            headers.remove("content-length");
+            response.headers_mut().remove(header::CONTENT_LENGTH);
             bytes = Bytes::from(report.to_string());
         }
+        *response.body_mut() = Body::from(bytes);
     }
-    let status = StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    let mut response = Response::builder().status(status);
-    for (name, value) in headers.iter() {
-        if is_hop_by_hop_header(name.as_str()) {
-            continue;
-        }
-        if let Ok(value) = value.to_str() {
-            response = response.header(name.as_str(), value);
-        }
-    }
-
-    response
-        .body(Body::from(bytes))
-        .map_err(|error| internal_error(format!("failed to build origin proxy response: {error}")))
+    Ok(response)
 }
 
 pub(crate) fn router() -> Router<AppState> {
@@ -8869,7 +8766,12 @@ async fn load_runtime_signing_keys(pool: &PgPool) -> anyhow::Result<Vec<(String,
     Ok(Vec::new())
 }
 
-async fn ensure_runtime_signing_keys_table(client: &impl GenericClient) -> anyhow::Result<()> {
+/// The migration 20261225153200 makes the table. For one release a controller
+/// that starts before it ran still makes it itself.
+pub(crate) async fn ensure_runtime_signing_keys_table(
+    client: &impl GenericClient,
+) -> anyhow::Result<()> {
+    warn!("runtime_signing_keys is not migrated yet (20261225153200): making it");
     client
         .batch_execute(
             "

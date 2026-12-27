@@ -3,8 +3,10 @@ import { Capacitor } from "@capacitor/core";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
+export type ChatTextSize = "14" | "16";
 
 const THEME_STORAGE_KEY = "instafy.themeMode";
+const CHAT_TEXT_SIZE_KEY = "instafy.chatTextSize";
 const NATIVE_STATUS_BAR_BACKGROUND = {
   light: "#ffffff",
   dark: "#181818",
@@ -31,9 +33,19 @@ interface ThemeContextValue {
   themeMode: ThemeMode;
   resolvedTheme: ResolvedTheme;
   setThemeMode: (mode: ThemeMode) => void;
+  chatTextSize: ChatTextSize;
+  setChatTextSize: (size: ChatTextSize) => void;
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
+
+function readChatTextSize(): ChatTextSize {
+  try {
+    return window.localStorage.getItem(CHAT_TEXT_SIZE_KEY) === "16" ? "16" : "14";
+  } catch {
+    return "14";
+  }
+}
 
 function readStoredThemeMode(): ThemeMode {
   try {
@@ -115,12 +127,23 @@ function applyResolvedTheme(theme: ResolvedTheme) {
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [themeMode, setThemeModeState] = useState<ThemeMode>(() => readStoredThemeMode());
+  const [chatTextSize, setChatTextSizeState] = useState(readChatTextSize);
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() => resolveTheme(themeMode));
   const resolvedThemeRef = useRef(resolvedTheme);
   resolvedThemeRef.current = resolvedTheme;
 
   const setThemeMode = useCallback((mode: ThemeMode) => {
     setThemeModeState(mode);
+  }, []);
+
+  const setChatTextSize = useCallback((size: ChatTextSize) => {
+    setChatTextSizeState(size);
+    try {
+      if (size === "14") window.localStorage.removeItem(CHAT_TEXT_SIZE_KEY);
+      else window.localStorage.setItem(CHAT_TEXT_SIZE_KEY, size);
+    } catch {
+      // The preference still applies for this session when storage is unavailable.
+    }
   }, []);
 
   useEffect(() => {
@@ -208,11 +231,18 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       themeMode,
       resolvedTheme,
       setThemeMode,
+      chatTextSize,
+      setChatTextSize,
     }),
-    [resolvedTheme, setThemeMode, themeMode],
+    [resolvedTheme, setThemeMode, themeMode, chatTextSize, setChatTextSize],
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
+}
+
+// Standalone message previews also render outside the app's ThemeProvider.
+export function useChatTextSize(): ChatTextSize {
+  return useContext(ThemeContext)?.chatTextSize ?? "14";
 }
 
 export function useTheme(): ThemeContextValue {

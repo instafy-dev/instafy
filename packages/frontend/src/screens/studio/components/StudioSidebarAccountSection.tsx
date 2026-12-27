@@ -1,4 +1,5 @@
-import { ChatBubble, Download, LogOut, Refresh, SmartphoneDevice, User, Xmark } from "iconoir-react";
+import { ChatBubble, Download, LogOut, Plus, Refresh, SmartphoneDevice, User, Xmark } from "iconoir-react";
+import type { StudioAccount } from "../../../auth/session";
 import { DialogTrigger } from "react-aria-components";
 import { useId, type MouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { Button, IconButton } from "../../../components/Button";
@@ -37,6 +38,10 @@ type StudioSidebarAccountSectionProps = {
   clearUpdateLongPress: () => void;
   onOpenProfileSettings?: () => void;
   onOpenSupport?: () => void;
+  accountSwitcher?: {
+    others: StudioAccount[];
+    onSelect: (account?: StudioAccount) => void;
+  };
   onSignOut?: () => void;
   updateDialogOpen: boolean;
   onUpdateDialogOpenChange: (open: boolean) => void;
@@ -100,6 +105,7 @@ export function StudioSidebarAccountSection({
   clearUpdateLongPress,
   onOpenProfileSettings,
   onOpenSupport,
+  accountSwitcher,
   onSignOut,
   updateDialogOpen,
   onUpdateDialogOpenChange,
@@ -189,6 +195,17 @@ export function StudioSidebarAccountSection({
           aria-label="Account menu"
           onAction={(key) => {
             const action = String(key);
+            if (accountSwitcher && action === "profile:add-account") {
+              onProfileMenuOpenChange(false);
+              accountSwitcher.onSelect();
+              return;
+            }
+            if (accountSwitcher && action.startsWith("profile:switch:")) {
+              const account = accountSwitcher.others.find(entry => action === `profile:switch:${entry.slot}`);
+              onProfileMenuOpenChange(false);
+              if (account) accountSwitcher.onSelect(account);
+              return;
+            }
             if (action === "profile:settings") {
               onProfileMenuOpenChange(false);
               onOpenProfileSettings?.();
@@ -206,6 +223,17 @@ export function StudioSidebarAccountSection({
           }}
           className={sheet ? "space-y-1 [&>[role=menuitem]]:min-h-12" : "space-y-1"}
         >
+          {accountSwitcher?.others.map(({ slot, email }) => (
+            <StudioMenuItem key={slot} id={`profile:switch:${slot}`} textValue={email}
+              aria-label={`Switch to ${email}`} data-testid="profile-switch-account">
+              <MenuItemContent start={<User aria-hidden="true" />}><span title={email}>{email}</span></MenuItemContent>
+            </StudioMenuItem>
+          ))}
+          {accountSwitcher ? (
+            <StudioMenuItem id="profile:add-account" data-testid="profile-add-account">
+              <MenuItemContent start={<Plus aria-hidden="true" />}>Add account</MenuItemContent>
+            </StudioMenuItem>
+          ) : null}
           {onOpenProfileSettings ? (
             <StudioMenuItem id="profile:settings" data-testid="profile-settings-button">
               <MenuItemContent start={<User aria-hidden="true" />}>
@@ -356,7 +384,7 @@ export function StudioSidebarAccountSection({
             {menuContent}
           </StudioDialogModal>
         ) : (
-          <StudioDialogPopover placement="top start" offset={10} className="w-72 max-w-[calc(100vw-1rem)] p-3 text-sm">
+          <StudioDialogPopover placement="top start" offset={10} className="max-h-[90dvh] w-72 max-w-[calc(100vw-1rem)] overflow-y-auto p-3 text-sm">
             {menuContent}
           </StudioDialogPopover>
         )}

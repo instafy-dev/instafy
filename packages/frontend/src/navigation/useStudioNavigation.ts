@@ -40,7 +40,10 @@ export function useStudioNavigation(beforeNavigation?: (action: () => void) => v
       // Do not carry an overlay or the previous visit's scroll key into a new destination.
       void navigate({ pathname: "/studio", search }, {
         replace: options?.replace,
-        state: options?.searchOriginToken ? { instafySearchOriginToken: options.searchOriginToken } : null,
+        // Toggling a drawer keeps the current transcript in view, even on a fresh history entry.
+        state: options?.searchOriginToken
+          ? { instafySearchOriginToken: options.searchOriginToken }
+          : destination.kind === "drawer" ? { instafyResumeChat: true } : null,
       });
     });
   }, [navigate, runNavigation, visitKey]);

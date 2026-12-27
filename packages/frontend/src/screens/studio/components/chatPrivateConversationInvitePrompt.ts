@@ -17,6 +17,7 @@ type ResolvePrivateConversationInvitePromptOptions = {
   }) => Promise<ControllerConversationParticipant[] | null>;
   message: string;
   expectedLaneIdle: boolean;
+  clientMessageId?: string;
 };
 
 export async function resolvePrivateConversationInvitePrompt({
@@ -30,6 +31,7 @@ export async function resolvePrivateConversationInvitePrompt({
   listConversationParticipants,
   message,
   expectedLaneIdle,
+  clientMessageId,
 }: ResolvePrivateConversationInvitePromptOptions): Promise<PendingConversationInvitePrompt | null> {
   if (!isPrivateConversation || !controllerId) {
     return null;
@@ -64,5 +66,6 @@ export async function resolvePrivateConversationInvitePrompt({
     browserPageTarget,
     browserLaunchMode,
     expectedLaneIdle,
+    clientMessageId,
   };
 }

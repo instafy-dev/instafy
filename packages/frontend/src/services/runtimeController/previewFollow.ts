@@ -20,9 +20,7 @@ export type FollowPresence = {
   presentationId: string;
   presenter: FollowPerson;
   state: "live" | "away";
-  /** How many follow; `followerList` when the relay named them. */
   followers: number;
-  followerList?: FollowPerson[];
 };
 
 const readString = (value: unknown) => typeof value === "string" && value.trim() ? value.trim() : null;
@@ -49,13 +47,11 @@ export function mapFollowPresence(value: unknown, followersValue?: unknown): Fol
   if (!presentationId || !presenter) return null;
   const rawState = readString(value.state)?.toLowerCase();
   if (rawState === "ended") return null;
-  const list = Array.isArray(followersValue) ? followersValue.map(mapFollowPerson).filter((person): person is FollowPerson => Boolean(person)) : null;
-  const count = readNumber(followersValue) ?? readNumber(value.followers) ?? list?.length ?? 0;
+  const count = readNumber(followersValue) ?? readNumber(value.followers) ?? 0;
   return {
     presentationId, presenter,
     state: rawState === "away" ? "away" : "live",
     followers: Math.max(0, Math.round(count)),
-    ...(list ? { followerList: list.slice(0, 12) } : {}),
   };
 }
 
@@ -146,16 +142,23 @@ async function followRequest(path: string, method: "GET" | "POST", options: Requ
 
 export type FollowSnapshot = { presence: FollowPresence | null; followers: FollowPerson[] };
 
+const followGone = (status: number) => status === 403 || status === 404 || status === 410;
+
 export async function getFollowState(projectId: string, previewId: string, signal?: AbortSignal): Promise<FollowSnapshot> {
-  const value = await followRequest(followPath(projectId, previewId), "GET", { signal });
-  return readSnapshot(value);
+  try {
+    return readSnapshot(await followRequest(followPath(projectId, previewId), "GET", { signal }));
+  } catch (error) {
+    // When access ends, drop the last presenter and roster just as the stream does.
+    if (error instanceof ControllerApiError && followGone(error.status)) return { presence: null, followers: [] };
+    throw error;
+  }
 }
 
 function readSnapshot(value: unknown): FollowSnapshot {
   if (!isRecord(value)) return { presence: null, followers: [] };
   const followers = Array.isArray(value.followers)
     ? value.followers.map(mapFollowPerson).filter((person): person is FollowPerson => Boolean(person)) : [];
-  return { presence: mapFollowPresence(value.presentation, value.followers), followers };
+  return { presence: mapFollowPresence(value.presentation, Array.isArray(value.followers) ? followers.length : value.followers), followers };
 }
 
 export type PresentResult = { presentationId: string; presenter: FollowPerson; startedAt: string | null; replaced: FollowPerson | null };
@@ -258,7 +261,7 @@ export function openFollowStream(projectId: string, previewId: string, handlers:
         method: "GET", headers, cache: "no-store", signal: current.signal,
       });
       if (closed || controller !== current) return;
-      if (response.status === 404 || response.status === 403 || response.status === 410) {
+      if (followGone(response.status)) {
         closed = true;
         handlers.onGone?.();
         return;

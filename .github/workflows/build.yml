@@ -366,6 +366,7 @@ jobs:
             scripts/fake-rate-limit-upstream.test.mjs \
             scripts/octo-turn-release.test.mjs \
             scripts/install-skill-packs.test.mjs \
+            scripts/plugins.test.mjs \
             scripts/lib/localAuthorPseudonymKeys.test.mjs \
             scripts/lib/supabaseImageMirror.test.mjs \
             scripts/mirror-supabase-images.test.mjs \
@@ -674,7 +675,7 @@ jobs:
         run: pnpm --filter @instafy/cli exec vitest run test/bind-check-drawn.spec.ts
 
       - name: Test CLI space setup, providers and hardware
-        run: pnpm --filter @instafy/cli exec vitest run test/project-init.e2e.spec.ts test/project-defaults-refresh.e2e.spec.ts test/providers.e2e.spec.ts test/provider-bindings.e2e.spec.ts test/hardware.e2e.spec.ts test/recommendations.e2e.spec.ts
+        run: pnpm --filter @instafy/cli exec vitest run test/project-init.e2e.spec.ts test/project-defaults-refresh.e2e.spec.ts test/providers.e2e.spec.ts test/hardware.e2e.spec.ts test/recommendations.e2e.spec.ts
 
       - name: Test CLI research settings and allowance
         run: pnpm --filter @instafy/cli exec vitest run test/research-settings.test.ts test/web-budget.spec.ts

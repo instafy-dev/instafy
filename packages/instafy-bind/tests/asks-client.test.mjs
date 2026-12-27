@@ -243,3 +243,15 @@ test("when the host says an ask's run is done, the page fetches the site's recor
   await tick(5);
   assert.equal(page.fetched.filter((u) => u.endsWith("/records")).length, before + 1);
 });
+
+test("an action name cannot replace an array property or stall ready", async () => {
+  const catalog = ["map", "length", "check"].map(name => ({ ...CHECK, name }));
+  const { bind } = load({ embedded: false, catalog });
+  const { names, intents, byName } = await bind.ready;
+  assert.deepEqual(plain(names), ["map", "length", "check"]);
+  assert.equal(intents.length, 3);
+  assert.equal(typeof intents.map, "function");
+  assert.equal(byName.map, intents[0]);
+  assert.equal(byName.length, intents[1]);
+  assert.equal(intents.check, intents[2]);
+});

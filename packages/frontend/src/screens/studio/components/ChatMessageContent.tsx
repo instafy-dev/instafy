@@ -1,3 +1,4 @@
+import { openInCodePanel } from "./openInCodePanel";
 import { modelFormat } from "../../../ar/modelFile";
 import { ChatModelReference } from "./ChatModelReference";
 import { ARTIFACT_ICON, ChatArtifactCard, ChatArtifactChevron, fileReferenceClass } from "./ChatArtifactCard";
@@ -25,11 +26,14 @@ import "./ChatReplyTable.css";
 import { formatSelectionReplyComposerText } from "./messageSelectionReply";
 import { requestAgentProfile } from "./agentProfileOpen";
 import { useConversationMessageMetadata } from "../../../conversations/ConversationMessageMetadata";
+import { isUUID } from "../../../utils/uuid";
 import {
   getDefaultAssistantMentionToken,
   listBuiltInAssistantHandles,
 } from "../../../assistants/localBuiltInAssistantCatalog";
 import { Text } from "../../../components/Text";
+import { textVariants } from "../../../styles/typography";
+import { useChatTextSize } from "../../../theme/ThemeProvider";
 import { Button, IconButton } from "../../../components/Button";
 import { Surface } from "../../../components/Surface";
 import { ContentHeader } from "../../../components/ContentHeader";
@@ -219,7 +223,8 @@ function extractSelectionReply(
   const messageId = readTrimmedString(replyContextValue.messageId ?? replyContextValue.message_id);
   const selectedText = readTrimmedString(replyContextValue.selectedText ?? replyContextValue.selected_text);
   return {
-    reference: conversationId && messageId ? {
+    // Only a saved message can be opened, and those have UUIDs.
+    reference: conversationId && isUUID(messageId) ? {
       kind: "message",
       raw: "",
       conversationId,
@@ -1128,13 +1133,15 @@ function WorkspaceFileReferenceChip({
   }, [clearTimer]);
 
   const handleClick = useCallback(() => {
+    // A tap can also fire mouseenter. Chat stays mounted behind the opened file.
+    clearTimer(hoverTimerRef);
     if (suppressNextClickRef.current) {
       suppressNextClickRef.current = false;
       return;
     }
     setPreviewOpen(false);
     onOpen(reference);
-  }, [onOpen, reference]);
+  }, [clearTimer, onOpen, reference]);
 
   const openActionMenu = useCallback(() => {
     if (!canNavigate) return;
@@ -1418,10 +1425,23 @@ const MessageContentBody = memo(function MessageContentBody({
   resolveConversationLocalId,
   navigation,
 }: MessageContentProps & ReturnType<typeof useConversationMessageMetadata> & { navigation: MessageNavigationActions }) {
+  const bodyVariant = useChatTextSize() === "16" ? "bodyLg" : "body";
   const upstreamGuidance = resolveProxyUpstreamErrorGuidance(content);
   const upstreamSummary = upstreamGuidance?.summary ?? null;
   const displayContent = upstreamSummary ?? content;
-  const contentBlocks = useMemo(() => parseMessageContentBlocks(displayContent, isOwnMessage), [displayContent, isOwnMessage]);
+  const contentBlocks = useMemo(() => {
+    const blocks = parseMessageContentBlocks(displayContent, isOwnMessage);
+    if (!isReplyDraft) return blocks;
+    const list = blocks.at(-2);
+    const tail = blocks.at(-1);
+    // A bare "2." briefly gets a paragraph's larger margin. Keep the shimmer
+    // on the previous item until the next marker has text or the line ends.
+    if (list?.kind === "list" && list.ordered && tail?.kind === "paragraph" && /\n\d+[.)]?[ \t]*$/.test(displayContent)) {
+      const next = (list.start ?? 1) + list.items.filter(item => item.depth === 0).length;
+      if (`${next}.`.startsWith(tail.line) || `${next})`.startsWith(tail.line)) blocks.pop();
+    }
+    return blocks;
+  }, [displayContent, isOwnMessage, isReplyDraft]);
   // A stopped reply can still end halfway through a Markdown token.
   // Keep the draft formatting, but animate only while the reply is live.
   const draftEnd = isReplyDraft || isStoppedReply ? contentBlocks.at(-1) : undefined;
@@ -1488,13 +1508,7 @@ const MessageContentBody = memo(function MessageContentBody({
         openConversationFile(detail);
         return;
       }
-      const runtimeWindow = window as typeof window & {
-        __INSTAFY_PENDING_OPEN_WORKSPACE_FILE__?: typeof detail | null;
-      };
-      runtimeWindow.__INSTAFY_PENDING_OPEN_WORKSPACE_FILE__ = detail;
-      requestUrlPush();
-      openPanelTab("code");
-      window.dispatchEvent(new CustomEvent("instafy:open-workspace-file", { detail }));
+      openInCodePanel(detail, openPanelTab, requestUrlPush);
     },
     [openConversationFile, openPanelTab, projectId, requestUrlPush],
   );
@@ -1503,6 +1517,13 @@ const MessageContentBody = memo(function MessageContentBody({
     (reference: ConversationReferenceDescriptor) => {
       const conversationId = reference.conversationId.trim();
       if (!conversationId) {
+        return;
+      }
+      if (reference.connectedProjectId) {
+        if (!openConversationMessage?.({ projectId, connectedProjectId: reference.connectedProjectId, conversationControllerId: conversationId })) {
+          showStatus("This connected chat is unavailable here.", "info", 3500, { forceVisible: true });
+        }
+        // Never reinterpret a refused connected reference in the current space.
         return;
       }
       const localConversationId = resolveConversationLocalId(conversationId)?.trim() ?? "";
@@ -1549,7 +1570,9 @@ const MessageContentBody = memo(function MessageContentBody({
           : "Referenced message");
     const referenceKindLabel =
       reference.kind === "conversation" ? "conversation" : reference.kind === "thread" ? "thread" : "message";
-    const canNavigate = Boolean(resolveConversationLocalId(reference.conversationId)?.trim());
+    const canNavigate = reference.connectedProjectId
+      ? Boolean(openConversationMessage && projectId)
+      : Boolean(resolveConversationLocalId(reference.conversationId)?.trim());
     const stableTargetLabel =
       reference.kind === "message" && reference.messageId
         ? `${reference.conversationId}/${reference.messageId}`
@@ -1557,7 +1580,7 @@ const MessageContentBody = memo(function MessageContentBody({
     const actionLabel = canNavigate
       ? `Open referenced ${referenceKindLabel}: ${label}`
       : `Referenced ${referenceKindLabel} is unavailable: ${label}`;
-    const title = `${actionLabel}\nStable ${referenceKindLabel} id: ${stableTargetLabel}`;
+    const title = reference.connectedProjectId ? actionLabel : `${actionLabel}\nStable ${referenceKindLabel} id: ${stableTargetLabel}`;
     if (isOwnMessage) {
       return (
         <Link key={key} onPress={() => handleConversationReferenceClick(reference)}
@@ -1615,7 +1638,9 @@ const MessageContentBody = memo(function MessageContentBody({
       );
     }
 
-    const canNavigate = Boolean(resolveConversationLocalId(reference.conversationId)?.trim());
+    const canNavigate = reference.connectedProjectId
+      ? Boolean(openConversationMessage && projectId)
+      : Boolean(resolveConversationLocalId(reference.conversationId)?.trim());
     const actionLabel = canNavigate
       ? "Open quoted source"
       : "Quoted source is unavailable here";
@@ -1911,8 +1936,13 @@ const MessageContentBody = memo(function MessageContentBody({
     );
   };
 
+  const bodyClass = className ?? `${textVariants[bodyVariant]} break-words [overflow-wrap:anywhere]`;
   return (
-    <div className={`min-w-0 max-w-full ${className ?? "text-sm leading-relaxed break-words [overflow-wrap:anywhere]"}`}>
+    <div
+      data-chat-reply-body={isAssistantReply || isReplyDraft || undefined}
+      // Opening Markdown like ** can arrive before any visible characters.
+      className={`min-w-0 max-w-full ${isReplyDraft ? "min-h-[1lh]" : ""} ${bodyClass}`}
+    >
       {contentBlocks.map((block, blockIndex) => {
         const blockSpacingClassName = blockIndex > 0 ? "mt-2" : block.kind === "list" ? "mt-1" : "";
         const paragraph = block.kind === "paragraph" ? block.line : "";
@@ -2123,14 +2153,17 @@ const MessageContentBody = memo(function MessageContentBody({
           }
         }
         const heading = block.kind === "heading" ? headingTags[block.level - 1] : null;
+        // Keep a possible "1." visible, but give it list spacing until the line resolves.
+        const firstMarker = isReplyDraft && block === draftEnd &&
+          /^[ \t]*1[.)]?$/.test(paragraph) && !/\n[ \t]*$/.test(displayContent);
         return (
           <Text
             as={heading ?? "p"}
             key={`paragraph-${blockIndex}`}
-            variant={heading ? "subtitleStrong" : "body"}
+            variant={heading ? "subtitleStrong" : bodyVariant}
             tone="inherit"
             className={[
-              blockIndex > 0 ? "mt-4" : "",
+              firstMarker ? blockSpacingClassName : blockIndex > 0 ? "mt-4" : "",
               PROSE_MEASURE_CLASS,
               "whitespace-pre-wrap break-words [overflow-wrap:anywhere]",
             ]

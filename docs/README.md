@@ -5,6 +5,7 @@ These docs reflect the current product scope: a chat-first filesystem workspace 
 ## Maps
 - Product overview: `docs/Product.md`
 - Brand colors, logo variants, faces (every AI a rounded square, every person a circle), and asset rules: `docs/Brand.md`
+- [Home chat and connected spaces](Space-Connections.md)
 - Scheduled automations and quiet runs: `docs/Automations.md`
 - On-demand space review and remembered recommendations: `docs/Space-Review.md`
 - Scoped search, message excerpts and exact-message navigation: [Studio search](Studio-Search.md)
@@ -27,7 +28,8 @@ These docs reflect the current product scope: a chat-first filesystem workspace 
 - Credits and billing: `docs/Credits-Billing.md`
 - Local development: `docs/Local-Dev.md`
 - Private site previews: the card, side-pane tab, configuration and security model: [Site previews](Previews.md)
-- Skill packs every space gets with the runtime: pinning, installation and the per-space files: [Skill packs](Skill-Packs.md)
+- What a plugin is, where it runs, and how to add and update one: [Plugins](Plugins.md)
+- Plugins that come with the machine: pinning, installation and the per-space files: [Skill packs](Skill-Packs.md)
 - A chat turn's plain-language activity line, where its labels come from and why they are trusted: [Chat activity line](Chat-Activity.md)
 - Runtime image layers, incremental Rust builds and rebuild times: [Runtime image builds](Runtime-Image-Builds.md)
 - Testing: `docs/Testing.md`

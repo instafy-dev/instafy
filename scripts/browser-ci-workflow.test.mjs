@@ -216,8 +216,8 @@ test("standalone configs do not import the authenticated development harness", (
   // explicitly instead of inheriting a developer's dependency-scan cache.
   // Prebundle the icon barrel and its separate solid entry too: thousands of
   // per-icon requests previously exhausted the required lane's budget before
-  // every case could execute.
-  assert.match(vite, /include: \["react", "react-dom\/client", "react-aria-components", "@react-aria\/overlays", "react-router-dom", "iconoir-react", "iconoir-react\/solid"\]/);
+  // every case could execute. The code editor adds over 1,100 modules more.
+  assert.match(vite, /include: \["react", "react-dom\/client", "react-aria-components", "@react-aria\/overlays", "react-router-dom", "iconoir-react", "iconoir-react\/solid",\n\s+"monaco-editor", "@monaco-editor\/react", "react-markdown", "remark-gfm", "zustand"\]/);
   assert.match(vite, /noDiscovery: true/);
   assert.doesNotMatch(vite, /from ["']\.\/vite\.config|loadEnv\(/);
   const resolver = read("packages/frontend/tests/playwright/component/viteComponentDependencies.ts");
@@ -275,7 +275,7 @@ test("the expanded browser UI inventory has a bounded suite budget without relax
   assert.match(config, /^\s+forbidOnly: true,$/m);
   assert.match(config, /^\s+testMatch: REQUIRED_BROWSER_UI_SPECS,$/m);
   assert.match(config, /required-browser-reporter\.mjs", \{ lane: "browser-ui" \}/);
-  assert.equal(REQUIRED_BROWSER_LANES["browser-ui"].minimumTests, 64);
+  assert.equal(REQUIRED_BROWSER_LANES["browser-ui"].minimumTests, 68);
   // Each part keeps the lane's former 40-minute job budget; the aggregate has five.
   for (const key of partKeys) {
     assert.match(jobSource(key), /\|\| 'ubuntu-24\.04' }}/);

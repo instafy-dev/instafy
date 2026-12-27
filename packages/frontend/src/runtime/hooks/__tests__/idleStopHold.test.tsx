@@ -8,8 +8,8 @@
 // recovery listener the way StudioLayout and RuntimeOperationsProvider do:
 // - each lifecycle event is dispatched and then the statuses refresh
 //   (useRuntimeControllerSync),
-// - ensureHostedRuntime changes identity when the statuses refresh, and
-//   lifts every hold as a request does (useHostedRuntimeEnsure),
+// - the real ensure hook lifts the holds, and joins a start already in
+//   flight rather than asking the controller for two machines,
 // - the selection comes from the real selectors, with the ready-runtime ref
 //   lagging an effect behind as useHostedRuntimeSelectionState and
 //   useHostedRuntimePolicy leave it.
@@ -25,7 +25,7 @@ import {
   isIdlePaused,
 } from "../../idlePauseRegistry";
 import type { HostedRuntimeLifecycleEventKind } from "../../unexpectedHostedRuntimeRecovery";
-import { isHostedRuntime, runtimeEntryIsBooting, runtimeEntryIsReady } from "../../utils/runtimeEntry";
+import { isHostedRuntime, runtimeEntryIsReady } from "../../utils/runtimeEntry";
 import {
   resolveEffectiveRuntimeSelection,
   resolveHasLocalRuntime,
@@ -36,9 +36,21 @@ import {
   resolveSessionRuntimeEntry,
   resolveWaitingForPreferredRuntime,
 } from "../hostedRuntimePolicySelectors";
-import { useComposerIntentWake } from "../useComposerIntentWake";
+import { useHostedRuntimeEnsure } from "../useHostedRuntimeEnsure";
 import { useHostedRuntimeRecoveryEffects } from "../useHostedRuntimeRecoveryEffects";
 import { useRuntimeStopNotice } from "../useRuntimeStopNotice";
+
+const { ensure } = vi.hoisted(() => ({ ensure: vi.fn() }));
+vi.mock("../../../sdk/instafy", async () => {
+  const actual = await vi.importActual<typeof import("../../../sdk/instafy")>("../../../sdk/instafy");
+  return {
+    ...actual,
+    controllerClient: {
+      ...actual.controllerClient,
+      runtimes: { ...actual.controllerClient.runtimes, ensure },
+    },
+  };
+});
 
 const PROJECT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const RUNTIME_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -86,14 +98,17 @@ function Studio({ selection }: { selection: Selection }) {
   }, []);
   refreshStatuses = refreshRuntimeStatuses;
   const debugLog = useCallback(() => {}, []);
-  const ensureHostedRuntime = useCallback(async () => {
-    void statuses;
-    clearManualStop(PROJECT_ID);
-    clearRestoredAwaitingIntent(PROJECT_ID);
-    clearIdlePaused(PROJECT_ID);
-    ensureCalls.push(phase);
-    return true;
-  }, [statuses]);
+  const { ensureHostedRuntime, hostedRuntimeEnsuring, hasHostedRuntimeInProgress } = useHostedRuntimeEnsure({
+    enabled: true,
+    projectId: PROJECT_ID,
+    runtimeStatuses: statuses,
+    runtimeStatusesResolved: true,
+    refreshRuntimeStatuses,
+    showStatus,
+    setRuntimeEnsureError: debugLog,
+    setRuntimeEnsureLimit: debugLog,
+    showDesktopRuntimeHelp: debugLog,
+  });
   requestMachine = ensureHostedRuntime;
 
   const preferredRuntimeId = selection === "auto" ? null : RUNTIME_ID;
@@ -126,13 +141,6 @@ function Studio({ selection }: { selection: Selection }) {
     preferredRuntimeEntry,
     readyRuntimeEntries,
   });
-  const hasHostedRuntimeInProgress = useMemo(
-    () =>
-      statuses.some(
-        (entry) => isHostedRuntime(entry) && (runtimeEntryIsReady(entry) || runtimeEntryIsBooting(entry)),
-      ),
-    [statuses],
-  );
   const hostedRuntimeOnline = useMemo(
     () => statuses.some((entry) => isHostedRuntime(entry) && runtimeEntryIsReady(entry)),
     [statuses],
@@ -169,7 +177,6 @@ function Studio({ selection }: { selection: Selection }) {
     showStatus,
     openPanelTab,
   });
-  useComposerIntentWake(PROJECT_ID);
   useHostedRuntimeRecoveryEffects({
     activeProjectId: PROJECT_ID,
     projectInitialized: true,
@@ -182,7 +189,7 @@ function Studio({ selection }: { selection: Selection }) {
     runtimeStatusesResolved: true,
     waitingForPreferredRuntime,
     preferredRuntimeEntry,
-    hostedRuntimeEnsuring: false,
+    hostedRuntimeEnsuring,
     hasHostedRuntimeInProgress,
     hasLocalRuntime: resolveHasLocalRuntime(statuses),
     hasPendingProjectWork: false,
@@ -257,12 +264,17 @@ describe("an idle Studio tab and the controller's idle stops", () => {
   }
 
   /** The person comes back and types in the composer. */
-  async function personTypes() {
-    phase = "person";
+  async function editDraft() {
+    phase = "draft";
     const composer = container.querySelector<HTMLElement>("#studio-chat-input");
     if (!composer) throw new Error("missing composer");
     await act(async () => {
+      composer.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      composer.focus();
       composer.dispatchEvent(new KeyboardEvent("keydown", { key: "h", bubbles: true }));
+      composer.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, inputType: "insertText", data: "h" }));
+      composer.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "h" }));
+      await refreshStatuses?.();
     });
     await settle();
   }
@@ -292,6 +304,11 @@ describe("an idle Studio tab and the controller's idle stops", () => {
     server = "ready";
     phase = "";
     ensureCalls.length = 0;
+    ensure.mockImplementation(async () => {
+      ensureCalls.push(phase);
+      server = "ready";
+      return { runtimeId: RUNTIME_ID, leaseId: "lease", status: server, provider: "instafy-cloud" };
+    });
     showStatus.mockClear();
     clearIdlePaused(PROJECT_ID);
     clearManualStop(PROJECT_ID);
@@ -306,6 +323,7 @@ describe("an idle Studio tab and the controller's idle stops", () => {
       root.unmount();
     });
     container.remove();
+    ensure.mockReset();
     vi.useRealTimers();
     clearIdlePaused(PROJECT_ID);
     clearManualStop(PROJECT_ID);
@@ -330,13 +348,12 @@ describe("an idle Studio tab and the controller's idle stops", () => {
         expect(isIdlePaused(PROJECT_ID), `idle stop ${stop}`).toBe(true);
         expect(pausedNotices(), `idle stop ${stop}`).toBe(stop);
 
-        // Typing wakes the space. With no runtime pinned for the session
-        // that starts the machine; a pinned one waits for Send.
-        await personTypes();
-        expect(isIdlePaused(PROJECT_ID), `idle stop ${stop}`).toBe(false);
-        if (selection === "session" && ensureCalls.length === 0) {
-          await personSends();
-        }
+        await editDraft();
+        expect(ensureCalls, `draft after stop ${stop}`).toEqual([]);
+        expect(isIdlePaused(PROJECT_ID), `draft after stop ${stop}`).toBe(true);
+
+        await personSends();
+        expect(isIdlePaused(PROJECT_ID), `send after stop ${stop}`).toBe(false);
         expect(ensureCalls, `idle stop ${stop}`).toEqual(["person"]);
         ensureCalls.length = 0;
         await machineComesUp();

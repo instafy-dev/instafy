@@ -263,6 +263,21 @@ export function viewerSignInLabel(signIn: AgentBackupAi, signIns: ViewerSignIns)
 }
 
 /**
+ * The name of one of the viewer's own connections that Your AI still lists, so
+ * a sentence can send them to its row. Null for one they removed or replaced
+ * since, for an engine's sign-in, for an id that is not theirs, and while the
+ * list has not loaded.
+ */
+export function viewerListedConnectionLabel(signIn: AgentBackupAi, signIns: ViewerSignIns): string | null {
+  const { key, id } = signInKeyOf(signIn);
+  if (key !== CONNECTION_SIGN_IN_KEY || !id || !signIns.connections) {
+    return null;
+  }
+  const credential = listedConnections(signIns.connections).find((candidate) => candidate.id.toLowerCase() === id);
+  return credential ? resolveCredentialLabel(credential).trim() || null : null;
+}
+
+/**
  * Whether naming `signIn` for the viewer needs the engines' lists: one of an
  * engine's does, and, where the name shows only once the viewer has more
  * than one sign-in (`count`), so does one of their connections while their

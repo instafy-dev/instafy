@@ -448,7 +448,26 @@ impl Hold {
 /// its timeout) by killing it, and a `git restore` killed while it held the repository's index
 /// would leave the index locked, and every save after it failing. Whatever the command changed in
 /// the index itself, the turn's end puts back, in the runtime's own process.
+///
+/// A path to which an attribute gives a filter is left to the turn's end too: what the save holds
+/// for it need not be what the file held ([`crate::git_env::paths_with_a_filter`]). Every
+/// attributes file above it counts here, since only the turn's end knows which of them the turn
+/// wrote.
 async fn put_saved_back(workspace: &Path, path: &str) -> bool {
+    let above: Vec<String> = Path::new(path)
+        .ancestors()
+        .skip(1)
+        .map(|folder| folder.join(".gitattributes").to_string_lossy().into_owned())
+        .collect();
+    let filtered =
+        crate::git_env::paths_with_a_filter(workspace, &[path.to_string()], &above).await;
+    if !filtered.is_empty() {
+        warn!(
+            path,
+            "a file with a filter is not put back as a command ends"
+        );
+        return false;
+    }
     let Some(listed) = read_from_the_save(
         workspace,
         &["ls-tree", "-z", "--full-tree", "HEAD", "--", path],
@@ -491,9 +510,14 @@ async fn put_saved_back(workspace: &Path, path: &str) -> bool {
 }
 
 /// What a `git` command that only reads the space's repository prints, run as the runtime runs
-/// its own ([`super::super::workspace_git_command`]), or None when it fails.
+/// its own ([`super::super::workspace_git_command`]), or None when it fails. No filter the
+/// repository's settings name runs: a file's bytes are the saved ones, with the line endings that
+/// its attributes and those settings ask for.
 async fn read_from_the_save(workspace: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    super::super::workspace_git_command(workspace, args)
+    let mut command = super::super::workspace_git_command(workspace, args)
+        .await
+        .ok()?;
+    command
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()

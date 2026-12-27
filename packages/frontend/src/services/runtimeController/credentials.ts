@@ -10,14 +10,39 @@ export interface CreateCodexCredentialParams {
   label?: string;
   makeDefault?: boolean;
   provider?: string;
+  /**
+   * The ChatGPT sign-in this uploaded one replaces (Reconnect). When both are
+   * of the same ChatGPT account, the controller gives it that sign-in's place
+   * (default, agents and their backups) and retires that one as it saves it.
+   */
+  replacesCredentialId?: string | null;
+  /**
+   * False saves it with no agent of its own: an API key that is to take
+   * another's place (`revokeMyCredential` with `replacementId`) gets that
+   * one's agents instead.
+   */
+  makeAgent?: boolean;
   accessToken?: string | null;
 }
 
 export interface CreateCodexCredentialResult {
   success: boolean;
   credentialId?: string;
+  /** The agent the controller made for it, if it made one. */
+  agentId?: string | null;
   kind?: string;
   isDefault?: boolean;
+  /**
+   * For an upload sent with `replacesCredentialId`: whether it took that
+   * sign-in's place. Null when it named none, or from an older controller,
+   * which saves it as a new connection and says nothing.
+   */
+  replaced?: boolean | null;
+  /**
+   * Why it did not, and was saved as a new connection beside that one:
+   * another ChatGPT account, or an account that could not be read.
+   */
+  notReplacedReason?: "different_account" | "account_unknown" | null;
   error?: string;
 }
 
@@ -70,6 +95,12 @@ export interface ClearDefaultCredentialResult {
 
 export interface RevokeCredentialResult {
   success: boolean;
+  /**
+   * Whether the connection named as its replacement took over its default,
+   * agents and backups. False from an older controller, which moves its agents
+   * to the default and clears their backups, as any revoke does.
+   */
+  replaced?: boolean;
   error?: string;
 }
 
@@ -155,6 +186,8 @@ export async function createCodexCredential(
         // This prevents new connections from unexpectedly overriding an existing default credential.
         makeDefault: params.makeDefault,
         provider: params.provider,
+        replacesCredentialId: params.replacesCredentialId?.trim() || undefined,
+        makeAgent: params.makeAgent,
       }),
     });
 
@@ -181,7 +214,18 @@ export async function createCodexCredential(
       };
     }
 
-    return { success: true, credentialId, kind, isDefault };
+    return {
+      success: true,
+      credentialId,
+      agentId: typeof payload.agentId === "string" ? payload.agentId : null,
+      kind,
+      isDefault,
+      replaced: typeof payload.replaced === "boolean" ? payload.replaced : null,
+      notReplacedReason:
+        payload.reason === "different_account" || payload.reason === "account_unknown"
+          ? payload.reason
+          : null,
+    };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { success: false, error: `Unable to save credentials: ${message}` };
@@ -689,9 +733,14 @@ export async function cancelDeviceAuth(
   }
 }
 
+/**
+ * Removes one of the person's own connections. Its agents go to the default
+ * and lose their backups, unless `replacementId` names the connection that
+ * takes its place: another of theirs, of the same kind and provider.
+ */
 export async function revokeMyCredential(
   credentialId: string,
-  params?: { accessToken?: string | null },
+  params?: { accessToken?: string | null; replacementId?: string | null },
 ): Promise<RevokeCredentialResult> {
   if (!runtimeControllerEnabled) {
     return {
@@ -713,9 +762,11 @@ export async function revokeMyCredential(
     return { success: false, error: "Missing controller session token." };
   }
 
+  const replacementId = params?.replacementId?.trim();
+  const query = replacementId ? `?replacementId=${encodeURIComponent(replacementId)}` : "";
   try {
     const response = await fetch(
-      `${requestContext.baseUrl}/me/credentials/${encodeURIComponent(normalizedId)}`,
+      `${requestContext.baseUrl}/me/credentials/${encodeURIComponent(normalizedId)}${query}`,
       {
         method: "DELETE",
         headers: {
@@ -734,7 +785,11 @@ export async function revokeMyCredential(
       return { success: false, error: errorMessage };
     }
 
-    return { success: true };
+    if (!replacementId) {
+      return { success: true };
+    }
+    const payload = (await response.json().catch(() => null)) as { replaced?: unknown } | null;
+    return { success: true, replaced: payload?.replaced === true };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { success: false, error: `Unable to revoke credential: ${message}` };

@@ -10,6 +10,9 @@ use axum::http::Request;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+#[path = "home_tests.rs"]
+mod home_tests;
+
 #[path = "recommendation_feedback_tests.rs"]
 mod feedback_tests;
 
@@ -428,7 +431,11 @@ impl Fixture {
                 .token;
         }
         let state = build_test_state(pool, config);
-        let app = router().with_state(state.clone());
+        let app = router()
+            .merge(crate::home::router())
+            .merge(crate::space_connections::router())
+            .merge(crate::automations::router())
+            .with_state(state.clone());
         Ok(Self {
             state,
             app,

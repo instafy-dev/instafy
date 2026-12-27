@@ -27,7 +27,8 @@ No account, credentials or connected physical device is required.
 For Files, use `?panel=files&filesScenario=read-only` to inspect the real permission state,
 `filesScenario=read-error` to fail reading `docs/guide.md`, or `filesScenario=write-error`
 to reject saves while keeping the editor draft. Reload resets contents; remove filesScenario
-from the URL to return to the normal example. Add `filesList=long` for a scrollable folder with 30 local notes. The `docs` folder includes a deliberately long filename for truncation checks.
+from the URL to return to the normal example. Add `filesList=long` for a scrollable folder with 30 local notes,
+or `filesList=languages` for a JSON, CSS, HTML and TypeScript file in `src`. The `docs` folder includes a deliberately long filename for truncation checks.
 Use `filesScenario=unavailable` or `filesScenario=no-space` for the controller-off and
 missing-space empty states.
 

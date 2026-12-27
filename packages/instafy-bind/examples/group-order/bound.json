@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "title": "Lunch club",
+  "intents": {
+    "choose": {
+      "label": "Save choice",
+      "describe": "Change one seat on the shared lunch list. Seat numbers are editable labels.",
+      "executor": "script",
+      "handler": "handlers/menu.mjs",
+      "lanes": ["local"],
+      "cooldown_s": 0,
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["seat", "bowl"],
+        "properties": {
+          "seat": { "type": "integer", "title": "Seat", "enum": [1, 2, 3, 4] },
+          "bowl": { "type": "string", "title": "Rice bowl", "enum": ["Miso mushroom", "Ginger tofu", "Sesame chicken", "Skip lunch"] },
+          "lime": { "type": "boolean", "title": "Extra lime", "default": false }
+        }
+      }
+    },
+    "review": {
+      "label": "Request approval",
+      "describe": "Ask the site owner to approve this exact sample menu. No purchase.",
+      "executor": "script",
+      "handler": "handlers/menu.mjs",
+      "lanes": ["local"],
+      "cooldown_s": 0,
+      "confirm": true,
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["order"],
+        "properties": {
+          "order": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[a-zA-Z0-9 ,.+-]+$" }
+        }
+      }
+    }
+  }
+}

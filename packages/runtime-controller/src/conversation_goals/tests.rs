@@ -302,7 +302,7 @@ async fn a_delayed_explicit_goal_start_cannot_overwrite_or_run_a_newer_goal() ->
             device_id: None,
             received_at: None,
         });
-        let error = super::bind_dispatch(&tx, &context, &conversation, &mut request)
+        let error = super::bind_dispatch(&tx, &context, &conversation, &mut request, false)
             .await
             .expect_err("stale explicit start must not merge its snapshot or start work");
         assert_eq!(error.0, axum::http::StatusCode::CONFLICT, "{edit}");
@@ -360,7 +360,7 @@ async fn learn_preserves_the_goal_and_its_pending_continuation() -> anyhow::Resu
             crate::conversations::ensure_conversation_record(&tx, &project, &mut turn, &context)
                 .await
                 .map_err(api_error)?;
-        super::bind_dispatch(&tx, &context, &conversation, &mut turn)
+        super::bind_dispatch(&tx, &context, &conversation, &mut turn, false)
             .await
             .map_err(api_error)?;
         for key in ["_controllerGoal", "goal", "goalContinuation"] {
@@ -370,7 +370,7 @@ async fn learn_preserves_the_goal_and_its_pending_continuation() -> anyhow::Resu
         assert_eq!(fixture.metadata(&tx).await?, fixture.metadata, "{prompt}");
     }
 
-    let wake = super::claim(&tx, Some(fixture.job))
+    let wake = super::claim_after(&tx, fixture.job)
         .await
         .map_err(api_error)?
         .expect("the original goal can still continue");
@@ -379,14 +379,14 @@ async fn learn_preserves_the_goal_and_its_pending_continuation() -> anyhow::Resu
         .await
         .map_err(api_error)?;
     request.goal_wakeup = Some((fixture.job, Uuid::new_v4()));
-    let error = super::bind_dispatch(&tx, &context, &conversation, &mut request)
+    let error = super::bind_dispatch(&tx, &context, &conversation, &mut request, false)
         .await
         .expect_err("command text must not bypass wakeup verification");
     assert_eq!(error.0, axum::http::StatusCode::CONFLICT);
 
     request.goal_wakeup = None;
     request.prompt_text = "/learning".into();
-    super::bind_dispatch(&tx, &context, &conversation, &mut request)
+    super::bind_dispatch(&tx, &context, &conversation, &mut request, false)
         .await
         .map_err(api_error)?;
     assert_eq!(request.metadata["_controllerGoal"]["userTurn"], true);
@@ -775,7 +775,7 @@ async fn goal_admission_waits_for_worker_questions_and_rejects_a_replaced_goal(
         is_service_role: false,
         scoped_claims: None,
     };
-    let error = super::bind_dispatch(&tx, &context, &conversation, &mut request)
+    let error = super::bind_dispatch(&tx, &context, &conversation, &mut request, false)
         .await
         .expect_err("a saved request must recheck the current goal at admission");
     assert_eq!(error.0, axum::http::StatusCode::CONFLICT);
@@ -928,6 +928,11 @@ async fn goal_scheduler_dispatches_once_across_crashes_before_and_after_dispatch
             let payload:Value=jobs[0].get("payload");
             assert_eq!(payload["metadata"]["_controllerGoal"]["revision"],json!(wake.goal_revision));
             assert_eq!(payload["metadata"]["goalContinuation"]["turn"],1);
+            // The step's message is in the person's name, so it carries the line
+            // the chat shows for it (Studio's `automaticGoalStepLine`).
+            let shown:String=db.query_one("select metadata #>> '{prompt_metadata,displayContent}' from conversation_messages where conversation_id=$1 and run_id=$2 and role='user'", &[&conversation,&successor_run]).await?.get(0);
+            assert_eq!(shown,"Continuing the goal: Verify the release checklist");
+            assert_eq!(payload["metadata"]["displayContent"],json!(shown));
             let successor:Uuid=jobs[0].get("id");
             drop(db);
 

@@ -42,6 +42,13 @@ interface UseConversationResult {
   onAssistantEnabledChange: (conversationId: string | null, enabled: boolean) => void;
   onAddAgentHandle: (conversationId: string | null, handle: string) => void;
   onRemoveAgentHandle: (conversationId: string | null, handle: string) => void;
+  /**
+   * A reply is on its way in this chat, the viewer's or a teammate's. An image,
+   * a browser card and an automatic retry wait for it, so a queued turn counts
+   * for five minutes at most, one that waits for an earlier turn too: that can
+   * take days, and only the typing row goes on counting it (ChatPanel's
+   * typingRowRuns, docs/Local-Engine-Turns.md 11.22).
+   */
   isAssistantTyping: boolean;
   /**
    * A send of this chat that starts the agent is still on its way to the
@@ -50,13 +57,14 @@ interface UseConversationResult {
    */
   isAssistantDispatching: boolean;
   isWorkspaceSettingUp: boolean;
+  canReadHistory: boolean;
   hasMoreHistory: boolean;
   hasResolvedHistory: boolean;
   isHistoryLoading: boolean;
   isInitialHistoryLoading: boolean;
   initialHistoryError: string | null;
   retryInitialHistory: () => Promise<void>;
-  loadOlderMessages: () => Promise<void>;
+  loadOlderMessages: ReturnType<typeof useConversationHistoryState>["loadOlderMessages"];
   onSelectConversation: (conversationId: string) => void;
   onCreateConversation: () => void;
   onCloseConversation: (conversationId: string) => void;
@@ -77,6 +85,7 @@ interface UseConversationResult {
 
 export function useConversation(): UseConversationResult {
   const {
+    projectKey,
     conversations,
     activeConversationId,
     activeConversation,
@@ -88,7 +97,6 @@ export function useConversation(): UseConversationResult {
     addConversationAgentHandle,
     removeConversationAgentHandle,
     appendMessages,
-    replaceMessages,
     removeUnsentMessage,
     updateMessage,
     markConversationRead,
@@ -100,9 +108,13 @@ export function useConversation(): UseConversationResult {
     endConversationDispatch,
   } = useConversations();
   const { showStatus } = useStatus();
-  const { activeProjectId } = useProject();
+  const {
+    activeProjectId, projectInitialized, projectAccessPending, projectAccessBlocked,
+    projectAccessConfirmed, projectDiscoveryError, projectProvisionFailed,
+  } = useProject();
   const { user } = useAuth();
   const {
+    runtime,
     preferredRuntimeId,
     runtimeStatuses,
     effectiveRuntimeId,
@@ -110,6 +122,12 @@ export function useConversation(): UseConversationResult {
     runs,
   } = useRuntime();
   const currentUserId = user?.id ?? null;
+
+  // A URL can seed a chat even on the missing-space page. Both recent and
+  // targeted reads wait for the space, independently of the chat list.
+  const canReadHistory = projectInitialized && projectAccessConfirmed && Boolean(activeProjectId) && projectKey === activeProjectId &&
+    !projectAccessPending && !projectAccessBlocked && !runtime.controllerProjectMissing &&
+    !projectDiscoveryError && !projectProvisionFailed;
 
   const {
     messages,
@@ -122,11 +140,11 @@ export function useConversation(): UseConversationResult {
     retryInitialHistory,
     loadOlderMessages,
   } = useConversationHistoryState({
-    activeConversation,
+    activeConversation: canReadHistory ? activeConversation : null,
+    projectId: projectKey,
     currentUserId,
     runs,
     setConversationControllerId,
-    replaceMessages,
   });
 
   const {
@@ -399,6 +417,7 @@ export function useConversation(): UseConversationResult {
     isAssistantTyping,
     isAssistantDispatching,
     isWorkspaceSettingUp,
+    canReadHistory,
     hasMoreHistory,
     hasResolvedHistory,
     isHistoryLoading,

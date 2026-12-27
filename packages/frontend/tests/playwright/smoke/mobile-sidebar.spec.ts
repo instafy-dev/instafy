@@ -1,4 +1,4 @@
-import { activeConversationId, selectConversation } from "../utils/conversationNavigation.js";
+import { activeConversationId, conversationRow, openChats, selectConversation } from "../utils/conversationNavigation.js";
 import { closeFileExplorer, openFileExplorerMenu } from "../utils/filesExplorer.js";
 import { test, expect, type Page } from "@playwright/test";
 import { openTeamDirectory } from "../utils/sidebar.js";
@@ -178,7 +178,7 @@ test.describe("Mobile sidebar drawer", () => {
 
     await page.getByTestId("chat-composer-navigation-button").click();
     await expect(page.getByTestId("sidebar-nav-history")).toBeVisible();
-    await expect(page.getByTestId("sidebar-recent-chats-list")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-recent-chats")).toBeAttached();
     await page.getByTestId("sidebar-home-button").click();
     await expect(page.getByTestId("home-panel")).toBeVisible();
     await expect(page.getByTestId("studio-home-title")).toHaveText("Home");
@@ -556,7 +556,28 @@ test.describe("Mobile sidebar drawer", () => {
     await expect(page.getByTestId("conversation-history-search")).toHaveCount(0);
   });
 
-  test("folds secondary tools into More into a short mobile navigation drawer", async ({ page }) => {
+  test("keeps the first chat reachable while a notice is visible", async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await emulateTouchFirst(page);
+    await prepareStudio(page, { waitForHostedRuntime: false });
+
+    const chat = await activeConversationId(page);
+    await openChats(page);
+    await page.getByTestId(`conversation-history-menu-${chat}`).click();
+    await page.getByTestId("conversation-history-menu-rename").click();
+    const name = page.getByTestId("conversation-history-rename-input");
+    await name.fill("");
+    await name.press("Enter");
+    await name.press("Escape");
+
+    const notice = page.getByTestId("mobile-left-drawer-overlay").getByTestId("status-toast");
+    await expect(notice).toContainText("Conversation name can't be empty.");
+    await conversationRow(page, chat).click({ trial: true });
+    await expect(notice).toBeVisible();
+  });
+
+  test("keeps space tools below recents in a short mobile navigation drawer", async ({ page }) => {
     test.setTimeout(120_000);
     page.setDefaultTimeout(60_000);
     await page.setViewportSize({ width: 390, height: 500 });
@@ -568,9 +589,10 @@ test.describe("Mobile sidebar drawer", () => {
     await expect(page.getByTestId("mobile-sidebar-overlay")).toBeVisible();
 
     await expect(page.getByTestId("sidebar-nav-history")).toBeVisible();
-    await expect(page.getByTestId("sidebar-recent-chats-list")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-recent-chats")).toBeAttached();
+    await expect(page.getByTestId("sidebar-work-tools").getByTestId("sidebar-more-item-skills")).toBeVisible();
     await expect(page.getByTestId("sidebar-nav-more")).toBeVisible();
     await page.getByTestId("sidebar-nav-more").click();
-    await expect(page.getByTestId("sidebar-more-item-skills").first()).toBeVisible();
+    await expect(page.getByTestId("sidebar-more-menu").getByTestId("sidebar-more-item-extensions")).toBeVisible();
   });
 });

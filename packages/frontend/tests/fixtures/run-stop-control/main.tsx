@@ -257,6 +257,7 @@ function ReviewComposer({ followUp }: { followUp: boolean }) {
   const [context, choose] = useState<string | null>("auto");
   const [review, setReview] = useState<AgentReview>();
   const [agentHandles, setAgentHandles] = useState(params.has("solo") ? ["alpha"] : initialHandles);
+  const [setup, setSetup] = useState<"Your AI" | "Machines">();
   const routes = useMemo(() => new Map(agentHandles.map(handle => [handle, {
     handle, primary: "Codex", provider: "Codex", engine: false, backup: false, resetsAt: null,
     accountLabel: "European Engineering Product and Infrastructure Review Group",
@@ -271,6 +272,12 @@ function ReviewComposer({ followUp }: { followUp: boolean }) {
   const menu = useComposerAgentOptions("fixture", routes, review, false, partnerPicker?.choice?.request.partnerHandle);
   const action = savedChangeAction(routes, source);
   const controller = useChatRunStop({ conversationId: null, targets: [], canStop: false, viewerUserId: null });
+  // Unmount the real editor while the stand-in settings page is open.
+  if (setup) return <main>
+    <span>{setup}</span>
+    {setup === "Your AI" && <Button onPress={() => setAgentHandles(["alpha", "reader"])}>Connect test account</Button>}
+    <Button onPress={() => setSetup(undefined)}>Back to draft</Button>
+  </main>;
   return <main className="relative mt-[57px] h-[calc(100dvh-57px)] overflow-hidden">
     <Button onPress={() => setMessageMenu({
       kind: "message", messageId: source.id, view: "actions", x: 16, y: 112, maxHeight: 240,
@@ -292,6 +299,8 @@ function ReviewComposer({ followUp }: { followUp: boolean }) {
       replyContext={(draft, onDraft) => (
         <AgentRoutePreview menu={menu} draft={draft} handoff={source} routes={routes} onDraft={onDraft}
           selection={selection} partnerPicker={partnerPicker}
+          onOpenConnections={() => setSetup("Your AI")}
+          machineHint={params.has("solo") ? "machines" : undefined} onCheckMachines={() => setSetup("Machines")}
           reviewDraft={review} onReviewChange={setReview} canEdit busy={false} disabled={false} onManage={() => {}}
           reviewRefusal={review?.requireDifferentAi
             ? "Couldn’t confirm a different provider. Select the @tag to choose another agent or turn off the check."

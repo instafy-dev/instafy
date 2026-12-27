@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 pub const ORIGIN_APPLY_RECEIPTS_DIR: &str = ".instafy/origin-apply-receipts";
 
 pub fn is_reserved_path(normalized: &str) -> bool {
@@ -9,7 +11,7 @@ pub fn is_reserved_path(normalized: &str) -> bool {
     let mut segments = normalized.split('/');
     if segments
         .next()
-        .is_some_and(|segment| windows_alias_key(segment).eq_ignore_ascii_case(".instafy"))
+        .is_some_and(|segment| reserved_name_key(segment).eq_ignore_ascii_case(".instafy"))
     {
         return true;
     }
@@ -20,10 +22,10 @@ pub fn is_reserved_path(normalized: &str) -> bool {
     // into an isolated worker's snapshot (which reuses this through the
     // publish policy).
     normalized.split('/').any(|segment| {
-        let segment = windows_alias_key(segment);
+        let segment = reserved_name_key(segment);
         segment.eq_ignore_ascii_case(".git")
             || segment.eq_ignore_ascii_case(BIND_STATE_DIR)
-            || ascii_case_insensitive_starts_with(segment, ".git.instafy-hidden-")
+            || ascii_case_insensitive_starts_with(&segment, ".git.instafy-hidden-")
     })
 }
 
@@ -35,6 +37,18 @@ pub fn is_reserved_import_delete_path(normalized: &str) -> bool {
     // including apply receipts, even though the root remains browsable for
     // other Instafy-managed metadata.
     is_reserved_path(normalized)
+}
+
+/// The name `segment` is compared by with the reserved ones, which all start with a dot. A Mac's
+/// disk folds more than the case of ASCII letters ([`crate::apply::portable_key`]): it takes a
+/// long s for an s, so `.instafy` has other spellings there.
+fn reserved_name_key(segment: &str) -> Cow<'_, str> {
+    let segment = windows_alias_key(segment);
+    if segment.is_ascii() || !segment.starts_with('.') {
+        Cow::Borrowed(segment)
+    } else {
+        Cow::Owned(crate::apply::portable_key(segment))
+    }
 }
 
 fn windows_alias_key(segment: &str) -> &str {
@@ -69,6 +83,32 @@ mod tests {
         assert!(is_reserved_path("nested/.Git/HEAD"));
         assert!(is_reserved_path(".INSTAFY/ORIGIN-STAGING/file"));
         assert!(!is_reserved_path("src/git/client.rs"));
+    }
+
+    // On a Mac's disk (APFS) a long s is an s, and an st ligature its two letters: each of these
+    // names opens `.instafy` there.
+    #[test]
+    fn a_name_the_disk_folds_to_a_reserved_one_is_reserved() {
+        for (letters, folded) in [("s", 0x17F), ("st", 0xFB05), ("st", 0xFB06)] {
+            let folded = char::from_u32(folded).unwrap().to_string();
+            let name = ".instafy".replace(letters, &folded);
+            assert!(is_reserved_path(&name), "{name}");
+            assert!(
+                is_reserved_path(&format!("{name}/mcp/servers.json")),
+                "{name}"
+            );
+            assert!(
+                is_reserved_path(&format!("site/.git{name}-hidden-1")),
+                "{name}"
+            );
+            // As the name itself: reserved at the top of the folder only.
+            assert!(
+                !is_reserved_path(&format!("docs/{name}/notes.md")),
+                "{name}"
+            );
+        }
+        let accented = char::from_u32(0xE9).unwrap();
+        assert!(!is_reserved_path(&format!(".caf{accented}/menu.md")));
     }
 
     #[test]

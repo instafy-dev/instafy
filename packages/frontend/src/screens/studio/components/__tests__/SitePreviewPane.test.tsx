@@ -10,9 +10,11 @@ import { NO_MOUNTED_SITE_PREVIEWS, SITE_PREVIEW_HEALTH_POLL_MS, SITE_PREVIEW_HEA
 import { withHostQuery } from "../previewHost/hostMessages";
 import { SITE_LAYOUT_ANSWER_WAIT_MS } from "../previewHost/useSiteHost";
 import { waitForSitePreviewPage } from "../SitePreviewCard";
+import { sitePreviewKey } from "../useSitePreviewWake";
 import { resetFollowStoreForTests, setFollowPresence } from "../previewHost/followStore";
 
 const PREVIEW_ID = "11111111-1111-4111-8111-111111111111";
+const PREVIEW_KEY = sitePreviewKey("project-1", PREVIEW_ID);
 const FIRST = "https://p-aaaaaaaaaaaaaaaaaaaaaaaaaa--11111111111141118111111111111111.preview.localhost/";
 const SECOND = "https://p-bbbbbbbbbbbbbbbbbbbbbbbbbb--11111111111141118111111111111111.preview.localhost/";
 const THIRD = "https://p-cccccccccccccccccccccccccc--11111111111141118111111111111111.preview.localhost/";
@@ -122,6 +124,20 @@ describe("SitePreviewPane", () => {
     expect(pane().dataset.state).toBe("live");
     expect(JSON.stringify({ ...sessionStorage })).not.toContain("p-aaaa");
     expect(JSON.stringify({ ...localStorage })).not.toContain("p-aaaa");
+  });
+
+  it("marks the visible frame for keyboard tracking without remounting it when switching to Chat", async () => {
+    await render();
+    const iframe = frame()!;
+    expect(iframe.dataset.siteKeyboard).toBe("true");
+    expect(pane().dataset.compactSiteToolbar).toBe("true");
+    await render(false);
+    expect(frame()).toBe(iframe);
+    expect(iframe.dataset.siteKeyboard).toBeUndefined();
+    expect(pane().dataset.compactSiteToolbar).toBeUndefined();
+    await render(true);
+    expect(frame()).toBe(iframe);
+    expect(iframe.dataset.siteKeyboard).toBe("true");
   });
 
   it("uses only the matching preview record for map history and keeps its folder out of the frame", async () => {
@@ -254,6 +270,33 @@ describe("SitePreviewPane", () => {
     await show(true);
     await verify();
     expect(change).toHaveBeenCalledExactlyOnceWith(PREVIEW_ID, "invalidate");
+  });
+
+  it.each([false, true])("does not reuse a focus gesture from the previous page (timer completed %s)", async settled => {
+    const change = vi.fn();
+    mocks.getSitePreview.mockResolvedValue(record({ pageFolder: "sites/harbor" }));
+    await act(async () => root.render(<SitePreviewPane projectId="project-1" previewId={PREVIEW_ID} title="Trip"
+      visible savedScope='controller:["me","project-1","chat"]' onMapFeature={change} />));
+    await flush();
+    await act(async () => container.querySelector<HTMLElement>("[data-testid=map-history]")!.focus());
+    const target = frame()!.contentWindow!;
+    const send = vi.spyOn(target, "postMessage");
+    const base = { source: "instafy-map", v: 1 };
+    const origin = new URL(FIRST).origin;
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    frame()!.focus();
+    window.dispatchEvent(new Event("blur"));
+    if (settled) await flush();
+    await act(async () => frame()!.dispatchEvent(new Event("load")));
+    await post({ ...base, type: "layout-ack", payload: { drawn: true, supports: ["map-resume", "map-selection"] } }, origin, target);
+    const session = send.mock.calls.find(([m]) => m.type === "map-resume")![0].session;
+    const selection = { layerId: "stops", featureId: "pin", configBlobOid: "a".repeat(40), layerBlobOid: "b".repeat(40) };
+    await post({ ...base, type: "map-selection", payload: { session, selection } }, origin, target);
+    expect(change).not.toHaveBeenCalled();
+    window.dispatchEvent(new Event("blur"));
+    await flush();
+    await post({ ...base, type: "map-selection", payload: { session, selection } }, origin, target);
+    expect(change).toHaveBeenCalledExactlyOnceWith(PREVIEW_ID, expect.objectContaining({ proof: selection }));
   });
 
   it("resumes a verified chat map on a fresh viewer only and forgets it on loss of access", async () => {
@@ -417,7 +460,7 @@ describe("SitePreviewPane", () => {
   // line it opened with now stays until the site's first page.
   it("says it is opening the site until its first page loads, Loading… after that, and tells the cards once it has", async () => {
     const shown = vi.fn();
-    const stop = waitForSitePreviewPage(PREVIEW_ID, shown);
+    const stop = waitForSitePreviewPage(PREVIEW_KEY, shown);
     await render();
     expect(pane().dataset.state).toBe("live");
     expect(frame()).not.toBeNull();
@@ -434,6 +477,30 @@ describe("SitePreviewPane", () => {
     await advance(SITE_LAYOUT_ANSWER_WAIT_MS);
     expect(container.querySelector("[data-testid=site-preview-progress]")).toBeNull();
     stop();
+  });
+
+  it("asks an opted-in page to reload in place, falling back to a fresh frame if it stalls", async () => {
+    await render();
+    const first = frame()!;
+    const target = first.contentWindow!;
+    const origin = new URL(FIRST).origin;
+    const acknowledge = async () => {
+      await act(async () => first.dispatchEvent(new Event("load")));
+      await post({ source: "site-kit", v: 1, type: "layout-ack", payload: { supports: ["reload"] } }, origin, target);
+    };
+    await acknowledge();
+    const send = vi.spyOn(target, "postMessage");
+    await click("[data-testid=site-preview-reload]");
+    expect(send).toHaveBeenCalledWith({ source: "instafy-host", v: 1, type: "command", command: { name: "reload", args: {} } }, origin);
+    expect(frame()).toBe(first);
+    await acknowledge();
+    await advance(5_100);
+    expect(frame()).toBe(first);
+    await click("[data-testid=site-preview-reload]");
+    expect(frame()).toBe(first);
+    await advance(5_100);
+    expect(frame()).not.toBe(first);
+    expect(frame()).not.toBeNull();
   });
 
   // Seen Oct 30: after the map card's press the pane was dark and
@@ -630,12 +697,12 @@ describe("SitePreviewPane", () => {
     await render();
     await act(async () => frame()!.dispatchEvent(new Event("load")));
     const shownAlready = vi.fn();
-    const stopShownAlready = waitForSitePreviewPage(PREVIEW_ID, shownAlready);
+    const stopShownAlready = waitForSitePreviewPage(PREVIEW_KEY, shownAlready);
     expect(shownAlready).toHaveBeenCalledOnce();
     stopShownAlready();
     await click("[data-testid=site-preview-reload]");
     const closed = vi.fn();
-    const stopClosed = waitForSitePreviewPage(PREVIEW_ID, closed);
+    const stopClosed = waitForSitePreviewPage(PREVIEW_KEY, closed);
     expect(closed).not.toHaveBeenCalled();
     await act(async () => root.unmount());
     expect(closed).toHaveBeenCalledOnce();
@@ -934,6 +1001,7 @@ describe("SitePreviewPane", () => {
     await render();
     await click("[data-testid=site-preview-open-tab]");
     expect(mocks.createSitePreviewViewer).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
     expect(container.querySelector("[data-testid=site-preview-feedback]")?.textContent).toContain("blocked the new tab");
   });
 

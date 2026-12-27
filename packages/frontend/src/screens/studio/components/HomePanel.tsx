@@ -12,6 +12,7 @@ import { Button, IconButton } from "../../../components/Button";
 import { FeedRow } from "../../../components/FeedRow";
 import { Heading } from "../../../components/Heading";
 import { usePageTitleInNavigation } from "../../../components/PageTitleContext";
+import { DelayedOpeningStatus } from "../../../components/OpeningStatus";
 import { Spinner } from "../../../components/Spinner";
 import { Text } from "../../../components/Text";
 import { useConversations } from "../../../conversations/ConversationsProvider";
@@ -22,10 +23,12 @@ import {
 } from "../../../projects/projectAccessEvents";
 import { useProjects } from "../../../projects/useProjects";
 import { useAuth } from "../../../providers/AuthProvider";
+import { useOptionalRuntimeState } from "../../../runtime/RuntimeStateProvider";
 import { controllerClient, type NotificationInboxItem } from "../../../sdk/instafy";
 import { useStatus } from "../../../status/useStatus";
 import { DARK_DIVIDER_BORDER_CLASS, DARK_RAIL_HOVER_CLASS } from "../../../theme/darkSurfaces";
 import { SEMANTIC_TONE_CLASSES } from "../../../theme/semanticTones";
+import { formatRelativeTimestamp } from "../../../utils/time";
 import { isUUID } from "../../../utils/uuid";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
 import { buildHomeAttentionEntries, type HomeAttentionEntry } from "../homeAttention";
@@ -33,7 +36,6 @@ import {
   HOME_PERSONAL_TEAM_KEY,
   HOME_TEAM_FILTER_ALL,
   buildHomeFeed,
-  formatRelativeTimestamp,
   getSpaceLabel,
   teamKeyForOrgId,
   type HomeFeedEvent,
@@ -47,6 +49,7 @@ import { arrangeHomeSections, homeChatKey, homeConversationChatKey } from "../ho
 import { useWorkspaceControls } from "../workspaceControls";
 import { CHAT_COLUMN_CLASS_NAME } from "./ChatColumn";
 import { ChatMessageAvatar } from "./ChatMessageAvatar";
+import { HomeChatActions } from "./HomeChatActions";
 import { SettingsShell } from "./SettingsShell";
 import { resolveHomeRecentConversationNavigationTarget } from "./homeRecentConversationNavigation";
 
@@ -180,11 +183,7 @@ function EventIcon({ event }: { event: HomeFeedEvent }) {
     );
   }
   if (event.actor?.kind === "user") {
-    const actor = event.source.type === "activity" ? event.source.item.actor : null;
-    return (
-      <HumanAvatar userId={actor?.kind === "user" ? actor.userId : null}
-        displayName={event.actor.displayName} className="h-7 w-7 text-xxs" />
-    );
+    return <HumanAvatar userId={event.actor.userId} displayName={event.actor.displayName} className="h-7 w-7 text-xxs" />;
   }
   if (event.kind === "running") {
     return <Spinner size="xs" />;
@@ -244,17 +243,23 @@ interface HomePanelProps {
   refreshInbox?: (options?: { force?: boolean }) => Promise<NotificationInboxItem[]>;
 }
 
+const noConversations: ReturnType<typeof useConversations>["conversations"] = [];
+
 export function HomePanel({ canResumeConversation = true, inboxItems: sharedInboxItems = [], refreshInbox, notifications, supportReports, supportLoading = false, supportError, refreshSupport, onOpenSupport }: HomePanelProps = {}) {
   const titleInNavigation = usePageTitleInNavigation();
-  const { projectList, activeProjectId } = useProjects();
+  const { projectList, activeProjectId: storedProjectId } = useProjects();
   const {
-    conversations,
+    conversations: storedConversations,
     activeConversationId,
     projectKey: conversationsProjectKey,
     createConversation,
     markConversationRead,
     setConversationControllerId,
   } = useConversations();
+  const activeProjectId = canResumeConversation ? storedProjectId : null;
+  const conversations = canResumeConversation ? storedConversations : noConversations;
+  const runtime = useOptionalRuntimeState();
+  const runs = canResumeConversation ? runtime?.runs : undefined;
   const { showStatus } = useStatus();
   const { conversationWorkspace, openConversationTab, requestUrlPush } = useWorkspaceTabs();
   const { userEmail, onStartNewProject, onStartNewConversation, onOpenOrgSettings } = useWorkspaceControls();
@@ -355,8 +360,8 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
   }, [refreshInbox]);
 
   const attentionEntries = useMemo(
-    () => buildHomeAttentionEntries({ conversations, inboxItems: sharedInboxItems, currentSpaceName }),
-    [conversations, currentSpaceName, sharedInboxItems],
+    () => buildHomeAttentionEntries({ conversations, runs, inboxItems: sharedInboxItems, currentSpaceName }),
+    [conversations, currentSpaceName, runs, sharedInboxItems],
   );
   const visibleAttentionEntries = attentionEntries;
 
@@ -641,8 +646,10 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
       event.kind !== "conversation"
         ? "Scheduled"
         : null;
+    // "There is a new reply in your conversation." says no more than the row does.
+    const saysNothing = event.kind === "run_failed" || event.notifications?.some((item) => item.body === event.preview);
     const rest =
-      [scheduled, updates, liveStatusFor(homeChatKey(event, conversations)), statusSubtitle(event, viewerUserId), event.kind === "run_failed" || event.source.type === "notification" ? null : usablePreview(event.preview)].filter(Boolean).join(" · ") ||
+      [scheduled, updates, liveStatusFor(homeChatKey(event, conversations)), statusSubtitle(event, viewerUserId), saysNothing ? null : usablePreview(event.preview)].filter(Boolean).join(" · ") ||
       null;
     return (
       <div key={event.key} className={[ROW_HOVER_CLASS, options.divider ? ROW_DIVIDER_CLASS : ""].filter(Boolean).join(" ")}>
@@ -697,6 +704,7 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
     );
   };
 
+  const homeActions = <HomeChatActions activeProjectId={activeProjectId} onOpen={openConversationById} />;
   return (
     <SettingsShell title="Home" hideTitle testId="home-panel">
       <div className={`${CHAT_COLUMN_CLASS_NAME} @container/home min-w-0 space-y-4`}>
@@ -744,7 +752,8 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
               Home
             </Heading>
           )}
-        </header> : null}
+          {homeActions}
+        </header> : homeActions}
 
         {showResumeConversation ? (
           <section aria-label="Continue working" data-testid="home-continue-working">
@@ -781,7 +790,7 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
               Replies, runs and changes from every space you belong to show up here.
             </Text>
             <div className="flex flex-wrap gap-2">
-              <Button variant="primary" size="sm" radius="xl" className="gap-2" onPress={startChat} data-testid="home-start-first-chat">
+              <Button variant="primary" size="sm" radius="xl" className="gap-2" onPress={startChat} isDisabled={!canResumeConversation} data-testid="home-start-first-chat">
                 <ChatLines className="h-4 w-4" aria-hidden="true" />
                 Start a chat
               </Button>
@@ -871,7 +880,7 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
             ) : null}
 
             {activityListedAbove ? null : <section data-testid="home-recent-section">
-              <LaneHeader label="Recent activity" action={feedLoading ? <span role="status" aria-label="Loading activity"><Spinner size="xs" /></span> : null} />
+              <LaneHeader label="Recent activity" action={feedLoading ? <DelayedOpeningStatus>Loading activity…</DelayedOpeningStatus> : null} />
               {activityEvents.length === 0 && !feedLoading && !feedError ? (
                 <Text as="p" variant="body" tone="muted" className={`py-2 ${LANE_INSET_CLASS}`} data-testid="home-recent-empty">
                   {moreHistory ? "No recent activity in the loaded history." : "Quiet so far."}

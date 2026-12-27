@@ -150,6 +150,33 @@ describe("an automatic retry reads as one turn", () => {
     expect(isAutomaticRetryPending(rows[1])).toBe(true);
   });
 
+  it.each([
+    { steps: [] as ChatMessage[] },
+    { steps: [step("retry-pwd", RETRY_JOB, RETRY_RUN, 6)] },
+  ])("ends on the line of an agent that has nothing to add after all ($steps.length steps)", ({ steps }) => {
+    const line = message({
+      id: "line",
+      content: "Nothing to add.",
+      timestamp: 7,
+      messageType: "status",
+      metadata: {
+        jobId: RETRY_JOB,
+        runId: RETRY_RUN,
+        messageType: "status",
+        kind: "result",
+        outcome: "succeeded",
+        presentation: { hidden: true },
+        details: { kind: "nothing_to_report" },
+      },
+    });
+    const rows = transcript([prompt, ...failedAttempt, resend({ automatic: true, runId: RETRY_RUN }), ...steps, line]);
+
+    expect(rows.map((row) => row.id)).toEqual(["prompt", `agent-job-thread:${RETRY_JOB}`]);
+    expect(threadIds(rows[1])).toEqual([...steps.map((entry) => entry.id), "line"]);
+    expect(isAutomaticRetryPending(rows[1])).toBe(false);
+    expect(readEarlierAttempts(rows[1])).toHaveLength(1);
+  });
+
   it("leaves a resend the controller has not taken to the page that sent it", () => {
     // No run yet: the page that sent it shows "Trying again…" while it goes
     // out, and its failure block again if it never does.

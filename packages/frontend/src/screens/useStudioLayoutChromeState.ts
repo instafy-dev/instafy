@@ -4,36 +4,13 @@ import { useMobileSidebarHistory } from "./useMobileSidebarHistory";
 import { useNativeBackButtonAction } from "../native/useNativeBackButtonAction";
 import { useSidebarToggleFocus } from "./studio/useSidebarToggleFocus";
 
+import { readStoredSidebarCollapsed, writeStoredSidebarCollapsed } from "./studio/sidebarPreference";
+export { readStoredSidebarCollapsed, writeStoredSidebarCollapsed } from "./studio/sidebarPreference";
+
 export type LeftDrawerPanel = "history" | "files" | "sourceControl" | "workspaces";
 
 const LEFT_DRAWER_WIDTH_STORAGE_NAME = "instafy.leftDrawer.width.v1";
-const SIDEBAR_COLLAPSED_STORAGE_NAME = "instafy.sidebar.collapsed.v1";
 const LEFT_DRAWER_DEFAULT_WIDTH = 352;
-
-export function readStoredSidebarCollapsed(): boolean {
-  if (typeof window === "undefined") {
-    return false;
-  }
-  try {
-    const stored = window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_NAME);
-    // Show team/space navigation on a first wide-screen visit. A saved choice wins.
-    return stored === null ? false : stored === "1";
-  } catch {
-    return false;
-  }
-}
-
-export function writeStoredSidebarCollapsed(collapsed: boolean): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-  try {
-    window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_NAME, collapsed ? "1" : "0");
-  } catch {
-    // Storage can be unavailable (private mode, quota); the preference just
-    // won't survive the reload.
-  }
-}
 const LEFT_DRAWER_MIN_WIDTH = 280;
 const LEFT_DRAWER_MAX_WIDTH = 560;
 
@@ -47,6 +24,8 @@ function clampLeftDrawerWidth(value: number): number {
 interface UseStudioLayoutChromeStateParams {
   conversationWorkspace?: boolean;
   isLargeScreen: boolean;
+  /** Which server chat the open one was, once the controller has refused it. */
+  lostChatId?: string;
   scopeKey?: string | null;
 }
 
@@ -59,6 +38,7 @@ export function shouldDismissLeftDrawerForKeydown(
 export function useStudioLayoutChromeState({
   isLargeScreen,
   conversationWorkspace = false,
+  lostChatId,
   scopeKey = null,
 }: UseStudioLayoutChromeStateParams) {
   const { mobileSidebarOpen, setMobileSidebarOpen, mobileSidebarNavigation, runAfterSidebarClose } =
@@ -93,6 +73,17 @@ export function useStudioLayoutChromeState({
     setMobileSidebarOpen((previous) => !previous);
   }, [isLargeScreen, prepareSidebarToggleFocus, setMobileSidebarOpen, setSidebarCollapsed]);
   const [mobileGitReviewSheet, setMobileGitReviewSheet] = useState<WorkspaceGitReviewSource | null>(null);
+  const openMobileGitReview = useCallback((review: WorkspaceGitReviewSource) => {
+    // History covers the workspace on compact screens. Replace it with the
+    // same review sheet as chat so no hidden tab or extra Back step is created.
+    setLeftDrawer(null);
+    setMobileGitReviewSheet(review);
+  }, []);
+  // Compact screens show a review in this sheet, not in a tab. It goes with a
+  // lost chat like the tabs beside it do (WorkspaceTabsProvider).
+  useEffect(() => {
+    if (lostChatId) setMobileGitReviewSheet(null);
+  }, [lostChatId]);
   const drawerWidthStorageName = conversationWorkspace ? "instafy.conversationWorkspace.drawerWidth" : LEFT_DRAWER_WIDTH_STORAGE_NAME;
   const defaultDrawerWidth = conversationWorkspace ? 280 : LEFT_DRAWER_DEFAULT_WIDTH;
   const [leftDrawerWidth, setLeftDrawerWidth] = useState<number>(() => {
@@ -254,6 +245,7 @@ export function useStudioLayoutChromeState({
     leftDrawerResizing,
     leftDrawerWidth,
     mobileGitReviewSheet,
+    openMobileGitReview,
     mobileSidebarOpen,
     mobileSidebarNavigation,
     runAfterSidebarClose,

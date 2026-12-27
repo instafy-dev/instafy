@@ -64,7 +64,9 @@ describe("useSiteHost", () => {
   it("offers location on every load, and again to a site that speaks before it got the layout", async () => {
     await render();
     const posted = vi.spyOn(frame!.contentWindow!, "postMessage").mockImplementation(() => undefined);
-    act(() => host.onFrameLoad());
+    const closeGroup = vi.fn();
+    act(() => host.onFrameLoad(closeGroup));
+    expect(closeGroup).not.toHaveBeenCalled();
     expect(posted).toHaveBeenLastCalledWith(expect.objectContaining({ type: "layout", caps: { location: "host" } }), ORIGIN);
     posted.mockClear();
     expect(host.handleSiteMessage(fromFrame({ source: "my-site", v: 1, type: "hello" }))).toBe(true);
@@ -74,6 +76,8 @@ describe("useSiteHost", () => {
     expect(host.handleSiteMessage(fromFrame({ source: "instafy-host", v: 1, type: "layout" }))).toBe(false);
     expect(host.handleSiteMessage(fromFrame({ source: "my-site", v: 2, type: "hello" }))).toBe(false);
     expect(posted).toHaveBeenCalledTimes(1);
+    act(() => host.onFrameLoad(closeGroup));
+    expect(closeGroup).toHaveBeenCalledOnce();
   });
 
   it("remembers that the frame got a position until it is loaded fresh, not for a fixed time", async () => {

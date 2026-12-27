@@ -9,8 +9,9 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
 use subtle::ConstantTimeEq;
-use tokio_postgres::types::Json as PgJson;
-use tokio_postgres::Row;
+use tokio_postgres::error::SqlState;
+use tokio_postgres::types::{Json as PgJson, ToSql};
+use tokio_postgres::{GenericClient, Row};
 use uuid::Uuid;
 
 use crate::auth::bearer_token;
@@ -721,9 +722,13 @@ fn metadata_string(metadata: &JsonValue, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-async fn ensure_auth_login_event_tables(pool: &crate::config::PgPool) -> Result<(), anyhow::Error> {
-    let connection = pool.get().await?;
-    connection
+/// The migration 20261225153202 makes the table. For one release a controller
+/// that starts before it ran still makes it itself.
+pub(crate) async fn ensure_auth_login_event_tables(
+    client: &impl GenericClient,
+) -> Result<(), anyhow::Error> {
+    tracing::warn!("auth_login_events is not migrated yet (20261225153202): making it");
+    client
         .batch_execute(
             "create table if not exists auth_login_events (
                 event_id text primary key,
@@ -753,6 +758,18 @@ async fn ensure_auth_login_event_tables(pool: &crate::config::PgPool) -> Result<
     Ok(())
 }
 
+/// Makes the table when `error` says that it is missing, so that the statement
+/// can run again. Any other error stays one.
+async fn ensure_auth_login_event_tables_after(
+    error: tokio_postgres::Error,
+    client: &impl GenericClient,
+) -> Result<(), anyhow::Error> {
+    if error.code() != Some(&SqlState::UNDEFINED_TABLE) {
+        return Err(error.into());
+    }
+    ensure_auth_login_event_tables(client).await
+}
+
 async fn record_auth_login_event(
     pool: &crate::config::PgPool,
     kind: &str,
@@ -760,8 +777,6 @@ async fn record_auth_login_event(
     message: Option<&str>,
     metadata: &JsonValue,
 ) -> Result<(), anyhow::Error> {
-    ensure_auth_login_event_tables(pool).await?;
-
     let connection = pool.get().await?;
     let occurred_at = Utc::now();
     let attempt_id = metadata_string(metadata, "attemptId");
@@ -770,9 +785,7 @@ async fn record_auth_login_event(
     let event_id = Uuid::new_v4().to_string();
     let metadata_json = PgJson(metadata);
 
-    connection
-        .execute(
-            "insert into auth_login_events (
+    let insert = "insert into auth_login_events (
                 event_id,
                 kind,
                 level,
@@ -783,20 +796,22 @@ async fn record_auth_login_event(
                 anonymous,
                 occurred_at,
                 metadata
-             ) values ($1, $2, $3, $4, $5, $6, $7, true, $8, $9)",
-            &[
-                &event_id,
-                &kind,
-                &level,
-                &message.map(str::to_string),
-                &provider,
-                &attempt_id,
-                &platform,
-                &occurred_at,
-                &metadata_json,
-            ],
-        )
-        .await?;
+             ) values ($1, $2, $3, $4, $5, $6, $7, true, $8, $9)";
+    let values: [&(dyn ToSql + Sync); 9] = [
+        &event_id,
+        &kind,
+        &level,
+        &message,
+        &provider,
+        &attempt_id,
+        &platform,
+        &occurred_at,
+        &metadata_json,
+    ];
+    if let Err(error) = connection.execute(insert, &values).await {
+        ensure_auth_login_event_tables_after(error, &*connection).await?;
+        connection.execute(insert, &values).await?;
+    }
 
     connection
         .execute(
@@ -818,26 +833,28 @@ async fn load_auth_login_events(
     pool: &crate::config::PgPool,
     params: AuthLoginEventsQuery,
 ) -> Result<Vec<AuthLoginTelemetryEvent>, anyhow::Error> {
-    ensure_auth_login_event_tables(pool).await?;
-
     let limit = parse_auth_login_event_limit(params.limit)?;
     let kind = normalize_optional_text(params.kind.as_deref());
     let attempt_id = normalize_optional_text(params.attempt_id.as_deref());
     let before_occurred_at = parse_before_occurred_at(params.before_occurred_at.as_deref())?;
 
     let connection = pool.get().await?;
-    let rows = connection
-        .query(
-            "select event_id, kind, level, message, provider, attempt_id, platform, anonymous, occurred_at, metadata
+    let select =
+        "select event_id, kind, level, message, provider, attempt_id, platform, anonymous, occurred_at, metadata
                from auth_login_events
               where ($1::text is null or kind = $1)
                 and ($2::text is null or attempt_id = $2)
                 and ($3::timestamptz is null or occurred_at < $3)
               order by occurred_at desc
-              limit $4",
-            &[&kind, &attempt_id, &before_occurred_at, &limit],
-        )
-        .await?;
+              limit $4";
+    let values: [&(dyn ToSql + Sync); 4] = [&kind, &attempt_id, &before_occurred_at, &limit];
+    let rows = match connection.query(select, &values).await {
+        Ok(rows) => rows,
+        Err(error) => {
+            ensure_auth_login_event_tables_after(error, &*connection).await?;
+            connection.query(select, &values).await?
+        }
+    };
 
     rows.into_iter().map(auth_login_event_from_row).collect()
 }

@@ -383,6 +383,7 @@ describe("the AI not answering", () => {
         friendlyText: "Your AI connection needs you to sign in again.",
         rawText: "unexpected status 424 Failed Dependency: Upstream credentials could not be refreshed.",
         manageAi: true,
+        signInAgain: true,
       });
       expect(resolveRunFailurePresentation({ metadata, content: REFUSED_403 })).toMatchObject({
         friendlyText: "Your AI connection couldn't answer this message.",
@@ -392,6 +393,27 @@ describe("the AI not answering", () => {
         friendlyText: "The connection to the AI dropped. This is usually temporary.",
         manageAi: false,
       });
+    }
+  });
+
+  // The block names the sign-in for its owner only when it is one to make
+  // again (signInAgainForViewer). A limit and a refused message also offer
+  // Manage AI, and a dropped connection nothing: none of them names one.
+  it("marks only a sign-in the person's own AI refused or could not renew as one to make again", () => {
+    const REFUSED_401 =
+      "unexpected status 401 Unauthorized: The upstream provider rejected authentication., url: http://proxy:8789/v1/responses";
+    const QUOTA_402 =
+      "unexpected status 402 Payment Required: The upstream provider has no available quota., url: http://proxy:8789/v1/responses";
+    const own = { ...FAILED, aiAccessMode: "byoc" };
+    for (const content of [REFRESH_424, REFUSED_401]) {
+      expect(resolveRunFailurePresentation({ metadata: own, content })?.signInAgain, content).toBe(true);
+      expect(
+        resolveRunFailurePresentation({ metadata: { ...FAILED, aiAccessMode: "managed" }, content }),
+        content,
+      ).not.toHaveProperty("signInAgain");
+    }
+    for (const content of [QUOTA_402, REFUSED_403, DROPPED_502]) {
+      expect(resolveRunFailurePresentation({ metadata: own, content }), content).not.toHaveProperty("signInAgain");
     }
   });
 

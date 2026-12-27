@@ -38,12 +38,15 @@ export interface ExecuteLocalCapabilityPromptOptions {
 export interface ResolveLocalCapabilityPromptHandleOptions {
   targetHandles: Iterable<string>;
   prompt: string;
+  /** Whether the message brings its own pictures or files, which its words are then about. */
+  carriesAttachments?: boolean;
   conversationMessages?: readonly LocalCapabilityConversationMessage[];
 }
 
 export type LocalCapabilityRouteMatcherOptions = {
   handle: BuiltInAssistantHandle;
   prompt: string;
+  carriesAttachments?: boolean;
   conversationState?: unknown;
 };
 
@@ -59,6 +62,8 @@ export type LocalCapabilityRouteDefinition = {
   id: string;
   capabilityId: string;
   requiresLocalProvider?: boolean;
+  /** What a person knows the provider as, for a space where none is found. */
+  providerTitle?: string;
   deriveConversationState?: (
     messages: readonly LocalCapabilityConversationMessage[],
   ) => unknown;

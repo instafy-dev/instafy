@@ -14,10 +14,18 @@ import { useChatComposerLayoutState } from "../useChatComposerLayoutState";
 let state: ReturnType<typeof useChatComposerLayoutState> | null = null;
 let scroller: HTMLDivElement | null = null;
 let autoScrollRef: MutableRefObject<boolean> | null = null;
+let heightRef: MutableRefObject<number> | null = null;
 let pinnedRef: MutableRefObject<number | null> | null = null;
 const box = { width: 1152, height: 848, scrollHeight: 1578 };
 
-function Harness({ requestOlderMessages }: { requestOlderMessages?: () => void }) {
+function Harness({ requestOlderMessages, loading, failed, openedWindow = null, mobile = false, inputValue = "" }: {
+  requestOlderMessages?: () => void;
+  loading?: "older" | "newer";
+  failed?: "older" | "newer";
+  openedWindow?: string | null;
+  mobile?: boolean;
+  inputValue?: string;
+}) {
   const composerOverlayRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -26,6 +34,7 @@ function Harness({ requestOlderMessages }: { requestOlderMessages?: () => void }
   autoScrollRef = autoScroll;
   const lastTop = useRef(0);
   const lastHeight = useRef(0);
+  heightRef = lastHeight;
   const pinned = useRef<number | null>(null);
   pinnedRef = pinned;
   state = useChatComposerLayoutState({
@@ -34,27 +43,32 @@ function Harness({ requestOlderMessages }: { requestOlderMessages?: () => void }
     browserModeActive: false,
     browserSessionOpen: false,
     chatSendQueueExpanded: false,
-    compactBrowserViewport: false,
+    compactBrowserViewport: mobile,
     composerGhostSuggestionRemainder: null,
     composerOverlayRef,
     editingQueuedItemActive: false,
     hasMoreHistory: Boolean(requestOlderMessages),
     imageAttachmentCount: 0,
-    inputValue: "",
-    isChatInputFocused: () => false,
-    isHistoryLoading: false,
+    inputValue,
+    isChatInputFocused: () => document.activeElement?.tagName === "TEXTAREA",
+    isHistoryLoading: Boolean(loading),
+    olderHistoryFailed: failed === "older",
+    openedWindowKey: openedWindow,
+    newerHistoryLoading: loading === "newer",
+    newerHistoryFailed: failed === "newer",
     lastComposerScrollTopRef: lastTop,
     lastScrollHeightRef: lastHeight,
     pinnedScrollTopRef: pinned,
     queuedSummaryItemCount: 0,
     recordScrollPosition: () => {},
-    requestOlderMessages: requestOlderMessages ?? (() => {}),
+    // As ChatPanel has it, a new function whenever loading changes.
+    requestOlderMessages: () => requestOlderMessages?.(),
     rootRef,
     scrollContainerRef,
     sendingAttachment: false,
     shouldAutoScrollRef: autoScroll,
     totalQueuedCount: 0,
-    touchLikeInput: false,
+    touchLikeInput: mobile,
     voiceHoldActive: false,
     voiceInputListening: false,
   });
@@ -71,7 +85,9 @@ function Harness({ requestOlderMessages }: { requestOlderMessages?: () => void }
           }
         }}
       />
-      <div ref={composerOverlayRef} />
+      <div ref={composerOverlayRef}>
+        <form className="chat-composer-form"><button type="button" /><textarea /></form>
+      </div>
     </div>
   );
 }
@@ -103,6 +119,50 @@ afterEach(() => {
   pinnedRef = null;
 });
 
+it("hides toward history and reveals toward latest, even with small scroll steps", async () => {
+  await act(async () => root.render(<Harness mobile />));
+  await scrollEvent(730);
+  await scrollEvent(600);
+  expect(state!.composerAutoHidden).toBe(true);
+  for (const top of [604, 608, 604, 608]) await scrollEvent(top);
+  expect(state!.composerAutoHidden).toBe(true);
+  for (const top of [612, 616, 620]) await scrollEvent(top);
+  expect(state!.composerAutoHidden).toBe(false);
+  for (const top of [616, 612, 608, 604]) await scrollEvent(top);
+  expect(state!.composerAutoHidden).toBe(true);
+  await scrollEvent(-32);
+  await scrollEvent(0);
+  expect(state!.composerAutoHidden).toBe(true);
+  await scrollEvent(730);
+  expect(state!.composerAutoHidden).toBe(false);
+});
+
+it("keeps a focused input or draft visible while reading history", async () => {
+  await act(async () => root.render(<Harness mobile />));
+  await scrollEvent(730);
+  await scrollEvent(600);
+  await act(async () => container.querySelector("button")!.focus());
+  expect(state!.composerAutoHidden).toBe(false);
+  await act(async () => container.querySelector("textarea")!.focus());
+  expect(state!.composerAutoHidden).toBe(false);
+  await scrollEvent(500);
+  expect(state!.composerAutoHidden).toBe(false);
+  await act(async () => container.querySelector("textarea")!.blur());
+  await act(async () => root.render(<Harness mobile inputValue="draft" />));
+  await scrollEvent(400);
+  expect(state!.composerAutoHidden).toBe(false);
+});
+
+it("restores the composer when collapsing history leaves no room to scroll", async () => {
+  await act(async () => root.render(<Harness mobile />));
+  await scrollEvent(730);
+  await scrollEvent(0);
+  expect(state!.composerAutoHidden).toBe(true);
+  box.scrollHeight = box.height;
+  await act(async () => state!.syncComposerOverlap());
+  expect(state!.composerAutoHidden).toBe(false);
+});
+
 it("prefetches two screens ahead on the way up without loading on a bottom pin or a downward scroll", async () => {
   const load = vi.fn();
   Object.assign(box, { height: 700, scrollHeight: 2000 });
@@ -114,6 +174,64 @@ it("prefetches two screens ahead on the way up without loading on a bottom pin o
   expect(load).toHaveBeenCalledOnce();
   await scrollEvent(1250);
   expect(load).toHaveBeenCalledOnce();
+});
+
+// A chat opened at an old message goes on loading for the end of that turn. A
+// reader who scrolled up meanwhile was at the top when it was done, where
+// nothing scrolls any more, and the messages before never loaded.
+describe("useChatComposerLayoutState: scrolling up while an opened message loads on", () => {
+  const show = async (load: () => void, props: Omit<Parameters<typeof Harness>[0], "requestOlderMessages"> = {}) =>
+    act(async () => root.render(<Harness openedWindow="opened" {...props} requestOlderMessages={load} />));
+
+  beforeEach(() => Object.assign(box, { height: 700, scrollHeight: 4000 }));
+
+  it("asks for the messages before once, when what came after is in", async () => {
+    const load = vi.fn();
+    await show(load, { loading: "newer" });
+    for (const top of [2000, 0]) await scrollEvent(top);
+    expect(load).not.toHaveBeenCalled();
+    await show(load);
+    expect(load).toHaveBeenCalledOnce();
+    // The next page that way asks for nothing by itself.
+    await show(load, { loading: "newer" });
+    await show(load);
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { what: "the reader went back down, also in a short window", tops: [900, 0, 700], after: {} },
+    { what: "what came after failed to load, whose Retry stays", tops: [900, 0], after: { failed: "newer" as const } },
+    { what: "the reader returned to the live chat", tops: [900, 0], after: { openedWindow: null } },
+    { what: "another message was opened", tops: [900, 0], after: { openedWindow: "another" } },
+  ])("asks for nothing when $what", async ({ tops, after }) => {
+    const load = vi.fn();
+    Object.assign(box, { scrollHeight: 1700 });
+    await show(load, { loading: "newer" });
+    for (const top of tops) await scrollEvent(top);
+    await show(load, after);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it("asks once while a page of older messages is on its way", async () => {
+    const load = vi.fn();
+    await show(load, { loading: "older" });
+    for (const top of [2000, 0]) await scrollEvent(top);
+    await show(load);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  // Its error moved the rows, each move asked again, and so on without an end.
+  it("tries a failed page of older messages again only for a reader who scrolls up", async () => {
+    const load = vi.fn();
+    await show(load);
+    await scrollEvent(100);
+    load.mockClear();
+    await show(load, { failed: "older" });
+    for (const top of [100, 136, 136]) await scrollEvent(top);
+    expect(load).not.toHaveBeenCalled();
+    await scrollEvent(90);
+    expect(load).toHaveBeenCalledOnce();
+  });
 });
 
 describe("useChatComposerLayoutState: a reflow is not the reader scrolling", () => {
@@ -168,6 +286,36 @@ describe("useChatComposerLayoutState: a reflow is not the reader scrolling", () 
 // reading the event as "the reader scrolled up" left the newest message under
 // the composer.
 describe("useChatComposerLayoutState: the echo of our own pin is not the reader scrolling", () => {
+  it("keeps following the previous bottom when keyboard dismissal clamps the old pin", async () => {
+    await act(async () => root.render(<Harness />));
+    pinnedRef!.current = 730;
+    await scrollEvent(730);
+    box.height += 335;
+    state!.syncComposerOverlap();
+    box.scrollHeight += 26;
+    await scrollEvent(395);
+    expect(scroller!.scrollTop).toBe(421);
+    expect(autoScrollRef!.current).toBe(true);
+  });
+
+  it.each([true, false])("ignores a delayed keyboard clamp (initial scroll event: %s)", async (initialScroll) => {
+    await act(async () => root.render(<Harness mobile />));
+    pinnedRef!.current = 730;
+    await scrollEvent(730);
+    box.height += 335;
+    if (initialScroll) await scrollEvent(395);
+    state!.syncComposerOverlap();
+    box.scrollHeight += 26;
+    pinnedRef!.current = 421;
+    heightRef!.current = box.scrollHeight;
+
+    await scrollEvent(395);
+    expect(scroller!.scrollTop).toBe(421);
+    expect(autoScrollRef!.current).toBe(true);
+    await scrollEvent(380);
+    expect(autoScrollRef!.current).toBe(false);
+  });
+
   it("keeps following and closes the gap when rows grew after the pin", async () => {
     await act(async () => root.render(<Harness />));
     pinnedRef!.current = 1578 - 848;

@@ -29,6 +29,7 @@ import { isPersonalOrgName } from "../../../org/orgNaming";
 import { useProjects } from "../../../projects/useProjects";
 import { useStatus } from "../../../status/useStatus";
 import { textTones } from "../../../styles/typography";
+import { joinWithAnd } from "../../../utils/joinWithAnd";
 import { CreditActivityChart, type CreditActivityRange } from "./CreditActivityChart";
 import {
   CreditsUsageRates,
@@ -80,13 +81,6 @@ function formatEstimateSeconds(seconds: number): string {
 /** "1 hosted machine", "3 hosted machines". */
 function formatCount(count: number, singular: string, plural: string): string {
   return `${count} ${count === 1 ? singular : plural}`;
-}
-
-/** "a", "a and b", "a, b and c". */
-function joinWithAnd(items: readonly string[]): string {
-  return items.length < 2
-    ? items.join("")
-    : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 }
 
 export function CreditsPanel() {
@@ -615,7 +609,7 @@ export function CreditsPanel() {
       return;
     }
     if (selectedPlanIsCurrent) {
-      showStatus("You are already on this plan.", "info", 2500);
+      showStatus("You are already on this plan.", "warning", 2500);
       return;
     }
 

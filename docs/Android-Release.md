@@ -111,7 +111,8 @@ The refused forms include CRLF, other line wrapping and PKCS#1 `RSA PUBLIC KEY` 
 - The release-artifact Gitleaks scan (`gitleaks-release-artifact.mjs`) derives a release-only
   config from `scripts/public-boundary-gitleaks.toml`. In that config, the bare GitHub token prefix
   rule is replaced by the full-token regex. The bare prefix matches random bytes inside compressed
-  binaries.
+  binaries. The generic key rule also skips Supabase publishable keys, which browsers see anyway,
+  and property assignments in minified code.
 - `jarsigner` proves that the AAB has a valid JAR signature. It does not compare the signer
   certificate with the keystore; the private lane did not either. Play rejects an AAB signed by
   any key other than the registered upload key.

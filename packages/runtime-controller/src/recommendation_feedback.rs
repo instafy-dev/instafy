@@ -77,25 +77,6 @@ async fn load_feedback(
     Ok((reader, record))
 }
 
-fn is_active(conversation: &ConversationRecord, user_id: Uuid) -> bool {
-    let key = format!("instafy_conversation_lifecycle_v1_{user_id}");
-    let lifecycle = conversation
-        .metadata
-        .as_ref()
-        .and_then(|metadata| metadata.get(&key));
-    let status = lifecycle.and_then(|value| {
-        value
-            .as_str()
-            .or_else(|| value.get("status").and_then(|value| value.as_str()))
-    });
-    !matches!(
-        status
-            .map(|value| value.trim().to_ascii_lowercase())
-            .as_deref(),
-        Some("archived" | "hidden" | "deleted")
-    )
-}
-
 async fn get_feedback(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -165,7 +146,7 @@ async fn update_feedback(
                 &conversation_id,
             )
             .await?;
-            if !is_active(&conversation, reader.user_id) {
+            if !conversation.is_active_for(reader.user_id) {
                 return Err(bad_request(
                     "restore this conversation before scheduling a reminder",
                 ));
@@ -238,7 +219,8 @@ pub(crate) async fn deliver_due_reminders(state: &AppState) -> anyhow::Result<us
             let conversation =
                 validate_private_root(&transaction, &record.project_id, &user_id, &conversation_id)
                     .await?;
-            if !is_active(&conversation, user_id) || record.status != RecommendationStatus::Proposed
+            if !conversation.is_active_for(user_id)
+                || record.status != RecommendationStatus::Proposed
             {
                 return Err(not_found("reminder conversation is no longer active"));
             }

@@ -225,8 +225,15 @@ describe("what Studio accepts from a site", () => {
     expect(buildPresentMessage(true)).toEqual({ source: "instafy-host", v: 1, type: "present", on: true, share: { location: false } });
     expect(buildPresentMessage(false)).toEqual({ source: "instafy-host", v: 1, type: "present", on: false, share: { location: false } });
     expect(buildApplyViewMessage({ seq: 4, payload: { a: 1 }, from: { id: "u", name: "Kim", avatarUrl: "x" }, smooth: true }))
-      .toEqual({ source: "instafy-host", v: 1, type: "apply-view", seq: 4, payload: { a: 1 }, from: { id: "u", name: "Kim" }, smooth: true });
-    expect(buildApplyTapMessage({ x: 0.1, y: 0.2 }, kim)).toEqual({ source: "instafy-host", v: 1, type: "apply-tap", payload: { x: 0.1, y: 0.2 }, from: kim });
+      .toEqual({ source: "instafy-host", v: 1, type: "apply-view", seq: 4, payload: { a: 1 }, from: { id: "presenter", name: "Kim" }, smooth: true });
+    expect(buildApplyTapMessage({ x: 0.1, y: 0.2 }, kim)).toEqual({ source: "instafy-host", v: 1, type: "apply-tap", payload: { x: 0.1, y: 0.2 }, from: { id: "presenter", name: "Kim" } });
+  });
+
+  it.each(["member@example.test", "u-kim", "https://images.example.test/photo"])("keeps a private presenter label out of both site messages (%s)", name => {
+    const from = { ...kim, name, avatarUrl: "https://images.example.test/photo" };
+    const label = { id: "presenter", name: "Member" };
+    expect(buildApplyViewMessage({ seq: 4, payload: {}, from, smooth: true }).from).toEqual(label);
+    expect(buildApplyTapMessage({ x: 0.1, y: 0.2 }, from).from).toEqual(label);
   });
 });
 

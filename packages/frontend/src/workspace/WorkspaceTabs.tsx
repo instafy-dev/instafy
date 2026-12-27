@@ -1,4 +1,5 @@
 import { isWorkspacePreviewTab } from "./workspacePreviewTabs";
+import { unreadBadgeLabel } from "./workspaceTabFactories";
 import {
   DndContext,
   type DragEndEvent,
@@ -921,7 +922,7 @@ function WorkspaceSortableTab({
         data-workspace-tab-trigger={tabId}
         data-workspace-tab-active={isActive || undefined}
         title={preview ? `${title} · Preview — double-click to keep open` : title}
-        aria-label={preview ? `${title}, preview tab${badge ? `, ${badge} unread messages` : ""}` : undefined}
+        aria-label={preview ? `${title}, preview tab${badge ? `, ${unreadBadgeLabel(badge)}` : ""}` : undefined}
         aria-haspopup={hasContextMenu ? "menu" : undefined}
         onPointerDown={handleShellPointerDown}
         onClick={handleSelect}
@@ -949,7 +950,7 @@ function WorkspaceSortableTab({
                 "inline-flex h-4 min-w-[1rem] shrink-0 items-center justify-center rounded-full px-1 text-3xs font-semibold leading-none text-white",
                 isActive ? "bg-primary-600 dark:bg-primary-500" : "bg-primary-500/90 dark:bg-primary-500/85",
               ].join(" ")}
-              aria-label={`${badge} unread messages`}
+              aria-label={unreadBadgeLabel(badge)}
             >
               {badge}
             </span>

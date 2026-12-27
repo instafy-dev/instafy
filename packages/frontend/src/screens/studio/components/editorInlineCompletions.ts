@@ -172,8 +172,6 @@ export function registerProxyInlineCompletionProviders(
   const createProvider = () =>
     ({
       disposeInlineCompletions: () => {},
-      // Monaco's bundled runtime still calls the legacy cleanup hook in some paths.
-      freeInlineCompletions: () => {},
       provideInlineCompletions: async (
         model: InlineCompletionModel,
         position: InlineCompletionPosition,
@@ -270,7 +268,6 @@ export function registerProxyInlineCompletionProviders(
       },
     }) as {
       disposeInlineCompletions: (completions: unknown) => void;
-      freeInlineCompletions: (completions: unknown) => void;
       provideInlineCompletions: (
         model: InlineCompletionModel,
         position: InlineCompletionPosition,

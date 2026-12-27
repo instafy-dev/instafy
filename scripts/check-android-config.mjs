@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { androidLocationPermissionErrors } from "./lib/androidLocationPermissions.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -122,6 +123,9 @@ expectContains(
 );
 
 const manifest = read(paths.manifest);
+for (const error of androidLocationPermissionErrors(manifest)) {
+  failures.push(`${relative(paths.manifest)} ${error}`);
+}
 expectContains(
   manifest,
   'android:scheme="instafy" android:host="auth"',

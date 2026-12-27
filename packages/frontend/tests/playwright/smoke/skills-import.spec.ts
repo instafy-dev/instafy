@@ -430,15 +430,16 @@ test.describe("Skills command", () => {
     await expect(page.getByRole("dialog", { name: "Connect Notion" })).toBeVisible();
     await expect(page.getByTestId("connect-confirm-submit")).toBeVisible();
     await expect(page.getByTestId("connect-confirm-back")).toHaveCount(0);
-    // The sheet renders before the pack is installed, so it names no value:
-    // what Notion calls this one is the pack's to say, on the secret card in
-    // the setup conversation this Connect button starts.
+    // The sheet says how many values setup asks for and what the plugin can
+    // change. What Notion calls the value is the plugin's to say, on the key
+    // card in the setup conversation this Connect button starts.
     await expect(page.getByTestId("connect-confirm-needs-line")).toContainText(
-      "Setup will ask you for whatever Notion needs, one value at a time",
+      "Setup will ask you for one value from Notion, in a card you paste into.",
     );
     await expect(page.getByTestId("connect-confirm-needs-line")).not.toContainText(
       "Installation access token",
     );
+    await expect(page.getByTestId("connect-confirm-access-line")).toContainText("Outside this space, it can");
     expect(await userBubbles.count()).toBe(userBubbleCountBefore);
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("connect-sheet")).toHaveCount(0);

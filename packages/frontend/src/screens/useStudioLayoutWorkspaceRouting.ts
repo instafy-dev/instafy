@@ -7,6 +7,7 @@ import {
   type SetStateAction,
 } from "react";
 import { isUUID } from "../utils/uuid";
+import { parseNotificationClickUrl } from "../notifications/notificationContract";
 import type { ConversationState } from "../conversations/ConversationsProvider";
 import type { SettingsTab, StudioPanel } from "./studio/types";
 import { resolveStudioUrlProjectId } from "./studioProjectUrlSync";
@@ -30,6 +31,14 @@ export function workspaceRouteScopeReady({
   const requestedProject = routeUuid(new URLSearchParams(search), "projectId");
   return (!requestedProject || requestedProject === activeProjectId) &&
     (!activeProjectId || conversationsProjectKey === activeProjectId);
+}
+
+/**
+ * Only an unbound chat can be linked by its local ID. An address alone
+ * cannot claim a draft left in place of a chat that was refused.
+ */
+function canLinkChat(chat: Pick<ConversationState, "controllerId" | "unavailableControllerId">): boolean {
+  return chat.controllerId === null && !chat.unavailableControllerId;
 }
 
 interface PendingUrlSearchSyncResolution {
@@ -538,7 +547,7 @@ export function useStudioLayoutWorkspaceRouting({
         const existingConversation = conversations.find((conversation) => conversation.localId === conversationParam);
         if (existingConversation) {
           resolvedConversationLocalId = existingConversation.localId;
-          if (existingConversation.controllerId !== conversationControllerParam) {
+          if (canLinkChat(existingConversation)) {
             setConversationControllerId(existingConversation.localId, conversationControllerParam);
           }
           if (existingConversation.localId !== activeConversationId) {
@@ -628,6 +637,15 @@ export function useStudioLayoutWorkspaceRouting({
       applyingQueryParamsRef.current = true;
       setLeftDrawer(resolvedLeftDrawer);
       applied = true;
+    }
+
+    // A chat that is gone took along what was open beside it (WorkspaceTabsProvider).
+    // An address that still names it opens none of that beside the one in its place.
+    const inItsPlace = conversationControllerParam && !viewConversation
+      ? conversations.find((conversation) => conversation.localId === conversationParam) : null;
+    if (inItsPlace && !canLinkChat(inItsPlace)) {
+      if (applied) clearApplyingQueryParamsSoon();
+      return;
     }
 
     const reviewTabParam = params.get("reviewTab");
@@ -811,7 +829,7 @@ export function useStudioLayoutWorkspaceRouting({
     if (!localMatch) {
       return;
     }
-    if (localMatch.controllerId !== pendingConversationControllerId) {
+    if (canLinkChat(localMatch)) {
       setConversationControllerId(localMatch.localId, pendingConversationControllerId);
     }
     pendingConversationIdRef.current = null;
@@ -837,7 +855,7 @@ export function useStudioLayoutWorkspaceRouting({
       return;
     }
     const pendingConversationControllerId = pendingConversationControllerIdRef.current;
-    if (pendingConversationControllerId && match.controllerId !== pendingConversationControllerId) {
+    if (pendingConversationControllerId && canLinkChat(match)) {
       setConversationControllerId(match.localId, pendingConversationControllerId);
     }
     applyingQueryParamsRef.current = true;
@@ -880,6 +898,14 @@ export function useStudioLayoutWorkspaceRouting({
     }
 
     const params = new URLSearchParams(urlSyncBaseSearch);
+    // A native click carries an account-bound receipt. Adding local tab IDs
+    // before acknowledgement would invalidate the canonical destination and
+    // cancel its read. Never carry the receipt into a different tab either.
+    if (parseNotificationClickUrl(locationPathname + urlSyncBaseSearch)) {
+      if (pendingNavigationMode === null) return;
+      params.delete("notificationEventId");
+      params.delete("notificationAccountId");
+    }
     // A retained overview/placeholder is not an implicit Chat destination.
     // Do not canonicalize it while the tab owner is waiting for real history;
     // explicit navigation to independent panels remains available.

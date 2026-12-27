@@ -24,6 +24,25 @@ fn routed(contexts: &[ContextNode], prompt: &str) -> Vec<String> {
 }
 
 #[test]
+fn the_artifact_skill_ignores_programming_uses_of_map() {
+    let tmp = scaffolded_space();
+    let contexts = build_top_level_context_nodes(tmp.path());
+    let suggests_artifact = |prompt| {
+        routed(&contexts, prompt)
+            .iter()
+            .any(|id| id == "instafy-interactive-artifacts")
+    };
+    assert!(!suggests_artifact(
+        "Can you map this array of numbers in JavaScript?"
+    ));
+    assert!(!suggests_artifact("Fix the source map"));
+    assert!(!suggests_artifact("Map these values in JavaScript"));
+    assert!(suggests_artifact(
+        "Map an array and show me a map of Vienna"
+    ));
+}
+
+#[test]
 fn a_site_running_in_the_space_routes_to_previews_over_the_bundled_skills() {
     let tmp = scaffolded_space();
     let contexts = build_top_level_context_nodes(tmp.path());

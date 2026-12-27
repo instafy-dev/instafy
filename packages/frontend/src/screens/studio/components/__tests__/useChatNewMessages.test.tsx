@@ -36,6 +36,7 @@ describe("new arrivals above the composer", () => {
   }
   const render = async () => { await act(async () => root.render(<Harness />)); };
   const scroll = async () => { await act(async () => options.scrollContainerRef.current!.dispatchEvent(new Event("scroll"))); };
+  const frame = () => act(async () => { await new Promise(requestAnimationFrame); });
   const update = async (values: Partial<Options>) => { options = { ...options, ...values }; await render(); };
   const setRoute = (key: string) => window.history.replaceState({ key, idx: 1 }, "", "/studio");
 
@@ -46,7 +47,7 @@ describe("new arrivals above the composer", () => {
     onJumpToLatest = vi.fn();
     options = { visitKey: "visit-a", routeKey: "route-a", currentUserId: "viewer-a", enabled: true,
       hasResolvedHistory: true, arrivalMessages: [message(1)], messageTargetActive: false,
-      scrollContainerRef: createRef<HTMLDivElement>(), shouldAutoScrollRef: { current: false },
+      scrollContainerRef: createRef<HTMLDivElement>(), shouldAutoScrollRef: { current: false }, pinnedScrollTopRef: { current: null },
       isReadingReady: () => true, onJumpToLatest };
     setRoute(options.routeKey);
     container = document.createElement("div");
@@ -72,6 +73,31 @@ describe("new arrivals above the composer", () => {
     expect(onJumpToLatest).not.toHaveBeenCalled();
   });
 
+  it("carries unseen replies with a restored reading position until the reader catches up", async () => {
+    const history = { current: {} };
+    await update({ visitKey: "reading", arrivalHistoryRef: history });
+    await update({ visitKey: "other", arrivalHistoryRef: { current: {} }, arrivalMessages: [] });
+    await update({ visitKey: "return", arrivalHistoryRef: history, hasResolvedHistory: false });
+    expect(action()).toBeNull();
+    const replies = [message(1), message(2, { role: "assistant" })];
+    await update({ arrivalMessages: replies, hasResolvedHistory: true });
+    expect(action()?.textContent).toBe("New messages");
+    await update({ visitKey: "second-return" });
+    expect(action()?.textContent).toBe("New messages");
+    metrics.scrollTop = 800;
+    await scroll();
+    expect(action()).toBeNull();
+    metrics.scrollTop = 100;
+    await update({ visitKey: "caught-up" });
+    expect(action()).toBeNull();
+  });
+
+  it("does not promote old history or a self message when returning above the bottom", async () => {
+    await update({ visitKey: "quiet", arrivalHistoryRef: { current: {} } });
+    await update({ visitKey: "quiet-return", arrivalMessages: [message(0), message(1), message(2, { authorId: "viewer-a" })] });
+    expect(action()).toBeNull();
+  });
+
   it("keeps an unread notice visible when reflow temporarily clamps the reader to the bottom", async () => {
     await update({ arrivalMessages: [message(1), message(2)] });
     metrics.scrollTop = 800;
@@ -80,6 +106,24 @@ describe("new arrivals above the composer", () => {
     metrics.scrollTop = 100;
     await update({ isReadingReady: () => true });
     expect(action()?.textContent).toBe("New messages");
+  });
+
+  it("waits for movement away from the pin even if growth takes several frames to settle", async () => {
+    metrics.scrollTop = 800;
+    await update({ hasReplyDraft: true });
+    options.pinnedScrollTopRef.current = 800;
+    metrics.scrollHeight += 98;
+    await render();
+    expect(action()).toBeNull();
+    await frame();
+    expect(action()).toBeNull();
+    metrics.scrollTop += 98;
+    options.pinnedScrollTopRef.current = metrics.scrollTop;
+    await frame();
+    expect(action()).toBeNull();
+    metrics.scrollTop -= 150;
+    await scroll();
+    expect(action()?.textContent).toBe("Reply in progress");
   });
 
   it("offers a jump mid-stream and replaces it with one notice when the reply is saved", async () => {

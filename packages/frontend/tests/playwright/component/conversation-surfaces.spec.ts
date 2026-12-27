@@ -1,4 +1,4 @@
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { resolveViteReactDependencies } from "./viteComponentDependencies.js";
 
 async function screenshot(page: Page, info: TestInfo, name: string) {
@@ -7,7 +7,7 @@ async function screenshot(page: Page, info: TestInfo, name: string) {
   return path;
 }
 
-async function mountComposerViews(page: Page) {
+async function mountComposerViews(page: Page, { withBrowser = true } = {}) {
   const deps = await resolveViteReactDependencies(page);
   const layoutModule = await (await page.request.get("/src/workspace/ConversationSurfaceLayout.tsx")).text();
   const iconModule = layoutModule.match(/["']([^"']+iconoir-react[^"']+)["']/)?.[1];
@@ -30,16 +30,89 @@ async function mountComposerViews(page: Page) {
         h('section',{'data-testid':'composer-pane',style:{width:paneWidth??'100%',maxWidth:'100%',display:'flex',flexDirection:'column'}},
           h(ConversationSurfaceTabs,{
             presentation:'composer',chatPanelId:'chat-panel',activeId:state.activeId,resourceId:state.resourceId,split:false,wide:false,ratio:state.ratio,
-            resources:[{id:'browser',label:'Browser',panelId:'browser-panel',icon:h(Globe,{className:'h-3.5 w-3.5'}),attention:h('span',{'data-testid':'approval-marker'},'Approve')},
+            resources:[...(${withBrowser} ? [{id:'browser',label:'Browser',panelId:'browser-panel',icon:h(Globe,{className:'h-3.5 w-3.5'}),attention:h('span',{'data-testid':'approval-marker'},'Approve')}] : []),
               ...state.files.map(file=>({id:file.id,label:conversationFileLabel(file,state.files),title:file.path,panelId:'file-panel',icon:h(Page,{className:'h-3.5 w-3.5'}),
-                onClose:()=>setState(current=>closeConversationFile(current,file.id,true))}))],
+                onClose:()=>setState(current=>closeConversationFile(current,file.id,${withBrowser}))}))],
             onSelect:id=>setState(current=>selectConversationView(current,id)),onSplitChange:()=>{}
-          }),h('div',{id:'chat-panel',tabIndex:-1},'Chat'),h('div',{id:'browser-panel'},'Browser'),h('div',{id:'file-panel'},'File')));
+          }),h('div',{id:'chat-panel',tabIndex:-1},'Chat',state.activeId==='chat' && state.files.map(file=>
+            h('button',{key:file.id,onClick:()=>setState(current=>openConversationFile(current,file))},file.path))),
+          h('div',{id:'browser-panel'},'Browser'),h('div',{id:'file-panel'},'File')));
     } createRoot(document.getElementById('root')).render(h(App));` }));
   await page.goto("/__composer-views__");
-  await expect(page.getByRole("tab", { name: "Chat", exact: true })).toBeVisible();
+  await expect(page.locator("#chat-panel")).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
 }
+
+test("similar file revisions keep the distinguishing word visible in a narrow composer", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await mountComposerViews(page);
+  const paths = ["sunset-car-original-plain.glb", "sunset-car-original-silver.glb", "sunset-car-original-gold.glb"];
+  await page.evaluate(paths => (window as unknown as {
+    configureComposer: (state: { width: number; paths: string[] }) => void;
+  }).configureComposer({ width: 310, paths }), paths);
+  for (const name of paths.slice(1).reverse()) {
+    const tab = page.getByRole("tab", { name, exact: true });
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await expect(tab).toHaveAttribute("title", name);
+    await expect(tab).toHaveText(name);
+    // Measure the actual word, not just the presence of the full text in the DOM.
+    const word = name.slice(name.lastIndexOf("-") + 1, -4);
+    await expect.poll(() => tab.evaluate((node, word) => {
+      const text = node.querySelector("bdi")?.firstChild;
+      if (!text?.textContent?.endsWith(word)) return false;
+      const range = document.createRange();
+      range.setStart(text, text.textContent.length - word.length);
+      range.setEnd(text, text.textContent.length);
+      const rect = range.getBoundingClientRect();
+      const bounds = node.getBoundingClientRect();
+      return rect.width > 0 && rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1;
+    }, word)).toBe(true);
+    await expect(page.getByRole("tab", { name: "Chat", exact: true })).toBeInViewport({ ratio: 1 });
+    await page.getByRole("button", { name: `Close ${name} view` }).click();
+  }
+});
+
+async function expectTabFits(viewport: Locator, tab: Locator) {
+  const viewportBounds = (await viewport.boundingBox())!;
+  const itemBounds = (await tab.locator("..").boundingBox())!;
+  expect(itemBounds.x).toBeGreaterThanOrEqual(viewportBounds.x - 1);
+  expect(itemBounds.x + itemBounds.width).toBeLessThanOrEqual(viewportBounds.x + viewportBounds.width + 1);
+  await expect(tab.locator("..").getByRole("button", { name: /Close/ })).toBeInViewport({ ratio: 1 });
+}
+
+test.describe("touch composer", () => {
+  test.use({ hasTouch: true, viewport: { width: 360, height: 780 } });
+
+  test("reopening a file from chat reveals its whole tab and still permits manual scrolling", async ({ page }, info) => {
+    await mountComposerViews(page, { withBrowser: false });
+    const render = () => page.evaluate(() => (window as unknown as {
+      configureComposer: (state: { width: number; paths: string[] }) => void;
+    }).configureComposer({ width: 306, paths: ["oak-study.glb", "oak-corrected.glb"] }));
+    await render();
+    const viewport = page.getByTestId("conversation-resource-tabs").locator(".overflow-x-auto");
+    const left = page.getByRole("button", { name: "Scroll views left" });
+    const tab = page.getByRole("tab", { name: "oak-corrected.glb" });
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await left.tap();
+    await expect(left).toBeDisabled();
+    await page.getByRole("tab", { name: "oak-study.glb" }).tap();
+    await page.getByRole("tab", { name: "Chat", exact: true }).tap();
+    await expect(left).toBeDisabled();
+    // Tapping the tab itself would let Playwright scroll the file into view first.
+    await page.getByRole("button", { name: "oak-corrected.glb", exact: true }).tap();
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await expect(left).toBeEnabled();
+    await expectTabFits(viewport, tab);
+    await info.attach("reopened-tab", { path: await screenshot(page, info, "reopened-tab.png"), contentType: "image/png" });
+
+    await left.tap();
+    await expect(left).toBeDisabled();
+    await render();
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    expect(await viewport.evaluate(node => node.scrollLeft)).toBeLessThanOrEqual(1);
+  });
+});
 
 test("view scroll arrows release their space again when the tabs fit", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 900 });
@@ -67,6 +140,11 @@ for (const touch of [false, true]) {
     page.on("pageerror", error => errors.push(error.message));
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: touch, maxTouchPoints: 1 });
+    const pressAt = async (x: number, y: number) => {
+      if (!touch) return page.mouse.click(x, y);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
     await mountComposerViews(page);
     const pane = page.getByTestId("composer-pane");
     const strip = page.getByTestId("conversation-subtabs");
@@ -76,6 +154,7 @@ for (const touch of [false, true]) {
     let compactWidth: number | undefined;
     const files = ["docs/long-resource-name-that-should-truncate.md", ...Array.from({ length: 10 }, (_, i) => `docs/chapter-${i}.md`)];
     for (const { width, paneWidth } of [
+      { width: 320, paneWidth: null },
       { width: 390, paneWidth: null },
       { width: 768, paneWidth: null },
       { width: 1023, paneWidth: null },
@@ -91,6 +170,7 @@ for (const touch of [false, true]) {
       await expect(strip).toHaveAttribute("data-presentation", "composer");
       const paneBounds = (await pane.boundingBox())!;
       const stripBounds = (await strip.boundingBox())!;
+      const chatBounds = (await chat.boundingBox())!;
       expect(stripBounds.width).toBeLessThan(paneBounds.width - 40);
       if (compactWidth === undefined) compactWidth = stripBounds.width;
       else expect(Math.abs(stripBounds.width - compactWidth)).toBeLessThan(1);
@@ -105,11 +185,7 @@ for (const touch of [false, true]) {
       }
       await expect(page.getByTestId("approval-marker")).toBeVisible();
       const browserBounds = (await browser.boundingBox())!;
-      const edge = { x: browserBounds.width - 3, y: browserBounds.height / 2 };
-      if (touch) {
-        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: browserBounds.x + edge.x, y: browserBounds.y + edge.y }] });
-        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-      } else await browser.click({ position: edge });
+      await pressAt(browserBounds.x + browserBounds.width - 3, browserBounds.y + browserBounds.height / 2);
       await expect(browser).toHaveAttribute("aria-selected", "true");
       await browser.press("Home");
       await expect(chat).toBeFocused();
@@ -119,13 +195,15 @@ for (const touch of [false, true]) {
       const last = page.getByRole("tab", { name: "chapter-9.md", exact: true });
       await expect(last).toHaveAttribute("aria-selected", "true");
       await expect(page.getByRole("button", { name: "Scroll views left" })).toBeEnabled();
-      const viewportBounds = (await viewport.boundingBox())!;
-      const lastBounds = (await last.locator("..").boundingBox())!;
-      expect(lastBounds.x).toBeGreaterThanOrEqual(viewportBounds.x - 1);
-      expect(lastBounds.x + lastBounds.width).toBeLessThanOrEqual(viewportBounds.x + viewportBounds.width + 1);
+      await expectTabFits(viewport, last);
       expect((await strip.boundingBox())!.width).toBeLessThanOrEqual(paneBounds.width + 1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-      await last.focus();
+      // Tap the original location. A locator click would scroll Chat into view first.
+      await pressAt(chatBounds.x + chatBounds.width / 2, chatBounds.y + chatBounds.height / 2);
+      await expect(chat).toHaveAttribute("aria-selected", "true");
+      await expect(page.getByTestId("approval-marker")).toBeInViewport({ ratio: 1 });
+      await chat.press("End");
+      await expect(last).toBeFocused();
       await last.press("Delete");
       const previous = page.getByRole("tab", { name: "chapter-8.md", exact: true });
       await expect(previous).toBeFocused();
@@ -139,6 +217,7 @@ for (const touch of [false, true]) {
       const longName = page.getByRole("tab", { name: "long-resource-name-that-should-truncate.md", exact: true });
       await expect(longName).toBeFocused();
       await expect(longName).toHaveAttribute("title", "docs/long-resource-name-that-should-truncate.md");
+      await expectTabFits(viewport, longName);
       const label = longName.locator(".truncate");
       expect(await label.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true);
     }

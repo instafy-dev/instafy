@@ -147,6 +147,7 @@ async function startMockController(options: {
   projectId: string;
   livePids?: () => number[];
   previewIds?: string[];
+  rejectBearer?: { token: string; status: number; message: string };
   createStatus?: number;
   createBody?: unknown;
   listStatus?: number;
@@ -183,6 +184,10 @@ async function startMockController(options: {
         res.writeHead(status, { "content-type": "application/json" });
         res.end(JSON.stringify(payload));
       };
+      const rejected = options.rejectBearer;
+      if (rejected && req.headers.authorization === `Bearer ${rejected.token}`) {
+        return json(rejected.status, { message: rejected.message });
+      }
       if (req.method === "POST" && req.url === base) {
         if (options.createStatus) {
           json(options.createStatus, options.createBody ?? {});
@@ -709,6 +714,7 @@ describe("instafy preview", () => {
     ]);
     const create = JSON.parse(controller.captures[0]!.body) as Record<string, unknown>;
     expect(create).toMatchObject({ port: sitePort, path: "/", title: "Site preview", metadata: { source: "instafy-cli" } });
+    expect(create).not.toHaveProperty("sharedLocation");
     expect(create).not.toHaveProperty("_instafyActiveJob");
     expect(controller.captures[0]!.liveClients).toHaveLength(0);
     expect(controller.captures[1]!.liveClients).toEqual([readState(home).previews[0]!.pid]);
@@ -950,8 +956,90 @@ describe("instafy preview", () => {
 
     const result = await execCli(args, makeHome());
     expect(result.code).toBe(1);
+    expect(result.stderr).toContain("Your Instafy sign-in expired.");
+    expect(result.stderr).toContain("Run: instafy login");
     expect(result.stderr).toContain(`--title 'It'\\''s "new"'`);
   }, 30000);
+
+  it("leaves a working preview intact when access expires during a long turn, then closes it on the next turn", async () => {
+    const projectId = randomUUID();
+    const home = makeHome();
+    const rathole = makeStubRathole();
+    const rejected = { token: "", status: 401, message: "access token expired" };
+    const controller = await startMockController({ projectId, rejectBearer: rejected });
+    const job = {
+      RUNTIME_ID: randomUUID(),
+      RUNTIME_LEASE_ID: "lease-1",
+      INSTAFY_CONVERSATION_ID: randomUUID(),
+      CONTROLLER_BASE_URL: controller.url,
+      CONTROLLER_ACCESS_TOKEN: "first-job",
+      INSTAFY_ACCESS_TOKEN: "personal-token",
+      RUNTIME_ACCESS_TOKEN: "machine-token",
+      WORKSPACE_PROJECT_DIR: home,
+    };
+    fs.writeFileSync(path.join(home, "site.mjs"), `
+      import http from "node:http";
+      http.createServer((_, res) => res.end("Still here")).listen(Number(process.argv[2]), "127.0.0.1");
+    `);
+    const args = ["preview", "open", "--space", projectId, "--title", "Site", "--serve-cmd", "node site.mjs {port}",
+      "--start", "--rathole-bin", rathole.file, "--no-thumbnail", "--json"];
+    const opened = await execCli(args, home, job, home);
+    expect(opened.code, opened.stderr).toBe(0);
+    const { port, previewId, startedPid } = JSON.parse(opened.stdout);
+    cleanups.push(() => {
+      if (startedPid && isAlive(startedPid)) process.kill(-startedPid, "SIGKILL");
+    });
+    const before = readState(home);
+    const close = ["preview", "close", previewId, "--json"];
+
+    // The original job is still running but the controller now refuses its scoped token.
+    rejected.token = job.CONTROLLER_ACCESS_TOKEN;
+    controller.captures.length = 0;
+    for (const command of [close, ["preview", "list", "--space", projectId]]) {
+      const result = await execCli(command, home, job);
+      expect(result.code).toBe(1);
+      expect(isAlive(startedPid)).toBe(true);
+      expect(result.stderr).toContain("preview access expired");
+      expect(result.stderr).toContain("new turn");
+      expect(result.stderr).not.toMatch(/sign in|sign-in expired|instafy login|first-job/i);
+    }
+    expect(controller.captures.map((r) => r.authorization)).toEqual(["Bearer first-job", "Bearer first-job"]);
+    expect(readState(home)).toEqual(before);
+    expect(isAlive(before.previews[0]!.pid)).toBe(true);
+    expect(await (await fetch(`http://127.0.0.1:${port}/`)).text()).toBe("Still here");
+
+    const next = await execCli(close, home, { ...job, CONTROLLER_ACCESS_TOKEN: "second-job" });
+    expect(next.code, next.stderr).toBe(0);
+    expect(controller.captures.at(-1)?.authorization).toBe("Bearer second-job");
+    expect(JSON.parse(next.stdout)).toMatchObject({ ok: true, siteStopped: true });
+    expect(readState(home).previews).toEqual([]);
+  }, 30000);
+
+  it("stops at a denied preview lookup before trying to start a new site", async () => {
+    const projectId = randomUUID();
+    const home = makeHome();
+    const controller = await startMockController({
+      projectId,
+      rejectBearer: { token: "job-token", status: 403, message: "access denied" },
+    });
+    const result = await execCli(
+      ["preview", "open", "--space", projectId, "--title", "Site", "--serve-cmd", "node missing.mjs {port}", "--start"],
+      home,
+      {
+        RUNTIME_ID: randomUUID(),
+        INSTAFY_CONVERSATION_ID: randomUUID(),
+        CONTROLLER_BASE_URL: controller.url,
+        CONTROLLER_ACCESS_TOKEN: "job-token",
+        WORKSPACE_PROJECT_DIR: home,
+      },
+      home,
+    );
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("403");
+    expect(result.stderr).not.toMatch(/expired|sign in|instafy login/i);
+    expect(controller.captures.map((r) => r.method)).toEqual(["GET"]);
+    expect(fs.existsSync(path.join(home, ".instafy", "agent", "logs"))).toBe(false);
+  });
 
   it("sends the job token only to CONTROLLER_BASE_URL", async () => {
     const projectId = randomUUID();
@@ -1083,14 +1171,15 @@ describe("instafy preview: the card's summary and picture", () => {
     expect(controller.captures).toHaveLength(0);
   }, 30000);
 
-  it("sends --summary with the preview", async () => {
+  it("sends --summary and the optional --shared-location hint with the preview", async () => {
     const projectId = randomUUID();
     const rathole = makeStubRathole();
     const controller = await startMockController({ projectId });
     const sitePort = await startSite();
-    const result = await execCli([...openArgs({ projectId, controllerUrl: controller.url, port: sitePort, rathole: rathole.file }), "--summary", "Trip · 3 days · 14 places"], makeHome());
+    const args = openArgs({ projectId, controllerUrl: controller.url, port: sitePort, rathole: rathole.file });
+    const result = await execCli([...args, "--summary", "Trip · 3 days · 14 places", "--shared-location"], makeHome());
     expect(result.code, result.stderr).toBe(0);
-    expect(JSON.parse(controller.captures[0]!.body)).toMatchObject({ summary: "Trip · 3 days · 14 places" });
+    expect(JSON.parse(controller.captures[0]!.body)).toMatchObject({ summary: "Trip · 3 days · 14 places", sharedLocation: true });
   }, 30000);
 
   it("--no-thumbnail uploads no picture, and --thumbnail <file> uploads the skill's own once the site is live", async () => {

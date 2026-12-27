@@ -1,18 +1,14 @@
 import { routeNotificationClick } from "./notificationPresentation";
-import { notificationStorageKey, getNotificationSession, isNotificationSessionCurrent } from "./notificationSession";
+import { cancelPushRegistrations, getPushSessionReader, notificationStorageKey, getNotificationSession, isNotificationSessionCurrent } from "./notificationSession";
 import { canonicalNotificationUrl, safeNotificationBody } from "./notificationContract";
 import { Capacitor } from "@capacitor/core";
 import { ensureWebPushSubscriptionRegistered, hasActiveWebPushSubscription, unregisterWebPushSubscription } from "./webPushRegistration";
 import { requestNativePushTokenRegistered, unregisterNativePushToken } from "./nativePushRegistration";
 import { logNotificationDebug } from "./notificationsDebug";
+import { accountSwitchingAvailable, currentAccountSlot, isAccountSignedIn, isCurrentAccountSelected } from "../auth/session";
+import { isAccountSwitchingAllowed } from "../services/runtimeController/core";
 
-type DesktopNotificationPayload = {
-  title: string;
-  body?: string;
-  url?: string;
-  eventId?: string;
-  accountId?: string;
-};
+type DesktopNotificationPayload = InstafyDesktopNotificationPayload;
 
 const ENABLED_KEY = "instafy.notifications.enabled";
 const NUDGE_SEEN_KEY = "instafy.notifications.browser_nudge_seen";
@@ -42,6 +38,11 @@ function getDesktopBridge(): { notify: (payload: DesktopNotificationPayload) => 
     return null;
   }
   return { notify: notify as (payload: DesktopNotificationPayload) => Promise<void> };
+}
+
+export function desktopNotificationAccountsEnabled(): boolean {
+  return Boolean(getDesktopBridge() && typeof window.instafyDesktop?.onNotificationClick === "function" &&
+    accountSwitchingAvailable && isAccountSwitchingAllowed() && isCurrentAccountSelected());
 }
 
 function canUseLocalStorage(): boolean {
@@ -129,8 +130,8 @@ export function markBrowserNotificationsNudgeSeen() {
 }
 
 export async function enableBrowserMessageNotifications(): Promise<boolean> {
-  const session = getNotificationSession();
-  if (!session) return false;
+  const current = getPushSessionReader();
+  if (!current()) return false;
   if (typeof window === "undefined") {
     logNotificationDebug("enable browser notifications skipped: no window");
     return false;
@@ -140,19 +141,19 @@ export async function enableBrowserMessageNotifications(): Promise<boolean> {
     return false;
   }
   const permission = await Notification.requestPermission();
-  if (!isNotificationSessionCurrent(session)) return false;
+  if (!current()) return false;
   const granted = permission === "granted";
   logNotificationDebug("browser notification permission result", { permission, enabled: granted });
   const enabled = granted && await ensureWebPushSubscriptionRegistered();
-  if (!isNotificationSessionCurrent(session)) return false;
+  if (!current()) return false;
   logNotificationDebug("web push registration after permission", { success: enabled });
   setMessageNotificationsEnabled(enabled);
   return enabled;
 }
 
 export async function enableMessageNotifications(): Promise<boolean> {
-  const session = getNotificationSession();
-  if (!session) return false;
+  const current = getPushSessionReader();
+  if (!current()) return false;
   const desktop = getDesktopBridge();
   if (desktop) {
     setMessageNotificationsEnabled(true);
@@ -160,7 +161,7 @@ export async function enableMessageNotifications(): Promise<boolean> {
   }
   if (Capacitor.isNativePlatform()) {
     const ok = await requestNativePushTokenRegistered();
-    if (!isNotificationSessionCurrent(session)) return false;
+    if (!current()) return false;
     setMessageNotificationsEnabled(ok);
     return ok;
   }
@@ -168,6 +169,7 @@ export async function enableMessageNotifications(): Promise<boolean> {
 }
 
 export async function disableMessageNotifications(): Promise<boolean> {
+  cancelPushRegistrations();
   setMessageNotificationsEnabled(false);
   const [nativeOk, webOk] = await Promise.all([
     unregisterNativePushToken(),
@@ -181,17 +183,31 @@ export async function notifyAssistantMessage(payload: DesktopNotificationPayload
     logNotificationDebug("notify skipped: no window");
     return false;
   }
-  if (!areMessageNotificationsEnabled()) {
+  if (!areMessageNotificationsEnabled(payload.accountId)) {
     logNotificationDebug("notify skipped: notifications disabled");
     return false;
   }
 
   const session = getNotificationSession();
-  if (!session || payload.accountId !== session.userId || !payload.eventId) return false;
+  if (!session || !payload.accountId || !payload.eventId) return false;
+  const desktop = getDesktopBridge();
+  // During an account switch the old document must not fall back to the
+  // legacy single-account bridge while its replacement is loading.
+  if (desktop && accountSwitchingAvailable && !isCurrentAccountSelected()) return false;
+  const slotted = desktopNotificationAccountsEnabled();
+  if (payload.accountSlot !== undefined) {
+    // A retained account may only use the shell that knows how to deliver
+    // clicks back to that exact login. Never fall through to browser push.
+    if (!slotted || !isAccountSignedIn({ slot: currentAccountSlot, userId: session.userId }) ||
+      !isAccountSignedIn({ slot: payload.accountSlot, userId: payload.accountId })) return false;
+  } else if (payload.accountId !== session.userId) return false;
   const url = canonicalNotificationUrl(payload.url);
   if (!url) return false;
-  payload = { ...payload, title: "Instafy", body: safeNotificationBody(payload.body), url };
-  const desktop = getDesktopBridge();
+  payload = {
+    title: "Instafy", body: safeNotificationBody(payload.body), url,
+    eventId: payload.eventId, accountId: payload.accountId,
+    ...(slotted ? { accountSlot: payload.accountSlot ?? currentAccountSlot } : {}),
+  };
   if (desktop) {
     logNotificationDebug("notify via desktop bridge", {
       hasBody: Boolean(payload.body),
@@ -206,7 +222,7 @@ export async function notifyAssistantMessage(payload: DesktopNotificationPayload
   }
 
   if ("Notification" in window && Notification.permission === "granted") {
-    const hasWebPushSubscription = await hasActiveWebPushSubscription();
+    const hasWebPushSubscription = await hasActiveWebPushSubscription(session.userId);
     if (!isNotificationSessionCurrent(session)) return false;
     const forceLocal = notificationsForceLocalEnabled();
     if (hasWebPushSubscription && !forceLocal) {

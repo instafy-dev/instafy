@@ -145,8 +145,7 @@
   const bind = window.instafyBind;
   const conn = $("conn"), statusEl = $("status"), bar = $("bar"), logEl = $("log"), list = $("records");
   const nameInput = $("name");
-  const mine = new Map();          // intent id -> { name, ref } for clicks made in this tab
-  const pendingRefs = new Map();   // ref -> count of running intents (any viewer, when the event names the ref)
+  let pendingRefs = new Set();
 
   try { nameInput.value = localStorage.getItem("hello.name") || ""; } catch {}
 
@@ -219,17 +218,6 @@
   }
   setInterval(() => render(), 30000);
 
-  function pend(ref, delta) {
-    if (!ref) return;
-    const n = (pendingRefs.get(ref) || 0) + delta;
-    if (n > 0) pendingRefs.set(ref, n); else pendingRefs.delete(ref);
-  }
-  function settle(id) {
-    const m = mine.get(id);
-    if (m) { pend(m.ref, -1); mine.delete(id); }
-    if (![...mine.values()].some((x) => !x.remote)) setBusy(false);
-  }
-
   if (!bind) {
     conn.textContent = "no binder";
     conn.dataset.state = "off";
@@ -250,19 +238,15 @@
       toast(error.message || String(error));
       return;
     }
-    mine.set(id, { name: intentName, ref });
-    pend(ref, 1);
-    setBusy(true);
     bar.style.width = "8%";
     statusEl.textContent = intentName === "ask_octo" ? "Sent to Octo…" : "Sent…";
     log("intent", `${intentName} ${JSON.stringify({ name })}  ${id}`);
-    render();
   }
 
   $("ask").addEventListener("submit", (e) => { e.preventDefault(); send("hello"); });
   $("octo").addEventListener("click", () => send("ask_octo"));
   $("cancel").addEventListener("click", () => {
-    for (const [id, m] of mine) if (!m.remote) bind.cancel(id);
+    for (const id of bind.pending()) bind.cancel(id);
     statusEl.textContent = "Cancelling…";
   });
 
@@ -300,36 +284,22 @@
     why.hidden = octo.hidden || !reason;
   }
 
-  // Another viewer's click: learn its ref from the binder's job list so this page can show the skeleton too.
-  async function adoptRemote(id) {
-    if (!id || mine.has(id)) return;
-    mine.set(id, { remote: true });
-    try {
-      const job = (await bind.jobs()).find((j) => (j.ids || []).includes(id)) || null;
-      const m = mine.get(id);
-      if (!m || !job?.ref || ["done", "error"].includes(job.state)) { mine.delete(id); return; }
-      m.ref = job.ref;
-      pend(job.ref, 1);
-      log("remote", `${job.name} ${job.ref} (another viewer)`);
-      render();
-    } catch {
-      mine.delete(id);
-    }
-  }
+  // The pending list includes other viewers. Only this tab can cancel its clicks.
+  bind.on("pending", ({ pending }) => {
+    pendingRefs = new Set(pending.map(action => action.ref).filter(Boolean));
+    setBusy(bind.pending().length > 0);
+    render();
+  });
 
   bind.on("ack", (msg) => {
-    if (msg.status !== "rejected") adoptRemote(msg.id);
     log("ack", `${msg.status || ""} ${msg.id || ""}${msg.reason ? " · " + msg.reason : ""}`);
     if (msg.status === "rejected") {
-      if (mine.has(msg.id) && !mine.get(msg.id).remote) toast(msg.reason === "cooldown" ? "Just asked. Try again in a moment." : `Not sent: ${msg.reason || "rejected"}`);
-      settle(msg.id);
-      render();
+      if (msg.mine) toast(msg.reason === "cooldown" ? "Just asked. Try again in a moment." : `Not sent: ${msg.reason || "rejected"}`);
     }
     if (msg.status === "needs_confirm") statusEl.textContent = "Waiting for confirmation…";
   });
   bind.on("progress", (msg) => {
     const p = msg.progress || {};
-    adoptRemote(msg.id);
     log("progress", `${p.step ?? "?"}/${p.of ?? "?"} ${p.message || ""}`);
     if (p.of) bar.style.width = `${Math.round((p.step / p.of) * 90)}%`;
     statusEl.textContent = [p.message, p.source, p.of ? `${p.step}/${p.of}` : ""].filter(Boolean).join(" · ");
@@ -344,16 +314,12 @@
     bar.style.width = "100%";
     statusEl.textContent = msg.summary || "Done";
     setTimeout(() => { bar.style.width = "0"; }, 900);
-    settle(msg.id);
-    render();
   });
   bind.on("error", (msg) => {
     const e = msg.error || {};
     log("error", `${e.code || "error"} ${e.message || ""}`);
     statusEl.textContent = e.code === "cancelled" ? "Cancelled" : `${e.code || "error"}: ${e.message || ""}`;
     bar.style.width = "0";
-    settle(msg.id);
-    render();
   });
   bind.on("command", (msg) => {
     const c = msg.command || {};

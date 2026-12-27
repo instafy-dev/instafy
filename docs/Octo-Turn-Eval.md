@@ -123,6 +123,13 @@ Each case has an `id`, `tier`, `kind`, `prompt`, `budget` (`seconds`, `cardSecon
   by the preflight or used by running something from the skill's folder. These checks are n/a in a space that does
   not have the skill. The shipped cases name none.
 
+When measuring activation, compare `selectedSkills` with `skillsUsed` separately. Reading a guide alone
+does not count as running a skill. The grader checks direct invocations and shell scripts before
+shortening the command for display. It shows only the program name for direct invocations so that
+arguments such as request headers stay out of the command summary. A compound shell command
+still counts once. These checks are heuristic. Verify aliases, complex shell scripts and incomplete
+logs against the original activity before drawing conclusions about launches or retries.
+
 The shipped cases: a map, a comparison table, a ranked list, a timeline, a checklist, a Spanish page, a plain answer,
 and three asks that must stay in chat. Add a case when a real prompt surprised you. Keep the asks that must stay in
 chat: they catch skills that grab too much.

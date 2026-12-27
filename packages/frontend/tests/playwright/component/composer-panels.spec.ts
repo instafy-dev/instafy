@@ -47,6 +47,8 @@ for (const width of [320, 390, 768, 1280]) {
         await expect(page.getByTestId("composer-action-menu-upload-image")).toBeDisabled();
         await page.getByTestId("composer-action-menu-connect").click();
         await fitsViewport(page, menu);
+        await expect(page.getByTestId("composer-action-menu-connect-freefinance")).toContainText("Installed");
+        await expect(page.getByTestId("composer-action-menu-connect-github")).not.toContainText("Installed");
         await page.getByTestId("composer-action-menu-connect-back").focus();
         await page.keyboard.press("End");
         await expect(page.getByTestId("composer-action-menu-connect-browse")).toBeFocused();

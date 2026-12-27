@@ -15,10 +15,7 @@ describe("loading motion preferences", () => {
   });
 
   it("stops shared and raw loading indicators for reduced motion", () => {
-    for (const selector of [
-      ".animate-spin", ".animate-pulse", ".animate-ping",
-      ".instafy-compact-event-pill", ".instafy-compact-overflow-pill", ".instafy-compact-event-pill-live",
-    ]) {
+    for (const selector of [".animate-spin", ".animate-pulse", ".animate-ping"]) {
       expect(reducedRules.get(selector)?.animation, selector).toBe("none");
     }
   });

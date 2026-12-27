@@ -151,6 +151,29 @@ describe("RunFailureMessageBody", () => {
     expect(value.requestRetry).not.toHaveBeenCalled();
   });
 
+  it("starts a new draft for a failed research answer without replaying the question", async () => {
+    const value = contextValue({ onStartNewMessage: vi.fn() });
+    await render(value, createMessage({ ...FAILURE, metadata: {
+      ...FAILURE.metadata, evidenceCheck: "answer", agent: { handle: "research" },
+    } }));
+    expect(query("run-failure-retry")).toBeNull();
+    await act(async () => query("run-failure-new-message")?.click());
+    expect(value.onStartNewMessage).toHaveBeenCalledExactlyOnceWith("research");
+    expect(value.requestRetry).not.toHaveBeenCalled();
+  });
+
+  it("keeps the connection action when a research answer needs a sign-in", async () => {
+    const value = contextValue({ onStartNewMessage: vi.fn(), onConnectAi: vi.fn() });
+    await render(value, createMessage({
+      ...FAILURE, content: "credential not found",
+      metadata: { ...FAILURE.metadata, evidenceCheck: "answer" },
+    }));
+    expect(query("run-failure-retry")).toBeNull();
+    expect(query("run-failure-new-message")).toBeNull();
+    await act(async () => query("run-failure-connect-ai")?.click());
+    expect(value.onConnectAi).toHaveBeenCalledTimes(1);
+  });
+
   it("explains the skipped step before any engine-specific error", async () => {
     const value = contextValue({ onStartNewMessage: vi.fn() });
     await render(value, createMessage({ ...FAILURE, content: "An earlier step failed.", metadata: {

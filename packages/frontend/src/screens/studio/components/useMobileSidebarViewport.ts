@@ -61,8 +61,12 @@ export function useMobileSidebarViewport() {
   useLayoutEffect(() => {
     const controls = controlsRef.current;
     const focused = document.activeElement;
-    const scrollport = focused instanceof HTMLInputElement && focused.type === "search" && controls?.contains(focused)
+    let scrollport = focused instanceof HTMLInputElement && focused.type === "search" && controls?.contains(focused)
       ? focused.closest<HTMLElement>("[data-sidebar-scrollport]") : null;
+    // On a very short sheet the heading and list scroll as one.
+    if (scrollport && getComputedStyle(scrollport).overflowY === "visible") {
+      scrollport = scrollport.parentElement?.closest<HTMLElement>("[data-sidebar-scrollport]") ?? scrollport;
+    }
     if (paddedScrollportRef.current !== scrollport) {
       paddedScrollportRef.current?.style.removeProperty("--sidebar-focused-search-space");
       paddedScrollportRef.current = null;
@@ -91,6 +95,7 @@ export function useMobileSidebarViewport() {
   const sheetStyle: CSSProperties | undefined = bounds ? {
     bottom: Math.max(0, window.innerHeight - bounds.bottom),
     height: `min(36rem, ${(bounds.bottom - bounds.top) * 0.78}px)`,
+    maxHeight: `calc(${bounds.bottom - bounds.top}px - var(--instafy-safe-area-inset-top) - 12px)`,
   } : undefined;
   return { controlsRef, style, sheetStyle };
 }

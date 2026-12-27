@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TurnEngineFailureInput } from "../../../conversations/runFailurePresentation";
+import { formatUsageLimitResetTime } from "../../../conversations/usageLimitReset";
 import type {
   ControllerRuntimeClaudeCodeLogin,
   ControllerRuntimeStatusEntry,
@@ -13,6 +14,7 @@ import {
   CLAUDE_CODE_STEER_REFUSED,
   CLAUDE_CODE_TURN_PRESENTATION,
   CLAUDE_CODE_UNSUPPORTED_SENTENCES,
+  claudeCodeCannotRunInstafyCommand,
   claudeCodePlanLimitResetsAt,
   claudeCodeSpeakerLine,
   claudeCodeTeammateFailureSentence,
@@ -23,6 +25,8 @@ import {
   readClaudeCodeStampLoginId,
   type ClaudeCodeFailureCode,
 } from "../claudeCodeTurnPresentation";
+import { CLAUDE_CODE_COPY } from "../claudeCodeCopy";
+import { forgetClaudeCodeRuntimesHereForTests, readThisComputerRuntime } from "../claudeCodeDesktop";
 import { setClaudeCodeLogins, setClaudeCodeLoginsLoaderForTests } from "../claudeCodeLoginsStore";
 import { bannedWordIn } from "./claudeCodeBannedWords";
 
@@ -58,13 +62,24 @@ function failure(
 const WORK = "6f1c2a43-7b7e-4c51-9a0e-2d4b1f6a8c01";
 const PERSONAL = "0b8e5d27-91a4-4f6c-b3d2-5e7a9c1f4e02";
 
+/** A runtime that is up, as the controller lists one that runs the space, with what it attests. */
 function runtimeEntry(
   claudeCode: Omit<NonNullable<ControllerRuntimeStatusEntry["claudeCode"]>, "logins"> & {
     logins?: Record<string, ControllerRuntimeClaudeCodeLogin>;
   },
   runtimeId = "runtime-1",
 ): ControllerRuntimeStatusEntry {
-  return { runtimeId, claudeCode: { logins: {}, ...claudeCode } } as ControllerRuntimeStatusEntry;
+  return {
+    runtimeId,
+    status: "ready",
+    health: "online",
+    claudeCode: { logins: {}, ...claudeCode },
+  } as ControllerRuntimeStatusEntry;
+}
+
+/** The same runtime once it stopped: the controller keeps listing it, with what it last attested. */
+function stopped(entry: ControllerRuntimeStatusEntry): ControllerRuntimeStatusEntry {
+  return { ...entry, status: "stopped", health: "offline" };
 }
 
 /** A login as a runtime attests it: ready and signed in, unless said otherwise. */
@@ -85,7 +100,7 @@ function computer(logins: Record<string, ControllerRuntimeClaudeCodeLogin>, runt
 // docs/Local-Engine-Turns.md 5.5, one row per code.
 const EXPECTED: Record<ClaudeCodeFailureCode, string> = {
   not_signed_in:
-    "Claude Code isn't signed in on the computer running this space. Open a terminal there, run claude and sign in, then send your message again.",
+    "Claude Code isn't signed in on the computer running this space. In a terminal there, run claude and sign in with /login, then send your message again.",
   plan_limit:
     "Your Claude plan's usage limit was reached, so this turn stopped. Send your message again after it resets.",
   subscription_unusable:
@@ -118,6 +133,29 @@ const EXPECTED: Record<ClaudeCodeFailureCode, string> = {
     "This Claude Code turn stopped because Instafy on your computer stopped, and it won't run again. Send it again to start over.",
 };
 
+/** The person's logins, the first one first. */
+const TWO_LOGINS = [
+  { id: PERSONAL, label: "Personal", createdAt: "" },
+  { id: WORK, label: "Work", createdAt: "" },
+];
+
+/** A turn that failed because the login its lease took isn't signed in, or, with null, a stamp that names none. */
+function notSignedIn(loginId: string | null, overrides: Partial<TurnEngineFailureInput> = {}): TurnEngineFailureInput {
+  return failure("not_signed_in", {
+    metadata: {
+      aiAccessMode: "claude-code",
+      claudeCode: loginId ? { version: 1, loginId } : { version: 1 },
+      claudeCodeFailure: "not_signed_in",
+    },
+    ...overrides,
+  });
+}
+
+/** A runtime of the person's, by the name it goes by. */
+function named(displayName: string, runtimeId = "runtime-1"): ControllerRuntimeStatusEntry {
+  return { ...computer({}, runtimeId), displayName };
+}
+
 /** Every sentence a Claude Code turn can show, from the module's own functions. */
 function everyTurnSentence(): string[] {
   const sentences = Object.keys(EXPECTED).map((code) => describeClaudeCodeTurnFailure(failure(code)));
@@ -125,6 +163,10 @@ function everyTurnSentence(): string[] {
     describeClaudeCodeTurnFailure(
       failure("not_signed_in", { runtime: runtimeEntry({ ready: true, reason: null, cli: "2.1.400", verified: false }) }),
     ),
+    describeClaudeCodeTurnFailure(notSignedIn(WORK), TWO_LOGINS),
+    describeClaudeCodeTurnFailure(notSignedIn(WORK), TWO_LOGINS, true),
+    describeClaudeCodeTurnFailure(notSignedIn(null), null, true),
+    describeClaudeCodeTurnFailure(failure("binary_missing"), null, true),
     describeClaudeCodeTurnFailure(failure("plan_limit", { rawText: "5-hour limit reached ∙ resets 2pm" })),
     describeClaudeCodeTurnFailure(
       failure("subscription_unusable", {
@@ -146,6 +188,7 @@ function everyTurnSentence(): string[] {
       (reason) => describeClaudeCodeSendRefusal({ code: "claude_code_turn_unsupported", details: { reason } }) ?? "",
     ),
     describeClaudeCodeSendRefusal({ code: "claude_code_turn_engine_unknown", details: null }) ?? "",
+    claudeCodeCannotRunInstafyCommand("/skills"),
     CLAUDE_CODE_STEER_REFUSED,
     claudeCodeWaitingLine({ isViewer: true, name: null }),
     claudeCodeWaitingLine({ isViewer: false, name: "Sam" }),
@@ -163,6 +206,10 @@ function everyTurnSentence(): string[] {
 }
 
 describe("Claude Code turn wording", () => {
+  afterEach(() => {
+    setClaudeCodeLoginsLoaderForTests(null);
+  });
+
   it("has the design's sentence for every failure code", () => {
     expect(Object.keys(CLAUDE_CODE_FAILURE_SENTENCES).sort()).toEqual(Object.keys(EXPECTED).sort());
     for (const [code, sentence] of Object.entries(EXPECTED)) {
@@ -195,6 +242,111 @@ describe("Claude Code turn wording", () => {
     expect(describeClaudeCodeTurnFailure(failure("not_signed_in", { runtime: unknown }))).toBe(EXPECTED.not_signed_in);
     // The flag belongs to not_signed_in alone.
     expect(describeClaudeCodeTurnFailure(failure("crashed", { runtime: unverified }))).toBe(EXPECTED.crashed);
+  });
+
+  // A plain `claude` in a terminal opens one login's folder: with several, the
+  // person may have nothing to sign in to there (docs/Local-Engine-Turns.md 11.19).
+  it("names the login that isn't signed in, and where its folder is, once the person has more than one", () => {
+    const manage = "Your AI → Connections → Claude Code on this computer → Manage";
+    expect(manage).toContain(`${CLAUDE_CODE_COPY.yourAi.title} → ${CLAUDE_CODE_COPY.yourAi.manage}`);
+    const there =
+      `Claude Code isn't signed in to your “Work” login on the computer running this space. In Instafy Desktop there, open ${manage} to see this login's folder, sign in to it in a terminal with /login, then send your message again.`;
+    expect(describeClaudeCodeTurnFailure(notSignedIn(WORK), TWO_LOGINS)).toBe(there);
+    expect(describeClaudeCodeTurnFailure(notSignedIn(WORK, { runtime: named("Studio Mac") }), TWO_LOGINS)).toBe(
+      there.replace("the computer running this space", "Studio Mac"),
+    );
+    // At that very computer, Your AI is in the app they are in.
+    expect(describeClaudeCodeTurnFailure(notSignedIn(WORK), TWO_LOGINS, true)).toBe(
+      `Claude Code isn't signed in to your “Work” login on this computer. Open ${manage} to see this login's folder, sign in to it in a terminal with /login, then send your message again.`,
+    );
+    const unverified = runtimeEntry({ ready: true, reason: null, cli: "2.1.400", verified: false });
+    expect(describeClaudeCodeTurnFailure(notSignedIn(WORK, { runtime: unverified }), TWO_LOGINS)).toBe(
+      `${there} If you're signed in, this newer Claude Code may no longer let other apps use your sign-in.`,
+    );
+    // One login, none listed yet, a stamp that names none, or a login that isn't theirs: no name.
+    expect(describeClaudeCodeTurnFailure(notSignedIn(WORK), TWO_LOGINS.slice(1))).toBe(EXPECTED.not_signed_in);
+    expect(describeClaudeCodeTurnFailure(notSignedIn(WORK), null)).toBe(EXPECTED.not_signed_in);
+    expect(describeClaudeCodeTurnFailure(notSignedIn(null), TWO_LOGINS)).toBe(EXPECTED.not_signed_in);
+    expect(describeClaudeCodeTurnFailure(notSignedIn("9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"), TWO_LOGINS)).toBe(
+      EXPECTED.not_signed_in,
+    );
+  });
+
+  it("gives one remedy for a login that isn't signed in, in the chat and in Your AI", () => {
+    const logins = CLAUDE_CODE_COPY.yourAi.logins;
+    const remedy = "run claude and sign in with /login";
+    for (const sentence of [
+      logins.notSignedInUsualFolder,
+      EXPECTED.not_signed_in,
+      describeClaudeCodeTurnFailure(notSignedIn(null), null, true),
+    ]) {
+      expect(sentence).toMatch(new RegExp(`In a terminal(?: there)?, ${remedy}[.,]`, "u"));
+    }
+    // A login with a folder of its own: the same, in that folder.
+    for (const sentence of [logins.notSignedIn, describeClaudeCodeTurnFailure(notSignedIn(WORK), TWO_LOGINS)]) {
+      expect(sentence).toMatch(/\bin a terminal\b/iu);
+      expect(sentence).toMatch(/\bthis (?:login's )?folder\b/u);
+      expect(sentence).toContain("with /login");
+    }
+  });
+
+  // Studio names every runtime Desktop starts "Instafy Desktop"
+  // (runtime/desktopSpaceStart.ts), which names no computer.
+  describe("the computer a failed turn ran on", () => {
+    const HERE = "99999999-8888-4777-8666-555555555555";
+
+    beforeEach(() => {
+      forgetClaudeCodeRuntimesHereForTests();
+      vi.stubGlobal("window", {
+        instafyDesktop: { desktopRuntimeStatus: async () => ({ running: true, projectId: "project-1", runtimeId: HERE }) },
+      });
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      forgetClaudeCodeRuntimesHereForTests();
+    });
+
+    const ranOn = (code: ClaudeCodeFailureCode, entry: ControllerRuntimeStatusEntry) =>
+      describeClaudeCodeTurnFailure(failure(code, { runtime: entry }));
+
+    it("is this computer to the person at it, once Instafy Desktop says it ran the turn here", async () => {
+      const desktop = named("Instafy Desktop", HERE);
+      // Until Desktop answers, and on every other computer, never the app's name.
+      expect(ranOn("not_signed_in", desktop)).toBe(EXPECTED.not_signed_in);
+      await readThisComputerRuntime();
+      expect(ranOn("not_signed_in", desktop)).toBe(
+        "Claude Code isn't signed in on this computer. In a terminal, run claude and sign in with /login, then send your message again.",
+      );
+      expect(ranOn("binary_missing", desktop)).toBe(
+        "Instafy Desktop can't find Claude Code on this computer. Set it up again in Your AI, then send your message again.",
+      );
+      // Another of their computers is not this one, whatever both go by.
+      expect(ranOn("not_signed_in", named("Instafy Desktop", "another-runtime"))).toBe(EXPECTED.not_signed_in);
+      expect(ranOn("not_signed_in", named("Studio Mac", "another-runtime"))).toContain("isn't signed in on Studio Mac.");
+    });
+
+    it("stays this computer once Desktop replaced the runtime that ran it", async () => {
+      await readThisComputerRuntime();
+      vi.stubGlobal("window", {
+        instafyDesktop: { desktopRuntimeStatus: async () => ({ running: true, projectId: "project-1", runtimeId: "replacement" }) },
+      });
+      await readThisComputerRuntime();
+      expect(ranOn("not_signed_in", named("Instafy Desktop", HERE))).toContain("isn't signed in on this computer.");
+    });
+
+    it("is asked of Desktop while a line of the engine's shows, and told to it", async () => {
+      setClaudeCodeLoginsLoaderForTests(async () => ({ success: true, logins: [] }));
+      const changed = vi.fn();
+      const stop = CLAUDE_CODE_TURN_PRESENTATION.subscribe?.(changed);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(changed).toHaveBeenCalled();
+      expect(CLAUDE_CODE_TURN_PRESENTATION.describeTurnFailure(notSignedIn(null, { runtime: named("Instafy Desktop", HERE) }))).toContain(
+        "on this computer.",
+      );
+      stop?.();
+      setClaudeCodeLoginsLoaderForTests(null);
+    });
   });
 
   it("adds the reset time to plan_limit when the failure's text gives one", () => {
@@ -309,6 +461,21 @@ describe("Claude Code turn wording", () => {
     );
   });
 
+  it("names one of Instafy's own commands, and leaves every other to Claude Code", () => {
+    const refusal = (text: string, reason = "command") =>
+      describeClaudeCodeSendRefusal({ code: "claude_code_turn_unsupported", details: { reason }, text });
+    const cannotRun = (command: string) =>
+      `Claude Code can't run ${command}. Ask an agent that uses another AI, or choose another AI for this agent in Your AI.`;
+    expect(refusal("/skills import https://github.com/acme/skills --start")).toBe(cannotRun("/skills"));
+    expect(refusal("  /SKILLS")).toBe(cannotRun("/skills"));
+    expect(refusal("/learn:collect 6")).toBe(cannotRun("/learn"));
+    for (const text of ["/compact", "/skillsets", "/", "/ skills", "", "see /skills"]) {
+      expect(refusal(text), text).toBe(CLAUDE_CODE_UNSUPPORTED_SENTENCES.command);
+    }
+    // Another reason keeps its own words, whatever the message starts with.
+    expect(refusal("/skills list", "attachments")).toBe(CLAUDE_CODE_UNSUPPORTED_SENTENCES.attachments);
+  });
+
   // Version 1's refusals are gone (11.14): any other Claude Code code reads
   // the one plain sentence, and a code that is not Claude Code's is not its
   // to word.
@@ -403,6 +570,116 @@ describe("Claude Code turn wording", () => {
     expect(claudeCodePlanLimitResetsAt([unsafe], now, WORK)).toBeNull();
   });
 
+  // A stopped runtime stays in the space's status with what it last attested,
+  // and Desktop leaves one behind whenever it replaces its runtime (4.4):
+  // after a consent change, a restart, another claude program.
+  it("reads only the computers that are up, never what a stopped one last attested", () => {
+    const now = Date.UTC(2026, 10, 19, 12, 0);
+    const at = Date.UTC(2026, 10, 19, 12, 30);
+    const owner = { isViewer: true, name: null };
+    const limitLine = `Waiting for your Claude plan's limit to reset at ${formatUsageLimitResetTime(at, now)}…`;
+    const holding = computer({ [WORK]: heldLogin("2026-11-19T12:30:00Z") }, "current");
+
+    // The runtime it replaced was last heard from before the limit, so its
+    // login still reads ready: that takes no turn, and hides no limit.
+    const replaced = stopped(computer({ [WORK]: login() }, "replaced"));
+    for (const runtimes of [
+      [holding, replaced],
+      [replaced, holding],
+    ]) {
+      expect(claudeCodePlanLimitResetsAt(runtimes, now, WORK)).toBe(at);
+      expect(claudeCodeWaitingLine(owner, runtimes, now, WORK)).toBe(limitLine);
+      // Also for a turn whose stamp names no login.
+      expect(claudeCodeWaitingLine(owner, runtimes, now)).toBe(limitLine);
+    }
+
+    // A hold only a stopped runtime attests holds nothing, as its restart
+    // forgets it (11.11): the turn waits for a computer.
+    expect(claudeCodePlanLimitResetsAt([stopped(holding)], now, WORK)).toBeNull();
+    expect(claudeCodeWaitingLine(owner, [stopped(holding)], now, WORK)).toBe("Waiting for your computer…");
+    expect(claudeCodeWaitingLine(owner, [stopped(holding)], now)).toBe("Waiting for your computer…");
+    // Nor does its reset come before the one a computer that is up reports.
+    const stoppedEarlier = stopped(computer({ [WORK]: heldLogin("2026-11-19T12:10:00Z") }, "earlier"));
+    expect(claudeCodePlanLimitResetsAt([stoppedEarlier, holding], now, WORK)).toBe(at);
+
+    // Up is what takes work: `ready` or `running`, and heard from lately. A
+    // runtime that went quiet, or that only finishes its last work before it
+    // quits, says as little as one that stopped.
+    for (const off of [
+      { ...holding, health: "offline" as const },
+      { ...holding, status: "draining" },
+    ]) {
+      expect(claudeCodePlanLimitResetsAt([off], now, WORK), `${off.status}, ${off.health}`).toBeNull();
+    }
+    expect(claudeCodePlanLimitResetsAt([{ ...holding, status: "running", health: "idle" }], now, WORK)).toBe(at);
+  });
+
+  // 11.20: the controller holds a login until the reset it recorded, whatever
+  // a computer attests. One forgets its own hold when Instafy Desktop
+  // restarts, and another of the person's never had it.
+  it("waits for the limit the controller recorded, also where a computer has the login ready", () => {
+    const now = Date.UTC(2026, 10, 19, 12, 0);
+    const recordedAt = Date.UTC(2026, 10, 19, 18, 0);
+    const owner = { isViewer: true, name: null };
+    const limitLine = (at: number) =>
+      `Waiting for your Claude plan's limit to reset at ${formatUsageLimitResetTime(at, now)}…`;
+    const work = { id: WORK, label: "Work", limitResetsAt: new Date(recordedAt).toISOString() };
+    const personal = { id: PERSONAL, label: "Personal" };
+    const logins = [personal, work];
+    const restarted = computer({ [WORK]: login(), [PERSONAL]: login() });
+
+    expect(claudeCodeWaitingLine(owner, [restarted], now, WORK, logins)).toBe(limitLine(recordedAt));
+    // So it does while no computer of theirs runs the space.
+    expect(claudeCodeWaitingLine(owner, [], now, WORK, logins)).toBe(limitLine(recordedAt));
+    // Once the limit has reset, or where another login is held, a computer is all it waits for.
+    expect(claudeCodeWaitingLine(owner, [restarted], recordedAt, WORK, logins)).toBe("Waiting for your computer…");
+    expect(claudeCodeWaitingLine(owner, [restarted], now, PERSONAL, logins)).toBe("Waiting for your computer…");
+    // As before with a list that names no reset, from an older controller, and before one loaded.
+    expect(claudeCodeWaitingLine(owner, [restarted], now, WORK, [personal, { id: WORK, label: "Work" }])).toBe(
+      "Waiting for your computer…",
+    );
+    expect(claudeCodeWaitingLine(owner, [restarted], now, WORK, null)).toBe("Waiting for your computer…");
+    // A teammate reads whose computer it waits for: nothing of a plan.
+    expect(claudeCodeWaitingLine({ isViewer: false, name: "Sam" }, [restarted], now, WORK, logins)).toBe(
+      "Waiting for Sam's computer…",
+    );
+
+    // A turn whose stamp names no login takes the first with room: only with
+    // none left does it wait for a reset.
+    expect(claudeCodeWaitingLine(owner, [restarted], now, null, logins)).toBe("Waiting for your computer…");
+    expect(claudeCodeWaitingLine(owner, [restarted], now, null, [work])).toBe(limitLine(recordedAt));
+  });
+
+  it("waits for the later of the controller's reset and the one its computers hold the login for", () => {
+    const now = Date.UTC(2026, 10, 19, 12, 0);
+    const heldAt = Date.UTC(2026, 10, 19, 14, 30);
+    const holding = computer({ [WORK]: heldLogin("2026-11-19T14:30:00Z") });
+    const until = (at: number) => [{ id: WORK, label: "Work", limitResetsAt: new Date(at).toISOString() }];
+    for (const [recordedAt, resetsAt] of [
+      [heldAt - 60_000, heldAt],
+      [heldAt, heldAt],
+      [heldAt + 60_000, heldAt + 60_000],
+    ] as const) {
+      expect(claudeCodePlanLimitResetsAt([holding], now, WORK, until(recordedAt))).toBe(resetsAt);
+    }
+    // One the controller cleared still holds here until this computer lets go.
+    expect(claudeCodePlanLimitResetsAt([holding], now, WORK, [{ id: WORK, label: "Work" }])).toBe(heldAt);
+  });
+
+  it("reads the person's logins as the chat gives them, else as last listed", () => {
+    const limitResetsAt = new Date(Date.now() + 2 * 60 * 60_000).toISOString();
+    const ready = computer({ [WORK]: login() });
+    const owner = { isViewer: true, name: null };
+    const stamp = { aiAccessMode: "claude-code", claudeCode: { version: 1, loginId: WORK } };
+    const waiting = (signIns?: Parameters<typeof CLAUDE_CODE_TURN_PRESENTATION.describeWaiting>[3]) =>
+      CLAUDE_CODE_TURN_PRESENTATION.describeWaiting(owner, [ready], stamp, signIns);
+    expect(waiting([{ id: WORK, label: "Work", limitResetsAt }])).toContain("Waiting for your Claude plan's limit to reset at");
+    expect(waiting()).toBe("Waiting for your computer…");
+    setClaudeCodeLogins([{ id: WORK, label: "Work", createdAt: "2026-11-01T09:00:00Z", limitResetsAt }]);
+    expect(waiting()).toContain("Waiting for your Claude plan's limit to reset at");
+    expect(waiting(null)).toContain("Waiting for your Claude plan's limit to reset at");
+  });
+
   it("reads the stamp's login through the presentation, only as a UUID", () => {
     const later = new Date(Date.now() + 2 * 60 * 60_000);
     const laptop = computer({ [WORK]: heldLogin(later.toISOString()), [PERSONAL]: login() });
@@ -436,10 +713,6 @@ describe("Claude Code turn wording", () => {
   });
 
   describe("naming the login that ran a reply (11.19)", () => {
-    afterEach(() => {
-      setClaudeCodeLoginsLoaderForTests(null);
-    });
-
     const stamp = (loginId: string) => ({ aiAccessMode: "claude-code", claudeCode: { version: 1, loginId } });
     const TWO = [
       { id: PERSONAL, label: "Personal", createdAt: "2026-11-01T00:00:00Z" },

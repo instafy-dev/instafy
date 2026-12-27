@@ -5,8 +5,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { executorOf, loadBound, resolveIntent, targetOf } from "./bound.mjs";
-import { applyDefaults, formatErrors, validate } from "./schema-lite.mjs";
+import { executorOf, loadBound, prepareIntentParams, resolveIntent, targetOf } from "./bound.mjs";
 import { checkRecords, writeRecords } from "./apply.mjs";
 import { runScript } from "./executors/script.mjs";
 import { bindDir } from "./tokens.mjs";
@@ -71,16 +70,17 @@ export async function tryIntent(siteDir, name, rawParams = "{}", { allowLocal = 
   const def = bound.intents?.[name];
   if (!def) return { exit: 64, lines: [`error unknown intent "${name}" (intents: ${Object.keys(bound.intents || {}).join(", ")})`] };
   if (executorOf(def) !== "script") return { exit: 64, lines: [`error ${name} is an agent intent; check its prompt with serve --dry-run instead`] };
+  if (def.confirm) return { exit: 64, lines: [`error ${name} requires confirmation. Open the site and approve the request as its owner.`] };
   const resolved = resolveIntent(def, { siteDir: dir });
   if (!resolved.ok) return { exit: 64, lines: [`error ${name}: ${resolved.reason}`] };
-  let params;
+  let input;
   try {
-    params = applyDefaults(def.params, JSON.parse(rawParams || "{}"));
+    input = JSON.parse(rawParams || "{}");
   } catch (error) {
     return { exit: 64, lines: [`error params are not JSON: ${error.message}`] };
   }
-  const problems = validate(def.params, params);
-  if (problems.length) return { exit: 64, lines: [`error params: ${formatErrors(problems)}`] };
+  const { params, reason } = prepareIntentParams(def, input);
+  if (reason) return { exit: 64, lines: [`error params: ${reason}`] };
 
   const intent = { id: `try_${Date.now().toString(36)}`, name, params, ref: typeof params.ref === "string" ? params.ref : null, at: new Date().toISOString() };
   const records = [];

@@ -488,8 +488,8 @@ export function useHostedRuntimeRecoveryEffects({
         if (reclaimStop) {
           // The machine was idle and another space in the team needed the
           // slot. Hold every auto-ensure path the way an idle pause does, so
-          // this tab does not take the slot straight back; writing in the
-          // chat (or Send, or Start) wakes it as usual.
+          // this tab does not take the slot straight back. A request for
+          // the machine can wake it as usual.
           markIdlePaused(projectId);
           debugLog("hosted-runtime:reclaimed-for-waiting-space", { projectId });
           return;
@@ -677,8 +677,7 @@ export function useHostedRuntimeRecoveryEffects({
     return () => window.removeEventListener(IDLE_PAUSE_CLEARED_EVENT, bump);
   }, []);
 
-  // A deliberate Stop is the same kind of module-level hold, but writing in
-  // the composer does not lift it; re-evaluate when it is set or lifted.
+  // Re-evaluate the gate whenever a deliberate Stop is set or lifted.
   const [manualStopEpoch, setManualStopEpoch] = useState(0);
   useEffect(() => {
     if (typeof window === "undefined") {

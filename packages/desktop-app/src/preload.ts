@@ -13,6 +13,7 @@ type DesktopNotificationPayload = {
   url?: string;
   eventId?: string;
   accountId?: string;
+  accountSlot?: string;
 };
 
 export type DesktopExtensionInvokeOptions = {
@@ -106,8 +107,13 @@ export type DesktopRuntimeStatus = {
   projectId?: string;
   controllerUrl?: string;
   logFilePath?: string;
-  /** Set when the last runtime, of `projectId`, stopped because its space was deleted. */
-  stoppedReason?: "space_deleted";
+  /**
+   * Set when the last runtime, of `projectId`, stopped without Desktop
+   * stopping it: because its space was deleted, or, as `exited`, because its
+   * process ended by itself, as when it crashed or was killed. `runtimeId`
+   * then names the runtime that exited.
+   */
+  stoppedReason?: "space_deleted" | "exited";
 };
 
 export type DesktopLocalHardwareHostStatus = {
@@ -271,6 +277,15 @@ contextBridge.exposeInMainWorld("instafyDesktop", {
     ipcRenderer.on("instafy:authCallback", handler);
     return () => ipcRenderer.removeListener("instafy:authCallback", handler);
   },
+  onStudioLink: (listener: (path: string) => void): (() => void) => {
+    const handler = (_event: unknown, path: string) => listener(path);
+    ipcRenderer.on("instafy:studioLink", handler);
+    void ipcRenderer.invoke("instafy:studioLinkReady", true).catch(() => {});
+    return () => {
+      ipcRenderer.removeListener("instafy:studioLink", handler);
+      void ipcRenderer.invoke("instafy:studioLinkReady", false).catch(() => {});
+    };
+  },
   openExternalUrl: async (url: string): Promise<boolean> => {
     return (await ipcRenderer.invoke("instafy:openExternalUrl", url)) as boolean;
   },
@@ -290,6 +305,11 @@ contextBridge.exposeInMainWorld("instafyDesktop", {
   titleBarFree: process.platform === "darwin",
   notify: async (payload: DesktopNotificationPayload) => {
     return (await ipcRenderer.invoke("instafy:notify", payload)) as boolean;
+  },
+  onNotificationClick: (listener: (url: string, accountSlot: string) => void): (() => void) => {
+    const handler = (_event: unknown, url: string, slot: string) => listener(url, slot);
+    ipcRenderer.on("instafy:notificationClick", handler);
+    return () => ipcRenderer.removeListener("instafy:notificationClick", handler);
   },
   invokeDesktopExtension: async (
     options: DesktopExtensionInvokeOptions,

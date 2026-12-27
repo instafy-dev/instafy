@@ -169,6 +169,15 @@ describe("exact bot profile identities", () => {
     expect(roster.availableAgents).toEqual([]);
     await render("other-user");
     expect(roster.layoutOctoId).toBeNull();
+    expect(roster.rosterLookup).toBe("waiting");
+  });
+
+  it("settles a failed first lookup without treating the roster as empty", async () => {
+    args.onRemoveAgentHandle.mockClear();
+    mocks.list.mockRejectedValueOnce(new Error("offline"));
+    await render("offline-user", ["build"]);
+    expect(roster.rosterLookup).toBe("failed");
+    expect(args.onRemoveAgentHandle).not.toHaveBeenCalled();
   });
 
   it("discards old-account roster responses instead of granting edit ownership", async () => {

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Lock, WebWindow } from "iconoir-react";
 import { Button } from "../../../components/Button";
 import { ARTIFACT_ICON, ARTIFACT_TITLE, ChatArtifactCard, ChatArtifactChevron } from "./ChatArtifactCard";
@@ -37,6 +37,7 @@ export type SitePreviewCardViewProps = {
   pressable: boolean;
   busy: boolean;
   onOpen: () => void;
+  sessionControls?: ReactNode;
   followLine: string | null;
   actions: SitePreviewCardAction[];
   pictureRef?: (node: HTMLElement | null) => void;
@@ -71,6 +72,7 @@ export function SitePreviewCardView({
   pressable,
   busy,
   onOpen,
+  sessionControls,
   followLine,
   actions,
   pictureRef,
@@ -170,6 +172,7 @@ export function SitePreviewCardView({
             {followLine}
           </Text>
         ) : null}
+        {sessionControls}
         {actions.length ? (
           // Above the card's own button, so each is pressed on its own.
           <div className="relative z-10 mt-1 flex flex-wrap items-center gap-x-3">

@@ -5284,11 +5284,12 @@ fn only_the_persons_own_words_give_an_address_they_typed() {
         ]
     );
     // A site's Ask Octo the routing step sent to the browser: the page chose its words. Octo
-    // chose those of a press on its question's button.
+    // chose those of a press on its question's button, and a goal's next turn quotes its replies.
     for metadata in [
         json!({ "siteIntent": { "verified": true, "previewId": "preview-1", "intent": "checkout" } }),
         json!({ "prompt_metadata": { "siteIntent": { "verified": true } } }),
         json!({ "prompt_metadata": { "choiceAnswer": { "agentHandle": "octo" } } }),
+        json!({ "prompt_metadata": { "goalContinuation": { "turn": 2, "source": "controller" } } }),
     ] {
         let mut not_worded_by_them = payload.clone();
         not_worded_by_them["conversation_history"][4]["metadata"] = metadata;

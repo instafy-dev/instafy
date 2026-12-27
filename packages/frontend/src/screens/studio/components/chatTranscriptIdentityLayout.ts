@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { getDefaultAssistantHandle } from "../../../assistants/localBuiltInAssistantCatalog";
 import type { ConversationHumanPeerPresence } from "../../../conversations/groupParticipation";
 import { resolveAiFace } from "../../../utils/aiFace";
@@ -8,6 +9,7 @@ import {
   type AssistantAgentIdentity,
 } from "./chatAssistantIdentity";
 import { isCurrentUserChatMessage } from "./chatMessageDetailHelpers";
+import { isAutomaticGoalStep } from "../../../conversations/conversationGoals";
 import { isBrowserNoticePrompt } from "./browserHandBack";
 import { getMessageType } from "./chatMessageMetadata";
 import type { ConversationRosterAgent } from "./conversationRosterMembers";
@@ -15,11 +17,39 @@ import { isRecord } from "../../../utils/isRecord";
 
 export type ChatTranscriptIdentityLayout = "solo" | "participants";
 
+// Keep the first-page placeholder briefly when the saved page beats a
+// directory lookup. If it stalls or fails, keep the names for this visit
+// so a late solo result can't move text someone is already reading.
+export function useOpeningSpeakerLayout(
+  savedChatId: string | null,
+  layout: ChatTranscriptIdentityLayout | "unresolved",
+  canWait: boolean,
+): ChatTranscriptIdentityLayout | null {
+  const [opened, setOpened] = useState<{ id: string; keepLabels: boolean } | null>(null);
+  const current = opened?.id === savedChatId ? opened : null;
+  const unresolved = layout === "unresolved";
+  const waiting = savedChatId && !current && unresolved && canWait;
+  useEffect(() => {
+    if (!savedChatId) {
+      setOpened(null);
+      return;
+    }
+    if (current) return;
+    const open = () => setOpened({ id: savedChatId, keepLabels: unresolved });
+    if (!waiting) return open();
+    const timer = window.setTimeout(open, 500);
+    return () => window.clearTimeout(timer);
+  }, [savedChatId, current, waiting, unresolved]);
+  if (waiting) return null;
+  return current?.keepLabels || unresolved ? "participants" : layout;
+}
+
 type IdentityLayoutInput = {
   currentUserId: string | null;
   chatClientSessionId: string | null;
   humanPeerContext: ConversationHumanPeerPresence | null | undefined;
   layoutOctoId?: string | null;
+  rosterUnresolved?: boolean;
   /** The chat's AIs as its participant rail lists them (resolveConversationRosterAgents). */
   rosterAgents: readonly Pick<ConversationRosterAgent, "handle" | "agentId" | "avatarSeed">[];
   /**
@@ -109,24 +139,35 @@ export function resolveChatTranscriptIdentityLayout({
   humanPeerContext,
   rosterAgents,
   layoutOctoId,
+  rosterUnresolved,
   historyLoaded,
   messages,
   runAgentIdentityByRunId,
   runMetadata,
-}: IdentityLayoutInput): ChatTranscriptIdentityLayout {
-  if (!currentUserId?.trim() || !humanPeerContext?.resolved || humanPeerContext.hasHumanPeer || !historyLoaded) {
+}: IdentityLayoutInput): ChatTranscriptIdentityLayout | "unresolved" {
+  if (!currentUserId?.trim() || !humanPeerContext || humanPeerContext.hasHumanPeer || !historyLoaded) {
     return "participants";
   }
   const defaultHandle = getDefaultAssistantHandle();
   const railOcto = resolveRailOcto(rosterAgents, defaultHandle);
   if (!railOcto) return "participants";
   railOcto.id ??= layoutOctoId ?? null;
-  const isChatOcto = (identity: AssistantAgentIdentity) => isRailOcto(identity, railOcto, defaultHandle);
+  // One saved id could still be the viewer's Octo. A peer, helper or
+  // second id settles the layout immediately, even while the list loads.
+  let pendingId: string | null = null;
+  const isChatOcto = (identity: AssistantAgentIdentity) => {
+    if (rosterUnresolved && !railOcto.id && identity.id && identity.handle === defaultHandle) {
+      pendingId ??= identity.id;
+      return identity.id === pendingId;
+    }
+    return isRailOcto(identity, railOcto, defaultHandle);
+  };
   if (runMetadata.some(metadata => hasOtherOrUnknownAgent(metadata, isChatOcto))) return "participants";
 
   for (const message of messages) {
-    // Browser continuations are neutral notices, not another human author.
-    if (isBrowserNoticePrompt(message)) continue;
+    // Browser continuations and a goal's next steps are neutral notices, not
+    // another human author.
+    if (isBrowserNoticePrompt(message) || isAutomaticGoalStep(message)) continue;
     if (message.role === "user" && !isCurrentUserChatMessage(message, currentUserId, chatClientSessionId)) {
       return "participants";
     }
@@ -142,5 +183,5 @@ export function resolveChatTranscriptIdentityLayout({
     if (runId && !runIdentity && !extractAgentIdentityFromMetadata(metadata)) return "participants";
     if (runIdentity && !isChatOcto(runIdentity)) return "participants";
   }
-  return "solo";
+  return pendingId || !humanPeerContext.resolved ? "unresolved" : "solo";
 }

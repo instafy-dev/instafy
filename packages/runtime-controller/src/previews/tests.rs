@@ -11,8 +11,8 @@ use tokio_postgres::types::Json as PgJson;
 use tower::ServiceExt;
 
 use super::sessions::{
-    capability_hash, forget_viewer_access, insert_preview_session, mint_capability_label,
-    parse_viewer_host, preview_cookie_scope_warning, preview_domain_overlaps,
+    capability_hash, insert_preview_session, mint_capability_label, parse_viewer_host,
+    preview_cookie_scope_warning, preview_domain_overlaps,
 };
 use super::*;
 use crate::config::PreviewSettings;
@@ -1218,7 +1218,7 @@ impl Fixture {
         let allow = body["allow"].as_bool().context("allow")?;
         let ttl = body["ttlSeconds"].as_i64().context("ttlSeconds")?;
         if allow {
-            assert!((1..=30).contains(&ttl), "ttl {ttl}");
+            assert!((1..=5).contains(&ttl), "ttl {ttl}");
         }
         Ok(allow)
     }
@@ -1605,6 +1605,15 @@ async fn preview_view_mints_bounded_sessions_for_members_who_can_see_the_runtime
             assert_eq!(status, StatusCode::OK);
             assert!(!previews.to_string().contains(&private_tunnel));
 
+            // A change of private runtime owner takes effect on the next hook.
+            f.state.pool.get().await?.execute(
+                "update runtimes set capabilities = $2 where id = $1",
+                &[&private_runtime, &json!({
+                    "_instafySelfHostedAccess": { "mode": "private", "ownerUserId": f.users[0] },
+                })],
+            ).await?;
+            assert!(!f.allowed(&private_tunnel, &private_label).await?);
+
             // The pane revokes its own session when its tab closes.
             let (status, _) = f
                 .request(
@@ -1687,9 +1696,7 @@ async fn preview_auth_hook_denies_every_stale_or_foreign_capability() -> anyhow:
                 &[&f.project, &f.users[2]],
             )
             .await?;
-            // The broker's own cache and this one together stay within 30 s;
-            // skip the wait by dropping this node's entry.
-            forget_viewer_access(&f.users[2], &f.project);
+            // A positive hook answer on this controller must not mask removal.
             assert!(!f.allowed(&preview_id, &fresh).await?, "removed member");
             Ok(())
         })
@@ -2971,13 +2978,13 @@ async fn a_pane_session_lives_on_its_heartbeat_and_a_tab_session_on_its_own_use(
             // A member removed from the space loses the heartbeat, and with it
             // the session.
             let (member_url, member_label) = f.view(2, &preview_id).await?;
-            f.age_session(&capability_hash(&member_label), 2).await?;
+            // A fresh session also rechecks access inside the touch interval.
+            assert!(f.allowed(&preview_id, &member_label).await?);
             db.execute(
                 "delete from project_memberships where project_id = $1 and user_id = $2",
                 &[&f.project, &f.users[2]],
             )
             .await?;
-            forget_viewer_access(&f.users[2], &f.project);
             assert_eq!(
                 beat(2, member_url).await?,
                 StatusCode::GONE,

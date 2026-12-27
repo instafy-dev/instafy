@@ -20,7 +20,8 @@ export function ChatMessageHistoryControls({ messageTargetActive, loadingNewer, 
       <Button variant="ghost" preset="inline" onPress={onLoadNewer}
         isDisabled={loadingNewer} aria-label="Retry loading newer messages" data-testid="chat-message-load-newer">Retry</Button>
     </> : null}
-    <span className={hideLatest ? "invisible" : undefined} aria-hidden={hideLatest || undefined}>
+    {/* The reserved row keeps loading and retry above the fixed latest action. */}
+    <span className={hideLatest ? "invisible basis-full" : undefined} aria-hidden={hideLatest || undefined}>
     <Button variant="ghost" preset="inline" onPress={onReturnToLatest}
       isDisabled={hideLatest || !canReturnToLatest}
       aria-label="Jump to latest" data-testid="chat-message-return-latest">

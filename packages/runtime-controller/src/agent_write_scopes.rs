@@ -263,6 +263,23 @@ pub(crate) fn build_agent_write_scope_plan(
     assignments
 }
 
+/// The scopes (`plan`) of a message that only asks its agents whether to join
+/// in (an ambient evaluation, docs/Group-Conversation-Participation.md). They
+/// are all asked at once and none owns files, so where several could write,
+/// each reads the space and answers, or declines, and changes nothing. Held to
+/// `coordination_required` instead, each would end its turn before it read the
+/// message, and a Claude Code agent could not take one.
+pub(crate) fn evaluate_without_writing(plan: &mut HashMap<String, AgentWriteScopeAssignment>) {
+    for scope in plan.values_mut() {
+        if scope.is_coordination_required() {
+            *scope = AgentWriteScopeAssignment::read_only(
+                "several agents were asked at once whether to join in, so none changes files; a \
+                 person who wants changes names one agent",
+            );
+        }
+    }
+}
+
 pub(crate) fn apply_agent_write_scope_metadata(
     metadata: &mut JsonValue,
     assignment: Option<&AgentWriteScopeAssignment>,
@@ -789,6 +806,46 @@ mod tests {
         );
         assert!(plan["ben"].owned_paths.is_empty());
         assert!(plan["octo"].owned_paths.is_empty());
+    }
+
+    #[test]
+    fn agents_asked_at_once_whether_to_join_in_change_no_files() {
+        let plan_for = |handles: &[&str], extra: JsonValue| {
+            let mut metadata = json!({
+                "writeIntent": true,
+                "agentSelection": { "active": handles, "mentions": [] }
+            });
+            for (key, value) in extra.as_object().cloned().unwrap_or_default() {
+                metadata["agentSelection"][key] = value;
+            }
+            let handles: Vec<String> = handles.iter().map(|handle| handle.to_string()).collect();
+            let mut plan = build_agent_write_scope_plan(
+                &metadata,
+                "Should we keep the blue version?",
+                &handles,
+                &HashMap::new(),
+                false,
+            );
+            evaluate_without_writing(&mut plan);
+            plan
+        };
+
+        // Several agents: each only reads, with nothing left to coordinate.
+        let several = plan_for(&["ben", "octo"], json!({}));
+        for handle in ["ben", "octo"] {
+            assert!(several[handle].is_read_only(), "{:?}", several[handle]);
+            assert!(several[handle].conflict.is_none());
+        }
+        // One agent has nobody to share the space with, so it may still work.
+        let one = plan_for(&["octo"], json!({}));
+        assert_eq!(one["octo"].mode, AgentWriteScopeMode::Unscoped);
+        // Owned paths that do not overlap stay as the message gives them.
+        let owned = plan_for(
+            &["ben", "octo"],
+            json!({ "writeScopes": { "ben": ["src/"], "octo": ["docs/"] } }),
+        );
+        assert_eq!(owned["ben"].mode, AgentWriteScopeMode::Owned);
+        assert_eq!(owned["octo"].mode, AgentWriteScopeMode::Owned);
     }
 
     #[test]

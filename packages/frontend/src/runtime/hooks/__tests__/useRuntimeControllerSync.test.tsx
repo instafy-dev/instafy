@@ -71,6 +71,7 @@ import {
 } from "../../../projects/projectAccessEvents";
 import { CREDITS_UPDATED_EVENT } from "../../../credits/creditsEvents";
 import { PREVIEW_FOLLOW_EVENT } from "../../../services/runtimeController/previewFollow";
+import { PREVIEW_SESSION_EVENT } from "../../../services/runtimeController/previewSessions";
 import { SITE_PREVIEW_THUMBNAIL_EVENT } from "../../../services/runtimeController/previews";
 import { getStudioWorkspaceOwnerKey } from "../../../screens/studio/useStudioKnownFiles";
 
@@ -378,6 +379,60 @@ describe("useRuntimeControllerSync controller access results", () => {
     expect(conversationReplyDrafts("conversation-1")).toHaveLength(0);
     await act(async () => subscription.onEvent?.(next));
     expect(conversationReplyDrafts("conversation-1")).toHaveLength(0);
+  });
+
+  it("signals a skill import once at its own checkpoint or on the final receipt", async () => {
+    const dependencies = createHookDependencies();
+    controllerMocks.fetchRuns.mockResolvedValue(fetchResult());
+    controllerMocks.subscribeToRuns.mockReturnValue(() => {});
+    await act(async () => root.render(<Harness projectId="project-current" dependencies={dependencies} />));
+    const subscription = controllerMocks.subscribeToRuns.mock.calls[0][0] as SubscribeControllerRunsParams;
+    const received = vi.fn();
+    const send = (runId: string, metadata: Record<string, unknown>, role = "assistant") => {
+      const event = conversationEvent("conversation.message_created", "chat", { source: "agent", ...metadata });
+      subscription.onEvent?.({ ...event, run_id: runId, data: { ...event.data, role } });
+    };
+    const receipt = { artifacts: [{ kind: "skills/import" }, { kind: "skills/import" }] };
+    const saved = { kind: "update", details: { kind: "workspace_commit", status: "completed", gitSyncStatus: "synced" } };
+    window.addEventListener("instafy:skills-imported", received);
+    try {
+      send("setup", { kind: "update", details: { kind: "skills/import", setupRequested: true } });
+      send("setup", { kind: "update", details: { kind: "workspace_commit", status: "applying" } });
+      send("other", saved);
+      send("other", receipt, "user");
+      send("other", { artifacts: [{ kind: "origin/apply" }] });
+      expect(received).not.toHaveBeenCalled();
+
+      // Reconnecting before Git finishes can only list the old files.
+      controllerMocks.fetchRuns.mockResolvedValueOnce(fetchResult({ runs: [runRecord({ id: "setup" })] }));
+      await act(async () => {
+        subscription.onError?.("event stream error");
+        subscription.onOpen?.();
+      });
+      expect(received).not.toHaveBeenCalled();
+      send("setup", saved);
+      expect(received).toHaveBeenCalledOnce();
+      expect(received.mock.calls[0][0].detail).toEqual({ projectId: "project-current" });
+      send("setup", receipt);
+      subscription.onRunPatch({ id: "setup", status: "success" });
+      expect(received).toHaveBeenCalledOnce();
+      send("update", receipt);
+      expect(received).toHaveBeenCalledTimes(2);
+
+      // Setup may fail after writing files, without sending a checkpoint.
+      send("legacy", { kind: "update", details: { kind: "skills/import" } });
+      // If the stream missed the ending too, the authoritative snapshot finishes it.
+      controllerMocks.fetchRuns.mockResolvedValueOnce(fetchResult({ runs: [runRecord({ id: "legacy", status: "failed" })] }));
+      await act(async () => {
+        subscription.onError?.("event stream error");
+        subscription.onOpen?.();
+      });
+      expect(received).toHaveBeenCalledTimes(3);
+      subscription.onRunPatch({ id: "legacy", status: "failed" });
+      expect(received).toHaveBeenCalledTimes(3);
+    } finally {
+      window.removeEventListener("instafy:skills-imported", received);
+    }
   });
 
   it.each([
@@ -828,6 +883,36 @@ describe("useRuntimeControllerSync controller access results", () => {
       expect((pictureEvent.mock.calls[1][0] as CustomEvent).detail).toEqual({ previewId: "preview-1", version: null });
     } finally {
       window.removeEventListener(SITE_PREVIEW_THUMBNAIL_EVENT, pictureEvent);
+    }
+  });
+
+  it("forwards only matching session invalidations without carrying live data", async () => {
+    const dependencies = createHookDependencies();
+    let subscription: SubscribeControllerRunsParams | null = null;
+    controllerMocks.fetchRuns.mockResolvedValue(fetchResult());
+    controllerMocks.subscribeToRuns.mockImplementation((params: SubscribeControllerRunsParams) => {
+      subscription = params;
+      return vi.fn();
+    });
+    const listener = vi.fn<(event: Event) => void>();
+    window.addEventListener(PREVIEW_SESSION_EVENT, listener);
+    try {
+      await act(async () => { root.render(<Harness projectId="project-current" dependencies={dependencies} />); });
+      await vi.waitFor(() => expect(subscription).not.toBeNull());
+      const conversationId = "22222222-2222-4222-8222-222222222222";
+      const previewId = "11111111-1111-4111-8111-111111111111";
+      const event = { kind: "preview.session", project_id: "project-current", conversation_id: conversationId,
+        data: { previewId, conversationId, latitude: 12, name: "extra" } };
+      await act(async () => {
+        subscription?.onEvent?.({ ...event, project_id: "project-other" });
+        subscription?.onEvent?.({ ...event, conversation_id: "wrong-chat" });
+        subscription?.onEvent?.({ ...event, data: { conversationId } });
+        subscription?.onEvent?.(event);
+      });
+      expect(listener).toHaveBeenCalledOnce();
+      expect((listener.mock.calls[0][0] as CustomEvent).detail).toEqual({ projectId: "project-current", previewId, conversationId });
+    } finally {
+      window.removeEventListener(PREVIEW_SESSION_EVENT, listener);
     }
   });
 

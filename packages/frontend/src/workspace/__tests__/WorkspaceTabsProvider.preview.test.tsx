@@ -38,6 +38,7 @@ vi.mock("../../conversations/ConversationsProvider", () => ({
   useConversations: () => ({
     conversations: fixture.conversations,
     activeConversationId: fixture.activeConversationId,
+    activeConversation: fixture.conversations.find(chat => chat.localId === fixture.activeConversationId) ?? null,
     projectKey: fixture.projectKey,
     remoteConversationHistoryResolved: fixture.historyResolved,
     selectConversation: fixture.selectConversation,
@@ -367,8 +368,8 @@ describe("conversation preview tabs", () => {
 
     await openPreview("b");
     await render(props);
-    await act(async () => api.openFileTab({ id: "b.ts", path: "src/b.ts", label: "b.ts" }));
-    expect(api.conversationSurfaces.read(JSON.stringify(["user-a", projectA, "b"])).files).toEqual([{ id: "file:src/b.ts", path: "src/b.ts" }]);
+    await act(async () => api.openFileTab({ id: "b.md", path: "src/b.md", label: "b.md" }, { markdownView: "preview" }));
+    expect(api.conversationSurfaces.read(JSON.stringify(["user-a", projectA, "b"])).files).toEqual([{ id: "file:src/b.md", path: "src/b.md", markdownView: "preview" }]);
     await act(async () => api.openPanelTab("settings"));
     await openPreview("a");
     await render(props);
@@ -776,6 +777,56 @@ describe("conversation preview tabs", () => {
     expect(ids()).toEqual(["a", "b", "c"]);
     expect(previews()).toEqual([]);
     expect(api.tabs.some((tab) => tab.kind === "panel" && tab.panel === "home")).toBe(true);
+  });
+
+  it("does not offer the temporary chat for typing while reopening a saved tab", async () => {
+    save(["remote-a"]);
+    fixture.conversations = [createInitialConversation({ localId: "placeholder" })];
+    fixture.activeConversationId = "placeholder";
+    fixture.historyResolved = false;
+    await render({ conversationWorkspaceUserId: "user-a" });
+    expect(api.conversationTabsReady).toBe(false);
+    expect(api.activeTab).toBeNull();
+
+    fixture.conversations = [conversation("a")];
+    fixture.activeConversationId = "a";
+    fixture.historyResolved = true;
+    await render({ conversationWorkspaceUserId: "user-a" });
+    expect(api.activeTab).toMatchObject({ kind: "conversation", conversationId: "a" });
+  });
+
+  it("keeps a restored draft editable when cleared before the other saved tab loads", async () => {
+    save(["a", "b"]);
+    const chat = createInitialConversation({ localId: "a" });
+    fixture.conversations = [{ ...chat, draft: "Lunch?" }];
+    fixture.historyResolved = false;
+    await render();
+    expect(api.activeTab).toMatchObject({ kind: "conversation", conversationId: "a" });
+
+    fixture.conversations = [chat];
+    await render();
+    expect(api.activeTab).toMatchObject({ kind: "conversation", conversationId: "a" });
+  });
+
+  it("keeps a controller-linked tab active beside a saved draft after hydration", async () => {
+    const draft = conversation("a", { draft: "Not finished" });
+    persistWorkspaceTabsState({ projects: {
+      [projectA]: { conversations: ["a", "remote-b"], activeConversationId: "remote-b" },
+    } });
+    fixture.conversations = [createInitialConversation({ localId: "placeholder" }), draft];
+    fixture.activeConversationId = "placeholder";
+    fixture.historyResolved = false;
+    await render({ conversationWorkspaceUserId: "user-a" });
+    expect(api.conversationTabsReady).toBe(false);
+    expect(loadPersistedWorkspaceTabs()?.projects[projectA].activeConversationId).toBe("remote-b");
+    fixture.conversations = [draft, conversation("b")];
+    fixture.activeConversationId = "b";
+    fixture.historyResolved = true;
+    await render({ conversationWorkspaceUserId: "user-a" });
+    expect(api.conversationTabsReady).toBe(true);
+    expect(fixture.activeConversationId).toBe("b");
+    expect(api.activeTab?.id).toBe(getTabIdForConversation("b"));
+    expect(loadPersistedWorkspaceTabs()?.projects[projectA].activeConversationId).toBe("b");
   });
 
   it("restores each space's own preview and kept tabs", async () => {

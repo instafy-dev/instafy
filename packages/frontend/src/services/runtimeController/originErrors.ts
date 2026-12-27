@@ -49,6 +49,7 @@ export type KnownOriginErrorCode =
   | "lease_conflict"
   | "lease_failed"
   | "token_unavailable"
+  | "write_unconfirmed"
   | "network_error"
   | "timeout"
   | "invalid_request";
@@ -178,6 +179,8 @@ export interface OriginError {
   /** The route does not exist on this controller or origin (an older server). */
   routeUnavailable: boolean;
 }
+
+export const WRITE_UNCONFIRMED_MESSAGE = "Couldn't confirm the change. Check the files and History before trying again.";
 
 export const ORIGIN_PROXY_ROUTE_NOT_FOUND = "origin path not found";
 

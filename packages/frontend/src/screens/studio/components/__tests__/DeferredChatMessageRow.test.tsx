@@ -168,6 +168,25 @@ describe("DeferredChatMessageRow", () => {
     });
   }
 
+  it("paints the destination of a scroll jump before the intersection callback", async () => {
+    await render();
+    await intersection(false);
+    const scroller = container.querySelector<HTMLElement>('[data-testid="chat-message-scroll"]')!;
+    const destination = rows()[1];
+    destination.getBoundingClientRect = () => rect(rowWidth, rowHeight, 280);
+
+    await act(async () => {
+      scroller.scrollTop = 42;
+      scroller.dispatchEvent(new Event("scroll"));
+      expect(destination.querySelector("[data-body]")).toBeNull();
+
+      scroller.scrollTop = 3_000;
+      scroller.dispatchEvent(new Event("scroll"));
+      expect(destination.querySelector("[data-body]")).not.toBeNull();
+      expect(container.querySelectorAll("[data-body]")).toHaveLength(1);
+    });
+  });
+
   it("renders unknown geometry eagerly until a usable height and width have been measured", async () => {
     rowHeight = 0;
     await render();
@@ -281,13 +300,16 @@ describe("DeferredChatMessageRow", () => {
     expect(rows().map((row) => row.style.height)).toEqual(["180px", "180px", "180px"]);
   });
 
-  it("invalidates cached geometry when the message layout changes", async () => {
+  it("remeasures and defers offscreen messages again when the chat text size changes", async () => {
     await render();
     await intersection(false);
     rowHeight = 180;
-    await render({ layoutKey: "assistant-layout-with-author" });
+    await render({ layoutKey: "16:assistant-layout" });
 
     expect(container.querySelectorAll("[data-body]")).toHaveLength(3);
+    await intersection(false);
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(0);
+    expect(rows().map((row) => row.style.height)).toEqual(["180px", "180px", "180px"]);
   });
 
   it("keeps the body mounted while an offscreen message action owns focus", async () => {

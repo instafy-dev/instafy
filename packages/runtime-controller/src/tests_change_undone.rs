@@ -393,6 +393,58 @@ async fn an_undo_that_left_part_of_a_change_names_the_files_it_undid() -> anyhow
     .await
 }
 
+/// A change a goal's next step made is undone in the words the chat shows for
+/// that step, not in the instructions its agent got.
+#[tokio::test]
+async fn the_line_quotes_a_goals_step_as_the_chat_shows_it() -> anyhow::Result<()> {
+    let label = "change-undone-goal-step";
+    let pool = require_origin_test_pool(label).await?;
+    let chat = Chat::seed(&pool, label).await?;
+    let fixture = SharedDbFixture {
+        organizations: vec![chat.org_id],
+        projects: vec![chat.project_id],
+    };
+    let body_pool = pool.clone();
+    with_shared_db_fixture(fixture, async move {
+        let pool = body_pool;
+        let state = build_test_state(
+            pool.clone(),
+            build_app_config(test_origin_private_key(), test_origin_public_key(), label),
+        );
+        let instructions = "Continue the active goal: Tidy the page\nThis is automatic goal continuation turn 1 of 100.";
+        pool.get()
+            .await?
+            .execute(
+                "update conversation_messages set content = $2, metadata = $3
+                  where run_id = $1 and role = 'user'",
+                &[
+                    &chat.run_id,
+                    &instructions,
+                    &PgJson(json!({ "prompt_metadata": {
+                        "goalContinuation": { "turn": 1, "source": "controller" },
+                        "displayContent": "Continuing the goal: Tidy the page",
+                    } })),
+                ],
+            )
+            .await?;
+        let (status, body) = chat
+            .undone(
+                &state,
+                &chat.owner_user_id,
+                &chat.changed_message_id,
+                &[APP, SECRET],
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["content"],
+            "The person undid the change from “Continuing the goal: Tidy the page”"
+        );
+        Ok(())
+    })
+    .await
+}
+
 /// A page made by a hand-back (Octo carrying on a browser turn, in the
 /// person's role with Octo's words) is undone in the person's words: the line
 /// quotes the message whose turn asked for that browser turn.

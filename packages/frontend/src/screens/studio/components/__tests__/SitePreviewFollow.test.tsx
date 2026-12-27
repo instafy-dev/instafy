@@ -2,10 +2,11 @@
 import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "./deferred";
 import { SitePreviewPane } from "../SitePreviewPane";
 import { useSiteHost } from "../previewHost/useSiteHost";
 import { resetLocationSitesForTests, setLocationSitesAccount } from "../previewHost/locationSites";
-import { applyFollowPresenceEvent, endOwnPresentation, followEntry, requestFollow, resetFollowStoreForTests, setFollowAccount } from "../previewHost/followStore";
+import { applyFollowPresenceEvent, endOwnPresentation, followEntry, ownPresentation, requestFollow, resetFollowStoreForTests, setFollowAccount } from "../previewHost/followStore";
 import type { FollowStreamEvent } from "../../../../services/runtimeController/previewFollow";
 
 // docs/Follow-Mode.md (Studio): follow mode in the site preview pane.
@@ -174,6 +175,28 @@ describe("SitePreviewPane follow mode", () => {
       expect(heartbeat.payloadJson).toBeUndefined();
     });
 
+    it("drops queued views and ignores taps from a background presentation", async () => {
+      await renderAcked(["view", "tap"]);
+      await present();
+      await fromSite("view", { payload: { i: 1 } });
+      await fromSite("view", { payload: { i: 2 } });
+      const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      try {
+        await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+        await fromSite("tap", { payload: { x: 0.1, y: 0.2 } });
+        await fromSite("view", { payload: { i: 3 } });
+        await wait(500);
+        expect(mocks.sendFollowView).toHaveBeenCalledOnce();
+        expect(mocks.sendFollowTap).not.toHaveBeenCalled();
+        visibility.mockReturnValue("visible");
+        await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+        await wait(200);
+        expect(mocks.sendFollowView.mock.calls.at(-1)?.[2]).toMatchObject({ payloadJson: '{"i":2}' });
+      } finally {
+        visibility.mockRestore();
+      }
+    });
+
     it("never forwards views before Present, nor taps beyond 5 a second", async () => {
       await renderAcked(["view", "tap"]);
       await fromSite("view", { payload: { i: 1 } });
@@ -200,6 +223,20 @@ describe("SitePreviewPane follow mode", () => {
       await present();
       await act(async () => { window.dispatchEvent(new Event("pagehide")); });
       expect(mocks.stopPresenting).toHaveBeenCalledWith("project-1", PREVIEW_ID, "pres-me", { keepalive: true });
+    });
+
+    it("discards a late Present result from the previous account", async () => {
+      setFollowAccount("u-lena");
+      const start = deferred<unknown>();
+      mocks.startPresenting.mockReturnValueOnce(start.promise);
+      await renderAcked();
+      await present();
+      expect(mocks.startPresenting).toHaveBeenCalledOnce();
+      await act(async () => root.render(null));
+      setFollowAccount("u-next");
+      await act(async () => start.resolve({ presentationId: "pres-me", presenter: lena }));
+      expect(ownPresentation(PREVIEW_ID)).toBeNull();
+      expect(followEntry(PREVIEW_ID).presence).toBeNull();
     });
 
     it("keeps presenting when the pane goes away without its tab closing (a run tab), and picks it up again", async () => {
@@ -303,15 +340,22 @@ describe("SitePreviewPane follow mode", () => {
       expect(q("[data-testid=follow-note]")).toBeNull();
     });
 
-    it("hands over when someone else presents: the next view gets 409 and the pill says who", async () => {
+    it.each(["presence", "409"])("hands over on %s and lets the old presenter follow in the same frame", async source => {
       const { FollowReplacedError } = await import("../../../../services/runtimeController/previewFollow");
       await renderAcked();
       await present();
-      mocks.sendFollowView.mockRejectedValueOnce(new FollowReplacedError(kim));
-      server.presence = { presentationId: "pres-kim", presenter: kim, state: "live", followers: 0 };
+      const takeover = { presentationId: "pres-kim", presenter: kim, state: "live" as const, followers: 0 };
+      server.presence = takeover;
+      let refuse!: (error: Error) => void;
+      mocks.sendFollowView.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject; }));
       await fromSite("view", { payload: { i: 1 } });
+      if (source === "presence") {
+        await act(async () => applyFollowPresenceEvent(PREVIEW_ID, takeover.presentationId, takeover));
+      } else {
+        await act(async () => refuse(new FollowReplacedError(kim)));
+      }
       await flush();
-      expect(toSite("present").at(-1)).toMatchObject({ on: false });
+      expect(toSite("present").map(message => message.on)).toEqual([true, false]);
       expect(q("[data-testid=follow-note]")!.textContent).toBe("Kim is presenting now");
       expect(q("[data-testid=follow-status]")!.textContent).toBe("Kim is presenting");
       expect(q("[data-testid=follow-action]")!.textContent).toBe("Follow");
@@ -320,6 +364,15 @@ describe("SitePreviewPane follow mode", () => {
       expect(label.textContent).toBe("Present instead");
       expect(label.className).not.toContain("sr-only");
       expect(q("[data-testid=follow-present]")!.getAttribute("aria-label")).toBe("Present instead of Kim");
+      await click("[data-testid=follow-action]");
+      if (source === "presence") {
+        // The outstanding request belongs to the old presentation.
+        const { ControllerApiError } = await import("../../../../services/runtimeController/core");
+        await act(async () => refuse(new ControllerApiError({ status: 410, message: "Ended", code: "presentation_ended", details: null })));
+        expect(q("[data-testid=follow-status]")!.textContent).toBe("Following Kim");
+      }
+      await streamEvent({ type: "view", seq: 1, payload: { stop: 2 }, at: null });
+      expect(toSite("apply-view").at(-1)).toMatchObject({ payload: { stop: 2 } });
     });
   });
 
@@ -347,8 +400,8 @@ describe("SitePreviewPane follow mode", () => {
       await streamEvent({ type: "view", seq: 3, payload: { tab: "plan" }, at: null });
       await streamEvent({ type: "view", seq: 4, payload: { tab: "plan", day: 3 }, at: null });
       expect(toSite("apply-view")).toEqual([
-        { source: "instafy-host", v: 1, type: "apply-view", seq: 3, payload: { tab: "plan" }, from: { id: "u-kim", name: "Kim" }, smooth: false },
-        { source: "instafy-host", v: 1, type: "apply-view", seq: 4, payload: { tab: "plan", day: 3 }, from: { id: "u-kim", name: "Kim" }, smooth: true },
+        { source: "instafy-host", v: 1, type: "apply-view", seq: 3, payload: { tab: "plan" }, from: { id: "presenter", name: "Kim" }, smooth: false },
+        { source: "instafy-host", v: 1, type: "apply-view", seq: 4, payload: { tab: "plan", day: 3 }, from: { id: "presenter", name: "Kim" }, smooth: true },
       ]);
       // A reconnect jumps again.
       await act(async () => stream.handlers!.onOpen!());
@@ -412,15 +465,20 @@ describe("SitePreviewPane follow mode", () => {
       await ack(["view", "tap"]);
       await streamEvent({ type: "tap", seq: 3, payload: { x: 0.1, y: 0.2, at: { id: "stop-3" } }, at: null });
       expect(q("[data-testid=follow-ripple]")).toBeNull();
-      expect(toSite("apply-tap")).toEqual([{ source: "instafy-host", v: 1, type: "apply-tap", payload: { x: 0.1, y: 0.2, at: { id: "stop-3" } }, from: { id: "u-kim", name: "Kim" } }]);
+      expect(toSite("apply-tap")).toEqual([{ source: "instafy-host", v: 1, type: "apply-tap", payload: { x: 0.1, y: 0.2, at: { id: "stop-3" } }, from: { id: "presenter", name: "Kim" } }]);
     });
 
     it("follows the preview through a takeover, shows away, and says when it ended", async () => {
       await following();
-      await streamEvent({ type: "state", snapshot: { presence: { presentationId: "pres-kim", presenter: kim, state: "away", followers: 1 }, followers: [] } });
+      const live = { presentationId: "pres-kim", presenter: { ...kim, avatarUrl: "/kim.png" }, state: "live" as const, followers: 1 };
+      await streamEvent({ type: "state", snapshot: { presence: live, followers: [] } });
+      // Project events have only an id and name, even after the relay supplied a portrait.
+      await act(async () => applyFollowPresenceEvent(PREVIEW_ID, live.presentationId, { ...live, presenter: kim, state: "away" }));
       expect(q("[data-testid=follow-status]")!.textContent).toBe("Kim is away");
+      expect(q("[data-testid=follow-bar-chip] img")?.getAttribute("src")).toBe("/kim.png");
       await streamEvent({ type: "state", snapshot: { presence: { presentationId: "pres-lena", presenter: lena, state: "live", followers: 1 }, followers: [] } });
       expect(q("[data-testid=follow-status]")!.textContent).toBe("Following Lena");
+      expect(q("[data-testid=follow-bar-chip] img")).toBeNull();
       expect(q("[data-testid=follow-note]")!.textContent).toBe("Lena took over from Kim");
       await wait(3_000);
       expect(q("[data-testid=follow-note]")).toBeNull();

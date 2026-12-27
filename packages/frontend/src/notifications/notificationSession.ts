@@ -6,7 +6,29 @@ export function getNotificationSession(): NotificationSession | null { return cu
 export function isNotificationSessionCurrent(session: NotificationSession): boolean {
   return currentSession !== null && sessionEpochs.get(currentSession) === sessionEpochs.get(session);
 }
+
+// A permission dialog can outlive an access token. A push registration can
+// follow a refresh until the user signs out, changes accounts or opts out.
+let pushRevision = 0;
+export function cancelPushRegistrations() { pushRevision++; }
+export function getPushSessionReader() {
+  const revision = pushRevision;
+  return () => revision === pushRevision ? currentSession : null;
+}
+
+// An endpoint or token can be re-registered. Finish each write and any
+// cleanup before the next write, even if a previous request failed.
+export function createPushRegistrationQueue() {
+  let tail = Promise.resolve();
+  return <T>(write: () => Promise<T>) => {
+    const result = tail.then(write);
+    tail = result.then(() => {}, () => {});
+    return result;
+  };
+}
+
 export function setNotificationSession(session: NotificationSession | null): void {
+  if (currentSession?.userId !== session?.userId) cancelPushRegistrations();
   currentSession = session ? { ...session } : null;
   epoch += 1;
   if (currentSession) sessionEpochs.set(currentSession, epoch);

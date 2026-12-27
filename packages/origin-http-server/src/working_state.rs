@@ -169,6 +169,11 @@ pub struct WorkingState {
     /// Paths in the folder that differ from its saved version and may be
     /// saved.
     pub unsaved: u32,
+    /// Last confirmed commit of this folder's rolling save, when it held
+    /// the complete snapshot. The remote slot may since have moved or been
+    /// removed. A reader must match this revision against the current list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_rev: Option<String>,
     /// Work only this machine holds (git: local recovery refs not pushed).
     pub local_only: u32,
     /// When canonical last held all of it.
@@ -267,6 +272,7 @@ pub struct WorkingMemory(Arc<Mutex<Remembered>>);
 #[derive(Default)]
 struct Remembered {
     saved: Option<Saved>,
+    recovery_rev: Option<String>,
     persisted_at: Option<DateTime<Utc>>,
 }
 
@@ -301,18 +307,32 @@ impl WorkingMemory {
             .saved
             .is_none_or(|saved| saved.fingerprint != fingerprint || saved.more);
         let complete = remembered.saved.is_some_and(|saved| saved.complete);
+        let durable = !changed && complete && local_only == 0;
         WorkingState {
             unsaved: count(unsaved),
+            recovery_rev: if durable {
+                remembered.recovery_rev.clone()
+            } else {
+                None
+            },
             local_only: count(local_only),
             persisted_at: remembered.persisted_at,
-            durable: !changed && complete && local_only == 0,
+            durable,
             changed,
             error: None,
         }
     }
 
-    fn confirm(&self, fingerprint: Fingerprint, complete: bool, durable: bool, more: bool) {
+    fn confirm(
+        &self,
+        fingerprint: Fingerprint,
+        complete: bool,
+        durable: bool,
+        more: bool,
+        recovery_rev: Option<String>,
+    ) {
         let mut remembered = self.lock();
+        remembered.recovery_rev = recovery_rev;
         remembered.saved = Some(Saved {
             fingerprint,
             complete,
@@ -732,6 +752,7 @@ pub fn local_state(ctx: &PublishContext<'_>, memory: &WorkingMemory) -> Result<W
         // A save's answer never came: canonical may hold less than the
         // folder, and the next save has to look.
         state.durable = false;
+        state.recovery_rev = None;
         state.changed = true;
     } else if !state.durable && unsaved == 0 && local_only == 0 && head_on_main(&publisher)? {
         // Nothing to save, whatever this process remembers (it may never
@@ -1092,10 +1113,12 @@ impl Publisher<'_> {
         match outcome {
             Ok(settled) => {
                 let durable = settled.held.is_some() && complete && local_only == 0;
-                memory.confirm(fingerprint, complete, durable, more);
+                let recovery_rev = settled.revision.filter(|_| durable);
+                memory.confirm(fingerprint, complete, durable, more, recovery_rev.clone());
                 StopSave {
                     state: WorkingState {
                         unsaved: count(settled.unsaved.unwrap_or(unsaved)),
+                        recovery_rev,
                         local_only: count(local_only),
                         persisted_at: memory.persisted_at(),
                         durable,
@@ -1113,6 +1136,7 @@ impl Publisher<'_> {
                 StopSave {
                     state: WorkingState {
                         unsaved: count(unsaved),
+                        recovery_rev: None,
                         local_only: count(local_only),
                         persisted_at: memory.persisted_at(),
                         durable: false,
@@ -1186,7 +1210,7 @@ impl Publisher<'_> {
             (record, tree) = self.follow_record(&plan, record, tree).map_err(local)?;
         }
         if tree != parent_tree && holds(record.as_ref(), plan.parent.as_deref(), &tree, origin) {
-            return Ok(Settled::holding(&tree, None));
+            return Ok(Settled::holding(&tree, record.map(|r| r.commit)));
         }
         let mut retries = 0usize;
         let mut refusals = 0usize;
@@ -1197,18 +1221,19 @@ impl Publisher<'_> {
                 // what a local-only ref holds, so it stays until that is
                 // pushed.
                 let Some(current) = record.as_ref() else {
-                    return Ok(Settled::holding(&parent_tree, Some(0)));
+                    return Ok(Settled::holding(&parent_tree, None));
                 };
                 // Nor while a copy this stop held back has work the parent
                 // does not hold: that copy is pushed instead.
                 if local_only > 0 || !self.held_back_within(&parent_tree).map_err(local)? {
                     return Ok(Settled {
                         held: None,
+                        revision: None,
                         unsaved: Some(0),
                     });
                 }
                 if self.delete_slot(current)? {
-                    return Ok(Settled::holding(&parent_tree, Some(0)));
+                    return Ok(Settled::holding(&parent_tree, None));
                 }
                 // The slot holds a newer save of this folder's own: go on
                 // from it (below).
@@ -1297,7 +1322,7 @@ impl Publisher<'_> {
             (record, tree) = self.follow_record(&plan, record, tree).map_err(local)?;
             if tree != parent_tree && holds(record.as_ref(), plan.parent.as_deref(), &tree, origin)
             {
-                return Ok(Settled::holding(&tree, None));
+                return Ok(Settled::holding(&tree, record.map(|r| r.commit)));
             }
         }
     }
@@ -1339,7 +1364,7 @@ impl Publisher<'_> {
         error: SaveError,
     ) -> Result<Settled, SaveError> {
         match self.see_slot(slot) {
-            Ok((_, Some(tip))) if tip == commit => Ok(Settled::holding(tree, None)),
+            Ok((_, Some(tip))) if tip == commit => Ok(Settled::holding(tree, Some(tip))),
             Ok((Seen::Moved, _)) => Err(SaveError::SlotMoved),
             Ok(_) => Err(error),
             // The marker stays, so the next save looks again.
@@ -1557,15 +1582,18 @@ struct Settled {
     /// parent's when nothing is unsaved); `None` when it does not hold the
     /// snapshot.
     held: Option<String>,
+    /// Only a confirmed slot has a revision. The parent is never a recovery version.
+    revision: Option<String>,
     /// Unsaved paths, when the step decided it.
     unsaved: Option<usize>,
 }
 
 impl Settled {
-    fn holding(tree: &str, unsaved: Option<usize>) -> Self {
+    fn holding(tree: &str, revision: Option<String>) -> Self {
         Self {
             held: Some(tree.to_string()),
-            unsaved,
+            unsaved: if revision.is_some() { None } else { Some(0) },
+            revision,
         }
     }
 }
@@ -1639,9 +1667,21 @@ fn settle_locally(plan: &Plan, memory: &WorkingMemory, git: &WorkspaceGit<'_>) -
         .map(|paths| paths.len())
         .unwrap_or_default();
     let durable = complete && plan.pending == 0;
-    memory.confirm(plan.fingerprint, complete, durable, plan.more);
+    let recovery_rev = plan
+        .record
+        .as_ref()
+        .filter(|_| durable && unsaved > 0)
+        .map(|record| record.commit.clone());
+    memory.confirm(
+        plan.fingerprint,
+        complete,
+        durable,
+        plan.more,
+        recovery_rev.clone(),
+    );
     WorkingState {
         unsaved: count(unsaved),
+        recovery_rev,
         local_only: count(plan.pending),
         persisted_at: memory.persisted_at(),
         durable,

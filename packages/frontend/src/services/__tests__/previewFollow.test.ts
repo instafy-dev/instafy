@@ -95,13 +95,21 @@ describe("follow relay client", () => {
     expect(error.status).toBe(410);
   });
 
+  it("clears the roster after losing access, but leaves temporary failures distinguishable", async () => {
+    fetchMock.mockResolvedValueOnce(json(404, {})).mockResolvedValueOnce(json(503, {}));
+    await expect(getFollowState("project-1", "preview-1")).resolves.toEqual({ presence: null, followers: [] });
+    await expect(getFollowState("project-1", "preview-1")).rejects.toMatchObject({ status: 503 });
+  });
+
   it("reads GET follow and the presence event", async () => {
     fetchMock.mockResolvedValueOnce(json(200, {
       presentation: { presentationId: "pres-1", presenter: { id: "u-kim", name: "Kim" }, startedAt: "x", state: "away", seq: 4, payload: { a: 1 } },
       followers: [{ id: "u-mira", name: "Mira" }, { id: "u-lena", name: "Lena" }],
     }));
     const snapshot = await getFollowState("project-1", "preview-1");
-    expect(snapshot.presence).toMatchObject({ presentationId: "pres-1", state: "away", followers: 2 });
+    expect(snapshot.presence).toEqual({
+      presentationId: "pres-1", presenter: { id: "u-kim", name: "Kim", avatarUrl: null }, state: "away", followers: 2,
+    });
     expect(snapshot.followers.map(person => person.name)).toEqual(["Mira", "Lena"]);
     fetchMock.mockResolvedValueOnce(json(200, { presentation: null, followers: [] }));
     expect((await getFollowState("project-1", "preview-1")).presence).toBeNull();

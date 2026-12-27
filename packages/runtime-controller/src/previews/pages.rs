@@ -43,8 +43,8 @@ use crate::conversations::ConversationRecord;
 pub(super) const PAGE_FOLDER_KEY: &str = "pageFolder";
 /// The job payload's key for the space's pages, as the runtime agent reads it.
 pub(crate) const SPACE_PAGES_PAYLOAD_KEY: &str = "space_pages";
-/// At most this many pages go to a leased turn, the most recently opened first: more than the
-/// runtime's own record keeps.
+/// At most this many pages go to a leased turn, most recently opened first.
+/// Keep the runtime and CLI records large enough for the complete lease.
 const MAX_LEASED_PAGES: i64 = 200;
 /// The longest title a row keeps (the column's limit).
 const MAX_TITLE_CHARS: usize = 200;

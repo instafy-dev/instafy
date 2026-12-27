@@ -1,7 +1,8 @@
 import { execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vitest/config";
 import { loadEnv } from "vite";
@@ -42,9 +43,6 @@ function resolveManualChunk(id: string): string | undefined {
       ])
     ) {
       return "vendor-react";
-    }
-    if (matchesChunkGroup(normalized, ["monaco-editor", "@monaco-editor/react"])) {
-      return "vendor-editor";
     }
     if (matchesChunkGroup(normalized, ["@novnc/novnc"])) {
       return "vendor-browser-rfb";
@@ -195,6 +193,55 @@ function productionBundleCanaryGuardPlugin(): Plugin {
   };
 }
 
+// Most of the code editor's files open with a plain comment that minifying
+// drops, so the banners kept by legalComments do not cover it. Publish the
+// package's own notices next to the code.
+function codeEditorNoticesPlugin(): Plugin {
+  return {
+    name: "instafy:code-editor-notices",
+    apply: "build",
+    generateBundle() {
+      const packageRoot = dirname(createRequire(import.meta.url).resolve("monaco-editor/package.json"));
+      this.emitFile({
+        type: "asset",
+        name: "monaco-editor-notices.txt",
+        source: ["LICENSE", "ThirdPartyNotices.txt"]
+          .map((file) => readFileSync(join(packageRoot, file), "utf8"))
+          .join("\n\n"),
+      });
+    },
+  };
+}
+
+const CODE_EDITOR_STYLES = "\0code-editor-styles:";
+
+// Carry the code editor's many style sheets inside its script. In a file of
+// their own they could fail alone, and Vite asks for a style sheet only once
+// per page, so a retry would show the editor without them. Safari would also
+// hold back everything new on the page, the opened file's header included,
+// until that file has arrived.
+function codeEditorStylesPlugin(): Plugin {
+  return {
+    name: "instafy:code-editor-styles",
+    apply: "build",
+    enforce: "pre",
+    async resolveId(source, importer) {
+      if (!source.endsWith(".css") || !importer?.includes("/monaco-editor/esm/")) return null;
+      const styles = await this.resolve(source, importer, { skipSelf: true });
+      // With ".css" at its end Vite would take the script below for a style sheet.
+      return styles && `${CODE_EDITOR_STYLES}${styles.id}.js`;
+    },
+    load(id) {
+      if (!id.startsWith(CODE_EDITOR_STYLES)) return null;
+      const file = id.slice(CODE_EDITOR_STYLES.length, -".js".length);
+      return `import css from ${JSON.stringify(`${file}?inline`)};
+const style = document.createElement("style");
+style.textContent = css;
+document.head.append(style);`;
+    },
+  };
+}
+
 const frontendFeatureManifestPath = resolveFrontendFeatureManifest({
   packageRoot: frontendPackageRoot,
   configuredManifestPath: process.env[FRONTEND_FEATURE_MANIFEST_ENV],
@@ -334,7 +381,7 @@ export default defineConfig(({ mode, command }) => {
   assertNoClientServiceRoleEnv(mode);
   assertNoClientDevEnvInProductionBuild(mode, command);
   return {
-  plugins: [react(), devCodexAuthJsonPlugin(), productionBundleCanaryGuardPlugin()],
+  plugins: [react(), devCodexAuthJsonPlugin(), productionBundleCanaryGuardPlugin(), codeEditorStylesPlugin(), codeEditorNoticesPlugin()],
   resolve: {
     alias: [
       {

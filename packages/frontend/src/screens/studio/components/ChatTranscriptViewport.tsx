@@ -1,5 +1,6 @@
 import {
   useLayoutEffect,
+  useRef,
   useState,
   type CSSProperties,
   type MouseEventHandler,
@@ -7,12 +8,35 @@ import {
   type RefObject,
   type UIEventHandler,
 } from "react";
+import { Button } from "../../../components/Button";
+import { ChatEntryPlaceholder } from "../../../components/StudioEntryFrame";
+import { ChatLoadingPill } from "./ChatLoadingPill";
 import "./ChatTranscriptViewport.css";
 import "./ChatReadingLayout.css";
 
 // The 32px presence controls have 8px above and below them. Keep transcript
 // padding and programmatic message reveals below the same readable edge.
 const CHAT_TRANSCRIPT_HEADER_INSET_PX = 48;
+
+/** The real composer is already mounted while the first page opens. */
+export function ChatHistoryPlaceholder({ targeted = false }: { targeted?: boolean }) {
+  return (
+    <div className="flex flex-col gap-5">
+      <ChatLoadingPill>{targeted ? "Loading messages…" : "Opening chat…"}</ChatLoadingPill>
+      <ChatEntryPlaceholder showComposer={false} />
+    </div>
+  );
+}
+
+export function ChatHistorySpacer({ loadingEarlier }: { loadingEarlier: boolean }) {
+  return (
+    <div className="relative flex-1">
+      {loadingEarlier && <div className="chat-history-space absolute inset-0">
+        <ChatLoadingPill>Loading earlier messages…</ChatLoadingPill>
+      </div>}
+    </div>
+  );
+}
 
 /**
  * The message scroll container.
@@ -31,6 +55,7 @@ export function ChatTranscriptViewport({
   onScrollbarWidthChange,
   scrollContainerRef,
   scrollPaddingBottom,
+  onSkipPositionRestore,
 }: {
   ariaLabel: string;
   children: ReactNode;
@@ -40,6 +65,8 @@ export function ChatTranscriptViewport({
   onScroll?: UIEventHandler<HTMLDivElement>;
   onScrollbarWidthChange?: (width: number) => void;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
+  /** Only a specific saved reading position may obscure a loaded transcript. */
+  onSkipPositionRestore?: () => void;
   scrollPaddingBottom?: CSSProperties["paddingBottom"] | null;
 }) {
   const [scrollbarWidth, setScrollbarWidth] = useState(0);
@@ -61,11 +88,20 @@ export function ChatTranscriptViewport({
     };
   }, [onScrollbarWidthChange, scrollContainerRef]);
 
+  const restoringPosition = Boolean(onSkipPositionRestore);
+  const focusAfterJump = useRef(false);
+  useLayoutEffect(() => {
+    if (restoringPosition || !focusAfterJump.current) return;
+    focusAfterJump.current = false;
+    scrollContainerRef.current?.focus({ preventScroll: true });
+  }, [restoringPosition, scrollContainerRef]);
+
   const scrollStyle: CSSProperties = {};
   if (header) {
     scrollStyle.paddingTop = CHAT_TRANSCRIPT_HEADER_INSET_PX;
     scrollStyle.scrollPaddingTop = CHAT_TRANSCRIPT_HEADER_INSET_PX;
   }
+  if (restoringPosition) scrollStyle.visibility = "hidden";
   if (scrollPaddingBottom) {
     scrollStyle.paddingBottom = scrollPaddingBottom;
   }
@@ -82,6 +118,7 @@ export function ChatTranscriptViewport({
         data-testid="chat-message-scroll"
         aria-label={ariaLabel}
         role="log"
+        inert={restoringPosition}
         tabIndex={-1}
         onScroll={onScroll}
         onContextMenu={onContextMenu}
@@ -90,6 +127,26 @@ export function ChatTranscriptViewport({
       >
         {children}
       </div>
+      {onSkipPositionRestore ? (
+        <div className="chat-reading-inset absolute inset-x-0 grid grid-rows-[1fr_auto] items-center overflow-hidden" style={{
+          top: header ? CHAT_TRANSCRIPT_HEADER_INSET_PX : 0,
+          bottom: scrollPaddingBottom ?? 0,
+          marginInlineEnd: scrollbarWidth,
+        }}>
+          <ChatLoadingPill action={
+            <Button variant="ghost" preset="inline" onPress={event => {
+              focusAfterJump.current = event.target === event.target.ownerDocument.activeElement;
+              onSkipPositionRestore();
+            }}>
+              Jump to latest
+            </Button>
+          }>
+            Finding where you left off…
+          </ChatLoadingPill>
+          {/* Keep the first-page skeleton above the composer while the status is delayed. */}
+          <ChatEntryPlaceholder showComposer={false} />
+        </div>
+      ) : null}
     </div>
   );
 }

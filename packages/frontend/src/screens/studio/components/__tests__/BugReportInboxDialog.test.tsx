@@ -207,6 +207,86 @@ describe("BugReportInboxDialog", () => {
     expect(document.body.textContent).not.toContain("dddddddd-dddd-4ddd-8ddd-dddddddddddd");
   });
 
+  it("copies only the selected report id and exact creation time, keeping Copy id separate", async () => {
+    const createdAt = "2026-09-05T10:00:00.123456+00:00";
+    mocks.getReport.mockResolvedValueOnce({
+      id: REPORT_ID, createdAt, activityAt: "2026-09-05T11:00:00Z", status: "open",
+      message: "Publishing is stuck", details: "Private details", screenshots: [], projectId: "private",
+    });
+    await act(async () => root.render(<BugReportInboxDialog isOpen onOpenChange={vi.fn()} />));
+    const receipt = document.querySelector<HTMLButtonElement>('[data-testid="support-copy-receipt"]')!;
+    expect(receipt.textContent).toBe("Copy receipt");
+    await act(async () => receipt.click());
+    expect(mocks.writeClipboardText).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ id: REPORT_ID, createdAt }));
+    expect(mocks.showStatus).toHaveBeenCalledWith(
+      "Support receipt copied.", "success", 2500, { presentation: "confirmation" },
+    );
+    const copyId = Array.from(document.querySelectorAll("button")).find((button) =>
+      button.textContent?.trim() === "Copy id",
+    );
+    await act(async () => copyId!.click());
+    expect(mocks.writeClipboardText).toHaveBeenLastCalledWith(REPORT_ID);
+    expect(mocks.postMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { id: REPORT_ID, createdAt: null },
+    { id: REPORT_ID, createdAt: "2026-02-30T00:00:00Z" },
+    { id: REPORT_ID, createdAt: "2026-09-05" },
+    { id: "invalid", createdAt: "2026-09-05T10:00:00Z" },
+    { id: SECOND_REPORT_ID, createdAt: "2026-09-05T10:00:00Z" },
+  ])("omits a malformed or mismatched receipt for $id at $createdAt", async ({ id, createdAt }) => {
+    const report = { id, createdAt, status: "open", message: "Publishing is stuck", screenshots: [] };
+    if (id === "invalid") {
+      mocks.listReports.mockResolvedValueOnce({ reports: [report], hasMore: false, nextCursor: null });
+    }
+    mocks.getReport.mockResolvedValueOnce(report);
+    await act(async () => root.render(<BugReportInboxDialog isOpen onOpenChange={vi.fn()} />));
+    expect(document.querySelector('[data-testid="support-report-detail-status"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="support-copy-receipt"]')).toBeNull();
+    expect(mocks.writeClipboardText).not.toHaveBeenCalled();
+  });
+
+  it("reports clipboard failure without showing the clipboard error", async () => {
+    mocks.writeClipboardText.mockRejectedValueOnce(new Error("Private clipboard details"));
+    await act(async () => root.render(<BugReportInboxDialog isOpen onOpenChange={vi.fn()} />));
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="support-copy-receipt"]')!.click());
+    expect(mocks.showStatus).toHaveBeenCalledExactlyOnceWith("Unable to copy support receipt.", "error", 3500);
+  });
+
+  it("checks the active session before copying a receipt", async () => {
+    let currentUser = "user-a";
+    await act(async () => root.render(
+      <BugReportInboxDialog isOpen onOpenChange={vi.fn()} isUserSessionCurrent={(id) => id === currentUser} />,
+    ));
+    const receipt = document.querySelector<HTMLButtonElement>('[data-testid="support-copy-receipt"]')!;
+    currentUser = "user-b";
+    await act(async () => receipt.click());
+    expect(mocks.writeClipboardText).not.toHaveBeenCalled();
+    expect(mocks.showStatus).not.toHaveBeenCalled();
+  });
+
+  it("drops pending receipt feedback after selecting another report", async () => {
+    const pending = createDeferred<void>();
+    mocks.writeClipboardText.mockReturnValueOnce(pending.promise);
+    await act(async () => root.render(<BugReportInboxDialog isOpen onOpenChange={vi.fn()} />));
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="support-copy-receipt"]')!.click());
+    expect(mocks.writeClipboardText).toHaveBeenCalledOnce();
+    await act(async () => root.render(
+      <BugReportInboxDialog
+        isOpen
+        onOpenChange={vi.fn()}
+        initialReportRequest={{ reportId: SECOND_REPORT_ID, requestKey: 2 }}
+      />,
+    ));
+    expect(mocks.getReport).toHaveBeenCalledWith(SECOND_REPORT_ID);
+    await act(async () => {
+      pending.resolve();
+      await pending.promise;
+    });
+    expect(mocks.showStatus).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["received", "Steps received"],
     ["queued", "Investigation queued"],

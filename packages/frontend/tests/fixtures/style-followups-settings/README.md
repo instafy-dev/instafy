@@ -14,17 +14,20 @@ Both `light` and `dark` work with these surfaces:
 - `notifications`, `notifications-error`, `notifications-blocked`
 - `nudge`, `nudge-error`, `nudge-pending`
 
-Click Enable for the nudge's error or pending state. The first error attempt fails;
-retry succeeds. The pending scenario deliberately stays pending. Notification
-preferences Retry recovers, and permission/preference changes complete after 650ms.
-Prepared-invite Share and Copy also complete after 650ms without external effects.
+On the three nudge surfaces, look for “Get notified when replies arrive?” at the
+top. Use the X to dismiss it or select **Enable**. The notice changes to
+“Requesting permission…” and then “Notifications enabled.” In `nudge-error` the
+first request fails and **Retry** succeeds. In `nudge-pending` the request stays
+pending. Reload to show the offer again.
+
+On `notifications-error`, select **Retry** to load preferences. Permission and
+preference changes take 650 ms, as do **Share** and **Copy** on a prepared invite.
 
 The visible settings, notices, theme control, fields and buttons are production
-components. `adapters.ts` replaces notification persistence, device permission,
-clipboard, sharing and status delivery with inert local effects. The unused
-provider-binding and space-identity imports throw if rendered; this fixture covers
-only the guest-access branch. It does not authenticate, send invites, write to a
-clipboard, request operating-system permission, or contact a controller.
+components. The fixture simulates permission requests and saves locally. It
+does not authenticate, send invites, write to a clipboard, request operating-system
+permission, or contact a controller. The project settings preview covers only
+guest access. The provider and space identity imports throw if rendered.
 
 Use `INSTAFY_REVIEW_BASELINE_SRC` with the shared fixture config to render saved
 pre-change source through the identical fixture. No baseline source is committed.

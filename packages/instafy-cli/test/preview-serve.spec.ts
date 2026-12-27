@@ -13,6 +13,7 @@ import {
   parseServeCommand,
   portIsFree,
   preferredSitePort,
+  pageServeCommand,
   pageServerFolder,
   previewClose,
   previewOpen,
@@ -52,7 +53,7 @@ function workspace() {
  * A fake /proc: `net/tcp` lists a listening socket on `port` (inode 4242) and an established one; pid 300 holds the
  * listening socket, pid 200 an unrelated one.
  */
-function fakeProc(port: number, argv: string[], cwd: string) {
+function fakeProc(port: number, argv: string[], cwd: string, second?: { port: number; argv: string[] }) {
   const proc = tempDir("instafy-proc-");
   fs.mkdirSync(path.join(proc, "net"));
   const hexPort = port.toString(16).toUpperCase().padStart(4, "0");
@@ -77,6 +78,11 @@ function fakeProc(port: number, argv: string[], cwd: string) {
   addPid(200, "socket:[5151]", ["node", "other.js"]);
   addPid(300, "socket:[4242]", argv);
   addPid(301, "socket:[4242]", ["worker"]);
+  if (second) {
+    const hex = second.port.toString(16).toUpperCase().padStart(4, "0");
+    fs.appendFileSync(path.join(proc, "net", "tcp"), `\n2: 0100007F:${hex} 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 6161\n`);
+    addPid(400, "socket:[6161]", second.argv);
+  }
   return proc;
 }
 
@@ -626,7 +632,7 @@ describe("instafy preview open --start picks the site's port, and close stops th
    * preview is open is refused (409 port_in_use, naming that card), unless it replaces it, and a preview posts one card
    * in a turn (`cards`: the cards posted).
    */
-  async function space(shared: { home?: string; titles?: boolean } = {}) {
+  async function space(shared: { home?: string; titles?: boolean; listed?: unknown[] } = {}) {
     const ws = workspace();
     fs.writeFileSync(path.join(ws.root, "site", "site.mjs"), SITE);
     const bodies: Array<Record<string, unknown>> = [];
@@ -663,7 +669,7 @@ describe("instafy preview open --start picks the site's port, and close stops th
             restartable: true,
           });
         }
-        if (req.method === "GET" && req.url === base) return json(200, []);
+        if (req.method === "GET" && req.url === base) return json(200, shared.listed ?? []);
         if (req.url?.endsWith("/close")) {
           res.writeHead(204);
           return res.end();
@@ -693,13 +699,14 @@ describe("instafy preview open --start picks the site's port, and close stops th
         }
       }
     };
-    const open = (params: { serveCmd?: string; cwd?: string; title?: string; port?: number; replace?: boolean; path?: string; summary?: string }) =>
+    const open = (params: { serveCmd?: string; cwd?: string; title?: string; port?: number; procRoot?: string; replace?: boolean; path?: string; summary?: string }) =>
       withEnv(async () => {
         const result = await previewOpen({
           project: ws.projectId,
           controllerUrl,
           controllerToken: "test-token",
           ...(params.port ? { port: params.port } : {}),
+          ...(params.procRoot ? { procRoot: params.procRoot } : {}),
           ...(params.path ? { path: params.path } : {}),
           ...(params.summary ? { summary: params.summary } : {}),
           title: params.title ?? "Site preview",
@@ -740,6 +747,7 @@ describe("instafy preview open --start picks the site's port, and close stops th
       home,
       bodies,
       requests,
+      defaultCommand: (cwd: string) => withEnv(async () => pageServeCommand({ projectId: ws.projectId, cwd })),
       open,
       openOnly,
       close,
@@ -787,6 +795,41 @@ describe("instafy preview open --start picks the site's port, and close stops th
     expect(again.startedPid).toBeNull();
     expect(s.state().previews[0]).toMatchObject({ startedPid: first.startedPid, startedCommand: entry!["startedCommand"] });
   }, 60000);
+
+  it("keeps a woken site and the ability to close it when the wake has no original start command", async () => {
+    const s = await space({ titles: true });
+    const serveCmd = `${node} site.mjs {port} lisbon`;
+    const first = await s.open({ serveCmd, title: "Lisbon" });
+    const state = s.state();
+    delete state.previews[0]!["start"];
+    fs.writeFileSync(path.join(s.home, ".instafy", "cli-preview-state.json"), JSON.stringify(state));
+    const argv = [process.execPath, "site.mjs", String(first.port), "lisbon"];
+    const procRoot = fakeProc(first.port, argv, path.join(s.ws.root, "site"));
+    fs.rmSync(path.join(procRoot, "301"), { recursive: true });
+    fs.renameSync(path.join(procRoot, "300"), path.join(procRoot, String(first.startedPid)));
+    const resumed = await s.open({ serveCmd, title: "New title", procRoot });
+    expect(resumed.port).toBe(first.port);
+    expect(resumed.title).toBe("Lisbon");
+    expect(resumed.startedPid).toBeNull();
+    expect(s.state().previews[0]).toMatchObject({
+      start: { argv: [process.execPath, "site.mjs", "{port}", "lisbon"], cwd: "site" },
+      startedPid: first.startedPid,
+    });
+    await s.close(resumed.previewId);
+    expect(await answers(first.port)).toBe(false);
+  }, 30000);
+
+  it.each(["path", "title", "command"])("leaves a listed preview with a different %s alone", async (difference) => {
+    const port = await listenOn(http.createServer((_req, res) => res.end("existing")));
+    const listed = [{ port, path: difference === "path" ? "/elsewhere" : "/", title: difference === "title" ? "Other" : "Map" }];
+    const s = await space({ listed });
+    const argv = [process.execPath, "site.mjs", String(port), difference === "command" ? "porto" : "lisbon"];
+    const procRoot = fakeProc(port, argv, path.join(s.ws.root, "site"));
+    const opened = await s.open({ serveCmd: `${node} site.mjs {port} lisbon`, title: "Map", procRoot });
+    expect(opened.port).not.toBe(port);
+    expect(s.bodies.map((body) => body["port"])).toEqual([opened.port]);
+    expect(await (await fetch(`http://127.0.0.1:${port}/`)).text()).toBe("existing");
+  }, 30000);
 
   it("gives every site its own port, and never shows one site on another's port", async () => {
     const s = await space();
@@ -943,6 +986,187 @@ describe("instafy preview open --start picks the site's port, and close stops th
     expect(fs.readFileSync(record, "utf8")).toBe(before);
     expect(await answers(second.port)).toBe(false);
   }, 60000);
+
+  it("recognizes the Node listener of an installed command after losing local preview state", async () => {
+    const port = await listenOn(http.createServer((_req, res) => res.end("page")));
+    const listed = [{ port, title: "Site preview", path: "/" }];
+    const s = await space({ titles: true, listed });
+    const cwd = path.join(s.ws.root, "site");
+    const root = tempDir("instafy packs ");
+    const dir = path.join(root, "tour");
+    const bin = path.join(root, ".bin");
+    const script = path.join(dir, "host.mjs");
+    const manifest = path.join(dir, ".instafy-pack.json");
+    const launcher = path.join(bin, "tour");
+    const shim = `#!/bin/sh\n# instafy:managed-pack-bin tour 1.0.0\nexec node '${script}' "$@"\n`;
+    fs.mkdirSync(dir);
+    fs.mkdirSync(bin);
+    fs.writeFileSync(script, "");
+    const pack = { schema: 1, name: "tour", version: "1.0.0", bin: { tour: "host.mjs" } };
+    fs.writeFileSync(manifest, JSON.stringify(pack));
+    fs.writeFileSync(launcher, shim, { mode: 0o755 });
+    const old = { PATH: process.env.PATH, INSTAFY_SKILL_PACKS_DIR: process.env.INSTAFY_SKILL_PACKS_DIR };
+    const args = ["host", ".", "--port", String(port)];
+    const live = ["node", script, ...args];
+    const open = (argv = live, working = cwd) =>
+      s.open({ port, cwd, serveCmd: "tour host . --port {port}", procRoot: fakeProc(port, argv, working) });
+    const refuse = async (argv = live, working = cwd) => {
+      expect((await failure(open(argv, working))).message).toMatch(/in use by another server/);
+    };
+    try {
+      process.env.INSTAFY_SKILL_PACKS_DIR = root;
+      process.env.PATH = bin + path.delimiter + old.PATH;
+      await refuse(live, workspace().root);
+      await refuse([...live, "--edit"]);
+      await refuse(["node", path.join(cwd, "host.mjs"), ...args]);
+      await refuse(["node", script, ...args.slice(0, -1), "1"]);
+      await refuse(["other", script, ...args]);
+      fs.writeFileSync(manifest, JSON.stringify({ ...pack, schema: 2 }));
+      await refuse();
+      fs.writeFileSync(manifest, JSON.stringify({ ...pack, bin: { tour: "different.mjs" } }));
+      await refuse();
+      fs.writeFileSync(manifest, JSON.stringify(pack));
+      const elsewhere = path.join(root, "elsewhere");
+      fs.renameSync(dir, elsewhere);
+      fs.symlinkSync(elsewhere, dir, "dir");
+      await refuse();
+      fs.unlinkSync(dir);
+      fs.renameSync(elsewhere, dir);
+      fs.writeFileSync(launcher, shim.replace("1.0.0", "0.9.0"));
+      await refuse();
+      fs.writeFileSync(launcher, shim);
+      fs.writeFileSync(path.join(cwd, "tour"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      process.env.PATH = "." + path.delimiter + process.env.PATH;
+      await refuse();
+      fs.unlinkSync(path.join(cwd, "tour"));
+      fs.mkdirSync(path.join(cwd, "tour"));
+      expect(s.bodies).toHaveLength(0);
+      const again = await open();
+      expect(again.startedPid).toBeNull();
+      expect(s.bodies[0]!["serve"]).toEqual({ argv: ["tour", ...args], cwd: "site" });
+      // A new HOME has only the controller's list. The original port need not be the preferred one.
+      fs.unlinkSync(path.join(s.home, ".instafy", "cli-preview-state.json"));
+      const listedOpen = await s.open({ cwd, serveCmd: "tour host . --port {port}", procRoot: fakeProc(port, live, cwd) });
+      expect(listedOpen.port).toBe(port);
+      expect(listedOpen.startedPid).toBeNull();
+      expect(s.cards()).toEqual(["card-1"]);
+    } finally {
+      for (const [name, value] of Object.entries(old)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  }, 30000);
+
+  it("recognizes Bind in compact page records without inferring it from any Node script with the same name", async () => {
+    const s = await space();
+    const page = folderWith(s.ws.root, "sites/hours", ["index.html"]);
+    const file = path.join(s.ws.root, ".instafy", "pages", "pages.json");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const command = (server: unknown) => {
+      fs.writeFileSync(file, JSON.stringify({ version: 1, pages: [{ folder: "sites/hours", server }] }));
+      return s.defaultCommand(page);
+    };
+    const bin = "/opt/instafy/dist/bind/bin/instafy-bind.mjs";
+    for (const server of [
+      ["node", bin], ["node", "/repo/packages/instafy-bind/bin/instafy-bind.mjs"],
+      ["instafy-bind", "serve"], ["instafy-bind.mjs", "serve"],
+    ]) {
+      expect(await command(server), JSON.stringify(server)).toBe("instafy bind serve . --port {port} --preview");
+    }
+    for (const server of [
+      ["node", "server.mjs"], ["node", "/app/instafy-bind.mjs"], ["node", "dist/bind/bin/instafy-bind.mjs"],
+      ["node", "/app/../dist/bind/bin/instafy-bind.mjs"], ["node", null, bin], ["node", bin, "check"],
+      ["python", bin], ["instafy-bind", "check"], ["instafy", null, "bind"],
+    ]) {
+      expect(await command(server), JSON.stringify(server)).toBeNull();
+    }
+  });
+
+  it("reuses a bundled Bind listener discovered by --port on a later default --start", async () => {
+    const s = await space({ titles: true });
+    const calls = fakeInstafy();
+    const page = folderWith(s.ws.root, "sites/hours", ["index.html"]);
+    const port = await listenOn(http.createServer((_req, res) => res.end("page")));
+    const bin = "/opt/instafy/dist/bind/bin/instafy-bind.mjs";
+    const argv = [process.execPath, bin, "serve", ".", "--port", String(port), "--preview"];
+    const procRoot = fakeProc(port, argv, page);
+    const first = await s.openOnly({ cwd: page, title: "Hours", port, procRoot });
+    expect(s.bodies[0]!["serve"]).toEqual({ argv, cwd: "sites/hours" });
+    const file = path.join(s.ws.root, ".instafy", "pages", "pages.json");
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).pages[0].server).toEqual(["node", bin]);
+
+    // A listener must match the complete command, even when the page record identifies Bind.
+    for (const other of [
+      [process.execPath, bin, "check", ...argv.slice(3)],
+      [process.execPath, "/app/instafy-bind.mjs", ...argv.slice(2)],
+      ["/app/instafy-bind.mjs", ...argv.slice(2)],
+      [...argv, "--extra"], [...argv.slice(0, 5), "1", "--preview"],
+    ]) {
+      const refused = await failure(s.open({ cwd: page, title: "Hours", port, procRoot: fakeProc(port, other, page) }));
+      expect(refused.message).toMatch(/already shows/);
+    }
+    const state = s.state();
+    state.previews.unshift({ ...state.previews[0], previewId: "bad-port", localPort: -1 });
+    fs.writeFileSync(path.join(s.home, ".instafy", "cli-preview-state.json"), JSON.stringify(state));
+    const wrongPath = await failure(s.open({ cwd: page, title: "More", path: "/more", procRoot }));
+    expect(wrongPath.message).toMatch(/already shows/);
+    const again = await s.open({ cwd: page, title: "New hours", procRoot });
+    expect(again.previewId).toBe(first.previewId);
+    expect(again.title).toBe("Hours");
+    expect(s.cards()).toEqual(["card-1"]);
+    expect(again.startedPid).toBeNull();
+    expect(calls()).toEqual([]);
+  }, 30000);
+
+  it("refuses a duplicate default Bind start for a live non-default command, but ignores a reassigned port", async () => {
+    const s = await space();
+    const calls = fakeInstafy();
+    const page = folderWith(s.ws.root, "sites/hours", ["index.html"]);
+    const port = await listenOn(http.createServer((_req, res) => res.end("page")));
+    const argv = [process.execPath, "/opt/instafy/dist/bind/bin/instafy-bind.mjs", "serve", ".", "--port", String(port)];
+    const procRoot = fakeProc(port, argv, page);
+    await s.openOnly({ cwd: page, title: "Hours", port, procRoot });
+    const refused = await failure(s.open({ cwd: page, procRoot }));
+    expect(refused.message).toContain(`--port ${port}`);
+    expect(refused.message).toContain("--serve-cmd");
+    expect(s.bodies).toHaveLength(1);
+    expect(calls()).toEqual([]);
+
+    // The local preview record is stale: another space now holds the port in a folder with the same name.
+    const other = folderWith(workspace().root, "sites/hours", ["index.html"]);
+    const opened = await s.open({ cwd: page, procRoot: fakeProc(port, argv, other) });
+    expect(opened.port).not.toBe(port);
+    expect(calls()).toHaveLength(1);
+  }, 30000);
+
+  it("prefers an exact live page server over a more recent non-default listener", async () => {
+    const s = await space();
+    const calls = fakeInstafy();
+    const page = folderWith(s.ws.root, "sites/hours", ["index.html"]);
+    const port = await listenOn(http.createServer((_req, res) => res.end("first")));
+    const other = await listenOn(http.createServer((_req, res) => res.end("second")));
+    const bind = ["instafy-bind", "serve", ".", "--port"];
+    const procRoot = fakeProc(port, [...bind, String(port), "--preview"], page, { port: other, argv: [...bind, String(other)] });
+    const first = await s.openOnly({ cwd: page, title: "Hours", port, procRoot });
+    await s.openOnly({ cwd: page, title: "Other", port: other, procRoot });
+    const again = await s.open({ cwd: page, title: "Hours", procRoot });
+    expect(again.previewId).toBe(first.previewId);
+    expect(calls()).toEqual([]);
+  }, 30000);
+
+  it("recognizes an earlier explicit Bind start only with the default arguments", async () => {
+    const s = await space();
+    const page = folderWith(s.ws.root, "sites/hours", ["index.html"]);
+    const port = await listenOn(http.createServer((_req, res) => res.end("page")));
+    const argv = ["/usr/bin/instafy-bind", "serve", ".", "--port", "{port}", "--preview"];
+    const procRoot = fakeProc(port, argv.map((word) => word === "{port}" ? String(port) : word), page);
+    const first = await s.open({ cwd: page, port, procRoot, serveCmd: argv.join(" ") });
+    expect(s.state().previews[0]!["start"]).toEqual({ argv, cwd: "sites/hours" });
+    const again = await s.open({ cwd: page, procRoot });
+    expect(again.previewId).toBe(first.previewId);
+    expect(again.startedPid).toBeNull();
+  }, 30000);
 
   it("uses the page server already running in a page's folder, however its card was first opened", async () => {
     const s = await space();

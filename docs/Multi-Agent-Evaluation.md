@@ -77,12 +77,40 @@ cleanup removes the child from its manager before awaiting shutdown in a detache
 An empty manager therefore does not prove that this pending cleanup has finished. The
 runtime does not claim complete process containment or a verified barrier for that case.
 
+## Checking evidence in ordinary chat
+
+Ask the question in your own words. For example, “The timetable and the holiday
+notice disagree. Which departure can I promise guests on Saturday?” Include
+the records or tell the agent where it can read them. The built-in collaboration
+skill asks the lead to answer directly when the evidence is enough, follow the
+specific reference or exception that could change the decision and leave
+uncertainty visible when a search comes up empty. This guidance adds no
+separate planning call. It does not grant another account access to the request.
+
 ## Asking for help on one message
 
 In an existing, idle chat you started, begin a plain text request with one `@handle`.
 Open that mention and choose another of your agents under **Ask for help if useful**.
 The choice applies only to this send. **No helper** is the default. Drafts, queued
 messages, retries and goals do not inherit it. Both agents can see the full request.
+
+If the picker is missing, open the leading mention in a plain text draft. For an
+eligible message the menu can point you to **Your AI**, the agent's profile, or
+an existing agent that can ask for help. In **Your AI → Connections**, check
+the account under each handle. A new connection gets its own agent. Two names
+on the same connection cannot form a pair. A local login can help a lead with
+its own connection. Set up that login in a supported Desktop app first.
+
+On mobile, use **Draft** to return from **Your AI** or **Machines**. Open the
+mention again and choose the helper yourself. Changing the lead only changes
+the first tag. The shortcut is hidden if that would leave another addressed
+copy of the same tag in the draft.
+
+The menu can show machine setup guidance using the space's last known status.
+To work together, both agents need available private machines that sync with
+the space. Starting a hosted machine alone won't enable this. The controller
+checks the actual machines and space limits at send time. Opening setup
+doesn't start a machine, send a message or invite another account.
 
 The primary needs a personal connection through the Instafy proxy. The helper needs a
 different personal connection or your own eligible Claude Code login. Both agents must
@@ -93,7 +121,8 @@ review request.
 If the space limits either agents per plan or concurrent agents to one, the primary
 works alone without a planning call. Otherwise, the primary connection can make one
 tool-free decision using the message alone. It can pick two distinct phrases from
-the request for independent coding work. Unclear answers and timeouts leave the
+the request for independent coding work or one phrase for an independent evidence
+check. Unclear answers and timeouts leave the
 work with the primary. The controller rechecks both profiles and
 capacity before splitting. The space must allow at least two agents per plan and have
 two free slots after queued and leased jobs. Both runtimes must be idle, self-hosted,
@@ -103,6 +132,76 @@ the space's Git repository (`savesToSpaceGit: true`). At dispatch, only the seco
 the pair may take the Claude Code helper's login. Proxy jobs stay pinned. Claude Code
 uses the normal owner-only lease. All three leases require the online Git checkout
 chosen for the run, even if the same login is ready on another computer.
+
+### Independent evidence check
+
+Use a private chat with no other participants and include the whole question
+in the message. The helper menu must offer evidence checks. Older clients only
+authorize separate edits. Both runtimes must support independent readings and
+tool-free comparison (`evidenceChecks`) at dispatch and at lease. With automatic
+placement, the lead can leave the only computer with the helper's login free
+for that helper. A selected computer takes precedence. Chats with a saved goal
+stay with the lead.
+
+The lead weighs the cost of a mistake against the extra usage and the time
+to wait for both readings and a final comparison. It can ask a second reader
+to test a specific assumption, trace a disputed claim or recompute a close
+result. When the question already specifies what to check, both readers can
+start together. A quick estimate, a straightforward lookup or an unavailable
+record that neither reader can obtain usually favors working alone. Tell the
+lead when speed or accuracy matters more.
+
+For an open-ended public search, the lead can also start alone and decide
+after seeing results. This needs a personal connection with native search
+and a lead runtime that supports mid-search checks (`evidenceDiscovery`).
+Older runtimes can still take part in checks planned up front.
+
+The planner selects one unique phrase from the question. No helper is
+reserved. To request a check while continuing its own research, the lead
+names a host from an HTTPS search result and two to eight consecutive
+words from its own public search terms. The host and topic can come from
+different completed searches in the same turn. The topic can come from a
+follow-up search that found no matches. The host must appear in the results.
+
+The topic distinguishes different workflows at the same organization. The
+helper gets the topic, the host, the original question and the selected
+phrase. The lead supplies no page contents, full addresses or proposed
+conclusion. The controller checks the private chat, both sign-ins, placements
+and available capacity again. If the lead skips the check or eligibility
+changes, its own answer stands.
+
+To verify a mid-search check, start a fresh private chat, allow one helper
+and ask a question without naming the subject you expect the lead to find.
+Check that a single job starts, a search returns the subject before the
+helper is queued, and both readers make progress during overlapping leases.
+Time the whole turn from send through comparison. Confirm the final answer
+uses the second reading and that the chat contains only one user message.
+Repeat with a quick estimate to check the solo path.
+
+The readers work independently with read-only scope. They reply in chat
+and cannot save changes to the space. A helper called during research is
+asked to prefer memory and use only automatically cleaned temporary files
+if needed and permitted. Local plan mode can still write outside the space.
+Instafy removes its own temporary directories and leaves shared folders alone.
+
+The readers start without earlier chat messages or provider sessions. Each can inspect permitted sources and each
+uses its own account. The primary then compares their completed findings in
+a tool-free turn. If a gap or conflict could change the answer, it can check
+the original entry you included in the question. It cannot open a link or
+fetch a missing document at this stage. When the evidence falls short, it
+should identify what would settle the question. The extra turns consume
+usage. Expand a reading to inspect its sources. A failed helper leaves the
+lead's report available for a qualified answer. If the optional helper never
+starts, the controller stops waiting on the first sweep after the helper
+has been queued for one minute.
+This deadline does not limit a running check or an ordinary local turn.
+Oversized reports (over 12,000 bytes), incomplete turns and tool transcripts
+are excluded. A failed lead prevents synthesis. If the lead or comparison
+fails, Studio can offer the sender the original question as an editable draft.
+It never automatically resends the research as a writable request. Choose a
+helper again for a new check.
+
+### Independent edits
 
 Both writers get whole-space access. The instructions to edit separate files and stop
 on overlap are advisory. A failed, canceled or conflicted prerequisite blocks the final
@@ -503,6 +602,77 @@ Losing a citation to the removed document is automatic. A new search can
 also give a better answer by itself. Compare against both single lists
 before attributing an improvement to combining evidence.
 
+
+### Compare teams on a paged index
+
+Use [pages.mjs](../scripts/fixtures/research-project/pages.mjs) when the
+catalog spans several searches. The runner orders the index and divides
+the same reading allowance equally between pages. Give a solo agent the
+pages in sequence. For a team, send a separate page to each reader. Allow
+an empty selection when a page has nothing worth opening. Keep unopened
+bodies and grading keys outside all search prompts.
+
+```js
+import { searchPages, traceSelection } from "./scripts/fixtures/research-project/pages.mjs";
+const items = ["Atlas", "Receipt", "Index", "Correction"].map((title, i) => ({
+  id: "D0" + (i + 1), title,
+}));
+const setup = { items, count: 2, budget: 4 };
+const pages = searchPages(setup);
+// Only after the last decision, compare actual reads with forwarded IDs.
+const trace = traceSelection({
+  ...setup, reads: [["D01"], ["D03", "D04"]], selected: ["D01", "D03"],
+  limit: 2, required: ["D02", "D04"],
+});
+console.log(pages[0].limit, trace.missed, trace.lost);
+```
+
+In this example the first reader missed D02. The second opened D04, but
+the final selection dropped it. Check the decision separately because
+forwarding a record does not guarantee its correct use.
+
+Compare same-model pairs with mixed pairs. Counterbalance which reader
+gets each page and who selects the evidence. Keep search instructions
+identical in a control and vary their emphasis in a second comparison.
+Measure overlap of actual leases, queue time, final review time and total
+usage. Report whether any improvement survives a solo reading the same
+pages with the benefit of earlier findings.
+
+### Decide whether to investigate a gap
+
+Use [follow-up.mjs](../scripts/fixtures/research-project/follow-up.mjs)
+after the first records have been read. Let the lead choose `stop`, `self`,
+`delegate` or `parallel`. To continue, name one or two opened records in
+`focus` and optionally suggest unopened IDs in `targets`. To stop, leave both
+arrays empty. The runner sets the remaining allowance, resolves the logical
+roles to authorized accounts and supplies only the visible evidence and
+projected index. Never relay generated instructions to another reader.
+
+```js
+import { planFollowUp, followUpReads } from "./scripts/fixtures/research-project/follow-up.mjs";
+const items = ["Register", "Map", "Revision", "Minutes"].map((title, i) => ({
+  id: "D0" + (i + 1), title,
+}));
+const input = {
+  items, opened: ["D01"], limit: 2,
+  decision: '{"action":"parallel","focus":["D01"],"targets":["D03"]}',
+};
+const { readers } = planFollowUp(input);
+// Collect one ranked list per requested reader, in role order.
+const opened = followUpReads(input, ['{"read":["D03","D04"]}', '{"read":["D03","D02"]}']);
+console.log(readers, opened);
+```
+
+The two readers agree on D03. The helper adds D02, using the last slot.
+Readers alternate, starting with the lead. With one slot left, a helper
+can contribute only if the lead has no new pick. Both replies must be
+valid even then. An empty list is valid.
+
+Compare against an adaptive solo with access to
+the same index, earlier records and remaining allowance. Include the
+decision step in timing. Track whether a second search found an essential
+record, whether the final answer used it and whether an early stop missed
+a consequential exception. Keep answer keys outside all requests.
 
 ### Comparing open-ended web research
 
@@ -1058,7 +1228,10 @@ Before a normal root turn enters detailed planning, the runtime asks for one sma
 - `requiresContextLookup`: true when necessary prior conversation/thread/context evidence must be retrieved because it is absent from the supplied current conversation.
 - `requiresCommandExecution`: true when a separate fresh observation of workspace, process, Git, or other current tool-observed state is needed. The CLI transport for context retrieval does not itself set this flag.
 - `workspaceFileChangeRequirement`: `none` when no mutation is requested, `conditional` when inspection or validation determines whether edits are warranted, or `required` when success needs actual workspace changes. A map, page or site the person asks for is files, so making one is `required`: that turn runs in the lane that writes files, which cannot hand the work to Instafy's browser. A request that needs Instafy's browser to find something before a change stays `none`. This is independent of either evidence requirement.
-- `observationCommands`: up to three proposed current-state observations; the host executes only its existing allowlist. Rejected or missing proposals leave the observation requirement for the main agent under its normal permissions.
+- `observationCommands`: up to three proposed current-state observations, which the host runs itself before the main agent starts. It accepts a command only when every argument is on its lists: `pwd`; `ls` with short options; `find START -type f|d [-not -path PATTERN] | wc -l`; `git` or `instafy git` with `status`, `diff`, `log`, `show`, `branch`, `remote`, `rev-parse` or `ls-files` and the common options to read with (the table in `packages/runtime-agent/src/jobs/routing_pre_observation.rs`); `instafy agents status GROUP` and `instafy agents capacity`; `instafy automations create|update`. One proposal may chain up to three of them with `&&`.
+  - Paths are relative and have to stay in the space's folder, with links followed, and the paths of one command may have at most 1,000 bytes together. git reads the repository that the folder's `.git` names or, without one, the folder's own `.instafy/.git`. It uses no repository above the folder and asks no server.
+  - A command gets no input. After 10 seconds it is stopped, and the observation counts as timed out. On macOS and Linux it is told to end, together with what it started, and 2 seconds later it is killed; elsewhere only the command itself is killed, at once.
+  - When one proposal is refused, the host runs none of them. The observation requirement then stays for the main agent under its normal permissions, as it does when there is no proposal.
 - `selectedSkills`, `reason`, and `confidence`: observability for why the route was chosen.
 
 Write permission and completion requirements are separate. Controller `writeIntent` and

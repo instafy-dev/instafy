@@ -422,6 +422,9 @@ struct HubInner {
     events: EventHub,
     outbound: Option<mpsc::Sender<FollowEnvelope>>,
     rooms: StdMutex<HashMap<String, Room>>,
+    // Shared sessions use this hub's preview lifecycle and timer only. Their
+    // positions never enter a follow room or its cross-node bus.
+    shared_sessions: super::shared_session::SharedSessions,
     /// Presentations that ended on this node, and how. Locked after `rooms`.
     ended: StdMutex<HashMap<Uuid, (Instant, EndReason)>>,
     next_stream: AtomicU64,
@@ -468,6 +471,7 @@ impl FollowHub {
                 events,
                 outbound,
                 rooms: StdMutex::new(HashMap::new()),
+                shared_sessions: Default::default(),
                 ended: StdMutex::new(HashMap::new()),
                 next_stream: AtomicU64::new(1),
                 wake: Arc::new(Notify::new()),
@@ -536,7 +540,7 @@ impl FollowHub {
 
     /// Start the timer task on first use, inside the runtime that uses the
     /// hub, and wake it to recompute its next deadline.
-    fn kick(&self) {
+    pub(super) fn kick(&self) {
         if !self.inner.sweeper_started.swap(true, Ordering::SeqCst) {
             tokio::spawn(sweep_loop(
                 Arc::downgrade(&self.inner),
@@ -544,6 +548,10 @@ impl FollowHub {
             ));
         }
         self.inner.wake.notify_one();
+    }
+
+    pub(super) fn shared_sessions(&self) -> &super::shared_session::SharedSessions {
+        &self.inner.shared_sessions
     }
 
     fn publish_presence(
@@ -960,6 +968,9 @@ impl FollowHub {
 
     /// End whatever presentation the preview has (it was closed, say).
     pub(crate) fn end_preview(&self, preview_id: &str, reason: EndReason) {
+        if reason == EndReason::Closed {
+            self.shared_sessions().close(preview_id);
+        }
         let ended = {
             let mut rooms = self.rooms();
             let Some(room) = rooms.get_mut(preview_id) else {
@@ -1175,7 +1186,7 @@ impl FollowHub {
     /// the next deadline.
     fn sweep(&self, now: Instant) -> Option<Instant> {
         let limits = self.inner.limits.clone();
-        let mut next: Option<Instant> = None;
+        let mut next = self.shared_sessions().sweep(now);
         let mut soonest = |at: Instant| {
             next = Some(next.map_or(at, |current: Instant| current.min(at)));
         };
@@ -1328,7 +1339,7 @@ async fn follow_caller(
 }
 
 /// The member's name and picture from their account profile.
-async fn load_person(pool: &PgPool, user_id: &Uuid) -> FollowPerson {
+pub(super) async fn load_person(pool: &PgPool, user_id: &Uuid) -> FollowPerson {
     let mut person = FollowPerson {
         id: *user_id,
         name: FALLBACK_NAME.to_string(),
@@ -1337,7 +1348,9 @@ async fn load_person(pool: &PgPool, user_id: &Uuid) -> FollowPerson {
     let row = match pool.get().await {
         Ok(connection) => connection
             .query_opt(
-                "select p.full_name, p.avatar_url, u.raw_user_meta_data
+                // A saved profile can deliberately clear either field.
+                "select p.full_name, p.avatar_url,
+                        case when p.user_id is null then u.raw_user_meta_data end as fallback_metadata
                  from auth.users u
                  left join profiles p on p.user_id = u.id
                  where u.id = $1",
@@ -1355,7 +1368,7 @@ async fn load_person(pool: &PgPool, user_id: &Uuid) -> FollowPerson {
             return person;
         }
     };
-    let metadata: Option<JsonValue> = row.get("raw_user_meta_data");
+    let metadata: Option<JsonValue> = row.get("fallback_metadata");
     let (fallback_name, fallback_avatar) = crate::projects::human_profile_metadata_defaults(
         metadata.as_ref().unwrap_or(&JsonValue::Null),
     );

@@ -11,6 +11,7 @@ private let nativeVoiceInputEventName = "instafy:native-voice-input"
 private let nativeVoiceInputBridgeName = "instafyVoiceInput"
 private let nativeAudioSessionEventName = "instafy:native-audio-session"
 private let nativeAudioSessionBridgeName = "instafyAudioSession"
+private let navigationScreenBridgeName = "instafyNavigationScreen"
 private let nativeShakeDeltaThreshold = 0.9
 private let nativeShakeWindow: TimeInterval = 0.6
 private let nativeShakeRequiredPeaks = 2
@@ -74,6 +75,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         return true
     }
 
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        NotificationCenter.default.post(name: .capacitorDidRegisterForRemoteNotifications, object: deviceToken)
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        NotificationCenter.default.post(name: .capacitorDidFailToRegisterForRemoteNotifications, object: error)
+    }
+
     func applicationWillResignActive(_ application: UIApplication) {
         // Sent when the application is about to move from active to inactive state. This can occur for certain types of temporary interruptions (such as an incoming phone call or SMS message) or when the user quits the application and it begins the transition to the background state.
         // Use this method to pause ongoing tasks, disable timers, and invalidate graphics rendering callbacks. Games should use this method to pause the game.
@@ -118,6 +127,8 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
     private var firstPeakAt: TimeInterval?
     private var peakCount = 0
     private var lastTriggeredAt = TimeInterval.leastNormalMagnitude
+    private var navigationExpiry: Timer?
+    private var holdsIdleTimer = false
     private var voiceBridgeInstalled = false
     private var audioSessionBridgeInstalled = false
     private var audioSessionObserversInstalled = false
@@ -172,6 +183,7 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
         bridge?.registerPluginInstance(InstafySpeechHttpBridgePlugin())
         bridge?.webView?.uiDelegate = self
         UIApplication.shared.applicationSupportsShakeToEdit = false
+        bridge?.webView?.configuration.userContentController.add(self, name: navigationScreenBridgeName)
         installVoiceInputBridgeIfNeeded()
         installAudioSessionBridgeIfNeeded()
         startAudioSessionMonitoringIfNeeded()
@@ -186,12 +198,14 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        updateNavigationScreen()
         becomeFirstResponder()
         startShakeMonitoringIfNeeded()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        releaseNavigationScreen()
         resignFirstResponder()
         stopShakeMonitoring()
         stopVoiceInputRecognition(clearTranscript: false)
@@ -199,6 +213,8 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
     }
 
     deinit {
+        navigationExpiry?.invalidate()
+        bridge?.webView?.configuration.userContentController.removeScriptMessageHandler(forName: navigationScreenBridgeName)
         if voiceBridgeInstalled {
             bridge?.webView?.configuration.userContentController.removeScriptMessageHandler(forName: nativeVoiceInputBridgeName)
         }
@@ -384,7 +400,58 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
         audioSessionObserversInstalled = false
     }
 
+    // A preview never controls the idle timer directly. Only the local Studio
+    // main frame can renew it. Lost web processes stop renewing automatically.
+    private func receiveNavigationScreen(_ message: WKScriptMessage) {
+        let origin = message.frameInfo.securityOrigin
+        guard let bridge, let webView = bridge.webView, message.webView === webView,
+              message.frameInfo.isMainFrame,
+              origin.protocol == bridge.config.localURL.scheme,
+              origin.host == bridge.config.localURL.host,
+              origin.port == (bridge.config.localURL.port ?? 0),
+              let command = message.body as? String else { return }
+        switch command {
+        case "release":
+            navigationExpiry?.invalidate()
+            navigationExpiry = nil
+            releaseNavigationScreen()
+        case "hold":
+            navigationExpiry?.invalidate()
+            navigationExpiry = Timer.scheduledTimer(withTimeInterval: 60, repeats: false) { [weak self] _ in
+                self?.releaseNavigationScreen()
+            }
+            updateNavigationScreen()
+        default:
+            break
+        }
+    }
+
+    private func updateNavigationScreen() {
+        let app = UIApplication.shared
+        guard app.applicationState == .active, viewIfLoaded?.window != nil,
+              let expiry = navigationExpiry, expiry.isValid, expiry.fireDate > Date() else {
+            releaseNavigationScreen()
+            return
+        }
+        // Never undo a pre-existing hold, including an XCTest session's.
+        if !app.isIdleTimerDisabled {
+            app.isIdleTimerDisabled = true
+            holdsIdleTimer = true
+        }
+    }
+
+    private func releaseNavigationScreen() {
+        if holdsIdleTimer {
+            UIApplication.shared.isIdleTimerDisabled = false
+            holdsIdleTimer = false
+        }
+    }
+
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == navigationScreenBridgeName {
+            receiveNavigationScreen(message)
+            return
+        }
         if message.name == nativeAudioSessionBridgeName {
             let body = message.body as? [String: Any]
             let type = body?["type"] as? String ?? "refresh"
@@ -792,6 +859,11 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
     }
 
     @objc private func handleApplicationStateNotification(_ notification: Notification) {
+        if notification.name == UIApplication.didBecomeActiveNotification {
+            updateNavigationScreen()
+        } else {
+            releaseNavigationScreen()
+        }
         publishAudioSessionSnapshot(reason: "app_state")
     }
 

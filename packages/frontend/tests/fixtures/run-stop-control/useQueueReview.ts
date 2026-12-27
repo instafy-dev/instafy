@@ -36,12 +36,14 @@ export function useQueueReview({ count, draft, editorState, onDraftChange, focus
   const targets = useMemo(() => new Map(items.map(item => [item.id, item.targetAgentHandles])), [items]);
   const submitMessage = useCallback(async (override?: ChatSubmitOverride) => {
     setSent(current => [...current, override?.message ?? draft]);
-    onDraftChange("", null);
     return true;
-  }, [draft, onDraftChange, setSent]);
+  }, [draft, setSent]);
   const actions = useChatSendQueueActions({
     activeConversationControllerId: "fixture-controller", activeConversationId: "fixture-conversation",
     chatSendQueue: items, editingQueuedItem: editing,
+    clearAcceptedDraft: (_, text, state) => {
+      if (text === draft && state === editorState) onDraftChange("", null);
+    },
     dispatchServerSendQueueEntryNow: async () => false, restoreServerSendQueueItem: async () => false,
     focusInput, hostedRuntimeEnsuring: false, imageAttachmentCount: 0, inputEditorState: editorState,
     inputValue: draft, interruptConversationRuns: async () => [], invitePromptOpen: false,

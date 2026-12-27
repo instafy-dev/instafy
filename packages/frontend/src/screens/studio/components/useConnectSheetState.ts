@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
+import type { ConnectorRequest } from "./connectorOffer";
 import type { SkillConnector } from "./connectors";
 
 // One sheet instance, two stages. `null` is closed. A confirm stage reached
@@ -12,12 +13,13 @@ export type ConnectSheetState = {
   stage: ConnectSheetStage;
   target: SkillConnector | null;
   openedFromBrowse: boolean;
+  request?: ConnectorRequest;
 };
 
 export type ConnectSheetController = {
   state: ConnectSheetState | null;
   openBrowse: () => void;
-  openConfirm: (connector: SkillConnector) => void;
+  openConfirm: (connector: SkillConnector, request?: ConnectorRequest) => void;
   back: () => void;
   close: () => void;
 };
@@ -29,10 +31,11 @@ export function useConnectSheetState(): ConnectSheetController {
     setState({ stage: "browse", target: null, openedFromBrowse: false });
   }, []);
 
-  const openConfirm = useCallback((connector: SkillConnector) => {
+  const openConfirm = useCallback((connector: SkillConnector, request?: ConnectorRequest) => {
     setState((previous) => ({
       stage: "confirm",
       target: connector,
+      ...(request && { request }),
       openedFromBrowse: previous?.stage === "browse",
     }));
   }, []);

@@ -94,6 +94,7 @@ fn a_page_asked_for_in_plain_words_points_the_building_turn_at_the_hub() {
         "turn these notes into a page",
         "a one page summary of the three offers",
         "make a shareable page with the meeting times",
+        "build a group order page for our team",
     ] {
         let hints = hinted(prompt);
         assert!(hints.iter().any(|id| id == HUB), "{prompt}: {hints:?}");
@@ -108,6 +109,30 @@ fn a_page_asked_for_in_plain_words_points_the_building_turn_at_the_hub() {
             !routed(&contexts, prompt).iter().any(|id| id == HUB),
             "{prompt}: {:?}",
             routed(&contexts, prompt)
+        );
+    }
+}
+
+#[test]
+fn shared_forms_offer_the_binder_but_ordinary_form_edits_do_not() {
+    let tmp = tempdir().unwrap();
+    learn::ensure_project_memory_scaffold(tmp.path());
+    for lead in [DIRECT_WRITE_SKILL_HINTS_LEAD, RESTORED_SKILL_HINTS_LEAD] {
+        let hints = |prompt| {
+            format_skill_hints(tmp.path(), prompt, lead)
+                .map(|h| h.skills)
+                .unwrap_or_default()
+        };
+        let create = hints("Make a shared form to vote on dinner");
+        for id in [HUB, "instafy-bound-sites"] {
+            assert!(create.iter().any(|skill| skill == id), "{id}: {create:?}");
+        }
+        let edit = hints("Fix validation on the login form");
+        assert!(
+            !edit
+                .iter()
+                .any(|id| id == HUB || id == "instafy-bound-sites"),
+            "{edit:?}"
         );
     }
 }
@@ -616,6 +641,110 @@ fn served_page(folder: &str, title: &str, chat: Option<Uuid>, server: &[&str]) -
 /// A page made for the person: served by Instafy's page server, as a starter's or a bound site's.
 fn recorded_page(folder: &str, title: &str, chat: Option<Uuid>) -> JsonValue {
     served_page(folder, title, chat, &["instafy", "bind"])
+}
+
+const MURALS_GUIDE: &str = ".agents/skills/demo-murals/SKILL.md";
+
+fn install_murals_guide(workspace: &Path) {
+    let guide = workspace.join(MURALS_GUIDE);
+    fs::create_dir_all(guide.parent().unwrap()).unwrap();
+    fs::write(
+        guide,
+        "---\nname: demo-murals\ndescription: Design murals.\ncontext_kind: workflow\n\
+         context_parent: instafy-skill-router\nrouting_keywords: murals, frescoes\n---\n\n# Murals\n",
+    )
+    .unwrap();
+}
+
+/// A follow-up need not name the skill. Its guide belongs beside each page it serves, even
+/// when two pages in this chat share the same server and another chat has a third.
+#[test]
+fn imported_skill_pages_keep_their_guide_and_chat_across_turns() {
+    let tmp = tempdir().unwrap();
+    learn::ensure_project_memory_scaffold(tmp.path());
+    install_murals_guide(tmp.path());
+    let script = ".agents/skills/demo-murals/serve-murals.mjs";
+    fs::write(tmp.path().join(script), "export {};\n").unwrap();
+    let (project, ours, theirs) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let pages = [
+        ("sites/pier", "The pier", ours),
+        ("sites/harbor", "The harbor", ours),
+        ("sites/wharf", "The wharf", theirs),
+    ];
+    let recorded = pages.map(|(folder, title, owner)| {
+        fs::create_dir_all(tmp.path().join(folder)).unwrap();
+        served_page(
+            folder,
+            title,
+            Some(owner),
+            &["node", &format!("../../{script}")],
+        )
+    });
+    let prompt_for_turn = |metadata, state: Option<&JsonValue>| {
+        let prompt = prompt_in_chat(
+            tmp.path(),
+            &recorded,
+            project,
+            ours,
+            metadata,
+            state,
+            "Make it brighter.",
+        );
+        assert!(!prompt.contains("serve-murals.mjs"), "{prompt}");
+        prompt
+    };
+    let direct = json!({ "runtimeExpectations": { "workspaceFileChanges": true } });
+    let restored = json!({ "threadId": "thread-1", "historyReplayRequired": false });
+    for (metadata, state) in [
+        (json!({}), None),
+        (json!({}), Some(&restored)),
+        (direct.clone(), None),
+        (direct, Some(&restored)),
+    ] {
+        let prompt = prompt_for_turn(metadata, state);
+        for (folder, title, owner) in pages {
+            let ownership = if owner == ours {
+                "made in this chat"
+            } else {
+                "made in another chat, read-only here"
+            };
+            assert!(
+                prompt.lines().any(|line| line.contains(title)
+                    && line.contains(folder)
+                    && line.contains(ownership)
+                    && line.contains(MURALS_GUIDE)),
+                "{folder}: {prompt}"
+            );
+        }
+    }
+    for metadata in [
+        json!({ "writeScope": "read_only" }),
+        json!({ "browserTransport": "shared" }),
+    ] {
+        let prompt = prompt_for_turn(metadata, None);
+        assert!(!prompt.contains("The space's pages"), "{prompt}");
+        for (folder, ..) in pages {
+            assert!(!prompt.contains(folder), "{prompt}");
+        }
+    }
+}
+
+#[test]
+fn a_conflicting_disabled_guide_blocks_even_a_strong_skill_hint() {
+    let tmp = tempdir().unwrap();
+    learn::ensure_project_memory_scaffold(tmp.path());
+    install_murals_guide(tmp.path());
+    let prompt =
+        || direct_write_prompt(tmp.path(), "Use demo-murals to design murals and frescoes.");
+    assert!(prompt().contains(MURALS_GUIDE));
+    fs::write(
+        tmp.path()
+            .join(MURALS_GUIDE)
+            .with_file_name("SKILL.disabled.md"),
+        "# Disabled\n",
+    )
+    .unwrap();
+    assert!(!prompt().contains(MURALS_GUIDE));
 }
 
 /// Whose page a turn changes is a fact now, not a judgement. In a new chat, "Make a simple

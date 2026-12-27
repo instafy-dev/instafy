@@ -1,5 +1,6 @@
 import { Capacitor } from "@capacitor/core";
 import { isChoiceAnswer } from "../../../conversations/choiceAnswer";
+import { parseGoalCommand } from "../../../conversations/conversationGoals";
 import { isLikelyInviteEmail, parseInviteCommandRequest } from "../../../conversations/inviteCommand";
 import { buildGithubImportFollowupMessageFromPayload } from "../../../conversations/githubImportFollowup";
 import {
@@ -40,6 +41,7 @@ export type ChatSubmitPreflightResult =
     };
 
 type RunChatSubmitPreflightParams = {
+  canFinishLocally?: () => boolean;
   activeConversationControllerId: string | null;
   activeConversationId: string | null;
   activeConversationVisibility: string | null;
@@ -48,6 +50,8 @@ type RunChatSubmitPreflightParams = {
   allowWhileBusy: boolean;
   appendMessages: (conversationId: string, messages: ChatMessage[]) => void;
   attachedImageCount: number;
+  /** Why one of the message's agents can't take its attachments, or null. */
+  attachmentRefusal: string | null;
   clearQueuedComposerDraft: () => void;
   clearSubmittedComposerDraft: () => void;
   consumeBrowserComposerTarget: () => void;
@@ -65,6 +69,11 @@ type RunChatSubmitPreflightParams = {
   handleOutOfCredits: () => boolean;
   inputEditorState: string | null;
   isAssistantTyping: boolean;
+  /**
+   * The message starts an AI turn that needs the sender's AI connection and
+   * credits. Not one whose agents all run on a turn engine such as Claude
+   * Code, which needs neither (chatInputAiIntent messageRunsOnTurnEngines).
+   */
   messageRequiresAi: boolean;
   messageRequiresRuntime: boolean;
   messageToSend: string;
@@ -449,12 +458,22 @@ export async function runChatSubmitPreflight(
   }
 
   // "Import https://github.com/…" imports at once when it is typed. On a
-  // question's button the same words are an answer, which the agent reads.
-  const githubImportResult = isChoiceAnswer(params.override?.metadata)
+  // question's button the same words are an answer, which the agent reads, and
+  // in a goal they are part of its work.
+  const githubImportResult = isChoiceAnswer(params.override?.metadata) || parseGoalCommand(params.messageToSend)
     ? null
     : await tryHandleGithubRepoImport(params);
   if (githubImportResult) {
     return githubImportResult;
+  }
+
+  // The controller refuses the whole message once one of its agents can't take
+  // its attachments (docs/Local-Engine-Turns.md 11.4), so say it here: before
+  // they are uploaded, and before a machine starts for them.
+  if (params.attachmentRefusal) {
+    params.showStatus(params.attachmentRefusal, "warning", 5000);
+    params.focusInput();
+    return { status: "handled", submitted: false };
   }
 
   // Participation arbitration has already neutralized record-only human turns.
@@ -472,49 +491,48 @@ export async function runChatSubmitPreflight(
 
   if (params.messageRequiresRuntime) {
     const runtimeAvailable = params.resolveRuntimeAvailable();
-    const controllerText = params.runtimeControllerEnabled && params.attachedImageCount === 0;
-    // The controller accepts idle text even when the machine is asleep. Check
-    // for recovery in parallel so dispatch can release the composer immediately.
-    if (controllerText && !params.override && !params.isAssistantTyping && !params.sendingAttachment) {
+    // The controller accepts an idle message even when the machine is asleep:
+    // its images wait in storage, not on a machine (docs/Chat-Attachments.md).
+    // Check for recovery in parallel so dispatch can release the composer
+    // immediately.
+    if (params.runtimeControllerEnabled && !params.override && !params.isAssistantTyping && !params.sendingAttachment) {
       void runtimeAvailable.then(ready => {
         if (!ready) params.recoverRuntime();
       }).catch(() => undefined);
       return { status: "continue", editorState };
     }
-    if (!(await runtimeAvailable)) {
-      if (controllerText) {
-        params.recoverRuntime();
-        return { status: "continue", editorState };
-      }
-      if (params.attachedImageCount > 0) {
-        if (params.runtimeControllerEnabled) {
-          params.recoverRuntime();
-        }
-        // Not "starting": recovery may start nothing (no runtime control, an
-        // attempt moments ago, or no hosted machines on offer).
-        params.showStatus("This space's machine isn't ready yet. Send images once it is.", "info", 4000);
-        params.focusInput();
-        return { status: "handled", submitted: false };
-      }
-      const queued = !params.override;
-      if (queued) {
-        params.queueCurrentMessage(editorState);
-        params.consumeBrowserComposerTarget();
-        params.clearQueuedComposerDraft();
-      }
+    const available = await runtimeAvailable;
+    if (params.canFinishLocally?.() === false) return { status: "continue", editorState };
+    if (!available) {
       if (params.runtimeControllerEnabled) {
         params.recoverRuntime();
+        // Images never wait in a queue, so a reply in progress still holds
+        // them back below.
+        if (params.attachedImageCount === 0) {
+          return { status: "continue", editorState };
+        }
+      } else if (params.attachedImageCount > 0) {
+        // The local queue holds words only.
+        params.showStatus("This space's machine isn't ready yet. Send images once it is.", "warning", 4000);
+        params.focusInput();
+        return { status: "handled", submitted: false };
       } else {
+        const queued = !params.override;
+        if (queued) {
+          params.queueCurrentMessage(editorState);
+          params.consumeBrowserComposerTarget();
+          params.clearQueuedComposerDraft();
+        }
         params.showStatus("Machine controls are unavailable right now.", "warning", 4000);
+        return queued
+          ? { status: "handled", submitted: false, queued: true }
+          : { status: "handled", submitted: false };
       }
-      return queued
-        ? { status: "handled", submitted: false, queued: true }
-        : { status: "handled", submitted: false };
     }
   }
 
   if (!params.allowWhileBusy && params.isAssistantTyping && params.attachedImageCount > 0) {
-    params.showStatus("Wait for the current reply before sending images.", "info", 4000);
+    params.showStatus("Wait for the current reply before sending images.", "warning", 4000);
     return { status: "handled", submitted: false };
   }
 
@@ -522,7 +540,7 @@ export async function runChatSubmitPreflight(
     if (params.attachedImageCount > 0) {
       // A reply in progress was handled above: here the previous message
       // (and its images) is still being sent.
-      params.showStatus("Wait for your last message to finish sending.", "info", 4000);
+      params.showStatus("Wait for your last message to finish sending.", "warning", 4000);
       return { status: "handled", submitted: false };
     }
     if (
@@ -540,6 +558,7 @@ export async function runChatSubmitPreflight(
         !params.sendingAttachment && params.queueMessageToServer
           ? await params.queueMessageToServer()
           : false;
+      if (!queuedToServer && params.canFinishLocally?.() === false) return { status: "continue", editorState };
       if (!queuedToServer) {
         params.queueCurrentMessage(editorState);
       }

@@ -1,6 +1,6 @@
 import { Check } from "iconoir-react";
 import { Button } from "../../../components/Button";
-import { CARD_TOOL_CONNECTORS, type ProductConnector } from "./connectors";
+import { CARD_TOOL_CONNECTORS, isConnectorInstalled, type ProductConnector } from "./connectors";
 
 // Presentational: the getting-started card's row of tools. One hairline pill
 // chip per featured tool that can be picked today (bare mark plus name) and a
@@ -32,28 +32,16 @@ type ConnectChipStripProps = {
 };
 
 /**
- * Only a skill can be connected: importing a repo installs nothing, and a
- * finished device session inside one import attempt is not durable knowledge,
- * so GitHub never carries the glyph.
- */
-export function isConnectorConnected(
-  connector: ProductConnector,
-  installedSkillNames: ReadonlySet<string>,
-): boolean {
-  return connector.kind === "skill" && installedSkillNames.has(connector.skillName);
-}
-
-/**
  * The visible chip is mark plus name; the accessible name adds the verb, or
  * the state in place of it, and always contains the visible name so a
  * voice-control user can say what they read. The card's collapsed row uses
  * the same names.
  */
-export function connectChipAccessibleName(connector: ProductConnector, connected: boolean): string {
+export function connectChipAccessibleName(connector: ProductConnector, installed: boolean): string {
   return connector.kind === "github"
     ? `Import from ${connector.name}`
-    : connected
-      ? `${connector.name}, connected`
+    : installed
+      ? `${connector.name}, skill installed`
       : `Connect ${connector.name}`;
 }
 
@@ -74,8 +62,8 @@ export function ConnectChipStrip({
     >
       {connectors.map((connector) => {
         const Mark = connector.mark;
-        const connected = isConnectorConnected(connector, installedSkillNames);
-        const accessibleName = connectChipAccessibleName(connector, connected);
+        const installed = isConnectorInstalled(connector, installedSkillNames);
+        const accessibleName = connectChipAccessibleName(connector, installed);
         return (
           // flex on the item, not just the list: an inline-flex Button in a
           // block li sits on a line box whose strut adds descender space, so
@@ -90,12 +78,13 @@ export function ConnectChipStrip({
               radius="full"
               className="gap-1.5 px-2.5 shadow-none"
               aria-label={accessibleName}
+              title={installed ? "Skill installed" : undefined}
               onPress={() => onSelect(connector)}
               data-testid={`connect-chip-${connector.id}`}
             >
               <Mark className="h-4 w-4" aria-hidden="true" />
               <span className="text-xs font-medium">{connector.name}</span>
-              {connected ? (
+              {installed ? (
                 <Check
                   className="h-3 w-3 text-primary-600 dark:text-primary-300"
                   aria-hidden="true"

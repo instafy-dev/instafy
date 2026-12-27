@@ -393,6 +393,15 @@ describe("addresses Studio may open by itself", () => {
     ])).toBe(true);
   });
 
+  it("does not count a goal's next step as the person's words", () => {
+    const task = "Open https://cheapflights.example/deals and pick the cheapest.";
+    const words = { authorId: ME, content: "Continuing the goal: Compare cheapflights.example with the others" };
+    expect(seen(task, [message(words)])).toBe(true);
+    expect(seen(task, [message({ ...words, metadata: { prompt_metadata: {
+      goalContinuation: { goalId: "goal-1", turn: 1, source: "controller" },
+    } } })])).toBe(false);
+  });
+
   it("counts only the conversation the person could read, not tool output or hidden rows", () => {
     const task = "Open https://cheapflights.example/deals and pick the cheapest.";
     expect(seen(task, [earlierRow(null)])).toBe(true);

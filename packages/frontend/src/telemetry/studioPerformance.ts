@@ -8,7 +8,7 @@ export interface StudioPerformanceSample {
   operation: StudioPerformanceOperation;
   outcome: StudioPerformanceOutcome;
   durationMs: number;
-  /** A readiness check waited for access, discovery, selection, or content; not proof a spinner painted. */
+  /** An opening status became visible in the selected Studio destination. */
   loadingShown: boolean;
   messageCountBucket: StudioMessageCountBucket;
   viewport: "narrow" | "wide";
@@ -71,7 +71,7 @@ export function createStudioPerformanceTracker({
     };
   }
 
-  function matches(destination: StudioVisibleContent, panel = false): boolean {
+  function matches(destination: Required<Destination>, panel = false): boolean {
     return pending !== null &&
       (!panel || pending.operation !== "conversation_switch") &&
       (!pending.projectId || pending.projectId === destination.projectId) &&
@@ -82,7 +82,6 @@ export function createStudioPerformanceTracker({
   function observe(content: StudioVisibleContent, panel = false): (() => void) | null {
     if (!matches(content, panel)) return null;
     if (!visible()) { finish("hidden"); return null; }
-    if (content.loading) pending!.loadingShown = true;
     if (content.loading && !content.error) return null;
     const observed = pending;
     return () => {
@@ -118,6 +117,14 @@ export function createStudioPerformanceTracker({
     },
     /** Capture a completion for this navigation only; a later switch invalidates it. */
     observe,
+    /** A delayed status may become visible after navigation has already changed. */
+    observeLoading(destination: Required<Destination>, panel = false) {
+      if (!matches(destination, panel)) return null;
+      const observed = pending;
+      return () => {
+        if (observed && pending === observed && visible() && matches(destination, panel)) observed.loadingShown = true;
+      };
+    },
     observePanel(content: Omit<StudioVisibleContent, "conversationId" | "messageCount">) {
       return observe({ ...content, conversationId: null, messageCount: 0 }, true);
     },

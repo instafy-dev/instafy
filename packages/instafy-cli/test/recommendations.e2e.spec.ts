@@ -50,10 +50,14 @@ async function controller(body: unknown, status = 200) {
   return { requests, url: `http://127.0.0.1:${(server.address() as { port: number }).port}` };
 }
 
-async function cli(cwd: string, args: string[], extraEnv: NodeJS.ProcessEnv = {}, input?: string) {
+function cli(cwd: string, args: string[], extraEnv: NodeJS.ProcessEnv = {}, input?: string) {
+  return runCli(cwd, ["recommendations", ...args], extraEnv, input);
+}
+
+async function runCli(cwd: string, args: string[], extraEnv: NodeJS.ProcessEnv = {}, input?: string) {
   const env = { ...process.env };
   for (const key of ["INSTAFY_ACCESS_TOKEN", "SUPABASE_ACCESS_TOKEN", "CONTROLLER_ACCESS_TOKEN", "CONTROLLER_BASE_URL", "RUNTIME_ACCESS_TOKEN", "RUNTIME_ID", "RUNTIME_LEASE_ID", "INSTAFY_CONVERSATION_ID", "CONVERSATION_ID", "SPACE_ID", "INSTAFY_SPACE_ID", "PROJECT_ID", "INSTAFY_PROJECT_ID", "INSTAFY_PROFILE", "INSTAFY_SERVER_URL"]) delete env[key];
-  const child = spawn(process.execPath, [new URL("../bin/instafy.js", import.meta.url).pathname, "recommendations", ...args], {
+  const child = spawn(process.execPath, [new URL("../bin/instafy.js", import.meta.url).pathname, ...args], {
     cwd, env: { ...env, HOME: cwd, ...extraEnv }, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
   });
   if (input !== undefined) child.stdin!.end(input);
@@ -64,7 +68,89 @@ async function cli(cwd: string, args: string[], extraEnv: NodeJS.ProcessEnv = {}
   return { code, stdout, stderr };
 }
 
+describe("connected space briefings", () => {
+  const targetId = randomUUID();
+  const chat = {
+    conversationId, title: null, updatedAt: "2026-12-10T12:04:00Z", lastRunStatus: null,
+    messages: [{ role: "user", content: "Waiting for a decision.", createdAt: "2026-12-10T12:03:00Z" }],
+  };
+  const space = { projectId: targetId, name: "Planning", chats: [chat] };
+
+  function runtime(url: string) {
+    return {
+      SPACE_ID: spaceId, RUNTIME_ID: randomUUID(), INSTAFY_CONVERSATION_ID: randomUUID(),
+      CONTROLLER_ACCESS_TOKEN: "scoped-job-token", CONTROLLER_BASE_URL: url,
+    };
+  }
+
+  it("uses only the runtime's source space and emits only the briefing fields", async () => {
+    const mock = await controller({
+      spaces: [{ ...space, chats: [{ ...chat, messages: [{ ...chat.messages[0], metadata: { internal: true } }] }] }],
+    });
+    const cwd = workspace();
+    fs.writeFileSync(path.join(cwd, ".instafy", "space.json"), JSON.stringify({ spaceId: targetId }));
+    const result = await runCli(cwd, ["connections", "briefing", "--json"], runtime(mock.url));
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ spaces: [space] });
+    expect(mock.requests).toEqual([{
+      method: "GET", url: `/projects/${spaceId}/connections/briefing`, auth: "Bearer scoped-job-token", body: null,
+    }]);
+  });
+
+  it("shows a signed-in reader a compact summary without IDs, excerpts or terminal controls", async () => {
+    const mock = await controller({ spaces: [{ ...space, chats: [{ ...chat, title: "Launch\u001b[31m", lastRunStatus: "failed" }] }] });
+    const result = await runCli(workspace(), ["connections", "briefing", "--server-url", mock.url, "--access-token", "user-token"]);
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toBe("Planning\n  Launch\\u001b[31m (failed) · 2026-12-10T12:04:00Z\n");
+    expect(mock.requests[0].auth).toBe("Bearer user-token");
+  });
+
+  it("keeps the active job credential on its controller", async () => {
+    const mock = await controller({ spaces: [] });
+    const result = await runCli(workspace(), ["connections", "briefing", "--server-url", mock.url], runtime("http://127.0.0.1:1"));
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("controller origin other than CONTROLLER_BASE_URL");
+    expect(mock.requests).toHaveLength(0);
+  });
+
+  it("distinguishes no visible connections from a denied or incompatible read", async () => {
+    const mock = await controller({ spaces: [] });
+    const result = await runCli(workspace(), ["connections", "briefing", "--json"], runtime(mock.url));
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ spaces: [] });
+    expect(mock.requests).toHaveLength(1);
+  });
+
+  it.each([
+    { status: 403, body: { message: "No access" } },
+    { status: 404, body: { message: "Not found" } },
+    { status: 200, body: { spaces: [{ ...space, chats: [{ ...chat, messages: [{ ...chat.messages[0], role: "tool" }] }] }] } },
+    { status: 200, body: { spaces: [{ ...space, projectId: "unknown" }] } },
+  ])("returns no evidence and never switches identity on a failed or invalid response ($status)", async ({ status, body }) => {
+    const mock = await controller(body, status);
+    const result = await runCli(workspace(), ["connections", "briefing", "--json"], runtime(mock.url));
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    if (status === 403) expect(result.stderr).toContain("Controller denied this runtime request (403)");
+    expect(result.stderr).not.toContain("instafy login");
+    expect(mock.requests).toHaveLength(1);
+  });
+});
+
 describe("space recommendations", () => {
+  it("submits a connected chat alongside local message evidence to the source space", async () => {
+    const evidence = [...proposal.evidence, { projectId: randomUUID(), conversationId: randomUUID() }];
+    const mock = await controller({ ...record, evidence });
+    const result = await cli(workspace(), ["submit", "--file", "-", "--json"], {
+      RUNTIME_ID: randomUUID(), INSTAFY_CONVERSATION_ID: randomUUID(),
+      CONTROLLER_ACCESS_TOKEN: "scoped-job-token", CONTROLLER_BASE_URL: mock.url,
+    }, JSON.stringify({ ...proposal, evidence }));
+    expect(result.code, result.stderr).toBe(0);
+    expect(mock.requests).toEqual([{
+      method: "POST", url: `/projects/${spaceId}/recommendations`, auth: "Bearer scoped-job-token", body: { ...proposal, evidence },
+    }]);
+  });
+
   it.each(["INSTAFY_CONVERSATION_ID", "CONVERSATION_ID"])("reads current feedback with %s and the active job credential", async (name) => {
     const mock = await controller(feedback);
     const result = await cli(workspace(), ["current", "--json"], {
@@ -250,6 +336,8 @@ describe("space recommendations", () => {
 
   it.each([
     { ...proposal, evidence: [] },
+    { ...proposal, evidence: [{ projectId: "unknown", conversationId }] },
+    { ...proposal, evidence: [{ projectId: randomUUID(), conversationId, messageId: randomUUID() }] },
     { ...proposal, evidence: [{ conversationId: "missing" }] },
     { ...proposal, evidence: [{ conversationId, messageId: "missing" }] },
     { ...proposal, key: "a/path" },

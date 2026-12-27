@@ -361,7 +361,8 @@ test("runtime images publish only exact protected main from a fixed namespace", 
   assert.match(publish, /packages: write/u);
   assert.match(publish, /IMAGE_NAMESPACE: instafy-dev/u);
   assert.match(publish, /persist-credentials: false/u);
-  assert.match(publish, /version: v0\.35\.0/u);
+  assert.match(publish, /run: bash scripts\/install-pinned-buildx\.sh/u);
+  assert.match(manifest, /version=v0\.35\.0\n/u);
   assert.match(
     publish,
     /ref: \$\{\{ needs\.authorize\.outputs\.commit_sha \}\}/u,

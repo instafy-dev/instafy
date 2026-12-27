@@ -10,7 +10,11 @@ vi.mock("../core", async () => ({
 }));
 
 import { ControllerApiError } from "../core";
-import { sendControllerConversationMessage } from "../conversations";
+import {
+  recordControllerConversationMessage, resolveControllerConversationParticipation, sendControllerConversationMessage,
+} from "../conversations";
+import { sendConversationIntent } from "../sendIntents";
+import { enqueueSendQueueEntry } from "../sendQueue";
 
 const CONVERSATION_ID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 
@@ -22,6 +26,53 @@ describe("sendControllerConversationMessage", () => {
   afterEach(() => {
     vi.resetAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it.each(["send", "record", "participate", "enqueue", "queue", "steer"])("checks the sender after resolving the session for a %s", async mode => {
+    const sender = "11111111-2222-4333-8444-555555555555";
+    const other = "22222222-2222-4333-8444-555555555555";
+    const session = (sub: string) => ({
+      baseUrl: "https://controller.test", credentialSource: "ambient", accessToken: `test.${btoa(JSON.stringify({ sub }))}.test`,
+    });
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      runId: "run-1", id: "message", clientSendId: "queue-1",
+      requestedMode: mode, appliedMode: mode, state: mode === "steer" ? "applied" : "queued",
+    })));
+    vi.stubGlobal("fetch", fetchMock);
+    const params = { conversationId: CONVERSATION_ID, projectId: "project-1", expectedUserId: sender };
+    const onNotStored = vi.fn();
+    const submit = () => {
+      switch (mode) {
+        case "steer":
+        case "queue": return sendConversationIntent({
+          ...params, mode, clientSendId: "queue-1", request: { promptText: "Move it" },
+        });
+        case "enqueue": return enqueueSendQueueEntry({
+          ...params, message: { promptText: "Move it" }, clientSendId: "queue-1", targetAgentHandles: ["octo"],
+        });
+        case "record": return recordControllerConversationMessage({ ...params, content: "Move it", onNotStored });
+        case "participate": return resolveControllerConversationParticipation({ ...params, content: "Move it" });
+        default: return sendControllerConversationMessage({ ...params, promptText: "Move it" });
+      }
+    };
+    resolveContext.mockResolvedValue(session(other));
+    await expect(submit()).resolves.toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+    if (mode === "record") expect(onNotStored).toHaveBeenCalledOnce();
+    resolveContext.mockResolvedValue(session(sender));
+    await submit();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).not.toHaveProperty("expectedUserId");
+  });
+
+  it("still accepts a fixed controller credential without a user claim", async () => {
+    resolveContext.mockResolvedValue({ baseUrl: "https://controller.test", credentialSource: "fixed", accessToken: "fixed" });
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ runId: "run-1" })));
+    vi.stubGlobal("fetch", fetchMock);
+    await sendControllerConversationMessage({
+      conversationId: CONVERSATION_ID, projectId: "project-1", expectedUserId: "sender", promptText: "Move it",
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it("sends its metadata and a one-send runtime pin as given", async () => {

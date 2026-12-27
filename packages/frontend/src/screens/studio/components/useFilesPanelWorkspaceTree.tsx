@@ -931,6 +931,9 @@ export function useFilesPanelWorkspaceTree({
       if (versioned) {
         const originId = typeof commitData?.originId === "string" ? commitData.originId.trim() : null;
         if (pinnedOriginId && originId && originId !== pinnedOriginId) return;
+        // A checkout emits a timestamp for /apply before /git/sync sends the
+        // saved commit. Only full Git IDs can pin reads (recovery_view::parse_rev).
+        if (commitRev && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(commitRev)) return;
         // This tab's own saves are already on screen; anything else is read
         // at the event's commit.
         if (commitRev && versionedOptionsRef.current?.ownRevisions.has(commitRev)) {

@@ -22,6 +22,20 @@ On a supported phone, tap **View in AR** beside the filename. Reading a reply on
 
 The phone handles permission prompts. Chat cannot confirm placement, see the camera feed or position the cube in the room by itself.
 
+On a phone, select a part and type your change in chat. When space is tight,
+the viewer folds its controls away while you type. In landscape the model
+can sit beside your message. Dismiss the keyboard to use the tools again.
+If Safari covers the entire page with the keyboard, turn the phone upright
+to keep writing with the same selection and draft.
+
+## Make a model fit a gap
+
+1. In a writable chat, choose **+ → Measure a space**. Type the width in millimetres or, on a supported phone, choose **Measure with camera**. Place the two points directly across the opening at the same height and depth. A diagonal overestimates the available width.
+2. The camera reports an estimated **Point-to-point distance**. Choose **Use as width** only if the two points line up. Otherwise choose **Measure again**, enter the width manually or keep the width you already entered.
+3. Review or correct the width and set the gap to leave on **each** side. A 1000 mm opening with a 10 mm gap on each side leaves 980 mm. Check the narrowest point with a tape measure before relying on a close fit.
+4. Choose **Add to draft**. This inserts just the dimensions into your current message. You can edit or remove them before sending. Camera images stay on the phone.
+5. Ask for a model, for example “Design an editable bookshelf 1800 mm high and 300 mm deep for this opening.” Check the width of the returned preview. On a supported phone choose **View in AR** to inspect it in place. After closing AR, try “Add another shelf and keep the outer dimensions.”
+
 ## Edit and save a model
 
 When a reply saves a model in a versioned space, tap the filename with the cube to open the current file in the conversation. The model becomes the automatic context for your next message. Opening the file does not start AR.
@@ -34,7 +48,7 @@ Ask for a table 80 cm wide, 45 cm high and 50 cm deep. The skill creates a metri
 
 1. Open the GLB. The dimensions at the bottom left show width, height and depth in millimetres. Look for **800 × 450 × 500 mm** on the sample table. Drag to orbit and pinch or scroll to zoom. **Reset view** recenters the camera. These gestures leave the dimensions unchanged.
 2. With [Instafy Blender](Skill-Packs.md#make-an-editable-3d-model), open a model created by that plugin and ask for changes in chat. Try “Make the table 20% wider” or “Add a shelf below the top.” Open the new GLB to inspect the result and continue editing it.
-3. Choose **More model options** (the three dots at the top right) to see saved notes, add a note to a copy or open **Details** for file size and type when available. Notes are plain text and may describe an earlier size. **Save copy** creates a new file beside the opened file, or in the selected folder for imports and scans. Reopen it to check dimensions and notes. Saving uses the space's usual versioned origin or the active legacy draft. A read-only space cannot save a copy.
+3. Choose **More model options** (the three dots at the top right) to see saved notes, add a note to a copy or open **Details** for file size and type when available. Notes are plain text and may describe an earlier size. **Save copy** creates a new file beside the opened file, or in the selected folder for imports and scans. Reopen it to check dimensions and notes. Saving uses the space's usual versioned origin or the active legacy draft. A read-only space cannot save a copy. If Studio confirms a desktop copy but cannot confirm sync, check the displayed path in **Files** and **History** before saving again.
 4. On a supported phone, **View in AR** opens placement at the displayed size. Moving the object around the room does not save a world anchor.
 
 ## Scan from photos
@@ -96,10 +110,24 @@ a mesh-bearing node. Repeated names are distinguished by node number.
 Selecting a part leaves the exported model unchanged. Choose **Whole model**
 before asking to change the whole object or add a new part.
 
+When you return to Chat and follow a link to the same open model, Studio
+checks the file again. If it is unchanged, the same part stays selected
+and the camera stays in place. If the file changed or Studio cannot verify
+the selection, choose the part again before sending your edit.
+
 For a model created by [Instafy Blender](Skill-Packs.md#make-an-editable-3d-model),
 select an existing part to change its dimensions, shape or color. For example,
 select a radio dial and ask “Make this a rounded square.” Open the new GLB to
-continue from that revision.
+continue from that revision. One tap selects one part. If you say “Make these bigger”
+without identifying a group, the agent should ask which parts and by how much
+before editing. You can specify both in a single request.
+
+With the Blender 0.4 editor, tap a tire and ask “Make all four wheels 20% larger
+in diameter. Keep them on the ground.” For wheels made of touching cylinders on a
+horizontal axle, the plugin can check the matching assemblies before editing.
+Ask “Make just the rims gold” and then “Undo the last change” to return to the
+enlarged wheels with their previous finish. Model undo creates a new copy of the
+verified preceding version. The message menu's Undo still applies to the turn.
 
 The [AR skill](https://github.com/instafy-dev/ar-skill-pack) needs the
 `--node-index` and `--expect-blob` flags for a single-part color edit.

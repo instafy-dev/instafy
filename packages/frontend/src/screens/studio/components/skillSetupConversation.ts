@@ -1,12 +1,11 @@
 import { getSkillImportConversationTitle } from "../../../conversations/conversationAutoTitle";
 import { isSkillSetupOpener } from "../../../conversations/skillCommands";
 import type { ChatMessage } from "../types";
-import { PRODUCT_CONNECTORS, buildConnectorImportMessage } from "./connectors";
+import { SKILL_CONNECTORS, buildConnectorImportMessage } from "./connectors";
 
 /** The titles Studio gives a chat that a connector's Connect chip opened. */
 const CONNECTOR_SETUP_TITLES: ReadonlySet<string> = new Set(
-  PRODUCT_CONNECTORS.flatMap((connector) => {
-    if (connector.kind !== "skill") return [];
+  SKILL_CONNECTORS.flatMap((connector) => {
     const title = getSkillImportConversationTitle(buildConnectorImportMessage(connector));
     return title ? [title] : [];
   }),

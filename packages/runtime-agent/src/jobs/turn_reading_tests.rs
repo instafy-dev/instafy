@@ -171,6 +171,60 @@ fn a_write_lane_turn_reads_the_delegation_choice_once_and_no_team_planning() {
     }
 }
 
+/// A restored thread may still carry the previous policy in its history. The current
+/// choice must reach it in full, even though it skips the wider memory snapshot.
+#[test]
+fn ordinary_and_restored_turns_get_the_updated_research_choice_once() {
+    let tmp = tempdir().unwrap();
+    let file = tmp.path().join(COLLABORATION_SKILL_PATH);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "## Delegation choice\nEarlier policy\n").unwrap();
+    learn::ensure_project_memory_scaffold(tmp.path());
+    let skill = fs::read_to_string(file).unwrap();
+    let choice = extract_markdown_h2_section(&skill, "Delegation choice").unwrap();
+    assert!(choice.chars().count() <= COLLABORATION_SKILL_DELEGATION_MAX_CHARS);
+    for rule in [
+        "Answer directly when evidence suffices",
+        "gap or exception",
+        "Save room to recheck",
+        "Match IDs and versions across sources",
+        "Stop when supported",
+        "no results can't prove absence",
+        "Work solo if asked",
+        "available native helpers",
+        "share the original evidence without your verdict",
+        "Resolve conflicts at the source",
+        "Preserve permissions and write scope",
+    ] {
+        assert!(choice.contains(rule), "{rule}");
+    }
+
+    let processor = test_job_processor(tmp.path());
+    let mut chat = job(json!({}));
+    chat.payload["conversation_history"] =
+        json!([{"role":"user", "content":"I have the 2024 model."}]);
+    let state = json!({"defaultThreadId":"existing-parent", "historyReplayRequired":false});
+    for restored in [false, true] {
+        let (prompt, _, metrics) = processor
+            .build_prompt_with_text(
+                &chat.project_id.unwrap(),
+                &chat,
+                tmp.path(),
+                "Does the warranty cover this version?",
+                true,
+                restored.then_some(&state),
+                &[],
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(metrics["statefulThreadRestored"], restored);
+        assert_eq!(prompt.matches(&choice).count(), 1);
+        assert!(!prompt.contains("Earlier policy"));
+        assert!(metrics["promptSections"].get("teamCapacity").is_none());
+    }
+}
+
 /// A selection alone cannot replace the policy. Even another file quoting the full
 /// section does not count if the collaboration skill itself ran out of room.
 #[test]

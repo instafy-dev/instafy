@@ -34,4 +34,3 @@ export async function writeClipboardText() { await pause(); reportAction("Invite
 export const canUseNearbyInviteShare = () => true;
 export const isNearbyInviteShareDismissalError = () => false;
 export async function shareNearbyInvite() { await pause(); reportAction("Share invite selected in this local review."); }
-export const useStatus = () => ({ showStatus: reportAction, hideStatus: () => {} });

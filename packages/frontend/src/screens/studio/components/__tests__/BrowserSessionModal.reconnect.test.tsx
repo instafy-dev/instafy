@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act } from "react";
+import * as foreground from "../../../../mobile/appForeground";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -321,6 +322,25 @@ describe("Shared modal re-attach to the space's own browser", () => {
     await act(async () => { latest().onConnected(); });
     expect(reconnecting()).toBe(false);
     expect(retryButton()).toBeNull();
+  });
+
+  it("cancels the scheduled reconnect when the native app backgrounds and reads the host again on resume", async () => {
+    const active = vi.spyOn(foreground, "useNativeAppActive").mockReturnValue(true);
+    await render();
+    await act(async () => { latest().onConnected(); });
+    await act(async () => { latest().onDisconnected({ connected: true, reason: "WebSocket closed (1006)" }); });
+    expect(mocks.fetchHost).toHaveBeenCalledOnce();
+    active.mockReturnValue(false);
+    await render();
+    const reads = mocks.fetchHost.mock.calls.length;
+    const grants = mocks.requestAccessToken.mock.calls.length;
+    await advance(10_000);
+    expect(mocks.fetchHost).toHaveBeenCalledTimes(reads);
+    expect(mocks.requestAccessToken).toHaveBeenCalledTimes(grants);
+    active.mockReturnValue(true);
+    await render();
+    expect(mocks.fetchHost).toHaveBeenCalledTimes(reads + 1);
+    expect(mocks.startHost).not.toHaveBeenCalled();
   });
 
   it("says the browser is off when a reconnect finds it started again, and waits for a press", async () => {

@@ -219,6 +219,43 @@ async fn preview(f: &Fixture) -> anyhow::Result<String> {
 }
 
 #[tokio::test]
+async fn follow_respects_cleared_profile_fields() -> anyhow::Result<()> {
+    run(|f| {
+        Box::pin(async move {
+            let user = f.users[0];
+            let pool = &f.state.pool;
+            let photo = "https://example.invalid/account.png";
+            crate::tests::sql(
+                pool,
+                "update auth.users set raw_user_meta_data=$2 where id=$1",
+                &[
+                    &user,
+                    &json!({"full_name": "Provider name", "avatar_url": photo}),
+                ],
+            )
+            .await?;
+            crate::tests::sql(
+                pool,
+                "insert into profiles(user_id,full_name,avatar_url) values($1,null,null)
+                 on conflict(user_id) do update set full_name=null,avatar_url=null",
+                &[&user],
+            )
+            .await?;
+            let cleared = super::follow::load_person(pool, &user).await;
+            assert_eq!(cleared.name, "Someone");
+            assert_eq!(cleared.avatar_url, None);
+
+            crate::tests::sql(pool, "delete from profiles where user_id=$1", &[&user]).await?;
+            let initial = super::follow::load_person(pool, &user).await;
+            assert_eq!(initial.name, "Provider name");
+            assert_eq!(initial.avatar_url.as_deref(), Some(photo));
+            Ok(())
+        })
+    })
+    .await
+}
+
+#[tokio::test]
 async fn follow_routes_answer_404_to_non_members_and_to_members_who_cannot_see_the_runtime(
 ) -> anyhow::Result<()> {
     run(|f| {

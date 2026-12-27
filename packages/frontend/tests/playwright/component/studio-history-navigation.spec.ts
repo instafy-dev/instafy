@@ -65,7 +65,7 @@ async function mountWorkspace(page: Page) {
     const {createRoot} = ReactDomNS.default ?? ReactDomNS;
     function Transcript({conversation, job, location, activeProject, projectKey}) {
       const messages = React.useMemo(() => Array.from({length:60},(_,i)=>({id:conversation+'-'+i,role:'assistant',content:'Message '+i,timestamp:i})),[conversation]);
-      const historyVisit=resolveChatScrollHistoryVisit({location,userId:'fixture-user',projectId:activeProject,conversationsProjectKey:projectKey,conversationId:conversation,conversationControllerId:ids[conversation],jobThread:job?{conversationId:conversation,jobId:job}:null});
+      const historyVisit=resolveChatScrollHistoryVisit({location,canReadHistory:true,userId:'fixture-user',projectId:activeProject,conversationsProjectKey:projectKey,conversationId:conversation,conversationControllerId:ids[conversation],jobThread:job?{conversationId:conversation,jobId:job}:null});
       const scroll=useChatScrollController({activeConversationId:conversation,historyVisit,hasMoreHistory:false,isHistoryLoading:false,messages,loadOlderMessages:noop});
       return h(ChatScrollSnapshotBoundary,{identity:location.key+conversation+(job??''),messages,capture:scroll.recordScrollPosition},
         h('div',{'data-testid':'transcript',ref:scroll.scrollContainerRef,style:{height:300,overflowY:'auto'}},

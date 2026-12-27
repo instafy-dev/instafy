@@ -12,6 +12,8 @@ export type ControllerAutomationRuntimeMode = "auto" | "hosted" | "existing";
 export type ControllerAutomationStatus = "active" | "paused";
 
 export interface ControllerAutomation {
+  mode?: "prompt" | "space_review";
+  resultVisibility?: "private" | "team";
   id: string;
   projectId: string;
   userId: string;
@@ -127,6 +129,9 @@ function normalizeAutomationPayload(payload: unknown): ControllerAutomation | nu
     typeof value === "string" && value.trim().length > 0 ? value : null;
 
   return {
+    mode: record.mode === "prompt" || record.mode === "space_review" ? record.mode : undefined,
+    resultVisibility: record.resultVisibility === "private" || record.resultVisibility === "team"
+      ? record.resultVisibility : undefined,
     id,
     projectId,
     userId,
@@ -395,4 +400,193 @@ export async function runAutomationNowInController(params: {
   }
 
   return true;
+}
+
+interface RepositoryAccess {
+  id: string;
+  action: "github.repository.metadata.read";
+  appId: string;
+  installationId: string;
+  accountId: string;
+  repositoryId: string;
+}
+
+export interface ControllerAutomationConnection extends RepositoryAccess {
+  grantedAt: string;
+}
+
+export interface ControllerAutomationConnectionOffer extends RepositoryAccess {
+  verifiedAt: string;
+  expiresAt: string;
+}
+
+type ConnectionRequest =
+  | { kind: "list"; signal?: AbortSignal }
+  | { kind: "revoke" | "preview" | "accept"; id: string }
+  | { kind: "proposal"; id: string; signal?: AbortSignal }
+  | { kind: "grantProposal"; id: string }
+  | { kind: "revokeProposal"; id: string; permissionId: string };
+
+function connectionPath(operation: ConnectionRequest) {
+  if (operation.kind === "list") return "";
+  const id = normalizeUuidParam(operation.id);
+  if (!id || id !== operation.id) throw new Error("Invalid automation connection request.");
+  switch (operation.kind) {
+    case "revoke": return `/${id}`;
+    case "preview": return `/offers/${id}`;
+    case "accept": return `/offers/${id}/accept`;
+    case "proposal":
+    case "grantProposal": return `/${id}/proposal-permission`;
+    case "revokeProposal": {
+      const permissionId = normalizeUuidParam(operation.permissionId);
+      if (!permissionId || permissionId !== operation.permissionId) throw new Error("Invalid proposal permission.");
+      return `/${id}/proposal-permission/${permissionId}`;
+    }
+  }
+}
+
+async function connectionRequest(automationId: string, operation: ConnectionRequest): Promise<unknown> {
+  const task = normalizeUuidParam(automationId);
+  if (!runtimeControllerEnabled || !task) throw new Error("Invalid automation connection request.");
+  const suffix = connectionPath(operation);
+  const context = await resolveControllerRequestContext(null);
+  if (!context.accessToken) throw new Error("A controller session is required.");
+  const url = `${context.baseUrl}/automations/${task}/connections`;
+  const body = operation.kind === "accept" ? "{}" : operation.kind === "grantProposal"
+    ? JSON.stringify({ action: "github.pull_request.propose" }) : undefined;
+  const revoke = operation.kind === "revoke" || operation.kind === "revokeProposal";
+  const headers: Record<string, string> = { authorization: `Bearer ${context.accessToken}` };
+  if (body) headers["content-type"] = "application/json";
+  const response = await fetch(url + suffix, {
+    method: body ? "POST" : revoke ? "DELETE" : "GET",
+    headers,
+    body,
+    redirect: "error",
+    credentials: "omit",
+    cache: "no-store",
+    signal: "signal" in operation ? operation.signal : undefined,
+  });
+  // An old controller may support metadata alone. Never infer permission
+  // from that binding or treat an unsupported write as confirmation.
+  if ((operation.kind === "list" || operation.kind === "proposal") &&
+      [403, 404, 405].includes(response.status)) return undefined;
+  if (!response.ok) {
+    throw new ControllerApiError(await readControllerApiError(response, "Connection unavailable", context));
+  }
+  return response.json();
+}
+
+function connectionRecord(value: unknown): Record<string, unknown> & { id: string } {
+  if (!value || typeof value !== "object" || !("id" in value) ||
+      typeof value.id !== "string" || normalizeUuidParam(value.id) !== value.id) {
+    throw new Error("Invalid connection response.");
+  }
+  return { ...value, id: value.id };
+}
+
+function timestamp(value: unknown): string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T.*Z$/.test(value) || !Number.isFinite(Date.parse(value))) {
+    throw new Error("Invalid connection time.");
+  }
+  return value;
+}
+
+function providerId(value: unknown): string {
+  if (typeof value !== "string" || !/^[1-9][0-9]{0,18}$/.test(value)) {
+    throw new Error("Invalid connection target.");
+  }
+  return value;
+}
+
+function repository(item: ReturnType<typeof connectionRecord>): RepositoryAccess {
+  if (item.action !== "github.repository.metadata.read") throw new Error("Unsupported connection scope.");
+  return {
+    id: item.id,
+    action: item.action,
+    appId: providerId(item.appId),
+    installationId: providerId(item.installationId),
+    accountId: providerId(item.accountId),
+    repositoryId: providerId(item.repositoryId),
+  };
+}
+
+export async function fetchAutomationConnections(params: {
+  automationId: string;
+  signal?: AbortSignal;
+}): Promise<ControllerAutomationConnection[] | null> {
+  const items = await connectionRequest(params.automationId, { kind: "list", signal: params.signal });
+  if (items === undefined) return null;
+  if (!Array.isArray(items)) throw new Error("Invalid connection list.");
+  const ids = new Set<string>();
+  return items.map((item) => {
+    const record = connectionRecord(item);
+    if (ids.has(record.id)) throw new Error("Duplicate connection.");
+    ids.add(record.id);
+    return { ...repository(record), grantedAt: timestamp(record.grantedAt) };
+  });
+}
+
+type OfferTarget = { automationId: string; offerId: string };
+
+export async function previewAutomationConnectionOffer(params: OfferTarget): Promise<ControllerAutomationConnectionOffer> {
+  const record = connectionRecord(await connectionRequest(params.automationId, { kind: "preview", id: params.offerId }));
+  const verifiedAt = timestamp(record.verifiedAt);
+  const expiresAt = timestamp(record.expiresAt);
+  const duration = Date.parse(expiresAt) - Date.parse(verifiedAt);
+  if (record.id !== params.offerId || duration <= 0 || duration > 15 * 60_000) {
+    throw new Error("Invalid connection offer.");
+  }
+  return { ...repository(record), verifiedAt, expiresAt };
+}
+
+export async function acceptAutomationConnectionOffer(params: OfferTarget) {
+  const record = connectionRecord(await connectionRequest(params.automationId, { kind: "accept", id: params.offerId }));
+  return { id: record.id, grantedAt: timestamp(record.grantedAt) };
+}
+
+export async function revokeAutomationConnection(params: {
+  automationId: string;
+  connectionId: string;
+}): Promise<void> {
+  const record = connectionRecord(await connectionRequest(params.automationId, { kind: "revoke", id: params.connectionId }));
+  if (record.id !== params.connectionId) throw new Error("Unconfirmed connection revocation.");
+  timestamp(record.revokedAt);
+}
+
+type ProposalTarget = { automationId: string; connectionId: string };
+
+function proposalPermission(value: unknown) {
+  if (!value || typeof value !== "object" || !("state" in value)) throw new Error("Invalid proposal permission.");
+  const { state } = value;
+  const size = Object.keys(value).length;
+  if (state === "available" && size === 1) return { state } as const;
+  if (state === "revoked" && size === 1) return { state } as const;
+  if (state === "granted" && size === 3) {
+    const { id, grantedAt } = connectionRecord(value);
+    return { state, id, grantedAt: timestamp(grantedAt) } as const;
+  }
+  throw new Error("Invalid proposal permission.");
+}
+
+export async function fetchAutomationProposalPermission(params: ProposalTarget & { signal?: AbortSignal }) {
+  const result = await connectionRequest(params.automationId, {
+    kind: "proposal", id: params.connectionId, signal: params.signal,
+  });
+  return result === undefined ? null : proposalPermission(result);
+}
+
+export async function grantAutomationProposalPermission(params: ProposalTarget) {
+  const result = proposalPermission(await connectionRequest(params.automationId, {
+    kind: "grantProposal", id: params.connectionId,
+  }));
+  if (result.state !== "granted") throw new Error("Unconfirmed proposal permission.");
+  return result;
+}
+
+export async function revokeAutomationProposalPermission(params: ProposalTarget & { permissionId: string }) {
+  const result = proposalPermission(await connectionRequest(params.automationId, {
+    kind: "revokeProposal", id: params.connectionId, permissionId: params.permissionId,
+  }));
+  if (result.state !== "revoked") throw new Error("Unconfirmed proposal revocation.");
+  return result;
 }

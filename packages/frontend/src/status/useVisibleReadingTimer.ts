@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes } from "react";
 
+// WebKit can synthesize a mouse enter when a notice appears over an earlier tap.
+function canHover(pointerType?: string) {
+  return pointerType !== "touch" && window.matchMedia?.("(any-hover: hover)").matches !== false;
+}
+
 /**
  * Count visible reading time, independently of callback/rerender frequency.
  * Changing resetKey starts a new message; hiding its DOM preserves its budget.
@@ -26,7 +31,7 @@ export function useVisibleReadingTimer(duration: number | undefined, onDismiss: 
 
   useEffect(() => {
     setFocused(Boolean(node?.contains(document.activeElement)));
-    setHovered(Boolean(window.matchMedia?.("(hover: hover)").matches && node?.matches(":hover")));
+    setHovered(Boolean(canHover() && node?.matches(":hover")));
     if (!node) {
       setObscured(false);
       return;
@@ -37,7 +42,7 @@ export function useVisibleReadingTimer(duration: number | undefined, onDismiss: 
     const focusOut = (event: FocusEvent) => {
       if (!node.contains(event.relatedTarget as Node | null)) setFocused(false);
     };
-    const pointerIn = (event: PointerEvent) => { if (event.pointerType !== "touch") setHovered(true); };
+    const pointerIn = (event: PointerEvent) => { if (canHover(event.pointerType)) setHovered(true); };
     const pointerOut = () => setHovered(false);
     node.addEventListener("focusin", focusIn);
     node.addEventListener("focusout", focusOut);
@@ -115,7 +120,7 @@ export function useVisibleReadingTimer(duration: number | undefined, onDismiss: 
   }, [duration, resetKey, node, paused, hovered, focused, obscured, outsideViewport, hidden]);
 
   const interactionProps: Pick<HTMLAttributes<HTMLDivElement>, "onPointerEnter" | "onPointerLeave" | "onFocusCapture" | "onBlurCapture"> = {
-    onPointerEnter: event => { if (event.pointerType !== "touch") setHovered(true); },
+    onPointerEnter: event => { if (canHover(event.pointerType)) setHovered(true); },
     onPointerLeave: () => setHovered(false),
     onFocusCapture: () => setFocused(true),
     onBlurCapture: event => {

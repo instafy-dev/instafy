@@ -27,16 +27,30 @@ Password recovery confirmation appears directly below **Forgot password?**.
 Valid password-recovery callbacks open the reset form even when the auth server returns them
 to the homepage. Recovery intent is preserved before the auth client consumes the callback.
 
-Pending route and authentication handoffs use a neutral full-screen loading surface on the same
-warm paper (dark: the studio's dark canvas): one Octo swimming above “Getting things ready…”,
-without a wordmark. The canonical animation stops for reduced-motion preferences, and the loading
-surface disappears once the destination or login form is ready. Login forms keep their static Octo
-mark.
+Studio opens directly into the shape of the requested page. The first frame shows a generic
+destination label and a noninteractive outline of the chat and composer. It reserves the
+saved sidebar width without showing navigation controls until they are ready.
+It contains no account names, space names, chat titles, messages or draft text. After sign-in
+and notification account checks, Studio starts downloading the workspace and resolving access
+in parallel. The last space is remembered with its account. Older saved IDs are accepted only
+when the account's own workspace contains that space. Home, Team, account settings and team
+settings can open while the remembered space is being checked. Studio waits for access to
+the selected space before fetching chat history. Once access is confirmed, a direct link
+can load messages while the chat list is still arriving.
 
-Studio keeps that same loading surface while resolving the initial space, so entry does not
-flash a second loading card. A stalled space-access lookup times out, keeps write capabilities
-disabled, and recovers through the normal access refresh. The workspace shows a retry notice
-while access remains unresolved. Successful entry has no added minimum display time.
+“Opening Studio…” waits 500 ms so quick returns stay quiet. Other opening indicators wait
+300 ms. Content appears as soon as it is ready, with no minimum wait.
+For public routes and sign-in, a longer handoff shows Octo swimming above “Getting things ready…”
+on the warm paper canvas. Login forms keep their static mark.
+
+A stalled space check keeps write capabilities disabled and offers Retry alongside automatic
+access refresh. A failed space list also offers Retry. Only a successful account-wide lookup
+with no eligible space can trigger automatic creation. Older servers can still return a space
+through team membership. An incomplete list leaves creation to the person using the app.
+
+When a signed-in desktop window is ready, a validated Studio link goes through its router,
+including unsaved-work checks. Cold starts, older clients and active Personal Browser sessions
+keep full document navigation. A failed desktop document load offers Try again.
 
 Once the workspace is open, loading stays inside the affected panel. File fetching and editor
 initialization use the same local status. Indicators announce their progress and respect
@@ -55,12 +69,11 @@ its code, and switching to chat or the personal browser keeps an active shared v
 An optional timing observer measures Studio startup and chat, space, and team switches; the
 public app sends no timing data by default. Its memory buffer holds at most 32 anonymous samples
 containing only the operation, outcome, duration, message-count bucket, narrow/wide viewport, and
-whether a readiness check was still waiting (`loadingShown`): no identities, URLs, or message content.
-That flag includes access checks, discovery, conversation selection, and content loading; it does
-not prove that a spinner was painted or indicate a cache hit or miss. Readiness means the selected main chat or panel
-has committed and had a paint opportunity, including its code download; it does not wait for
-every later panel-data refresh. Trusted build-time integrations can subscribe and choose their
-own opt-in transport.
+whether a loading status became visible in the selected destination (`loadingShown`). Samples
+exclude identities, URLs and message content. The flag excludes the anonymous startup frame,
+silent checks and later background work. Readiness means the selected chat or panel has
+committed and had a paint opportunity, including its code download and any requested reading
+position restore. Trusted build-time integrations can subscribe and choose their own opt-in transport.
 Run-thread tabs use their displayed message count and wait for their parent chat's initial
 history. Explicit chat-history retries start a new timing attempt after a failed navigation.
 
@@ -167,11 +180,12 @@ their source whitespace and scroll horizontally when needed.
 
 ## Header
 On wide screens, a slim global rail selects Home or a team. Above the workspace,
-the active space picker sits beside Search; the selected team is already visible in the
-outer rail. Opening search shows the full team/space path for adjusting search scope.
+the active space picker, Search and the sidebar toggle share the header. The
+selected team is visible in the outer rail. Opening search shows the full team/space path for adjusting search scope.
 The controls stay in place when the inner sidebar collapses. The adjacent sidebar
-contains a Chats entry and workspace tools. Its expand/collapse control stays at the same
-position in either width, with **New chat** beside it when expanded and below it when compact.
+shows **Recent chats** above a row of space tools. The heading opens the current
+space's full Chats pane. **New chat** sits beside the heading when expanded and
+below the Chats icon when compact.
 New chat makes a chat at once, here, in the tab bar and in the phone's More menu alike; in an empty
 chat the person started (nothing said in it, here or on another device) it stays there, and with
 such a chat open elsewhere it goes to that one, so an empty chat never stays behind beside the new
@@ -192,8 +206,7 @@ than six spaces adds a name filter, and long lists scroll within the popover.
 directory's New space. The rail's **+** is **New team**.
 Expanded inline sidebar shortcuts retain their bounded recent-space list.
 
-Desktop conversation shortcuts list the open space's chats only; another space's
-chats come back with that space. A **+** after the last tab starts a chat in the
+Desktop tabs list the open space’s chats. Other spaces retain their own tabs. A **+** after the last tab starts a chat in the
 current space, and its tooltip names that space. The action stays reachable at the
 edge when tabs overflow; mobile keeps its existing New chat controls.
 
@@ -217,9 +230,10 @@ full-screen lists and navigation.
 Narrow layouts use a single working header for the current chat or page. Global Home has
 its own header with Search and team browsing. The navigation drawer contains team/space
 pickers, Home, New chat and workspace tools. Opening it does not change the page behind it,
-and its close control stays aligned with the header's open control. Expanded drawers show
-secondary destinations directly when their measured height allows it. On shorter screens,
-remaining destinations use an ellipsis-labelled More entry. Directories and overflow remain
+and its close control stays aligned with the header's open control. Home has its
+own row. **New chat** sits beside **Recent chats** and starts a chat in the selected
+space. Recent chats scroll above the labeled space tools. In short landscape
+windows the whole drawer scrolls together. The ellipsis opens More. Directories and overflow remain
 drill-ins with Back, without stacking navigation drawers. Team overview/settings do not
 replace a space's remembered work.
 
@@ -295,9 +309,25 @@ messages that mention a password, PIN, login, secret, token or key, or hold a kn
 a long run of letters and digits, stay **New chat**. When the person has a default AI credential
 of their own, the controller's model title then replaces that name once, unless someone renamed
 the chat meanwhile. Names come only from the opening message, never a later reply, so a chat whose
-earlier messages are not loaded stays **New chat** until they are. A chat this tab learns of from
-a single incoming message, or rebuilds from a saved draft, is not titled until the chat list has
-confirmed its title.
+earlier messages are not loaded stays **New chat** until they are. A chat this tab opens by its
+address, learns of from a single incoming message, or rebuilds from a saved draft, is not titled
+until the chat list has confirmed its title.
+
+**Chats** lists the space's 50 most recently active chats. An older one still opens, with its own
+name, agents and goal, from a search result, a link or a reload: the list request names it
+(`includeIds` on the controller's `GET /projects/:id/conversations`, at most 20), as it does for as
+long as that chat is on screen. When a chat is gone, or the person cannot read it, Studio says that
+it isn't available. Opened from inside its space, it leaves the chat on screen as it was. Opened by a
+link, or lost while on screen (deleted, or made private), it becomes a **New chat** in its place that
+keeps the unsent text with the options chosen for it, and stays private if it was. The words the lost
+chat never got come back too, and none of them goes out by itself: a message that was on its way or had
+failed, what waited on this device to go out there, and a queued message that was being edited return to
+the message box, or to **Next draft** beside other unsent text. No other chat takes its place or the text
+in it, and this device forgets which files and previews were open beside the lost one. An address that
+still names the lost chat does not bring it back.
+
+A chat started on another device or with a tool never takes the place of one here that holds unsent
+text: it is added beside it.
 
 ## Scoped search
 
@@ -340,14 +370,14 @@ in dark ink on light surfaces and white on dark surfaces. The selected Home or
 team has a persistent side marker as well as its background highlight.
 
 The team chip opens an anchored menu for Switch team, Team overview and Team settings.
-The space chip beside it changes the working space. Less frequent tools, personal AI
-connections and Credits appear in navigation when space permits, with remaining destinations
-available through More. A quiet divider separates these setup pages (Extensions, Secrets, Skills,
-Your AI, Machines and Credits) from the everyday tools above them, in the expanded sidebar, the
-compact rail and mobile navigation. Desktop and mobile both use available height; no destination is
-permanently kept in More. The desktop space picker shows only
+The space chip beside it changes the working space. The expanded sidebar keeps
+Files, Changes, Automations, Skills and More in one labeled row. More opens Extensions,
+Secrets, Your AI, Machines and Credits. The collapsed rail uses available height
+to place secondary tools above More. The desktop space picker shows only
 the selected team's spaces; Browse teams retains the full team-and-space directory.
-Home hides the team-specific desktop sidebar. Personal settings opened alongside a space keep
+Home hides team tools. With multiple logins the expanded desktop sidebar keeps the
+shared recent list available alongside the active account's Home feed. With one login
+Home uses the full width. Personal settings opened alongside a space keep
 the sidebar and its saved expanded/compact state, while profile changes remain account-wide.
 Personal settings without an active space use only the global rail.
 
@@ -401,7 +431,11 @@ Escape returns to the sidebar. On narrow layouts the picker remains a drill-in i
 navigation, with Back returning to the recent chats list. Browser history remembers the
 picker through `workspaceTab=workspaces`.
 
-Open conversation tabs are remembered per space in the current browser. Previously loaded chat
+Open conversation tabs are remembered per space in the current browser. Reopening Studio
+without a chat link resumes the selected tab, including a preview or an unsent draft.
+The composer waits until Studio knows which chat to reopen. You can type while its messages load.
+An unsent draft in another tab stays there while the selected chat loads.
+If that chat is unavailable, the usual selection applies. Previously loaded chat
 history stays visible while refreshing, including when a refresh fails; transient failures retry
 without replacing saved messages with an empty conversation. Recent history is cached in memory
 for up to 30 inactive minutes. Inactive chats share a budget of 10 conversations and 8 MiB of
@@ -409,6 +443,12 @@ estimated serialized payload, with at most 20 pages (about 1,000 messages) retai
 The least recently visited entries are released first. The active transcript can load additional
 pages while being read; leaving it applies the inactive budget. This is a payload budget, not a
 cap on total browser memory, and histories are not persisted to disk by this cache.
+
+Studio shows available messages even if the participant list is still arriving or the first
+page leaves empty space. It can fetch earlier messages in the background while keeping the
+visible reply in place. A slow fetch shows “Loading earlier messages…” above the conversation.
+When restoring a specific desktop reading position, Studio offers **Jump to latest** so the
+reader can skip the wait.
 
 Rapid revisits reuse cached data immediately. While visible, the selected chat refreshes its
 newest page every 10 seconds. When a full page of messages has arrived, Studio reads one more
@@ -429,6 +469,10 @@ resizing the sidebar or trimming cached pages. When text wraps at a new width, S
 the same relative position within a long reply. If the message is no longer loaded, the view
 starts at the oldest available message, where earlier history can be requested. Conversations
 left at the bottom keep following new messages until the reader scrolls up.
+
+When you quit Desktop while reading a saved reply, reopening the same tab returns to
+that place if the message is still available. A reply grouped with an agent’s work uses
+the saved message ID and the offset within the turn. Desktop stores no reply text for this.
 
 ## Conversation views
 
@@ -453,25 +497,24 @@ longer available falls back to its chat. Background shortcuts do not claim live 
 
 Participant avatars sit in the selected chat's neutral view bar, above the chat pane when a
 resource is shown alongside it. They open the existing participants panel. Compact layouts
-keep a single chat title with participants beside it, without the desktop shortcut strip;
-compact headers show fewer avatars with a count for the remaining members. One view bar holds
+show one chat title beside the participants and omit the desktop shortcut strip. While a saved
+chat reopens, the title stays blank until its name is known. Compact headers show fewer
+avatars with a count for the remaining members. One view bar holds
 that chat's files, Browser, Git reviews, diffs and run threads. Files opened from the explorer or
 search join the selected conversation's views. Selecting a chat from Chats, or returning from a
 shared tool such as Settings, restores its last selected view. Explicit conversation, message,
 run and review links still select their requested destination rather than a remembered view.
-The sidebar has one **Chats** entry at every width, with no inline recent list or
-**Browse all chats** step. On compact screens it dismisses navigation and opens the full Chats
-destination; on desktop it toggles the docked explorer. Each chat menu retains New thread,
+The **Recent chats** heading and the compact **Chats** icon open the same space history.
+On compact screens this dismisses navigation and opens the full Chats destination.
+On desktop it toggles the docked explorer. Each chat menu retains New thread,
 Rename, lifecycle actions and, for private chats, Invite teammate.
 
-On compact screens, tapping the conversation title opens the same organization-scoped open
-chats shown in desktop tabs. The picker starts directly with chats, with **Switch chat**
-as its screen-reader label. The current chat is marked; space names distinguish chats from
-different spaces, and titles can wrap to two lines. Lists longer than six chats provide a
-filter matching chat or space names. Selecting a chat restores its workspace view.
-**All chats in this space**, labelled with the current space, opens its full searchable Chats
-directory even when no open chats match the filter. **Switch space** opens the current
-organization's full space directory. Closing the picker clears the filter.
+On compact screens, tapping the conversation title or the chat icon beside the
+composer opens the same picker. It merges recent chats with open tabs, including
+unsent drafts. Tabs keep their draft, reply and approval indicators. The current
+chat is highlighted. Selecting it closes the picker. With more than six open tabs
+a filter matches chat titles, spaces and account emails. Closing the picker clears
+the filter. The space picker and the full history stay available while filtering.
 Page titles such as Files and Chats remain plain headings.
 
 The conversation workspace uses one compact header below the desktop breakpoint, including
@@ -486,6 +529,10 @@ Open reviews and runs are retained across chat and space switching for the lifet
 Studio session, scoped to the signed-in user and space. Closing an active review or run returns
 to a view in the same chat. After a reload, a review or run can reopen via its URL. The saved
 conversation layout excludes reviews and runs.
+They close with their chat when it is lost while on screen (deleted, or made private), and so do its
+diffs and the sheet in which compact screens show a review. If one of them was in front, the
+**New chat** in its place is shown; someone on another page stays there. Back, or an old link, does
+not open them again.
 
 The expanded desktop navigation is 224px wide so the team/space picker remains readable,
 with a resizable Chats/Files/Changes pane
@@ -501,8 +548,9 @@ without remounting the browser or composer on a resize.
 Below the desktop navigation breakpoint, Chat, Browser and file view tabs sit directly above
 the composer. They share its measured safe-area/keyboard placement and remain reachable when
 scrolling; a chat with no other views adds no row. Wide layouts keep the view bar at the top.
-The composer view strip joins the input's top toolbar and fits its tab labels instead of stretching across the input. Additional
-views scroll within the available pane width; each tab retains its 44px minimum touch height.
+The view tabs fit their labels in the composer's top toolbar. **Chat** stays on the left
+while the other tabs scroll. Returning to Chat brings a pending browser approval into view.
+Each tab retains its 44px minimum touch height.
 Conversation-owned screens without a composer retain their header view bar.
 Chat and Browser share one conversation composer and draft. In a single Browser view, AI
 requests use the current browser context; selecting Chat returns to the conversation history.
@@ -568,21 +616,23 @@ The current destination has one compact rounded accent surface around its icon a
 Hover and keyboard focus follow the compact icon-and-label group while the full column stays
 tappable. Keyboard focus uses a clear outline, separate from the filled selection indicator.
 
-In compact conversations, the composer's leading hamburger opens navigation as a bottom sheet
-on both touch devices and narrow browser windows. The sheet lists the current space's open chats,
-using the same references and order as desktop tabs and the header title picker. The current chat
-is marked. Selecting the current chat
-only dismisses the sheet, while another chat restores its remembered workspace. One fixed toolbar
-places Home before the team/space breadcrumb, followed by Browse all chats, Search and New chat (+).
-Only conversation entries occupy the independently scrolling list below it.
-Browse all chats is a chat icon in the toolbar and opens the
-current space's complete history. Tool destinations and account controls remain in the side
-drawer opened from the top-left control. Both presentations share navigation history and
-team/space drill-ins.
+In compact conversations the chat picker opens as a bottom sheet on both touch devices
+and narrow browser windows. A single blue dot on the composer’s chat button signals an
+unread chat in any signed-in account. Home, the team and space controls and Search
+stay along the bottom of the sheet as chats scroll. Home shows the current login's
+unread count. Open the space menu for individual space counts. The space name
+in the bottom bar shows a chosen picture or icon and omits the automatic initial.
+The sheet opens with up to five recent chats where space
+allows. Scroll the list or drag the handle up to see more. **New chat** sits
+beside **Recent chats** at the top. The heading opens the current space's full
+history. When only open tabs are available the heading reads **Open chats**.
+The top-left drawer also includes space tools and account controls.
+Both presentations share navigation history and team and space pickers.
 The sheet leaves the current chat and draft underneath, dismisses by tapping its handle,
 backdrop, Escape or a downward drag on its handle, and returns focus to its opener. It stays
 above the visible keyboard and respects the bottom safe area. No extra composer row is added.
-The handle is also a keyboard-accessible Close button. Team and space drill-ins retain a
+The handle is also a keyboard-accessible Close button. With it focused, the
+Up and Down arrows expand and shrink the list. Team and space drill-ins retain a
 bottom Close control while the main toolbar is hidden.
 The header keeps the title and shared navigation drawer control;
 chronological Back, Forward and return to search results remain in its More menu. Other compact
@@ -643,35 +693,28 @@ and explorer state reset for the destination space.
 A desktop workspace-picker URL remains the same visit when the window becomes narrow; its
 mobile presentation does not add a sidebar-history entry. Dismissal returns to the known prior
 app visit, or removes only the picker from a direct-entry URL. Ordinary mobile sidebar drill-ins
-still use their own one-level Back behavior. Compact fine-pointer windows retain their existing
-composer navigation drawer control; touch conversations use the fixed Chats destination instead.
+still use their own one-level Back behavior.
 
-On desktop, **Chats** toggles the full conversation pane directly in both expanded and compact
-navigation. It highlights while that pane is open, without replacing the active workspace tab.
-The sidebar has no separate recent-chat list, popover or Browse all chats link; tabs provide
-quick switching between open conversations. Selecting a conversation in the pane opens a
-preview or focuses its existing tab.
+**Recent chats** shows the eight latest conversations across signed-in accounts,
+plus older unread conversations. The order uses chat activity and local visits.
+Each row shows the chat and space, with an email only for another login. A blue dot
+means unread. The full history and Home stay scoped to the current account.
+While a mobile picker is open, updates change dots in place and new rows appear at
+the end. Reopening uses the latest order. A failed request offers Retry and leaves
+other accounts' rows available.
 
-The mobile sidebar's **Chats** section starts expanded and shows up to three recently visited active
-conversations in the current space. Selecting a row opens a preview or focuses its existing tab;
-closing a tab does not remove the conversation from recent chats. **Browse all chats** opens
-the existing searchable history. New chat creation lives in the top bar and full chat history;
-the sidebar Chats row only expands or collapses its recent list. Visit order is stored locally
-per account and space. Running or queued chats and the selected chat take priority in the
-bounded list; the remaining rows keep visit order. Other chats remain available through
-Browse all chats. The full history reveals search and status filters from its header, alongside
+Selecting a row opens a preview or focuses its existing tab. Another login's
+row first checks that the account still has access, then switches to the
+addressed space and chat. See [Multiple logins](Notifications.md#multiple-logins-on-web-and-desktop).
+The full history reveals search and status filters from its header, alongside
 New chat and a desktop Close action. A non-default filter changes
 the heading and marks the filter icon; counts live in the filter menu. Starting a chat clears
 the search and returns to active chats. Per-chat actions, including closing an open tab,
 live in its More menu.
 
-In fine-pointer windows below 900px, the composer's lower-left menu opens the navigation drawer
-with Chats expanded. Touch layouts open the full Chats overview from the composer and the
-navigation drawer from the header. Selecting
-a chat closes navigation, making chat switching two taps. On wider layouts, the Chats button
-opens the full list beside the active workspace tab. Home
-remains in the sidebar, and the top menu remains available when the composer is hidden while
-scrolling.
+On compact screens, switching chats takes two taps. Open the picker and select a
+chat. The title still opens the picker while scrolling hides the composer. On wider
+layouts, the Chats button opens the full list beside the active workspace tab.
 
 Browsing existing chats through recents, history or browser Back reuses one preview conversation
 tab per space. Wide layouts show its title in italics. Reading, scrolling and focusing the
@@ -694,7 +737,8 @@ Home separates **Unread** conversations from **Recent activity**, using flat row
 shared panel surface. Failed runs retain a warning icon and a concise failure label while
 remaining markable as read. A run someone stopped reads **Stopped**, with no check mark: the
 controller records the stop (`run.stopped`), so the chat's row never shows an earlier run's
-**Run finished** in its place. A completion, failure or stop retires the matching running entry. A failed
+**Run finished** in its place. A completion, failure or stop retires the matching running entry, and
+so does the end of a run that had nothing to tell (`run.quiet`), which has no row of its own. A failed
 run is read with its chat: its notification names the row's status but never keeps the chat under
 **Unread** once the chat itself is read, and a failed run in no chat is not listed. Nor is a read
 update about a chat Home cannot name, unless it shares that chat's row. A row from a
@@ -710,6 +754,11 @@ the chat shows them. Past rows that follow each other for different
 chats that would read exactly the same (the same name, space and last update) show as one row that
 counts the chats and opens the newest; the others stay in Chats. A row never calls an update new:
 only **Unread** lists what is unread.
+
+An unread chat's row quotes the newest thing said in it, with the face of the person or agent that
+said it, when the page has the chat. Where it does not, the row leaves the words out: a notification
+carries none, and an older reply is never quoted under a newer message's time. An agent's steps and
+a goal's or an automation's own prompts are not things said.
 
 Narrow panels initially show four unread rows with **View all**; wide panels show up to
 eight. Previews can wrap to two lines in narrow panels. When team filters are available,
@@ -774,6 +823,11 @@ drawer alike; the AI on a mention chip's profile card; or a thread's owner befor
 carries a face) wears the hollow hatchling, unless it is Octo or, in a chat, one of the viewer's
 own saved agents.
 
+When reopening a saved chat, Studio briefly keeps the loading indicator while it checks
+who is in the conversation. If a saved reply could be from your Octo, Studio also checks
+the assistant’s identity before showing the messages. Both checks share a 1.5-second limit.
+If the assistant lookup fails or the time runs out, names stay visible for this visit.
+
 The Studio corner-radius scale uses 6px for compact search scope chips, 8px for menu rows,
 12px for form controls and profile actions, and 16px for cards and dialogs. People's avatars
 remain circular, every AI's face (Octo's included) is a rounded square tile
@@ -805,6 +859,12 @@ status line above **Start with a tool you already use** names what will answer (
 API key" or "Using Instafy AI · uses credits") followed by **Change AI**, which reopens the AI
 step for Instafy AI and opens the AI panel for a saved connection.
 
+A person whose agents run on their own Claude Code has no AI to connect, so the card skips that step
+and reads "Using Claude Code", with **Change AI** opening that agent's settings. It offers only
+**GitHub** there: Claude Code can't set up the other tools yet, which the connect sheet says when one
+is picked elsewhere, with **Choose another AI**
+([The agent's AI](Local-Engine-Turns.md#52-the-agents-ai)).
+
 Typing or sending with no AI connected shows one sentence in the chat, "Connect AI to send this.
 Your message is kept.", with a primary **Connect AI** that opens the Add AI connection modal and,
 while Instafy AI is available, **Use Instafy AI** ("Use Instafy AI (20 a day)" when there is a daily
@@ -812,9 +872,14 @@ cap), never "free", as on the card. "Just chatting with
 teammates? Turn the assistant off." appears as a quiet caption below only when the space has
 more than one member. The draft stays in the composer. A press on an answer to Octo's question has
 no draft to keep, so there the sentence is "Connect AI to send your answer, then pick it again.",
-without that caption ([A question with buttons](Chat-Activity.md#a-question-with-buttons)).
-Switching the assistant on with no AI connected, or an expired connection, shows the same hand-off
-in the chat: no provider list is drawn there, **Connect AI** opens the modal.
+without that caption ([A question with buttons](Chat-Activity.md#a-question-with-buttons)). Any
+other button that sends something for the person (Retry, Undo, Resume on the goal bar) shows
+"Connect AI to do this, then try again." the same way (`usePressNeedsAi`).
+Switching the assistant on with no AI connected shows the same hand-off in the chat: no provider
+list is drawn there, **Connect AI** opens the modal. A connection that needs signing in again is
+named where a turn failed on it, with **Manage AI**, and nothing else opens for it. An Octo that uses
+Claude Code needs no connection, so it switches on at once
+([Local-engine turns](Local-Engine-Turns.md)).
 
 The workspace step is four lines: the AI status line, the heading **Start with a tool you
 already use**, one wrapping row of the tools that can be picked today, and the closing line
@@ -861,29 +926,67 @@ a phone; anything past the cap stays in the sheet. Should no featured tool be av
 menu shows **Browse all tools** alone under GitHub. Both open the Connect sheet: a
 **Search tools** box, a **Popular** row of bare marks (a curated list, not a measurement), and
 every first-party tool grouped by category (Chat and community, Docs and notes, Code, Finance
-and bookkeeping, and so on), with **connected** or a region such as Austria as the row's meta.
+and bookkeeping, and so on). Rows show the local installation state or a region such as Austria.
+**Installed** means the space has an enabled `SKILL.md` and any required entry point. **Update available**
+means that its copy is an earlier version without edits.
+Setup in chat checks account access for tools that need it. Instafy AR runs locally
+and saves GLB files. For a disabled skill, open **Manage skills** and turn it on.
+An ordinary import leaves disabled skills and their files alone. `/skills update` and `--overwrite`
+replace the entire folder, including any edits. The replaced folder stays on that machine, in
+`.instafy/replaced-skills`, at most until the next time.
+For an incomplete copy, save any edits before uninstalling the skill and connecting it again.
+If the listing fails, the sheet offers a retry. If the folder contains other files but no
+instructions, move it to safety before retrying so the installation keeps your edits intact.
 Tools whose skill pack is not published yet are listed only in the sheet, where they show a
 **Soon** badge and cannot be selected; the Popular row appears only once at least two of its
 tools are available. FreeFinance is available and featured alongside Notion and GitHub.
-Typing filters the rows by name, keyword, category or region and hides the Popular row; when
-nothing matches, the sheet shows an empty result without widening the search to external
-catalogs. **Import custom skill** lives in the sheet's footer. Choosing a skill opens the confirm stage, which says which skill is added
-and from which repo, what its setup will ask for, and where the files land
-(`.agents/skills/<skill>`), with **Back** when it was reached from the list; **Connect** then
+Typing filters the rows by name, keyword, category or region and hides the Popular row.
+Matching packs reported by the space's machine also appear under **Included with Instafy**.
+Ask for those skills in chat. Search uses the pack name, title and summary and stays local.
+**Import custom skill** lives in the sheet's footer. Choosing a skill opens the confirm stage. It says what the
+[plugin](Plugins.md) does, whether its setup asks for values, what it can change outside the space and what
+access it has. Version, source, folder and setting names are under **Details**. **Back** shows when the
+stage was reached from the list. **Connect** then
 sends one line, `/skills import <source> --name <skill> --start`, into the current chat as a
-new turn (queued behind an active reply when there is one). Nothing is sent by a chip, a menu
-row, a search, a Popular mark or a category row: **Connect** is the only sending control.
+new turn (queued behind an active reply when there is one). If the controller neither starts
+nor queues it, the sheet stays open and reports the failure. Nothing is sent by a chip, a menu
+row, a search, a Popular mark or a category row. The manual flow waits for **Connect** or **Update**. **Update** first looks at the files again, then sends
+`/skills update <source> --name <skill>`, which replaces the plugin's folder and starts no setup.
+**Cancel**, **Back** and closing the sheet stop it while it looks.
+
+### A tool suggested for a message
+
+In an ordinary one-to-one chat, pressing Send or Enter can offer a tool for a specific
+request, such as opening a room scan. The suggestion uses reviewed phrases and file
+extensions locally. It only offers an available tool that needs no settings. Ambiguous
+matches, existing copies, directed replies, active views and busy conversations keep
+their usual behavior.
+
+**Connect and send** adds the tool and asks the agent to continue the original request in
+the same turn. The message in chat keeps the person's own words. **Send only** sends
+those words without an install. Closing the sheet leaves the draft alone. A stale
+confirmation cannot follow the person into another chat. Setup approval covers adding
+the tool. The usual approvals still apply to whatever the person asked it to do.
+This needs a machine that understands the named import's `--start --request` form.
+Older machines can reject that form. Manual Connect stays available.
+
+### Other connections
+
 GitHub is reached through its chip on the card, through **Import GitHub repo** in the menu and
 through the GitHub row in the sheet, all of which lead to the same repo import and device
-login; it installs no skill, so it never shows as connected. **Import custom skill** opens a dialog for any GitHub repo
+login. It installs no skill and never shows an Installed badge. **Import custom skill** opens a dialog for any GitHub repo
 or skill folder link, a `SKILL.md` link, or a workspace path, whose **Add and start** sends
-`/skills import <source> --start` the same way. The runtime
-copies every folder in the
+`/skills import <source> --start` the same way. If GitHub cannot deliver a folder, the
+import fails before installation. Retry with the folder link so the skill gets its companion
+files. An explicit link to `SKILL.md` can still import the instructions alone.
+The runtime copies every folder in the
 source that contains a `SKILL.md` into `.agents/skills/`, reports what it wrote in one
 message, and then continues the same turn by following each skill's `## Getting started`
 section: questions are asked in chat, secrets are requested by name through the secrets card
-and never pasted into the conversation, dependencies are installed inside the skill folder,
-and schedules are created through the normal automation flow. When a skill declares the
+and never pasted into the conversation, and schedules use the normal automation flow.
+Setup skips a separate install when a skill says its command manages dependencies on first
+use. Otherwise it installs declared npm dependencies inside the skill folder before running
+a companion script. A plain import only copies the skill. When a skill declares the
 address where the person signs in to the provider, the setup also offers once, beside the
 secret cards, the **Open browser and continue** card: pressing it opens Instafy's browser for
 that address, and the agent goes there and walks to the screen that lists the value. Studio
@@ -924,15 +1027,15 @@ complete answer, and it is shown without a retry. Only the caller's own
 `/skills start <name>` runs that section again for one installed skill, and `/skills` is listed in the typed `/` menu
 and in **Commands**. The product list is a fixed, first-party list built into Studio, and
 **Import custom skill** in Skills sends the same line into the current chat after the user
-confirms **Add and start**, without leaving Skills. Skills are files distributed as public repos and URLs; a skill's
-`SKILL.md` is platform-neutral and only declares what it needs (environment variable names
-and whether each is sensitive), the questions to ask, the files to write, a schedule in
-plain words and a validation line, and Studio supplies the import, start, secret and
-automation verbs that carry those declarations out. There is no marketplace, no plugin
-registry, and no remote code loading beyond files written into the workspace.
+confirms **Add and start**, without leaving Skills. A [plugin](Plugins.md), as the docs call a skill, is files in a
+public GitHub repository or in the space. Its guide names no Instafy command or screen. A table in it lists the values
+it needs. Its setup says which questions to ask, which files to write, what runs on a schedule in plain words, and one
+thing to try. Studio and Octo supply the import, the start, the key card and the automation. There is no marketplace,
+no plugin registry, and no remote code loading beyond files written into the workspace.
 
 The **Skills** page manages the same `.agents/skills` files used by Connect. Installed
-skills are its sole list, with enable/disable, file inspection and explicit custom import.
+skills have enable/disable, file inspection and explicit custom import. The page also lists
+included packs and their versions when the machine reports them.
 Its primary **Connect a tool** action opens the existing chat's Connect sheet, with no
 message sent until the user confirms. The Skills page and Connect sheet do not fetch or
 advertise external skill catalogs: repository discovery does not establish compatibility
@@ -984,6 +1087,18 @@ that overlay without moving the input. The existing Edit, Send now, Remove and d
 reorder controls remain available. These are pending messages, not sent transcript bubbles.
 Each queued send has its own ID so repeating a prompt counts as a separate request even
 when Studio has to check whether the controller saved it.
+A message the controller could not queue waits on this device instead, for the person who wrote
+it and in its own chat, wherever they go meanwhile. It goes out when that chat is open, no agent is
+at work there and its message box is empty. It leaves the queue only once the controller has it.
+While the controller is away, no AI is connected or no credits are left, Studio tries again by
+itself, at most 30 seconds apart, and soon after that has changed. A message waits for
+**Send now** if the controller refused it, Studio can't send it as it is, or its question about
+inviting someone was closed. The reason shows beside it, and it holds up no other message.
+If Instafy AI refuses a message because the prompt allowance ran out, it and those behind it
+stay queued until you choose **Send now**. The queue shows when more prompts are due. If the
+time or availability is unknown, **Check again**
+refreshes the status without sending anything. Once the controller confirms availability,
+**Send now** appears. Returning to chat and saving an edit both leave the message queued.
 Stashed drafts remain a separate, private collection.
 Escape closes the queue or stash overlay and returns focus to its trigger, unless focus has
 already moved elsewhere, for example into the composer to keep typing.
@@ -991,7 +1106,8 @@ already moved elsewhere, for example into the composer to keep typing.
 Editing a queued message requires an empty composer without image attachments; an existing
 draft must be stashed or cleared first. Save and Cancel restore the message's original place
 among the remaining queue entries. While editing, the main composer action and desktop Enter
-save the queue edit; only the explicit **Send now** action dispatches it immediately.
+save the queue edit; only the explicit **Send now** action dispatches it immediately. If it
+can't go out yet, the message returns to its place in the queue with its new words.
 The controller restores server entries atomically using
 their original ID and position, so an edited message cannot briefly dispatch from the tail.
 If restoration fails, the edit remains available for retry rather than creating a second entry.

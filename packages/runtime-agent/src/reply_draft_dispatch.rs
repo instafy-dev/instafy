@@ -6,12 +6,25 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep_until};
 
 pub(super) struct DraftTask(JoinHandle<()>);
 impl Drop for DraftTask {
     fn drop(&mut self) {
         self.0.abort();
     }
+}
+
+// A whole answer can arrive before the first normal refresh. Give the
+// opening burst two chances to replace a tiny first fragment, then keep
+// coalescing at the steady rate. Count the POST itself against the wait.
+fn next_update(start: Instant, seq: u64) -> Instant {
+    let ms = match seq {
+        1 => 16,
+        2 => 32,
+        _ => 200,
+    };
+    start + Duration::from_millis(ms)
 }
 
 pub(super) fn spawn(
@@ -39,6 +52,7 @@ pub(super) fn spawn(
                     break;
                 }
                 seq += 1;
+                let next = next_update(Instant::now(), seq);
                 let result = tokio::select! {
                     biased;
                     _ = cancellation.cancelled() => return,
@@ -48,7 +62,7 @@ pub(super) fn spawn(
                     Ok(false) => return, // Old controller, revoked scope or lost job lease.
                     Ok(true) => {
                         sent = draft;
-                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        sleep_until(next).await;
                         break;
                     }
                     Err(_) => {
@@ -65,4 +79,16 @@ pub(super) fn spawn(
         }
     });
     (sender, DraftTask(task))
+}
+
+#[test]
+fn opening_burst_has_two_refreshes_before_the_steady_interval() {
+    let start = Instant::now();
+    let second = next_update(start, 1);
+    let third = next_update(second, 2);
+    assert!(start < second && second < third);
+    assert!(third - start <= Duration::from_millis(50));
+    for seq in [3, 4, 100] {
+        assert_eq!(next_update(third, seq) - third, Duration::from_millis(200));
+    }
 }

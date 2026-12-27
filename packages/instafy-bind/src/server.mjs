@@ -5,15 +5,14 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
-import { BOUND_FILE, executorOf, intentCatalog, loadBound, resolveIntent } from "./bound.mjs";
-import { applyDefaults, formatErrors, validate } from "./schema-lite.mjs";
+import { BOUND_FILE, executorOf, intentCatalog, loadBound, prepareIntentParams, resolveIntent } from "./bound.mjs";
 import { checkRecords, collectRecords } from "./apply.mjs";
 import { ownSiteWrites, releaseSiteWrites } from "./save-owner.mjs";
 import { AgentBudget, DEFAULT_AGENT_BUDGET_PER_HOUR } from "./budget.mjs";
 import { EventHub } from "./sse.mjs";
 import { JobManager } from "./jobs.mjs";
 import {
-  COMMAND_NAMES, MAX_COMMAND_BYTES, MAX_INTENT_BYTES, MAX_PARAMS_BYTES, PROTOCOL_VERSION, checkIntentEnvelope, hostMessage, safeText,
+  COMMAND_NAMES, MAX_COMMAND_BYTES, MAX_INTENT_BYTES, PROTOCOL_VERSION, checkIntentEnvelope, hostMessage, safeText,
 } from "./protocol.mjs";
 import { adminToken, bindDir, tokensEqual, viewerToken } from "./tokens.mjs";
 import { agentExecutorRefusal, agentUnavailableReason, agentUsesOwnerConversation, resolveControllerConfig } from "./config.mjs";
@@ -635,10 +634,8 @@ export function createBinder(options) {
       return json(res, 409, { status: "rejected", id: msg.id, reason: "ask_via_host" });
     }
     if (!runnableFor(site, req).has(msg.name)) return json(res, 404, { status: "rejected", id: msg.id, reason: site.unavailable[msg.name] || "not available" });
-    const params = applyDefaults(def.params, msg.params);
-    if (Buffer.byteLength(JSON.stringify(params)) > MAX_PARAMS_BYTES) return json(res, 400, { status: "rejected", id: msg.id, reason: "params_too_large" });
-    const errors = validate(def.params, params);
-    if (errors.length) return json(res, 400, { status: "rejected", id: msg.id, reason: formatErrors(errors) });
+    const { params, reason } = prepareIntentParams(def, msg.params);
+    if (reason) return json(res, 400, { status: "rejected", id: msg.id, reason });
     // URL params: public addresses only, and inside agent.allowed_origins for agent intents (the page a viewer
     // points Octo's browser at is part of the prompt's attack surface).
     const allowedOrigins = executorOf(def) === "agent" ? def.agent?.allowed_origins || null : null;
@@ -689,20 +686,23 @@ export function createBinder(options) {
       return false;
     };
     switch (endpoint) {
-      case "health":
+      case "health": {
         if (!allow("GET")) return;
+        const viewer = viewerOk(site, req, url);
         return json(res, 200, {
           ok: true, host: "instafy-bind", v: PROTOCOL_VERSION, intents: [...runnableFor(site, req)],
           catalog: intentCatalog(site.bound, runnableFor(site, req)),
           asks: intentCatalog(site.bound, asksFor(site, req)).map((def) => ({ ...def, via: "host" })),
           site: { title: site.title }, token: tokenNeeded(site, req),
-          viewer: viewerOk(site, req, url), parentOrigins: parentOriginsFor(site, req),
+          viewer, parentOrigins: parentOriginsFor(site, req),
+          ...(viewer ? { lastEventId: site.hub.nextId - 1 } : {}),
           executors: { script: "ready", agent: agentState },
           // Which folder this binder serves and its process, told only to this machine (a loopback socket and name, no
           // proxy; a tunnel's client connects from here but keeps the viewer's host): `serve --detach` checks that the
           // answer on the port is its own binder's, not another server's.
           ...(adminLocal(req) ? { binder: { root, pid: process.pid } } : {}),
         });
+      }
       case "session": {
         // The client trades #k= for an HttpOnly cookie once, so EventSource, polling and the page's own fetches
         // carry the token without it sitting in URLs or in page-readable storage.
@@ -710,10 +710,13 @@ export function createBinder(options) {
         if (!headerTokenOk(site, req)) return json(res, 401, { ok: false, reason: "token" });
         return json(res, 200, { ok: true }, { "set-cookie": tokenCookie(site, req) });
       }
+      case "location.mjs":
+      case "presentation.mjs":
+      case "forms.mjs":
       case "client.js":
         if (!allow("GET")) return;
         res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache", "x-content-type-options": "nosniff" });
-        return res.end(method === "HEAD" ? undefined : fs.readFileSync(CLIENT_FILE));
+        return res.end(method === "HEAD" ? undefined : fs.readFileSync(endpoint === "client.js" ? CLIENT_FILE : path.join(HERE, "..", "client", endpoint)));
       case "intent":
         if (!allow("POST")) return;
         return handleIntent(site, req, res, url);

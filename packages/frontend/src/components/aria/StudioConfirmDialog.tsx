@@ -50,10 +50,11 @@ export function StudioConfirmDialog({
       dialogAriaLabel={detail ? `${title} ${detail}` : title}
       // The focus starts on Cancel, below the text and the choice.
       dialogAriaDescribedBy={textId}
+      layout="editor"
       gutter="responsive"
       data-testid={testId}
     >
-      <StudioDialogBody>
+      <StudioDialogBody scrollable className="[overflow-wrap:anywhere]">
         <Text as="h2" variant="subtitle" tone="primary">{title}</Text>
         {detail ? (
           <Text variant="bodyStrong" className="mt-2 break-words" data-testid={`${testId}-detail`}>

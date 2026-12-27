@@ -229,7 +229,7 @@ function createProps(
     providerTriggerNoticeProps: null,
     showComposerNavigationButton: false,
     onOpenNavigation: () => undefined,
-    homeAttentionCount: 0,
+    hasUnreadChats: false,
     composerActionMenuProps: {} as never,
     onOpenImagePicker: () => undefined,
     sendingAttachment: false,
@@ -496,10 +496,8 @@ describe("ChatComposerSurface", () => {
     expect(container.querySelector('[data-testid="chat-input"]')).toBe(input);
     await act(async () => root.render(<ChatComposerSurface {...props} />));
     expect(container.querySelector('[role="tablist"]')).toBeNull();
-    // Compact: only the inline peek transform. The translate-y-full class would add a second
-    // 100% (CSS `translate` stacks on `transform`) and push even the peek off the screen.
-    expect(overlay.className).not.toContain("translate-y-full");
-    expect(overlay.style.transform).toContain("translateY(calc(100% - max(");
+    expect(overlay.className).toContain("translate-y-full");
+    expect(overlay.style.transform).toBe("");
   });
 
   it("shows no browser page strip, whatever browser state its caller once passed", async () => {
@@ -831,6 +829,14 @@ describe("ChatComposerSurface", () => {
     expect(tray.hasAttribute("aria-busy")).toBe(false);
   });
 
+  it("keeps composer height stable when the chat panel reserves the iPhone safe area", async () => {
+    await act(async () => renderLayout({ panelOwnsSafeArea: true, nativeKeyboardOpen: true }));
+    const form = layoutNodes().textRow!.closest("form")!;
+    expect(form.style.paddingBottom).toBe("0.5rem");
+    await act(async () => renderLayout({ panelOwnsSafeArea: true, nativeKeyboardOpen: false }));
+    expect(form.style.paddingBottom).toBe("0.5rem");
+  });
+
   it("owns the chat safe area and retains composer controls across keyboard transitions", async () => {
     await act(async () => renderLayout({ compactBrowserViewport: true }));
     const before = layoutNodes();
@@ -1077,7 +1083,7 @@ describe("ChatComposerSurface", () => {
     const renderNavigation = (value: string) =>
       renderLayout({
         showComposerNavigationButton: true,
-        homeAttentionCount: 2,
+        hasUnreadChats: true,
         chatInputProps: { value } as never,
         sendButtonVariant: value ? "primary" : "ghost",
       });
@@ -1088,14 +1094,14 @@ describe("ChatComposerSurface", () => {
     expect(layoutNodes().leading?.firstElementChild).toBe(navigation);
     expect(navigation?.getAttribute("aria-label")).toBe("Open navigation");
     expect(navigation?.className.split(" ")).toContain("bg-transparent");
-    expect(navigation?.querySelector('[data-testid="chat-composer-navigation-badge"]')?.textContent).toBe("2");
+    expect(navigation?.querySelector('[data-testid="chat-composer-navigation-badge"]')?.textContent).toBe("");
     const navigationClass = navigation?.className;
 
     await act(async () => renderNavigation("Ship it"));
     expect(layoutNodes().navigation).toBe(navigation);
     expect(layoutNodes().leading?.firstElementChild).toBe(navigation);
     expect(navigation?.className).toBe(navigationClass);
-    expect(navigation?.querySelector('[data-testid="chat-composer-navigation-badge"]')?.textContent).toBe("2");
+    expect(navigation?.querySelector('[data-testid="chat-composer-navigation-badge"]')?.textContent).toBe("");
     expect(container.querySelectorAll('[data-testid="chat-composer-navigation-button"]')).toHaveLength(1);
   });
 
@@ -1128,7 +1134,7 @@ describe("ChatComposerSurface", () => {
         onOpenNavigation, onSubmit,
       }));
       const navigation = layoutNodes().navigation as HTMLButtonElement;
-      expect(navigation.getAttribute("aria-label")).toBe("Open navigation");
+      expect(navigation.getAttribute("aria-label")).toBe("Switch chats");
       expect(navigation.getAttribute("aria-haspopup")).toBe("dialog");
       expect(layoutNodes().leading?.firstElementChild).toBe(navigation);
       expect(layoutNodes().trailing?.contains(layoutNodes().menu)).toBe(true);
@@ -1148,7 +1154,7 @@ describe("ChatComposerSurface", () => {
       nativeKeyboardOpen,
       onOpenNavigation,
       onSubmit,
-      homeAttentionCount: 2,
+      hasUnreadChats: true,
       chatInputProps: { value } as never,
     });
     await act(async () => renderMobile("", false));
@@ -1712,6 +1718,50 @@ describe("ChatComposerSurface", () => {
 
     expect(container.querySelector('[data-testid="mock-conversation-roster"]')).toBeNull();
     expect(container.querySelector('[data-testid="conversation-roster"]')).toBeNull();
+  });
+
+  it("remeasures the composer when a queued follow-up restores the toolbar", async () => {
+    const measured: boolean[] = [];
+    const props = createProps({
+      onCompactLayoutChange: () => {
+        measured.push(!!container.querySelector('[data-testid="chat-composer-joined-toolbar"]'));
+      },
+    });
+    const renderQueue = (totalQueuedCount: number) => act(async () => {
+      root.render(<ChatComposerSurface {...props} queueSurfaceProps={createQueueSurfaceProps({ totalQueuedCount })} />);
+    });
+
+    await renderQueue(0);
+    measured.length = 0;
+    await renderQueue(1);
+    expect(measured).toEqual([true]);
+    await renderQueue(2);
+    expect(measured).toEqual([true]);
+    await renderQueue(0);
+    expect(measured).toEqual([true, false]);
+  });
+
+  it("flags a failed message even when it is second in the collapsed queue", async () => {
+    const renderQueue = (errorMessage: string | null) => act(async () => {
+      root.render(<ChatComposerSurface {...createProps({
+        queueSurfaceProps: createQueueSurfaceProps({
+          totalQueuedCount: 2,
+          chatSendQueueDisplay: [
+            { id: "a", message: "First", targetHandles: [] },
+            { id: "b", message: "Second", targetHandles: [], errorMessage },
+          ],
+        }),
+      })} />);
+    });
+    await renderQueue("Choose Send now to retry.");
+    const trigger = container.querySelector('[data-testid="chat-send-queue-agent-summary"]');
+    expect(trigger?.getAttribute("aria-label")).toBe("Queued messages (2), action needed");
+    expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger?.querySelector('[data-testid="chat-send-queue-warning"]')?.getAttribute("aria-hidden")).toBe("true");
+    expect(trigger?.textContent).toBe("2");
+    await renderQueue(null);
+    expect(trigger?.getAttribute("aria-label")).toBe("Queued messages (2)");
+    expect(trigger?.querySelector('[data-testid="chat-send-queue-warning"]')).toBeNull();
   });
 
   it("hides the stash expander while a queued message is being edited", async () => {

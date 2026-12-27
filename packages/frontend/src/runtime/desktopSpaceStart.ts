@@ -5,9 +5,10 @@ import { useStatus } from "../status/useStatus";
 /**
  * Starting a space on this computer: Instafy Desktop runs one runtime, for
  * one space, at a time, and starts it for the space and the session Studio
- * names. The connect dialog's Start, a waiting turn's Start and Studio's own
- * start for a turn that waits for this computer (docs/Local-Engine-Turns.md
- * 11.14) all go through here, so they start it the same way.
+ * names. The connect dialog's Start, a waiting turn's Start, the Start on
+ * Your AI's Claude Code row and Studio's own start for a turn that waits for
+ * this computer (docs/Local-Engine-Turns.md 11.14) all go through here, so
+ * they start it the same way.
  */
 export type DesktopSpaceStartOutcome =
   | { kind: "started"; status: InstafyDesktopRuntimeStatus | null }

@@ -10,6 +10,10 @@ import {
 } from "react";
 import { useProfile } from "../../../profile/ProfileProvider";
 import { useAuth } from "../../../providers/AuthProvider";
+import { accountSwitchingAvailable, startAddingAccount, switchAccount, type StudioAccount } from "../../../auth/session";
+import { useSignedInAccounts } from "../../../auth/useSignedInAccounts";
+import { useStudioGuardedAccountChange } from "../../../navigation/StudioDraftNavigationGuard";
+import { isAccountSwitchingAllowed } from "../../../services/runtimeController/core";
 import { useStatus } from "../../../status/useStatus";
 import { useNativeBackButtonAction } from "../../../native/useNativeBackButtonAction";
 import { useStudioDesktopLayout } from "../useStudioDesktopLayout";
@@ -22,12 +26,17 @@ import {
 } from "../../../desktop/updates/client";
 import { applyStagedNativeOtaUpdate, triggerNativeOtaCheck } from "../../../mobile/ota/bootstrap";
 import { otaIsSupportedOnThisClient } from "../../../mobile/ota/shared";
-import { resolveDesktopDownloadFeedback, summarizeAppUpdateState } from "../../../updates/releaseMetadata";
+import {
+  nativeUpdateUnavailableMessage,
+  resolveDesktopDownloadFeedback,
+  summarizeAppUpdateState,
+} from "../../../updates/releaseMetadata";
 import { getAppAcquisitionTarget } from "../../../updates/desktopAcquisition";
 import { DESKTOP_APP_PUBLIC_LATEST_URL } from "../../../updates/desktopReleaseManifest";
 import { useAppUpdateMetadata } from "../../../updates/useAppUpdateMetadata";
 import { useDesktopReleaseLookup } from "../../../updates/useDesktopReleaseLookup";
 import { StudioSidebarAccountSection } from "./StudioSidebarAccountSection";
+import { beginAccountNavigation } from "../../../navigation/accountNavigation";
 
 export interface StudioAccountMenuProps {
   presentation?: "sidebar" | "header";
@@ -60,9 +69,32 @@ export function StudioAccountMenu({
   const isLargeScreen = useStudioDesktopLayout();
   const localFooterRef = useRef<HTMLDivElement | null>(null);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const canSwitch = Boolean(user?.id && user.email) && accountSwitchingAvailable && isAccountSwitchingAllowed();
+  const signedIn = useSignedInAccounts(profileMenuOpen && canSwitch);
+  const guardAccountChange = useStudioGuardedAccountChange();
+  const selectAccount = async (account?: StudioAccount) => {
+    if (!isAccountSwitchingAllowed()) return;
+    const latest = beginAccountNavigation();
+    const isCurrent = () => latest() && isAccountSwitchingAllowed();
+    if (!account) {
+      guardAccountChange(() => {
+        if (!isCurrent()) return false;
+        if (!startAddingAccount()) {
+          showStatus("Couldn’t add an account. Check your browser storage settings.", "error", 4000);
+          return false;
+        }
+        return true;
+      });
+      return;
+    }
+    if (!await switchAccount(account, "/studio", guardAccountChange, { isCurrent }).catch(() => false) && isCurrent()) {
+      showStatus("Couldn’t switch accounts. Try signing in again.", "error", 4000);
+    }
+  };
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
   const [updateDialogShowDetails, setUpdateDialogShowDetails] = useState(false);
   const [updateActionPending, setUpdateActionPending] = useState(false);
+  const [failedSnapshotAt, setFailedSnapshotAt] = useState<string | null>();
   const updateLongPressTimerRef = useRef<number | null>(null);
   const suppressUpdateRowClickRef = useRef(false);
   useNativeBackButtonAction(updateDialogOpen, () => {
@@ -91,9 +123,27 @@ export function StudioAccountMenu({
   const avatarUrl = profile?.avatarUrl?.trim() || null;
   const updateEntrySupported = desktopUpdaterBridgeAvailable() || otaIsSupportedOnThisClient();
   const {
-    metadata: updateMetadata,
+    metadata,
     refresh: refreshUpdateMetadata,
   } = useAppUpdateMetadata(updateEntrySupported);
+  // Storage can be unavailable. A failed manual check must still supersede a
+  // cached success until a fresh check replaces that snapshot.
+  const updateMetadata = useMemo(() => {
+    if (
+      metadata?.runtime_surface !== "native-ota" ||
+      metadata.updates.last_checked_at !== failedSnapshotAt ||
+      metadata.updates.phase === "downloaded"
+    ) return metadata;
+    return {
+      ...metadata,
+      updates: {
+        ...metadata.updates,
+        phase: "error",
+        primary_action: "check" as const,
+        available_version: null,
+      },
+    };
+  }, [metadata, failedSnapshotAt]);
   const updatePresentation = useMemo(
     () => (updateMetadata ? summarizeAppUpdateState(updateMetadata) : null),
     [updateMetadata],
@@ -212,7 +262,7 @@ export function StudioAccountMenu({
           if (applied) {
             showStatus("Restarting to apply the staged update.", "success", 3000);
           } else {
-            showStatus("No staged update was found.", "info", 2500);
+            showStatus("No staged update was found.", "warning", 2500);
           }
           return;
         }
@@ -220,14 +270,19 @@ export function StudioAccountMenu({
           current.updates.primary_action === "download" ||
           current.updates.primary_action === "check"
         ) {
-          const result = await triggerNativeOtaCheck();
+          const result = await triggerNativeOtaCheck().catch(() => null);
           const nextMeta = await refreshUpdateMetadata();
-          if (nextMeta?.updates.phase === "downloaded") {
+          setFailedSnapshotAt(result ? undefined : current.updates.last_checked_at);
+          if (!result) {
+            showStatus("Instafy couldn’t check for updates. Try again.", "error", 4000);
+          } else if (nextMeta?.updates.phase === "downloaded") {
             showStatus("Update is ready. Restart to apply it.", "success", 3000);
-          } else if (result?.update_available) {
-            showStatus("Update detected. Instafy is staging it now.", "success", 3000);
-          } else {
+          } else if (result.update_available || nextMeta?.updates.last_error) {
+            showStatus("Instafy couldn’t prepare the update. Try again.", "error", 4000);
+          } else if (result.reason === "already_active") {
             showStatus("Instafy is up to date.", "success", 2500);
+          } else {
+            showStatus(nativeUpdateUnavailableMessage(result.reason), "warning", 4500);
           }
           return;
         }
@@ -263,6 +318,10 @@ export function StudioAccountMenu({
       clearUpdateLongPress={clearUpdateLongPress}
       onOpenProfileSettings={onOpenProfileSettings}
       onOpenSupport={onOpenBugReportInbox}
+      accountSwitcher={canSwitch ? {
+        others: signedIn.filter(account => account.userId !== user?.id && account.email),
+        onSelect: selectAccount,
+      } : undefined}
       onSignOut={handleSignOut}
       updateDialogOpen={updateDialogOpen}
       onUpdateDialogOpenChange={setUpdateDialogOpen}

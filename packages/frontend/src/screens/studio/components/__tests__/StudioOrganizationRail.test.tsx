@@ -197,9 +197,10 @@ describe("StudioOrganizationRail", () => {
   it("moves teams from their menu without navigating, announces the order and restores it on remount", async () => {
     await render({ userId: "rail-user" });
     const order = () => [...container.querySelectorAll('[data-testid="sidebar-team-rail-list"] button')].map(button => button.getAttribute("data-testid"));
-    await openContextMenu("three");
+    const movedTeam = await openContextMenu("three");
     await contextAction("move-up");
     expect(order()).toEqual(["sidebar-team-one", "sidebar-team-three", "sidebar-team-empty"]);
+    expect(document.activeElement).toBe(movedTeam);
     expect(onSelectOrganization).not.toHaveBeenCalled();
     expect(container.querySelector('[role="status"]')?.textContent).toContain("Three moved to position 2 of 3.");
     expect(container.querySelector('[data-testid="sidebar-team-one"]')?.getAttribute("aria-current")).toBe("page");
@@ -212,11 +213,12 @@ describe("StudioOrganizationRail", () => {
 
   it("offers keyboard reorder actions even without team management permissions and disables list boundaries", async () => {
     await render({ userId: "rail-user", onOpenOrganizationOverview: undefined, onOpenOrganizationSettings: undefined });
-    await openContextMenu("one");
+    const movedTeam = await openContextMenu("one");
     expect(document.querySelector('[data-testid="sidebar-org-context-move-up"]')?.getAttribute("aria-disabled")).toBe("true");
     expect(document.querySelector('[data-testid="sidebar-org-context-move-down"]')?.hasAttribute("aria-disabled")).toBe(false);
     expect(document.querySelector('[data-testid="sidebar-org-context-settings"]')).toBeNull();
     await contextAction("move-down");
+    expect(document.activeElement).toBe(movedTeam);
     expect(onSelectOrganization).not.toHaveBeenCalled();
     await openContextMenu("three");
     expect(document.querySelector('[data-testid="sidebar-org-context-move-down"]')?.getAttribute("aria-disabled")).toBe("true");

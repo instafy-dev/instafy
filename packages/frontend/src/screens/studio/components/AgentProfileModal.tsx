@@ -43,7 +43,10 @@ type AgentProfileModalProps = {
   subtitle?: string;
   pending?: boolean;
   credentialId?: string | null;
-  /** Shown with an explicit pin action while this agent follows the default connection. */
+  /**
+   * Shown with an explicit pin action while this agent has no connection of
+   * its own: it follows the default connection, or Instafy AI.
+   */
   credentialHint?: string;
   credentials?: ControllerCredentialListItem[];
   onCredentialChange?: (credentialId: string) => void;

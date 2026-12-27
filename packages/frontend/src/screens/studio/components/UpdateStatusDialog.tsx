@@ -4,6 +4,7 @@ import { StudioDialogBody, StudioDialogHeader } from "../../../components/aria/S
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import {
   buildReleaseMetadataDetailRows,
+  nativeUpdateUnavailableMessage,
   summarizeAppUpdateState,
   type AppReleaseMetadata,
 } from "../../../updates/releaseMetadata";
@@ -89,6 +90,8 @@ export function UpdateStatusDialog({
   const detailRows = metadata ? buildReleaseMetadataDetailRows(metadata) : [];
   const downloadErrorMessage = inlineDownloadErrorMessage(metadata);
   const availableVersion = metadata ? formatAvailableUpdateVersion(metadata) : null;
+  const nativeCheckPending = actionPending && metadata?.runtime_surface === "native-ota" &&
+    metadata.updates.primary_action === "check";
 
   return (
     <StudioDialogModal
@@ -100,7 +103,7 @@ export function UpdateStatusDialog({
     >
       <StudioDialogHeader
         title="App updates"
-        description={summary?.title ?? "Updates"}
+        description={nativeCheckPending ? "Checking updates" : summary?.title ?? "Updates"}
         onClose={() => onOpenChange(false)}
         closeLabel="Close updates dialog"
         closeButtonDisabled={actionPending}
@@ -157,6 +160,12 @@ export function UpdateStatusDialog({
             Update status is unavailable right now.
           </Text>
         )}
+
+        {!actionPending && metadata?.runtime_surface === "native-ota" && metadata.updates.phase === "unavailable" ? (
+          <Text variant="caption" tone="secondary" role="status">
+            {nativeUpdateUnavailableMessage(metadata.updates.last_check_reason)}
+          </Text>
+        ) : null}
 
         {actionPending && metadata?.updates.primary_action === "download" ? (
           <Text variant="caption" tone="secondary">

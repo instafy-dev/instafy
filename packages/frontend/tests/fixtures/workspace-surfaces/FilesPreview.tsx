@@ -1,15 +1,8 @@
 import { useEffect, useRef } from "react";
-import { loader } from "@monaco-editor/react";
-import * as monaco from "monaco-editor/esm/vs/editor/editor.api";
-import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
 import { FilesPanel } from "../../../src/screens/studio/components/FilesPanel";
 import { useStudioDesktopLayout } from "../../../src/screens/studio/useStudioDesktopLayout";
 import { Text } from "../../../src/components/Text";
 import { getFilesReviewScenario } from "./filesAdapters";
-
-// Use the installed editor package, avoiding the wrapper's remote CDN loader.
-self.MonacoEnvironment = { getWorker: () => new EditorWorker() };
-loader.config({ monaco });
 
 export function FilesPreview() {
   const scenario = getFilesReviewScenario();

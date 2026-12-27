@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { readGroupParticipationAgentDeclined } from "../../../conversations/groupParticipation";
+import { hadNothingToReport, readGroupParticipationAgentDeclined } from "../../../conversations/groupParticipation";
 import type { RunRecord, RunStatus } from "../../../types";
 
 /** Per-browser one-shot flag: the silence hint is shown at most once, ever. */
@@ -37,7 +37,8 @@ function markSilenceHintShown(): void {
  * in the eligible (multi-human, assistant-enabled) conversation, `visible`
  * flips true for ~12s so the caller can render an ephemeral, dismissible line
  * near the composer. The per-browser flag is set the moment the hint shows —
- * it never shows again.
+ * it never shows again. An automation with nothing to report declined too, but
+ * stayed out of no chat.
  *
  * "Witnessed" means the run was previously observed in a non-terminal state in
  * this session; historical declines that arrive already completed never fire.
@@ -75,7 +76,8 @@ export function useOctoSilenceHint({
         previousStatus !== null &&
         previousStatus !== "success" &&
         run.status === "success" &&
-        readGroupParticipationAgentDeclined(run.metadata)
+        readGroupParticipationAgentDeclined(run.metadata) &&
+        !hadNothingToReport(run.metadata)
       ) {
         witnessedDecline = true;
       }

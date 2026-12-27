@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DESKTOP_UPDATER_STATUS_CHANGED_EVENT } from "../../desktop/updates/state";
+import { NATIVE_OTA_STATUS_CHANGED_EVENT } from "../../mobile/ota/state";
 import type { AppReleaseMetadata } from "../releaseMetadata";
 
 const { collectAppReleaseMetadataMock } = vi.hoisted(() => ({
@@ -87,26 +88,28 @@ describe("useAppUpdateMetadata", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  it("refreshes mounted metadata on poll events even when no update menu is open", async () => {
-    collectAppReleaseMetadataMock.mockResolvedValueOnce(metadata("update_available"));
+  it.each([DESKTOP_UPDATER_STATUS_CHANGED_EVENT, NATIVE_OTA_STATUS_CHANGED_EVENT])(
+    "refreshes mounted metadata on %s even when no update menu is open", async (eventName) => {
+      collectAppReleaseMetadataMock.mockResolvedValueOnce(metadata("update_available"));
 
-    await act(async () => root.render(<Harness />));
-    await vi.waitFor(() => {
-      expect(container.querySelector('[data-testid="phase"]')?.textContent).toBe(
-        "update_available",
-      );
-    });
+      await act(async () => root.render(<Harness />));
+      await vi.waitFor(() => {
+        expect(container.querySelector('[data-testid="phase"]')?.textContent).toBe(
+          "update_available",
+        );
+      });
 
-    collectAppReleaseMetadataMock.mockResolvedValueOnce(metadata("downloaded"));
-    await act(async () => {
-      window.dispatchEvent(new CustomEvent(DESKTOP_UPDATER_STATUS_CHANGED_EVENT));
-    });
-    await vi.waitFor(() => {
-      expect(container.querySelector('[data-testid="phase"]')?.textContent).toBe(
-        "downloaded",
-      );
-    });
-  });
+      collectAppReleaseMetadataMock.mockResolvedValueOnce(metadata("downloaded"));
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent(eventName));
+      });
+      await vi.waitFor(() => {
+        expect(container.querySelector('[data-testid="phase"]')?.textContent).toBe(
+          "downloaded",
+        );
+      });
+    },
+  );
 
   it("does not let an older refresh overwrite a newer updater state", async () => {
     const older = deferred<AppReleaseMetadata>();

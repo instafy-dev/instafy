@@ -102,11 +102,44 @@ export function waitsForEarlierTurn(
   return earlierTurnAgent(run, runs) !== null;
 }
 
+/**
+ * Of queued turns that wait for earlier ones ({@link waitsForEarlierTurn}),
+ * the next to start: one that waits for none of the others. Each of a
+ * message's turns can wait for every one before it, so the line of a later one
+ * ({@link earlierTurnWaitingLine}) names an agent that is itself still waiting.
+ */
+export function nextWaitingTurn<Run extends Pick<RunRecord, "id" | "status" | "metadata">>(
+  waiting: readonly Run[],
+): Run | null {
+  const waitingIds = new Set(waiting.map((run) => run.id));
+  return waiting.find((run) => !earlierTurns(run).some((turn) => waitingIds.has(turn.runId))) ?? null;
+}
+
 /** The handle of the agent whose turn a run is, as the controller stamps it. */
 function runAgentHandle(run: Pick<RunRecord, "metadata"> | null | undefined): string | null {
   const agent = isRecord(run?.metadata) ? run.metadata["agent"] : null;
   const handle = isRecord(agent) && typeof agent["handle"] === "string" ? agent["handle"] : "";
   return handle.trim().replace(/^@/, "").trim().toLowerCase() || null;
+}
+
+/**
+ * The first of its own agent's turns that a busy agent's later turn (D61)
+ * waits for, while the agent has started none of them: what that one waits
+ * for, such as its person's computer, is what holds up both. Null once the
+ * agent is at work on one of them, and for a turn that waits for none of its
+ * agent's.
+ */
+export function firstOwnTurnNotStarted<Run extends Pick<RunRecord, "status">>(
+  run: Pick<RunRecord, "status" | "metadata"> | null | undefined,
+  runs: Readonly<Record<string, Run>> | null | undefined,
+): Run | null {
+  const handle = runAgentHandle(run);
+  // In the order the agent takes them.
+  const own = earlierTurns(run)
+    .filter((turn) => turn.agent.toLowerCase() === handle)
+    .map((turn) => runs?.[turn.runId])
+    .filter((earlier): earlier is Run => Boolean(earlier && ACTIVE_RUN_STATUSES.has(earlier.status)));
+  return own.every((earlier) => earlier.status === "queued") ? own[0] ?? null : null;
 }
 
 /**

@@ -1,9 +1,12 @@
-import { getNotificationSession, isNotificationSessionCurrent } from "./notificationSession";
+import { createPushRegistrationQueue, getNotificationSession, getPushSessionReader } from "./notificationSession";
 import { logNotificationDebug } from "./notificationsDebug";
+import { publishNotificationAccount, webPushOwnership } from "./notificationPresentation";
 import {
   type WebPushSubscriptionPayload,
   controllerClient,
 } from "../sdk/instafy";
+
+const mutateWebSubscription = createPushRegistrationQueue();
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array {
   const padded = base64String.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(base64String.length / 4) * 4, "=");
@@ -67,9 +70,12 @@ async function loadExistingSubscription(): Promise<PushSubscription | null> {
   }
 }
 
-export async function hasActiveWebPushSubscription(): Promise<boolean> {
+export async function hasActiveWebPushSubscription(userId: string): Promise<boolean> {
+  if (!userId || !hasGrantedNotificationPermission()) return false;
   const subscription = await loadExistingSubscription();
-  const active = Boolean(subscription);
+  if (!subscription) return false;
+  const owner = await webPushOwnership();
+  const active = owner?.active === userId && owner.registered === userId;
   logNotificationDebug("web push subscription check", { active });
   return active;
 }
@@ -78,11 +84,15 @@ export async function unregisterWebPushSubscription(session = getNotificationSes
   if (!canUseWebPush()) {
     return true;
   }
+  // Signing out of another tab must not unsubscribe this browser's owner.
+  const owner = await webPushOwnership(session?.userId);
+  if (owner?.registered && owner.registered !== session?.userId) return true;
   const subscription = await loadExistingSubscription();
   if (!subscription) {
     return true;
   }
 
+  if (!session) return false;
   const endpoint = typeof subscription.endpoint === "string" ? subscription.endpoint.trim() : "";
   try {
     await subscription.unsubscribe();
@@ -93,10 +103,9 @@ export async function unregisterWebPushSubscription(session = getNotificationSes
     return false;
   }
 
-  if (!session) return false;
-  const removed = await controllerClient.notifications.removeWebPushSubscription({
+  const removed = await mutateWebSubscription(() => controllerClient.notifications.removeWebPushSubscription({
     endpoint, accessToken: session.accessToken,
-  });
+  }));
   return removed.success;
 }
 
@@ -119,8 +128,8 @@ function extractSubscriptionPayload(subscription: PushSubscription): WebPushSubs
 }
 
 export async function ensureWebPushSubscriptionRegistered(): Promise<boolean> {
-  const session = getNotificationSession();
-  if (!session) return false;
+  const current = getPushSessionReader();
+  if (!current()) return false;
   if (!canUseWebPush()) {
     logNotificationDebug("web push registration skipped: API unavailable");
     return false;
@@ -146,6 +155,7 @@ export async function ensureWebPushSubscriptionRegistered(): Promise<boolean> {
   }
 
   let subscription = await registration.pushManager.getSubscription();
+  if (!current()) return false;
   if (!subscription) {
     try {
       const applicationServerKey = urlBase64ToUint8Array(publicKey);
@@ -165,19 +175,25 @@ export async function ensureWebPushSubscriptionRegistered(): Promise<boolean> {
     return false;
   }
 
-  if (!isNotificationSessionCurrent(session)) return false;
-  const stored = await controllerClient.notifications.upsertWebPushSubscription({
-    accessToken: session.accessToken,
-    subscription: payload,
-    userAgent: typeof navigator !== "undefined" ? navigator.userAgent : undefined,
+  return mutateWebSubscription(async () => {
+    const session = current();
+    if (!session) return false;
+    const stored = await controllerClient.notifications.upsertWebPushSubscription({
+      accessToken: session.accessToken,
+      subscription: payload,
+      userAgent: typeof navigator !== "undefined" ? navigator.userAgent : undefined,
+    });
+    if (!current() && stored.success) {
+      await controllerClient.notifications.removeWebPushSubscription({ endpoint: payload.endpoint, accessToken: session.accessToken });
+      return false;
+    }
+    if (stored.success) {
+      await publishNotificationAccount(session.userId, { confirmedWebPush: true });
+    }
+    logNotificationDebug("web push registration upsert result", {
+      success: stored.success,
+      error: stored.error ?? null,
+    });
+    return stored.success;
   });
-  if (getNotificationSession()?.userId !== session.userId) {
-    await controllerClient.notifications.removeWebPushSubscription({ endpoint: payload.endpoint, accessToken: session.accessToken });
-    return false;
-  }
-  logNotificationDebug("web push registration upsert result", {
-    success: stored.success,
-    error: stored.error ?? null,
-  });
-  return stored.success;
 }

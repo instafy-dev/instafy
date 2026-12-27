@@ -109,16 +109,19 @@ export class BrowserTabVideo {
     // Electron checks tab-capture permission on the captured tab's session,
     // while reporting the requesting worker's origin. The opaque source ID
     // is already restricted to that exact worker by getMediaSourceId(worker).
-    // Empty mediaTypes identifies tab capture, never a camera or microphone.
+    // The worker requests tab video only. Device permissions stay denied.
     return (
       !this.disposed &&
       Boolean(this.window && !this.window.isDestroyed()) &&
-      permission === "media" &&
+      permission === "display-capture" &&
       details.securityOrigin === "file:///" &&
       details.isMainFrame === true &&
       Array.isArray(details.mediaTypes) &&
-      details.mediaTypes.length === 0 &&
-      [...this.peers.values()].some((p) => p.source.contents === contents && p.source.current())
+      details.mediaTypes.length === 1 &&
+      details.mediaTypes[0] === "video" &&
+      [...this.peers.values()].some(
+        (p) => p.source.contents === contents && p.expires > Date.now() && p.source.current(),
+      )
     );
   }
   private async worker() {
@@ -139,12 +142,8 @@ export class BrowserTabVideo {
         },
       });
       this.window = win;
-      ownSession.setPermissionCheckHandler(
-        (contents, permission) => contents === win.webContents && permission === "media",
-      );
-      ownSession.setPermissionRequestHandler((contents, permission, callback) =>
-        callback(contents === win.webContents && permission === "media"),
-      );
+      ownSession.setPermissionCheckHandler(() => false);
+      ownSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
       win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       win.webContents.on("will-navigate", (event) => event.preventDefault());
       win.webContents.on("will-attach-webview", (event) => event.preventDefault());

@@ -19,9 +19,12 @@
 //! `limit_resets_at` is ahead ([`login_limit`], and [`login_has_room`] for
 //! SQL, which the lease reads). Completion records a limit from the turn that
 //! reached it, on the turn's own sign-in, and clears it when a turn on the
-//! sign-in completes ([`settle_completion`]). This module is the one place the
-//! rule is written: dispatch, the lease, completion's next-AI stamp and the
-//! goal's check all read it here.
+//! sign-in completes ([`settle_completion`]). No turn is leased on a login
+//! while its limit is ahead, so a login's own turns never clear it early: its
+//! person does, when their plan has room again before the reset
+//! (`claude_code_logins`' `clear-limit` route). This module is the one place
+//! the rule is written: dispatch, the lease, completion's next-AI stamp and
+//! the goal's check all read it here.
 //!
 //! **The walk** ([`AgentAis`]): the agent's first AI, then its backups, each
 //! passed over when it is not one of its owner's live sign-ins (a connection
@@ -1006,8 +1009,10 @@ pub(crate) fn reported_limit(
 /// hour ahead with no reset, and keeps a limit already recorded that resets
 /// later, so a later, shorter report never cuts a longer one short. A reset
 /// that has passed records nothing. `limit_recorded_at` says when, which a
-/// completed turn's clear reads ([`clear_limit`]). Gives whether it recorded
-/// one.
+/// completed turn's clear reads ([`clear_limit`]). On a login it also ends
+/// what its person last asked, to try it again before its reset
+/// (`limit_cleared_at`): this turn did, and the limit still holds. Gives
+/// whether it recorded one.
 async fn record_limit(
     client: &(impl GenericClient + Sync),
     ran_on: SignIn,
@@ -1038,7 +1043,8 @@ async fn record_limit(
                             else least(to_timestamp($3::bigint), now() + interval '8 days')
                         end
                     ),
-                    limit_recorded_at = now()
+                    limit_recorded_at = now(),
+                    limit_cleared_at = null
               where id = $1 and user_id = $2
                 and ($3::bigint is null or to_timestamp($3::bigint) > now())",
             id,

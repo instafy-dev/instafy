@@ -79,7 +79,7 @@ export function ExtensionListRow({
       <EntityRow
         density="rich"
         surface="plain"
-        className="rounded-none border-0 px-4 py-4"
+        className="!rounded-none border-0 px-4 py-4"
         title={title}
         titleEndClassName="max-w-[70%]"
         titleEnd={

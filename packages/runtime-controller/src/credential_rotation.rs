@@ -307,7 +307,7 @@ impl CensusCounts {
 pub(crate) struct TableCensus {
     pub(crate) table: &'static str,
     /// False when the table does not exist yet, as `project_secrets` before
-    /// the first secret is stored.
+    /// its migration (20261225153204) ran.
     pub(crate) present: bool,
     #[serde(flatten)]
     pub(crate) counts: CensusCounts,

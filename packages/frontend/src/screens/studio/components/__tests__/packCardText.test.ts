@@ -11,7 +11,7 @@ import {
   sanitizeSkillSlug,
   type CardTextField,
 } from "../packCardText";
-import { PRODUCT_CONNECTORS, type SkillConnector } from "../connectors";
+import { PRODUCT_CONNECTORS, findConnectorForSecret } from "../connectors";
 
 // The frontend half of the pack-text gate. Its rules are the runtime's rules,
 // and the fixture list below is the runtime's own file: a rule changed on one
@@ -68,6 +68,18 @@ describe("sanitizeCardText", () => {
   });
 });
 
+describe("a plugin whose own name holds a brand", () => {
+  it("may say its name, and still no other product's", () => {
+    const clean = (text: string) => sanitizeCardText(text, "description", "Google Calendar", "google-calendar");
+    expect(clean("An API key for Google Calendar.")).toBe("An API key for Google Calendar.");
+    expect(clean("An API key from your Google account.")).toBe("An API key from your Google account.");
+    expect(clean("An API key for Microsoft Outlook.")).toBeNull();
+    expect(clean("An API key for Notion.")).toBeNull();
+    // Notion's own card gains nothing from this.
+    expect(sanitizeCardText("An API key from your Google account.", "description", "Notion", "google-calendar")).toBeNull();
+  });
+});
+
 describe("sanitizeSkillSlug", () => {
   it("keeps a folder name and reduces anything else to one", () => {
     expect(sanitizeSkillSlug("notion")).toBe("notion");
@@ -97,19 +109,16 @@ describe("refusedSecretClass", () => {
 });
 
 describe("the shared identity table", () => {
-  // card_text.rs carries a hand copy of this table, and its drift is silent: a
-  // connector added here and forgotten there resolves to no owner, so the
-  // pack's honest sentence naming its own product is dropped before any client
-  // sees it. The Rust fixture test asserts the same array from the other side.
-  it("is the catalogue's own skill entries", () => {
-    const catalogue = PRODUCT_CONNECTORS.filter(
-      (connector): connector is SkillConnector => connector.kind === "skill",
-    ).map((connector) => ({
-      name: connector.name,
-      skillName: connector.skillName,
-      secretNames: [...connector.secretNames],
-    }));
-    expect(catalogue).toEqual(fixtures.identities);
+  // card_text.rs cleans the same words first and carries its own copy of the
+  // names it knows. A new plugin needs no row there: the machine then lets the
+  // plugin's words through, and this gate, which reads the catalogue, decides.
+  it("holds only names and settings that the catalogue gives the same owner", () => {
+    for (const { name, skillName, secretNames } of fixtures.identities) {
+      expect(PRODUCT_CONNECTORS.find((connector) => connector.id === skillName)?.name).toBe(name);
+      for (const secretName of secretNames) {
+        expect(findConnectorForSecret(secretName, skillName)?.id, secretName).toBe(skillName);
+      }
+    }
   });
 });
 

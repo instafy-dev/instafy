@@ -11,14 +11,23 @@ test.describe("Project restore", () => {
   });
 
   test("recovers from stale stored projectId", async ({ page }) => {
-    await prepareStudio(page, { waitForHostedRuntime: false });
+    const projectId = await prepareStudio(page, { waitForHostedRuntime: false });
 
     const missingProjectId = randomUUID();
-    await page.evaluate((id) => {
-      window.localStorage.setItem("instafy.lastProjectId", id);
-    }, missingProjectId);
+    await page.evaluate(({ projectId, missingProjectId }) => {
+      // Corrupt the pointer Studio actually saved, including for a scoped login.
+      const key = Object.keys(window.localStorage).find((candidate) =>
+        candidate.startsWith("instafy.workspace.user:") && candidate.endsWith(".lastProjectId")
+        && window.localStorage.getItem(candidate) === projectId);
+      if (!key) throw new Error("Studio did not persist the prepared project");
+      window.localStorage.setItem(key, missingProjectId);
+    }, { projectId, missingProjectId });
 
-    await page.goto("/studio", { waitUntil: "domcontentloaded" });
+    await Promise.all([
+      page.waitForRequest(request => request.method() === "GET"
+        && new URL(request.url()).pathname.endsWith(`/projects/${missingProjectId}`)),
+      page.goto("/studio", { waitUntil: "domcontentloaded" }),
+    ]);
 
     await expect(page.getByTestId("conversation-workspace-title")).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId("project-missing-blocker")).toHaveCount(0);

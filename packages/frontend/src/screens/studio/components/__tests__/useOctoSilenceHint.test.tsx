@@ -116,6 +116,25 @@ describe("useOctoSilenceHint", () => {
     expect(probeVisible()).toBe("false");
   });
 
+  it("does not take an automation with nothing to report for Octo staying out of the chat", async () => {
+    const declined = DECLINED_METADATA.groupParticipation;
+    for (const [id, metadata] of [
+      ["run-1", { groupParticipation: { ...declined, evaluationReason: "automation_nothing_to_report" } }],
+      ["run-2", { groupParticipation: declined, automation: { id: "automation-1", name: "Check" } }],
+    ] as const) {
+      await render(<Probe runs={{ [id]: makeRun(id, "in_progress") }} eligible />);
+      await render(<Probe runs={{ [id]: makeRun(id, "success", metadata) }} eligible />);
+      expect(probeVisible()).toBe("false");
+    }
+    expect(window.localStorage.getItem(OCTO_SILENCE_HINT_STORAGE_KEY)).toBeNull();
+
+    // In the chat, the controller now keeps why the agent was let decide.
+    const metadata = { groupParticipation: { ...declined, evaluationReason: "skill_mode_ambient" } };
+    await render(<Probe runs={{ "run-3": makeRun("run-3", "in_progress") }} eligible />);
+    await render(<Probe runs={{ "run-3": makeRun("run-3", "success", metadata) }} eligible />);
+    expect(probeVisible()).toBe("true");
+  });
+
   it("does not fire for declines that arrive already completed (not witnessed)", async () => {
     await render(
       <Probe runs={{ "run-3": makeRun("run-3", "success", DECLINED_METADATA) }} eligible />,

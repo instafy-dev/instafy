@@ -1,3 +1,4 @@
+import { isUUID } from "../../../utils/uuid";
 import {
   resolveBuiltInAssistantHandle,
   resolveBuiltInAssistantMentionToken,
@@ -27,6 +28,7 @@ export type ConversationReferenceDescriptor = {
   kind: "conversation" | "thread" | "message";
   raw: string;
   conversationId: string;
+  connectedProjectId?: string;
   messageId?: string | null;
   label?: string | null;
 };
@@ -397,6 +399,14 @@ function findConversationReferenceAt(
     return null;
   }
 
+  if (kind === "conversation" && target.includes("/")) {
+    const [space, chat, extra] = target.split("/");
+    if (extra !== undefined || !isUUID(space) || !isUUID(chat)) return null;
+    return {
+      reference: { kind, raw, connectedProjectId: space.trim().toLowerCase(), conversationId: chat.trim().toLowerCase(), label },
+      end: end + 2,
+    };
+  }
   if (kind === "conversation" || kind === "thread") {
     return {
       reference: {

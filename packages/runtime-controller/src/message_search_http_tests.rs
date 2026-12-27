@@ -337,6 +337,94 @@ async fn message_search_http_authorization_scopes_literal_snippets_and_stable_pa
     case.cleanup().await
 }
 
+/// A message is found, and quoted, by what the chat shows for it. A `/goal` command's stored
+/// text is Instafy's, to the agent, and a goal's next step is nobody's message.
+#[tokio::test]
+async fn message_search_http_reads_a_message_as_the_chat_shows_it() -> anyhow::Result<()> {
+    let case = SearchCase::create().await?;
+    let instructions = "Work toward the goal now.\nUse available tools.";
+    let started = format!("Start the active goal: Tidy the marquee\n\n{instructions}");
+    let step = |turn: u32| {
+        format!(
+            "Continue the active goal: Tidy the marquee\nThis is automatic goal continuation turn {turn} of 100."
+        )
+    };
+    let resumed = format!("Continue the active goal: Tidy the marquee\n\n{instructions}");
+    let shown = |words: &str| json!({ "prompt_metadata": { "displayContent": words } });
+    #[rustfmt::skip]
+    let corpus = [
+        ("the command", "user", started.as_str(), shown("/goal Tidy the marquee")),
+        ("a step", "user", &step(1), json!({ "prompt_metadata": {
+            "goalContinuation": { "turn": 1, "source": "controller" },
+            "displayContent": "Continuing the goal: Tidy the marquee",
+        } })),
+        // As a Studio tab sent it, before the controller did.
+        ("an older step", "user", &step(2), json!({ "prompt_metadata": {
+            "goalContinuation": { "turn": 2 }, "displayContent": "Continue goal: Tidy the marquee",
+        } })),
+        ("a resume by hand", "user", &resumed, json!({ "prompt_metadata": {
+            "goalContinuation": { "turn": 1, "source": "manual_resume" }, "displayContent": "/goal resume",
+        } })),
+        ("no shown words", "user", "Is the marquee done?", shown(" ")),
+        // Only a message in the person's name shows other words than its text.
+        ("a reply", "assistant", "The marquee is tidy.", shown("Tidied")),
+        ("a hidden line", "assistant", "Sam undid the marquee's change.", json!({
+            "presentation": { "hidden": true },
+        })),
+        ("hidden progress", "assistant", "Looking at the marquee", json!({
+            "messageType": "status", "details": { "presentation": { "hidden": true } },
+        })),
+    ];
+    let db = case.pool.get().await?;
+    let mut names = std::collections::HashMap::new();
+    for (index, (name, role, content, metadata)) in corpus.into_iter().enumerate() {
+        let id = Uuid::new_v4();
+        db.execute(
+            "insert into conversation_messages(id,conversation_id,project_id,role,content,metadata,created_at) values($1,$2,$3,$4,$5,$6,'2025-01-01'::timestamptz + ($7::int * interval '1 second'))",
+            &[&id, &case.conversation, &case.projects[0], &role, &content, &PgJson(metadata), &(index as i32)],
+        )
+        .await?;
+        names.insert(id.to_string(), name);
+    }
+    drop(db);
+    for (query, expected) in [
+        (
+            "marquee",
+            vec![
+                ("a reply", "The marquee is tidy."),
+                ("no shown words", "Is the marquee done?"),
+                ("the command", "/goal Tidy the marquee"),
+            ],
+        ),
+        ("active goal", vec![]),
+        ("work toward the goal", vec![]),
+        ("automatic goal continuation", vec![]),
+    ] {
+        let uri = format!("/search/messages?q={}", urlencoding::encode(query));
+        let (status, page) = case.request(&uri, Some(&case.token)).await?;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let matches = page["matches"].as_array().unwrap();
+        let found = matches
+            .iter()
+            .map(|row| {
+                (
+                    names[row["messageId"].as_str().unwrap()],
+                    row["snippet"].as_str().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(found, expected, "{query}");
+        for row in matches {
+            let start = row["snippet"].as_str().unwrap().find("marquee").unwrap();
+            assert_eq!(
+                row["matchRanges"],
+                json!([{ "start": start, "end": start + "marquee".len() }])
+            );
+        }
+    }
+    case.cleanup().await
+}
+
 #[tokio::test]
 async fn message_search_http_exact_old_context_and_private_revocation() -> anyhow::Result<()> {
     let case = SearchCase::create().await?;

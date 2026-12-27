@@ -1876,7 +1876,7 @@ describe("ChatFileChangeList", () => {
 
         expect(showStatus).toHaveBeenCalledTimes(1);
         const [message, intent, , options] = showStatus.mock.calls[0] ?? [];
-        expect(message).toBe("Later changes touch the same lines, so this can't be reverted automatically.");
+        expect(message).toBe("Couldn't undo this without overwriting later edits to src/app.ts.");
         expect(intent).toBe("warning");
         expect(options?.actionLabel).toBe("Ask the agent to undo it");
         // The files stay as they were.

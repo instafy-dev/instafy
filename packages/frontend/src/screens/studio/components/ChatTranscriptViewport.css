@@ -1,3 +1,13 @@
+/* Use only the space above the current messages. The delayed status must
+   never move a row or change the scroll height used to fetch older pages. */
+.chat-history-space {
+  container: chat-history-space / size;
+}
+
+@container chat-history-space (height < 3rem) {
+  .chat-history-space > * { display: none; }
+}
+
 .chat-transcript-scroll-with-header {
   /* No background or blur layer: the message ink recedes into the actual
      conversation surface, including when its theme changes. Nothing of it

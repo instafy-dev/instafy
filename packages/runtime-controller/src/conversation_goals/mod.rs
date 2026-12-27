@@ -60,13 +60,39 @@ fn goal(metadata: &Value) -> Option<policy::Goal> {
     )
 }
 
+/// Leaves the goal out of a request, wherever the runtime reads it
+/// (active_goal_metadata), a client's stale snapshot included.
+fn leave_out_goal(metadata: &mut Value) {
+    let Some(map) = metadata.as_object_mut() else {
+        return;
+    };
+    for key in [
+        "goal",
+        "goalContinuation",
+        "goal_continuation",
+        "_controllerGoal",
+    ] {
+        map.remove(key);
+    }
+    for key in ["prompt_metadata", "promptMetadata", "promptMeta"] {
+        if let Some(nested) = map.get_mut(key).and_then(Value::as_object_mut) {
+            nested.remove("goal");
+        }
+    }
+}
+
 /// Called after idempotent message lookup, under both the conversation row lock
 /// and the dispatch fence, before any prompt/run/job is inserted.
+///
+/// `for_people`: the message is for the people in the chat, so its turn only
+/// asks its sender's agents whether to join in
+/// (docs/Group-Conversation-Participation.md).
 pub(crate) async fn bind_dispatch(
     tx: &Transaction<'_>,
     context: &RequestContext,
     conversation: &ConversationRecord,
     request: &mut DispatchPromptNormalized,
+    for_people: bool,
 ) -> Result<(), Error> {
     let Some(owner) = context.user_id else {
         return Ok(());
@@ -139,24 +165,23 @@ pub(crate) async fn bind_dispatch(
             return Ok(());
         }
         // A memory command (including a request for usage) is no instruction
-        // for the active goal. Keep its revision and any pending wakeup. Drop
-        // stale snapshots wherever the runtime reads them (active_goal_metadata).
+        // for the active goal. Keep its revision and any pending wakeup.
         if runtime_contracts::learn_command_args(&request.prompt_text).is_some() {
-            if let Some(map) = request.metadata.as_object_mut() {
-                for key in [
-                    "goal",
-                    "goalContinuation",
-                    "goal_continuation",
-                    "_controllerGoal",
-                ] {
-                    map.remove(key);
-                }
-                for key in ["prompt_metadata", "promptMetadata", "promptMeta"] {
-                    if let Some(nested) = map.get_mut(key).and_then(Value::as_object_mut) {
-                        nested.remove("goal");
-                    }
-                }
-            }
+            leave_out_goal(&mut request.metadata);
+            return Ok(());
+        }
+        // Nor is what people say to each other: the goal stays with the turn
+        // that works on it, and with that turn's person. An agent that joins
+        // in and changes the goal takes it over then
+        // (state::load_bound_goal), unless `takesOver` is out of date.
+        if for_people {
+            leave_out_goal(&mut request.metadata);
+            request.metadata["_controllerGoal"] = json!({
+                "revision": Uuid::new_v4(),
+                "ownerUserId": owner,
+                "userTurn": true,
+                "takesOver": current_revision,
+            });
             return Ok(());
         }
         state::require_goal_command_snapshot(&request.metadata, Some(&metadata))?;
@@ -343,12 +368,23 @@ pub(crate) async fn record_dispatch(
 }
 
 pub(crate) async fn claim_due(tx: &Transaction<'_>) -> Result<Option<Wakeup>, Error> {
-    claim(tx, None).await
+    claim(tx, "select source_job_id from conversation_goal_continuations where $2::uuid is null and ((status='pending' and next_attempt_at<=now()) or (status='claimed' and locked_until<=now())) order by next_attempt_at,source_job_id for update skip locked limit 1", None).await
 }
 
-async fn claim(tx: &Transaction<'_>, source: Option<Uuid>) -> Result<Option<Wakeup>, Error> {
+/// The wakeup that the end of the turn `job` lets run now: its own, or its
+/// chat's when that one only waited for the chat to be idle (`ensure_idle`),
+/// which needn't wait out its 30 seconds then.
+async fn claim_after(tx: &Transaction<'_>, job: Uuid) -> Result<Option<Wakeup>, Error> {
+    claim(tx, "select w.source_job_id from conversation_goal_continuations w join agent_jobs ended on ended.id=$2 and ended.conversation_id=w.conversation_id where w.status='pending' and (w.source_job_id=ended.id or w.attempts=0) order by w.source_job_id=ended.id desc,w.created_at desc for update of w skip locked limit 1", Some(job)).await
+}
+
+async fn claim(
+    tx: &Transaction<'_>,
+    candidate: &str,
+    ended: Option<Uuid>,
+) -> Result<Option<Wakeup>, Error> {
     let token = Uuid::new_v4();
-    let row=tx.query_opt("with candidate as (select source_job_id from conversation_goal_continuations where ($2::uuid is null or source_job_id=$2) and ((status='pending' and next_attempt_at<=now()) or (status='claimed' and locked_until<=now())) order by next_attempt_at,source_job_id for update skip locked limit 1) update conversation_goal_continuations w set status='claimed',claim_token=$1,locked_until=now()+interval '5 minutes',updated_at=now() from candidate c where w.source_job_id=c.source_job_id returning w.*", &[&token,&source])
+    let row=tx.query_opt(&format!("with candidate as ({candidate}) update conversation_goal_continuations w set status='claimed',claim_token=$1,locked_until=now()+interval '5 minutes',updated_at=now() from candidate c where w.source_job_id=c.source_job_id returning w.*"), &[&token,&ended])
         .await.map_err(|e| internal_error(format!("claim goal continuation: {e}")))?;
     Ok(row.map(|r| Wakeup {
         source_job_id: r.get("source_job_id"),
@@ -361,7 +397,7 @@ async fn claim(tx: &Transaction<'_>, source: Option<Uuid>) -> Result<Option<Wake
 }
 
 /// Normal completions wake promptly; the periodic sweep is crash recovery.
-pub(crate) fn wake_after_completion(app: AppState, source: Uuid) {
+pub(crate) fn wake_after_completion(app: AppState, ended: Uuid) {
     tokio::spawn(async move {
         let result = async {
             let mut conn = app
@@ -373,7 +409,7 @@ pub(crate) fn wake_after_completion(app: AppState, source: Uuid) {
                 .transaction()
                 .await
                 .map_err(|e| internal_error(format!("goal wake transaction: {e}")))?;
-            let wake = claim(&tx, Some(source)).await?;
+            let wake = claim_after(&tx, ended).await?;
             tx.commit()
                 .await
                 .map_err(|e| internal_error(format!("commit goal wake: {e}")))?;
@@ -385,7 +421,7 @@ pub(crate) fn wake_after_completion(app: AppState, source: Uuid) {
         }
         .await;
         if let Err(error) = result {
-            tracing::warn!(source_job_id=%source,error=%error.1.0.message,"goal continuation wake failed; recovery will retry");
+            tracing::warn!(ended_job_id=%ended,error=%error.1.0.message,"goal continuation wake failed; recovery will retry");
         }
     });
 }
@@ -693,6 +729,10 @@ async fn prepare_request(app: &AppState, wake: &Wakeup) -> Result<Option<Value>,
     let mut next_metadata = continuation_metadata(&settings["metadata"]);
     next_metadata["goal"] = serde_json::to_value(&goal).expect("goal serializes");
     next_metadata["goalContinuation"] = json!({"goalId":goal.id,"triggerRunId":row.get::<_,Option<Uuid>>("run_id"),"turn":next_turn,"source":"controller"});
+    // The step is stored as a message in the owner's name, with the agent's
+    // instructions as its text. This is what the chat shows for it, as Studio
+    // says it (`automaticGoalStepLine`).
+    next_metadata["displayContent"] = json!(format!("Continuing the goal: {}", goal.objective));
     next_metadata["clientMessageId"] = json!(format!(
         "goal-continuation:{}:{}",
         goal.id, wake.source_job_id

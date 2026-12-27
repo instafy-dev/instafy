@@ -382,8 +382,12 @@ layout and independent page scrolling described above.
   the publisher; hiding its pane within the same conversation does not. The computer must
   remain online. Reconnection requires a new explicit share.
 - Registry state is process-local and ephemeral. A controller restart ends every
-  share. A replicated deployment needs shared session routing/revocation before
-  this can be treated as a generally available multi-controller feature.
+  share. Route creation, discovery, both ends of each socket, viewer removal and
+  Stop to the same controller for the whole space. Per-user routing can separate
+  the owner from viewers. A stop request sent to another replica may succeed
+  because it sees no share, leaving the original live. Verify revocation on the
+  owning replica before enabling multiple controllers. [Preview groups](Previews.md#starting-a-group-from-the-conversation)
+  have a similar routing requirement and a separate consent model.
 
 ## Next increments
 

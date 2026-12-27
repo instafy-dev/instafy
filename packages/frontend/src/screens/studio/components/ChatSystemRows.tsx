@@ -2,8 +2,7 @@ import type { JSX } from "react";
 import type { ControllerCredentialListItem } from "../../../sdk/instafy";
 import { Button } from "../../../components/Button";
 import { Text } from "../../../components/Text";
-import { AiCredentialsStatusBubble, type AiCredentialsGateState } from "./AiCredentialsStatusBubble";
-import { NotificationsNudgeBubble } from "./NotificationsNudgeBubble";
+import { AiCredentialsStatusBubble, type AiCredentialsGateFor, type AiCredentialsGateState } from "./AiCredentialsStatusBubble";
 import { ActionRequestEntry } from "./ActionRequestEntry";
 import { ChatActionCard } from "./ChatActionCard";
 import { ChatBubbleRow } from "./ChatBubbleRow";
@@ -225,55 +224,17 @@ export function UnsavedWorkSystemRow({
 }
 
 export function buildTimedSyntheticChatRows({
-  notificationsNudgeOpen,
-  credentialGateState,
-  aiOnboardingOpen,
-  notificationsNudgeAnchorTimestamp,
-  notificationsNudgeKind,
-  onEnableNotifications,
-  onDismissNotificationsNudge,
   outOfCredits,
   outOfCreditsAnchorTimestamp,
   creditLimit,
   onOpenCredits,
-  renderAssistantAvatar,
 }: {
-  notificationsNudgeOpen: boolean;
-  credentialGateState: AiCredentialsGateState | null;
-  aiOnboardingOpen: boolean;
-  notificationsNudgeAnchorTimestamp: number | null;
-  notificationsNudgeKind: "browser" | "native";
-  onEnableNotifications: () => Promise<boolean>;
-  onDismissNotificationsNudge: () => void;
   outOfCredits: boolean;
   outOfCreditsAnchorTimestamp: number | null;
   creditLimit: number;
   onOpenCredits: () => void;
-  renderAssistantAvatar: AssistantAvatarRenderer;
 }): TimedSyntheticChatRow[] {
   const rows: TimedSyntheticChatRow[] = [];
-
-  if (
-    notificationsNudgeOpen &&
-    !credentialGateState &&
-    !aiOnboardingOpen &&
-    notificationsNudgeAnchorTimestamp !== null
-  ) {
-    rows.push({
-      key: "notifications-nudge",
-      timestamp: notificationsNudgeAnchorTimestamp,
-      element: (
-        <ChatBubbleRow key="notifications-nudge" align="left" avatar={renderAssistantAvatar(null)}>
-          <NotificationsNudgeBubble
-            title={notificationsNudgeKind === "native" ? "Enable push notifications?" : "Enable notifications?"}
-            detail="Get alerted when new assistant messages arrive."
-            onEnable={onEnableNotifications}
-            onDismiss={onDismissNotificationsNudge}
-          />
-        </ChatBubbleRow>
-      ),
-    });
-  }
 
   if (outOfCredits && outOfCreditsAnchorTimestamp !== null) {
     rows.push({
@@ -304,7 +265,7 @@ export function ChatPostTranscriptAuxiliaryRows({
   workspaceGitSyncConflictDetails,
   workspaceGitSyncConflictDetectedAt,
   credentialGateStateForBubble,
-  credentialGateForAnswer,
+  credentialGateFor,
   aiOnboardingOpen,
   credentialGateDetail,
   credentialsBusy,
@@ -332,8 +293,8 @@ export function ChatPostTranscriptAuxiliaryRows({
   workspaceGitSyncConflictDetails: Record<string, unknown> | null;
   workspaceGitSyncConflictDetectedAt: number | null;
   credentialGateStateForBubble: AiCredentialsGateState | null;
-  /** A press on an answer to a question met the gate, not a message. */
-  credentialGateForAnswer: boolean;
+  /** What met the gate: the message in the box, or a button. */
+  credentialGateFor: AiCredentialsGateFor;
   aiOnboardingOpen: boolean;
   credentialGateDetail: string | null;
   credentialsBusy: boolean;
@@ -454,7 +415,7 @@ export function ChatPostTranscriptAuxiliaryRows({
             onChatWithoutAi={onChatWithoutAi}
             onConnectAi={onConnectAi}
             hasTeammates={hasTeammates}
-            forAnswer={credentialGateForAnswer}
+            gateFor={credentialGateFor}
             onClose={onCloseAiOnboarding}
             onRetry={() => void onRetryCredentials()}
           />

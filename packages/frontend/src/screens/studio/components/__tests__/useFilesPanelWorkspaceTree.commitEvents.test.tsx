@@ -124,15 +124,17 @@ describe("Files tree in the versioned modes", () => {
     expect(current.directoryRevsRef.current[""]).toBe(REV_1);
   });
 
-  it("reloads every expanded listing at the event's commit without sync=blocking", async () => {
+  it.each([REV_2, "A".repeat(64)])("waits for the saved commit %s before refreshing expanded listings after an apply receipt", async rev => {
     await render();
     await act(async () => current.setExpandedDirectories(new Set(["src"])));
     listAt.mockClear();
     buffers["README.md"] = { id: "README.md", path: "README.md", label: "README.md", generated: "x", modified: "x", blobOid: BLOB_A, baseRev: REV_1 };
-    await commitEvent(REV_2);
+    await commitEvent("2026-10-14T10:00:00.123Z");
+    expect(listAt).not.toHaveBeenCalled();
+    await commitEvent(rev);
     expect(listCalls()).toEqual(expect.arrayContaining([
-      { projectId: "space-a", path: undefined, routing: "default", originId: "origin-1", rev: REV_2 },
-      { projectId: "space-a", path: "src", routing: "default", originId: "origin-1", rev: REV_2 },
+      { projectId: "space-a", path: undefined, routing: "default", originId: "origin-1", rev },
+      { projectId: "space-a", path: "src", routing: "default", originId: "origin-1", rev },
     ]));
     expect(listCalls().every((params) => !("syncMode" in params))).toBe(true);
     // The open file's blob did not change: nothing is read again.

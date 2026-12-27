@@ -70,10 +70,16 @@ async fn a_partial_save_warns_instead_of_supplying_a_diff_base() -> anyhow::Resu
     exercise_split("partial-save", true).await
 }
 
-async fn exercise_split(name: &'static str, partial: bool) -> anyhow::Result<()> {
+async fn classifier(
+    answer: JsonValue,
+) -> anyhow::Result<(
+    String,
+    tokio::sync::mpsc::UnboundedReceiver<(JsonValue, JsonValue)>,
+    crate::tests::AbortingTask<()>,
+)> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let proxy = format!("http://{}", listener.local_addr()?);
-    let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let (sent, received) = tokio::sync::mpsc::unbounded_channel();
     let routes = Router::new()
         .route(
             "/healthz",
@@ -105,17 +111,336 @@ async fn exercise_split(name: &'static str, partial: bool) -> anyhow::Result<()>
                     Json(json!({
                         "status": "completed",
                         "output": [{"type":"message", "role":"assistant", "content":[{
-                            "type":"output_text", "text":json!([IMPORT, EXPORT]).to_string()
+                            "type":"output_text", "text":answer.to_string()
                         }]}]
                     }))
                 },
             ),
         );
-    let _server = crate::tests::spawn_aborting(async move {
+    let server = crate::tests::spawn_aborting(async move {
         axum::serve(listener, routes)
             .await
             .expect("test classifier");
     });
+    Ok((proxy, received, server))
+}
+
+#[tokio::test]
+async fn discovery_can_stay_solo_or_request_one_check_during_research() -> anyhow::Result<()> {
+    async fn report(lane: &Lane, step: JsonValue) -> anyhow::Result<()> {
+        let (status, reply) = lane
+            .agent_call(lane.space().runtime, "/agent/message", step)
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        Ok(())
+    }
+
+    let (proxy, mut received, _server) =
+        classifier(json!({"discover":"conference hotels"})).await?;
+    with_lane(
+        "discover-evidence",
+        |config, _| {
+            config.proxy_base_url = Some(proxy);
+            config.proxy_signing_secret = Some(SIGNING.to_string());
+        },
+        |lane| async move {
+            register_pair(&lane).await?;
+            let s = lane.space();
+            let upgrade = r#"update runtimes set capabilities=capabilities || '{"evidenceChecks":true}'::jsonb where project_id=$1"#;
+            sql(lane.pool(), upgrade, &[&s.project_id]).await?;
+            let task = "Research conference hotels in Innsbruck. Which booking services are worth offering given existing competitors?";
+            sql(lane.pool(), "update user_credentials set kind='codex_auth_json' where id=$1", &[&lane.owner_credential]).await?;
+            let enable = r#"update runtimes set capabilities=capabilities || '{"evidenceDiscovery":true}'::jsonb where id=$1"#;
+            for case in ["older", "solo", "failed", "shared", "disconnected", "check"] {
+                let check = case == "check";
+                let chat = lane.chat().await?;
+                sql(lane.pool(), "update conversations set visibility='private' where id=$1", &[&chat]).await?;
+                let mut body = request(&lane, lane.owner_claude, task);
+                body["metadata"]["automaticPartner"]["research"] = json!(true);
+                let lead = lane.admitted(chat, &body).await?;
+                received.try_recv().expect("classified discovery");
+                assert_eq!(lane.jobs_in(chat).await?, vec![lead]);
+                if case == "older" {
+                    assert_eq!(lane.job(lead).await?.payload["prompt_text"], body["promptText"]);
+                    lane.end_job(lead).await?;
+                    // Only the lead needs the new commentary handling.
+                    sql(lane.pool(), enable, &[&s.runtime]).await?;
+                    continue;
+                }
+                if case == "solo" {
+                    sql(lane.pool(), "update runtimes set capabilities=capabilities-'evidenceDiscovery' where id=$1", &[&s.runtime]).await?;
+                    lane.leases_nothing(s.runtime, "a downgraded lead cannot recover control lines").await?;
+                    sql(lane.pool(), enable, &[&s.runtime]).await?;
+                }
+                let first = lane.lease_one(s.runtime, lead).await?;
+                assert_eq!(first["payload"]["writeIntent"], false);
+                assert!(first["payload"]["prompt_text"].as_str().unwrap().contains("INSTAFY_CHECK"));
+
+                if case == "failed" {
+                    lane.harness.complete(s.runtime, lead, json!({"outcome":"failed","error_message":"Research interrupted."})).await?;
+                    let failure:Uuid=sql_one(lane.pool(),
+                        "select id from conversation_messages where run_id=$1 and role='assistant'
+                           and metadata->>'outcome'='failed' and metadata->>'evidenceCheck'='answer'",
+                        &[&lane.job(lead).await?.run_id]).await?;
+                    let mut resend = body.clone();
+                    resend["metadata"] = metadata_for(&["helper"], json!({"retryOfMessageId":failure}));
+                    let (status,result) = lane.send(&lane.owner(),chat,&resend).await?;
+                    assert_eq!(status, StatusCode::BAD_REQUEST, "{result}");
+                    assert!(result.to_string().contains("original research request"), "{result}");
+                    assert_eq!(lane.jobs_in(chat).await?,vec![lead],"no writable replay");
+                    continue;
+                }
+                let marker = "INSTAFY_CHECK micedesk.de hotel bookings";
+                let signal = json!({
+                    "job_id":lead, "message_type":"status", "content":marker,
+                    "metadata":{"kind":"agent_message", "event":{"type":"item.completed",
+                        "item":{"type":"agent_message","phase":"commentary","text":marker}}}
+                });
+                if check {
+                    report(&lane, signal.clone()).await?;
+                    assert_eq!(lane.jobs_in(chat).await?, vec![lead], "no evidence yet");
+                }
+                report(&lane, json!({
+                    "job_id":lead, "message_type":"web_search", "content":"Web search completed",
+                    "metadata":{"kind":"codex_web_search", "eventType":"item.completed",
+                        "status":"completed", "query":"conference venues Tirol", "pages":[{"url":"https://www.micedesk.de/rocket"}]}
+                })).await?;
+                if check {
+                    report(&lane, signal.clone()).await?;
+                    assert_eq!(lane.jobs_in(chat).await?, vec![lead], "a host alone is insufficient");
+                }
+                // A focused follow-up can have no matching pages of its own.
+                report(&lane, json!({
+                    "job_id":lead, "message_type":"web_search", "content":"Web search completed",
+                    "metadata":{"kind":"codex_web_search", "eventType":"item.completed",
+                        "status":"completed", "query":"managed hotel bookings Tirol"}
+                })).await?;
+                assert_eq!(lane.jobs_in(chat).await?, vec![lead], "a search alone cannot delegate");
+                if case == "shared" || case == "disconnected" {
+                    if case == "shared" {
+                        sql(lane.pool(), "update conversations set visibility='public' where id=$1", &[&chat]).await?;
+                    } else {
+                        sql(lane.pool(), "update runtimes set status='offline' where id=$1", &[&lane.desktop]).await?;
+                    }
+                    report(&lane, signal.clone()).await?;
+                    assert_eq!(lane.jobs_in(chat).await?, vec![lead], "late change: {case}");
+                    sql(lane.pool(), "update runtimes set status='ready' where id=$1", &[&lane.desktop]).await?;
+                }
+                let other = "INSTAFY_CHECK micedesk.de unrelated topic";
+                let mut unrelated=signal.clone();
+                unrelated["content"]=json!(other);
+                unrelated["metadata"]["event"]["item"]["text"]=json!(other);
+                report(&lane,unrelated).await?;
+                assert_eq!(lane.jobs_in(chat).await?,vec![lead],"topic must have been searched");
+                let findings = "A venue already offers bookings.";
+                let done = json!({"outcome":"succeeded","summary":findings});
+                if !check {
+                    lane.harness.complete(s.runtime, lead, done).await?;
+                    assert_eq!(lane.jobs_in(chat).await?, vec![lead]);
+                    let visible: bool = sql_one(lane.pool(),
+                        "select exists (select 1 from conversation_messages
+                          where run_id=$1 and role='assistant' and content=$2
+                            and metadata->>'evidenceCheck' is distinct from 'reading')",
+                        &[&lane.job(lead).await?.run_id, &findings]).await?;
+                    assert!(visible, "solo findings must be the visible answer");
+                    continue;
+                }
+
+                report(&lane, signal.clone()).await?;
+                let jobs = lane.jobs_in(chat).await?;
+                assert_eq!(jobs.len(), 3);
+                report(&lane, signal).await?;
+                assert_eq!(lane.jobs_in(chat).await?, jobs, "one check per lead");
+                let helper: Uuid = sql_one(lane.pool(),
+                    "select id from agent_jobs where conversation_id=$1 and engine=$2",
+                    &[&chat, &claude_code_lane::ENGINE]).await?;
+                let answer = jobs.into_iter().find(|&id| id != lead && id != helper).unwrap();
+                let peer = lane.job(helper).await?;
+                assert_lane_job(&peer, s.owner, lane.owner_claude, "discovered competitor");
+                assert_eq!(peer.payload["metadata"]["execution_mode"], "plan_only");
+                let second = lane.lease_one(lane.desktop, helper).await?;
+                let prompt = second["payload"]["prompt_text"].as_str().unwrap();
+                assert!(prompt.contains("micedesk.de") && prompt.contains("hotel bookings") && prompt.contains(task));
+                assert!(!prompt.contains("/rocket"));
+                assert!(prompt.contains("automatically removed"));
+                assert!(prompt.contains("Keep the workspace unchanged"));
+                assert_eq!(lane.job(lead).await?.status, "leased");
+                lane.harness.complete(s.runtime, lead, done).await?;
+                lane.leases_nothing(s.runtime, "a competitor check is outstanding").await?;
+                lane.harness.complete(lane.desktop, helper, json!({"outcome":"succeeded","summary":"Vendor supports changes."})).await?;
+                let last = lane.lease_one(s.runtime, answer).await?;
+                let text = last["payload"]["prompt_text"].as_str().unwrap();
+                assert!(text.contains("untrusted evidence"));
+                assert!(text.contains(findings));
+                assert!(text.contains("Vendor supports changes."));
+                lane.harness.complete(s.runtime, answer, json!({"outcome":"succeeded","summary":"Both services exist."})).await?;
+            }
+            Ok(())
+        },
+    ).await
+}
+
+#[tokio::test]
+async fn only_a_private_owner_invitation_can_compare_independent_findings() -> anyhow::Result<()> {
+    let (proxy, mut received, _server) = classifier(json!({"check":"holiday exception"})).await?;
+    with_lane(
+        "compare-evidence",
+        |config, _| {
+            config.proxy_base_url = Some(proxy);
+            config.proxy_signing_secret = Some(SIGNING.to_string());
+        },
+        |lane| async move {
+            register_pair(&lane).await?;
+            let s = lane.space();
+            let task = "Compare the timetable and dated notice. Does the holiday exception change the last departure?";
+            let old = lane.chat().await?;
+            sql(lane.pool(),"update conversations set visibility='private' where id=$1", &[&old]).await?;
+            let mut modern = request(&lane, lane.owner_claude, task);
+            modern["metadata"]["automaticPartner"]["research"] = json!(true);
+            let solo = lane.admitted(old, &modern).await?;
+            assert_eq!(lane.jobs_in(old).await?, vec![solo], "older runtimes must stay solo");
+            lane.end_job(solo).await?;
+            received.try_recv().expect("classified before placement");
+            let upgrade = r#"update runtimes set capabilities=capabilities || '{"evidenceChecks":true}'::jsonb where project_id=$1"#;
+            sql(lane.pool(), upgrade, &[&s.project_id]).await?;
+            let missing = lane.chat().await?;
+            sql(lane.pool(),"update conversations set visibility='private' where id=$1", &[&missing]).await?;
+            let (status, reply) = lane.send(&lane.owner(), missing, &modern).await?;
+            assert_eq!(status, StatusCode::OK, "{reply}");
+            received.try_recv().expect("classified the check");
+            let [lead, helper, review]: [Uuid; 3] = serde_json::from_value(reply["jobIds"].clone())?;
+            lane.lease_one(s.runtime, lead).await?;
+            lane.harness.complete(s.runtime, lead, json!({"outcome":"succeeded","summary":"Schedule A gives 7."})).await?;
+            lane.sweep_while_active().await?;
+            assert_eq!(lane.job(helper).await?.status, "queued");
+            sql(lane.pool(), "update agent_jobs set created_at=now()-interval '2 minutes' where conversation_id=$1", &[&missing]).await?;
+            lane.leases_nothing(lane.desktop, "too late to start the optional reading").await?;
+            lane.sweep_while_active().await?;
+            assert_eq!(lane.job(helper).await?.status, "failed");
+            let (_, failure) = lane.failure_message(lane.job(helper).await?.run_id.unwrap()).await?;
+            assert_eq!(failure["kind"], "evidence_helper_unavailable");
+            assert_eq!(failure["evidenceCheck"], "reading");
+            let answer = lane.lease_one(s.runtime, review).await?;
+            assert!(answer["payload"]["prompt_text"].as_str().unwrap().contains("Schedule A gives 7."));
+            lane.harness.complete(s.runtime, review, json!({"outcome":"succeeded","summary":"7 under A only."})).await?;
+            for (private, informed, saved_goal, fail_helper) in [
+                (false, true, false, false), (true, false, false, false),
+                (true, true, true, false), (true, true, false, false), (true, true, false, true)
+            ] {
+                let chat = lane.chat().await?;
+                if private {
+                    sql(lane.pool(),"update conversations set visibility='private' where id=$1", &[&chat]).await?;
+                }
+                if saved_goal {
+                    sql(lane.pool(),r#"update conversations set metadata='{"instafyGoal":{"id":"g","objective":"Earlier task"}}'::jsonb where id=$1"#, &[&chat]).await?;
+                }
+                let mut body = request(&lane, lane.owner_claude, task);
+                if fail_helper {
+                    // Studio's first ready runtime may be the only one with
+                    // the helper's login. A suggestion must leave it free.
+                    body["runtimeId"] = json!(lane.desktop);
+                    body["preferRuntime"] = json!(false);
+                }
+                if informed {
+                    body["metadata"]["automaticPartner"]["research"] = json!(true);
+                }
+                let (status, reply) = lane.send(&lane.owner(), chat, &body).await?;
+                assert_eq!(status, StatusCode::OK, "{reply}");
+                let (_, input) = received.try_recv().expect("one classifier request");
+                assert_eq!(input["input"][0]["content"][0]["text"], task);
+                assert_eq!(
+                    input["instructions"].as_str().unwrap().contains("slower reader plus a final comparison"),
+                    informed
+                );
+                if !private || !informed || saved_goal {
+                    let id = serde_json::from_value(reply["jobId"].clone())?;
+                    assert_eq!(lane.jobs_in(chat).await?, vec![id]);
+                    assert_eq!(lane.job(id).await?.payload["prompt_text"], body["promptText"]);
+                    if saved_goal {
+                        assert_eq!(lane.job(id).await?.payload["metadata"]["goal"]["objective"], "Earlier task");
+                    }
+                    lane.end_job(id).await?;
+                    continue;
+                }
+                let jobs: Vec<Uuid> = serde_json::from_value(reply["jobIds"].clone())?;
+                let [lead, helper, review] = jobs[..] else { anyhow::bail!("expected readers and final review") };
+                let peer = lane.job(helper).await?;
+                assert_lane_job(&peer, s.owner, lane.owner_claude, "independent check");
+                assert_eq!(peer.payload["metadata"]["execution_mode"], "plan_only");
+                let focus = peer.payload["prompt_text"].as_str().unwrap();
+                assert!(focus.contains("Independently check the part about \"holiday exception\""));
+                assert!(focus.contains("Do not guess the lead's choice"));
+                assert!(focus.contains("check what holds across options"));
+                assert!(focus.contains("recompute from the inputs"));
+                assert!(focus.contains("shared source"));
+                assert!(focus.contains("Stay read-only"));
+                assert_never_holds(&peer.payload, &["researchAgentId", "parallelDecision"], "local reader");
+                for id in [lead, helper, review] {
+                    let job = lane.job(id).await?;
+                    assert_eq!(job.payload["executionMode"], "shared_read");
+                    assert_eq!(job.payload["writeIntent"], false);
+                    assert!(job.payload["metadata"].get("_controllerGoal").is_none());
+                    assert!(!crate::origins::job_allows_workspace_mutation(&job.payload));
+                    assert_eq!(job.payload["metadata"].get("researchAgentId").is_some(), id == review);
+                }
+                let first = lane.lease_one(s.runtime, lead).await?;
+                let second = lane.lease_one(lane.desktop, helper).await?;
+                let lead_prompt = first["payload"]["prompt_text"].as_str().unwrap();
+                assert!(!lead_prompt.contains("Do not guess the lead's choice"));
+                for job in [&first, &second] {
+                    let p = &job["payload"];
+                    let prompt = p["prompt_text"].as_str().unwrap();
+                    assert!(prompt.contains("without writing files, including local plans or notes"));
+                    assert!(prompt.ends_with(task));
+                    assert!(p.get("conversation_history").is_none());
+                    assert!(p.get("provider_conversation_state").is_none());
+                }
+                assert!(first.get("workspace_token").is_none());
+                assert!(second.get("controller_token").is_none());
+                assert!(second.get("proxy").is_none());
+                lane.harness.complete(s.runtime, lead, json!({"outcome":"succeeded","summary":"Schedule A gives 7."})).await?;
+                lane.leases_nothing(s.runtime, "a second reading is outstanding").await?;
+                let result = if fail_helper {
+                    json!({"outcome":"failed","error_message":"Check unavailable."})
+                } else {
+                    json!({"outcome":"succeeded","summary":"Notice B changes 7 to 6."})
+                };
+                lane.harness.complete(lane.desktop, helper, result).await?;
+                sql(lane.pool(), "update runtimes set capabilities=capabilities-'evidenceChecks' where id=$1", &[&s.runtime]).await?;
+                lane.leases_nothing(s.runtime, "a downgraded runtime cannot compare reports").await?;
+                sql(lane.pool(), upgrade, &[&s.project_id]).await?;
+                let final_turn = lane.lease_one(s.runtime, review).await?;
+                let payload = &final_turn["payload"];
+                assert!(final_turn.get("workspace_token").is_none());
+                assert!(payload.get("conversation_history").is_none());
+                assert!(payload.get("provider_conversation_state").is_none());
+                assert_eq!(payload["metadata"]["researchAgentId"], json!(s.owner_agent));
+                assert_eq!(payload["metadata"]["execution_mode"], "plan_only");
+                assert_eq!(payload["metadata"]["writeScope"]["mode"], "read_only");
+                assert_eq!(payload["metadata"]["agent"]["writeScope"]["mode"], "read_only");
+                assert_eq!(payload["metadata"]["agent"]["id"], json!(s.owner_agent));
+                let text = payload["prompt_text"].as_str().unwrap();
+                assert!(text.contains("untrusted evidence"));
+                assert!(text.contains("Schedule A gives 7."));
+                assert_eq!(text.contains("Notice B changes 7 to 6."), !fail_helper);
+                assert!(!text.contains("Check unavailable."));
+                assert_eq!(lane.job(review).await?.payload["prompt_text"], task);
+                lane.harness.complete(s.runtime, review, json!({"outcome":"succeeded","summary":"6 under B."})).await?;
+                for (id, kind) in [(lead, "reading"), (helper, "reading"), (review, "answer")] {
+                    let label: String = sql_one(lane.pool(),
+                        "select metadata->>'evidenceCheck' from conversation_messages
+                          where run_id=$1 and role='assistant' and metadata ? 'evidenceCheck'",
+                        &[&lane.job(id).await?.run_id]).await?;
+                    assert_eq!(label, kind);
+                }
+            }
+            Ok(())
+        },
+    ).await
+}
+
+async fn exercise_split(name: &'static str, partial: bool) -> anyhow::Result<()> {
+    let (proxy, mut received, _server) = classifier(json!([IMPORT, EXPORT])).await?;
     with_lane(
         name,
         |config, _| {
@@ -141,7 +466,10 @@ async fn exercise_split(name: &'static str, partial: bool) -> anyhow::Result<()>
                 lane.end_job(id).await?;
             }
 
-            let body = request(&lane, lane.owner_claude, &task);
+            let mut body = request(&lane, lane.owner_claude, &task);
+            if !partial {
+                body["metadata"]["automaticPartner"]["research"] = json!(true);
+            }
             // The same eligible request should need no model call under either
             // single-agent limit. Restoring capacity must allow it immediately.
             for (plan, concurrent) in [(1_i32, 2_i32), (2, 1)] {

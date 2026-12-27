@@ -1426,7 +1426,12 @@ test("a record from another OS account, of consent version 2 or malformed grants
         consentVersion: 2,
       },
     ],
-    ["no login given consent for version 4's words", { ...record, logins: [recordLogin(LOGIN_1, configDir, 3)] }],
+    // Consent for other words is no consent, whoever's record it is; the next test says what is left of this account's own.
+    [
+      "another OS account's, given consent for other words",
+      { ...record, osUser: "someone-else", logins: [recordLogin(LOGIN_1, configDir, 3)] },
+    ],
+    ["a relative folder of a login given consent for other words", { ...record, logins: [recordLogin(LOGIN_1, ".claude-work", 3)] }],
     ["a login without a version", { ...record, logins: [{ id: LOGIN_1, configDir, consentedAt: NOW.toISOString() }] }],
     ["no login", { ...record, logins: [] }],
     ["logins that are not a list", { ...record, logins: { [LOGIN_1]: recordLogin(LOGIN_1) } }],
@@ -1461,6 +1466,194 @@ test("a record from another OS account, of consent version 2 or malformed grants
     grantedLogins(ten).map((login) => login.id),
     loginIds.slice(0, 10),
   );
+});
+
+// docs/Local-Engine-Turns.md 4.2: new consent words, and Turn off, end the
+// consent. The program the person confirmed here is still a find, so they
+// needn't look for it, or locate one that is an alias, again.
+test("a record whose logins agreed to other words grants nothing, but its program is still found and each login keeps its folder", async () => {
+  // A program the person located, not the one their login shell names, and
+  // two logins, from the Desktop before the words changed.
+  const agreedBefore = (fixture, logins) => ({
+    binaryPath: fixture.otherClaude,
+    pathEntries: ["/usr/bin"],
+    env: {},
+    osUser: "fixture-user",
+    logins,
+  });
+  const context = setup();
+  const dialogs = fakeDialogs({ answer: 1 });
+  const host = hostFor({ consents: context.consents, dialogs });
+  const { otherClaude, binDir, secondConfigDir } = context.fixture;
+  const written = agreedBefore(context.fixture, [recordLogin(LOGIN_1, secondConfigDir, 3), recordLogin(LOGIN_2, null, 3)]);
+  consentStore(context).write(written);
+  const found = { supported: true, found: true, path: otherClaude, consented: false, logins: NO_LOGINS };
+  assert.deepEqual(await context.invoke("status", host), found);
+  assert.equal(await context.grantFor(USER_A), null);
+
+  // The dialog has the new words, the same program and that login's own
+  // folder; the login shell's values are read now, as for Locate.
+  assert.deepEqual(await context.invoke("enable", host, FIRST_LOGIN), found);
+  assert.equal(dialogs.shown[0].message, loginQuestion("Claude Code"));
+  assert.equal(
+    dialogs.shown[0].detail,
+    loginConsentDetail(`Program: ${otherClaude}`, `Claude Code folder: ${secondConfigDir}`, FOUR_SHELL_LINES(context.fixture)),
+  );
+  // Cancelled: the record still grants nothing, and is as it was.
+  assert.deepEqual(readConsentRecord(context), written);
+  assert.equal(await context.grantFor(USER_A), null);
+
+  dialogs.answer = 0;
+  assert.deepEqual(await context.invoke("enable", host, FIRST_LOGIN), {
+    ...found,
+    consented: true,
+    logins: [{ id: LOGIN_1, folder: secondConfigDir }],
+  });
+  // Only the login the person was asked about now.
+  assert.deepEqual(readConsentRecord(context), {
+    binaryPath: otherClaude,
+    pathEntries: [binDir, "/usr/bin", "/bin"],
+    env: FOUR_SHELL_VALUES(context.fixture),
+    osUser: "fixture-user",
+    logins: [recordLogin(LOGIN_1, secondConfigDir)],
+  });
+
+  // Which folder the dialog names for a login of such a record: the usual one
+  // for a login that had it, though the login shell names another; and the
+  // login shell's for one the record has not, or whose folder others can change.
+  const folderAskedFor = async (login, logins, prepare = () => {}) => {
+    const other = setup();
+    consentStore(other).write(agreedBefore(other.fixture, logins(other.fixture)));
+    prepare(other.fixture);
+    const asked = fakeDialogs({ answer: 1 });
+    await other.invoke("enable", hostFor({ consents: other.consents, dialogs: asked }), { loginId: login, label: "Any" });
+    const line = asked.shown[0].detail.split("\n\n").find((part) => part.startsWith("Claude Code folder: "));
+    return line === `Claude Code folder: ${other.fixture.configDir}` ? "the login shell's" : line;
+  };
+  const usual = "Claude Code folder: Claude Code's usual folder";
+  assert.equal(await folderAskedFor(LOGIN_2, () => [recordLogin(LOGIN_2, null, 3)]), usual);
+  assert.equal(await folderAskedFor(LOGIN_3, () => [recordLogin(LOGIN_2, null, 3)]), "the login shell's");
+  assert.equal(
+    await folderAskedFor(
+      LOGIN_1,
+      (fixture) => [recordLogin(LOGIN_1, fixture.secondConfigDir, 3)],
+      (fixture) => fs.chmodSync(fixture.secondConfigDir, 0o770),
+    ),
+    "the login shell's",
+  );
+});
+
+test("Turn off, and removing the last login, keep the program as found and the login's folder for this Desktop session, and nothing of the consent", async () => {
+  for (const [method, payload] of [
+    ["disable", undefined],
+    ["removeLogin", { loginId: LOGIN_1 }],
+  ]) {
+    // Desktop started after the person set it up: no Find or Locate in this session.
+    const context = setup();
+    const dialogs = fakeDialogs();
+    const host = hostFor({ consents: context.consents, dialogs });
+    const { otherClaude, configDir, secondConfigDir } = context.fixture;
+    writeConsentRecord(context, {
+      binaryPath: otherClaude,
+      pathEntries: ["/usr/bin"],
+      env: {},
+      logins: [recordLogin(LOGIN_1, secondConfigDir)],
+    });
+    const off = { supported: true, found: true, path: otherClaude, consented: false, logins: NO_LOGINS };
+    assert.deepEqual(await context.invoke(method, host, payload), off, method);
+    assert.deepEqual(await context.invoke("status", host), off, method);
+    assert.deepEqual(context.consents.read(), {}, method);
+    assert.equal(await context.grantFor(USER_A), null, method);
+    // Nobody else's account learns of it.
+    assert.equal((await context.invoke("status", hostFor({ consents: context.consents, userId: USER_B }))).found, false, method);
+
+    // Turned on again it is as it was: the same program, and the folder that
+    // login had, though the login shell names another.
+    assert.equal((await context.invoke("enable", host, FIRST_LOGIN)).consented, true, method);
+    assert.equal(
+      dialogs.shown[0].detail,
+      loginConsentDetail(`Program: ${otherClaude}`, `Claude Code folder: ${secondConfigDir}`, FOUR_SHELL_LINES(context.fixture)),
+      method,
+    );
+    assert.equal(dialogs.picks, 0, method);
+    assert.equal((await context.grantFor(USER_A)).env.INSTAFY_CLAUDE_CODE_BIN, otherClaude, method);
+
+    // Find after Turn off reads the login shell again, for a person who
+    // changed where it keeps Claude Code: its folder is the first login's.
+    await context.invoke(method, host, payload);
+    context.useShell("foundOther");
+    await context.invoke("detect", host);
+    await context.invoke("enable", host, FIRST_LOGIN);
+    assert.match(dialogs.shown[1].detail, new RegExp(`Claude Code folder: ${configDir}\\n`), method);
+
+    // A Desktop started after Turn off knows nothing of it.
+    await context.invoke(method, host, payload);
+    const restarted = registry.createDesktopExtensionRegistry([createModule(context.fixture)]);
+    assert.deepEqual(
+      await restarted.invoke(claudeCode.CLAUDE_CODE_DESKTOP_EXTENSION_ID, "status", {}, host),
+      { supported: true, found: false, consented: false, logins: NO_LOGINS },
+      method,
+    );
+  }
+});
+
+test("a program confirmed before is not located again when claude is an alias, and gives way to what Find or Locate turns up", async () => {
+  const context = setup();
+  context.useShell("aliasValues");
+  const dialogs = fakeDialogs();
+  const host = hostFor({ consents: context.consents, dialogs });
+  const { claude, otherClaude, configDir, caFile } = context.fixture;
+  writeConsentRecord(context, { binaryPath: claude, pathEntries: ["/usr/bin"], env: {} });
+  // Find while it is on turns up no program for an alias; Turn off then
+  // still knows the one in use, and Find again changes nothing about that.
+  await context.invoke("detect", host);
+  const off = { supported: true, found: true, path: claude, consented: false, logins: NO_LOGINS };
+  assert.deepEqual(await context.invoke("disable", host), off);
+  assert.deepEqual(await context.invoke("detect", host), off);
+  assert.equal((await context.invoke("enable", host, FIRST_LOGIN)).consented, true);
+  assert.equal(dialogs.picks, 0);
+  const grant = await context.grantFor(USER_A);
+  assert.equal(grant.env.INSTAFY_CLAUDE_CODE_BIN, claude);
+  assert.deepEqual(grantedShellValues(grant), { NODE_EXTRA_CA_CERTS: caFile });
+  assert.deepEqual(grantedLogins(grant), [{ id: LOGIN_1, configDir }]);
+
+  // A login-shell value Desktop can't use is named for it as for any find.
+  await context.invoke("disable", host);
+  context.useShell("aliasSharedConfig");
+  assert.deepEqual(await context.invoke("detect", host), {
+    ...off,
+    found: false,
+    problem: "shell_setting_unusable",
+    shellSetting: "CLAUDE_CONFIG_DIR",
+  });
+
+  // What Find or Locate turns up takes its place.
+  context.useShell("foundOther");
+  assert.deepEqual(await context.invoke("detect", host), { ...off, path: otherClaude });
+  const located = setup();
+  const picks = fakeDialogs({ pick: located.fixture.otherClaude });
+  const locatedHost = hostFor({ consents: located.consents, dialogs: picks });
+  writeConsentRecord(located, { binaryPath: located.fixture.claude, pathEntries: ["/usr/bin"], env: {} });
+  await located.invoke("disable", locatedHost);
+  assert.equal((await located.invoke("locate", locatedHost)).path, located.fixture.otherClaude);
+  assert.equal((await located.invoke("status", locatedHost)).path, located.fixture.otherClaude);
+});
+
+test("a program confirmed before that Desktop would refuse now is not found any more", async () => {
+  const context = setup();
+  const host = hostFor({ consents: context.consents });
+  const { otherClaude, otherBinDir } = context.fixture;
+  writeConsentRecord(context, { binaryPath: otherClaude, pathEntries: ["/usr/bin"], env: {} });
+  assert.equal((await context.invoke("disable", host)).path, otherClaude);
+  // Nothing is said about it: Find, or the person, looks for one that is there.
+  const none = { supported: true, found: false, consented: false, logins: NO_LOGINS };
+  fs.chmodSync(otherBinDir, 0o777);
+  assert.deepEqual(await context.invoke("status", host), none);
+  fs.chmodSync(otherBinDir, 0o755);
+  fs.rmSync(otherClaude);
+  assert.deepEqual(await context.invoke("status", host), none);
+  await assert.rejects(context.invoke("enable", host, FIRST_LOGIN), /Find the claude program on this computer first\./);
+  assert.deepEqual(context.consents.read(), {});
 });
 
 test("a login-shell configuration folder or CA file Desktop can't use is named, and never consented to", async () => {

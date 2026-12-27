@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import type { ArtifactVersion, ConversationSitePreviewView } from "../../../workspace/conversationSurfaces";
+import { usePreviewSessionHost } from "./PreviewSessionInvitations";
 import type { SiteAskHost } from "./previewHost/useSiteAsks";
 import type { MapChatStatus, MapFeatureChange } from "./useMapFeatureFocus";
 import { NO_MOUNTED_SITE_PREVIEWS, SitePreviewPane, nextMountedSitePreviews, type MountedSitePreviews } from "./SitePreviewPane";
@@ -33,6 +34,7 @@ export function SitePreviewPanel({ id, label, projectId, scope, savedScope, prev
   /** Ask Octo from these sites, as the person's own message in this conversation (useSiteAsks). */
   asks?: SiteAskHost | null;
 }) {
+  const host = usePreviewSessionHost(projectId);
   const previewIds = useMemo(() => previews.map(preview => preview.previewId), [previews]);
   const [mounted, setMounted] = useState<MountedSitePreviews>(NO_MOUNTED_SITE_PREVIEWS);
   const next = nextMountedSitePreviews(mounted, scope, previewIds, visiblePreviewId);
@@ -48,6 +50,7 @@ export function SitePreviewPanel({ id, label, projectId, scope, savedScope, prev
         return (
           <div key={`${scope}:${preview.previewId}`} className={shown ? "h-full min-h-0" : "hidden"} hidden={!shown} data-testid="site-preview-slot">
             <SitePreviewPane projectId={projectId} previewId={preview.previewId} title={preview.title} visible={shown} spaceName={spaceName} asks={asks}
+              conversationId={host?.conversationId} sessionCandidates={host?.candidates} isPrivateChat={host?.isPrivateChat}
               savedScope={savedScope} onMapFeature={onMapFeature} mapStatus={shown ? mapStatus : undefined}
               onPageTitleChange={onPageTitleChange} onUseVersion={shown ? onUseVersion : undefined} />
           </div>

@@ -87,6 +87,27 @@ describe("useHomeActivity", () => {
     expect(current.activityItems.find((entry) => entry.conversation?.id === "warranty-chat")?.kind).toBe("run.stopped");
   });
 
+  // The controller stops listing the started row of a run that is over, and a
+  // poll only adds rows. A run that ended with nothing to tell stood as "Run in
+  // progress" for as long as Home stayed open.
+  it("lets go of a run that ended with nothing to tell, and lists nothing for it", async () => {
+    const run = (id: string) => ({ id, status: "in_progress", promptId: null });
+    const started = item("31", { kind: "run.started", live: true, run: run("run-quiet") });
+    const other = item("32", { kind: "run.started", live: true, run: run("run-other") });
+    list.mockResolvedValueOnce(page([], { items: [other, started, item("30")] }));
+    await render();
+    expect(current.activityItems.map((entry) => entry.id)).toEqual(["32", "31", "30"]);
+    list.mockResolvedValueOnce(page([], {
+      items: [item("33", { kind: "run.quiet", run: { ...run("run-quiet"), status: "success" } }), other],
+    }));
+    await tick();
+    expect(current.activityItems.map((entry) => entry.id)).toEqual(["32", "30"]);
+    // It still moves the cursor on, so the next poll does not start behind it.
+    await tick();
+    expect(list).toHaveBeenLastCalledWith({ since: "33", limit: 200 });
+    expect(markSeen).toHaveBeenLastCalledWith({ lastSeenEventId: "33" });
+  });
+
   it("keeps older history reachable even when loaded rows belong to another team", async () => {
     list.mockResolvedValueOnce(page(["12", "11"], { hasMore: true, nextBefore: "11" }));
     list.mockResolvedValueOnce(page(["10"], { items: [item("10", { org: { id: "other-team", name: "Other" } })] }));

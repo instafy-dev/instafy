@@ -44,6 +44,7 @@ type InstafyDesktopNotificationPayload = {
   url?: string;
   eventId?: string;
   accountId?: string;
+  accountSlot?: string;
 };
 
 type InstafyDesktopExtensionInvokeOptions = {
@@ -94,6 +95,15 @@ type InstafyDesktopRuntimeStatus = {
   controllerUrl?: string;
   logFilePath?: string;
   runtimeId?: string;
+  /**
+   * Set while Desktop runs nothing, when its last runtime, of `projectId`,
+   * stopped without Desktop stopping it: because its space was deleted, or,
+   * as `exited`, because its process ended by itself, as when it crashed or
+   * was killed. `runtimeId` then names the runtime that exited. Absent after
+   * a stop Desktop made, such as the person's Stop, and from a Desktop older
+   * than the field.
+   */
+  stoppedReason?: "space_deleted" | "exited";
 };
 
 type InstafyDesktopLocalHardwareHostStatus = {
@@ -398,7 +408,9 @@ type InstafyDesktopPersonalBrowserBounds = {
 interface Window {
   instafyDesktop?: {
     windowChrome?: "hiddenInset" | "system";
+    onStudioLink?: (listener: (path: string) => void) => () => void;
     notify: (payload: InstafyDesktopNotificationPayload) => Promise<boolean | void>;
+    onNotificationClick?: (listener: (url: string, accountSlot: string) => void) => () => void;
     invokeDesktopExtension?: (
       options: InstafyDesktopExtensionInvokeOptions,
     ) => Promise<unknown>;

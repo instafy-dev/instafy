@@ -282,6 +282,10 @@ export function formatUnreadBadge(unreadCount: number): string | null {
   return unreadCount.toString();
 }
 
+export function unreadBadgeLabel(badge: string): string {
+  return `${badge} unread ${badge === "1" ? "message" : "messages"}`;
+}
+
 export function getConversationTabIcon(
   visibility: ConversationState["visibility"],
 ): ReactNode {

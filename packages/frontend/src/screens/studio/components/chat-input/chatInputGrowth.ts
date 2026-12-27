@@ -3,8 +3,9 @@
 // the vertical space is the scarce thing, so narrow viewports stop earlier.
 export const CHAT_INPUT_LINE_HEIGHT_PX = 20;
 // The editor and each overlaid line use exactly the same text metrics. Keep
-// mobile text at 16px to avoid focus zoom, with 14px on wider viewports.
-export const CHAT_INPUT_TYPOGRAPHY_CLASS = "text-base leading-5 sm:text-sm";
+// touch text at 16px, in landscape too: iOS zooms in on anything smaller and
+// stays zoomed once the keyboard closes. A mouse gets 14px on wider viewports.
+export const CHAT_INPUT_TYPOGRAPHY_CLASS = "text-base leading-5 sm:pointer-fine:text-sm";
 export const CHAT_INPUT_MAX_LINES_COMPACT_VIEWPORT = 6;
 export const CHAT_INPUT_MAX_LINES_WIDE_VIEWPORT = 10;
 

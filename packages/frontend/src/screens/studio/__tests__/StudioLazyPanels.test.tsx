@@ -14,6 +14,7 @@ describe("Studio lazy panel fallbacks", () => {
   let portal: HTMLDivElement;
 
   beforeEach(() => {
+    vi.useFakeTimers();
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     container = document.createElement("div");
     portal = document.createElement("div");
@@ -23,6 +24,7 @@ describe("Studio lazy panel fallbacks", () => {
 
   afterEach(async () => {
     await act(async () => root.unmount());
+    vi.useRealTimers();
     container.remove();
     portal.remove();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
@@ -33,6 +35,9 @@ describe("Studio lazy panel fallbacks", () => {
     await act(async () => root.render(<FilesPanel previewOwnerId="user"
       tabsSlot={<button onClick={selectChat}>Conversation tab</button>} />));
 
+    expect(container.querySelector("button")?.textContent).toBe("Conversation tab");
+    expect(container.querySelector('[role="status"]')).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(300));
     expect(container.querySelector('[role="status"]')?.textContent).toContain("Loading files");
     await act(async () => container.querySelector("button")?.click());
     expect(selectChat).toHaveBeenCalledOnce();
@@ -44,6 +49,8 @@ describe("Studio lazy panel fallbacks", () => {
       explorerPortalTarget={portal} onRequestCloseExplorer={close} />));
 
     expect(container.textContent).toBe("");
+    expect(portal.querySelector('[aria-label="Close files"]')).not.toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(300));
     expect(portal.querySelector('[role="status"]')?.textContent).toContain("Loading files");
     await act(async () => portal.querySelector<HTMLButtonElement>('[aria-label="Close files"]')?.click());
     expect(close).toHaveBeenCalledOnce();
@@ -78,6 +85,8 @@ describe("Studio lazy panel fallbacks", () => {
     const close = vi.fn();
     await act(async () => root.render(<SourceControlDrawer onRequestClose={close} />));
 
+    expect(container.querySelector('[aria-label="Close changes"]')).not.toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(300));
     expect(container.querySelector('[role="status"]')?.textContent).toContain("Loading changes");
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Close changes"]')?.click());
     expect(close).toHaveBeenCalledOnce();

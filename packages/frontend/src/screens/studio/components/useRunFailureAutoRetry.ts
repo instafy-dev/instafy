@@ -18,6 +18,7 @@ import {
   wasRunStartedByPromptSentFromThisPage,
 } from "../../../conversations/sentPromptRegistry";
 import type { ChatMessage } from "../types";
+import { failedTurnBackup } from "../../../workspace/unsavedWorkSignals";
 import { isRecord } from "../../../utils/isRecord";
 
 const TERMINAL_OUTCOMES = new Set([
@@ -293,6 +294,7 @@ export function useRunFailureAutoRetry({
         isBusy ||
         autoRetryInFlightRef.current ||
         hasUserMessageAfter(messages, scheduled.failure.id) ||
+        messages.some((m) => m.id === scheduled.failure.id && failedTurnBackup(m.metadata)) ||
         (isRetrySuperseded?.(scheduled.failure) ?? false)
       ) {
         // Another run started, someone wrote since the failure, or the
@@ -322,7 +324,10 @@ export function useRunFailureAutoRetry({
       return;
     }
     const candidate = messages[messages.length - 1];
-    if (!candidate) {
+    // An evidence check belongs to one send. Its lead may fail before
+    // there are any sibling runs to identify the shared prompt.
+    const evidence = candidate?.metadata?.evidenceCheck;
+    if (!candidate || evidence === "reading" || evidence === "answer") {
       return;
     }
     if (baselineFailureIdsRef.current.has(candidate.id)) {
@@ -340,6 +345,8 @@ export function useRunFailureAutoRetry({
     if (!presentation) {
       return;
     }
+    // A replay could overwrite work already available for review.
+    if (failedTurnBackup(candidate.metadata)) return;
     if (presentation.turnEngine || usesTurnEngine(candidate.metadata)) {
       // A turn-engine turn's failure doesn't clear by itself within seconds,
       // so nothing sends it again by itself (docs/Local-Engine-Turns.md 11.14).

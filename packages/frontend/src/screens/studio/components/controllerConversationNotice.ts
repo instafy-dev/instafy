@@ -94,8 +94,8 @@ function resolveRuntimeAlertContent(
       if (runsInstead) {
         const viewerId = normalizeString(reader?.viewerUserId);
         return viewerId && viewerId === runsInstead.ownerUserId
-          ? "Your hosted machine couldn't start, so your computer runs this while it's on."
-          : "The hosted machine couldn't start, so the sender's computer runs this while it's on.";
+          ? "Your computer is handling this request. Keep it on."
+          : "The sender’s computer is handling this request.";
       }
       if (isRuntimeLimitWaitAlert(details)) {
         // Count-neutral, because plans allow different numbers of runtimes,
@@ -230,8 +230,9 @@ export function resolveControllerConversationNoticeAction(
       ? { label: "How to start it", kind: "desktop_runtime_help" }
       : { label: "Open Machines", kind: "open_machines" };
   }
-  // A start that is still in flight resolves itself; the card says so.
-  if (reason === "runtime_not_ready" && isRecoverableRuntimeStartAlert(details, message.content)) {
+  // No intervention is needed during startup or once the computer takes the work.
+  if (reason === "runtime_not_ready" && (readRunsInstead(details)?.kind === "computer" ||
+    isRecoverableRuntimeStartAlert(details, message.content))) {
     return null;
   }
   return { label: "Open Machines", kind: "open_machines" };
@@ -370,7 +371,7 @@ export function resolveControllerConversationNoticeContent(
   return resolveRuntimeAlertContent(metadata, message.content, reader);
 }
 
-export function resolveControllerConversationNoticeLabel(message: ChatMessage): string {
+export function resolveControllerConversationNoticeLabel(message: ChatMessage): string | null {
   const kind = getControllerConversationNoticeKind(message);
   if (kind !== "runtime_alert") {
     return "Run canceled";
@@ -381,8 +382,9 @@ export function resolveControllerConversationNoticeLabel(message: ChatMessage): 
   if (normalizeString(details?.["reason"] ?? metadata?.["reason"]) === "automation_launch_failed") {
     return "Scheduled run couldn't start";
   }
-  if (readRunsInstead(details)) {
-    return "Hosted machine unavailable";
+  const fallback = readRunsInstead(details);
+  if (fallback) {
+    return fallback.kind === "computer" ? null : "Hosted machine unavailable";
   }
   if (isRuntimeLimitWaitAlert(details)) {
     return "Waiting for a machine";

@@ -1,19 +1,19 @@
 import { Capacitor } from "@capacitor/core";
 import { controllerClient } from "../sdk/instafy";
-import { getNotificationSession, isNotificationSessionCurrent, notificationStorageKey, type NotificationSession } from "./notificationSession";
+import { createPushRegistrationQueue, getNotificationSession, getPushSessionReader, notificationStorageKey, type NotificationSession } from "./notificationSession";
 
 let initialized: Promise<void> | null = null;
-let registrationSession: NotificationSession | null = null;
-const NATIVE_TOKEN_STORAGE_KEY = "instafy.notifications.native_push_token";
-// One native device token can move between accounts. Serialize all server writes,
-// including cleanup of already-started old-account requests, so a delayed upsert
-// can never overtake the new owner's registration.
-let tokenMutation: Promise<void> = Promise.resolve();
-function mutateNativeToken<T>(operation: () => Promise<T>): Promise<T> {
-  const result = tokenMutation.then(operation, operation);
-  tokenMutation = result.then(() => {}, () => {});
-  return result;
+interface Registration {
+  userId: string;
+  current: () => NotificationSession | null;
+  pending: Promise<boolean> | null;
+  finish: (ok: boolean) => void;
 }
+let registration: Registration | null = null;
+let disableRevision = 0;
+const REGISTRATION_TIMEOUT_MS = 20_000;
+const NATIVE_TOKEN_STORAGE_KEY = "instafy.notifications.native_push_token";
+const mutateNativeToken = createPushRegistrationQueue();
 export function resolveNativePushPlatform(): "ios" | "android" | null {
   const platform = Capacitor.getPlatform();
   return platform === "ios" || platform === "android" ? platform : null;
@@ -23,22 +23,31 @@ async function ensureNativePushListeners(): Promise<void> {
   initialized = (async () => {
     const { PushNotifications } = await import("@capacitor/push-notifications");
     await PushNotifications.addListener("registration", (token) => {
-      const session = registrationSession;
+      const request = registration;
+      if (!request) return;
+      const current = () => registration === request ? request.current() : null;
       const value = token?.value?.trim() ?? "";
-      if (!session || !isNotificationSessionCurrent(session) || !value || resolveNativePushPlatform() !== "ios") return;
-      const key = notificationStorageKey(NATIVE_TOKEN_STORAGE_KEY, session.userId);
-      try { window.localStorage.setItem(key, value); } catch { /* unavailable storage */ }
+      if (!current() || !value || resolveNativePushPlatform() !== "ios") return request.finish(false);
       void mutateNativeToken(async () => {
-        if (!isNotificationSessionCurrent(session)) return;
-        await controllerClient.notifications.upsertNativePushToken({
-          token: value, platform: "ios", environment: import.meta.env.DEV ? "sandbox" : "production", accessToken: session.accessToken,
+        const session = current();
+        if (!session) return false;
+        // The native Debug/Release configuration selects the APNs entitlement.
+        // Both iOS builds can run the exact same production web bundle.
+        const result = await controllerClient.notifications.upsertNativePushToken({
+          token: value, platform: "ios", environment: Capacitor.DEBUG ? "sandbox" : "production", accessToken: session.accessToken,
         });
-        if (!isNotificationSessionCurrent(session)) {
+        if (!result.success) return false;
+        if (!current()) {
           await controllerClient.notifications.removeNativePushToken({ token: value, platform: "ios", accessToken: session.accessToken });
+          return false;
         }
-      }).catch(() => {});
+        const key = notificationStorageKey(NATIVE_TOKEN_STORAGE_KEY, session.userId);
+        try { window.localStorage.setItem(key, value); } catch { /* unavailable storage */ }
+        return true;
+      }).then(request.finish, () => request.finish(false));
     });
     await PushNotifications.addListener("registrationError", () => {
+      registration?.finish(false);
       console.warn("[push] native push registration failed");
     });
   })().catch((error) => { initialized = null; throw error; });
@@ -47,23 +56,45 @@ async function ensureNativePushListeners(): Promise<void> {
 async function registerNativePush(requestPermission: boolean): Promise<boolean> {
   // FCM is not implemented. Never register Android tokens as if delivery worked.
   if (!Capacitor.isNativePlatform() || resolveNativePushPlatform() !== "ios") return false;
-  const session = getNotificationSession();
+  const readSession = getPushSessionReader();
+  const session = readSession();
   if (!session) return false;
+  const revision = disableRevision;
+  const current = () => revision === disableRevision ? readSession() : null;
   try {
     const { PushNotifications } = await import("@capacitor/push-notifications");
     await ensureNativePushListeners();
     let permission = await PushNotifications.checkPermissions();
-    if (requestPermission && permission.receive !== "granted") permission = await PushNotifications.requestPermissions();
-    if (permission.receive !== "granted" || !isNotificationSessionCurrent(session)) return false;
-    registrationSession = session;
-    await PushNotifications.register();
-    return isNotificationSessionCurrent(session);
+    if (current() && requestPermission && permission.receive !== "granted") permission = await PushNotifications.requestPermissions();
+    if (permission.receive !== "granted" || !current()) return false;
+    if (registration?.current() && registration.pending) return registration.pending;
+    registration?.finish(false);
+    // Capacitor resolves register() as soon as it schedules the OS request.
+    // Wait for the token and controller acknowledgement. A successful listener
+    // stays bound to this session for later APNs token rotations.
+    let finish!: (ok: boolean) => void;
+    const pending = new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => finish(false), REGISTRATION_TIMEOUT_MS);
+      finish = (ok) => {
+        clearTimeout(timer);
+        if (registration?.finish === finish) {
+          if (ok) registration.pending = null;
+          else registration = null;
+        }
+        resolve(ok && Boolean(current()));
+      };
+    });
+    registration = { userId: session.userId, current, pending, finish };
+    void PushNotifications.register().catch(() => finish(false));
+    return pending;
   } catch { return false; }
 }
 export function ensureNativePushTokenRegistered(): Promise<boolean> { return registerNativePush(false); }
 export function requestNativePushTokenRegistered(): Promise<boolean> { return registerNativePush(true); }
 export async function unregisterNativePushToken(session = getNotificationSession()): Promise<boolean> {
-  if (!session || registrationSession?.userId === session.userId) registrationSession = null;
+  // Disabling on this device can race the permission check before a request exists.
+  if (!session || session.userId === getNotificationSession()?.userId) disableRevision++;
+  if (!session || registration?.userId === session.userId) registration?.finish(false);
   if (!Capacitor.isNativePlatform() || typeof window === "undefined") return true;
   const platform = resolveNativePushPlatform();
   if (!platform) return true;

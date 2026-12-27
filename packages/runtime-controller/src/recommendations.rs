@@ -30,6 +30,8 @@ pub(crate) use feedback::deliver_due_reminders;
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Evidence {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_id: Option<Uuid>,
     conversation_id: Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     message_id: Option<Uuid>,
@@ -223,6 +225,37 @@ async fn validate_conversation(
     Ok(conversation)
 }
 
+// Connected evidence authorizes just a shared root and its label. It cannot
+// turn a recommendation into a general message lookup in another space.
+async fn evidence_chat(
+    transaction: &Transaction<'_>,
+    reader: &Reader,
+    project_id: &Uuid,
+    entry: &Evidence,
+) -> ApiResult<ConversationRecord> {
+    let Some(target) = entry.project_id else {
+        return validate_conversation(transaction, reader, project_id, &entry.conversation_id)
+            .await;
+    };
+    if let Some(job) = reader.active_job.as_ref() {
+        crate::space_connections::require_review(transaction, job).await?;
+    }
+    if entry.message_id.is_some() || target == *project_id {
+        return Err(bad_request(
+            "Use a connected space and chat for external evidence",
+        ));
+    }
+    crate::space_connections::validate_source(
+        transaction,
+        reader.user_id,
+        *project_id,
+        target,
+        entry.conversation_id,
+    )
+    .await?;
+    load_conversation_record(transaction, &entry.conversation_id).await
+}
+
 async fn validate_evidence(
     transaction: &Transaction<'_>,
     reader: &Reader,
@@ -230,7 +263,7 @@ async fn validate_evidence(
     evidence: &[Evidence],
 ) -> ApiResult<()> {
     for entry in evidence {
-        validate_conversation(transaction, reader, project_id, &entry.conversation_id).await?;
+        evidence_chat(transaction, reader, project_id, entry).await?;
         if let Some(message_id) = entry.message_id {
             let exists = transaction.query_opt(
                 "select id from conversation_messages where id = $1 and conversation_id = $2 and project_id = $3",
@@ -399,6 +432,11 @@ async fn submit_recommendation(
         ActiveJobProjectAccess::Write,
     )
     .await?;
+    if reader.active_job.is_none() && body.evidence.iter().any(|entry| entry.project_id.is_some()) {
+        return Err(crate::forbidden(
+            "Connected evidence requires a scheduled space review",
+        ));
+    }
     validate_evidence(&transaction, &reader, &project_id, &body.evidence).await?;
     let source_conversation_id = reader
         .active_job
@@ -560,10 +598,13 @@ async fn message_with_evidence(
         }
         // Resolve the label from the authorized source itself, never from the
         // model's suggested title. Exact message evidence stays on the record.
-        let source =
-            validate_conversation(transaction, reader, project_id, &entry.conversation_id).await?;
+        let source = evidence_chat(transaction, reader, project_id, entry).await?;
         let label = source_chat_label(source.metadata.as_ref());
-        sources.push(format!("[[conversation:{}|{label}]]", source.id));
+        let prefix = entry
+            .project_id
+            .map(|id| format!("{id}/"))
+            .unwrap_or_default();
+        sources.push(format!("[[conversation:{prefix}{}|{label}]]", source.id));
     }
     Ok(format!("{message}\n\n{}", sources.join(" · ")))
 }
@@ -801,21 +842,7 @@ async fn prepare_review_conversation(
         // hidden chat. Keep all other per-user metadata intact, including when
         // the browser has not loaded this conversation yet.
         let lifecycle_key = format!("instafy_conversation_lifecycle_v1_{user_id}");
-        let lifecycle = conversation
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.get(&lifecycle_key));
-        let lifecycle_status = lifecycle.and_then(|value| {
-            value
-                .as_str()
-                .or_else(|| value.get("status").and_then(serde_json::Value::as_str))
-        });
-        if lifecycle_status.is_some_and(|status| {
-            matches!(
-                status.trim().to_ascii_lowercase().as_str(),
-                "archived" | "hidden" | "deleted"
-            )
-        }) {
+        if !conversation.is_active_for(user_id) {
             transaction.execute(
                 "update conversations set metadata=metadata || jsonb_build_object($2::text, jsonb_build_object('status','active','updatedAt',$3::text)), updated_at=now() where id=$1",
                 &[&conversation_id, &lifecycle_key, &Utc::now().to_rfc3339()],

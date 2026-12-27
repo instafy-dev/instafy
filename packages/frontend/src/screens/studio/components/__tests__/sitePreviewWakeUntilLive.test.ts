@@ -37,7 +37,45 @@ describe("wakeUntilLive", () => {
     expect(live?.wake?.state).toBe("idle");
     expect(get).toHaveBeenCalledTimes(4);
     expect(seen).toEqual(["waking", "waking", "idle"]);
-    expect(time.sleep).toHaveBeenCalledWith(2_000, undefined);
+    expect(time.sleep).toHaveBeenCalledWith(2_000, expect.any(AbortSignal));
+  });
+
+  it.each([new TypeError("fetch failed"), apiError(502), apiError(504)])("follows a wake after a lost reply, without a second start (%s)", async cause => {
+    const wake = vi.fn().mockRejectedValue(cause);
+    const get = vi.fn().mockResolvedValueOnce(down({ wake: { state: "waking", startedAt: "t", error: null } }))
+      .mockResolvedValue(record());
+    await expect(wakeUntilLive({ wake, get, ...clock() })).resolves.toEqual(record());
+    expect(wake).toHaveBeenCalledOnce();
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not keep waiting for a lost reply when the controller sees no wake", async () => {
+    const get = vi.fn().mockResolvedValue(down());
+    const wake = vi.fn().mockRejectedValue(new TypeError("fetch failed"));
+    await expect(wakeUntilLive({ wake, get, ...clock() })).rejects.toThrow("Couldn't start it.");
+    expect(get).toHaveBeenCalledOnce();
+    expect(wake).toHaveBeenCalledOnce();
+  });
+
+  it.each([401, 403, 404, 409, 410, 429])("never follows a wake refused with %i", async status => {
+    const get = vi.fn();
+    await expect(wakeUntilLive({ wake: async () => { throw apiError(status); }, get, ...clock() })).rejects.toThrow(PreviewWakeError);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it("respects a rate limit during confirmation", async () => {
+    const get = vi.fn().mockRejectedValue(apiError(429));
+    await expect(wakeUntilLive({ wake: async () => ({ state: "waking" }), get, ...clock() })).rejects.toThrow("Asked too often");
+    expect(get).toHaveBeenCalledOnce();
+  });
+
+  it("discards a late live response after closing the preview", async () => {
+    const controller = new AbortController();
+    const onPreview = vi.fn();
+    const get = async () => { controller.abort(); return record(); };
+    await expect(wakeUntilLive({ wake: async () => ({ state: "waking" }), get, onPreview, signal: controller.signal, ...clock() }))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(onPreview).not.toHaveBeenCalled();
   });
 
   // Local drive, Oct 28: no port or other internals in the stopped pane. The failure line is the machine's own words
@@ -52,6 +90,35 @@ describe("wakeUntilLive", () => {
     expect(error).toBeInstanceOf(PreviewWakeError);
     expect(error.message).toBe("Couldn't start it. Ask Octo to start it again.");
     expect(error.gone).toBe(false);
+  });
+
+  it.each(["wake", "check"])("ends a stalled %s request at the original deadline and ignores its late answer", async phase => {
+    vi.useFakeTimers();
+    try {
+      let rejectLate!: (error: Error) => void;
+      const stalled = new Promise<never>((_, reject) => { rejectLate = reject; });
+      const wake = vi.fn<(signal?: AbortSignal) => Promise<{ state: "waking" }>>().mockImplementation(
+        () => phase === "wake" ? stalled : Promise.resolve({ state: "waking" }),
+      );
+      const get = vi.fn<(signal?: AbortSignal) => Promise<ControllerSitePreview>>().mockReturnValue(stalled);
+      const onPreview = vi.fn();
+      const failed = vi.fn();
+      const task = wakeUntilLive({ wake, get, onPreview }).catch(failed);
+      await vi.advanceTimersByTimeAsync(WAKE_TIMEOUT_MS - 1);
+      expect(failed).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(failed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: "It's taking too long to start." }));
+      expect((phase === "wake" ? wake : get).mock.calls[0][0]?.aborted).toBe(true);
+      rejectLate(new TypeError("late response"));
+      await task;
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(wake).toHaveBeenCalledOnce();
+      expect(get).toHaveBeenCalledTimes(phase === "wake" ? 0 : 1);
+      expect(onPreview).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("gives up after the deadline instead of spinning forever", async () => {

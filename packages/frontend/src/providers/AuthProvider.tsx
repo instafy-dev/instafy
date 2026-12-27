@@ -1,7 +1,14 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { AuthChangeEvent, Session, User } from "@supabase/supabase-js";
 import { Capacitor } from "@capacitor/core";
-import { hasSupabaseConfig, supabase, supabaseAnonKey, supabaseUrl } from "../lib/supabaseClient";
+import { accountAuth, hasSupabaseConfig, supabase, supabaseAnonKey, supabaseUrl } from "../lib/supabaseClient";
+import {
+  accountAuthKey,
+  currentAccountSlot,
+  DEFAULT_SLOT,
+  rememberCurrentAccount,
+  storedAccounts,
+} from "../auth/accountSlots";
 import { dropOtherAccountLink } from "../auth/otherAccountLink";
 import {
   describeExchangeError,
@@ -44,9 +51,10 @@ import {
 } from "./authSessionRecovery";
 
 const REQUIRE_AUTH = import.meta.env.VITE_REQUIRE_AUTH !== "false";
-const DEV_GUEST_FALLBACK_FLAG_KEY = "instafy.devGuestFallback";
-const DEV_GUEST_FALLBACK_USER_ID_KEY = "instafy.devGuestFallbackUserId";
-const DEV_GUEST_FALLBACK_EMAIL_KEY = "instafy.devGuestFallbackEmail";
+const guestSuffix = currentAccountSlot === DEFAULT_SLOT ? "" : `:account:${currentAccountSlot}`;
+const DEV_GUEST_FALLBACK_FLAG_KEY = "instafy.devGuestFallback" + guestSuffix;
+const DEV_GUEST_FALLBACK_USER_ID_KEY = "instafy.devGuestFallbackUserId" + guestSuffix;
+const DEV_GUEST_FALLBACK_EMAIL_KEY = "instafy.devGuestFallbackEmail" + guestSuffix;
 const DEV_GUEST_EMAIL = import.meta.env.VITE_DEV_GUEST_EMAIL;
 const DEV_GUEST_PASSWORD = import.meta.env.VITE_DEV_GUEST_PASSWORD;
 
@@ -113,35 +121,9 @@ function isLocalDevHost(): boolean {
   return hostname === "127.0.0.1" || hostname === "localhost";
 }
 
-function listSupabaseAuthStorageKeys(): string[] {
-  if (typeof window === "undefined") {
-    return [];
-  }
-  const keys: string[] = [];
-  try {
-    for (let index = 0; index < window.localStorage.length; index += 1) {
-      const key = window.localStorage.key(index);
-      if (!key) {
-        continue;
-      }
-      if (/^sb-.*-auth-token$/.test(key)) {
-        keys.push(key);
-      }
-    }
-  } catch {
-    return [];
-  }
-  return keys;
-}
-
 function clearSupabaseAuthStorage() {
-  for (const key of listSupabaseAuthStorageKeys()) {
-    try {
-      window.localStorage.removeItem(key);
-    } catch {
-      // ignore storage failures
-    }
-  }
+  const key = accountAuthKey(currentAccountSlot);
+  if (key) removeLocalStorageValue(key);
 }
 
 function resolveDevGuestCredentials(): { email: string; password: string } | null {
@@ -477,6 +459,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (loading) return;
+    if (session?.access_token && user?.id) rememberCurrentAccount();
     void changeNotificationSession(user?.id && session?.access_token
       ? { userId: user.id, accessToken: session.access_token }
       : null);
@@ -787,6 +770,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setSession(null);
           clearProjectState();
           return;
+        }
+        // The same person may have signed in twice. End those local copies
+        // too, without signing out any of the other people on this device.
+        for (const account of storedAccounts()) {
+          if (account.slot === currentAccountSlot || account.userId !== user?.id) continue;
+          const auth = accountAuth(account.slot);
+          if (!auth || (await auth.getSession()).data.session?.user.id !== user.id) continue;
+          const result = await auth.signOut({ scope: "local" });
+          if (result.error) throw result.error;
         }
         const { error } = await supabase.auth.signOut();
         if (error) {

@@ -158,7 +158,7 @@ export function useChatComposerAttachments({
         return;
       }
       if (unavailableReason) {
-        showStatus(unavailableReason, "info", 4000);
+        showStatus(unavailableReason, "warning", 4000);
         return;
       }
       const nextAttachments: PendingChatImageAttachment[] = [];
@@ -192,13 +192,13 @@ export function useChatComposerAttachments({
       }
 
       if (hasUnsupported) {
-        showStatus(CHAT_IMAGE_TYPE_REQUIREMENT, "info", 4000);
+        showStatus(CHAT_IMAGE_TYPE_REQUIREMENT, "warning", 4000);
       }
       if (hasTooLarge) {
         showStatus(CHAT_ATTACHMENT_SIZE_REQUIREMENT, "error", 4000);
       }
       if (hasEmpty) {
-        showStatus("Empty files weren't added.", "info", 3000);
+        showStatus("Empty files weren't added.", "warning", 3000);
       }
       if (nextAttachments.length === 0) {
         return;
@@ -218,11 +218,11 @@ export function useChatComposerAttachments({
   const attachSentPage = useCallback(
     (file: File, page: SentPageAttachmentInfo): boolean => {
       if (unavailableReason) {
-        showStatus(unavailableReason, "info", 4000);
+        showStatus(unavailableReason, "warning", 4000);
         return false;
       }
       if (isInputLocked()) {
-        showStatus("Finish onboarding before uploading attachments.", "info", 3500);
+        showStatus("Finish onboarding before uploading attachments.", "warning", 3500);
         return false;
       }
       const problem = chatAttachmentFileProblem(file);
@@ -235,7 +235,7 @@ export function useChatComposerAttachments({
       }
       const current = attachmentDraftsStore.get(draftKey);
       if (current.filter((attachment) => attachment.page).length >= MAX_STAGED_SENT_PAGES) {
-        showStatus(`A message can carry up to ${MAX_STAGED_SENT_PAGES} pages.`, "info", 4000);
+        showStatus(`A message can carry up to ${MAX_STAGED_SENT_PAGES} pages.`, "warning", 4000);
         return false;
       }
       const id =
@@ -290,7 +290,7 @@ export function useChatComposerAttachments({
       event.stopPropagation();
 
       if (isInputLocked()) {
-        showStatus("Finish onboarding before uploading attachments.", "info", 3500);
+        showStatus("Finish onboarding before uploading attachments.", "warning", 3500);
         return;
       }
 
@@ -300,7 +300,7 @@ export function useChatComposerAttachments({
       }
 
       if (unavailableReason) {
-        showStatus(unavailableReason, "info", 4000);
+        showStatus(unavailableReason, "warning", 4000);
         return;
       }
 
@@ -327,7 +327,7 @@ export function useChatComposerAttachments({
 
       if (isInputLocked()) {
         event.preventDefault();
-        showStatus("Finish onboarding before uploading attachments.", "info", 3500);
+        showStatus("Finish onboarding before uploading attachments.", "warning", 3500);
         return;
       }
 

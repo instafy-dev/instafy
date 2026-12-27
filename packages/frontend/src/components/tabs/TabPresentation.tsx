@@ -48,7 +48,7 @@ export function tabTriggerStyles(preset: TabPreset): string {
 
 /** Shared content; routing, selection and drag behavior belong to each tab owner. */
 export function TabLabel({ label, icon, dirty, preview, children }: {
-  label: string;
+  label: ReactNode;
   icon?: ReactNode;
   dirty?: boolean;
   preview?: boolean;

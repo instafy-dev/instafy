@@ -1,5 +1,5 @@
-import { resolveDesktopNotificationClickTargetUrl, resolveDesktopNotificationBody } from "./deepLinks";
-import { registerStudioWindow, getStudioWindow, getStudioWindows } from "./desktopWindows";
+import { createDesktopNotificationPresenter, type DesktopNotificationPayload } from "./desktopNotifications";
+import { registerStudioWindow, getStudioWindow, getStudioWindows, focusMainWindow, loadStudioDocument, sendStudioLink } from "./desktopWindows";
 import {
   STUDIO_LOCATION_PROMPT,
   createStudioPermissionHandlers,
@@ -7,7 +7,8 @@ import {
   type StoredStudioLocationConsent,
   type StudioLocationPermissionState,
 } from "./studioPermissions";
-import { BrowserWindow, Menu, Notification, app, dialog, ipcMain, net, shell } from "electron";
+import { BrowserWindow, Menu, Notification, app, dialog, ipcMain, nativeTheme, net, powerMonitor, shell } from "electron";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -72,6 +73,7 @@ import {
   type DesktopRuntimeResolvedLaunchGrant,
 } from "./desktopExtensionRegistry";
 import {
+  DESKTOP_RUNTIME_PROCESS_EXIT_REASON,
   DesktopRuntimeHttpError,
   assertDesktopRuntimeResumed,
   buildConsentChangeRestartOptions,
@@ -81,6 +83,7 @@ import {
   canResumeDesktopRuntimeAfterFailedQuit,
   confirmDesktopRuntimeReplacement,
   createDesktopQuitWaitControl,
+  desktopRuntimeExitedByItself,
   desktopRuntimeExitedForDeletedSpace,
   readDesktopRuntimeActiveJobCount,
   resolveRefreshedDesktopRuntimeAccessToken,
@@ -134,14 +137,6 @@ import {
   attestPersonalBrowserIdentity,
   resolvePersonalBrowserRuntimeConnection,
 } from "./personalBrowserIdentity";
-
-type DesktopNotificationPayload = {
-  title: string;
-  body?: string;
-  url?: string;
-  eventId?: string;
-  accountId?: string;
-};
 
 type DesktopRuntimeStartRequest = {
   projectId: string;
@@ -436,6 +431,7 @@ type StudioRendererGenerationLease = {
 type StudioRendererGenerationState = {
   generation: number;
   acceptsIpc: boolean;
+  listensForStudioLinks?: boolean;
 };
 
 const studioRendererGenerations = new Map<number, StudioRendererGenerationState>();
@@ -689,11 +685,18 @@ let pendingDesktopDeepLinkTargetUrl: string | null = null;
 // its pending URL. It expires ten minutes after it arrives.
 const heldDesktopAuthCallback = createHeldDesktopAuthCallback();
 
-function focusMainWindow(mainWindow: BrowserWindow) {
-  if (mainWindow.isMinimized()) {
-    mainWindow.restore();
-  }
-  mainWindow.focus();
+function loadStudio(window: BrowserWindow, target: string) {
+  void loadStudioDocument(window, target, async () => {
+    const { response } = await dialog.showMessageBox(window, {
+      type: "warning",
+      message: "Couldn’t open Instafy",
+      detail: "Check your internet connection and try again.",
+      buttons: ["Try again", "Cancel"],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    return response === 0;
+  });
 }
 
 function openUrlInMainWindow(targetUrl: string) {
@@ -702,7 +705,13 @@ function openUrlInMainWindow(targetUrl: string) {
     createMainWindow(targetUrl);
     return;
   }
-  void existingWindow.loadURL(targetUrl);
+  // An older frontend has no listener. Keep document navigation for an
+  // owned Personal Browser so its existing revocation boundary still runs.
+  const renderer = studioRendererGenerations.get(existingWindow.webContents.id);
+  if (!renderer?.acceptsIpc || !renderer.listensForStudioLinks || personalBrowserHost?.getStatus().ownerId ||
+      !sendStudioLink(existingWindow, targetUrl, getAllowedOrigin())) {
+    loadStudio(existingWindow, targetUrl);
+  }
   focusMainWindow(existingWindow);
 }
 
@@ -750,7 +759,7 @@ function createMainWindow(initialUrl?: string) {
   const mainWindow = new BrowserWindow({
     width: 1240,
     height: 780,
-    backgroundColor: "#0b0b0d",
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#141414" : "#f8f8f6",
     // No stock title bar on macOS: the traffic lights float over the app's
     // own chrome and content runs flush to the top, like every polished Mac
     // Electron app. Because hiding the bar removes the only way to drag the
@@ -857,7 +866,7 @@ function createMainWindow(initialUrl?: string) {
     }
   });
 
-  void mainWindow.loadURL(startUrl);
+  loadStudio(mainWindow, startUrl);
   return mainWindow;
 }
 
@@ -922,6 +931,14 @@ const deletedDesktopRuntimeSpaces = new Set<string>();
 // The space of the last runtime that stopped because its space was deleted,
 // until another runtime starts.
 let desktopRuntimeStoppedForDeletedSpace: string | null = null;
+// The last runtime whose process ended by itself, as when it crashed or was
+// killed from outside, until another runtime starts or the person asks for
+// the space to stop. Studio starts the space again for a turn that waits only
+// after such an exit (11.14).
+let desktopRuntimeStoppedByItself: { projectId: string; runtimeId?: string } | null = null;
+// The runtimes Desktop asked to stop. One whose stop could not be proven
+// still exits later, and that exit is not one it made by itself.
+const desktopRuntimeStopsAskedFor = new WeakSet<DesktopRuntimeHandle>();
 let desktopRuntimeMutationTail: Promise<void> = Promise.resolve();
 let personalBrowserMutationTail: Promise<void> = Promise.resolve();
 let desktopVoiceHostSupervisor: ReturnType<typeof createDesktopVoiceHostSupervisor> | null = null;
@@ -1131,6 +1148,9 @@ async function stopAndDispositionDesktopRuntime(
   runtime: DesktopRuntimeRecord,
   reason: string,
 ): Promise<void> {
+  if (reason !== DESKTOP_RUNTIME_PROCESS_EXIT_REASON) {
+    desktopRuntimeStopsAskedFor.add(runtime.handle);
+  }
   const existing = desktopRuntimeDispositionPromises.get(runtime.handle);
   if (existing) {
     return await existing;
@@ -1675,12 +1695,7 @@ function requestCoordinatedDesktopQuit(options: { installUpdate: boolean }): Pro
       })
       .then((approved) => {
         if (!approved) {
-          const existingWindow = getStudioWindow();
-          if (existingWindow) {
-            focusMainWindow(existingWindow);
-          } else if (app.isReady()) {
-            createMainWindow();
-          }
+          focusMainWindow(getStudioWindow(), app.isReady() ? createMainWindow : undefined);
         }
         return approved;
       })
@@ -1764,6 +1779,7 @@ function registerDesktopRuntime(
   const record: DesktopRuntimeRecord = { handle, ...options };
   desktopRuntime = record;
   desktopRuntimeStoppedForDeletedSpace = null;
+  desktopRuntimeStoppedByItself = null;
   if (record.runtimeId) {
     personalBrowserHost?.setRuntimeId(record.projectId, record.runtimeId);
   }
@@ -1786,7 +1802,7 @@ function registerDesktopRuntime(
           // controller, so only its process tree is left to prove gone.
           await (spaceDeleted
             ? stopDesktopRuntime(handle)
-            : stopAndDispositionDesktopRuntime(record, "desktop_runtime_process_exit"));
+            : stopAndDispositionDesktopRuntime(record, DESKTOP_RUNTIME_PROCESS_EXIT_REASON));
         } catch (error) {
           desktopLog("error", "[instafy-desktop] failed to prove exited runtime tree is gone", {
             message: error instanceof Error ? error.message : String(error),
@@ -1809,6 +1825,11 @@ function registerDesktopRuntime(
         }
         if (spaceDeleted) {
           noteDesktopRuntimeSpaceDeleted(record);
+        }
+        // Nobody stopped it: Studio learns that it exited, and which one.
+        const stopAskedFor = desktopRuntimeStopsAskedFor.has(handle);
+        if (desktopRuntimeExitedByItself({ spaceDeleted, stopAskedFor })) {
+          desktopRuntimeStoppedByItself = { projectId: record.projectId, runtimeId: record.runtimeId };
         }
       }),
   )
@@ -2257,11 +2278,10 @@ if (!allowMultipleInstances) {
       if (deepLinkArg && handleDesktopDeepLink(deepLinkArg)) {
         return;
       }
-      const existingWindow = getStudioWindow();
-      if (!existingWindow) {
-        return;
-      }
-      focusMainWindow(existingWindow);
+      // A fresh macOS launch (open -n) reaches the running app here even
+      // when the user has closed its last window.
+      if (desktopQuitApproved || !app.isReady()) return;
+      focusMainWindow(getStudioWindow(), process.platform === "darwin" ? createMainWindow : undefined);
     });
   }
 }
@@ -2283,7 +2303,7 @@ app.on("window-all-closed", () => {
 });
 
 app.on("activate", () => {
-  if (!getStudioWindow()) {
+  if (!desktopQuitApproved && !getStudioWindow()) {
     createMainWindow();
   }
 });
@@ -2296,7 +2316,38 @@ function broadcastPersonalBrowserStatus(status: PersonalBrowserStatus) {
   }
 }
 
+function watchForMacReopen() {
+  if (
+    process.platform !== "darwin" ||
+    !app.isPackaged ||
+    allowMultipleInstances ||
+    desktopUserDataDir ||
+    app.commandLine.hasSwitch("user-data-dir") ||
+    smokeParentWatchdogConfig ||
+    getStartUrl() !== DEFAULT_PROD_URL
+  ) {
+    return;
+  }
+
+  // A normal open during native shutdown targets this process, even after
+  // Electron stops delivering activate. Only the default profile can be
+  // reopened without replaying arguments or an updater handoff.
+  const onQuit = () => {
+    if (!desktopQuitApproved || pendingDesktopUpdateInstall) return;
+    const helper = path.join(process.resourcesPath, "..", "Helpers", "instafy-reopen");
+    app.hide();
+    spawn(helper, [], { detached: true, stdio: "ignore" })
+      .on("error", (error) => desktopLog("warn", "[instafy-desktop] reopen helper unavailable", {
+        message: error.message,
+      }))
+      .unref();
+  };
+  app.once("will-quit", onQuit);
+  powerMonitor.once("shutdown", () => app.removeListener("will-quit", onQuit));
+}
+
 app.whenReady().then(() => {
+  watchForMacReopen();
   personalBrowserHost = new PersonalBrowserHost({
     enabled: isPersonalBrowserFeatureEnabled(process.env.INSTAFY_DESKTOP_PERSONAL_BROWSER),
     onReleaseExpiry: expirePersonalBrowserRelease,
@@ -2342,6 +2393,14 @@ app.whenReady().then(() => {
   ipcMain.handle("instafy:consumePendingAuthCallback", async (event) => {
     assertAllowedCaller(event);
     return heldDesktopAuthCallback.take();
+  });
+
+  ipcMain.handle("instafy:studioLinkReady", (event, ready: unknown) => {
+    assertAllowedCaller(event);
+    const state = studioRendererGenerations.get(event.sender.id);
+    if (state?.acceptsIpc && event.senderFrame === event.sender.mainFrame) {
+      state.listensForStudioLinks = ready === true;
+    }
   });
 
   // The sanctioned way out to a browser. Restricted to http/https so a
@@ -2863,30 +2922,18 @@ app.whenReady().then(() => {
     });
   });
 
-  ipcMain.handle(
-    "instafy:notify",
-    async (event, payload: DesktopNotificationPayload) => {
-      assertAllowedCaller(event);
-      const target = resolveDesktopNotificationClickTargetUrl(payload, getStartUrl());
-      const session = await resolveVisibleSupabaseSession(event);
-      if (!target || !session?.userId || session.userId !== payload?.accountId ||
-        typeof payload.eventId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(payload.eventId)) return false;
-      if (getStudioWindows().some((window) => window.isFocused())) return false;
-      const notification = new Notification({ title: "Instafy", body: resolveDesktopNotificationBody(payload.body) });
-      notification.on("click", () => {
-        void (async () => {
-          const window = getStudioWindow();
-          if (window) {
-            const visible = await window.webContents.executeJavaScript(READ_VISIBLE_SUPABASE_SESSION_SCRIPT);
-            if (visible?.userId && visible.userId !== payload.accountId) return;
-          }
-          openUrlInMainWindow(target);
-        })().catch(() => {});
-      });
-      notification.show();
-      return true;
-    }
-  );
+  const presentNotification = createDesktopNotificationPresenter({
+    native: Notification,
+    getWindows: getStudioWindows,
+    getStartUrl,
+    focus: focusMainWindow,
+    openLegacyTarget: openUrlInMainWindow,
+    visibleSessionScript: READ_VISIBLE_SUPABASE_SESSION_SCRIPT,
+  });
+  ipcMain.handle("instafy:notify", (event, payload: DesktopNotificationPayload) => {
+    assertAllowedCaller(event);
+    return presentNotification(event, payload);
+  });
 
   ipcMain.handle("instafy:codexAuthJsonStatus", async (event) => {
     assertAllowedCaller(event);
@@ -3029,6 +3076,9 @@ app.whenReady().then(() => {
   ipcMain.handle("instafy:desktopRuntimeStatus", async (event) => {
     assertAllowedCaller(event);
     if (!desktopRuntime) {
+      if (desktopRuntimeStoppedByItself) {
+        return { running: false, ...desktopRuntimeStoppedByItself, stoppedReason: "exited" };
+      }
       return desktopRuntimeStoppedForDeletedSpace
         ? {
             running: false,
@@ -3627,6 +3677,9 @@ app.whenReady().then(() => {
     await serializeDesktopRuntimeMutation(async () => {
       const runtime = desktopRuntime;
       pausedPersonalBrowserRuntime = null;
+      // The person wants nothing running here, also when the runtime had
+      // already exited by itself: that exit starts nothing again.
+      desktopRuntimeStoppedByItself = null;
       if (!runtime) {
         return;
       }

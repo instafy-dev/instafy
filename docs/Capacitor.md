@@ -30,6 +30,48 @@ the Capawesome plugin is used only for device identity, download, staging, rollb
 and reload. After changing OTA plugin dependencies or config, rerun `pnpm -C packages/frontend cap:sync`
 so the native projects pick up plugin changes.
 
+### Checking for an app update
+
+Open the update row in the profile menu. **Installed app** shows the native version and build
+when the device provides them. **Show details** lists the web build, channel, bundle and last
+recorded check. A check from before the running web build remains in those details for diagnosis.
+Use **Check now** for a fresh result.
+
+On iOS and Android, **Git** shows the full web build commit when available.
+**Startup bundle** and **Startup rollback** show what the native updater reported
+the first time the app acknowledged this launch. **Built-in** means it loaded the
+bundle shipped with the app. **Unavailable** means there was no usable reading.
+Checking again leaves those two rows unchanged. They are kept in memory for
+this launch and are not added to bug reports.
+
+**Up to date** means the controller confirmed the current bundle or the offered bundle is
+already running. **Update unavailable** explains a compatibility or rollout decision. A failed
+check can be retried. **Restart to update** appears once a new bundle is staged.
+
+## Foreground navigation on iOS
+
+The iOS shell can keep the screen on for [active navigation in a site preview](Previews.md#location).
+Only the bundled Studio main frame can request or release the hold. Studio sends the native handler
+only `hold` or `release`. It renews a hold every 20 seconds while needed. If the web process stops
+responding, the native timeout releases the hold after 60 seconds. Inactive apps release immediately.
+This feature requires a native build that includes the handler. It does not enable background location.
+
+To check the idle timer in the simulator, leave `INSTAFY_UI_TEST_SESSION` unset. That flag keeps
+the screen awake for the entire test. Start a navigation watch with simulated movement and check
+`UIApplication.shared.isIdleTimerDisabled` before and after the first position, while switching
+to chat, on returning, in the background and after stopping.
+
+## Foreground location on Android
+
+When a visible preview requests location through Studio, the Android WebView requests
+coarse and fine location together. On Android 12 and later, you can
+[choose approximate location](https://developer.android.com/develop/sensors-and-location/location/permissions/runtime).
+Studio skips group updates when the reported accuracy exceeds 100 metres. Granting location
+access never starts group sharing automatically. Choose **Share location** separately.
+
+The app declares foreground location only. Rebuild and install the native Android app to
+pick up the manifest change. An over-the-air web update cannot change Android permissions.
+
 ## Iteration
 
 ```bash
@@ -177,8 +219,12 @@ and Google) and the attempt events listed in `packages/runtime-controller/src/te
 
 ## Push notifications (iOS)
 
-The native iOS build defers the system notification prompt until you opt in (Studio top bar) or
-after a few chat messages (toast nudge).
+Turn on **Notifications on this device** in Settings → Notifications. Granting OS permission
+starts registration. The iOS app delegate forwards the device token or error to Capacitor.
+Studio waits up to 20 seconds for the callback and controller acknowledgement. A failed
+registration leaves the switch off so you can retry. The native build selects the APNs
+environment. Debug uses sandbox and Release uses production, including when both use a
+production web bundle. Existing iOS builds without the delegate callbacks need a native update.
 
 To send native push notifications from the runtime controller, configure APNs on the controller:
 
@@ -189,8 +235,9 @@ To send native push notifications from the runtime controller, configure APNs on
 See `.env.apns.example` (or `.env.supabase.example`) for the full list.
 
 Notes:
-- Real APNs delivery requires a physical device + provisioning with Push Notifications enabled.
-- You can still test delivery on the iOS simulator via `xcrun simctl push`.
+- Use a provisioned physical device with Push Notifications enabled to verify real APNs delivery.
+- `xcrun simctl push` injects the payload locally. This exercises the iOS lock screen and
+  app routing while bypassing Apple’s token issuance and network delivery.
 - Android push token registration is disabled until an FCM transport is available;
   the Android in-app notification center still works.
 - See [Notifications](Notifications.md) for the durable outbox, account-scoped
@@ -233,12 +280,16 @@ cannot verify the phone's motion sensors.
 
 Studio's compact layouts keep Back and Forward together in the header, including
 Home, account settings and search results. Touch conversations put that pair in the header's
-More menu and use an icon-only **Back to chats** destination in the existing composer row.
-This destination opens the current space's full chat list without sending or clearing the draft.
+More menu. The **Switch chats** icon in the composer and the conversation title
+open the same sheet without sending or clearing the draft. The **Recent chats**
+heading opens the current space's full history. Home, team, space and Search
+stay above the bottom safe area while chats scroll. Check that dragging the
+handle up shows more chats when available, dragging down closes the sheet, and
+neither gesture opens a chat. The native app uses one login.
 Unavailable history directions are dimmed and
 disabled; the pair is hidden when neither direction nor a saved search is available.
 Both use the same React Router history as the browser and Electron renderer.
-Direct conversation entries reach Chats through that same fixed composer destination.
+Direct conversation entries use the same picker.
 Choosing a new destination after Back clears the forward branch, as in browser history.
 Do not confuse these controls with navigation
 inside the separate Shared/Personal browser. No native WKWebView swipe-navigation setting is
@@ -250,6 +301,10 @@ must separately verify keyboard dismissal, drill-in dismissal and underlying rou
 Only Home, Chats history and Spaces overviews have a bottom destination bar; conversations,
 job threads, editors and settings details do not, even with the keyboard closed. The touch
 composer's Chats control remains in its writing row with the keyboard open; no second row is added.
+In a compact touch chat, scrolling toward earlier messages hides the empty composer.
+Scroll toward newer messages or return to the bottom to bring it back. A draft, focused
+editor or view selector keeps it visible. The jump to new messages stays above the
+home indicator and the last reply stays clear of the returning composer.
 When the software keyboard leaves a touch conversation less than 240px of visible height,
 the org/space header yields so the conversation header and composer do not overlap. It returns
 when the keyboard closes or the viewport has enough room again.
@@ -285,7 +340,8 @@ Touch fields retain 16px text in portrait and landscape. Verify errors, password
 keyboard dismissal on the native candidate as well as the simulated viewport fixture.
 
 The compact navigation drawer opens from the fixed sidebar button at the far left of the header;
-the current tab's icon and title are separate from that control. An overview's bar
+its labeled tools and account controls scroll with the list in short landscape windows.
+The conversation title opens the chat sheet separately. An overview's bar
 yields to a resized software keyboard.
 The viewport observer leaves the native keyboard's resize and accessory settings unchanged.
 Hardware-keyboard focus alone keeps the overview bar visible; pinch zoom is not classified as a keyboard.
@@ -450,6 +506,14 @@ pnpm test:e2e
 pnpm test:e2e:smoke
 pnpm test:e2e:headed
 ```
+
+### Update checks during device testing
+
+The camera smoke test's `disableNativeOta` query flag applies only to the current document.
+On an ordinary native launch, Studio removes the legacy `instafy.nativeOtaDisabled` preference.
+The iOS UI-test override and Android debug policy still apply to automatic and manual checks.
+The first normal launch of a new native build can therefore repair a previous installation that
+stopped polling. An installation that no longer checks cannot fetch its own repair over the air.
 
 ## OTA packaging boundary
 

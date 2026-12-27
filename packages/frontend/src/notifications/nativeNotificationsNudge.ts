@@ -45,10 +45,9 @@ export function recordGenuineAssistantResponseAndMaybeOfferNativeNotifications()
   const next = Number.isFinite(current) ? current + 1 : 1;
   window.localStorage.setItem(notificationStorageKey(NATIVE_ASSISTANT_RESPONSE_COUNT_KEY), String(Math.min(next, 50)));
 
-  if (next < 3) {
-    return false;
-  }
+  return next >= 3;
+}
 
-  window.localStorage.setItem(notificationStorageKey(NATIVE_NUDGE_SEEN_KEY), "1");
-  return true;
+export function markNativeNotificationsNudgeSeen() {
+  if (canUseLocalStorage()) window.localStorage.setItem(notificationStorageKey(NATIVE_NUDGE_SEEN_KEY), "1");
 }

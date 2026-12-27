@@ -11,22 +11,25 @@ import { installNotificationActionListeners } from "../notificationActions";
 // import synchronously; vitest 4's mocker adds a hop past them. One macrotask
 // drains the whole chain however many hops it grows.
 async function flush() { await new Promise((resolve) => setTimeout(resolve, 0)); }
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => { vi.clearAllMocks(); mocks.push.clear(); mocks.local.clear(); });
 describe("native notification action routing", () => {
   it("routes push and local actions including a cold-start callback", async () => {
     const stop = installNotificationActionListeners(); await flush();
     const payload = { eventId: "event", accountId: "account", url: "/studio" };
-    mocks.push.get("pushNotificationActionPerformed")?.({ notification: { data: payload } });
-    mocks.local.get("localNotificationActionPerformed")?.({ notification: { extra: payload } });
+    mocks.push.get("pushNotificationActionPerformed")?.({ actionId: "tap", notification: { data: payload } });
+    mocks.local.get("localNotificationActionPerformed")?.({ actionId: "tap", notification: { extra: payload } });
     expect(mocks.route).toHaveBeenNthCalledWith(1, payload);
     expect(mocks.route).toHaveBeenNthCalledWith(2, payload);
+    mocks.push.get("pushNotificationActionPerformed")?.({ actionId: "dismiss", notification: { data: payload } });
+    mocks.local.get("localNotificationActionPerformed")?.({ actionId: "dismiss", notification: { extra: payload } });
     stop();
-    mocks.push.get("pushNotificationActionPerformed")?.({ notification: { data: payload } });
+    mocks.push.get("pushNotificationActionPerformed")?.({ actionId: "tap", notification: { data: payload } });
     expect(mocks.route).toHaveBeenCalledTimes(2);
     expect(mocks.remove).toHaveBeenCalledTimes(3);
   });
-  it("removes listeners even if unmounted before plugin imports resolve", async () => {
+  it("never consumes a cold tap on a mount discarded before the plugin loads", async () => {
     const stop = installNotificationActionListeners(); stop(); await flush();
-    expect(mocks.remove).toHaveBeenCalledTimes(3);
+    expect(mocks.push.size).toBe(0);
+    expect(mocks.local.size).toBe(0);
   });
 });

@@ -76,7 +76,9 @@ describe("ComposerActionMenu", () => {
       stashDisabled?: boolean;
       onExpandDraft?: () => void;
       onUploadImage?: () => void;
+      onAddSpaceFile?: () => void;
       onScanPhotos?: () => void;
+      onMeasureSpace?: () => void;
       uploadImageDisabled?: boolean;
       uploadImageUnavailableReason?: string | null;
       onInsertSuggestion?: () => void;
@@ -173,6 +175,23 @@ describe("ComposerActionMenu", () => {
     }
   });
 
+  it("offers a space file separately from chat attachments only with write access", async () => {
+    const onUploadImage = vi.fn();
+    const onAddSpaceFile = vi.fn();
+    const button = () => container.querySelector<HTMLButtonElement>('[data-testid="composer-action-menu-add-space-file"]');
+    await renderMenu(true, true, { onUploadImage });
+    expect(button()).toBeNull();
+    await renderMenu(true, true, { onUploadImage, onAddSpaceFile, uploadImageDisabled: true });
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="mock-dialog-trigger-open"]')!.click());
+    expect(button()?.textContent).toBe("Add file to space");
+    await act(async () => button()!.click());
+    expect(onAddSpaceFile).toHaveBeenCalledOnce();
+    expect(onUploadImage).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="mock-dialog-trigger"]')?.getAttribute("data-open")).toBe("false");
+    await renderMenu(true, true, { onAddSpaceFile, mutationDisabled: true });
+    expect(button()).toBeNull();
+  });
+
   it("offers local scanning separately from attachments only when workspace writes are available", async () => {
     const onScanPhotos = vi.fn();
     const button = () => container.querySelector<HTMLButtonElement>('[data-testid="composer-action-menu-scan-photos"]');
@@ -182,6 +201,18 @@ describe("ComposerActionMenu", () => {
     await act(async () => button()!.click());
     expect(onScanPhotos).toHaveBeenCalledOnce();
     await renderMenu(true, true, { onScanPhotos, mutationDisabled: true });
+    expect(button()).toBeNull();
+  });
+
+  it("opens the measurement dialog only on request in a writable chat", async () => {
+    const onMeasureSpace = vi.fn();
+    const button = () => container.querySelector<HTMLButtonElement>('[data-testid="composer-action-menu-measure-space"]');
+    await renderMenu(true, true, { onMeasureSpace });
+    expect(onMeasureSpace).not.toHaveBeenCalled();
+    expect(button()?.textContent).toContain("Measure a space");
+    await act(async () => button()!.click());
+    expect(onMeasureSpace).toHaveBeenCalledOnce();
+    await renderMenu(true, true, { onMeasureSpace, mutationDisabled: true });
     expect(button()).toBeNull();
   });
 
@@ -404,7 +435,7 @@ describe("ComposerActionMenu", () => {
     expect(
       container.querySelector('[data-testid="composer-action-menu-connect-browse"]')?.textContent,
     ).toContain("Browse all tools");
-    expect(container.textContent).not.toContain("Connected");
+    expect(container.textContent).not.toContain("Installed");
     expect(container.textContent).not.toContain("\u2014");
 
     // The published Notion row is live with no Badge and no hover title.
@@ -510,14 +541,14 @@ describe("ComposerActionMenu", () => {
 
     // An installed folder does not make an unpublished pack selectable: the
     // Slack row is absent rather than badged. Notion's pack is published, so
-    // its installed folder reads Connected and the row stays live.
+    // its available skill reads Installed and the row stays live.
     const notion = container.querySelector<HTMLButtonElement>('[data-testid="composer-action-menu-connect-notion"]')!;
-    expect(notion.textContent).toContain("Connected");
+    expect(notion.textContent).toContain("Installed");
     expect(notion.disabled).toBe(false);
     expect(container.querySelector('[data-testid="composer-action-menu-connect-slack"]')).toBeNull();
     expect(container.textContent).not.toContain("Soon");
     expect(container.querySelector('[data-testid="composer-action-menu-connect-github"]')?.textContent).not.toContain(
-      "Connected",
+      "Installed",
     );
     expect(onSelectConnector).not.toHaveBeenCalled();
     expect(menuState.dataset.open).toBe("true");

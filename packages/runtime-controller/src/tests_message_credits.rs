@@ -180,7 +180,9 @@ async fn set_job_metadata(pool: &PgPool, job_id: Uuid, metadata: JsonValue) -> a
 /// Sends another message into the fixture's chat, as its person, in the
 /// state the managed lane leaves at dispatch (the fixture's own steps): its
 /// reserve burned and the job marked as on Instafy AI, with `metadata` on
-/// the job, as dispatch stamps it. Returns its job and prompt.
+/// the job, as dispatch stamps it. The turn is one its agent was asked for:
+/// one that nobody asked says only once a day that it can't work. Returns its
+/// job and prompt.
 async fn send_another_message(
     fixture: &ReservedManagedAiPrompt,
     metadata: JsonValue,
@@ -275,7 +277,7 @@ async fn send_another_message(
             "update agent_jobs
                 set payload = jsonb_set(payload, '{metadata}',
                                         (coalesce(payload -> 'metadata', '{}'::jsonb)
-                                            - 'managedAiBillingDeferred')
+                                            - 'managedAiBillingDeferred' - 'groupParticipation')
                                         || '{\"managedAiUsed\": true}'::jsonb || $2::jsonb)
               where id = $1",
             &[&job_id, &PgJson(metadata)],
@@ -305,10 +307,15 @@ async fn queue_a_later_agents_turn(fixture: &ReservedManagedAiPrompt) -> anyhow:
         .execute(
             "insert into agent_jobs (id, project_id, run_id, prompt_id, session_id,
                                      conversation_id, intent, payload, priority)
-             select $2, project_id, $3, prompt_id, session_id, conversation_id, intent, payload,
-                    priority
+             select $2, project_id, $3, prompt_id, session_id, conversation_id, intent,
+                    jsonb_set(payload, '{metadata,agent}', $4), priority
                from agent_jobs where id = $1",
-            &[&fixture.job_id, &job_id, &run_id],
+            &[
+                &fixture.job_id,
+                &job_id,
+                &run_id,
+                &PgJson(json!({ "id": Uuid::new_v4(), "handle": "scout" })),
+            ],
         )
         .await?;
     Ok(job_id)

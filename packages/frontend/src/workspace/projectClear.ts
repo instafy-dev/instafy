@@ -1,6 +1,7 @@
 import { getAppRouter } from "../navigation/appRouterBridge";
 import { getStudioVisitKey } from "../navigation/studioVisit";
-import { useWorkspaceStore } from "../store";
+import { canUseLegacyProjectHint } from "../projects/projectStorage";
+import { getLastProjectStorageKey, useWorkspaceStore } from "../store";
 
 const PROJECT_URL_PARAMS = ["projectId", "conversationId", "conversationControllerId"];
 
@@ -51,7 +52,9 @@ export function clearProjectState(options?: { resetWorkspace?: boolean }) {
   }
   try {
     if (typeof window !== "undefined") {
-      window.localStorage.removeItem("instafy.lastProjectId");
+      const scope = useWorkspaceStore.getState().workspaceScope;
+      if (canUseLegacyProjectHint(scope)) window.localStorage.removeItem("instafy.lastProjectId");
+      window.localStorage.removeItem(getLastProjectStorageKey(scope));
       const runtimeWindow = window as typeof window & {
         __INSTAFY_ACTIVE_PROJECT_ID__?: string | null;
         __INSTAFY_PROJECT_INITIALIZED__?: boolean;

@@ -10,7 +10,7 @@ describe("mobile text-entry zoom guardrail", () => {
   it("keeps mobile text-entry controls at 16px to avoid iOS focus zoom", () => {
     const css = fs.readFileSync(stylesFile, "utf8");
 
-    expect(css).toMatch(/@media\s*\(max-width:\s*639px\)/);
+    expect(css).toMatch(/@media\s*\(max-width:\s*639px\),\s*\(pointer:\s*coarse\)/);
     expect(css).toContain('[contenteditable="true"][role="textbox"]');
     expect(css).toContain('font-size: 16px;');
     expect(css).toContain('line-height: 1.25rem;');

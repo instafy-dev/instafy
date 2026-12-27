@@ -484,15 +484,15 @@ async fn a_repeat_send_prepares_no_statement_on_its_own() -> anyhow::Result<()> 
 }
 
 /// A runtime with one job leased to it, as a turn's runtime calls find it.
-struct LeasedJob {
-    project_id: Uuid,
+pub(crate) struct LeasedJob {
+    pub(crate) project_id: Uuid,
     runtime_id: Uuid,
-    job_id: Uuid,
+    pub(crate) job_id: Uuid,
     generation: Uuid,
 }
 
 impl LeasedJob {
-    async fn seed(pool: &PgPool, label: &str) -> anyhow::Result<Self> {
+    pub(crate) async fn seed(pool: &PgPool, label: &str) -> anyhow::Result<Self> {
         let job = Self {
             project_id: Uuid::new_v4(),
             runtime_id: Uuid::new_v4(),
@@ -552,7 +552,7 @@ impl LeasedJob {
     }
 
     /// The runtime's own token, as runtime-agent holds it, for one scope.
-    fn agent_token(&self, config: &crate::config::AppConfig, scope: &str) -> String {
+    pub(crate) fn agent_token(&self, config: &crate::config::AppConfig, scope: &str) -> String {
         crate::tokens::mint_scoped_token_with_runtime_generation(
             config,
             crate::tokens::ScopedTokenRequest {
@@ -615,9 +615,10 @@ async fn repeat_call(
     let tally = Arc::new(Tally::default());
     let hop = counting_hop(test_database_address().await?, tally.clone()).await?;
     let state = build_test_state(pool_through(hop).await?, config);
-    agent_call(&state, router(), token, path, body.clone()).await?;
+    let router = router();
+    agent_call(&state, router.clone(), token, path, body.clone()).await?;
     tally.reset();
-    agent_call(&state, router(), token, path, body).await?;
+    agent_call(&state, router, token, path, body).await?;
     Ok(tally)
 }
 
@@ -683,8 +684,7 @@ async fn a_repeat_secrets_call_prepares_no_statement_on_its_own() -> anyhow::Res
         "a repeat secrets call prepared {prepared_alone} statement(s) on their own; each waits an \
          extra round trip to the database. Run them with the typed calls (crate::typed_sql)."
     );
-    // The secret tables are created and hardened once per process, not on
-    // every job's request for its secrets.
+    // The migrations make the secret tables, so a request changes no schema.
     assert_eq!(
         tally.schema_queries(),
         0,

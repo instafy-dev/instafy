@@ -37,7 +37,6 @@ import { defaultAgentFace, hatchlingSeed, resolveAiFace, type Hatchling } from "
 import { isReservedBuiltInAgentHandle, normalizeCustomAgentHandle } from "../../../assistants/localBuiltInAssistantCatalog";
 import {
   formatCredentialKind,
-  isChatGptDeviceSignIn,
   resolveCredentialAccountHint,
   resolveCredentialLabel,
 } from "../../../utils/credentialFormatting";
@@ -78,6 +77,7 @@ import { CredentialsConnectionChoices } from "./CredentialsConnectionChoices";
 import { useCredentialsConnectFlow } from "./useCredentialsConnectFlow";
 import { CredentialNameField } from "./CredentialNameField";
 import { AI_SERVICE_UNREACHABLE, describeFailedCredentialTest, isRefusedCredentialTest } from "./proxyError";
+import { useManagedAiAllowanceRefresh } from "../../../conversations/managedAiAllowanceRefresh";
 import { canChooseManagedAi, describeManagedAiUnavailable } from "./managedAiAllowance";
 import { APPLICATION_FRONTEND_FEATURES } from "../../../features/applicationFrontendFeatureComposition";
 import {
@@ -254,7 +254,7 @@ function resolveCredentialProviderId(
 
 const AI_MODE_ERROR_MAX_CHARS = 150;
 const AI_MANAGER_ROW_CLASS_NAME =
-  "rounded-none border-0 px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-900/45";
+  "!rounded-none border-0 px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-900/45";
 const AI_MANAGER_ICON_CLASS_NAME =
   "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-600 dark:bg-slate-900 dark:text-slate-300";
 // A page's name inside a sentence, pressed like a link, as on Secrets. It keeps
@@ -297,6 +297,8 @@ function formatAiModeErrorDetail(raw: string | null | undefined): string {
 
 /**
  * Reconnect-in-place re-uploads an auth.json, so it only exists for that kind.
+ * It is in place when the upload is of the sign-in's own ChatGPT account: the
+ * controller then gives it that sign-in's default, agents and backups.
  */
 function canReconnectCredentialInPlace(
   credential: { kind?: string | null } | null | undefined,
@@ -307,8 +309,9 @@ function canReconnectCredentialInPlace(
 /**
  * Everything else is an API key, which cannot be re-uploaded — it is replaced:
  * a new key is entered, verified, promoted if the old one was the default, and
- * only then is the old one retired. The copy on the row derives from the same
- * two predicates as the buttons, so they cannot drift apart again.
+ * only then is the old one retired, which hands the new one its agents and
+ * their backups. The copy on the row derives from the same two predicates as
+ * the buttons, so they cannot drift apart again.
  */
 /** The API-key step a replacement for this credential should open on. */
 function connectStepForCredential(
@@ -321,11 +324,13 @@ function connectStepForCredential(
 }
 
 /**
- * A ChatGPT sign-in made with a device code is made again the same way,
- * replacing this one; an uploaded auth.json reconnects in place.
+ * Any live ChatGPT or Codex login is made again with a device code, which
+ * replaces it in place. That is the lasting repair of an imported or uploaded
+ * auth.json: it shares its login with Codex on the computer it came from, and
+ * the device sign-in is Instafy's own. Reconnect stays beside it.
  */
 function canSignInAgainWithDevice(credential: ControllerCredentialListItem): boolean {
-  return !credential.revokedAt && isChatGptDeviceSignIn(credential);
+  return !credential.revokedAt && credential.kind === "codex_auth_json";
 }
 
 function canReplaceCredential(
@@ -333,6 +338,18 @@ function canReplaceCredential(
 ): boolean {
   return Boolean(credential) && !credential?.revokedAt && !canReconnectCredentialInPlace(credential);
 }
+
+/**
+ * Reconnect that could not take the old sign-in's place, so Studio retired the
+ * old one itself: the controller could not read which ChatGPT account one of
+ * them is of, or it is one that does not replace uploads and said nothing.
+ */
+const RECONNECTED_BESIDE =
+  "Credential reconnected. Agents pinned to the old one now use the default. Their backups were cleared.";
+
+/** The same, when the upload is of another ChatGPT account than the old sign-in. */
+const RECONNECTED_TO_ANOTHER_ACCOUNT =
+  "Credential reconnected with a different ChatGPT account. Agents pinned to the old one now use the default. Their backups were cleared.";
 
 /** What to do about a refused connection, in the words of its row's own button. */
 function describeRefusedCredential(credential: ControllerCredentialListItem | null | undefined): string {
@@ -394,6 +411,20 @@ function CredentialTestStatusIcon({ status }: { status: CredentialTestFeedbackSt
 async function readCredentialJsonFile(file: File): Promise<unknown> {
   const contents = await file.text();
   return JSON.parse(contents) as unknown;
+}
+
+function readRequirements(): Promise<CredentialRequirementsResult> {
+  return getCredentialRequirements().catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      success: false as const,
+      requiresUserCredentials: false,
+      proxyBackend: null,
+      hasDefaultCredential: false,
+      managedAi: null,
+      error: message,
+    };
+  });
 }
 
 export type AiSettingsSection = "connections" | "agents";
@@ -513,6 +544,18 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
   const octoListedAiLabel =
     octoAiLabel ?? (octoBackupsLabel && octoPinnedCredential ? resolveCredentialLabel(octoPinnedCredential) : null);
 
+  const requirementsRequest = useRef(0);
+  const refreshRequirements = useCallback(async () => {
+    const request = ++requirementsRequest.current;
+    const result = await readRequirements();
+    if (mounted.current && request === requirementsRequest.current) setCredentialRequirements(result);
+  }, []);
+  useManagedAiAllowanceRefresh(
+    runtimeControllerEnabled && controllerBaseUrl ? user?.id ?? null : null,
+    credentialRequirements,
+    refreshRequirements,
+  );
+
   const loadCredentials = useCallback(
     async (options?: { silent?: boolean }) => {
       if (!runtimeControllerEnabled || !controllerBaseUrl) {
@@ -530,6 +573,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
       if (!options?.silent) {
         setLoading(true);
       }
+      const request = ++requirementsRequest.current;
       const [result, agentsResult, requirementsResult] = await Promise.all([
         listMyCredentials().catch((error: unknown) => {
           const message = error instanceof Error ? error.message : String(error);
@@ -539,17 +583,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
           const message = error instanceof Error ? error.message : String(error);
           return { success: false as const, agents: [], error: message };
         }),
-        getCredentialRequirements().catch((error: unknown) => {
-          const message = error instanceof Error ? error.message : String(error);
-          return {
-            success: false as const,
-            requiresUserCredentials: false,
-            proxyBackend: null,
-            hasDefaultCredential: false,
-            managedAi: null,
-            error: message,
-          };
-        }),
+        readRequirements(),
       ]);
       if (result.success) {
         setCredentials(result.credentials);
@@ -564,7 +598,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
       } else if (!options?.silent) {
         showStatus(agentsResult.error ?? "Unable to load bots.", "error", 4500);
       }
-      setCredentialRequirements(requirementsResult);
+      if (request === requirementsRequest.current) setCredentialRequirements(requirementsResult);
       if (!options?.silent) {
         setLoading(false);
       }
@@ -722,8 +756,11 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         const kind = credential ? formatCredentialKind(credential) : "AI credential";
         const hint = credential ? resolveCredentialAccountHint(credential) : null;
         const detail = [kind, hint].filter(Boolean).join(" · ");
+        // The controller moves its agents to the default, which has no backups.
+        // Without a personal default, that is Instafy AI.
+        const next = credential?.isDefault ? "Instafy AI" : "your default AI";
         const confirmed = window.confirm(
-          `Remove ${label}${detail ? ` (${detail})` : ""}?\n\nAgents stop using it immediately — running work pinned to it will fail.`,
+          `Remove ${label}${detail ? ` (${detail})` : ""}?\n\nAgents that use it switch to ${next} and lose their backups. Work running on it now will fail.`,
         );
         if (!confirmed) {
           return;
@@ -876,23 +913,46 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
           // older name that breaks the rules does not stop the reconnect.
           label: savableCredentialLabel(credential.label) ?? "Browser upload",
           makeDefault: credential.isDefault,
+          // The sign-in this one reconnects. Of the same ChatGPT account, the
+          // controller puts it in that one's place as it saves it: it keeps
+          // the default, the agents and their backups, and retires the old
+          // one itself.
+          replacesCredentialId: credentialId,
         });
         if (!result.success || !result.credentialId) {
           showStatus(result.error ?? "Unable to reconnect credential.", "error", 5000);
+          // A refusal can mean the sign-in is no longer one of the person's,
+          // removed in another tab for one: show the list as it is now.
+          await loadCredentials({ silent: true });
           return;
         }
 
-        const revokeResult = await revokeMyCredential(credentialId);
-        if (!revokeResult.success) {
-          showStatus(
-            revokeResult.error
-              ? `Credential reconnected, but the old one could not be removed: ${revokeResult.error}`
-              : "Credential reconnected, but the old one could not be removed.",
-            "error",
-            6500,
-          );
-        } else {
+        if (result.replaced === true) {
           showStatus("Credential reconnected.", "success", 3000);
+        } else {
+          // Another ChatGPT account, one that could not be read, or a
+          // controller that does not replace uploads and so says nothing:
+          // the new sign-in was saved beside the old one. The old one is
+          // retired here, as before, which moves its agents to the default,
+          // so the toast says so.
+          const revokeResult = await revokeMyCredential(credentialId);
+          if (!revokeResult.success) {
+            showStatus(
+              revokeResult.error
+                ? `Credential reconnected, but the old one could not be removed: ${revokeResult.error}`
+                : "Credential reconnected, but the old one could not be removed.",
+              "error",
+              6500,
+            );
+          } else {
+            showStatus(
+              result.notReplacedReason === "different_account"
+                ? RECONNECTED_TO_ANOTHER_ACCOUNT
+                : RECONNECTED_BESIDE,
+              "warning",
+              6500,
+            );
+          }
         }
         setCredentialTestFeedback((prev) => {
           if (!prev[credentialId]) {
@@ -1150,6 +1210,19 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     : null;
   const personalOpenAi = !agentEngineDraft && agentProviderDraft === "openai" && isPersonalOpenAiCredential(pinnedCredential);
   const inheritedCredential = !agentOwnAi && agentCredentialDraft ? credentialsById.get(agentCredentialDraft) : null;
+  // An agent with no AI of its own runs on Instafy AI while that is the
+  // person's default (agentRunsOnInstafyAi), whatever connection the picker
+  // shows. The editor's header, hint and model all say so from this one flag.
+  const followsInstafyAi = !agentOwnAi && !agentEngineDraft && managedAiSelected;
+  const instafyAiLabel = managedAi?.label?.trim() || "Instafy AI";
+  // The connection the picker then shows is one the agent could use, not one
+  // it follows. The hint stays, since its button is the way to that
+  // connection and to Backups.
+  const followsInstafyAiHint = followsInstafyAi && inheritedCredential
+    ? isPersonalOpenAiCredential(inheritedCredential)
+      ? `Following ${instafyAiLabel}, your default. Use this connection to give this agent its own AI, add backups or choose ${PERSISTENT_MODEL_ID} explicitly for Persistent reasoning.`
+      : `Following ${instafyAiLabel}, your default. Use this connection to give this agent its own AI and add backups.`
+    : null;
   const pinnedModel = agentProfileModal?.mode === "create" || agentModelDirty ? agentModelDraft : editingAgent?.model ?? null;
   const agentReasoningOptions = reasoningOptions(personalOpenAi, pinnedModel);
   const agentReasoning = agentReasoningOptions.find(option => option.id === chosenReasoning)?.id ?? null;
@@ -1504,7 +1577,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
             const credential = credentialId ? credentialsById.get(credentialId) ?? null : null;
             const label = chosenAgentAiEngine
               ? chosenAgentAiEngine.agentAi.label
-              : credential ? resolveCredentialLabel(credential) : null;
+              : credential ? followsInstafyAi ? instafyAiLabel : resolveCredentialLabel(credential) : null;
             return label
               ? `Powered by ${label}.`
               : "Your agent’s public profile and response preferences.";
@@ -1548,7 +1621,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
   const agentDefaultModel = modelCredential && !modelCredential.revokedAt
     ? modelCredential.defaultModel ?? agentModelOptions[0]?.id
     : null;
-  const managedModelLabel = !agentOwnAi && managedAiSelected && !agentEngineDraft
+  const managedModelLabel = followsInstafyAi
     ? managedAi?.modelLabel ?? managedAi?.modelId ?? managedAi?.label
     : null;
 
@@ -1742,11 +1815,11 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
         // A turn engine as the agent's AI takes no connection, model or
         // effort: it runs on the person's own defaults (11.3).
         credentials={chosenAgentAiEngine ? [] : agentCredentialOptions}
-        credentialHint={inheritedCredential
+        credentialHint={followsInstafyAiHint ?? (inheritedCredential
           ? isPersonalOpenAiCredential(inheritedCredential)
             ? `Following your default connection. Pin it to add backups or choose ${PERSISTENT_MODEL_ID} explicitly for Persistent reasoning.`
             : "Following your default connection. Pin it to add backups."
-          : undefined}
+          : undefined)}
         onCredentialChange={handleAgentCredentialChange}
         onConnectCredential={handleConnectCredentialFromModal}
         providerId={agentAiChoice}

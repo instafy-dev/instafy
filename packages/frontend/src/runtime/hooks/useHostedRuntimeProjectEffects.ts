@@ -78,7 +78,7 @@ export function useHostedRuntimeProjectEffects({
     previousRuntimeProjectIdRef.current = normalizedProjectId;
     // Opening a space is not a request for its machine, however it was
     // opened: at startup, from the switcher, a link or a Machines deep link.
-    // The machine waits for intent there (the composer, a send, a Start).
+    // Wait for a send that needs the machine or an explicit Start.
     // This has to be the layout effect: a switch can commit the new space
     // while access still reads ready from the old one, and the auto-start
     // effects run in that same commit.
@@ -174,10 +174,8 @@ export function useHostedRuntimeProjectEffects({
       });
       // While the space's access is looked up, and with it whether this
       // person may start its machines (`runtimeControllerEnabled`), the list
-      // is still to be read. Read as known and empty, it let the start that
-      // writing in the composer meanwhile allowed go out by the name of the
-      // space's own machine as soon as access was known, also when another
-      // one is picked.
+      // is still to be read. Treating it as empty could start the space's
+      // own machine as soon as access is known, even with another picked.
       setRuntimeStatusesResolved(runtimeControllerEnabled && projectAccessResolved);
       return;
     }

@@ -19,7 +19,7 @@ describe("Model version preview", () => {
   const onReady = vi.fn();
   const radius = Math.sqrt(5) / 2;
   const view = {
-    update: vi.fn(), reset: vi.fn(), dispose: vi.fn(), setFramingRadius: vi.fn(), setPartPicker: vi.fn(), selectPart: vi.fn(),
+    update: vi.fn(), redraw: vi.fn(), reset: vi.fn(), dispose: vi.fn(), setFramingRadius: vi.fn(), setPartPicker: vi.fn(), selectPart: vi.fn(),
     captureCamera: () => null,
   };
   beforeEach(() => {

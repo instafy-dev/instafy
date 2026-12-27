@@ -1,5 +1,7 @@
 import {
   createContext,
+  lazy,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -22,6 +24,7 @@ import {
   runFailureRecovery,
   runFailureSentenceForViewer,
   runtimeEntryOfTurn,
+  signInAgainForViewer,
   type RunFailurePresentation,
   type TurnEngineTurnOwner,
 } from "../../../conversations/runFailurePresentation";
@@ -36,8 +39,14 @@ import { useOptionalRuntimeState } from "../../../runtime/RuntimeStateProvider";
 import type { ControllerAgentProfile } from "../../../sdk/instafy";
 import type { ChatMessage } from "../types";
 import { extractAgentIdentityFromMetadata } from "./chatAssistantIdentity";
+import { failedTurnBackup } from "../../../workspace/unsavedWorkSignals";
 import { TurnActivityLine } from "./TurnActivityLine";
 import type { ScheduledRunFailureAutoRetry } from "./useRunFailureAutoRetry";
+
+// Keep the workspace versioning providers out of ordinary chat rows.
+const FailedTurnRecovery = lazy(() => import("./FailedTurnRecovery").then(
+  ({ FailedTurnRecovery }) => ({ default: FailedTurnRecovery }),
+));
 
 export type RunFailureRetryContextValue = {
   /** Message id of the failure whose resend is currently in flight, if any. */
@@ -198,6 +207,19 @@ export function useTurnEngineSpeakerLine(
     return signIns ? replySignInLine(metadata, owner, signIns) : null;
   };
   return useSyncExternalStore(subscribe, readLine, readLine);
+}
+
+/**
+ * Renders a failed turn's card again once the turn engine says its sentence
+ * may read differently: it can name what the engine loads for the turn's own
+ * person, such as which of their logins ran it. `readSentence` is null for
+ * anyone else, who reads no such words, so nothing is loaded for them.
+ */
+function useTurnEngineFailureUpdates(metadata: unknown, readSentence: (() => string) | null): void {
+  const engine = readSentence ? readControllerStampedTurnEngine(metadata)?.presentation ?? null : null;
+  const subscribe = useCallback((onChange: () => void) => engine?.subscribe?.(onChange) ?? (() => {}), [engine]);
+  const read = () => (engine && readSentence ? readSentence() : null);
+  useSyncExternalStore(subscribe, read, read);
 }
 
 /**
@@ -370,6 +392,11 @@ export function RunFailureMessageBody({
   const turnOwner = retryContext?.turnEngineOwnerOf?.(message) ?? null;
   const sender = turnOwner?.isViewer === true;
   const loginIssue = sender && presentation.turnEngine?.loginUnavailable ? presentation.turnEngine : null;
+  // A turn whose sign-in has to be made again names it for its owner once
+  // they have more than one, from the stamp of the sign-in it ran on, so they
+  // renew that one and not another (D51). Nobody else reads the name.
+  const signInAgainStamp =
+    sender && presentation.signInAgain ? readAiSignInStamp(message.metadata)?.signIn ?? null : null;
   // A turn that stopped at its sign-in's plan's limit, while the agent's next
   // turns use another of its owner's sign-ins (docs/Local-Engine-Turns.md
   // 11.20): its owner reads which, by their own names for them, and may send
@@ -377,16 +404,22 @@ export function RunFailureMessageBody({
   const signIns = useViewerSignIns(
     loginIssue ? "all" : nextSignInStamp && sender
       ? viewerSignInsScopeFor([nextSignInStamp.stopped, nextSignInStamp.next], { count: false })
-      : "off",
+      : viewerSignInsScopeFor([signInAgainStamp], { count: true }),
   );
   const nextSignIn = nextSignInForViewer(presentation, { owner: turnOwner, signIns });
   const friendlyText =
     nextSignIn?.sentence ??
+    signInAgainForViewer(presentation, message.metadata, { owner: turnOwner, signIns }) ??
     runFailureSentenceForViewer(presentation, {
       owner: turnOwner,
       managed: readAiAccessMode(message) === "managed",
       runtime: runtimeEntryOfTurn(message, runtimeStatuses),
     });
+  const turnEngine = sender ? presentation.turnEngine : undefined;
+  useTurnEngineFailureUpdates(
+    message.metadata,
+    turnEngine ? () => turnEngine.authorText(runtimeEntryOfTurn(message, runtimeStatuses)) : null,
+  );
   const retryPending = retryContext !== null && retryContext.pendingRetryKey === message.id;
   const otherRetryInFlight =
     retryContext !== null && retryContext.pendingRetryKey !== null && !retryPending;
@@ -405,6 +438,7 @@ export function RunFailureMessageBody({
     () => isRetryWithdrawn?.(message) ?? false,
     [isRetryWithdrawn, message],
   );
+  const backup = sender && !superseded && !retryPending ? failedTurnBackup(message.metadata) : null;
   const needsAi = presentation.kind === "needs_ai";
   // A spent usage window reopens in hours or days, so a resend now would fail
   // the same way, unless the agent's next turns use another sign-in with
@@ -583,6 +617,11 @@ export function RunFailureMessageBody({
       ) : (
         <div className="min-w-0 space-y-1.5">
           <p className="whitespace-pre-wrap break-words text-sm">{friendlyText}</p>
+          {backup ? (
+            <Suspense fallback={null}>
+              <FailedTurnRecovery key={backup.rev} backup={backup} />
+            </Suspense>
+          ) : null}
           {missingInput ? <p className="text-sm">{missingInput.guidance}</p> : null}
           {sender && presentation.usedNoCredits ? (
             <p data-testid="run-failure-no-credits" className="text-xs text-slate-500 dark:text-slate-400">
@@ -648,7 +687,7 @@ export function RunFailureMessageBody({
                 isPending={retryPending}
                 isDisabled={otherRetryInFlight}
               >
-                {handle ? `Retry @${handle}` : "Try again"}
+                {handle ? `Retry @${handle}` : backup ? "Retry request" : "Try again"}
               </Button>
             ) : null}
             {showRetried ? (

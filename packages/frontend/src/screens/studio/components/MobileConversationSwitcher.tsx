@@ -9,12 +9,14 @@ import { useNativeBackButtonAction } from "../../../native/useNativeBackButtonAc
 import { OpenChatList, type OpenChatListOptions } from "./OpenChatList";
 
 export type MobileConversationSwitcherOptions = OpenChatListOptions & {
+  onOpenChatNavigation?: () => void;
   onSwitchSpace?: () => void;
 };
 
-/** Uses the desktop open-chat references; it does not own another tab/history store. */
+/** Studio opens its shared chat sheet. Standalone headers without a
+ * navigation owner can still switch between the supplied tabs. */
 export function MobileConversationSwitcher({
-  title, contextCaption, spaceName, tabs, activeId, onSelect, onBrowseChats, onSwitchSpace,
+  title, contextCaption, spaceName, tabs, activeId, onSelect, onBrowseChats, onSwitchSpace, onOpenChatNavigation,
 }: MobileConversationSwitcherOptions & { title: string; contextCaption: ReactNode; spaceName: string }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -29,20 +31,23 @@ export function MobileConversationSwitcher({
   const visibleTabs = tabs.filter(tab => !normalizedQuery ||
     tab.title.toLocaleLowerCase().includes(normalizedQuery) || tab.spaceName.toLocaleLowerCase().includes(normalizedQuery));
 
+  const trigger = <h1 className="min-w-0 flex-1">
+    <Button variant="ghost" className="!min-h-12 !min-w-12 w-full justify-start gap-2 !ps-0 text-left"
+      onPress={onOpenChatNavigation}
+      aria-label={title ? `Switch chats: ${title}` : "Switch chats"} aria-haspopup="dialog" data-testid="mobile-chat-switcher-trigger">
+      <span className="min-w-0 flex-1">
+        <span className="flex min-w-0 items-center gap-1.5 text-sm font-semibold">
+          <span className="truncate" data-testid="mobile-header-title">{title}</span>
+          <NavArrowDown className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+        </span>
+        {contextCaption}
+      </span>
+    </Button>
+  </h1>;
+  if (onOpenChatNavigation) return trigger;
   return (
     <DialogTrigger isOpen={open} onOpenChange={changeOpen}>
-      <h1 className="min-w-0 flex-1">
-        <Button variant="ghost" className="!min-h-12 !min-w-12 w-full justify-start gap-2 px-1 text-left"
-          aria-label={`Switch chats: ${title}`} aria-haspopup="dialog" data-testid="mobile-chat-switcher-trigger">
-          <span className="min-w-0 flex-1">
-            <span className="flex min-w-0 items-center gap-1.5 text-sm font-semibold">
-              <span className="truncate" data-testid="mobile-header-title">{title}</span>
-              <NavArrowDown className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" aria-hidden="true" />
-            </span>
-            {contextCaption}
-          </span>
-        </Button>
-      </h1>
+      {trigger}
       <StudioDialogPopover placement="bottom start" offset={4} className="w-96 max-w-[calc(100vw-1.5rem)] p-2" data-testid="mobile-chat-switcher">
         <Heading slot="title" className="sr-only">Switch chat</Heading>
         {showSearch ? <div className="mb-2 px-1">

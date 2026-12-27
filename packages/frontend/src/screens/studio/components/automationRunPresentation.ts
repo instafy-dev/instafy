@@ -1,3 +1,4 @@
+import { readRunLastMessage } from "../../../conversations/groupParticipation";
 import type { ControllerAutomation } from "../../../sdk/instafy";
 import type { RunRecord, RunStatus } from "../../../types";
 import { isRecord } from "../../../utils/isRecord";
@@ -120,7 +121,7 @@ export function getAutomationsRefreshDelay(automations: readonly ControllerAutom
 }
 
 export function getAutomationRunPresentation(run: RunRecord) {
-  const message = run.lastMessage?.trim() ?? "";
+  const message = readRunLastMessage(run);
   const characters = Array.from(message);
   return {
     label: RUN_LABELS[run.status],

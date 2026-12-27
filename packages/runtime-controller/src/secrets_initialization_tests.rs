@@ -265,6 +265,49 @@ async fn concurrent_first_requests_initialize_secret_tables_once() -> anyhow::Re
 }
 
 #[tokio::test]
+async fn a_controller_that_found_the_tables_does_not_look_again() -> anyhow::Result<()> {
+    with_fresh_secrets(|f| async move {
+        // The first request makes the tables, and the second one finds them.
+        for request in ["first", "second"] {
+            let (status, body) =
+                call_router(&f.app, Some(&f.owner), "GET", f.path.clone(), None).await?;
+            anyhow::ensure!(status == StatusCode::OK, "{request} list: {status}: {body}");
+        }
+        // With one more look, the third would make this table again.
+        let gone = "drop table project_secrets cascade";
+        f.pool.get().await?.batch_execute(gone).await?;
+        let (status, body) = call_router(&f.app, Some(&f.owner), "GET", f.path, None).await?;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_refused_first_request_leaves_the_tables_to_the_next_one() -> anyhow::Result<()> {
+    with_fresh_secrets(|f| async move {
+        // The tables are made before the handle is refused, and go with it.
+        let refused = json!({
+            "name": "REFUSED_SECRET", "value": "test-only-secret", "agentHandles": ["w".repeat(33)]
+        });
+        let (status, _) = call_router(
+            &f.app,
+            Some(&f.owner),
+            "POST",
+            f.path.clone(),
+            Some(refused),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, body) = call_router(&f.app, Some(&f.owner), "GET", f.path, None).await?;
+        anyhow::ensure!(status == StatusCode::OK, "next list: {status}: {body}");
+        assert_eq!(body, json!([]));
+        assert_private_tables(&f.pool).await
+    })
+    .await
+}
+
+#[tokio::test]
 async fn waiting_initializer_observes_tables_committed_after_its_negative_probe(
 ) -> anyhow::Result<()> {
     with_fresh_secrets(|f| async move {
@@ -320,7 +363,7 @@ async fn explicit_secret_schema_hardening_does_not_deadlock_an_active_writer() -
 {
     with_fresh_secrets(|f| async move {
         super::ensure_secret_tables(&f.pool).await?;
-        // Explicit initialization must still repair legacy access protections.
+        // The migration must still repair legacy access protections.
         f.pool.get().await?.batch_execute(
             "alter table project_secrets disable row level security;
              grant select on project_secrets to anon, authenticated;",
@@ -328,8 +371,12 @@ async fn explicit_secret_schema_hardening_does_not_deadlock_an_active_writer() -
         let mut connection = f.pool.get().await?;
         let writer = connection.transaction().await?;
         writer.query("select id from project_secrets", &[]).await?;
+        let migration = crate::tests_tables_in_migrations::migration_for_search_path(
+            "20261225153204_project_secrets",
+        )?;
+        let migrating = f.pool.get().await?;
         let (initialized, written) = tokio::join!(
-            super::ensure_secret_tables(&f.pool),
+            migrating.batch_execute(&migration),
             async {
                 eventually("initializer waiting for the active secret reader", || async {
                     let blocked: bool = writer.query_one(

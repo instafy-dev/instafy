@@ -3,6 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AgentAvatar } from "../AgentAvatar";
+import { HumanAvatar } from "../HumanAvatar";
 import { SpaceIdentity } from "../SpaceIdentity";
 import { normalizeIdentityImageSrc } from "../../utils/identityImageSrc";
 
@@ -25,7 +26,7 @@ describe("identity image rendering", () => {
   it("encodes URL metacharacters without changing existing escapes or query separators", () => {
     expect(normalizeIdentityImageSrc('https://images.example/a%2Fb x.png?q="<tag>"&token=a%2Bb'))
       .toBe("https://images.example/a%2Fb%20x.png?q=%22%3Ctag%3E%22&token=a%2Bb");
-    for (const src of ["/assets/octo.svg", "blob:https://app.example/preview", "data:image/png;base64,cGljdHVyZQ=="])
+    for (const src of ["/assets/octo.svg", "http://[::1]:8080/me.png", "blob:https://[::1]/preview", "blob:https://app.example/preview", "data:image/png;base64,cGljdHVyZQ=="])
       expect(normalizeIdentityImageSrc(src)).toBe(src);
   });
   it.each(["javascript:alert(1)", "data:text/html,<script>alert(1)</script>", "https://example.test/\ud800", null])("rejects invalid image source %s", src => {
@@ -35,6 +36,7 @@ describe("identity image rendering", () => {
   // A space falls back to its initial; a bot to its hatchling (reviewer is 3),
   // never an initial (docs/Brand.md, "Octo's hatchlings").
   const avatars = [
+    ["person", (src: string) => <HumanAvatar displayName="Alex Rivera" avatarUrl={src} />, null, "AR"],
     ["bot", (src: string) => <AgentAvatar agent={{ handle: "reviewer", displayName: "<Review>" }} imageSrc={src} />, "3", ""],
     ["space", (src: string) => <SpaceIdentity name="<Review>" avatarUrl={src} />, null, "<"],
   ] as const;

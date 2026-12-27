@@ -112,7 +112,7 @@ export const STARTER_HTML = `<!doctype html>
   input { flex: 1 1 180px; min-height: 44px; padding: 0 14px; border: 1px solid var(--edge); border-radius: 16px; background: var(--card); color: inherit; font: inherit; }
   button { min-height: 44px; padding: 0 18px; border: 0; border-radius: 999px; background: var(--accent-fill); color: var(--accent-fg); font: inherit; font-weight: 600; cursor: pointer; }
   button.ghost { background: transparent; color: var(--muted); border: 1px solid var(--edge); min-height: 36px; padding: 0 12px; }
-  #status { color: var(--muted); min-height: 1.5em; }
+  #status { flex-basis: 100%; color: var(--muted); min-height: 1.5em; }
   #pending { display: flex; align-items: center; gap: 8px; color: var(--muted); }
   #pending[hidden] { display: none; }
   .skel { flex: 1; height: 14px; border-radius: 7px; background: linear-gradient(90deg, var(--skel), var(--line), var(--skel)); background-size: 200% 100%; animation: shimmer 1.2s infinite linear; }
@@ -128,12 +128,12 @@ export const STARTER_HTML = `<!doctype html>
 <body>
 <main>
   <h1>Bound site starter</h1>
-  <form id="f">
-    <input id="name" placeholder="Your name" maxlength="40" required>
+  <form id="f" data-instafy-action="hello" method="dialog">
+    <input id="name" name="name" placeholder="Your name" aria-label="Your name" maxlength="40" required>
     <button>Say hello</button>
-    <button type="button" id="octo" hidden>Ask Octo</button>
+    <button id="octo" data-instafy-action="ask_octo" hidden>Ask Octo</button>
+    <output id="status" data-instafy-status></output>
   </form>
-  <p id="status" role="status" aria-live="polite"></p>
   <p id="pending" hidden><span class="skel"></span><button type="button" class="ghost" id="cancel">Cancel</button></p>
   <ul id="records"></ul>
 </main>
@@ -173,32 +173,26 @@ export const STARTER_HTML = `<!doctype html>
     $("cancel").hidden = !mine;
   }
 
-  function send(name) {
-    const text = $("name").value.trim();
-    if (!text) return;
-    const ref = "greetings:" + slug(text);
-    mine = bind.intent(name, { name: text, ref }, { ref, ui: "form" });
-    render();
-  }
-
-  const status = $("status");
-  bind.ready.then((info) => {
-    status.textContent = info.connected ? "Connected to the binder" : "No binder: showing saved results";
-    $("octo").hidden = !info.names.includes("ask_octo");
+  // The form adapter submits only the declared fields. Derive a record
+  // reference from the name for both buttons without a second input.
+  $("f").addEventListener("formdata", ({ formData }) => {
+    const name = formData.get("name").trim();
+    formData.set("name", name);
+    formData.set("ref", "greetings:" + slug(name));
   });
+  const syncAsk = () => { $("octo").hidden = !bind.names.includes("ask_octo"); };
+  bind.ready.then(({ connected }) => {
+    if (!connected) $("status").textContent = "Showing saved results";
+    syncAsk();
+  });
+  bind.on("layout", syncAsk);
   bind.on("records", render);
-  bind.on("ack", (m) => {
-    if (m.status === "rejected" && m.id === mine) { mine = null; status.textContent = "Not sent: " + m.reason; }
+  bind.on("intent", event => { if (event.name !== "cancel") mine = event.id; });
+  bind.on("pending", () => {
+    if (!bind.pending().includes(mine)) mine = null;
     render();
   });
-  bind.on("progress", (m) => { status.textContent = m.progress.message || "Working"; render(); });
-  bind.on("done", (m) => { if (m.id === mine) mine = null; status.textContent = m.summary || "Done"; render(); });
-  bind.on("error", (m) => { if (m.id === mine) mine = null; status.textContent = m.error.code === "cancelled" ? "Cancelled" : "Error: " + m.error.message; render(); });
-  bind.on("command", (m) => console.log("command from the binder", m.command));
   setInterval(render, 30000);
-
-  $("f").addEventListener("submit", (event) => { event.preventDefault(); send("hello"); });
-  $("octo").addEventListener("click", () => send("ask_octo"));
   $("cancel").addEventListener("click", () => { if (mine) bind.cancel(mine); });
 </script>
 </body>

@@ -27,6 +27,7 @@ async function mount(page: Page, scanner = true) {
   const deps = await resolveViteReactDependencies(page);
   const main = `
     import "/src/styles/tailwind.css";
+    import "/src/screens/studio/components/ChatComposerSurface.css";
     import ReactNS from "${deps.react}";
     import ReactDomClientNS from "${deps.reactDomClient}";
     import ARWorkspace from "/src/ar/ARWorkspace.tsx";
@@ -131,6 +132,59 @@ test("annotates a local model and reopens the saved GLB with the same dimensions
   expect((await download).suggestedFilename()).toBe("model.glb");
   expect(scannerRequests).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("fits a picked model above the phone keyboard and restores the tools without losing the pick", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await mount(page, false);
+  await page.getByLabel("3D model file").setInputFiles({ name: "chair.glb", mimeType: "model/gltf-binary", buffer: model() });
+  await page.getByRole("button", { name: "Save copy" }).click();
+  await page.getByRole("button", { name: "Use saved copy in chat" }).click();
+  const part = page.getByLabel("Model part");
+  await part.selectOption({ index: 1 });
+  const selected = await part.inputValue();
+  expect(selected).not.toBe("");
+  // Recreate the embedded file pane and composer with their measured insets.
+  await page.evaluate(() => {
+    const root = document.getElementById("root")!;
+    root.style.height = "100%";
+    document.body.className = "studio-context-workspace relative";
+    document.body.dataset.typingCompact = "true";
+    document.body.innerHTML = `
+      <header>Navigation</header>
+      <section data-model-pane style="height:306px;padding-bottom:174px">
+        <div data-testid="files-viewer-header">History</div>
+      </section>
+      <div class="chat-composer-reading-area absolute inset-x-0 bottom-0">
+        <form class="chat-composer-form"><input aria-label="Message"></form>
+      </div>`;
+    document.querySelector("section")!.append(root);
+  });
+  const input = page.getByLabel("Message");
+  const reset = page.getByRole("button", { name: "Reset view" });
+  await expect(reset).toBeVisible();
+  await input.fill("Make this red");
+  const canvas = page.locator("canvas");
+  await expect(canvas).toHaveCSS("height", "132px");
+  await expect(page.getByRole("banner")).toBeHidden();
+  await expect(reset).toBeHidden();
+  await page.setViewportSize({ width: 700, height: 350 });
+  await page.locator("section").evaluate(panel => { panel.style.height = "158px"; });
+  await expect(canvas).toHaveCSS("height", "158px");
+  const bounds = (await canvas.boundingBox())!;
+  expect(bounds.width).toBeGreaterThan(100);
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual((await input.boundingBox())!.x);
+  await expect(input).toBeFocused();
+  // A background model must not change ordinary chat, even with the keyboard up.
+  await page.locator("section").evaluate(panel => { delete panel.dataset.modelPane; });
+  await expect(page.getByRole("banner")).toBeVisible();
+  await page.evaluate(() => {
+    delete document.body.dataset.typingCompact;
+    document.querySelector("section")!.dataset.modelPane = "true";
+  });
+  await expect(reset).toBeVisible();
+  await expect(part).toHaveValue(selected);
+  await expect(input).toHaveValue("Make this red");
 });
 
 test("keeps local model import available in a build without a photo scanner", async ({ page }) => {

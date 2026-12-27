@@ -15,9 +15,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::agent::before_speaking::NOT_HELD_BACK_SQL;
 use crate::conversations::{
     ensure_conversation_access, load_conversation_record, map_conversation_message_row,
-    message_row_to_payload, ConversationMessagePayload,
+    message_row_to_payload, ConversationMessagePayload, SHOWN_CONTENT_SQL,
 };
 use crate::{
     auth::{authenticate_request, require_user_session},
@@ -152,7 +153,6 @@ fn decode_cursor(raw: &str, key: &str) -> Result<SearchCursor, (StatusCode, Json
 // Unlike a runtime capability, search requires an interactive user, or a granted turn searching
 // as its person (GRANTED_MATCHES), and grants no sandbox-session bypass.
 const AUTHORIZED_MATCHES: &str = r#"
-  from conversation_messages m
   join conversations c on c.id = m.conversation_id and c.project_id = m.project_id
   join projects p on p.id = c.project_id
   left join organizations o on o.id = p.org_id
@@ -170,6 +170,21 @@ const AUTHORIZED_MATCHES: &str = r#"
     and m.role in ('user', 'assistant')
     and lower(m.content) like lower($2) escape '\'
     and ($7::timestamptz is null or (m.created_at, m.id) < ($7, $8::uuid))
+"#;
+
+/// A message is found by what the chat shows for it (`shown.words`), on top of
+/// its text, which has the index: a `/goal` command by what the person typed,
+/// not by what its agent is told. A goal's next step, which nobody sent
+/// (Studio's `isAutomaticGoalStep`), is never found, nor is a line kept out of
+/// the transcript (`activity::is_kept_out_of_transcript`), such as the one an
+/// Undo leaves for the agents.
+const SHOWN_MATCHES: &str = r#"
+    and lower(shown.words) like lower($2) escape '\'
+    and m.metadata #> '{presentation,hidden}' is distinct from 'true'::jsonb
+    and m.metadata #> '{details,presentation,hidden}' is distinct from 'true'::jsonb
+    and (m.role <> 'user'
+      or jsonb_typeof(m.metadata #> '{prompt_metadata,goalContinuation}') is distinct from 'object'
+      or m.metadata #>> '{prompt_metadata,goalContinuation,source}' = 'manual_resume')
 "#;
 
 /// What a grant token's search reads beyond what its person may: only what
@@ -232,10 +247,12 @@ async fn search_messages(
       left(coalesce(p.name, 'Untitled space'), 200) as project_name, left(o.name, 200) as org_name,
       left(coalesce(nullif(btrim(c.metadata ->> 'title'), ''), 'Untitled chat'), 200) as conversation_title,
       m.role, m.created_at,
-      substring(m.content from greatest(1, strpos(lower(m.content), lower($10)) - 90) for $11) as snippet,
-      strpos(lower(m.content), lower($10)) > 91 as leading,
-      char_length(m.content) >= greatest(1, strpos(lower(m.content), lower($10)) - 90) + $11 as trailing
-      {AUTHORIZED_MATCHES} {granted_matches} order by m.created_at desc, m.id desc limit $9"#,
+      substring(shown.words from greatest(1, strpos(lower(shown.words), lower($10)) - 90) for $11) as snippet,
+      strpos(lower(shown.words), lower($10)) > 91 as leading,
+      char_length(shown.words) >= greatest(1, strpos(lower(shown.words), lower($10)) - 90) + $11 as trailing
+      from conversation_messages m
+      cross join lateral (select case m.role when 'user' then {SHOWN_CONTENT_SQL} else m.content end as words) shown
+      {AUTHORIZED_MATCHES} {SHOWN_MATCHES} {granted_matches} order by m.created_at desc, m.id desc limit $9"#,
         granted_matches = if granted.is_some() {
             GRANTED_MATCHES
         } else {
@@ -420,11 +437,11 @@ async fn message_context(
     if lifecycle_is_hidden(conversation.metadata.as_ref(), user_id) {
         return Err(not_found("message not found"));
     }
-    let anchor = transaction.query_opt("select * from conversation_messages where id = $1 and conversation_id = $2 and project_id = $3", &[&params.message_id, &conversation_id, &conversation.project_id]).await.map_err(|_| internal_error("message context unavailable"))?
+    let anchor = transaction.query_opt(&format!("select * from conversation_messages where id = $1 and conversation_id = $2 and project_id = $3 and {NOT_HELD_BACK_SQL}"), &[&params.message_id, &conversation_id, &conversation.project_id]).await.map_err(|_| internal_error("message context unavailable"))?
         .ok_or_else(|| not_found("message not found"))?;
     let created_at: DateTime<Utc> = anchor.get("created_at");
-    let older = transaction.query("select * from conversation_messages where conversation_id = $1 and project_id = $2 and (created_at,id) < ($3,$4) order by created_at desc,id desc limit $5", &[&conversation_id, &conversation.project_id, &created_at, &params.message_id, &(before + 1)]).await.map_err(|_| internal_error("message context unavailable"))?;
-    let newer = transaction.query("select * from conversation_messages where conversation_id = $1 and project_id = $2 and (created_at,id) > ($3,$4) order by created_at asc,id asc limit $5", &[&conversation_id, &conversation.project_id, &created_at, &params.message_id, &(after + 1)]).await.map_err(|_| internal_error("message context unavailable"))?;
+    let older = transaction.query(&format!("select * from conversation_messages where conversation_id = $1 and project_id = $2 and (created_at,id) < ($3,$4) and {NOT_HELD_BACK_SQL} order by created_at desc,id desc limit $5"), &[&conversation_id, &conversation.project_id, &created_at, &params.message_id, &(before + 1)]).await.map_err(|_| internal_error("message context unavailable"))?;
+    let newer = transaction.query(&format!("select * from conversation_messages where conversation_id = $1 and project_id = $2 and (created_at,id) > ($3,$4) and {NOT_HELD_BACK_SQL} order by created_at asc,id asc limit $5"), &[&conversation_id, &conversation.project_id, &created_at, &params.message_id, &(after + 1)]).await.map_err(|_| internal_error("message context unavailable"))?;
     let has_older = older.len() as i64 > before;
     let has_newer = newer.len() as i64 > after;
     let mut messages: Vec<_> = newer

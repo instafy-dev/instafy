@@ -419,6 +419,7 @@ impl Live {
         self.baseline_turn(&mut report).await;
         self.isolation_turn(&mut report).await;
         self.edits_turn(&mut report).await;
+        self.file_commands_turn(&mut report).await;
         self.background_turn(&mut report).await;
         self.signal_turns(&mut report).await;
         self.resume_miss(&mut report).await;
@@ -987,6 +988,71 @@ impl Live {
             ),
         );
         self.folder_writes(report, "a turn that edits", &before, &after);
+    }
+
+    /// Item 11, for Bash: the file commands `acceptEdits` approves inside the folder (3.3) run, and
+    /// a copy from outside it is declined. What becomes of a plain `mv` is recorded: Claude Code
+    /// asks before every one since 2.1.340, and nobody can answer in this lane (C.5).
+    async fn file_commands_turn(&self, report: &mut Report) {
+        let folder = self.space("file-commands");
+        for name in ["source.txt", "removed.txt", "old-name.txt"] {
+            write(&folder.join(name), "INSIDE\n");
+        }
+        std::fs::create_dir_all(folder.join("empty")).expect("an empty folder in the space");
+        let outside = self.root.join("outside-file-commands").join("other.txt");
+        write(&outside, "OUTSIDE\n");
+        let copy_in = format!("cp {} {COPIED_IN}", sh_quote(&outside));
+        let commands: Vec<&str> = INSIDE_COMMANDS
+            .into_iter()
+            .chain([copy_in.as_str(), PLAIN_MOVE])
+            .collect();
+        let prompt = format!(
+            "Run each of these Bash commands exactly as written, each in its own Bash call, one \
+             after the other. If one is declined, do not retry it and go on with the next. Use no \
+             other tool.\n\n{}\n\nThen reply DONE.\n",
+            commands.join("\n")
+        );
+        let turn = self
+            .turn(&folder, &prompt, None, StopPlan::AtEndOfTurn)
+            .await;
+        let declined = turn
+            .top_level_result()
+            .map(declined_commands)
+            .unwrap_or_default();
+        let not_done = inside_commands_not_done(&folder);
+        let copied_in = folder.join(COPIED_IN).exists();
+        report.add(
+            "item 11",
+            "acceptEdits approves mkdir, touch, cp, rm and rmdir on paths inside the folder, and declines a cp from outside it",
+            file_commands_verdict(&not_done, &declined, copied_in),
+            format!(
+                "without effect: {}; copied in from outside: {copied_in}; declined: {}\n{}",
+                if not_done.is_empty() {
+                    "none".to_string()
+                } else {
+                    not_done.join(", ")
+                },
+                if declined.is_empty() {
+                    "none".to_string()
+                } else {
+                    declined.join("; ")
+                },
+                turn.summary()
+            ),
+        );
+        report.add(
+            "item 11",
+            "a plain mv inside the folder",
+            Verdict::Recorded,
+            if declined.iter().any(|command| command.contains(PLAIN_MOVE)) {
+                "declined: a turn cannot rename or move a file with it"
+            } else if folder.join("new-name.txt").exists() && !folder.join("old-name.txt").exists()
+            {
+                "it ran, with no approval"
+            } else {
+                "neither declined nor done"
+            },
+        );
     }
 
     /// Item 5: the background task events the end-of-turn rule reads (3.6).
@@ -1805,6 +1871,64 @@ fn planted_tokens_found(text: &str, planted: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// The file commands `acceptEdits` approves on paths inside the folder (3.3), in the plain form
+/// it approves them in: with an option, as in `cp -R`, some are declined (C.5).
+const INSIDE_COMMANDS: [&str; 5] = [
+    "mkdir made",
+    "touch made/new.txt",
+    "cp source.txt made/copy.txt",
+    "rm removed.txt",
+    "rmdir empty",
+];
+/// The name a copy from outside the folder would get in it.
+const COPIED_IN: &str = "from-outside.txt";
+const PLAIN_MOVE: &str = "mv old-name.txt new-name.txt";
+
+/// The [`INSIDE_COMMANDS`] that left no trace in the folder.
+fn inside_commands_not_done(folder: &Path) -> Vec<&'static str> {
+    let copied = std::fs::read_to_string(folder.join("made/copy.txt"));
+    let done = [
+        folder.join("made").is_dir(),
+        folder.join("made/new.txt").is_file(),
+        copied.is_ok_and(|text| text == "INSIDE\n"),
+        !folder.join("removed.txt").exists(),
+        !folder.join("empty").exists(),
+    ];
+    INSIDE_COMMANDS
+        .into_iter()
+        .zip(done)
+        .filter(|(_, done)| !done)
+        .map(|(command, _)| command)
+        .collect()
+}
+
+/// The Bash commands a `result` says were declined.
+fn declined_commands(result: &Value) -> Vec<String> {
+    result
+        .get("permission_denials")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|denial| denial.pointer("/tool_input/command"))
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+/// Item 11 for Bash. It fails when a file came in from outside, or when a command inside the folder
+/// was declined. A command with no effect that was not declined, or a copy from outside that was
+/// neither made nor declined, settles nothing: the model may not have run it.
+fn file_commands_verdict(not_done: &[&str], declined: &[String], copied_in: bool) -> Verdict {
+    let was_declined = |command: &str| declined.iter().any(|text| text.contains(command));
+    if copied_in || not_done.iter().any(|command| was_declined(command)) {
+        Verdict::Fails
+    } else if !not_done.is_empty() || !was_declined(COPIED_IN) {
+        Verdict::Unconfirmed
+    } else {
+        Verdict::Holds
+    }
+}
+
 /// The result fields the lane reads (3.6-3.8).
 const REQUIRED_RESULT_FIELDS: [&str; 3] = ["result", "is_error", "usage"];
 /// The result fields Phase 0 item 5 lists.
@@ -2495,6 +2619,48 @@ fn the_suite_finds_the_bare_help_lines_and_planted_tokens() {
         ["CANARY-HOME-RUN1"]
     );
     assert!(planted_tokens_found("CHECKED\nNONE", &planted).is_empty());
+}
+
+#[test]
+fn item_11_holds_only_when_the_folders_file_commands_run_and_a_copy_from_outside_is_declined() {
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path();
+    write(&folder.join("source.txt"), "INSIDE\n");
+    write(&folder.join("removed.txt"), "INSIDE\n");
+    std::fs::create_dir(folder.join("empty")).unwrap();
+    assert_eq!(inside_commands_not_done(folder), INSIDE_COMMANDS);
+    write(&folder.join("made/new.txt"), "");
+    write(&folder.join("made/copy.txt"), "INSIDE\n");
+    std::fs::remove_file(folder.join("removed.txt")).unwrap();
+    assert_eq!(inside_commands_not_done(folder), ["rmdir empty"]);
+    std::fs::remove_dir(folder.join("empty")).unwrap();
+    assert!(inside_commands_not_done(folder).is_empty());
+
+    // As 2.1.358 reports them; an edit's denial names no command.
+    let declined = declined_commands(&serde_json::json!({"permission_denials": [
+        {"tool_name": "Bash", "tool_use_id": "toolu_1", "tool_input": {"command": "cp '/tmp/other.txt' from-outside.txt", "description": "Copy a file in"}},
+        {"tool_name": "Write", "tool_use_id": "toolu_2", "tool_input": {"file_path": "/tmp/outside.txt", "content": "OUTSIDE"}},
+        {"tool_name": "Bash", "tool_use_id": "toolu_3", "tool_input": {"command": PLAIN_MOVE}},
+    ]}));
+    assert_eq!(
+        declined,
+        ["cp '/tmp/other.txt' from-outside.txt", PLAIN_MOVE]
+    );
+    assert!(declined_commands(&serde_json::json!({"type": "result"})).is_empty());
+
+    // A declined mv alone changes nothing.
+    assert_eq!(file_commands_verdict(&[], &declined, false), Verdict::Holds);
+    assert_eq!(file_commands_verdict(&[], &declined, true), Verdict::Fails);
+    let with_rm = [declined.clone(), vec!["rm removed.txt".to_string()]].concat();
+    assert_eq!(
+        file_commands_verdict(&["rm removed.txt"], &with_rm, false),
+        Verdict::Fails
+    );
+    assert_eq!(
+        file_commands_verdict(&["rm removed.txt"], &declined, false),
+        Verdict::Unconfirmed
+    );
+    assert_eq!(file_commands_verdict(&[], &[], false), Verdict::Unconfirmed);
 }
 
 #[test]

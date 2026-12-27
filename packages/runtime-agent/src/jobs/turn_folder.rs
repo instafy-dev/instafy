@@ -677,22 +677,28 @@ impl TurnRepo {
         }
     }
 
-    /// `git` in this repository, with its hooks and file monitor off, only the allowlisted
-    /// environment, and stat checks that a clone keeps: a clone's files have new inodes and change
-    /// times, but their sizes and modification times are the space folder's. The person's own
-    /// attributes, and settings for line endings, Git LFS, a partial checkout and a split index, are
-    /// off: the origin's git reads none of them and stores a file's bytes as they are, and with them a
-    /// file nobody changed could read as changed, git would stop where a program of theirs is not to
-    /// be found, or at a new file outside the folders checked out, or the index it wrote would read as
-    /// empty, as it does with `feature.manyFiles` beside `core.splitIndex`.
-    fn git(&self, args: &[&str], index: Option<&Path>) -> tokio::process::Command {
-        let mut command = tokio::process::Command::new("git");
+    /// `git` in this repository, as the runtime runs its own ([`crate::git_env::isolated`]), with
+    /// stat checks that a clone keeps: a clone's files have new inodes and change times, but their
+    /// sizes and modification times are the space folder's. It reads none of the repository's or
+    /// the person's settings that could name a program, so no filter of any name runs, and no
+    /// hook or file monitor. The person's own attributes, and settings for line endings, Git LFS,
+    /// a partial checkout and a split index, are off by name as well: the origin's git reads none
+    /// of them and stores a file's bytes as they are, and with them a file nobody changed could
+    /// read as changed, git would stop where a program of theirs is not to be found, or at a new
+    /// file outside the folders checked out, or the index it wrote would read as empty, as it does
+    /// with `feature.manyFiles` beside `core.splitIndex`.
+    ///
+    /// The repository is opened for this one command and lasts as long as the command does.
+    async fn git(
+        &self,
+        args: &[&str],
+        index: Option<&Path>,
+    ) -> Result<crate::git_env::IsolatedCommand> {
+        let mut command = crate::git_env::isolated_async(&self.git_dir, &self.work_tree)
+            .await?
+            .into_command();
         command
             .args([
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "core.fsmonitor=false",
                 "-c",
                 "core.checkStat=minimal",
                 "-c",
@@ -716,14 +722,7 @@ impl TurnRepo {
                 "-c",
                 "filter.lfs.required=false",
             ])
-            .arg("--git-dir")
-            .arg(&self.git_dir)
-            .arg("--work-tree")
-            .arg(&self.work_tree)
             .args(args)
-            .current_dir(&self.work_tree);
-        crate::model_environment::apply_allowlisted_tokio_environment(&mut command, &[]);
-        command
             .env("GIT_OPTIONAL_LOCKS", "0")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -732,13 +731,50 @@ impl TurnRepo {
         if let Some(index) = index {
             command.env("GIT_INDEX_FILE", index);
         }
+        Ok(command)
+    }
+
+    /// Runs `git <args>` in this repository ([`Self::git`]), with `index` as its index when it is
+    /// given one; its stdout when it succeeds, within [`GIT_TIMEOUT`].
+    async fn output(&self, args: &[&str], index: Option<&Path>, what: &str) -> Result<Vec<u8>> {
+        output_of(
+            async {
+                let mut command = self.git(args, index).await?;
+                Ok(command.output().await?)
+            },
+            what,
+        )
+        .await
+    }
+
+    /// Writes `key = value` into the config of this repository's real git folder: a git that
+    /// reads the repository in isolation would write its own temporary folder
+    /// ([`crate::git_env::pinned`]).
+    async fn set_config(&self, key: &str, value: &str) -> Result<()> {
+        let mut command = tokio::process::Command::from(crate::git_env::pinned());
         command
+            .arg("--git-dir")
+            .arg(&self.git_dir)
+            .arg("--work-tree")
+            .arg(&self.work_tree)
+            .args(["config", key, value])
+            .current_dir(&self.work_tree)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        output_of(async { Ok(command.output().await?) }, "config").await?;
+        Ok(())
     }
 }
 
-/// Runs `command`; its stdout when it succeeds.
-async fn output_of(mut command: tokio::process::Command, what: &str) -> Result<Vec<u8>> {
-    let output = tokio::time::timeout(GIT_TIMEOUT, command.output())
+/// What the git command `run` runs printed when it succeeded, within [`GIT_TIMEOUT`].
+async fn output_of(
+    run: impl std::future::Future<Output = Result<std::process::Output>>,
+    what: &str,
+) -> Result<Vec<u8>> {
+    let output = tokio::time::timeout(GIT_TIMEOUT, run)
         .await
         .map_err(|_| anyhow!("git {what} took too long"))?
         .with_context(|| format!("git {what} did not run"))?;
@@ -929,14 +965,51 @@ impl Nested {
     }
 }
 
-/// The submodules that the index of `repo` lists.
-async fn submodules(repo: &TurnRepo) -> Result<Vec<String>> {
-    let listed = output_of(repo.git(&["ls-files", "-s", "-z"], None), "ls-files").await?;
-    Ok(String::from_utf8_lossy(&listed)
-        .split('\0')
-        .filter_map(|entry| entry.strip_prefix("160000 ")?.split_once('\t'))
-        .map(|(_, path)| path.to_string())
+/// The submodules that the index of `repo` lists, or `index` when it is given one, by the names git
+/// has for them.
+async fn submodules(repo: &TurnRepo, index: Option<&Path>) -> Result<Vec<Vec<u8>>> {
+    let listed = repo
+        .output(&["ls-files", "-s", "-z"], index, "ls-files")
+        .await?;
+    Ok(listed
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| {
+            let entry = entry.strip_prefix(b"160000 ")?;
+            let tab = entry.iter().position(|byte| *byte == b'\t')?;
+            Some(entry[tab + 1..].to_vec())
+        })
         .collect())
+}
+
+/// Takes the submodules out of `index`, a snapshot's own. For each one it lists, a `git add` starts
+/// a git of its own inside that repository, to see whether its files changed, and that git reads the
+/// repository's settings. To leave out a folder by its name is not enough: on a disk that does not
+/// tell letter case apart, the index can have the same folder under another name, one the turn chose.
+/// A save takes nothing of such an entry ([`files_of_raw_diff`]).
+async fn take_submodules_out(repo: &TurnRepo, scratch: &Path, index: &Path) -> Result<()> {
+    let listed = submodules(repo, Some(index)).await?;
+    if listed.is_empty() {
+        return Ok(());
+    }
+    let list = scratch.join("submodules");
+    tokio::fs::write(&list, listed.join(&0))
+        .await
+        .context("the list of submodules could not be written")?;
+    let list = std::fs::File::open(&list)?;
+    output_of(
+        async {
+            let args = ["update-index", "-z", "--force-remove", "--stdin"];
+            let mut command = repo.git(&args, Some(index)).await?;
+            Ok(command.stdin(list).output().await?)
+        },
+        "update-index",
+    )
+    .await?;
+    // Git passes over a name it would not have put there itself, such as one inside a `.git`.
+    if !submodules(repo, Some(index)).await?.is_empty() {
+        bail!("the index lists a submodule that git does not take out");
+    }
+    Ok(())
 }
 
 /// How a turn folder began, which [`TurnFolder::begin`] writes beside it: its repository, its first
@@ -1108,6 +1181,8 @@ impl TurnFolder {
 
     /// Tells the clone's repositories to compare files by size and modification time alone, and
     /// writes their indexes so, as `git status` in the clone would otherwise read every file again.
+    /// The runtime's own status of the clone reads these two settings from the clone's config too,
+    /// as data.
     async fn keep_stat_caches(&self) {
         let own = self.0.path.join(".git");
         let mut git_dirs = vec![self.0.repo.git_dir.clone()];
@@ -1120,17 +1195,13 @@ impl TurnFolder {
                 work_tree: self.0.path.clone(),
             };
             for (key, value) in [("core.checkStat", "minimal"), ("core.trustctime", "false")] {
-                if let Err(error) =
-                    output_of(repo.git(&["config", key, value], None), "config").await
-                {
+                if let Err(error) = repo.set_config(key, value).await {
                     tracing::warn!(?error, "a turn folder's repository kept its stat checks");
                 }
             }
-            let _ = output_of(
-                repo.git(&["update-index", "-q", "--refresh"], None),
-                "update-index",
-            )
-            .await;
+            let _ = repo
+                .output(&["update-index", "-q", "--refresh"], None, "update-index")
+                .await;
         }
     }
 
@@ -1159,7 +1230,12 @@ impl TurnFolder {
         let walked = tokio::task::spawn_blocking(move || walk(&path))
             .await
             .map_err(|error| anyhow!("the walk failed: {error}"))?;
-        let nested = Nested::of(&[&walked], submodules(&self.0.repo).await?);
+        let submodules = submodules(&self.0.repo, None).await?;
+        let submodules = submodules
+            .iter()
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .collect();
+        let nested = Nested::of(&[&walked], submodules);
         let (first_tree, nested) = snapshot(&self.0.repo, nested).await?;
         let record = Record {
             version: 1,
@@ -1640,11 +1716,8 @@ async fn snapshot_tree(repo: &TurnRepo, nested: &Nested) -> Result<String> {
             .await?
             .context("the repository's index could not be copied")?;
     } else {
-        output_of(
-            repo.git(&["read-tree", "--empty"], Some(&index)),
-            "read-tree",
-        )
-        .await?;
+        repo.output(&["read-tree", "--empty"], Some(&index), "read-tree")
+            .await?;
     }
     // Git reads the files of a nested repository once its index holds an entry there. What the index
     // holds at the folder itself gives way to it: a file that was there, or what the turn's own
@@ -1659,8 +1732,9 @@ async fn snapshot_tree(repo: &TurnRepo, nested: &Nested) -> Result<String> {
         for entry in &entries {
             args.extend(["--cacheinfo", entry.as_str()]);
         }
-        output_of(repo.git(&args, Some(&index)), "update-index").await?;
+        repo.output(&args, Some(&index), "update-index").await?;
     }
+    take_submodules_out(repo, scratch.path(), &index).await?;
     // The runtime's own `.instafy/` (its logs, its staging, the controller's pages) is never a
     // turn's to save (`is_reserved_path`), so it is not read at all. Nor is a nested repository of
     // [`Nested::left_out`].
@@ -1692,8 +1766,10 @@ async fn snapshot_tree(repo: &TurnRepo, nested: &Nested) -> Result<String> {
         ".",
     ];
     args.extend(excluded.iter().map(String::as_str));
-    output_of(repo.git(&args, Some(&index)), "add").await?;
-    let tree = output_of(repo.git(&["write-tree"], Some(&index)), "write-tree").await?;
+    repo.output(&args, Some(&index), "add").await?;
+    let tree = repo
+        .output(&["write-tree"], Some(&index), "write-tree")
+        .await?;
     let tree = String::from_utf8(tree)?.trim().to_string();
     if tree.is_empty() || !tree.chars().all(|character| character.is_ascii_hexdigit()) {
         bail!("git write-tree gave no tree id");
@@ -1741,14 +1817,13 @@ async fn changed_files(
     from: &str,
     to: &str,
 ) -> Result<(Vec<CodexFileDescriptor>, Vec<String>)> {
-    let listed = output_of(
-        repo.git(
+    let listed = repo
+        .output(
             &["diff-tree", "-r", "-z", "--no-renames", "--raw", from, to],
             None,
-        ),
-        "diff-tree",
-    )
-    .await?;
+            "diff-tree",
+        )
+        .await?;
     Ok(files_of_raw_diff(&listed))
 }
 
@@ -1845,11 +1920,13 @@ fn changed_file(path: String, kind: FileChangeKind) -> CodexFileDescriptor {
 
 /// Every file and link the tree `tree` of `repo` holds, by path: its mode and its blob's id.
 async fn tree_listing(repo: &TurnRepo, tree: &str) -> Result<BTreeMap<String, (String, String)>> {
-    let listed = output_of(
-        repo.git(&["ls-tree", "-r", "-z", "--full-tree", tree], None),
-        "ls-tree",
-    )
-    .await?;
+    let listed = repo
+        .output(
+            &["ls-tree", "-r", "-z", "--full-tree", tree],
+            None,
+            "ls-tree",
+        )
+        .await?;
     let mut listing = BTreeMap::new();
     for line in listed
         .split(|byte| *byte == 0)
@@ -1934,18 +2011,24 @@ fn oid_if_untouched(space_folder: &Path, path: &str, walk: &Walk) -> Option<Stri
     now.same_as(found).then_some(oid)
 }
 
-/// The bytes of the blob `oid` as the folder held them at `path`: through the repository's
-/// filters (line endings, LFS), which `git add` applied to them, else as stored.
+/// The bytes of the blob `oid` as the folder held them at `path`: with the line endings and the
+/// encoding its attributes ask for, which `git add` took from them, else as stored. No filter
+/// program runs for either.
 async fn working_bytes(repo: &TurnRepo, oid: &str, path: &str) -> Result<Vec<u8>> {
     let path_arg = format!("--path={path}");
-    match output_of(
-        repo.git(&["cat-file", "--filters", &path_arg, oid], None),
-        "cat-file --filters",
-    )
-    .await
+    match repo
+        .output(
+            &["cat-file", "--filters", &path_arg, oid],
+            None,
+            "cat-file --filters",
+        )
+        .await
     {
         Ok(bytes) => Ok(bytes),
-        Err(_) => output_of(repo.git(&["cat-file", "blob", oid], None), "cat-file").await,
+        Err(_) => {
+            repo.output(&["cat-file", "blob", oid], None, "cat-file")
+                .await
+        }
     }
 }
 
@@ -2110,14 +2193,13 @@ async fn merge_three_ways(
             .context("a merge's version could not be written")?;
     }
     let label = format!("@{}", folder_name(agent));
-    let mut command = tokio::process::Command::new("git");
+    // The merge reads three files and no repository: git looks for none above the scratch
+    // folder, and for no settings of the person's own.
+    let mut command = tokio::process::Command::from(crate::git_env::pinned_in(scratch.path()));
     command
         .args(["merge-file", "-p", "-q", "-L", "space", "-L", "found", "-L"])
         .arg(&label)
         .args([&ours_path, &found_path, &theirs_path])
-        .current_dir(scratch.path());
-    crate::model_environment::apply_allowlisted_tokio_environment(&mut command, &[]);
-    command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -2887,7 +2969,7 @@ mod tests {
     use std::process::Command;
 
     fn git_in(folder: &Path, args: &[&str]) -> String {
-        let output = Command::new("git")
+        let output = crate::git_env::git_command()
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
             .args(args)
             .current_dir(folder)
@@ -2948,6 +3030,209 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// The tree plain git writes of the files `folder` holds now, into an index of its own.
+    fn tree_by_plain_git(folder: &Path, scratch: &Path) -> String {
+        use crate::git_env::test_support::{fixture_git, printed};
+        let index = scratch.join("plain-index");
+        let _ = std::fs::remove_file(&index);
+        let git = |args: &[&str]| {
+            printed(
+                fixture_git(folder)
+                    .env("GIT_INDEX_FILE", &index)
+                    .args(["-c", "core.hooksPath=/dev/null"])
+                    .args(["-c", "core.fsmonitor=false"])
+                    .args(args),
+            )
+        };
+        git(&["add", "-A", "--", "."]);
+        git(&["write-tree"])
+    }
+
+    /// A turn folder's own reads run no program its repository's settings name. A clone carries
+    /// the repository's config, which a turn can write: a filter of any name defined there, named
+    /// by the repository's own attributes file, does not run when the folder's stat checks are
+    /// set, when it begins or when its changes are read. The trees are the ones plain git writes
+    /// of the same folder with nothing planted, and the repository is still told to compare files
+    /// by size and time. The snapshot's `git add`, run as before, ran the planted filter.
+    #[tokio::test]
+    async fn a_turn_folders_reads_run_no_program_its_repository_names() {
+        use crate::git_env::test_support::{
+            PLANTED_ATTRIBUTES, Planted, own_repository, rewrite_for_a_second_look, write,
+        };
+        let temp = tempfile::tempdir().expect("temp");
+        let planted = Planted::new(&temp.path().join("planted"));
+        let build = |name: &str| {
+            let folder = temp.path().join(name);
+            own_repository(&folder, &[("a.txt", "alpha\n"), ("src/b.txt", "beta\n")]);
+            folder
+        };
+        let (space, twin) = (build("space"), build("twin"));
+        planted.define_in(&space.join(".git"));
+        write(&space.join(".git/info/attributes"), PLANTED_ATTRIBUTES);
+        tree_by_plain_git(&space, temp.path());
+        assert!(
+            planted.ran().contains(&"clean".to_string()),
+            "run as before, the snapshot runs the planted filter: {:?}",
+            planted.ran()
+        );
+        planted.forget();
+
+        let mut read = Vec::new();
+        for folder in [&space, &twin] {
+            let turn = turn_folder_at(folder);
+            turn.keep_stat_caches().await;
+            for (key, value) in [("core.checkStat", "minimal"), ("core.trustctime", "false")] {
+                assert_eq!(git_in(folder, &["config", "--get", key]).trim(), value);
+            }
+            let started = turn.begin().await.expect("began");
+            assert_eq!(started.first_tree, tree_by_plain_git(&twin, temp.path()));
+
+            rewrite_for_a_second_look(&folder.join("a.txt"), "ALPHA\n");
+            write(&folder.join("made.txt"), "made\n");
+            std::fs::remove_file(folder.join("src/b.txt")).expect("removed");
+            let changes = turn.changes(&started).await.expect("changes");
+            assert!(!changes.unread);
+            let nested = Nested::of(&[&walk(folder)], Vec::new());
+            let (last_tree, _) = snapshot(&turn.0.repo, nested).await.expect("a tree");
+            read.push((last_tree, paths(&changes.files)));
+        }
+        assert_eq!(planted.ran(), Vec::<String>::new());
+        assert_eq!(read[0], read[1]);
+        assert_eq!(read[1].0, tree_by_plain_git(&twin, temp.path()));
+        assert_eq!(
+            read[0].1,
+            [
+                ("a.txt".to_string(), "changed".to_string()),
+                ("made.txt".to_string(), "created".to_string()),
+                ("src/b.txt".to_string(), "deleted".to_string()),
+            ]
+        );
+    }
+
+    /// The fixture of a nested repository bites: with a copy of the folder's index, plain git's add
+    /// looks inside the submodule and runs the filter planted there.
+    fn plain_add_runs_what_is_planted(
+        space: &Path,
+        planted: &crate::git_env::test_support::Planted,
+    ) {
+        use crate::git_env::test_support::{fixture_git, printed};
+        let scratch = tempfile::tempdir().expect("scratch");
+        let index = scratch.path().join("index-as-before");
+        std::fs::copy(space.join(".git/index"), &index).expect("the index");
+        printed(
+            fixture_git(space)
+                .env("GIT_INDEX_FILE", &index)
+                .args(["-c", "core.hooksPath=/dev/null"])
+                .args(["-c", "core.fsmonitor=false"])
+                .args(["add", "-A", "--", "."]),
+        );
+        let ran = planted.ran();
+        assert!(
+            ran.contains(&"clean".to_string()),
+            "plain git's add looks inside the submodule: {ran:?}"
+        );
+        planted.forget();
+    }
+
+    /// A nested repository that the folder's index lists as a submodule is never one `git add`
+    /// looks inside, where it would start a git of its own that reads the nested repository's
+    /// settings: one listed when the turn began is left out of the snapshot, and one the turn's
+    /// own `git add` listed is read as a folder. Neither runs the filter the nested repository's
+    /// settings name.
+    #[tokio::test]
+    async fn a_snapshot_starts_no_git_in_a_submodule() {
+        use crate::git_env::test_support::{
+            PLANTED_ATTRIBUTES, Planted, git, own_repository, rewrite_for_a_second_look, write,
+        };
+        let temp = tempfile::tempdir().expect("temp");
+        let planted = Planted::new(&temp.path().join("planted"));
+        let space = temp.path().join("space");
+        own_repository(&space, &[("a.txt", "alpha\n")]);
+        let nested_repository = |path: &str| {
+            let nested = space.join(path);
+            own_repository(&nested, &[("in.txt", "inner\n")]);
+            planted.define_in(&nested.join(".git"));
+            write(&nested.join(".git/info/attributes"), PLANTED_ATTRIBUTES);
+            git(&space, &["add", "--", path]);
+            rewrite_for_a_second_look(&nested.join("in.txt"), "INNER\n");
+        };
+        nested_repository("vendor/before");
+        git(&space, &["commit", "-q", "-m", "lists a submodule"]);
+        plain_add_runs_what_is_planted(&space, &planted);
+
+        let turn = turn_folder_at(&space);
+        let started = turn.begin().await.expect("began");
+        assert_eq!(started.nested_left_out, ["vendor/before"]);
+        nested_repository("vendor/during");
+        let changes = turn.changes(&started).await.expect("changes");
+        assert!(!changes.unread);
+        assert_eq!(planted.ran(), Vec::<String>::new());
+    }
+
+    /// Nor does a snapshot look inside a submodule that the index names otherwise than the walk of
+    /// the folder does. On a disk that does not tell letter case apart, that is one the turn staged in
+    /// other letters, or one whose git folder it named `.GIT`. On any disk it is one inside the
+    /// folder's own `.git`, which only an index the turn wrote itself can list: git takes no such
+    /// name out, so the snapshot stops, and the turn's changes go with the rest.
+    #[tokio::test]
+    async fn a_snapshot_starts_no_git_in_a_submodule_of_another_name() {
+        use crate::git_env::test_support::{
+            PLANTED_ATTRIBUTES, Planted, git, own_repository, rewrite_for_a_second_look, write,
+        };
+        let temp = tempfile::tempdir().expect("temp");
+        let planted = Planted::new(&temp.path().join("planted"));
+        // The disk finds a file by another letter case.
+        let any_case = temp.path().join("PLANTED").exists();
+        for (what, folder, git_folder, staged, listed, reads) in [
+            ("letters", "kit/lib", ".git", "Kit/lib", "Kit/lib", true),
+            ("capitals", "kit/lib", ".GIT", "kit/lib", "kit/lib", true),
+            ("inside", ".git/lib", ".git", "-git/lib", ".git/lib", false),
+        ] {
+            if reads && !any_case {
+                continue;
+            }
+            let space = temp.path().join(what);
+            own_repository(&space, &[("a.txt", "alpha\n")]);
+            let turn = turn_folder_at(&space);
+            let started = turn.begin().await.expect("began");
+
+            let nested = space.join(folder);
+            own_repository(&nested, &[("in.txt", "inner\n")]);
+            planted.define_in(&nested.join(".git"));
+            write(&nested.join(".git/info/attributes"), PLANTED_ATTRIBUTES);
+            let entry = format!("160000,{},{staged}", git(&nested, &["rev-parse", "HEAD"]));
+            git(&space, &["update-index", "--add", "--cacheinfo", &entry]);
+            rename_in_the_index(&space, staged, listed);
+            rewrite_for_a_second_look(&nested.join("in.txt"), "INNER\n");
+            std::fs::rename(nested.join(".git"), nested.join(git_folder)).expect("renamed");
+            plain_add_runs_what_is_planted(&space, &planted);
+
+            write(&space.join("made.txt"), "made\n");
+            let changes = turn.changes(&started).await.expect("changes");
+            assert_eq!(planted.ran(), Vec::<String>::new(), "{what}");
+            assert_eq!(changes.unread, !reads, "{what}");
+            let made = |path: &str| path == "made.txt";
+            assert!(
+                changes.files.iter().any(|file| made(&file.workspace_path))
+                    || changes.rest.iter().any(|change| made(&change.path)),
+                "{what}"
+            );
+        }
+    }
+
+    /// Writes `listed` over the name `staged`, as long, in the index of `space`.
+    fn rename_in_the_index(space: &Path, staged: &str, listed: &str) {
+        assert_eq!(staged.len(), listed.len());
+        let index = space.join(".git/index");
+        let mut bytes = std::fs::read(&index).expect("the index");
+        let at = bytes
+            .windows(staged.len())
+            .position(|name| name == staged.as_bytes())
+            .expect("the name in the index");
+        bytes[at..at + staged.len()].copy_from_slice(listed.as_bytes());
+        std::fs::write(&index, bytes).expect("the index");
     }
 
     #[test]
@@ -5830,7 +6115,8 @@ mod tests {
     /// origin's: line endings to convert, or to refuse, Git LFS, which never runs, a filter of their
     /// own with no program to run, a checkout of some folders only, and an index split in two, which
     /// git reads as empty beside its settings for many files. The repository's own config has them
-    /// here, which git reads as it reads theirs.
+    /// here, which git reads as it reads theirs, but for `core.autocrlf`: that one is in the
+    /// person's home config, which the runtime's git goes by for line endings.
     #[tokio::test]
     async fn the_persons_git_settings_change_nothing_in_a_save() {
         let turn = tempfile::tempdir().expect("turn");
@@ -5855,9 +6141,11 @@ mod tests {
         let lfs = format!("touch '{}'", lfs_ran.display());
         let checked_out = turn.path().join(".git/info/sparse-checkout");
         std::fs::write(checked_out, "/*\n!/*/\n").expect("the repository's");
+        let home_config = person.path().join(".gitconfig");
+        std::fs::write(home_config, "[core]\n\tautocrlf = true\n").expect("the person's");
+        crate::git_env::test_support::name_home_for(turn.path(), person.path());
         for (setting, value) in [
             ("core.attributesFile", attributes.to_str().expect("a path")),
-            ("core.autocrlf", "true"),
             ("core.eol", "crlf"),
             ("core.safecrlf", "true"),
             ("core.sparseCheckout", "true"),
@@ -6148,7 +6436,7 @@ mod tests {
         }
         let stored = |path: &str| {
             let oid = origin_http_server::workspace_git::blob_oid(content(path).as_bytes());
-            let asked = Command::new("git")
+            let asked = crate::git_env::git_command()
                 .args(["cat-file", "-e", &oid])
                 .current_dir(root)
                 .output()

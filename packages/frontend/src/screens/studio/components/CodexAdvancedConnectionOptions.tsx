@@ -86,8 +86,11 @@ export function CodexAdvancedConnectionOptions({
     <div className="space-y-2">
       {allowAuthJsonImport ? (
         <div className="space-y-2">
+          {/* The import copies one login, which Codex goes on renewing by
+              itself, so either can be signed out when the other renews it. */}
           <Text variant="caption" tone="muted">
             Instafy stores the imported Codex login on this server with your account for hosted runs.
+            Codex keeps using the same login, so if either one stops working, sign in again there.
           </Text>
           {showImportLabel ? importLabel : null}
           {onChooseAuthJson ? (

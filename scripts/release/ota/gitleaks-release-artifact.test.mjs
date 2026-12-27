@@ -102,6 +102,20 @@ test("release config allowlists only publishable Supabase keys and targets the p
   assert.throws(() => releaseArtifactScannerConfig(""), /must not be empty/u);
 });
 
+test("release scanner allows property assignments in minified code, not random values", () => {
+  const config = releaseArtifactScannerConfig("[extend]\nuseDefault = true\n");
+  const source = config.match(
+    /^description = "Property assignments in minified code are not keys"\ntargetRules = \["generic-api-key"\]\nregexes = \['''([^']+)'''\]$/mu,
+  )?.[1];
+  assert.ok(source, "release config must allow them for the generic rule only");
+  const pattern = new RegExp(source, "u");
+  assert.equal(pattern.test("k=y.parent.kind"), true);
+  const random = randomBytes(24).toString("hex");
+  for (const value of [random, `k=${random}`, `k=y.parent.${random}`, "k=y.parent.kind2", "k=parent", "longer=y.parent.kind"]) {
+    assert.equal(pattern.test(value), false, value);
+  }
+});
+
 test("argument parsing and scanner environment are strict", () => {
   assert.deepEqual(parseArguments(["--root", "r", "--config", "c", "--executable", "e"]), {
     root: "r",

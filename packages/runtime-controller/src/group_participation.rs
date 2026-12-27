@@ -96,6 +96,14 @@ const LOAD_PREVIOUS_USER_TURN_SQL: &str = "select message.id,
      ) prior_job on true
      where message.conversation_id = $1
        and message.role = 'user'
+       and (
+         $2::uuid is null
+         or (message.created_at, message.id) < (
+           select recorded.created_at, recorded.id
+           from conversation_messages recorded
+           where recorded.id = $2
+         )
+       )
      order by message.created_at desc, message.id desc
      limit 1";
 
@@ -171,6 +179,12 @@ pub(crate) struct GroupParticipationResolution {
 }
 
 impl GroupParticipationResolution {
+    /// The message is for the people in the chat. At most it asks its
+    /// sender's agents whether to join in.
+    pub(crate) fn is_for_people(&self) -> bool {
+        self.domain != GroupParticipationDomain::Direct
+    }
+
     pub(crate) fn new(
         decision: GroupParticipationDecision,
         domain: GroupParticipationDomain,
@@ -225,14 +239,17 @@ pub(crate) struct ArithmeticCoverage {
 pub(crate) struct GroupParticipationReplyTargets {
     pub(crate) reply_to_octo: bool,
     pub(crate) reply_to_human: bool,
-    pub(crate) reply_to_other_agent: bool,
 }
 
+/// The people in the chat, and the message before the current one. A message
+/// the chat holds already (`recorded_message_id`) is read in its own place:
+/// one that came after it is no question it answers.
 pub(crate) async fn load_group_participation_context(
     transaction: &tokio_postgres::Transaction<'_>,
     conversation: &crate::conversations::ConversationRecord,
     project: &crate::ProjectRecord,
     current_user_id: Option<Uuid>,
+    recorded_message_id: Option<Uuid>,
 ) -> Result<GroupParticipationContext, (StatusCode, Json<ApiError>)> {
     // A public project conversation can already be visible to another project or
     // org member before that person sends their first message, so those authorized
@@ -294,7 +311,10 @@ pub(crate) async fn load_group_participation_context(
         .get(0);
 
     let previous_user_turn = transaction
-        .query_opt(LOAD_PREVIOUS_USER_TURN_SQL, &[&conversation.id])
+        .query_opt(
+            LOAD_PREVIOUS_USER_TURN_SQL,
+            &[&conversation.id, &recorded_message_id],
+        )
         .await
         .map_err(|error| {
             internal_error(format!(
@@ -358,9 +378,14 @@ pub(crate) async fn resolve_group_participation(
     ensure_project_write_access(&transaction, &project, &context, conversation.session_id).await?;
     ensure_conversation_access(&transaction, &conversation, &context).await?;
 
-    let participation_context =
-        load_group_participation_context(&transaction, &conversation, &project, context.user_id)
-            .await?;
+    let participation_context = load_group_participation_context(
+        &transaction,
+        &conversation,
+        &project,
+        context.user_id,
+        None,
+    )
+    .await?;
 
     transaction.commit().await.map_err(|error| {
         internal_error(format!(
@@ -826,9 +851,21 @@ pub(crate) const AGENT_EVALUATION_DECISION: &str = "agent_evaluation";
 pub(crate) const SKILL_MODE_AMBIENT_REASON: &str = "skill_mode_ambient";
 pub(crate) const AUTOMATION_NOTHING_TO_REPORT_REASON: &str = "automation_nothing_to_report";
 pub(crate) const AGENT_DECLINED_REASON: &str = "agent_declined";
-/// Exact bare token an agent emits as its first and only conversational output
-/// to decline a marked evaluation turn.
+/// Why an agent nobody asked stayed out that did not decline: it can't work,
+/// as its chat had been told (crate::agent::before_speaking::fails_out_of_sight).
+pub(crate) const AGENT_FAILED_REASON: &str = "agent_failed";
+/// Exact bare token an agent emits as its whole answer to decline a marked
+/// evaluation turn.
 pub(crate) const DECLINE_SENTINEL: &str = "NO_RESPONSE";
+/// What a quiet automation run says of itself wherever Studio shows its end,
+/// in place of the decline word (docs/Automations.md).
+pub(crate) const NOTHING_TO_REPORT: &str = "Nothing to report.";
+/// What ends the turn of an agent nobody asked that let itself be seen, with a
+/// word, a changed file or a failure it tries again after, and then declined
+/// after all (docs/Group-Conversation-Participation.md).
+pub(crate) const NOTHING_TO_ADD: &str = "Nothing to add.";
+/// `details.kind` of the hidden line that ends either in the conversation.
+pub(crate) const NOTHING_TO_REPORT_KIND: &str = "nothing_to_report";
 
 pub(crate) fn agent_evaluation_marker() -> JsonValue {
     agent_evaluation_marker_with_reason(SKILL_MODE_AMBIENT_REASON)
@@ -842,12 +879,20 @@ fn agent_evaluation_marker_with_reason(reason: &str) -> JsonValue {
     })
 }
 
-pub(crate) fn agent_declined_marker() -> JsonValue {
-    serde_json::json!({
+/// Replaces the evaluation's marker once its agent stayed out, with why
+/// ([`AGENT_DECLINED_REASON`] or [`AGENT_FAILED_REASON`]). It keeps that
+/// marker's reason as `evaluationReason`, so what the turn still does is read
+/// as an automation's or a shared chat's.
+pub(crate) fn agent_stayed_out_marker(reason: &str, evaluation_reason: Option<&str>) -> JsonValue {
+    let mut marker = serde_json::json!({
         "decision": "silent",
-        "reason": AGENT_DECLINED_REASON,
+        "reason": reason,
         "enforcedBy": "runtime-controller",
-    })
+    });
+    if let Some(reason) = evaluation_reason {
+        marker["evaluationReason"] = JsonValue::from(reason);
+    }
+    marker
 }
 
 /// Server-stamped marker for ambient skill-mode turns. Client-supplied
@@ -923,6 +968,33 @@ pub(crate) fn job_payload_marks_agent_declined(job_payload: &JsonValue) -> bool 
         .get("metadata")
         .map(metadata_marks_agent_declined)
         .unwrap_or(false)
+}
+
+/// Why the controller lets a job's agent decide whether to answer: the reason
+/// on its evaluation marker, which a decline keeps ([`agent_stayed_out_marker`]).
+pub(crate) fn job_payload_evaluation_reason(job_payload: &JsonValue) -> Option<&str> {
+    let metadata = job_payload.get("metadata")?;
+    let key = if metadata_marks_agent_evaluation(metadata) {
+        "reason"
+    } else if metadata_marks_agent_declined(metadata) {
+        "evaluationReason"
+    } else {
+        return None;
+    };
+    metadata["groupParticipation"][key].as_str()
+}
+
+/// Whether a job is the run of an automation that notifies only when there is
+/// something to report, declined or not.
+pub(crate) fn job_payload_marks_quiet_automation(job_payload: &JsonValue) -> bool {
+    job_payload_evaluation_reason(job_payload) == Some(AUTOMATION_NOTHING_TO_REPORT_REASON)
+}
+
+/// Whether a reply that has only grown this far can still turn out to be the
+/// decline word, which is never shown, not even while it is being written.
+pub(crate) fn may_become_decline_sentinel(draft: &str) -> bool {
+    let word = draft.trim().trim_matches('`').trim();
+    !word.is_empty() && DECLINE_SENTINEL.starts_with(word)
 }
 
 /// A decline is the bare sentinel token; tolerate whitespace, inline-code
@@ -1032,15 +1104,14 @@ fn classify_group_reply_target(role: &str, metadata: &JsonValue) -> GroupPartici
         .and_then(|agent| agent.get("handle"))
         .and_then(JsonValue::as_str)
         .map(|value| value.trim().trim_start_matches('@').to_ascii_lowercase());
+    // Another agent's words make the message nobody's in particular: the
+    // sender may not have that agent, and one they do have is named in it.
     match agent_handle.as_deref() {
         Some("octo") | None => GroupParticipationReplyTargets {
             reply_to_octo: true,
             ..GroupParticipationReplyTargets::default()
         },
-        Some(_) => GroupParticipationReplyTargets {
-            reply_to_other_agent: true,
-            ..GroupParticipationReplyTargets::default()
-        },
+        Some(_) => GroupParticipationReplyTargets::default(),
     }
 }
 
@@ -1669,10 +1740,7 @@ mod tests {
         );
         assert_eq!(
             classify_group_reply_target("assistant", &json!({ "agent": { "handle": "reviewer" } })),
-            GroupParticipationReplyTargets {
-                reply_to_other_agent: true,
-                ..GroupParticipationReplyTargets::default()
-            }
+            GroupParticipationReplyTargets::default()
         );
         assert_eq!(
             classify_group_reply_target("assistant", &json!({ "messageType": "runtime_alert" })),
@@ -2047,6 +2115,32 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_of_the_decline_word_is_told_from_other_words() {
+        for draft in [
+            "N",
+            "NO",
+            "NO_RES",
+            "NO_RESPONSE",
+            " `NO_",
+            "`NO_RESPONSE`\n",
+        ] {
+            assert!(super::may_become_decline_sentinel(draft), "{draft:?}");
+        }
+        // Blank clears the draft shown so far.
+        for draft in [
+            "",
+            " \n",
+            "`",
+            "No",
+            "NOT yet",
+            "NO_RESPONSES",
+            "Two changed",
+        ] {
+            assert!(!super::may_become_decline_sentinel(draft), "{draft:?}");
+        }
+    }
+
+    #[test]
     fn decline_sentinel_tolerates_whitespace_and_fences() {
         for declined in [
             "NO_RESPONSE",
@@ -2157,10 +2251,34 @@ mod tests {
             &ambient
         ));
 
+        // A decline keeps why the agent was let decide.
+        for (evaluation, quiet_automation) in [(&metadata, true), (&ambient["metadata"], false)] {
+            let evaluating = serde_json::json!({ "metadata": evaluation });
+            let reason = super::job_payload_evaluation_reason(&evaluating);
+            assert_eq!(
+                reason,
+                evaluation["groupParticipation"]["reason"].as_str(),
+                "{evaluation}"
+            );
+            let declined = serde_json::json!({
+                "metadata": { "groupParticipation": super::agent_stayed_out_marker(super::AGENT_DECLINED_REASON, reason) }
+            });
+            assert!(super::job_payload_marks_agent_declined(&declined));
+            assert_eq!(super::job_payload_evaluation_reason(&declined), reason);
+            for payload in [&evaluating, &declined] {
+                assert_eq!(
+                    super::job_payload_marks_quiet_automation(payload),
+                    quiet_automation,
+                    "{payload}"
+                );
+            }
+        }
+        // One recorded before declines kept it says neither.
         let declined = serde_json::json!({
-            "metadata": { "groupParticipation": super::agent_declined_marker() }
+            "metadata": { "groupParticipation": super::agent_stayed_out_marker(super::AGENT_DECLINED_REASON, None) }
         });
         assert!(super::job_payload_marks_agent_declined(&declined));
+        assert!(!super::job_payload_marks_quiet_automation(&declined));
         assert!(!super::job_payload_marks_agent_declined(
             &serde_json::json!({
                 "metadata": {

@@ -47,6 +47,9 @@ function createChildEnv() {
   env.BROWSERSLIST_IGNORE_OLD_DATA = env.BROWSERSLIST_IGNORE_OLD_DATA ?? "1";
   env.BASELINE_BROWSER_MAPPING_IGNORE_OLD_DATA =
     env.BASELINE_BROWSER_MAPPING_IGNORE_OLD_DATA ?? "1";
+  // On a machine with less than 16 GB of memory, such as the iOS release runner, Node stops at
+  // 2 GB by itself. Checking Studio's types and bundling it with its code editor need about that.
+  env.NODE_OPTIONS = env.NODE_OPTIONS ?? "--max-old-space-size=4096";
   delete env.NO_COLOR;
   return env;
 }

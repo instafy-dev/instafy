@@ -1,3 +1,5 @@
+import { getMessageType, isHiddenByPresentation } from "../screens/studio/components/chatMessageMetadata";
+import { extractMultiAgentPlanRole } from "../screens/studio/components/chatMessagePresentation";
 import type { ChatMessage } from "../screens/studio/types";
 
 const LIVE_RESPONSE_CLOCK_SKEW_MS = 1_000;
@@ -7,29 +9,6 @@ export type NotificationNudgeConversationObservation = {
   historyInitialized: boolean;
   observedAssistantResponseKeys: Set<string>;
 };
-
-function normalizeMessageType(value: unknown): string | null {
-  if (typeof value !== "string") {
-    return null;
-  }
-  const normalized = value.trim().toLowerCase();
-  return normalized || null;
-}
-
-function resolveMessageType(message: ChatMessage): string | null {
-  const direct = normalizeMessageType(message.messageType);
-  if (direct) {
-    return direct;
-  }
-  const metadata =
-    message.metadata && typeof message.metadata === "object"
-      ? (message.metadata as Record<string, unknown>)
-      : null;
-  return (
-    normalizeMessageType(metadata?.messageType) ??
-    normalizeMessageType(metadata?.message_type)
-  );
-}
 
 function assistantResponseKey(message: ChatMessage): string {
   const id = message.id.trim();
@@ -44,8 +23,11 @@ export function isGenuineAssistantResponseForNotifications(message: ChatMessage)
   if (message.role !== "assistant" || message.content.trim().length === 0) {
     return false;
   }
-  const messageType = resolveMessageType(message);
-  return messageType === null || messageType === "assistant";
+  if (message.metadata?.kind === "update" || message.metadata?.outcome === "in_progress" || isHiddenByPresentation(message)) {
+    return false;
+  }
+  const messageType = getMessageType(message);
+  return (messageType === null || messageType === "assistant") && extractMultiAgentPlanRole(message) !== "worker";
 }
 
 export function createNotificationNudgeConversationObservation(

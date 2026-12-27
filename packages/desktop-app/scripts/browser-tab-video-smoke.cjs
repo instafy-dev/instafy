@@ -122,22 +122,25 @@ app
     }
     const first = await connect(2),
       second = await connect(1);
-    assert.equal(
-      capture.allowsVideoCapture(sourceWindow.webContents, "media", {
-        securityOrigin: "https://untrusted.example",
-        mediaTypes: [],
-        isMainFrame: true,
-      }),
-      false,
-    );
-    assert.equal(
-      capture.allowsVideoCapture(sourceWindow.webContents, "media", {
+    const canCapture = ({
+      contents = sourceWindow.webContents,
+      permission = "display-capture",
+      ...details
+    } = {}) =>
+      capture.allowsVideoCapture(contents, permission, {
         securityOrigin: "file:///",
         mediaTypes: ["video"],
         isMainFrame: true,
-      }),
-      false,
-    );
+        ...details,
+      });
+    assert.equal(canCapture(), true);
+    assert.equal(canCapture({ securityOrigin: "https://untrusted.example" }), false);
+    assert.equal(canCapture({ isMainFrame: false }), false);
+    assert.equal(canCapture({ contents: first.receiver.webContents }), false);
+    assert.equal(canCapture({ permission: "media" }), false);
+    for (const mediaTypes of [[], ["audio"], ["video", "audio"]]) {
+      assert.equal(canCapture({ mediaTypes }), false);
+    }
     const size = (r) =>
       r.receiver.webContents.executeJavaScript(
         `({width:document.querySelector('video').videoWidth,height:document.querySelector('video').videoHeight})`,
@@ -243,6 +246,7 @@ app
     const before = BrowserWindow.getAllWindows().length;
     requests.length = 0;
     await capture.videoOperation("owner", captureId, "sync", []);
+    assert.equal(canCapture(), false);
     await eventually(
       () => BrowserWindow.getAllWindows().length,
       (n) => n === before - 1,
@@ -269,6 +273,7 @@ app
     );
     clearInterval(renewal);
     await pause(4500);
+    assert.equal(canCapture(), false);
     assert.equal(await capture.videoOperation("owner", captureId, "stats", { id: last.id }), null);
     console.log(
       "Native tab video passed: eight viewers, shared capture, peer limit, distinct resolutions, navigation, rotation, revocation and native lease expiry.",

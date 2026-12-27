@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
 import { User } from "iconoir-react";
+import { useIdentityImage } from "./useIdentityImage";
 import { resolveHumanAvatarColors, resolveHumanAvatarInitials } from "../utils/humanAvatar";
 
 export interface HumanAvatarProps {
@@ -18,7 +19,7 @@ export interface HumanAvatarProps {
  * own dark: edge, never a light border or shadow.
  */
 export function HumanAvatar({ userId, displayName, avatarUrl, photoAlt = "", className, "data-testid": testId }: HumanAvatarProps) {
-  const photo = avatarUrl?.trim();
+  const photo = useIdentityImage(avatarUrl, photoAlt);
   const initials = resolveHumanAvatarInitials(displayName);
   const colors = resolveHumanAvatarColors(userId);
   return (
@@ -37,8 +38,7 @@ export function HumanAvatar({ userId, displayName, avatarUrl, photoAlt = "", cla
         "--human-avatar-dark-foreground": colors.darkForeground,
       } as CSSProperties}
     >
-      {photo ? <img src={photo} alt={photoAlt} draggable={false} decoding="async" className="h-full w-full object-cover" />
-        : initials ? <span>{initials}</span> : <User className="h-[55%] w-[55%]" aria-hidden="true" />}
+      {photo ?? (initials ? <span>{initials}</span> : <User className="h-[55%] w-[55%]" aria-hidden="true" />)}
     </span>
   );
 }

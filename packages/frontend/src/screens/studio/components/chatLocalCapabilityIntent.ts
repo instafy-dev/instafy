@@ -4,10 +4,12 @@ import type { ChatMessage } from "../types";
 
 export function resolveChatLocalCapabilityHandle({
   activeConversationMessages,
+  carriesAttachments,
   prompt,
   targetHandles,
 }: {
   activeConversationMessages: ChatMessage[];
+  carriesAttachments: boolean;
   prompt: string;
   targetHandles: Iterable<string>;
 }) {
@@ -18,6 +20,7 @@ export function resolveChatLocalCapabilityHandle({
   return resolveSingleLocalCapabilityHandleForPrompt({
     targetHandles,
     prompt,
+    carriesAttachments,
     conversationMessages: activeConversationMessages,
   });
 }

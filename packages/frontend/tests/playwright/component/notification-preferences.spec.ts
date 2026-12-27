@@ -1,5 +1,6 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import type { NotificationPreferences } from "../../../src/notifications/notificationContract";
+import { RUN_STOP_FIXTURE_STUBS } from "../../fixtures/run-stop-control/dataStubs";
 import { resolveViteReactDependencies } from "./viteComponentDependencies.js";
 
 const FIXTURE = "/__notification-preferences__";
@@ -34,9 +35,14 @@ async function mountPreferences(page: Page) {
     }
     await route.fulfill({ json: { ok: true, ...saved } });
   });
+  await page.route("**/src/lib/supabaseClient.ts*", route => route.fulfill({
+    contentType: "application/javascript",
+    body: RUN_STOP_FIXTURE_STUBS["/src/lib/supabaseClient.ts"],
+  }));
   await page.route("**/src/services/runtimeController/core.ts*", route => route.fulfill({
     contentType: "application/javascript",
     body: `export const runtimeControllerEnabled=true;
+      export const isAccountSwitchingAllowed=()=>false;
       export const controllerBaseUrl=location.origin+${JSON.stringify(API)};
       export const resolveControllerRequestContext=async(accessToken)=>({baseUrl:controllerBaseUrl,accessToken});
       export const readControllerError=async(response,fallback)=>(await response.json().catch(()=>null))?.error??fallback;

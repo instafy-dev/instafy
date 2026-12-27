@@ -270,7 +270,7 @@ describe('Studio search', () => {
 
     await selectScope('space');
     expect(input().value).toBe('Report investigation');
-    await click(button('Search all orgs'));
+    await click(button('Search all teams'));
     expect(scopeSelect().value).toBe('all');
     expect(container.querySelector('.studio-search-chip')).toBeNull();
     expect(input().value).toBe('Report investigation');

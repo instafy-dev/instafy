@@ -253,6 +253,119 @@ describe("useConversationControllerDispatch write expectations", () => {
     }
   });
 
+  async function pickStoppedMachine() {
+    const picked: ControllerRuntimeStatusEntry = {
+      runtimeId: "hosted", provider: "instafy-cloud", status: "stopped", health: "offline",
+      idleTtlSeconds: 300, isLocal: false, isPreferred: true,
+    };
+    await act(async () => {
+      root.render(<HookHarness
+        machines={{ preferredRuntimeId: picked.runtimeId, runtimeStatuses: [picked],
+          effectiveRuntimeId: picked.runtimeId, effectiveRuntimeSource: "preference" }}
+        onReady={(value) => (api = value)}
+      />);
+    });
+    ensureRuntimeMock.mockClear();
+    return picked;
+  }
+
+  it("waits for the start requested by this send and only reuses it for the same pick", async () => {
+    const picked = await pickStoppedMachine();
+    let started!: (id: string) => void;
+    const recovery = {
+      projectId: PROJECT_ID,
+      userId: "user-1",
+      requested: new Promise<string | null>(resolve => { started = resolve; }),
+    };
+    const send = (runtimeRecovery: typeof recovery) => api!.sendPromptToController(
+      "conversation-local", "hello", null, undefined, undefined, undefined, false, { runtimeRecovery },
+    );
+    const waiting = send(recovery);
+    await Promise.resolve();
+    expect(ensureRuntimeMock).not.toHaveBeenCalled();
+    expect(sendMessageMock).not.toHaveBeenCalled();
+    started(picked.runtimeId);
+    expect(await waiting).toMatchObject({ ok: true });
+    expect(sendMessageMock).toHaveBeenCalledTimes(1);
+    expect(sendMessageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ runtimeId: picked.runtimeId, preferRuntime: true }),
+    );
+    expect(ensureRuntimeMock).not.toHaveBeenCalled();
+
+    for (const other of [
+      { projectId: "other-project" },
+      { userId: "other-account" },
+      { requested: Promise.resolve("different") },
+      { requested: Promise.resolve(null) },
+    ]) {
+      ensureRuntimeMock.mockClear();
+      await send({ ...recovery, ...other });
+      expect(ensureRuntimeMock).toHaveBeenCalledTimes(1);
+    }
+    // A previous attempt never suppresses a new send.
+    ensureRuntimeMock.mockClear();
+    sendMessageMock.mockClear();
+    await dispatch(null);
+    expect(ensureRuntimeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["start", "new chat", "confirmation"])(
+    "keeps a held message only for a timeout before the message request (%s)",
+    async (stage) => {
+      const picked = await pickStoppedMachine();
+      vi.useFakeTimers();
+      try {
+        let finish!: (id: string) => void;
+        const requested = new Promise<string>(resolve => { finish = resolve; });
+        if (stage === "new chat") createBlankMock.mockReturnValueOnce(new Promise(() => {}));
+        if (stage === "confirmation") sendMessageMock.mockReturnValueOnce(new Promise(() => {}));
+        const pending = api!.sendPromptToController(
+          "conversation-local", "hello", null, undefined,
+          stage === "new chat" ? { ...buildConversation(), controllerId: null } : undefined,
+          undefined, false, {
+            recoverManagedAiDraft: true,
+            runtimeRecovery: { projectId: PROJECT_ID, userId: "user-1", requested },
+          },
+        );
+        await vi.advanceTimersByTimeAsync(STALE_DISPATCHING_SEND_TIMEOUT_MS - 1000);
+        if (stage !== "start") finish(picked.runtimeId);
+        await vi.advanceTimersByTimeAsync(1000);
+        if (stage === "confirmation") {
+          expect(await pending).toEqual({ ok: false, errorMessage: expect.stringContaining("confirm delivery") });
+          expect(sendMessageMock).toHaveBeenCalledTimes(1);
+        } else {
+          expect(await pending).toMatchObject({ ok: false, notSubmitted: true });
+          if (stage === "new chat") expect(createBlankMock).toHaveBeenCalledTimes(1);
+          finish(picked.runtimeId);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(sendMessageMock).not.toHaveBeenCalled();
+          expect(showStatusMock).toHaveBeenCalledWith(expect.stringContaining("Message not sent"), "error", 5000);
+        }
+        expect(ensureRuntimeMock).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("leaves it to the queue to say that a waiting message's machine took too long", async () => {
+    await pickStoppedMachine();
+    vi.useFakeTimers();
+    try {
+      const pending = api!.sendPromptToController(
+        "conversation-local", "hello", null, undefined, undefined, undefined, false, {
+          recoverManagedAiDraft: true, callerReportsErrors: true,
+          runtimeRecovery: { projectId: PROJECT_ID, userId: "user-1", requested: new Promise(() => {}) },
+        },
+      );
+      await vi.advanceTimersByTimeAsync(STALE_DISPATCHING_SEND_TIMEOUT_MS);
+      expect(await pending).toMatchObject({ ok: false, notSubmitted: true });
+      expect(showStatusMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reports the runs and jobs the controller started for the prompt", async () => {
     sendMessageMock.mockResolvedValue({
       runId: "run-1",
@@ -332,7 +445,7 @@ describe("useConversationControllerDispatch write expectations", () => {
   it("attaches a controller-only route only after its project-scoped record succeeds", async () => {
     const hydratingConversation = {
       ...buildConversation(),
-      localId: "hydrating-local",
+      localId: CONTROLLER_CONVERSATION_ID,
       controllerId: null,
     };
     window.history.replaceState(
@@ -351,13 +464,13 @@ describe("useConversationControllerDispatch write expectations", () => {
     });
 
     await act(async () => {
-      await api!.recordMessageToController("hydrating-local", "hello", {
+      await api!.recordMessageToController(CONTROLLER_CONVERSATION_ID, "hello", {
         clientMessageId: "client-message-1",
       });
     });
 
     expect(setConversationControllerIdMock).toHaveBeenCalledWith(
-      "hydrating-local",
+      CONTROLLER_CONVERSATION_ID,
       CONTROLLER_CONVERSATION_ID,
     );
     expect(createBlankMock).not.toHaveBeenCalled();
@@ -371,10 +484,47 @@ describe("useConversationControllerDispatch write expectations", () => {
     expect(showStatusMock).not.toHaveBeenCalled();
   });
 
+  // Dec 25: agents off in a private new chat, a notification pressed, then Send
+  // while Studio still looked up its chat: the words went to everyone in that one.
+  it("keeps the message of an unsent chat out of another chat that a link has yet to open", async () => {
+    const unsent = { ...buildConversation(), controllerId: null, visibility: "private" as const };
+    const newId = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    createBlankMock.mockResolvedValue({ conversationId: newId });
+    window.history.replaceState({}, "", `/?projectId=${PROJECT_ID}&conversationControllerId=${CONTROLLER_CONVERSATION_ID}`);
+    await act(async () => root.render(
+      <HookHarness activeConversation={unsent} conversations={[unsent]} onReady={(value) => (api = value)} />,
+    ));
+    await act(async () => { await api!.recordMessageToController(unsent.localId, "Between us"); });
+
+    expect(createBlankMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      metadata: expect.objectContaining({ localId: unsent.localId, visibility: "private" }) }));
+    expect(setConversationControllerIdMock.mock.calls).toEqual([[unsent.localId, newId]]);
+    expect(recordMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ conversationId: newId, content: "Between us" }));
+  });
+
+  it.each([
+    ["the lost chat", CONTROLLER_CONVERSATION_ID],
+    ["another chat, still being looked up", "cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee"],
+  ])("starts a new chat for a message from the one left in place of a lost chat, while the address names %s", async (_name, named) => {
+    const left = { ...buildConversation(), controllerId: null, unavailableControllerId: CONTROLLER_CONVERSATION_ID };
+    const newId = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    createBlankMock.mockResolvedValue({ conversationId: newId });
+    window.history.replaceState({}, "", `/?projectId=${PROJECT_ID}&conversationControllerId=${named}`);
+    await act(async () => root.render(
+      <HookHarness activeConversation={left} conversations={[left]} onReady={(value) => (api = value)} />,
+    ));
+    await act(async () => { await api!.recordMessageToController(left.localId, "hello"); });
+
+    expect(createBlankMock).toHaveBeenCalledOnce();
+    expect(setConversationControllerIdMock.mock.calls).toEqual([[left.localId, newId]]);
+    expect(recordMessageMock).toHaveBeenCalledOnce();
+    expect(recordMessageMock).toHaveBeenCalledWith(expect.objectContaining({ conversationId: newId, content: "hello" }));
+  });
+
   it("does not poison local state when a route conversation fails project validation", async () => {
     const hydratingConversation = {
       ...buildConversation(),
-      localId: "hydrating-local",
+      localId: CONTROLLER_CONVERSATION_ID,
       controllerId: null,
     };
     window.history.replaceState(
@@ -395,7 +545,7 @@ describe("useConversationControllerDispatch write expectations", () => {
 
     let result: Awaited<ReturnType<DispatchApi["recordMessageToController"]>> | undefined;
     await act(async () => {
-      result = await api!.recordMessageToController("hydrating-local", "hello", {
+      result = await api!.recordMessageToController(CONTROLLER_CONVERSATION_ID, "hello", {
         clientMessageId: "client-message-1",
       });
     });
@@ -413,6 +563,12 @@ describe("useConversationControllerDispatch write expectations", () => {
       "error",
       4000,
     );
+
+    // A waiting message that goes out by itself stays in its queue, which says so.
+    showStatusMock.mockClear();
+    recordMessageMock.mockResolvedValueOnce(null);
+    await act(async () => { await api!.recordMessageToController("hydrating-local", "hello", { input: null }); });
+    expect(showStatusMock).not.toHaveBeenCalled();
   });
 
   it("visibly fails when a record-only turn cannot be matched to a conversation", async () => {
@@ -613,6 +769,35 @@ describe("useConversationControllerDispatch marks a send on its way", () => {
     expect(sendMessageMock).toHaveBeenCalledTimes(2);
     expect(listMessagesMock).toHaveBeenCalledOnce();
     expect(appendMessagesMock).toHaveBeenCalledOnce();
+  });
+
+  // A message that starts no agent, as one for teammates can, is kept without a
+  // run. Its lost answer read "Couldn’t confirm delivery" under a message
+  // everyone had.
+  it.each(["history", "live event"])("confirms a message the chat holds without a run (%s)", async (source) => {
+    const kept = { ...echo, runId: null };
+    if (source === "history") listMessagesMock.mockResolvedValueOnce({ messages: [kept] });
+    else listMessagesMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    sendMessageMock.mockImplementationOnce(async () => {
+      if (source === "live event") observeConversationDelivery(kept);
+      throw new TypeError("Failed to fetch");
+    });
+    expect(await api!.sendPromptToController("conversation-local", "hello", { clientMessageId: "mine" }))
+      .toEqual({ ok: true, runIds: [], jobIds: [] });
+    expect(sendMessageMock).toHaveBeenCalledOnce();
+    expect(appendMessagesMock).not.toHaveBeenCalled();
+  });
+
+  // Studio can record a message before it asks the agent, with the client's
+  // metadata as it is: that row says nothing of the send that followed.
+  it("does not take a row recorded before the send, nor one without a run for a send that needs it", async () => {
+    const send = (requirements?: { requireRun: boolean }) => api!.sendPromptToController(
+      "conversation-local", "hello", { clientMessageId: "mine" }, undefined, undefined, undefined, false, requirements);
+    sendMessageMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    listMessagesMock.mockResolvedValueOnce({ messages: [{ ...echo, runId: null, metadata: { clientMessageId: "mine" } }] });
+    expect(await send()).toEqual({ ok: false, errorMessage: expect.stringContaining("confirm delivery") });
+    listMessagesMock.mockResolvedValueOnce({ messages: [{ ...echo, runId: null }] });
+    expect(await send({ requireRun: true })).toEqual({ ok: false, errorMessage: "Failed to fetch" });
   });
 
   it.each(["same", "other message", "other author", "other text"])("checks a stalled send against history (%s)", async (match) => {

@@ -98,7 +98,7 @@ class SupportControllerFixture {
         expect(body.expectedUserId).toBe(USER_ID);
         expect(body.clientRequestId).toEqual(expect.any(String));
         this.submissions.push(body);
-        const createdAt = this.tick();
+        const createdAt = this.tick().replace(".000Z", ".123456+00:00");
         this.report = {
           id: REPORT_ID, message: String(body.message), details: String(body.details),
           createdAt, activityAt: createdAt, updatedAt: createdAt, status: "open",
@@ -200,6 +200,8 @@ async function mountSupport(page: Page): Promise<string[]> {
   // Native updater discovery is irrelevant to the browser support lifecycle.
   await page.route("**/src/updates/releaseMetadata.ts*", (route) => route.fulfill(javascript(`
     export const collectAppReleaseMetadata = async () => null;
+    export const nativeUpdateUnavailableMessage = () => "Native updates are unavailable in this fixture.";
+    export const resolveDesktopDownloadFeedback = () => ({ intent: "info", message: "No desktop update." });
     export const buildReleaseMetadataDetailRows = () => [];
     export const summarizeAppUpdateState = () => ({ title: "Fixture", detail: "", show: false });
   `)));
@@ -340,6 +342,11 @@ for (const viewport of [
     await page.setViewportSize(viewport);
     const controller = new SupportControllerFixture();
     controller.automationAvailable = viewport.name === "narrow-phone";
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText: async (value: string) => { document.body.dataset.testReceipt = value; } },
+      });
+    });
     await controller.install(page);
     const errors = await mountSupport(page);
     await openSupport(page);
@@ -387,6 +394,14 @@ for (const viewport of [
     await expect(page.getByTestId("support-report-detail-status")).toHaveText("Received");
     await expect(page.getByTestId("support-message-timeline")).toContainText(DESCRIPTION);
     await expect(page.getByTestId("support-message-timeline")).not.toContainText(STEPS);
+    const copyReceipt = page.getByRole("button", { name: "Copy receipt", exact: true });
+    await expectReachable(page, copyReceipt);
+    await copyReceipt.click();
+    expect(controller.report!.createdAt).toMatch(/123456[+]00:00$/);
+    await expect(page.locator("body")).toHaveAttribute("data-test-receipt", JSON.stringify({
+      id: REPORT_ID, createdAt: controller.report!.createdAt,
+    }));
+    expect(controller.submissions).toHaveLength(1);
     const progress = page.getByRole("status", { name: "Private AI automation" });
     if (controller.automationAvailable) {
       await expect(progress).toContainText("Steps received");

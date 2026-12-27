@@ -143,14 +143,14 @@ test.describe("Chat mobile viewport behavior", () => {
     await expect.poll(async () => await composer.getAttribute("class")).toContain("translate-y-0");
 
     await expect(async () => {
-      await driveComposerScrollTransition(page, [24, 220]);
+      await driveComposerScrollTransition(page, [220, 216, 212, 208, 204]);
       await expect.poll(async () => await composer.getAttribute("class"), { timeout: 1_500 }).toContain(
         "translate-y-full",
       );
     }).toPass({ timeout: 8_000, intervals: [250, 500, 1_000] });
 
     await expect(async () => {
-      await driveComposerScrollTransition(page, [160, 24]);
+      await driveComposerScrollTransition(page, [160, 220]);
       await expect.poll(async () => await composer.getAttribute("class"), { timeout: 1_500 }).toContain(
         "translate-y-0",
       );

@@ -1,3 +1,4 @@
+import { onSkillsChanged } from "../../../workspace/skillImports";
 import { useActiveWorkspaceVersioning } from "../../../workspace/useActiveWorkspaceVersioning";
 import { useWorkspaceAvailability } from "../../../workspace/WorkspaceAvailabilityProvider";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -9,27 +10,24 @@ import { useRuntime } from "../../../runtime/useRuntime";
 import { controllerClient } from "../../../sdk/instafy";
 import type { ControllerRuntimeStatusEntry } from "../../../services/runtimeController/runtimes";
 import { useStudioGuardedNavigation } from "../../../navigation/StudioDraftNavigationGuard";
+import { statusBehavior } from "../../../status/statusBehavior";
 import { useStatus } from "../../../status/useStatus";
+import { openInCodePanel } from "./openInCodePanel";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
-import { InstalledSkillsSection } from "./InstalledSkillsSection";
+import { isRuntimeManagedSkill, runtimeSkillPacks, withoutRuntimeNote } from "./runtimeSkillPacks";
+import { InstalledSkillsSection, type InstalledSkillsSectionSkill } from "./InstalledSkillsSection";
 import { describeProjectMemoryBootstrapResult } from "./projectMemoryBootstrapStatus";
 import { SkillsImportModal } from "./SkillsImportModal";
 import { SettingsShell } from "./SettingsShell";
 import { requestConnectTools } from "./connectToolRequest";
 import { useSkillsImportFlow } from "./useSkillsImportFlow";
 import { skillSetupProgress } from "./skillSetupProgress";
-import { isVersionedFilesMode, LEGACY_FILES_VERSIONING, type FilesVersioning } from "./filesVersioning";
-import { skillsWorkspaceReads, toggleSkillAsVersion, uninstallSkillAsVersion } from "./skillsWorkspaceWrites";
+import {
+  DISABLED_SKILL_FILE_NAME, SKILL_FILE_NAME, SKILLS_ROOT_PATH,
+  toggleSkillAsVersion, uninstallSkillAsVersion, useSkillsWorkspace,
+} from "./skillsWorkspaceWrites";
 
-const SKILLS_ROOT_PATH = ".agents/skills";
-const SKILL_FILE_NAME = "SKILL.md";
-const DISABLED_SKILL_FILE_NAME = "SKILL.disabled.md";
 const INSTAFY_COMPAT_MARKER = "<!-- instafy-compat -->";
-/** The line the runtime writes into the copy of a skill pack it keeps in a space (runtime_pack_files.rs). */
-const RUNTIME_MANAGED_SKILL_MARKER = "<!-- instafy:managed-skill sha256:";
-const RUNTIME_MANAGED_SKILL_MARKER_END = " -->\n";
-
-type SkillStatus = "enabled" | "disabled";
 
 type SkillDocumentDetails = {
   frontmatterName: string | null;
@@ -39,17 +37,7 @@ type SkillDocumentDetails = {
   firstImageSource: string | null;
 };
 
-type SkillItem = {
-  id: string;
-  slug: string;
-  title: string;
-  description: string | null;
-  iconUrl: string | null;
-  status: SkillStatus;
-  directoryPath: string;
-  filePath: string;
-  enabledPath: string;
-  disabledPath: string;
+type SkillItem = InstalledSkillsSectionSkill & {
   /** The runtime's own copy of a skill pack it installs (rewritten every turn, never saved). */
   managedByRuntime?: boolean;
 };
@@ -78,16 +66,9 @@ export function includedSkillPacks(params: {
   workspaceSkills: readonly SkillItem[];
 }): IncludedSkillItem[] {
   const { runtimeStatuses, effectiveRuntimeId, workspaceSkills } = params;
-  // the runtime that runs the space's turns gives it its packs (none when it names none, such as an older runtime);
-  // only before one is chosen does the preferred runtime, or the first that names packs, stand in
-  const effective = effectiveRuntimeId
-    ? runtimeStatuses.find((entry) => entry.runtimeId === effectiveRuntimeId)
-    : undefined;
-  const withPacks = runtimeStatuses.filter((entry) => (entry.skillPacks?.length ?? 0) > 0);
-  const source = effective ?? withPacks.find((entry) => entry.isPreferred) ?? withPacks[0] ?? null;
   const ownSlugs = new Set(workspaceSkills.filter((skill) => !skill.managedByRuntime).map((skill) => skill.slug));
   const included = new Map<string, IncludedSkillItem>();
-  for (const pack of source?.skillPacks ?? []) {
+  for (const pack of runtimeSkillPacks(runtimeStatuses, effectiveRuntimeId)) {
     if (ownSlugs.has(pack.name)) continue;
     included.set(pack.name, {
       id: `runtime-pack:${pack.name}`,
@@ -108,58 +89,6 @@ export function includedSkillPacks(params: {
     });
   }
   return [...included.values()].sort((a, b) => a.title.localeCompare(b.title));
-}
-
-/**
- * Whether `content` is a skill pack's `SKILL.md` as the runtime wrote it into the space and nobody changed since: its
- * marker line names the sha256 of the file without that line (`has_intact_skill_marker` in runtime_pack_files.rs).
- * The runtime rewrites only such a copy, every turn, and never saves it. A copy someone edited is left alone and saved
- * with the space, so it is the space's own skill. Without WebCrypto (an insecure context) the marker line alone
- * counts. Exported for tests.
- */
-export async function isRuntimeManagedSkill(content: string): Promise<boolean> {
-  let offset = 0;
-  for (const line of content.split(/(?<=\n)/)) {
-    if (line.startsWith(RUNTIME_MANAGED_SKILL_MARKER)) {
-      if (!line.endsWith(RUNTIME_MANAGED_SKILL_MARKER_END)) return false;
-      const hash = line.slice(RUNTIME_MANAGED_SKILL_MARKER.length, -RUNTIME_MANAGED_SKILL_MARKER_END.length);
-      const subtle = globalThis.crypto?.subtle;
-      if (!subtle) return true;
-      const unmarked = content.slice(0, offset) + content.slice(offset + line.length);
-      try {
-        const digest = await subtle.digest("SHA-256", new TextEncoder().encode(unmarked));
-        return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("") === hash;
-      } catch (_error) {
-        return true;
-      }
-    }
-    offset += line.length;
-  }
-  return false;
-}
-
-/**
- * The pack's own skill inside the runtime's copy: the runtime puts its note and marker line right after the
- * frontmatter (or at the top), so the title and summary come from what follows them.
- */
-function withoutRuntimeNote(content: string): string {
-  const marker = content.indexOf(RUNTIME_MANAGED_SKILL_MARKER);
-  const lineEnd = marker >= 0 ? content.indexOf("\n", marker) : -1;
-  if (lineEnd < 0) return content;
-  let frontmatterEnd = 0;
-  if (content.startsWith("---\n")) {
-    let offset = 4;
-    for (const line of content.slice(4).split(/(?<=\n)/)) {
-      offset += line.length;
-      if (line.trimEnd() === "---") {
-        frontmatterEnd = offset;
-        break;
-      }
-    }
-  }
-  return frontmatterEnd > 0 && frontmatterEnd <= marker
-    ? content.slice(0, frontmatterEnd) + content.slice(lineEnd + 1)
-    : content.slice(lineEnd + 1);
 }
 
 function stripWrappingQuotes(value: string): string {
@@ -544,31 +473,17 @@ export function SkillsPanel() {
   const { issue: workspaceIssue, reportFailure, recoveryVersion } = useWorkspaceAvailability();
   const { effectiveRuntimeId, runtimeStatuses } = useRuntime();
   const { showStatus } = useStatus();
-  // On the stateless gateway and Desktop origins, reads and writes use the
-  // pinned default origin and every change is one version; legacy keeps
-  // today's runtime-first reads and separate writes. The active hook never
-  // pairs this project with the previous project's origin after a switch.
   const versioningState = useActiveWorkspaceVersioning();
-  const filesVersioning = useMemo<FilesVersioning>(
-    () => ({ mode: versioningState.mode, originId: versioningState.originId }),
-    [versioningState.mode, versioningState.originId],
-  );
-  const versioned = isVersionedFilesMode(filesVersioning);
-  // Legacy reads ignore the origin, so they keep one identity when the origin
-  // summary arrives and today's requests are not sent a second time.
-  const readsVersioning = versioned ? filesVersioning : LEGACY_FILES_VERSIONING;
-  const workspaceReads = useMemo(
-    () => skillsWorkspaceReads(readsVersioning, versioned, effectiveRuntimeId ?? null),
-    [effectiveRuntimeId, readsVersioning, versioned],
+  const { scope: skillsScope, workspaceReads, filesVersioning, versioned } = useSkillsWorkspace(
+    activeProjectId, effectiveRuntimeId ?? null, versioningState,
   );
   const { activeConversationId, assistantEnabled, onSubmit, isAssistantTyping, isAssistantDispatching, messages } =
     useConversation();
   const setupLabel = isAssistantTyping || isAssistantDispatching ? skillSetupProgress(messages) : null;
-  const { openPanelTab, requestUrlPush } = useWorkspaceTabs();
+  const { conversationWorkspace, openFileTab, openPanelTab, requestUrlPush } = useWorkspaceTabs();
   const guardNavigation = useStudioGuardedNavigation();
 
   const [skills, setSkills] = useState<SkillItem[]>([]);
-  const skillsScope = JSON.stringify([activeProjectId, readsVersioning, effectiveRuntimeId]);
   const [loadedSkillsScope, setLoadedSkillsScope] = useState<string | null>(null);
   const visibleSkills = useMemo(
     () => (loadedSkillsScope === skillsScope ? skills : []),
@@ -604,19 +519,23 @@ export function SkillsPanel() {
           entry.kind === "file" && entry.name.toLowerCase() === DISABLED_SKILL_FILE_NAME.toLowerCase(),
       );
 
-      const status: SkillStatus | null = enabledEntry ? "enabled" : disabledEntry ? "disabled" : null;
-      if (!status) {
-        return null;
+      if (!enabledEntry && !disabledEntry) return null;
+      const enabledPath = `${directoryPath}/${enabledEntry?.name ?? SKILL_FILE_NAME}`;
+      const disabledPath = `${directoryPath}/${disabledEntry?.name ?? DISABLED_SKILL_FILE_NAME}`;
+      if (enabledEntry && disabledEntry) {
+        return {
+          id: directoryPath, slug: directoryName, title: humanizeSkillName(directoryName),
+          status: "conflict", description: null, iconUrl: null,
+          directoryPath, enabledPath, disabledPath, filePath: enabledPath,
+        };
       }
-
-      const enabledPath = `${directoryPath}/${SKILL_FILE_NAME}`;
-      const disabledPath = `${directoryPath}/${DISABLED_SKILL_FILE_NAME}`;
+      const status = enabledEntry ? "enabled" : "disabled";
       const filePath = status === "enabled" ? enabledPath : disabledPath;
 
       const content = await workspaceReads.readText(projectId, filePath);
       if (content === null) throw new Error(`Couldn’t read the ${directoryName} skill.`);
-      const managedByRuntime = await isRuntimeManagedSkill(content);
-      const parsed = parseSkillDocumentDetails(managedByRuntime ? withoutRuntimeNote(content) : content);
+      const intactCopy = await isRuntimeManagedSkill(content);
+      const parsed = parseSkillDocumentDetails(intactCopy ? withoutRuntimeNote(content) : content);
       const title = parsed.headingTitle ?? parsed.frontmatterName ?? humanizeSkillName(directoryName);
       const description = parsed.summaryParagraph ?? parsed.frontmatterDescription ?? null;
       const imageSource = parsed.firstImageSource;
@@ -639,7 +558,8 @@ export function SkillsPanel() {
         description,
         iconUrl,
         status,
-        managedByRuntime,
+        // The runtime skips a disabled copy even if only its filename changed.
+        managedByRuntime: status === "enabled" && intactCopy,
         directoryPath,
         filePath,
         enabledPath,
@@ -686,12 +606,7 @@ export function SkillsPanel() {
 
       const nextSkills = loadedSkills
         .filter((item): item is SkillItem => Boolean(item))
-        .sort((a, b) => {
-          if (a.status === b.status) {
-            return a.title.localeCompare(b.title);
-          }
-          return a.status === "enabled" ? -1 : 1;
-        });
+        .sort((a, b) => Number(b.status === "enabled") - Number(a.status === "enabled") || a.title.localeCompare(b.title));
 
       setSkills(nextSkills);
       setLoadedSkillsScope(skillsScope);
@@ -723,56 +638,17 @@ export function SkillsPanel() {
     if (recovered) void loadSkills(true);
   }, [recoveryVersion, loadSkills]);
 
-  useEffect(() => {
-    if (typeof window === "undefined") {
-      return;
-    }
-    const handleWorkspaceCommit = (event: Event) => {
-      const detail =
-        event instanceof CustomEvent && event.detail && typeof event.detail === "object"
-          ? (event.detail as { projectId?: string })
-          : {};
-      const committedProjectId = detail.projectId?.trim();
-      const activeId = activeProjectId?.trim() ?? "";
-      if (committedProjectId && activeId && committedProjectId !== activeId) {
-        return;
-      }
-      void loadSkills();
-    };
-    window.addEventListener(
-      "instafy:workspace-commit",
-      handleWorkspaceCommit as EventListener,
-    );
-    return () => {
-      window.removeEventListener(
-        "instafy:workspace-commit",
-        handleWorkspaceCommit as EventListener,
-      );
-    };
-  }, [activeProjectId, loadSkills]);
+  useEffect(() => onSkillsChanged(activeProjectId, loadSkills, true), [activeProjectId, loadSkills]);
 
   useEffect(() => {
     setBrokenSkillIcons({});
   }, [skills]);
 
-  const {
-    importSource,
-    setImportSource,
-    importName,
-    setImportName,
-    importOverwrite,
-    setImportOverwrite,
-    importPending,
-    addSkillModalOpen,
-    setAddSkillModalOpen,
-    handleSubmitImport,
-    handleOpenAddSkillModal,
-  } = useSkillsImportFlow({
+  const { modalProps: skillImportModal, handleOpenAddSkillModal } = useSkillsImportFlow({
     activeConversationId,
     assistantEnabled,
     onSubmit,
     showStatus,
-    loadSkills,
     // The person can open chat from the toast or the setup line.
     onOpenChat: () => openPanelTab("chat"),
   });
@@ -796,7 +672,9 @@ export function SkillsPanel() {
       if (!status) {
         throw new Error(result.reason ?? "Unable to install default skills.");
       }
-      showStatus(status.message, status.intent, status.duration);
+      showStatus(status.message, status.intent, status.duration, {
+        behavior: statusBehavior.informational,
+      });
       if (status.committed && typeof window !== "undefined") {
         window.dispatchEvent(
           new CustomEvent("instafy:workspace-commit", { detail: { projectId } }),
@@ -816,36 +694,23 @@ export function SkillsPanel() {
   }, [activeProjectId, loadSkills, showStatus]);
 
   const handleOpenSkillFile = useCallback(
-    (skill: SkillItem) => {
-      if (typeof window !== "undefined") {
-        const detail: {
-          path: string;
-          projectId?: string | null;
-          source?: string;
-          markdownView?: "edit" | "preview";
-          preferPreview?: boolean;
-        } = {
-          path: skill.filePath,
-          source: "skills-panel",
-          projectId: activeProjectId ?? null,
-          markdownView: "preview",
-          preferPreview: true,
-        };
-        const runtimeWindow = window as typeof window & {
-          __INSTAFY_PENDING_OPEN_WORKSPACE_FILE__?: typeof detail | null;
-        };
-        runtimeWindow.__INSTAFY_PENDING_OPEN_WORKSPACE_FILE__ = detail;
-        openPanelTab("code");
-        window.dispatchEvent(new CustomEvent("instafy:open-workspace-file", { detail }));
+    ({ filePath: path }: SkillItem) => {
+      if (!activeProjectId) return;
+      if (conversationWorkspace && activeConversationId) {
+        requestUrlPush();
+        openFileTab({ id: path, path, label: path.split("/").pop() || path }, { markdownView: "preview" });
         return;
       }
+      openInCodePanel({
+        path, projectId: activeProjectId, source: "skills-panel", markdownView: "preview", preferPreview: true,
+      }, openPanelTab, requestUrlPush);
     },
-    [activeProjectId, openPanelTab],
+    [activeConversationId, activeProjectId, conversationWorkspace, openFileTab, openPanelTab, requestUrlPush],
   );
 
   const handleToggleSkill = useCallback(
     async (skill: SkillItem, enabled: boolean) => {
-      if (!activeProjectId || skill.status === (enabled ? "enabled" : "disabled")) {
+      if (!activeProjectId || skill.status === "conflict" || skill.status === (enabled ? "enabled" : "disabled")) {
         return;
       }
       const projectId = activeProjectId.trim();
@@ -884,6 +749,14 @@ export function SkillsPanel() {
           throw new Error(`Unable to read ${sourcePath}.`);
         }
 
+        // Legacy writes cannot require a missing target. Recheck after reading
+        // the source in case another client added a copy since the panel loaded.
+        const files = await workspaceReads.list(projectId, skill.directoryPath);
+        const targetName = enabled ? SKILL_FILE_NAME : DISABLED_SKILL_FILE_NAME;
+        if (!files || files.some((entry) => entry.name.toLowerCase() === targetName.toLowerCase())) {
+          await loadSkills();
+          throw new Error("Check the skill files before changing the active copy.");
+        }
         const writeResult = await controllerClient.workspace.files.write({
           projectId,
           path: targetPath,
@@ -919,11 +792,12 @@ export function SkillsPanel() {
         setTogglePendingSkillId(null);
       }
     },
-    [activeProjectId, effectiveRuntimeId, filesVersioning, loadSkills, showStatus, versioned],
+    [activeProjectId, effectiveRuntimeId, filesVersioning, loadSkills, showStatus, versioned, workspaceReads],
   );
 
   const handleUninstallSkill = useCallback(
     async (skill: SkillItem) => {
+      if (skill.status === "conflict") return;
       const projectId = activeProjectId?.trim() ?? "";
       if (!projectId) {
         showStatus("Select a space before uninstalling skills.", "warning", 3000);
@@ -1037,24 +911,16 @@ export function SkillsPanel() {
         onOpenSkillFile={handleOpenSkillFile}
       />
       <SkillsImportModal
-        isOpen={addSkillModalOpen}
-        onOpenChange={setAddSkillModalOpen}
-        importPending={importPending}
-        importSource={importSource}
-        onImportSourceChange={setImportSource}
-        importName={importName}
-        onImportNameChange={setImportName}
-        importOverwrite={importOverwrite}
-        onImportOverwriteChange={setImportOverwrite}
+        {...skillImportModal}
         hasProject={hasProject}
         workspaceUnavailable={workspaceIssue !== null}
         onBrowseSkills={() => guardNavigation(() => {
-          setAddSkillModalOpen(false);
+          skillImportModal.onOpenChange(false);
           handleConnectTool();
         })}
         onSubmitImport={() => {
           if (workspaceIssue) return;
-          void handleSubmitImport({ closeModalOnSuccess: true });
+          void skillImportModal.onSubmitImport();
         }}
       />
 

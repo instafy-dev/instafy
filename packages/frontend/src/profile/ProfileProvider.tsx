@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { hasSupabaseConfig, supabase } from "../lib/supabaseClient";
 import { useAuth } from "../providers/AuthProvider";
 import { PROFILE_BIO_MAX_LENGTH } from "@instafy/sdk/human-profiles";
+import { readOwnProfile, saveOwnProfile } from "./ownProfileService";
 import { resolveProfileDefaults } from "./profileDefaults";
 
 const LOCAL_PROFILE_PREFIX = "instafy.profile.";
@@ -59,6 +60,12 @@ function writeLocalProfile(userId: string, profile: UserProfile) {
   }
 }
 
+/** This person's token, or null when nobody or someone else is signed in by now. */
+async function accessTokenOf(userId: string): Promise<string | null> {
+  const { data } = await supabase.auth.getSession();
+  return data.session?.user.id === userId ? data.session.access_token : null;
+}
+
 export function ProfileProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   const userId = user?.id ?? null;
@@ -108,6 +115,20 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
           setError(null);
           return;
         }
+        const ownProfile = await readOwnProfile(() => accessTokenOf(userId));
+        if (!isCurrent()) return;
+        if (ownProfile) {
+          setProfileState({ userId, profile: ownProfile });
+          setError(null);
+          return;
+        }
+        // The controller didn't do it (see ownProfileService), so read the profile
+        // in Supabase directly, as before there was a route; updateProfile does the
+        // same with a save. Both can go once every controller has the route, Studio
+        // shows why one refused, and it is decided what happens without a controller,
+        // with another one that Studio was linked to, and to a photo of more than
+        // about 15 MB (the route takes 20 MB, and a photo grows by a third when it
+        // is sent). This file then needs Supabase for the session only.
         const readProfile = () => supabase
           .from("profiles")
           .select("full_name, avatar_url, bio")
@@ -196,19 +217,21 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
           return { success: true };
         }
 
-        const { error: upsertError } = await supabase
-          .from("profiles")
-          .upsert(
-            {
-              user_id: userId,
-              full_name: nextProfile.fullName ?? null,
-              avatar_url: nextProfile.avatarUrl ?? null,
-              bio: nextProfile.bio ?? null
-            },
-            { onConflict: "user_id" }
-          );
-        if (upsertError) {
-          return { success: false, error: upsertError.message };
+        if (!(await saveOwnProfile(() => accessTokenOf(userId), nextProfile))) {
+          const { error: upsertError } = await supabase
+            .from("profiles")
+            .upsert(
+              {
+                user_id: userId,
+                full_name: nextProfile.fullName ?? null,
+                avatar_url: nextProfile.avatarUrl ?? null,
+                bio: nextProfile.bio ?? null
+              },
+              { onConflict: "user_id" }
+            );
+          if (upsertError) {
+            return { success: false, error: upsertError.message };
+          }
         }
         if (isCurrent()) {
           setProfileState({ userId, profile: nextProfile });

@@ -8,7 +8,7 @@ export const FORM_CONTROL_HEIGHT = "min-h-11 sm:pointer-fine:min-h-[38px]";
 
 /** React Aria form buttons share the input surface without action-button styles. */
 export const CONTROL_TRIGGER_BASE =
-  "min-w-0 flex items-center border text-left text-midnight outline-none transition pointer-coarse:min-h-11 data-[focus-visible]:ring-2 data-[focus-visible]:ring-primary-400/40 data-[focus-visible]:border-primary-400 data-[disabled]:cursor-not-allowed data-[disabled]:bg-slate-100 data-[disabled]:text-slate-400 dark:text-slate-100 dark:data-[disabled]:bg-[var(--color-studio-dark-active)] dark:data-[disabled]:text-slate-500";
+  "min-w-0 flex items-center border text-left text-midnight outline-none transition pointer-coarse:min-h-11 aria-expanded:border-slate-400 dark:aria-expanded:border-slate-600 data-[focus-visible]:ring-2 data-[focus-visible]:ring-primary-400/40 data-[focus-visible]:border-primary-400 data-[disabled]:cursor-not-allowed data-[disabled]:bg-slate-100 data-[disabled]:text-slate-400 dark:text-slate-100 dark:data-[disabled]:bg-[var(--color-studio-dark-active)] dark:data-[disabled]:text-slate-500";
 
 // Tokenized fields share the same type scale without the standalone input's
 // padding. Touch text stays 16px to avoid browser zoom on focus.

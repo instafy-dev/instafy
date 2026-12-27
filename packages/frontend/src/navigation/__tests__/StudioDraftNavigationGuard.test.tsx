@@ -4,7 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, RouterProvider, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StudioDraftsProvider, useStudioDraftState, useStudioNavigationProtection } from "../../workspace/StudioDrafts";
-import { StudioDraftNavigationGuard, useStudioGuardedNavigation } from "../StudioDraftNavigationGuard";
+import { StudioDraftNavigationGuard, useStudioGuardedAccountChange, useStudioGuardedNavigation } from "../StudioDraftNavigationGuard";
+import { ChatAttachmentDraftsProvider, useChatAttachmentDrafts } from "../../screens/studio/components/ChatAttachmentDrafts";
 
 vi.mock("../../components/aria/StudioModal", () => ({
   StudioDialogModal: ({ isOpen, children }: { isOpen: boolean; children: ReactNode }) => isOpen ? <div role="dialog">{children}</div> : null,
@@ -16,9 +17,12 @@ describe("Studio draft navigation", () => {
   let router: ReturnType<typeof createMemoryRouter>;
   let busy = false;
   const discarded = vi.fn();
+  const canChangeAccount = vi.fn(() => true);
   let edit: (value: string) => void;
   let startFlow: () => void;
   let guarded: (action: () => void) => void;
+  let guardAccountChange: ReturnType<typeof useStudioGuardedAccountChange>;
+  let stageAttachment: (sending: boolean) => void;
   let finish: () => void;
 
   function Editor() {
@@ -33,11 +37,18 @@ describe("Studio draft navigation", () => {
   }
   function Page() {
     guarded = useStudioGuardedNavigation();
+    guardAccountChange = useStudioGuardedAccountChange();
+    const { store } = useChatAttachmentDrafts("test");
+    stageAttachment = sending => store.update("test", () => [
+      { id: "image", previewUrl: "", file: new File(["sample"], "sample.txt"), sending },
+    ]);
     const location = useLocation();
     return location.search.includes("settings") ? <Editor /> : <p>Other page</p>;
   }
   function App() {
-    return <StudioDraftsProvider><StudioDraftNavigationGuard><Page /></StudioDraftNavigationGuard></StudioDraftsProvider>;
+    return <StudioDraftsProvider><ChatAttachmentDraftsProvider>
+      <StudioDraftNavigationGuard canChangeAccount={canChangeAccount}><Page /></StudioDraftNavigationGuard>
+    </ChatAttachmentDraftsProvider></StudioDraftsProvider>;
   }
   const navigate = (to: string | number) => act(async () => {
     if (typeof to === "number") await router.navigate(to);
@@ -88,6 +99,82 @@ describe("Studio draft navigation", () => {
     expect(container.querySelector("output")?.textContent).toBe("Alex");
     const cleanUnload = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(cleanUnload);
     expect(cleanUnload.defaultPrevented).toBe(false);
+  });
+
+  it("keeps edits on a canceled account switch and lets a confirmed switch reload immediately", async () => {
+    const action = vi.fn(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    await act(async () => edit("Draft"));
+    await act(async () => guardAccountChange(action));
+    await click("Keep editing");
+    expect(action).not.toHaveBeenCalled();
+    expect(container.querySelector("output")?.textContent).toBe("Draft");
+    await act(async () => guardAccountChange(action));
+    await click("Discard and leave");
+    expect(action).toHaveBeenCalledOnce();
+    expect(action).toHaveReturnedWith(true);
+  });
+
+  it("keeps edits if the controller binding changes before confirmation", async () => {
+    const action = vi.fn();
+    await act(async () => edit("Draft"));
+    await act(async () => guardAccountChange(action));
+    canChangeAccount.mockReturnValueOnce(false);
+    await click("Discard and leave");
+    expect(action).not.toHaveBeenCalled();
+    expect(container.querySelector("output")?.textContent).toBe("Draft");
+  });
+
+  it("preserves drafts and protected editors when the destination disappeared during confirmation", async () => {
+    const action = vi.fn();
+    const verify = vi.fn(async () => false);
+    await act(async () => { edit("Draft"); startFlow(); });
+    await act(async () => { guardAccountChange(action, verify); });
+    expect(verify).not.toHaveBeenCalled();
+    await click("Discard and leave");
+    expect(verify).toHaveBeenCalledOnce();
+    expect(action).not.toHaveBeenCalled();
+    expect(discarded).not.toHaveBeenCalled();
+    expect(dialog()?.textContent).toContain("unfinished work is still here");
+    await click("Keep editing");
+    expect(container.querySelector("output")?.textContent).toBe("Draft");
+  });
+
+  it("withdraws a confirmation while the fresh access check is in flight", async () => {
+    const action = vi.fn();
+    let finishCheck!: (allowed: boolean) => void;
+    await act(async () => edit("Draft"));
+    await act(async () => {
+      guardAccountChange(action, () => new Promise(resolve => { finishCheck = resolve; }));
+    });
+    await click("Discard and leave");
+    expect(dialog()?.textContent).toContain("Checking access");
+    await click("Keep editing");
+    await act(async () => finishCheck(true));
+    expect(action).not.toHaveBeenCalled();
+    expect(container.querySelector("output")?.textContent).toBe("Draft");
+  });
+
+  it("keeps drafts and the unload warning if the browser refuses the final switch", async () => {
+    await act(async () => edit("Draft"));
+    await act(async () => { guardAccountChange(() => false, async () => true); });
+    await click("Discard and leave");
+    const unload = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(true);
+    expect(container.querySelector("output")?.textContent).toBe("Draft");
+  });
+
+  it("checks attachments after refreshing the target session and waits for active uploads", async () => {
+    const switchNow = guardAccountChange;
+    const action = vi.fn();
+    await act(async () => stageAttachment(true));
+    await act(async () => switchNow(action));
+    expect(dialog()?.textContent).toContain("Work is still in progress");
+    expect(action).not.toHaveBeenCalled();
+    await act(async () => stageAttachment(false));
+    expect(dialog()?.textContent).toContain("unsent attachments");
+    await click("Discard and leave");
+    expect(action).toHaveBeenCalledOnce();
   });
 
   it("keeps complex editors mounted on Back until explicitly discarded", async () => {

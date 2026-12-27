@@ -82,6 +82,19 @@ describe("site preview controller client", () => {
     }
   });
 
+  it("offers a group action only for a declared capability tied to a valid generation", () => {
+    const preview = { previewId: PREVIEW_ID, port: 4173 };
+    const generation = "c".repeat(64);
+    expect(mapControllerSitePreview({ ...preview, sharedLocation: true, previewGeneration: generation }))
+      .toMatchObject({ sharedLocation: true, previewGeneration: generation });
+    for (const extra of [{ sharedLocation: true }, { sharedLocation: true, previewGeneration: "old" },
+      { sharedLocation: "yes", previewGeneration: generation }, { previewGeneration: generation }]) {
+      const result = mapControllerSitePreview({ ...preview, ...extra });
+      expect(result?.sharedLocation).toBeUndefined();
+      expect(result?.previewGeneration).toBeUndefined();
+    }
+  });
+
   it("decides live, not responding and stopped from the record alone", () => {
     expect(sitePreviewRecordState({ status: "active", health: { listening: true, status: 200 } })).toBe("live");
     // Live needs proof: no probe, or a tunnel not active yet, is never Live.
@@ -144,6 +157,18 @@ describe("site preview controller client", () => {
   ])("accepts %s", async (viewerUrl) => {
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ viewerUrl })));
     await expect(createSitePreviewViewer(PROJECT_ID, PREVIEW_ID)).resolves.toMatchObject({ viewerUrl });
+  });
+
+  it("retains a valid preview generation and still opens viewers without one", async () => {
+    const previewGeneration = "1a".repeat(32);
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ viewerUrl: VIEWER, previewGeneration })));
+    await expect(createSitePreviewViewer(PROJECT_ID, PREVIEW_ID)).resolves.toMatchObject({ viewerUrl: VIEWER, previewGeneration });
+    for (const invalid of [undefined, "", "a".repeat(63), "G".repeat(64)]) {
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ viewerUrl: VIEWER, previewGeneration: invalid })));
+      const viewer = await createSitePreviewViewer(PROJECT_ID, PREVIEW_ID);
+      expect(viewer.viewerUrl).toBe(VIEWER);
+      expect(viewer.previewGeneration).toBeUndefined();
+    }
   });
 
   it("sends the heartbeat with the capability and reads 410 as a dead session", async () => {

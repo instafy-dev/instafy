@@ -3,6 +3,7 @@ import {
   startsWithAssistantMention,
 } from "../../../conversations/assistantMentions";
 import { isChoiceAnswer, readChoiceAnswerAgentHandle } from "../../../conversations/choiceAnswer";
+import { goalCommandStartsTurn, parseGoalCommand, type GoalCommand } from "../../../conversations/conversationGoals";
 import type { SubmitConversationRuntimeOverride } from "../../../conversations/useConversation";
 import { parseTerminalCommandRequest } from "../../../conversations/terminalCommand";
 import type { ChatMessage } from "../types";
@@ -23,6 +24,7 @@ export type ChatSubmitOverride = {
   browserLaunchMode?: "new_page" | null;
   metadata?: Record<string, unknown> | null;
   runtimeOverride?: SubmitConversationRuntimeOverride | null;
+  clientMessageId?: string;
 };
 
 type BuildChatSubmitPlanOptions = {
@@ -56,6 +58,7 @@ export type ChatSubmitPlan = {
   browserLaunchMode: "new_page" | null;
   browserPageTarget: BrowserSessionPageTarget | null;
   dispatchedMessage: string;
+  goalCommand: GoalCommand | null;
   messageRequiresAi: boolean;
   messageRequiresRuntime: boolean;
   messageToSend: string;
@@ -115,24 +118,23 @@ export function buildChatSubmitPlan({
   const hasMentionedAgent = agentSelection.explicitMentionedHandles.length > 0;
   const hasAgentTarget = agentSelection.targetHandles.length > 0;
   const terminalRequest = parseTerminalCommandRequest(messageToSend);
+  const goalCommand = parseGoalCommand(messageToSend);
   // A press on a question's button only answers the question: whatever its
-  // words look like, it starts nothing by itself.
-  const localBuiltInCapabilityHandle = isChoiceAnswer(override?.metadata)
+  // words look like, it starts nothing by itself. A goal is an agent's to work
+  // on, also when it says "take a photo".
+  const localBuiltInCapabilityHandle = goalCommand || isChoiceAnswer(override?.metadata)
     ? null
     : resolveChatLocalCapabilityHandle({
         activeConversationMessages,
+        carriesAttachments: imageAttachmentCount > 0,
         targetHandles: agentSelection.targetHandles,
         prompt: messageToSend,
       });
-  const shouldDispatchLocalCapability = Boolean(localBuiltInCapabilityHandle);
-  const messageRequiresRuntime =
-    imageAttachmentCount > 0 ||
-    ((!shouldDispatchLocalCapability && hasAgentTarget) ||
-      (!shouldDispatchLocalCapability && aiOverride) ||
-      (!shouldDispatchLocalCapability && hasMentionedAgent)) ||
-    Boolean(terminalRequest);
-  const messageRequiresAi =
-    !shouldDispatchLocalCapability && (hasAgentTarget || aiOverride || hasMentionedAgent);
+  // Pausing or clearing a goal only changes what is saved: no agent runs.
+  const startsNoTurn = Boolean(localBuiltInCapabilityHandle) ||
+    (goalCommand !== null && !goalCommandStartsTurn(goalCommand));
+  const messageRequiresAi = !startsNoTurn && (hasAgentTarget || aiOverride || hasMentionedAgent);
+  const messageRequiresRuntime = messageRequiresAi || Boolean(terminalRequest);
   const shouldApplyBrowserPageTarget =
     canApplyBrowserPageTarget && messageRequiresAi && browserLaunchMode !== "new_page";
   const shouldApplyNewBrowserLaunch =
@@ -152,6 +154,7 @@ export function buildChatSubmitPlan({
     browserLaunchMode,
     browserPageTarget,
     dispatchedMessage,
+    goalCommand,
     messageRequiresAi,
     messageRequiresRuntime,
     messageToSend,

@@ -115,6 +115,19 @@ describe("sendQueue controller client", () => {
     expect((init.headers as Record<string, string>).authorization).toBe("Bearer token-123");
   });
 
+  it.each(["send queue", "sign-in"])("gives up on a %s that never answers", async (what) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+    if (what === "sign-in") resolveControllerAccessTokenMock.mockReturnValueOnce(new Promise(() => {}));
+    try {
+      const entries = listSendQueue({ conversationId: CONVERSATION_ID });
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect(entries).resolves.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("returns null without fetching when no access token is available", async () => {
     resolveControllerAccessTokenMock.mockResolvedValue(null);
     const fetchMock = vi.fn();

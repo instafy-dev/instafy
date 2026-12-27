@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   buildSkillImportMessage,
   buildSkillStartMessage,
+  buildSkillUpdateMessage,
   deriveSkillSourceLabel,
   humanizeSkillName,
   isSkillSetupOpener,
+  isSkillUpdate,
   normalizeSkillName,
   parseSkillImportMessage,
 } from "../skillCommands";
@@ -88,6 +90,18 @@ describe("parseSkillImportMessage", () => {
     expect(parseSkillImportMessage("/skills import")).toBeNull();
     expect(parseSkillImportMessage("/skills start acme")).toBeNull();
     expect(parseSkillImportMessage("please /skills import ./skills/acme")).toBeNull();
+  });
+});
+
+describe("buildSkillUpdateMessage", () => {
+  it("has a command of its own, which a machine with an older Instafy refuses", () => {
+    const source = "https://github.com/acme/tools/tree/main/skills/acme-reports";
+    const line = buildSkillUpdateMessage(source, "acme-reports");
+    expect(line).toBe(`/skills update ${source} --name acme-reports`);
+    expect(parseSkillImportMessage(line)).toEqual({ source, skillName: "acme-reports" });
+    expect(isSkillUpdate(line)).toBe(true);
+    expect(isSkillSetupOpener(line)).toBe(false);
+    expect(isSkillUpdate(buildSkillImportMessage({ source, skillName: "acme-reports", overwrite: true }))).toBe(false);
   });
 });
 

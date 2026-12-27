@@ -7,14 +7,16 @@ import test from "node:test";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const mainSource = readFileSync(path.join(__dirname, "..", "src", "main.ts"), "utf8");
 const preloadSource = readFileSync(path.join(__dirname, "..", "src", "preload.ts"), "utf8");
-const layoutSource = readFileSync(path.join(__dirname, "..", "..", "frontend", "src", "screens", "studio", "StudioContextLayout.css"), "utf8");
+const frontend = path.join(__dirname, "..", "..", "frontend", "src");
+const layoutSource = readFileSync(path.join(frontend, "screens", "studio", "StudioContextLayout.css"), "utf8");
+const sharedStyles = readFileSync(path.join(frontend, "styles", "tailwind.css"), "utf8");
 
 // Geometry the frontend's integrated title bar depends on. These live in two
 // packages that ship on different schedules, so the numbers are asserted here
 // rather than trusted to stay in sync by inspection.
 const TRAFFIC_LIGHT_DIAMETER_PX = 14;
 const TRAFFIC_LIGHTS_END_X = 74; // three 14px native buttons on a 23px pitch from x=14
-const RAIL_WIDTH_PX = 64; // w-[4rem] in StudioSidebar
+const RAIL_WIDTH_PX = 64; // --studio-organization-width at the default root size
 const FIRST_TAB_OFFSET_PX = 24; // DESKTOP_TITLE_BAR_TAB_OFFSET_PX
 
 function constant(name) {
@@ -25,7 +27,8 @@ function constant(name) {
 
 test("native window buttons align with Studio's header and fit inside the reserved corner", () => {
   const position = mainSource.match(/trafficLightPosition:\s*\{\s*x:\s*(\d+),\s*y:\s*(\d+)\s*\}/);
-  const header = layoutSource.match(/--studio-context-height:\s*(\d+)px/);
+  assert.match(layoutSource, /\.studio-context-layout\s*\{[^}]*--studio-context-height:\s*var\(--studio-desktop-header-height\)/);
+  const header = sharedStyles.match(/--studio-desktop-header-height:\s*(\d+)px/);
   assert.ok(position && header, "native position and integrated header height must be available");
   const top = Number(position[2]);
   assert.equal(top + TRAFFIC_LIGHT_DIAMETER_PX / 2, Number(header[1]) / 2,

@@ -17,6 +17,7 @@ describe("lazy Studio panels", () => {
   let container: HTMLDivElement;
 
   beforeEach(() => {
+    vi.useFakeTimers();
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -27,6 +28,7 @@ describe("lazy Studio panels", () => {
     await act(async () => root.unmount());
     container.remove();
     vi.restoreAllMocks();
+    vi.useRealTimers();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
@@ -46,6 +48,8 @@ describe("lazy Studio panels", () => {
     </>));
     expect(loadFiles).toHaveBeenCalledOnce();
     expect(loadSettings).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="status"]')).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(300));
     expect(container.querySelector('[role="status"]')?.textContent).toContain("Loading files");
     await act(async () => container.querySelector("button")?.click());
     expect(onChatAction).toHaveBeenCalledOnce();
@@ -74,6 +78,7 @@ describe("lazy Studio panels", () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("Couldn’t load settings");
     await act(async () => container.querySelector("button")?.click());
     expect(load).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTimeAsync(300));
     expect(container.querySelector('[role="status"]')?.textContent).toContain("Loading settings");
     await act(async () => recovered.resolve({ default: ({ space }) => <div>Settings for {space}</div> }));
     expect(container.textContent).toContain("Settings for space-a");
@@ -99,6 +104,7 @@ describe("lazy Studio panels", () => {
       expect(container.textContent).toBe("");
       expect(target.querySelector('[role="alert"]')?.textContent).toContain("Couldn’t load files");
       await act(async () => target.querySelector("button")?.click());
+      await act(async () => vi.advanceTimersByTimeAsync(300));
       expect(target.querySelector('[role="status"]')?.textContent).toContain("Loading files");
       expect(container.textContent).toBe("");
     } finally {

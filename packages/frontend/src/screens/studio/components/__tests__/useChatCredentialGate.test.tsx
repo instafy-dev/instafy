@@ -3,6 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { notifyManagedAiDispatch } from "../../../../conversations/managedAiAllowanceRefresh";
 import { useChatCredentialGate } from "../useChatCredentialGate";
 
 const controllerMocks = vi.hoisted(() => ({
@@ -37,10 +38,8 @@ function baseOptions(overrides: Partial<HookOptions> = {}): HookOptions {
     activeProjectId: "project-a",
     aiConnectWizardStorageKey: null,
     currentUserId: "user-1",
-    turnEngineOwnerOf: () => ({ isViewer: true, name: null }),
     hasUser: true,
     inputRequiresAi: false,
-    messages: [],
     pinAiOnboardingToBottom: () => undefined,
     refreshAvailableAgents: () => undefined,
     runtimeControllerEnabled: true,
@@ -101,76 +100,6 @@ describe("useChatCredentialGate cache seeding across spaces", () => {
     root = createRoot(container);
     await act(async () => root.render(<Harness options={options} />));
   }
-
-  it.each([
-    [401, "upstream_authentication_error", "assistant", true],
-    [424, "upstream_credential_refresh_failed", "assistant", true],
-    [424, "upstream_configuration_error", "assistant", false],
-    [401, "upstream_authentication_error", "user", false],
-  ] as const)("opens credential setup only for assistant credential failures: %s %s %s", async (status, code, role, opens) => {
-    resolvedRequirements();
-    const diagnostic = `unexpected status ${status}: ${JSON.stringify({
-      error: { type: "upstream_error", code, message: "Safe proxy failure." },
-    })}`;
-    const options = baseOptions({
-      messages: [{ id: "safe-proxy-error", role, content: diagnostic, timestamp: Date.now() }],
-    });
-    await act(async () => root.render(<Harness options={options} />));
-    expect(captured?.aiOnboardingOpen).toBe(opens);
-  });
-
-  it.each([
-    ["byoc", true],
-    [null, true],
-    ["managed", false],
-  ] as const)(
-    "opens credential setup for the proxy's plain 424 sentence only off Instafy AI: %s",
-    async (aiAccessMode, opens) => {
-      resolvedRequirements();
-      const options = baseOptions({
-        messages: [
-          {
-            id: "refresh-424",
-            role: "assistant",
-            content:
-              "unexpected status 424 Failed Dependency: Upstream credentials could not be refreshed., url: http://proxy:8789/v1/responses",
-            timestamp: Date.now(),
-            metadata: { source: "agent", outcome: "failed", ...(aiAccessMode ? { aiAccessMode } : {}) },
-          },
-        ],
-      });
-      await act(async () => root.render(<Harness options={options} />));
-      expect(captured?.aiOnboardingOpen).toBe(opens);
-    },
-  );
-
-  it.each([null, { isViewer: false, name: "Ada" }])("does not reconnect the viewer for a turn owned by %j", async (owner) => {
-    resolvedRequirements();
-    const options = baseOptions({
-      turnEngineOwnerOf: () => owner,
-      messages: [{
-        id: "another-user", role: "assistant", timestamp: Date.now(),
-        content: "unexpected status 424 Failed Dependency: Upstream credentials could not be refreshed.",
-        metadata: { aiAccessMode: "byoc" },
-      }],
-    });
-    await act(async () => root.render(<Harness options={options} />));
-    expect(captured?.aiOnboardingOpen).toBe(false);
-  });
-
-  it("leaves the wizard closed when the newest sign-in failure ran on Instafy AI", async () => {
-    resolvedRequirements();
-    const refused =
-      "unexpected status 424 Failed Dependency: Upstream credentials could not be refreshed., url: http://proxy:8789/v1/responses";
-    const options = baseOptions({
-      messages: [
-        { id: "own-ai", role: "assistant", content: refused, timestamp: Date.now() - 60_000, metadata: { aiAccessMode: "byoc" } },
-        { id: "instafy-ai", role: "assistant", content: refused, timestamp: Date.now(), metadata: { aiAccessMode: "managed" } },
-      ],
-    });
-    await act(async () => root.render(<Harness options={options} />));
-    expect(captured?.aiOnboardingOpen).toBe(false);
-  });
 
   it("keeps the first-login capability from the current controller for chat setup", async () => {
     resolvedRequirements();
@@ -347,6 +276,120 @@ describe("useChatCredentialGate once today's hosted AI messages are used up", ()
       await vi.advanceTimersByTimeAsync(ms);
     });
   }
+
+  it("ignores an earlier account's slow answer and checks again on return", async () => {
+    let finish!: (value: typeof availableAgain) => void;
+    const initial = new Promise<typeof availableAgain>(done => { finish = done; });
+    const first = baseOptions({ currentUserId: "user-previous", inputRequiresAi: true });
+    const second = { ...first, currentUserId: "user-current" };
+    controllerMocks.getRequirements.mockReturnValueOnce(initial)
+      .mockResolvedValueOnce(usedUpRequirements(new Date(start + 60_000).toISOString()))
+      .mockResolvedValue(availableAgain);
+    await act(async () => root.render(<Harness options={first} />));
+    await act(async () => root.render(<Harness options={second} />));
+    await act(async () => finish(availableAgain));
+    expect(captured?.credentialGateState).toBe("missing");
+    expect(captured?.credentialRequirements.managedAi?.remainingPrompts).toBe(0);
+    expect(captured?.managedAiAllowanceUsedUp).toBe(true);
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(captured?.credentialsReady).toBe(true);
+    expect(captured?.credentialRequirements.managedAi?.remainingPrompts).toBe(1);
+    expect(captured?.managedAiAllowanceUsedUp).toBe(false);
+  });
+
+  it("waits for the live allowance before offering to send a held message", async () => {
+    const options = baseOptions({ currentUserId: "user-queued" });
+    controllerMocks.getRequirements.mockResolvedValue(availableAgain);
+    await act(async () => root.render(<Harness options={options} />));
+    expect(captured?.heldMessageRetry.waitReason).toBeNull();
+
+    // A cached positive count can paint the new chat, but cannot unlock a retry.
+    let finish!: (value: ReturnType<typeof usedUpRequirements>) => void;
+    controllerMocks.getRequirements.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await act(async () => root.render(<Harness options={{ ...options, activeProjectId: "next" }} />));
+    expect(captured?.credentialsReady).toBe(true);
+    expect(captured?.heldMessageRetry.waitReason).toContain("Checking");
+    const next = new Date(start + 60_000);
+    await act(async () => finish(usedUpRequirements(next.toISOString())));
+    expect(captured?.heldMessageRetry.waitReason).toContain(next.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }));
+    expect(captured?.heldMessageRetry.waitReason).not.toContain("Send now");
+    await advance(63_000);
+    expect(captured?.heldMessageRetry.waitReason).toBeNull();
+  });
+
+  it.each([null, 0])("does not promise a retry on an inconsistent available count of %s", async remainingPrompts => {
+    controllerMocks.getRequirements.mockResolvedValue({
+      ...availableAgain, managedAi: { ...availableAgain.managedAi, remainingPrompts },
+    });
+    await act(async () => root.render(<Harness options={baseOptions({ currentUserId: "user-unknown" })} />));
+    expect(captured?.heldMessageRetry.checkAgain).toBeTypeOf("function");
+  });
+
+  it("does not hold a personal connection's queue for an exhausted managed allowance", async () => {
+    controllerMocks.getRequirements.mockResolvedValue({
+      ...usedUpRequirements(new Date(start + 60_000).toISOString()), hasDefaultCredential: true, requiresUserCredentials: false,
+    });
+    await act(async () => root.render(<Harness options={baseOptions({ currentUserId: "personal" })} />));
+    expect(captured?.credentialRequirements.managedAi?.remainingPrompts).toBe(0);
+    expect(captured?.managedAiAllowanceUsedUp).toBe(false);
+    expect(captured?.heldMessageRetry.waitReason).toBeNull();
+  });
+
+  it("recovers from a failed refresh when the tab becomes visible again", async () => {
+    controllerMocks.getRequirements.mockResolvedValueOnce(availableAgain)
+      .mockRejectedValueOnce(new Error("Service unavailable"))
+      .mockResolvedValue(usedUpRequirements(new Date(start + 60_000).toISOString()));
+    await act(async () => root.render(<Harness options={baseOptions({ currentUserId: "user-returning" })} />));
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(captured?.credentialRequirements.error).toBe("Service unavailable");
+    expect(captured?.heldMessageRetry.checkAgain).toBeTypeOf("function");
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(captured?.credentialRequirements.managedAi?.remainingPrompts).toBe(0);
+    expect(controllerMocks.getRequirements).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps the send refusal visible if the next-available lookup fails", async () => {
+    const user = "user-refused";
+    controllerMocks.getRequirements.mockResolvedValueOnce(availableAgain)
+      .mockRejectedValueOnce(new Error("Service unavailable"))
+      .mockResolvedValue(availableAgain);
+    await act(async () => root.render(<Harness options={baseOptions({ currentUserId: user, inputRequiresAi: true })} />));
+    await act(async () => notifyManagedAiDispatch(user, "refused"));
+    expect(captured?.credentialGateStateForBubble).toBe("missing");
+    expect(captured?.credentialRequirements.managedAi).toMatchObject({ remainingPrompts: 0, available: false });
+    expect(captured?.credentialRequirements.managedAi?.nextAvailableAt).toBeFalsy();
+    expect(captured?.heldMessageRetry.waitReason).toContain("No Instafy AI prompts left");
+    await act(async () => captured?.heldMessageRetry.checkAgain?.());
+    expect(captured?.heldMessageRetry.waitReason).toBeNull();
+    expect(captured?.credentialsReady).toBe(true);
+    expect(captured?.credentialGateStateForBubble).toBeNull();
+  });
+
+  it("rechecks the sender's allowance after a run and prioritizes a refusal over a slow earlier count", async () => {
+    const user = "user-sending";
+    const next = new Date(start + 60_000).toISOString();
+    let finish!: (value: typeof availableAgain) => void;
+    const pending = new Promise<typeof availableAgain>(done => { finish = done; });
+    controllerMocks.getRequirements.mockResolvedValueOnce(availableAgain)
+      .mockReturnValueOnce(pending)
+      .mockResolvedValueOnce(usedUpRequirements(next))
+      .mockResolvedValue(availableAgain);
+    await act(async () => root.render(<Harness options={baseOptions({ currentUserId: user, inputRequiresAi: true })} />));
+    await act(async () => notifyManagedAiDispatch("someone-else", "refused"));
+    expect(controllerMocks.getRequirements).toHaveBeenCalledTimes(1);
+    await act(async () => notifyManagedAiDispatch(user, "started"));
+    expect(controllerMocks.getRequirements).toHaveBeenCalledTimes(2);
+    await act(async () => notifyManagedAiDispatch(user, "refused"));
+    await act(async () => finish(availableAgain));
+    expect(captured?.credentialGateState).toBe("missing");
+    expect(captured?.credentialRequirements.managedAi).toMatchObject({ remainingPrompts: 0, nextAvailableAt: next });
+    await advance(63_000);
+    expect(captured?.credentialsReady).toBe(true);
+    expect(controllerMocks.getRequirements).toHaveBeenCalledTimes(4);
+  });
 
   it("asks again when the stated time arrives and lifts the gate", async () => {
     controllerMocks.getRequirements

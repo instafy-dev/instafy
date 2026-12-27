@@ -4,13 +4,16 @@ import { useLayoutEffect, useRef, type MutableRefObject } from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+import { BrowserRouter, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+import { useStudioNavigation } from "../../../../navigation/useStudioNavigation";
+import { persistWorkspaceTabsState } from "../../../../workspace/workspaceTabPersistence";
 import type { ChatMessage } from "../../types";
 import {
   getConversationScrollAnchorMessageId,
   useChatAutoScrollSync,
   useChatScrollController,
 } from "../useChatScrollOrchestration";
+import { useReplyBurst } from "../useReplyBurst";
 import { ChatScrollSnapshotBoundary } from "../ChatScrollSnapshotBoundary";
 import { artifactScrollVisit, chatScrollSnapshotKey, resolveChatScrollHistoryVisit, type ChatScrollHistoryVisit } from "../chatScrollHistory";
 
@@ -80,6 +83,7 @@ function ScrollHarness({
   const {
     handleScrollContentRef,
     historyWindowUnderfilled,
+    restoringPosition,
     requestOlderMessages,
     scrollContainerRef,
     scrollToBottom,
@@ -101,6 +105,7 @@ function ScrollHarness({
     <div>
       <div
         data-testid="scroll-container"
+        data-restoring={restoringPosition}
         ref={(node) => {
           scrollContainerRef.current = node;
           if (node) {
@@ -123,14 +128,17 @@ function ScrollHarness({
   );
 }
 
-type AnchorRow = { id: string; top: number; height: number };
+type AnchorRow = { id: string; top: number; height: number; replyInset?: number; text?: string[];
+  /** The messages a turn's row shows, which have no row of their own. */ shows?: string };
 
 function AnchorHarness({
   conversationId,
+  controllerId = conversationId,
   rows,
   historyMessages,
   scrollHeight,
   loading = false,
+  live = false,
   historyVisit = visit(conversationId),
   pendingTab,
   clientHeight = 200,
@@ -142,10 +150,12 @@ function AnchorHarness({
   onController,
 }: {
   conversationId: string;
+  controllerId?: string;
   rows: AnchorRow[];
   historyMessages?: ChatMessage[];
   scrollHeight: number;
   loading?: boolean;
+  live?: boolean;
   historyVisit?: ChatScrollHistoryVisit | null;
   pendingTab?: Omit<ChatScrollHistoryVisit, "key">;
   clientHeight?: number | (() => number);
@@ -160,6 +170,7 @@ function AnchorHarness({
   const messages = historyMessages ?? displayedMessages;
   const controller = useChatScrollController({
     activeConversationId: conversationId,
+    activeConversationControllerId: controllerId,
     historyVisit,
     pendingTab,
     hasMoreHistory,
@@ -188,9 +199,7 @@ function AnchorHarness({
     composerAutoHidden: false,
     composerOverlayHeight: 0,
     credentialGateStateForBubble: null,
-    isAssistantTyping: false,
-    notificationsNudgeAnchorTimestamp: null,
-    notificationsNudgeOpen: false,
+    isAssistantTyping: live,
     peerTypingLabel: null,
   });
   return (
@@ -203,7 +212,7 @@ function AnchorHarness({
         Object.defineProperty(node, "clientHeight", { get: height, configurable: true });
         node.getBoundingClientRect = () => ({ top: 0, bottom: height(), height: height() } as DOMRect);
       }
-    }} data-testid="anchor-scroll" data-resumed={controller.resumedAboveLatest} data-highlighted-message={controller.highlightedMessageId ?? undefined}>
+    }} data-testid="anchor-scroll" data-restoring={controller.restoringPosition} data-above-latest={controller.aboveLatest} data-highlighted-message={controller.highlightedMessageId ?? undefined}>
       <div ref={controller.handleScrollContentRef}>
         {rows.map((row) => (
           <div key={row.id} tabIndex={historyVisit?.messageId === row.id ? -1 : undefined} data-chat-scroll-message-id={row.id} ref={(node) => {
@@ -212,7 +221,16 @@ function AnchorHarness({
               const top = row.top - (controller.scrollContainerRef.current?.scrollTop ?? 0);
               return { top, bottom: top + row.height, height: row.height } as DOMRect;
             };
-          }} />
+          }}>
+            <div data-chat-message-ids={row.shows}>
+              {row.replyInset !== undefined && <div data-chat-reply-body ref={body => {
+                if (!body) return;
+                body.getBoundingClientRect = () => ({
+                  top: row.top + (row.replyInset ?? 0) - (controller.scrollContainerRef.current?.scrollTop ?? 0),
+                } as DOMRect);
+              }}>{row.text?.map((part, i) => <span key={i}>{part}</span>)}</div>}
+            </div>
+          </div>
         ))}
       </div>
     </div>
@@ -223,13 +241,16 @@ function AnchorHarness({
 function RouterHistoryHarness() {
   const location = useLocation();
   const navigate = useNavigate();
+  const open = useStudioNavigation();
   const conversationId = new URLSearchParams(location.search).get("conversationId")!;
   const historyVisit = resolveChatScrollHistoryVisit({
+    canReadHistory: true,
     location, userId: "router-user", projectId: "router-project", conversationsProjectKey: "router-project",
     conversationId, conversationControllerId: null,
   });
   return <>
     <button onClick={() => navigate("/studio?projectId=router-project&conversationId=b&panel=chat")}>Visit B</button>
+    <button onClick={() => open({ kind: "drawer", workspaceTab: null })} data-testid="close-chats">Close Chats</button>
     <button onClick={() => navigate("/studio?projectId=router-project&conversationId=a&panel=chat", { state: { instafyResumeChat: true } })}>Resume A</button>
     <button onClick={() => navigate(-1)}>Back</button>
     <button onClick={() => navigate(1)}>Forward</button>
@@ -285,6 +306,57 @@ describe("useChatScrollController", () => {
     vi.restoreAllMocks();
     container.remove();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  it.each([
+    ["plain", true], ["grouped", true], ["terminal first", true], ["late", false], ["small", false], ["other tab", false],
+    ["read above", false], ["reduced motion", false], ["rewritten", false], ["failed", false],
+  ] as const)("reveals new height only when following a large matching draft (%s)", async (kind, reveal) => {
+    const animate = vi.fn();
+    const prefix = "Start of the answer. ";
+    const saved = {
+      ...createMessage("saved"),
+      content: (kind === "rewritten" ? "" : prefix) + "Next sentence. ".repeat(kind === "small" ? 1 : 100),
+      metadata: { jobId: "job", outcome: kind === "failed" ? "failed" : "succeeded" },
+    };
+    const draft = { ...saved, id: "reply-draft:job", content: prefix };
+    function Burst({ done, gap = false }: { done: boolean; gap?: boolean }) {
+      const ref = useRef<HTMLDivElement>(null);
+      useReplyBurst(done && kind === "other tab" ? "other" : "here",
+        done || gap ? [] : [draft], done ? [saved] : [], ref, { current: kind !== "read above" });
+      return <div ref={node => {
+        ref.current = node;
+        if (node) Object.defineProperty(node, "scrollHeight", { configurable: true, value: done ? 2000 : 800 });
+      }}>
+        <div data-chat-message-ids={kind === "grouped" ? `another ${saved.id}` : undefined}>
+          <div className="chat-thread-reply" data-chat-message-id={kind === "grouped" ? undefined : saved.id}
+            ref={node => { if (node) node.animate = animate; }}>{done ? saved.content : draft.content}</div>
+        </div>
+      </div>;
+    }
+    vi.stubGlobal("CSS", { escape: (id: string) => id });
+    vi.stubGlobal("matchMedia", () => ({ matches: kind === "reduced motion" }));
+    try {
+      await act(async () => root.render(<Burst done={false} />));
+      const node = container.firstElementChild as HTMLDivElement;
+      const body = node.querySelector(".chat-thread-reply")!;
+      Object.defineProperty(node, "clientHeight", { value: 600 });
+      Object.defineProperty(body, "offsetHeight", { value: 1300 });
+      if (kind === "terminal first" || kind === "late") {
+        vi.spyOn(Date, "now").mockReturnValue(1000);
+        await act(async () => root.render(<Burst done={false} gap />));
+        vi.mocked(Date.now).mockReturnValue(kind === "late" ? 1600 : 1040);
+      }
+      await act(async () => root.render(<Burst done />));
+      expect(body.textContent).toBe(saved.content);
+      expect(animate).toHaveBeenCalledTimes(reveal ? 1 : 0);
+      if (reveal) {
+        expect(animate.mock.calls[0][0].map((frame: Keyframe) => frame.maxHeight)).toEqual(["100px", "1300px"]);
+        expect(animate.mock.calls[0][1].duration).toBeLessThanOrEqual(350);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it.each([0, 48])("reveals the exact target below a %ipx header and clears its highlight without moving it", async (scrollPaddingTop) => {
@@ -343,6 +415,65 @@ describe("useChatScrollController", () => {
     });
     expect(node.scrollTop).toBe(520);
     expect(controller!.isHistoryReadingReady()).toBe(true);
+  });
+
+  it.each(["scrollend", "timeout"])("prefetches during a touch drag and waits for momentum to end via %s", async (end) => {
+    vi.useFakeTimers();
+    try {
+      let controller: ReturnType<typeof useChatScrollController>;
+      const insert = vi.fn();
+      const load = vi.fn(async (beforePrepend?: () => Promise<void> | null) => {
+        await beforePrepend?.();
+        insert();
+      });
+      await act(async () => root.render(<AnchorHarness conversationId={`touch-${end}`} hasMoreHistory
+        rows={[{ id: "reading", top: 0, height: 800 }]} scrollHeight={800} loadOlderMessages={load}
+        onController={value => { controller = value; }} />));
+      const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+      node.dispatchEvent(new TouchEvent("touchstart"));
+      await act(async () => controller.requestOlderMessages());
+      expect(load).toHaveBeenCalledOnce();
+      await act(async () => vi.advanceTimersByTimeAsync(500));
+      expect(insert).not.toHaveBeenCalled();
+
+      if (end === "timeout") {
+        node.dispatchEvent(new TouchEvent("touchend", { touches: [{} as Touch] }));
+        await act(async () => vi.advanceTimersByTimeAsync(500));
+        expect(insert).not.toHaveBeenCalled();
+        document.body.dispatchEvent(new TouchEvent("touchcancel"));
+      } else {
+        node.dispatchEvent(new TouchEvent("touchend"));
+      }
+      await act(async () => vi.advanceTimersByTimeAsync(80));
+      node.dispatchEvent(new Event("scroll"));
+      await act(async () => vi.advanceTimersByTimeAsync(80));
+      expect(insert).not.toHaveBeenCalled();
+      await act(async () => {
+        if (end === "scrollend") node.dispatchEvent(new Event("scrollend"));
+        else await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(insert).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("holds the reply text when an older step absorbs its standalone row", async () => {
+    let controller: ReturnType<typeof useChatScrollController>;
+    const render = async (rows: AnchorRow[], height: number) => {
+      await act(async () => root.render(<AnchorHarness conversationId="prepend-step"
+        rows={rows} scrollHeight={height} hasMoreHistory onController={value => { controller = value; }} />));
+    };
+    await render([{ id: "answer", top: 0, height: 900, replyInset: 4 }], 900);
+    const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    node.scrollTop = 200;
+    await act(async () => controller.requestOlderMessages());
+    // The new activity header adds 50px above the reply. Its footer also
+    // changes height, so the total height delta cannot locate the text.
+    await render([
+      { id: "older", top: 0, height: 350 },
+      { id: "agent-job-thread:job", shows: "answer", top: 350, height: 962, replyInset: 54 },
+    ], 1312);
+    expect(node.scrollTop).toBe(600);
+    expect(controller!.lastComposerScrollTopRef.current).toBe(600);
   });
 
   it.each([0, 400])("keeps the live reading position when the browser already compensated %i px of a prepend", async (browserShift) => {
@@ -406,6 +537,39 @@ describe("useChatScrollController", () => {
     await render([...olderRows, { id: "newer", top: 1000, height: 500 }], 1500);
     await act(async () => resizeCallback?.([], {} as ResizeObserver));
     expect(node.scrollTop).toBe(500);
+  });
+
+  it("opens an answer at its turn's row, which shows it", async () => {
+    const historyVisit = { ...visit("turn-target", "turn-target-visit"), messageId: "answer" };
+    let controller: ReturnType<typeof useChatScrollController> | null = null;
+    const rows = [
+      { id: "before", top: 0, height: 600 },
+      { id: "agent-job-thread:job-1", top: 600, height: 200, shows: "note answer" },
+      { id: "after", top: 800, height: 600 },
+    ];
+    const messages = ["before", "note", "answer", "after"].map((id) => createMessage(id));
+    await act(async () => root.render(<AnchorHarness conversationId="turn-target" historyVisit={historyVisit}
+      rows={rows} historyMessages={messages} scrollHeight={1400} onController={(value) => { controller = value; }} />));
+    const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    expect(node.scrollTop).toBe(576);
+    expect(controller!.highlightedMessageId).toBe("agent-job-thread:job-1");
+    // It holds that row while the ones above settle, as it holds a message's own.
+    rows[1].top += 100;
+    await act(async () => resizeCallback?.([], {} as ResizeObserver));
+    expect(node.scrollTop).toBe(676);
+  });
+
+  it("opens what a turn keeps in Details at the row it gets of its own", async () => {
+    const historyVisit = { ...visit("note-target", "note-target-visit"), messageId: "note" };
+    let controller: ReturnType<typeof useChatScrollController> | null = null;
+    await act(async () => root.render(<AnchorHarness conversationId="note-target" historyVisit={historyVisit}
+      rows={[
+        { id: "agent-job-thread:job-1", top: 0, height: 600, shows: "note answer" },
+        { id: "note", top: 600, height: 200 },
+        { id: "after", top: 800, height: 600 },
+      ]} scrollHeight={1400} onController={(value) => { controller = value; }} />));
+    expect(container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!.scrollTop).toBe(576);
+    expect(controller!.highlightedMessageId).toBe("note");
   });
 
   it("focuses the revealed target without scrolling again after its search result unmounts", async () => {
@@ -488,6 +652,7 @@ describe("useChatScrollController", () => {
 
   it("auto-loads older history while the loaded transcript underfills the viewport", async () => {
     const loadOlderMessages = vi.fn();
+    const restoring = () => container.querySelector<HTMLElement>('[data-testid="scroll-container"]')!.dataset.restoring;
 
     await act(async () => {
       root.render(
@@ -500,6 +665,7 @@ describe("useChatScrollController", () => {
     });
 
     expect(loadOlderMessages).toHaveBeenCalledTimes(1);
+    expect(restoring()).toBe("false");
     expect(container.querySelector('[data-testid="history-underfilled"]')?.textContent).toBe("underfilled");
 
     await act(async () => {
@@ -513,6 +679,7 @@ describe("useChatScrollController", () => {
     });
 
     expect(loadOlderMessages).toHaveBeenCalledTimes(2);
+    expect(restoring()).toBe("false");
 
     await act(async () => {
       root.render(
@@ -526,6 +693,30 @@ describe("useChatScrollController", () => {
 
     expect(loadOlderMessages).toHaveBeenCalledTimes(2);
     expect(container.querySelector('[data-testid="history-underfilled"]')?.textContent).toBe("filled");
+    expect(restoring()).toBe("false");
+
+    // A taller window can want another page, but the conversation is already open.
+    await act(async () => root.render(<ScrollHarness loadOlderMessages={loadOlderMessages}
+      messages={[createMessage("newest")]} scrollHeight={500} clientHeight={500} />));
+    expect(restoring()).toBe("false");
+  });
+
+  it("keeps a sparse page readable while loading older messages and after failure", async () => {
+    const messages = [createMessage("newest")];
+    const loadOlderMessages = vi.fn();
+    const render = (loading: boolean) => act(async () => root.render(
+      <ScrollHarness messages={messages} scrollHeight={200} loadOlderMessages={loadOlderMessages}
+        isHistoryLoading={loading} />,
+    ));
+    const restoring = () => container.querySelector<HTMLElement>('[data-testid="scroll-container"]')!.dataset.restoring;
+    await render(false);
+    await render(true);
+    expect(loadOlderMessages).toHaveBeenCalledOnce();
+    expect(restoring()).toBe("false");
+    expect(container.textContent).not.toContain("Load older messages");
+    await render(false);
+    expect(restoring()).toBe("false");
+    expect(container.textContent).toContain("Load older messages");
   });
 
   it("keeps following new content if the reader returned to the bottom before older history landed", async () => {
@@ -589,28 +780,208 @@ describe("useChatScrollController", () => {
     expect(restored.scrollTop).toBe(480);
   });
 
-  it.each([false, true])("keeps the reader inside a long reply through saving (gap %s)", async gap => {
+  it.each([
+    { position: "inside", gap: false, top: 681 },
+    { position: "inside", gap: true, top: 681 },
+    { position: "above", gap: true, top: 312 },
+  ])("keeps the reading position $position a long reply through saving (gap $gap)", async ({ position, gap, top }) => {
     const conversationId = "finishing-reply";
     const initial = [createMessage("question")];
     const render = (id: string) => act(async () => root.render(
       <AnchorHarness conversationId={conversationId} historyMessages={id === "answer" ? undefined : initial}
-        scrollHeight={id ? 1800 : 200} rows={[
-          { id: "question", top: 0, height: 150 }, ...id ? [{ id, top: 150, height: 1650 }] : [],
+        scrollHeight={id ? 1800 : 500} rows={[
+          { id: "question", top: 0, height: 500 }, ...id ? [{ id, top: 500, height: 1300 }] : [],
         ]} />,
     ));
     await render("reply-draft:job");
     const scroller = container.querySelector('[data-testid="anchor-scroll"]') as HTMLDivElement;
-    scroller.scrollTop = 381;
+    scroller.scrollTop = top;
     scroller.dispatchEvent(new Event("scroll"));
-    expect(savedAnchor(conversationId)).toBe("reply-draft:job");
+    expect(savedAnchor(conversationId)).toBe(position === "inside" ? "reply-draft:job" : "question");
     if (gap) {
       // The terminal event removes the draft before history delivers the answer.
       await render("");
-      scroller.scrollTop = 0;
+      scroller.scrollTop = 300; // WebKit clamps to the shorter transcript.
+      scroller.dispatchEvent(new Event("scroll"));
     }
     await render("answer");
-    expect(scroller.scrollTop).toBe(381);
-    expect(savedAnchor(conversationId)).toBe("answer");
+    expect(scroller.scrollTop).toBe(top);
+    expect(savedAnchor(conversationId)).toBe(position === "inside" ? "answer" : "question");
+  });
+
+  describe("Desktop relaunch", () => {
+    const id = "f48485ca-bec2-416e-9f35-4d5179773aef";
+    const bottom = { id: "latest", top: 1000, height: 200 };
+    const node = () => container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+
+    async function quitReading(conversationId: string) {
+      vi.stubGlobal("instafyDesktop", {});
+      persistWorkspaceTabsState({ projects: { "test-project": { conversations: [conversationId], activeConversationId: conversationId } } });
+      await act(async () => root.render(<AnchorHarness conversationId={conversationId}
+        rows={[{ id, top: 350, height: 300 }, bottom]} scrollHeight={1200} />));
+      node().scrollTop = 426;
+      await act(async () => window.dispatchEvent(new Event("pagehide")));
+      expect(localStorage.getItem("instafy.workspace.chat-positions.v1")).toContain(id);
+      await act(async () => root.render(null));
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      localStorage.clear();
+    });
+
+    it.each(["loaded", "failed"])("restores a grouped answer spanning two pages (earlier step %s)", async result => {
+      vi.stubGlobal("instafyDesktop", {});
+      const chat = `desktop-grouped-${result}`;
+      persistWorkspaceTabsState({ projects: { "test-project": { conversations: [chat], activeConversationId: chat } } });
+      const turn = { id: "agent-job-thread:job", top: 350, height: 650, shows: `reply-draft:job ${id}` };
+      const step = { ...createCommandExecutionMessage("33714c04-f838-42ce-aa6b-204e8919f81b"), metadata: { jobId: "job" } };
+      const answer = { ...createMessage(id), metadata: { jobId: "job" }, content: "private answer", timestamp: 1 };
+      const messages = [step, answer, { ...createMessage(bottom.id), timestamp: 2 }];
+      let controller: ReturnType<typeof useChatScrollController>;
+      await act(async () => root.render(<AnchorHarness conversationId={chat}
+        rows={[turn, bottom]} historyMessages={messages} scrollHeight={1200} onController={c => { controller = c; }} />));
+      controller!.shouldAutoScrollRef.current = false;
+      node().scrollTop = 426;
+      await act(async () => window.dispatchEvent(new Event("pagehide")));
+      expect(savedAnchor(chat)).toBe(turn.id);
+      await act(async () => root.render(null));
+      const saved = localStorage.getItem("instafy.workspace.chat-positions.v1");
+      expect(saved).toContain(id);
+      expect(saved).not.toMatch(/job|private answer/);
+
+      const older = vi.fn();
+      if (result === "failed") older.mockRejectedValue(new Error("offline"));
+      const render = (loaded: boolean) => act(async () => root.render(
+        <AnchorHarness conversationId={chat} historyVisit={visit(chat, "cold-grouped")} scrollHeight={1200}
+          rows={[loaded ? { ...turn, id: "agent-job-thread:retry", shows: id, top: 200 } : { id, top: 0, height: 590 }, bottom]}
+          historyMessages={loaded ? messages : messages.slice(1)} hasMoreHistory loadOlderMessages={older} />,
+      ));
+      await render(false);
+      if (result === "loaded") {
+        expect(node().dataset.restoring).toBe("true");
+        await render(true);
+      }
+      expect(older).toHaveBeenCalledOnce();
+      expect(node().dataset.restoring).toBe("false");
+      expect(node().scrollTop).toBe(result === "loaded" ? 276 : 76);
+    });
+
+    it("restores a direct controller link when the retained tab hydrates under its local ID", async () => {
+      const controllerId = "desktop-direct";
+      await quitReading(controllerId);
+      const localId = "conv-" + controllerId;
+      await act(async () => root.render(<AnchorHarness conversationId={localId} controllerId={controllerId}
+        historyVisit={visit(localId, "cold-direct")} rows={[{ id, top: 350, height: 300 }, bottom]}
+        scrollHeight={1200} hasMoreHistory />));
+      expect(node().dataset.restoring).toBe("false");
+      expect(node().scrollTop).toBe(426);
+    });
+
+    it.each([false, true])("restores a saved row across pages and forgets it at the bottom (live %s)", async live => {
+      const chat = `desktop-reopen-${live}`;
+      await quitReading(chat);
+      const older = vi.fn();
+      const render = (rows: AnchorRow[], key = "cold") => act(async () => root.render(
+        <AnchorHarness conversationId={chat} historyVisit={visit(chat, key)} rows={rows} live={live}
+          scrollHeight={1200} hasMoreHistory loadOlderMessages={older} />,
+      ));
+      await render([bottom]);
+      expect(node().dataset.restoring).toBe("true");
+      expect(older).toHaveBeenCalledTimes(1);
+      const mid = { id: "middle", top: 800, height: 200 };
+      await render([mid, bottom]);
+      expect(node().dataset.restoring).toBe("true");
+      expect(older).toHaveBeenCalledTimes(2);
+      await render([{ id, top: 100, height: 300 }, mid, bottom]);
+      expect(node().dataset.restoring).toBe("false");
+      expect(node().scrollTop).toBe(176);
+      expect(node().dataset.aboveLatest).toBe("true");
+      expect(older).toHaveBeenCalledTimes(2);
+      node().scrollTop = 1000;
+      await act(async () => window.dispatchEvent(new Event("pagehide")));
+      await act(async () => root.render(null));
+      await render([bottom], "at-bottom");
+      expect(node().scrollTop).toBe(1000);
+      expect(older).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps explicit targets and other accounts separate, and falls back when a saved message is gone", async () => {
+      const chat = "desktop-missing";
+      await quitReading(chat);
+      const older = vi.fn();
+      const render = (historyVisit: ChatScrollHistoryVisit, deleted = false) => act(async () => root.render(
+        <AnchorHarness conversationId={chat} historyVisit={historyVisit} hasMoreHistory loadOlderMessages={older}
+          historyMessages={deleted ? [{ ...createMessage("earlier"), timestamp: -1 }, createMessage("latest")] : undefined}
+          rows={[{ id: deleted ? "earlier" : id, top: 100, height: 300 }, { id: "matched", top: 400, height: 200 }, bottom]}
+          scrollHeight={1200} />,
+      ));
+      await render({ ...visit(chat, "link"), messageId: "matched" });
+      expect(node().scrollTop).toBe(376);
+      await render(visit(chat, "other-account", "another-user"));
+      expect(node().scrollTop).toBe(1000);
+      await render(visit(chat, "cold-missing"), true);
+      expect(node().dataset.restoring).toBe("false");
+      expect(node().scrollTop).toBe(1000);
+      expect(older).not.toHaveBeenCalled();
+    });
+
+    it("releases the transcript when an older page finishes without making progress", async () => {
+      const chat = "desktop-failed-page";
+      await quitReading(chat);
+      const older = vi.fn();
+      const render = (fetching: boolean) => act(async () => root.render(
+        <AnchorHarness conversationId={chat} historyVisit={visit(chat, "cold-error")} rows={[bottom]}
+          scrollHeight={1200} hasMoreHistory isHistoryLoading={fetching} loadOlderMessages={older} />,
+      ));
+      await render(false);
+      await render(true);
+      expect(node().dataset.restoring).toBe("true");
+      await render(false);
+      expect(node().dataset.restoring).toBe("false");
+      expect(node().scrollTop).toBe(1000);
+      expect(older).toHaveBeenCalledTimes(1);
+    });
+
+    it("jumps to latest on request even if the saved position arrives later", async () => {
+      const chat = "desktop-skip";
+      await quitReading(chat);
+      let controller: ReturnType<typeof useChatScrollController>;
+      const older = vi.fn();
+      const render = (rows: AnchorRow[]) => act(async () => root.render(
+        <AnchorHarness conversationId={chat} historyVisit={visit(chat, "skip")} rows={rows}
+          scrollHeight={1200} hasMoreHistory loadOlderMessages={older} onController={c => { controller = c; }} />,
+      ));
+      await render([bottom]);
+      expect(node().dataset.restoring).toBe("true");
+      await act(async () => controller.skipPositionRestore());
+      expect(node().dataset.restoring).toBe("false");
+      expect(node().scrollTop).toBe(1000);
+      await render([{ id, top: 100, height: 300 }, bottom]);
+      expect(node().scrollTop).toBe(1000);
+      expect(older).toHaveBeenCalledOnce();
+    });
+
+    it("does not refetch a stalled page or jump back to a late result", async () => {
+      const chat = "desktop-timeout";
+      await quitReading(chat);
+      vi.useFakeTimers();
+      try {
+        const older = vi.fn();
+        const render = (rows: AnchorRow[]) => act(async () => root.render(
+          <AnchorHarness conversationId={chat} historyVisit={visit(chat, "cold-stalled")} rows={rows}
+            scrollHeight={1200} hasMoreHistory loadOlderMessages={older} />,
+        ));
+        await render([bottom]);
+        await render([bottom]);
+        expect(older).toHaveBeenCalledTimes(1);
+        await act(async () => vi.advanceTimersByTime(8001));
+        expect(node().dataset.restoring).toBe("false");
+        expect(node().scrollTop).toBe(1000);
+        await render([{ id, top: 100, height: 300 }, bottom]);
+        expect(node().scrollTop).toBe(1000);
+      } finally { vi.useRealTimers(); }
+    });
   });
 
   it("starts at the oldest retained row when the saved anchor was evicted", async () => {
@@ -659,6 +1030,116 @@ describe("useChatScrollController", () => {
       { id: "new", top: 0, height: 800 },
     ]} />));
     expect((container.querySelector('[data-testid="anchor-scroll"]') as HTMLDivElement).scrollTop).toBe(600);
+  });
+
+  it.each(["reply growth", "keyboard opening"])("pins %s before paint unless the reader scrolled up", async kind => {
+    const rows = [{ id: "reply-draft:job", top: 0, height: 1000 }];
+    await act(async () => root.render(<AnchorHarness conversationId={kind} rows={rows} scrollHeight={1000} />));
+    const node = container.querySelector('[data-testid="anchor-scroll"]') as HTMLDivElement;
+    const resize = (change: number) => {
+      if (kind === "reply growth") Object.defineProperty(node, "scrollHeight", { value: 1000 + change, configurable: true });
+      else Object.defineProperty(node, "clientHeight", { value: 200 - change, configurable: true });
+      resizeCallback?.([], {} as ResizeObserver);
+    };
+    expect(node.scrollTop).toBe(800);
+    resize(98);
+    expect(node.scrollTop).toBe(898);
+    node.scrollTop = 740;
+    node.dispatchEvent(new Event("scroll"));
+    resize(158);
+    expect(node.scrollTop).toBe(740);
+  });
+
+  it("clamps the old WebKit pin before paint when rows rewrap into a shorter transcript", async () => {
+    const rows = [{ id: "last", top: 0, height: 701 }];
+    await act(async () => root.render(<AnchorHarness conversationId="rotate" rows={rows} scrollHeight={701} />));
+    const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    expect(node.scrollTop).toBe(501);
+    Object.defineProperty(node, "scrollHeight", { value: 437, configurable: true });
+    resizeCallback?.([], {} as ResizeObserver);
+    expect(node.scrollTop).toBe(237);
+  });
+
+  it("defers streaming pins during a touch and catches up only if the reader stayed put", async () => {
+    let controller: ReturnType<typeof useChatScrollController>;
+    const render = (height: number) => act(async () => root.render(<AnchorHarness conversationId="live-swipe"
+      live rows={[{ id: "reply-draft:job", top: 0, height }]} scrollHeight={height}
+      onController={value => { controller = value; }} />));
+    await render(1000);
+    const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    const release = () => act(async () => {
+      node.dispatchEvent(new TouchEvent("touchend"));
+      node.dispatchEvent(new Event("scrollend"));
+    });
+    node.dispatchEvent(new TouchEvent("touchstart"));
+    await render(1038);
+    await act(async () => { resizeCallback?.([], {} as ResizeObserver); });
+    expect(node.scrollTop).toBe(800); // WebKit can echo this pin during the first swipe frame.
+    await release();
+    expect(node.scrollTop).toBe(838); // No further token or resize after the tap.
+
+    node.dispatchEvent(new TouchEvent("touchstart"));
+    node.scrollTop = 829;
+    await render(1038);
+    expect(node.scrollTop).toBe(829); // Still within the usual follow threshold.
+    node.scrollTop = 790;
+    await render(1060);
+    await release();
+    expect(node.scrollTop).toBe(790);
+
+    node.dispatchEvent(new TouchEvent("touchstart"));
+    await act(async () => controller.scrollToBottom());
+    expect(node.scrollTop).toBe(860); // Explicit jumps still work.
+    await release();
+  });
+
+  it.each([false, true])("recognizes an earlier bottom pin echoed by WebKit (draft removed: %s)", async (clamp) => {
+    const conversationId = "delayed-pin-" + clamp;
+    let controller: ReturnType<typeof useChatScrollController>;
+    const rows = [{ id: "reply", top: 0, height: 2000 }];
+    await act(async () => root.render(<AnchorHarness conversationId={conversationId} rows={rows}
+      scrollHeight={1000} historyMessages={[createMessage("reply")]} onController={value => { controller = value; }} />));
+    const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    const pin = (top: number) => {
+      Object.defineProperty(node, "scrollHeight", { get: () => top + 200, configurable: true });
+      controller.scrollToBottom();
+    };
+    controller!.lastComposerScrollTopRef.current = node.scrollTop;
+    pin(980);
+    if (clamp) {
+      node.scrollTop = 300; // WebKit clamps when the draft disappears.
+      pin(300);
+    }
+    pin(1700);
+    expect(controller!.lastComposerScrollTopRef.current).toBe(980);
+
+    node.scrollTop = 980;
+    await act(async () => { node.dispatchEvent(new Event("scroll")); });
+    expect(savedAnchor(conversationId)).toBeNull();
+    expect(node.dataset.aboveLatest).toBe("false");
+
+    controller!.shouldAutoScrollRef.current = false;
+    node.scrollTop = 970;
+    await act(async () => { node.dispatchEvent(new Event("scroll")); });
+    expect(savedAnchor(conversationId)).toBe("reply");
+    expect(node.dataset.aboveLatest).toBe("true");
+  });
+
+  it("keeps the keyboard clamp as the previous bottom when the viewport gets taller", async () => {
+    let height = 200;
+    let controller: ReturnType<typeof useChatScrollController>;
+    await act(async () => root.render(<AnchorHarness conversationId="keyboard-clamp-echo"
+      rows={[{ id: "reply", top: 0, height: 930 }]} clientHeight={() => height}
+      scrollHeight={930} onController={value => { controller = value; }} />));
+    const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    expect(node.scrollTop).toBe(730);
+    height += 335;
+    node.scrollTop = 395;
+    controller!.lastComposerScrollTopRef.current = node.scrollTop;
+    Object.defineProperty(node, "scrollHeight", { get: () => 956, configurable: true });
+    controller!.scrollToBottom();
+    expect(node.scrollTop).toBe(421);
+    expect(controller!.lastComposerScrollTopRef.current).toBe(395);
   });
 
   it("keeps following the bottom when a row grows between the pin and its scroll event", async () => {
@@ -776,6 +1257,23 @@ describe("useChatScrollController", () => {
     expect(node.scrollTop).toBe(927);
   });
 
+  it("keeps the line in view when closing Chats creates a new history entry", async () => {
+    const { href } = window.location;
+    const state = window.history.state;
+    try {
+      window.history.replaceState(null, "", "/studio?projectId=router-project&conversationId=reading&workspaceTab=history");
+      await act(async () => root.render(<BrowserRouter><RouterHistoryHarness /></BrowserRouter>));
+      const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+      node.scrollTop = 470;
+      node.dispatchEvent(new Event("scroll"));
+      await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="close-chats"]')!.click());
+      expect(window.location.search).not.toContain("workspaceTab");
+      expect(node.scrollTop).toBe(470);
+    } finally {
+      window.history.replaceState(state, "", href);
+    }
+  });
+
   it("resumes a selected tab while keeping each Back and Forward visit independent", async () => {
     await act(async () => root.render(<MemoryRouter initialEntries={["/studio?projectId=router-project&conversationId=a&panel=chat"]}>
       <RouterHistoryHarness />
@@ -836,6 +1334,54 @@ describe("useChatScrollController", () => {
     expect(scroller().scrollTop).toBe(following ? 1000 : 430);
   });
 
+  it.each([
+    ["reply", "job", "saved"], ["reply", "job", "turn"], [true, "job", "saved"], ["reply", "other", "saved"],
+  ] as const)("resumes a followed draft only from its reply notice (%s, %s, %s)", async (resume, jobId, row) => {
+    const id = "notice-" + resume + jobId + row;
+    const reading = resume === "reply" && jobId === "job";
+    await act(async () => root.render(<AnchorHarness conversationId={id} live scrollHeight={900}
+      rows={[{ id: "reply-draft:job", top: 400, height: 500 }]} />));
+    expect(savedAnchor(id)).toBeNull();
+    await act(async () => root.render(null));
+    const historyVisit = { ...visit(id, "return"), resume };
+    await act(async () => root.render(<AnchorHarness conversationId={id} historyVisit={historyVisit}
+      loading rows={[]} scrollHeight={200} />));
+    await act(async () => root.render(<AnchorHarness conversationId={id} historyVisit={historyVisit}
+      historyMessages={[{ ...createMessage("saved"), metadata: { jobId } }]}
+      rows={[row === "turn" ? { id: row, top: 40, height: 1560, shows: "saved", replyInset: 160 }
+        : { id: row, top: 200, height: 1400 }]} scrollHeight={1600} />));
+    const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    expect(node.dataset.aboveLatest).toBe(String(reading));
+    if (reading) {
+      // The first unseen line (200 + 500) should be inside the viewport.
+      expect(node.scrollTop).toBeLessThan(700);
+      expect(node.scrollTop + node.clientHeight).toBeGreaterThan(700);
+    } else expect(node.scrollTop).toBe(1400);
+  });
+
+  it.each([250, 850])("resumes at the last streamed text after it rewraps to %i px", async end => {
+    const id = "rewrap-" + end;
+    await act(async () => root.render(<AnchorHarness conversationId={id} live scrollHeight={900}
+      rows={[{ id: "reply-draft:job", top: 400, height: 500, replyInset: 0, text: ["first", "sec"] }]} />));
+    await act(async () => root.render(null));
+
+    // The completed reply has different text nodes and a different line count.
+    const range = document.createRange();
+    range.getBoundingClientRect = () => {
+      expect(range.endContainer.textContent).toBe("second");
+      expect(range.endOffset).toBe(3);
+      return { top: 200 + end, height: 20 } as DOMRect;
+    };
+    vi.spyOn(document, "createRange").mockReturnValue(range);
+    await act(async () => root.render(<AnchorHarness conversationId={id} scrollHeight={1600}
+      historyVisit={{ ...visit(id, "return"), resume: "reply" }}
+      historyMessages={[{ ...createMessage("saved"), metadata: { jobId: "job" } }]}
+      rows={[{ id: "turn", top: 40, height: 1560, shows: "saved", replyInset: 160, text: ["fi", "rst", "second", "third"] }]} />));
+    const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    expect(node.scrollTop).toBeLessThan(200 + end);
+    expect(node.scrollTop + node.clientHeight).toBeGreaterThan(200 + end);
+  });
+
   it("resumes a tab by message through loading and follows the newest reply after returning to the bottom", async () => {
     const conversationId = "resume-change";
     const render = async (key: string, extra: number, loading = false) => {
@@ -846,16 +1392,19 @@ describe("useChatScrollController", () => {
     };
     await render("original", 0);
     const scroller = () => container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    expect(scroller().dataset.aboveLatest).toBe("false");
     scroller().scrollTop = 430;
+    await act(async () => { scroller().dispatchEvent(new Event("scroll")); });
+    expect(scroller().dataset.aboveLatest).toBe("true");
     await act(async () => root.render(null));
     await render("reopened", 200, true);
     await render("reopened", 200);
     expect(scroller().scrollTop).toBe(630);
-    expect(scroller().dataset.resumed).toBe("true");
+    expect(scroller().dataset.aboveLatest).toBe("true");
     expect(scroller().style.getPropertyValue("overflow-anchor")).toBe("none");
     scroller().scrollTop = 1200;
     await act(async () => { scroller().dispatchEvent(new Event("scroll")); });
-    expect(scroller().dataset.resumed).toBe("false");
+    expect(scroller().dataset.aboveLatest).toBe("false");
     await act(async () => resizeCallback?.([], {} as ResizeObserver));
     expect(scroller().style.getPropertyValue("overflow-anchor")).toBe("");
     await act(async () => root.render(null));
@@ -1426,8 +1975,6 @@ describe("useChatAutoScrollSync", () => {
       displayedMessages: messages,
       isAssistantTyping: false,
       lastScrollHeightRef,
-      notificationsNudgeAnchorTimestamp: null,
-      notificationsNudgeOpen: false,
       peerTypingLabel: null,
       scrollContainerRef,
       scrollToBottom,

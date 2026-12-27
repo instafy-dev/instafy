@@ -40,6 +40,8 @@ export function resolveGettingStartedAiChoices({
   credentialInventoryStatus,
   managedAi,
   managedAiSelected = false,
+  agentsOnTurnEngine = false,
+  agentsUnresolved = false,
 }: {
   runtimeControllerEnabled: boolean;
   hasUser: boolean;
@@ -48,11 +50,19 @@ export function resolveGettingStartedAiChoices({
   credentialInventoryStatus: CredentialInventoryStatus;
   managedAi: ManagedAiRequirement | null;
   managedAiSelected?: boolean;
+  /**
+   * Every agent a message here reaches runs on a turn engine such as Claude
+   * Code: on the person's own computer, on no AI connection of theirs and for
+   * no credits (docs/Local-Engine-Turns.md 11.6). No AI is left to choose.
+   */
+  agentsOnTurnEngine?: boolean;
+  /** Those agents are still being read, so the card can't ask for an AI yet. */
+  agentsUnresolved?: boolean;
 }) {
   const selectionContextReady = runtimeControllerEnabled && hasUser;
   const connectedAiSelected =
     selectionContextReady &&
-    (hasDefaultCredential || credentialInventoryStatus === "ready");
+    (agentsOnTurnEngine || hasDefaultCredential || credentialInventoryStatus === "ready");
   const credentialInventoryResolved =
     credentialInventoryStatus !== "unknown" && credentialInventoryStatus !== "loading";
   const aiResolutionPending = Boolean(
@@ -86,13 +96,14 @@ export function resolveGettingStartedAiChoices({
       : credentialInventoryStatus === "missing" || credentialInventoryStatus === "error"
         ? "missing"
         : null;
-  const showAiConnectionChoice =
+  const aiConnectionChoiceDue =
     personalAiConnectionState !== null && selectedAi === null;
-  const viewState: GettingStartedAiViewState = aiResolutionPending
-    ? "resolving"
-    : showAiConnectionChoice
-      ? "choice"
-      : "workspace";
+  const viewState: GettingStartedAiViewState =
+    aiResolutionPending || (aiConnectionChoiceDue && agentsUnresolved)
+      ? "resolving"
+      : aiConnectionChoiceDue
+        ? "choice"
+        : "workspace";
   const managedAiOffer: GettingStartedManagedAiOffer | null =
     selectionContextReady && requirementsResolved && !connectedAiSelected && managedAi?.enabled
       ? {
@@ -115,7 +126,7 @@ export function resolveGettingStartedAiChoices({
     // A settled choice can always be revisited: the managed choice resets to
     // the card's AI step, a saved credential routes to the AI panel.
     canChangeAiChoice: selectedAi !== null,
-    personalAiConnectionState: showAiConnectionChoice ? personalAiConnectionState : null,
+    personalAiConnectionState: viewState === "choice" ? personalAiConnectionState : null,
     viewState,
   };
 }

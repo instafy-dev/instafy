@@ -38,6 +38,21 @@ Delivered topics remain recorded when their chats are archived or deleted. Later
 not raise the same work under a new key or paraphrase. Existing accepted and dismissed outcomes
 also remain suppressed. Delivery or acceptance does not imply that work was executed or completed.
 
+## Connected evidence
+
+By default a review covers one space. The owner can also enable
+[connected spaces](Space-Connections.md) individually for this schedule.
+The same review compares local evidence and recent shared excerpts, skips
+resolved issues and can still deliver at most one finding per run. It uses
+the existing recommendation history, dismissal and reminder controls.
+
+A scheduled review can include an evidence item with `projectId` and
+`conversationId` for a connected shared chat. Only use IDs returned by the
+briefing. The controller checks the grant and audience again and supplies
+the source label. Connected evidence cannot name a message or expand
+the active job's access through normal conversation APIs. A direct
+cross-space question receives a reply in the current chat.
+
 ## Replying to a suggestion
 
 Octo uses the bundled automation skill to save conversational preferences:

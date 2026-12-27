@@ -1,8 +1,10 @@
+import { openInCodePanel } from "./openInCodePanel";
 import { useConversationFileOpener } from "../../../workspace/ConversationFileContext";
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Eye, NavArrowRight, OpenNewWindow, Page, Undo, WarningTriangle } from "iconoir-react";
 import { modelFormat } from "../../../ar/modelFile";
 import { Button, IconButton } from "../../../components/Button";
+import { StudioDialogBody } from "../../../components/aria/StudioDialogLayout";
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import { StudioConfirmDialog } from "../../../components/aria/StudioConfirmDialog";
 import { isChatSaveRevision, isExcludedFromSpaceHistoryPath } from "../../../conversations/conversationMessageUtils";
@@ -720,7 +722,7 @@ export function ChatFileChangeList({
         showStatus("Saved as a new version.", "success", 3000);
       } else {
         showStatus(
-          result?.ok
+          result?.ok || result?.errorInfo?.code === "write_unconfirmed"
             ? "Couldn't confirm that all these changes were saved. Check the files in History."
             : `Couldn't save from ${saveComputer}. Check its connection and try again.`,
           "warning", 6000,
@@ -939,13 +941,7 @@ export function ChatFileChangeList({
         openConversationFile(detail);
         return;
       }
-      const runtimeWindow = window as typeof window & {
-        __INSTAFY_PENDING_OPEN_WORKSPACE_FILE__?: typeof detail | null;
-      };
-      runtimeWindow.__INSTAFY_PENDING_OPEN_WORKSPACE_FILE__ = detail;
-      requestUrlPush();
-      openPanelTab("code");
-      window.dispatchEvent(new CustomEvent("instafy:open-workspace-file", { detail }));
+      openInCodePanel(detail, openPanelTab, requestUrlPush);
     },
     [openConversationFile, openPanelTab, projectId, requestUrlPush],
   );
@@ -1073,7 +1069,11 @@ export function ChatFileChangeList({
         if (!result?.ok) {
           const detail =
             typeof result?.error === "string" && result.error.trim().length > 0 ? result.error.trim() : null;
-          showStatus(detail ? `Undo failed. ${detail}` : "Undo failed.", "error", 6500);
+          if (result?.errorInfo?.code === "write_unconfirmed") {
+            showStatus(result.errorInfo.message, "warning", 6500);
+          } else {
+            showStatus(detail ? `Undo failed. ${detail}` : "Undo failed.", "error", 6500);
+          }
           return;
         }
 
@@ -2267,9 +2267,15 @@ export function ChatFileChangeList({
             }
           }}
           dialogAriaLabelledBy={`${cardIdBase}-revert-title`}
-          modalClassName="p-5"
+          layout="editor"
+          gutter="responsive"
         >
-          <div data-testid="chat-file-change-revert-dialog" data-state={revertScope?.status ?? "checking"}>
+          <StudioDialogBody
+            scrollable
+            className="[overflow-wrap:anywhere]"
+            data-testid="chat-file-change-revert-dialog"
+            data-state={revertScope?.status ?? "checking"}
+          >
             <h2 id={`${cardIdBase}-revert-title`} className="text-lg font-semibold">
               Undo this change?
             </h2>
@@ -2325,7 +2331,7 @@ export function ChatFileChangeList({
                 </Button>
               )}
             </div>
-          </div>
+          </StudioDialogBody>
         </StudioDialogModal>
       ) : null}
     </div>

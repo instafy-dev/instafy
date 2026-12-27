@@ -632,6 +632,7 @@ pub(crate) async fn commit_to_hosted_origin(
     let mut uploads = BTreeMap::<String, UploadEntry>::new();
     let mut deletes = BTreeSet::<String>::new();
     let mut changed_paths = BTreeSet::<String>::new();
+    let mut local_removals = Vec::new();
 
     for file in files {
         if file.is_read_reference() {
@@ -647,6 +648,10 @@ pub(crate) async fn commit_to_hosted_origin(
         }
 
         let change_kind = file.change.as_ref().map(|change| &change.kind);
+        if matches!(change_kind, Some(FileChangeKind::LocalRemoval)) {
+            local_removals.push(normalized);
+            continue;
+        }
         if matches!(change_kind, Some(FileChangeKind::Deleted)) {
             uploads.remove(&normalized);
             deletes.insert(normalized.clone());
@@ -655,6 +660,15 @@ pub(crate) async fn commit_to_hosted_origin(
         }
 
         let absolute = workspace_dir.join(&normalized);
+        // What the disk finds below a link is in the link's target, elsewhere on the machine.
+        if super::is_below_a_link(workspace_dir, Path::new(&normalized)) {
+            warn!(
+                path = %normalized,
+                absolute = %absolute.display(),
+                "workspace sync skipped a path below a link"
+            );
+            continue;
+        }
         let metadata = match fs::symlink_metadata(&absolute).await {
             Ok(value) => value,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -687,7 +701,9 @@ pub(crate) async fn commit_to_hosted_origin(
             );
             continue;
         }
-        let bytes = fs::read(&absolute)
+        // Read through the folder with no link followed, so that a link put in the file's place
+        // since is not read either, and whether it can run is told by the file that was read.
+        let (bytes, metadata) = read_workspace_file(workspace_dir, &normalized)
             .await
             .with_context(|| format!("failed to read workspace file {}", absolute.display()))?;
         let encoding = if std::str::from_utf8(&bytes).is_ok() {
@@ -744,7 +760,8 @@ pub(crate) async fn commit_to_hosted_origin(
         workspace_dir,
         uploads,
         &deletes,
-        &changed_paths,
+        changed_paths,
+        &local_removals,
         auto_sync_after_apply,
         progress_sender,
         local_origin.as_ref(),
@@ -769,13 +786,32 @@ pub(crate) async fn commit_to_hosted_origin(
 
     let mut commit_result = result?;
     commit_result.lease_id = lease_id;
-    commit_result.paths = changed_paths;
 
     if !lease_released {
         warn!(lease_id = %lease_id, "workspace lease was not released cleanly");
     }
 
     Ok(Some(commit_result))
+}
+
+/// A regular file of the space's folder and its metadata, read with no link followed at its path
+/// or above it ([`origin_http_server::workspace_fs::WorkspaceDir::open_file`]).
+async fn read_workspace_file(
+    workspace_dir: &Path,
+    relative: &str,
+) -> Result<(Vec<u8>, std::fs::Metadata)> {
+    let workspace_dir = workspace_dir.to_path_buf();
+    let relative = relative.to_string();
+    let read = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+        let mut file = super::open_space_folder(&workspace_dir)?.open_file(&relative)?;
+        let metadata = file.metadata()?;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut bytes)?;
+        Ok((bytes, metadata))
+    })
+    .await
+    .context("workspace file read task failed")?;
+    Ok(read?)
 }
 
 /// Where a command lane's checkpoint goes and the gates it must pass: the same job-level
@@ -1386,7 +1422,8 @@ async fn commit_with_lease(
     workspace_dir: &Path,
     mut uploads: Vec<UploadEntry>,
     deletes: &[String],
-    paths: &[String],
+    mut paths: Vec<String>,
+    local_removals: &[String],
     auto_sync_after_apply: bool,
     progress_sender: Option<JobMessageSender>,
     local_origin: Option<&LocalOriginSync>,
@@ -1499,11 +1536,19 @@ async fn commit_with_lease(
         unfinished: false,
     };
     if auto_sync_after_apply {
-        settle_git_sync(&mut result, client, &endpoint, &token.token, title, paths).await;
+        // The import already moved these files out of the checkout. Never
+        // ask /apply to delete them, or send them to a different machine.
+        if serves_this_folder && !local_removals.is_empty() {
+            paths.extend(deletes_the_folder_lacks(workspace_dir, local_removals));
+            paths.sort();
+            paths.dedup();
+        }
+        settle_git_sync(&mut result, client, &endpoint, &token.token, title, &paths).await;
         if result.git_sync_error.is_some() {
             warn!(project_id = %project_id, "the save after the apply did not reach the saved history");
         }
     }
+    result.paths = paths;
     Ok(result)
 }
 
@@ -2128,7 +2173,7 @@ fn deletes_the_folder_lacks(workspace_dir: &Path, deletes: &[String]) -> Vec<Str
 
 /// The entries of a folder's directories by their [`portable_key`], each directory read once.
 #[derive(Default)]
-struct FolderNames {
+pub(super) struct FolderNames {
     /// Each entry as its path and whether it is a directory (a symbolic link is not one).
     /// `None` for a directory that could not be read.
     listings: HashMap<PathBuf, Option<HashMap<String, Vec<(PathBuf, bool)>>>>,
@@ -2138,7 +2183,7 @@ impl FolderNames {
     /// Whether the folder at `root` holds `relative` (a normalized path) in some spelling, or
     /// something other than a directory where one of its parents would be. A directory that
     /// cannot be read counts as holding it.
-    fn holds(&mut self, root: &Path, relative: &str) -> bool {
+    pub(super) fn holds(&mut self, root: &Path, relative: &str) -> bool {
         let mut parents = vec![root.to_path_buf()];
         let mut names = relative.split('/').peekable();
         while let Some(name) = names.next() {
@@ -2795,6 +2840,106 @@ mod tests {
                 .windows(b"reference.txt".len())
                 .any(|part| part == b"reference.txt")
         );
+        Ok(())
+    }
+
+    /// A reported path below a link names a file in the link's target, elsewhere on the machine,
+    /// and a link at the path itself leads elsewhere too. The save reads neither, so no file of
+    /// theirs leaves the machine: `link/secret` was read through the link and uploaded.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_save_reads_nothing_through_a_link() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(&workspace)?;
+        std::fs::write(workspace.join("changed.txt"), "requested change\n")?;
+        let outside = tempfile::tempdir()?;
+        std::fs::write(outside.path().join("secret"), "outside secret\n")?;
+        std::os::unix::fs::symlink(outside.path(), workspace.join("link"))?;
+        std::os::unix::fs::symlink(outside.path().join("secret"), workspace.join("leaf-link"))?;
+
+        let apply_bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let bodies_for_handler = Arc::clone(&apply_bodies);
+        let app = Router::new().route(
+            "/apply",
+            post(move |body: axum::body::Bytes| {
+                let bodies = Arc::clone(&bodies_for_handler);
+                async move {
+                    bodies.lock().unwrap().push(body.to_vec());
+                    (AxumStatusCode::OK, r#"{"rev":"linkrev","baseRev":"base"}"#)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let (controller_address, _) =
+            spawn_stub_controller(Uuid::new_v4(), format!("http://{address}")).await;
+        let result = commit_to_hosted_origin(
+            &reqwest::Url::parse(&format!("http://{controller_address}/"))?,
+            "controller-token",
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            None,
+            &workspace,
+            &[
+                changed_file_descriptor("link/secret"),
+                changed_file_descriptor("leaf-link"),
+                changed_file_descriptor("changed.txt"),
+            ],
+            Some(false),
+            None,
+            None,
+            super::DEFAULT_VERSION_TITLE,
+        )
+        .await;
+        server.abort();
+
+        let result = result?.context("expected the changed file to be committed")?;
+        ensure!(result.paths == ["changed.txt"], "{:?}", result.paths);
+        let bodies = apply_bodies.lock().unwrap();
+        ensure!(bodies.len() == 1, "{} saves", bodies.len());
+        let start = bodies[0]
+            .windows(4)
+            .position(|part| part == b"PK\x03\x04")
+            .context("the save carries an archive")?;
+        let archive = ZipArchive::new(Cursor::new(&bodies[0][start..]))?;
+        let names = archive.file_names().collect::<Result<Vec<_>, _>>()?;
+        ensure!(names == ["changed.txt"], "{names:?}");
+        Ok(())
+    }
+
+    /// The save's read itself follows no link, at the path or above it: it is all that stands
+    /// between the save and a link put in a file's place after the checks before it. Only the
+    /// space's folder may itself be behind one, as a person may open it through a link.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_saves_read_follows_no_link() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(&workspace)?;
+        std::fs::write(workspace.join("changed.txt"), "requested change\n")?;
+        let outside = tempfile::tempdir()?;
+        std::fs::write(outside.path().join("secret"), "outside secret\n")?;
+        std::os::unix::fs::symlink(outside.path(), workspace.join("link"))?;
+        std::os::unix::fs::symlink(outside.path().join("secret"), workspace.join("leaf-link"))?;
+
+        let behind_a_link = temp.path().join("site");
+        std::os::unix::fs::symlink(&workspace, &behind_a_link)?;
+
+        for space in [&workspace, &behind_a_link] {
+            for linked in ["link/secret", "leaf-link"] {
+                let read = super::read_workspace_file(space, linked).await;
+                ensure!(
+                    read.is_err(),
+                    "{linked} was read: {:?}",
+                    read.map(|(bytes, _)| String::from_utf8_lossy(&bytes).into_owned())
+                );
+            }
+            let (bytes, metadata) = super::read_workspace_file(space, "changed.txt").await?;
+            ensure!(bytes == b"requested change\n" && metadata.is_file());
+        }
         Ok(())
     }
 
@@ -5590,6 +5735,80 @@ mod tests {
         .await;
         server.stop().await?;
         saved
+    }
+
+    #[tokio::test]
+    async fn a_plugin_update_saves_only_its_own_removals_through_a_real_origin() -> Result<()> {
+        let old = ".agents/skills/room/lib/preview.js";
+        let new = ".agents/skills/room/src/preview.js";
+        let edited = ".agents/skills/room/lib/edited.js";
+        let gone = ".agents/skills/room/gone.js";
+        let space = hosted_space(&[
+            (".agents/skills/room/SKILL.md", "old guide"),
+            (old, "old"),
+            (edited, "saved"),
+            (gone, "keep"),
+            ("other.txt", "keep"),
+        ])
+        .await?;
+        let root = &space.workspace;
+        std::fs::write(root.join(edited), "unsaved")?;
+        std::fs::remove_file(root.join(gone))?;
+        std::fs::remove_file(root.join("other.txt"))?;
+        std::fs::write(root.join(".agents/skills/room/new.txt"), "untracked")?;
+        std::fs::create_dir_all(root.join("incoming/src"))?;
+        std::fs::write(root.join("incoming/SKILL.md"), "# New guide\n")?;
+        std::fs::write(root.join("incoming/src/preview.js"), "new")?;
+        let request = SkillsRequest::Import(SkillImportRequest {
+            source: "incoming".into(),
+            skill_name: Some("room".into()),
+            overwrite: true,
+            start: false,
+        });
+        let SkillsLaneOutcome::Installed { files, .. } = resolve_skills_lane(request, root).await
+        else {
+            anyhow::bail!("expected an update");
+        };
+        let saved = save_through_the_origin(&space, &files)
+            .await?
+            .context("nothing saved")?;
+        ensure!(saved.git_sync_error.is_none(), "{:?}", saved.git_sync_error);
+        ensure!(
+            saved.paths == [".agents/skills/room/SKILL.md", old, new],
+            "{:?}",
+            saved.paths
+        );
+        let tree = git(&space.remote, &["ls-tree", "-r", "--name-only", "main"]);
+        ensure!(!tree.lines().any(|path| path == old), "{tree}");
+        for (path, expected) in [
+            (new, "new"),
+            (edited, "saved"),
+            (gone, "keep"),
+            ("other.txt", "keep"),
+        ] {
+            ensure!(git(&space.remote, &["show", &format!("main:{path}")]) == expected);
+        }
+        let kept = root.join(".instafy/replaced-skills/room");
+        ensure!(std::fs::read_to_string(kept.join("lib/edited.js"))? == "unsaved");
+        ensure!(std::fs::read_to_string(kept.join("new.txt"))? == "untracked");
+
+        // The same descriptors are evidence only for this checkout.
+        let (origin, bodies) = spawn_reporting_origin(
+            AxumStatusCode::OK,
+            r#"{"rev":"abc","gitSyncStatus":"published"}"#,
+        )
+        .await;
+        let (addr, _) = spawn_stub_controller(Uuid::new_v4(), format!("http://{origin}")).await;
+        let controller = reqwest::Url::parse(&format!("http://{addr}/"))?;
+        checkpoint_lane_files(
+            lane_checkpoint(&controller, Some("workspace-token"), root),
+            &files,
+        )
+        .await;
+        let sent = bodies.lock().unwrap();
+        ensure!(sent.len() == 1);
+        ensure!(sent[0]["paths"] == serde_json::json!([".agents/skills/room/SKILL.md", new]));
+        Ok(())
     }
 
     /// A turn swapped a file for a folder (`a` became `a/x`) and a folder for a file (`b/x`

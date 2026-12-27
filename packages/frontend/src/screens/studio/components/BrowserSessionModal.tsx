@@ -1,3 +1,4 @@
+import { useNativeAppActive } from "../../../mobile/appForeground";
 import {
   type ReactNode,
   useCallback,
@@ -458,7 +459,7 @@ function buildBrowserHttpUrl(params: {
 }
 
 export function BrowserSessionModal({
-  isOpen,
+  isOpen: requestedOpen,
   onOpenChange,
   projectId,
   browserSessionId: suppliedBrowserSessionId,
@@ -475,7 +476,7 @@ export function BrowserSessionModal({
   fillContainer = false,
   toolbarLeading,
   locationOptions,
-  transportActive = true,
+  transportActive: requestedTransportActive = true,
   canControlBrowser = false,
   canClearBrowserData = false,
   controlOwner = HUMAN_SHARED_BROWSER_CONTROL_OWNER,
@@ -639,6 +640,9 @@ export function BrowserSessionModal({
   /** Other people can open this space, and with it this browser's sign-ins. */
   spaceHasTeammates?: boolean;
 }) {
+  const nativeActive = useNativeAppActive();
+  const isOpen = requestedOpen && nativeActive;
+  const transportActive = requestedTransportActive && nativeActive;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [containerNode, setContainerNode] = useState<HTMLDivElement | null>(null);
   const [mobileKeyboardOccupiedHeight, setMobileKeyboardOccupiedHeight] = useState(0);
@@ -838,6 +842,33 @@ export function BrowserSessionModal({
     setBrowserRestarting(false);
     setConnectAttempt(attempt);
   }, []);
+  const cancelReconnect = useCallback(() => {
+    if (reconnectTimerRef.current !== null) window.clearTimeout(reconnectTimerRef.current);
+    reconnectTimerRef.current = null;
+  }, []);
+  const transportReady = useCallback(() => {
+    cancelReconnect();
+    autoRetryCountRef.current = 0;
+    automaticReconnectRef.current = false;
+    setFailure(null);
+    setMachineStartSlow(false);
+  }, [cancelReconnect]);
+  // Explicit attempts get a fresh budget. A brief successful connection
+  // between automatic retries still counts toward the rolling limit.
+  const resetRetryBudget = useCallback(() => {
+    cancelReconnect();
+    autoRetryCountRef.current = 0;
+    reconnectTimesRef.current = [];
+    automaticReconnectRef.current = false;
+    fatalViewerErrorsRef.current = { count: 0, lastAtMs: 0 };
+  }, [cancelReconnect]);
+  const dropViewer = useCallback(() => {
+    setResolvedViewerUrl(null);
+    setBrowserInputWsUrl(null);
+    setWebRtcConnection(null);
+    webRtcConnectionRef.current = null;
+    webRtcProjectIdRef.current = null;
+  }, []);
   // Forgets the connection this view had, and with it everything that used
   // it: the picture and input sockets, the collaboration socket, the approval
   // poll and the grant refresh. Every exit that ends in an error, a restart or
@@ -846,22 +877,15 @@ export function BrowserSessionModal({
   const dropConnection = useCallback(() => {
     browserOriginConnectionRef.current = null;
     setBrowserOriginConnection(null);
-    setResolvedViewerUrl(null);
-    setBrowserInputWsUrl(null);
     setCollaborationWsUrl(null);
     setCollaborationConnectionKey(null);
-    setWebRtcConnection(null);
-    webRtcConnectionRef.current = null;
-    webRtcProjectIdRef.current = null;
-  }, []);
+    dropViewer();
+  }, [dropViewer]);
   // Ends the attempt with an error: a reconnect on its way and the attempt
   // itself stop (a late answer does not bring the wait back), and the
   // connection is dropped.
   const fail = useCallback((kind: HostedBrowserErrorKind, reason: string) => {
-    if (reconnectTimerRef.current !== null) {
-      window.clearTimeout(reconnectTimerRef.current);
-      reconnectTimerRef.current = null;
-    }
+    cancelReconnect();
     browserConnectionGenerationRef.current += 1;
     connectAttemptAbortRef.current?.abort();
     connectAttemptAbortRef.current = null;
@@ -871,7 +895,7 @@ export function BrowserSessionModal({
     setMachineStartSlow(false);
     setBrowserRestarting(false);
     runtimeDebugLog("browser-session:failed", { kind, reason });
-  }, [dropConnection]);
+  }, [cancelReconnect, dropConnection]);
   const [hasConnectedOnce, setHasConnectedOnce] = useState(false);
   const [capturedFrameUrl, setFrozenFrameUrl] = useState<string | null>(null);
   const capturedFrameScopeRef = useRef<string | null>(null);
@@ -1466,14 +1490,7 @@ export function BrowserSessionModal({
   const retryConnection = useCallback(() => {
     // Only the person's own actions call this (Open browser, Try again, Clear
     // data); automatic reconnects schedule their own attempt.
-    if (reconnectTimerRef.current !== null) {
-      window.clearTimeout(reconnectTimerRef.current);
-      reconnectTimerRef.current = null;
-    }
-    autoRetryCountRef.current = 0;
-    reconnectTimesRef.current = [];
-    automaticReconnectRef.current = false;
-    fatalViewerErrorsRef.current = { count: 0, lastAtMs: 0 };
+    resetRetryBudget();
     setRuntimeLimitActionBusy(false);
     setStatus("connecting");
     setFailure(null);
@@ -1492,7 +1509,7 @@ export function BrowserSessionModal({
       preferRuntimeId,
       forcedRuntimeId,
     });
-  }, [connectedScopeKey, forcedRuntimeId, preferRuntimeId, projectId, startAttempt]);
+  }, [connectedScopeKey, forcedRuntimeId, preferRuntimeId, projectId, resetRetryBudget, startAttempt]);
   const scheduleReconnectAttempt = useCallback(
     (reason: "disconnect" | "connect_failure", debugWsUrl: string): boolean => {
       if (browserDataClearInFlightRef.current) {
@@ -1523,9 +1540,6 @@ export function BrowserSessionModal({
         const delayMs = Math.min(AUTO_CONNECT_RETRY_BASE_DELAY_MS * retryCount, 5000);
         setStatus("connecting");
         setFailure(null);
-        if (reconnectTimerRef.current !== null) {
-          window.clearTimeout(reconnectTimerRef.current);
-        }
         reconnectTimerRef.current = window.setTimeout(() => {
           reconnectTimerRef.current = null;
           startAttempt();
@@ -1572,18 +1586,11 @@ export function BrowserSessionModal({
         return false;
       }
       freezeCurrentBrowserFrame();
-      if (reconnectTimerRef.current !== null) {
-        window.clearTimeout(reconnectTimerRef.current);
-        reconnectTimerRef.current = null;
-      }
+      cancelReconnect();
       autoRetryCountRef.current = 0;
       setStatus("connecting");
       setFailure(null);
-      setResolvedViewerUrl(null);
-      setBrowserInputWsUrl(null);
-      setWebRtcConnection(null);
-      webRtcConnectionRef.current = null;
-      webRtcProjectIdRef.current = null;
+      dropViewer();
       setViewerOverride(nextViewer);
       runtimeDebugLog("browser-session:transport-fallback", {
         from: activeSharedBrowserViewerKind,
@@ -1599,6 +1606,8 @@ export function BrowserSessionModal({
       freezeCurrentBrowserFrame,
       permittedSharedBrowserViewerKinds,
       projectId,
+      cancelReconnect,
+      dropViewer,
     ],
   );
   // A separate browser session claims the project's runtime while open, so
@@ -1633,10 +1642,7 @@ export function BrowserSessionModal({
     // A reconnect may preserve the last frame, but an explicit privacy reset
     // must not keep showing the authenticated page whose data is being erased.
     clearRetainedBrowserFrame();
-    if (reconnectTimerRef.current !== null) {
-      window.clearTimeout(reconnectTimerRef.current);
-      reconnectTimerRef.current = null;
-    }
+    cancelReconnect();
     autoRetryCountRef.current = 0;
     setHasConnectedOnce(false);
     if (connectedScopeKey) {
@@ -1647,7 +1653,7 @@ export function BrowserSessionModal({
     setRuntimeLimitDetails(null);
     dropConnection();
     runtimeDebugLog("browser-session:reset-start", { projectId });
-  }, [clearRetainedBrowserFrame, connectedScopeKey, dropConnection, holdBrowserRuntimeClaim, projectId]);
+  }, [cancelReconnect, clearRetainedBrowserFrame, connectedScopeKey, dropConnection, holdBrowserRuntimeClaim, projectId]);
   const handleBrowserDataClearSettled = useCallback(
     (succeeded: boolean) => {
       browserDataClearInFlightRef.current = false;
@@ -1739,10 +1745,7 @@ export function BrowserSessionModal({
 
   useEffect(() => {
     if (!isOpen) {
-      if (reconnectTimerRef.current !== null) {
-        window.clearTimeout(reconnectTimerRef.current);
-        reconnectTimerRef.current = null;
-      }
+      cancelReconnect();
       autoRetryCountRef.current = 0;
       reconnectTimesRef.current = [];
       automaticReconnectRef.current = false;
@@ -2374,6 +2377,7 @@ export function BrowserSessionModal({
     holdBrowserRuntimeClaim,
     releaseBrowserRuntimeClaim,
     clearRetainedBrowserFrame,
+    cancelReconnect,
     dropConnection,
     fail,
   ]);
@@ -2399,11 +2403,7 @@ export function BrowserSessionModal({
       // A picture closed because the stage draws none of the chat's page
       // (another chat's turn) is not held: the chat's next one is its first.
       if (!stageDrawsChatPage) paintedFrameScopeRef.current = null;
-      setResolvedViewerUrl(null);
-      setBrowserInputWsUrl(null);
-      setWebRtcConnection(null);
-      webRtcConnectionRef.current = null;
-      webRtcProjectIdRef.current = null;
+      dropViewer();
       return;
     }
 
@@ -2492,6 +2492,7 @@ export function BrowserSessionModal({
     }
   }, [
     activeSharedBrowserViewerKind,
+    dropViewer,
     browserOriginConnection,
     browserDataClearInFlight,
     canControlBrowser,
@@ -2784,21 +2785,14 @@ export function BrowserSessionModal({
     if (!isOpen || browserDataClearInFlightRef.current) {
       return;
     }
-    if (reconnectTimerRef.current !== null) {
-      window.clearTimeout(reconnectTimerRef.current);
-      reconnectTimerRef.current = null;
-    }
-    autoRetryCountRef.current = 0;
-    reconnectTimesRef.current = [];
-    automaticReconnectRef.current = false;
-    fatalViewerErrorsRef.current = { count: 0, lastAtMs: 0 };
+    resetRetryBudget();
     freezeCurrentBrowserFrame();
     setRuntimeLimitDetails(null);
     setStatus("connecting");
     setFailure(null);
     startAttempt("press");
     runtimeDebugLog("browser-session:reattach", { projectId });
-  }, [attachRequestToken, freezeCurrentBrowserFrame, isOpen, projectId, startAttempt]);
+  }, [attachRequestToken, freezeCurrentBrowserFrame, isOpen, projectId, resetRetryBudget, startAttempt]);
 
   // Studio by itself, while this browser is off or did not open: an agent or
   // another viewer started Instafy's browser, or Studio opens it for a card.
@@ -2820,21 +2814,14 @@ export function BrowserSessionModal({
     if (!isOpen || browserDataClearInFlightRef.current || (kind !== "off" && kind !== "failed")) {
       return;
     }
-    if (reconnectTimerRef.current !== null) {
-      window.clearTimeout(reconnectTimerRef.current);
-      reconnectTimerRef.current = null;
-    }
-    autoRetryCountRef.current = 0;
-    reconnectTimesRef.current = [];
-    automaticReconnectRef.current = false;
-    fatalViewerErrorsRef.current = { count: 0, lastAtMs: 0 };
+    resetRetryBudget();
     connectedHostRef.current = null;
     setRuntimeLimitDetails(null);
     setStatus("connecting");
     setFailure(null);
     startAttempt("studio");
     runtimeDebugLog("browser-session:auto-attach", { projectId, from: kind });
-  }, [autoAttachToken, isOpen, projectId, startAttempt, status]);
+  }, [autoAttachToken, isOpen, projectId, resetRetryBudget, startAttempt, status]);
 
   // "Reconnecting…" shows no progress and no Retry, so a browser that had
   // connected waits for it by itself only so long.
@@ -3044,14 +3031,7 @@ export function BrowserSessionModal({
             return;
           }
           connected = true;
-          autoRetryCountRef.current = 0;
-          automaticReconnectRef.current = false;
-          if (reconnectTimerRef.current !== null) {
-            window.clearTimeout(reconnectTimerRef.current);
-            reconnectTimerRef.current = null;
-          }
-          setFailure(null);
-          setMachineStartSlow(false);
+          transportReady();
           // A protocol handshake is not a painted frame. Keep the previous
           // picture until the new framebuffer has actually been decoded.
           if (!disposeFrameObserver) markFrameConnected();
@@ -3116,10 +3096,7 @@ export function BrowserSessionModal({
       } catch {
         // ignore
       }
-      if (reconnectTimerRef.current !== null) {
-        window.clearTimeout(reconnectTimerRef.current);
-        reconnectTimerRef.current = null;
-      }
+      cancelReconnect();
       if (rfbRef.current === rfb) {
         rfbRef.current = null;
       }
@@ -3138,6 +3115,8 @@ export function BrowserSessionModal({
     rfbMaxFramebufferPixels,
     rfbRenderScale,
     rfbViewOnlyLane,
+    cancelReconnect,
+    transportReady,
     scheduleReconnectAttempt,
     resolvedSharedBrowserViewerKind,
     connectAttempt,
@@ -3196,13 +3175,10 @@ export function BrowserSessionModal({
       } catch {
         // ignore
       }
-      if (reconnectTimerRef.current !== null) {
-        window.clearTimeout(reconnectTimerRef.current);
-        reconnectTimerRef.current = null;
-      }
+      cancelReconnect();
       rfbRef.current = null;
     }
-  }, [isOpen]);
+  }, [cancelReconnect, isOpen]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -3299,34 +3275,26 @@ export function BrowserSessionModal({
     }
   }, [isOpen, rfbViewOnlyLane, sharedBrowserViewportOnly, viewportMode]);
 
-  const handleCdpScreencastConnected = useCallback(() => {
-    if (browserDataClearInFlightRef.current) {
-      return;
-    }
-    autoRetryCountRef.current = 0;
-    automaticReconnectRef.current = false;
-    if (reconnectTimerRef.current !== null) {
-      window.clearTimeout(reconnectTimerRef.current);
-      reconnectTimerRef.current = null;
-    }
-    setFailure(null);
-    setMachineStartSlow(false);
+  const streamingFrameReady = useCallback((selector: string) => {
+    if (browserDataClearInFlightRef.current) return false;
+    transportReady();
     setHasConnectedOnce(true);
     paintedFrameScopeRef.current = frameScope;
-    paintedFrameSurfaceRef.current = containerRef.current?.querySelector<HTMLCanvasElement>(
-      '[data-testid="shared-browser-cdp-screencast"]',
-    ) ?? null;
+    paintedFrameSurfaceRef.current = containerRef.current?.querySelector<HTMLCanvasElement | HTMLVideoElement>(selector) ?? null;
     setFrozenFrameUrl(null);
-    if (connectedScopeKey) {
-      connectedBrowserSessionScopes.add(connectedScopeKey);
-    }
+    if (connectedScopeKey) connectedBrowserSessionScopes.add(connectedScopeKey);
     setStatus("connected");
+    return true;
+  }, [connectedScopeKey, frameScope, transportReady]);
+
+  const handleCdpScreencastConnected = useCallback(() => {
+    if (!streamingFrameReady('[data-testid="shared-browser-cdp-screencast"]')) return;
     runtimeDebugLog("browser-session:cdp-screencast-connected", {
       ...(wsUrl ? browserSessionWsDebugFields(wsUrl) : {}),
       pageId: sharedBrowserPageId,
       metrics: collectBrowserViewerDebugMetrics(containerRef.current),
     });
-  }, [connectedScopeKey, frameScope, sharedBrowserPageId, wsUrl]);
+  }, [sharedBrowserPageId, streamingFrameReady, wsUrl]);
 
   const handleCdpScreencastDisconnected = useCallback(
     (detail: CdpScreencastDisconnect) => {
@@ -3387,32 +3355,12 @@ export function BrowserSessionModal({
   );
 
   const handleWebRtcConnected = useCallback(() => {
-    if (browserDataClearInFlightRef.current) {
-      return;
-    }
-    autoRetryCountRef.current = 0;
-    automaticReconnectRef.current = false;
-    if (reconnectTimerRef.current !== null) {
-      window.clearTimeout(reconnectTimerRef.current);
-      reconnectTimerRef.current = null;
-    }
-    setFailure(null);
-    setMachineStartSlow(false);
-    setHasConnectedOnce(true);
-    paintedFrameScopeRef.current = frameScope;
-    paintedFrameSurfaceRef.current = containerRef.current?.querySelector<HTMLVideoElement>(
-      '[data-testid="shared-browser-webrtc"]',
-    ) ?? null;
-    setFrozenFrameUrl(null);
-    if (connectedScopeKey) {
-      connectedBrowserSessionScopes.add(connectedScopeKey);
-    }
-    setStatus("connected");
+    if (!streamingFrameReady('[data-testid="shared-browser-webrtc"]')) return;
     runtimeDebugLog("browser-session:webrtc-connected", {
       pageId: sharedBrowserPageId,
       metrics: collectBrowserViewerDebugMetrics(containerRef.current),
     });
-  }, [connectedScopeKey, frameScope, sharedBrowserPageId]);
+  }, [sharedBrowserPageId, streamingFrameReady]);
 
   const handleWebRtcDisconnected = useCallback(
     (detail: WebRtcBrowserDisconnect) => {

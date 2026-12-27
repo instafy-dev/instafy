@@ -5,21 +5,42 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProfileProvider, useProfile, type ProfileUpdateInput } from "../ProfileProvider";
 
 const mocks = vi.hoisted(() => ({
-  hasSupabaseConfig: false, upsert: vi.fn(), limit: vi.fn(),
+  hasSupabaseConfig: false, hasController: false, upsert: vi.fn(), limit: vi.fn(),
   user: { id: "profile-user", user_metadata: {} } as { id: string; user_metadata: Record<string, unknown> } | null
 }));
 vi.mock("../../providers/AuthProvider", () => ({ useAuth: () => ({ user: mocks.user }) }));
 vi.mock("../../lib/supabaseClient", () => ({
   get hasSupabaseConfig() { return mocks.hasSupabaseConfig; },
   supabase: {
+    auth: {
+      getSession: async () => ({
+        data: { session: mocks.user && { access_token: `token of ${mocks.user.id}`, user: mocks.user } }
+      })
+    },
     from: () => ({
       select: () => ({ eq: () => ({ limit: mocks.limit }) }),
       upsert: mocks.upsert
     })
   }
 }));
+vi.mock("../../services/runtimeController/core", () => ({
+  get runtimeControllerEnabled() { return mocks.hasController; },
+  resolveControllerRequestContext: async (accessToken: string) => ({ baseUrl: "https://controller.test", accessToken })
+}));
 
-describe.each([false, true])("ProfileProvider (server configured: %s)", (server) => {
+/** One request to the controller, as [method, whose token, the profile it carries]. */
+function requestOf([, init]: Parameters<typeof fetch>) {
+  const headers = init?.headers as Record<string, string>;
+  return [init?.method, headers.authorization, init?.body ? JSON.parse(String(init.body)) : null];
+}
+
+beforeEach(() => {
+  mocks.hasController = false;
+  vi.stubGlobal("fetch", vi.fn());
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe.each(["this browser", "Supabase", "the controller"])("ProfileProvider (kept in %s)", (place) => {
   let root: Root;
   let container: HTMLDivElement;
   let current: ReturnType<typeof useProfile>;
@@ -31,8 +52,12 @@ describe.each([false, true])("ProfileProvider (server configured: %s)", (server)
 
   beforeEach(async () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    mocks.hasSupabaseConfig = server;
+    mocks.hasSupabaseConfig = place !== "this browser";
+    mocks.hasController = place === "the controller";
     mocks.user = { id: "profile-user", user_metadata: {} };
+    vi.mocked(fetch).mockImplementation(async (_url, init) => init?.method === "PUT"
+      ? new Response(null, { status: 204 })
+      : Response.json({ displayName: "Alex Teammate", avatarUrl: "https://example.test/photo.png", bio: null }));
     mocks.upsert.mockReset().mockResolvedValue({ error: null });
     mocks.limit.mockReset().mockResolvedValue({
       data: [{ full_name: "Alex Teammate", avatar_url: "https://example.test/photo.png" }], error: null
@@ -60,7 +85,11 @@ describe.each([false, true])("ProfileProvider (server configured: %s)", (server)
 
   function expectStored(fullName: string | null, avatarUrl: string | null, bio: string | null = null) {
     expect(current.profile).toEqual({ fullName, avatarUrl, bio });
-    if (server) {
+    if (place === "the controller") {
+      expect(requestOf(vi.mocked(fetch).mock.lastCall!))
+        .toEqual(["PUT", "Bearer token of profile-user", { displayName: fullName, avatarUrl, bio }]);
+      expect([...mocks.limit.mock.calls, ...mocks.upsert.mock.calls]).toEqual([]);
+    } else if (place === "Supabase") {
       expect(mocks.upsert).toHaveBeenLastCalledWith({
         user_id: "profile-user", full_name: fullName, avatar_url: avatarUrl, bio
       }, { onConflict: "user_id" });
@@ -81,13 +110,14 @@ describe.each([false, true])("ProfileProvider (server configured: %s)", (server)
   it("allows 500 Unicode characters but rejects longer bios before persistence", async () => {
     await update({ bio: "🛠".repeat(500) });
     expectStored("Alex Teammate", "https://example.test/photo.png", "🛠".repeat(500));
-    const calls = mocks.upsert.mock.calls.length;
+    const calls = () => mocks.upsert.mock.calls.length + vi.mocked(fetch).mock.calls.length;
+    const before = calls();
     await act(async () => {
       expect(await current.updateProfile({ bio: "x".repeat(501) })).toEqual({
         success: false, error: "About must be 500 characters or fewer."
       });
     });
-    expect(mocks.upsert.mock.calls.length).toBe(calls);
+    expect(calls()).toBe(before);
     expect(current.profile?.bio).toBe("🛠".repeat(500));
   });
 
@@ -257,5 +287,98 @@ describe("ProfileProvider first-use defaults", () => {
     await render();
     expect(current.profile).toEqual({ fullName: "Chosen name", avatarUrl: null, bio: null });
     expect(mocks.upsert).not.toHaveBeenCalled();
+  });
+});
+
+describe("ProfileProvider with a controller", () => {
+  let root: Root;
+  let container: HTMLDivElement;
+  let current: ReturnType<typeof useProfile>;
+  function Observer() {
+    current = useProfile();
+    return null;
+  }
+  async function render() {
+    await act(async () => root.render(<ProfileProvider><Observer /></ProfileProvider>));
+  }
+  const kept = (displayName: string) => Response.json({ displayName, avatarUrl: null, bio: null });
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    mocks.hasSupabaseConfig = true;
+    mocks.hasController = true;
+    mocks.user = { id: "first-user", user_metadata: { name: "Name at the provider" } };
+    mocks.upsert.mockReset().mockResolvedValue({ error: null });
+    mocks.limit.mockReset();
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+  });
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  it.each([
+    ["has no such route", 404],
+    ["fails", 503],
+    ["refuses", 401],
+  ])("reads and saves in Supabase directly when the controller %s", async (_case, status) => {
+    vi.mocked(fetch).mockImplementation(async () => Response.json({ message: "no" }, { status }));
+    mocks.limit.mockResolvedValue({ data: [{ full_name: "Kept name", avatar_url: null, bio: null }], error: null });
+    await render();
+    expect(current).toMatchObject({ profile: { fullName: "Kept name" }, loading: false, error: null });
+    await act(async () => {
+      expect(await current.updateProfile({ fullName: "Chosen name" })).toEqual({ success: true });
+    });
+    expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith(
+      { user_id: "first-user", full_name: "Chosen name", avatar_url: null, bio: null }, { onConflict: "user_id" }
+    );
+    expect(current.profile?.fullName).toBe("Chosen name");
+  });
+
+  it("shows what the controller keeps, an empty field as empty", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(
+      Response.json({ displayName: null, avatarUrl: null, bio: "I help with builds." })
+    );
+    await render();
+    expect(current.profile).toEqual({ fullName: null, avatarUrl: null, bio: "I help with builds." });
+  });
+
+  it("does not show an answer that is older than a save", async () => {
+    let finish!: (answer: Response) => void;
+    vi.mocked(fetch).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await render();
+    await act(async () => { await current.updateProfile({ fullName: "Chosen name" }); });
+    await act(async () => finish(kept("Name before")));
+    expect(current.profile?.fullName).toBe("Chosen name");
+  });
+
+  it("drops the answer for one account once another is signed in", async () => {
+    let finish!: (answer: Response) => void;
+    vi.mocked(fetch).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValueOnce(kept("Second person"));
+    await render();
+    mocks.user = { id: "second-user", user_metadata: {} };
+    await render();
+    await act(async () => finish(kept("First person")));
+    expect(current.profile?.fullName).toBe("Second person");
+    expect(vi.mocked(fetch).mock.calls.map(requestOf)).toEqual([
+      ["GET", "Bearer token of first-user", null], ["GET", "Bearer token of second-user", null]
+    ]);
+  });
+
+  it("never saves one person's profile as another's", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(kept("First person"));
+    await render();
+    // The sign-in changes before Studio renders it. Supabase refuses the row of another person.
+    mocks.user = { id: "second-user", user_metadata: {} };
+    mocks.upsert.mockResolvedValue({ error: { message: "Not your profile" } });
+    await act(async () => {
+      expect(await current.updateProfile({ fullName: "Chosen name" }))
+        .toEqual({ success: false, error: "Not your profile" });
+    });
+    expect(vi.mocked(fetch).mock.calls.map(requestOf)).toEqual([["GET", "Bearer token of first-user", null]]);
   });
 });

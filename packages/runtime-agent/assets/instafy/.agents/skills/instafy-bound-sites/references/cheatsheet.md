@@ -77,8 +77,7 @@ async function main() {
 item with `kit.uncertain({ref, attr, url, note})`, so every row ends with a value or a reason. Error code
 `unavailable` = the site did not answer (down, timed out, 5xx): the note says it could
 not be checked right now ("shop.com did not answer; check again later"), never that the item is gone; the row's
-button is the viewer's retry. Try every script
-intent before you reply: `instafy bind try <dir> <intent> '{"ref":"…","url":"…"}'` runs it as a click would and
+button is the viewer's retry. For safe script reads without confirmation, `instafy bind try <dir> <intent> '{"ref":"…","url":"…"}'` runs it as a click would and
 exits 1 on a crash, an error or a rejected record; with `--save` its records stay on the page (fill every item so
 the page opens with prices). The binder
 stamps a script record's missing `prov.observed_at`, `ttl_s`, `lane` (`local`) and `source` (the URL's host); a
@@ -124,6 +123,23 @@ each other, so put anything per-person (a size, a date) into the `attr` (`size_1
 An `assist`/`capture` record never replaces one from another lane.
 
 ## Client (`__bind/client.js`)
+
+Check `instafy bind actions <dir>` against the page's `bound.json`. Never infer permission from a label.
+Choose one form. An empty form renders the strings, numbers, integers and booleans in `params`.
+For a custom layout, name the inputs after the parameters. Use JavaScript for arrays and nested objects.
+
+```html
+<form data-instafy-action="read_offer"></form>
+<!-- Or -->
+<form data-instafy-action="read_offer">
+  <label>Product URL <input name="url" type="url" required></label>
+  <input type="hidden" name="ref" value="shoes:on-cloudmonster-2">
+  <button type="submit">Read price</button>
+</form>
+```
+
+For a custom interaction, call the client directly. Keep each form's submit path single.
+Leave Ask Octo to Studio and approval to the person. Never send tokens or private account data to a page.
 
 ```js
 const bind = window.instafyBind;

@@ -92,7 +92,7 @@ export function useStudioSearch({ scopeKey, org, space, records, loading = false
   const query = search.scopeKey === scopeKey ? search.query : '';
   const resolveScope = (value: StudioSearchScope): StudioSearchScope => value === 'space' && !space ? org ? 'org' : 'all' : value === 'org' && !org ? 'all' : value;
   const scope = resolveScope(search.scopeKey === scopeKey ? search.scope : defaultScope);
-  const scopeName = scope === 'space' ? space!.name : scope === 'org' ? org!.name : 'all orgs';
+  const scopeName = scope === 'space' ? space!.name : scope === 'org' ? org!.name : 'all teams';
   const titleId = useId();
   const resultsId = useId();
   const scopeHintId = useId();
@@ -240,15 +240,15 @@ export function useStudioSearch({ scopeKey, org, space, records, loading = false
         <Search className={`studio-search-leading-icon ${textTones.muted}`} aria-hidden="true" />
         <div className="studio-search-tokens" aria-label="Search scope">
           {tokensOverride === undefined ? <>{scope !== 'all' && org ? <StudioSearchScopeChip className="studio-search-chip" title={org.name}>
-            <Text as="span" variant="captionStrong" tone="secondary">{org.name}</Text><IconButton variant="ghost" tone="muted" size="xs" aria-label="Search all orgs" title="Search all orgs" onPress={() => changeScope('all', true)}><Xmark aria-hidden="true" /></IconButton>
+            <Text as="span" variant="captionStrong" tone="secondary">{org.name}</Text><IconButton variant="ghost" tone="muted" size="xs" aria-label="Search all teams" title="Search all teams" onPress={() => changeScope('all', true)}><Xmark aria-hidden="true" /></IconButton>
           </StudioSearchScopeChip> : null}
           {scope === 'space' && space ? <>
             {org ? <Text as="span" variant="caption" tone="subtle" className="studio-search-separator" aria-hidden="true">/</Text> : null}
             <StudioSearchScopeChip className="studio-search-chip" title={space.name}>
-              <Text as="span" variant="captionStrong" tone="secondary">{space.name}</Text><IconButton variant="ghost" tone="muted" size="xs" aria-label={org ? `Search within ${org.name}` : 'Search all orgs'} title={org ? `Search within ${org.name}` : 'Search all orgs'} onPress={() => changeScope(org ? 'org' : 'all', true)}><Xmark aria-hidden="true" /></IconButton>
+              <Text as="span" variant="captionStrong" tone="secondary">{space.name}</Text><IconButton variant="ghost" tone="muted" size="xs" aria-label={org ? `Search within ${org.name}` : 'Search all teams'} title={org ? `Search within ${org.name}` : 'Search all teams'} onPress={() => changeScope(org ? 'org' : 'all', true)}><Xmark aria-hidden="true" /></IconButton>
             </StudioSearchScopeChip>
           </> : null}
-          {scope === 'all' ? <StudioSearchScopeChip className="studio-search-all"><Text as="span" variant="captionStrong" tone="muted">All orgs</Text></StudioSearchScopeChip> : null}</> : tokensOverride}
+          {scope === 'all' ? <StudioSearchScopeChip className="studio-search-all"><Text as="span" variant="captionStrong" tone="muted">All teams</Text></StudioSearchScopeChip> : null}</> : tokensOverride}
         </div>
         <div className="studio-search-entry">
           <Input ref={inputRef} unstyled className={CONTROL_TEXT_SIZE_CLASSES.sm} type="search" autoFocus={!persistentControl} value={query} maxLength={200}
@@ -304,13 +304,13 @@ export function useStudioSearch({ scopeKey, org, space, records, loading = false
     <section className={`studio-search-panel${fullPage ? ' studio-search-page' : ''}`} aria-labelledby={titleId} onKeyDown={onSearchKeyDown}>
       <div className="studio-search-scope-header">
         <div className="studio-search-heading">
-          <Text as="h2" variant={fullPage ? "title" : "captionStrong"} tone={fullPage ? "primary" : "muted"} id={titleId} className="studio-search-scope">{fullPage ? 'Search results' : scope === 'all' ? 'Search across all orgs' : `Search in ${scopeName}`}</Text>
+          <Text as="h2" variant={fullPage ? "title" : "captionStrong"} tone={fullPage ? "primary" : "muted"} id={titleId} className="studio-search-scope">{fullPage ? 'Search results' : scope === 'all' ? 'Search across all teams' : `Search in ${scopeName}`}</Text>
           {fullPage ? <Text as="span" variant="caption" tone="muted" className="studio-search-count">{matches.length} {matches.length === 1 ? 'result' : 'results'}</Text> : null}
         </div>
         <div className="studio-search-scope-select"><Text as="span" variant="caption" tone="muted">Scope</Text><Select native size="xs" tone="muted" fullWidth={false} aria-label="Search scope" value={scope} onChange={event => changeScope(event.target.value as StudioSearchScope)}>
           {space ? <option value="space">Current space</option> : null}
-          {org ? <option value="org">Current org</option> : null}
-          <option value="all">All orgs</option>
+          {org ? <option value="org">Current team</option> : null}
+          <option value="all">All teams</option>
         </Select></div>
       </div>
       <Text variant="captionSmall" tone="muted" id={scopeHintId} className="studio-search-hint">Backspace with an empty query broadens scope.</Text>

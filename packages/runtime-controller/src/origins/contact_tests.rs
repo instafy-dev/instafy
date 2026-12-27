@@ -3,7 +3,11 @@
 //! and a new space's first files meet it, and when the hosted gateway stands in
 //! for one it does not. The GitHub import's test is in `imports.rs`.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
 use axum::http::Request;
+use futures_util::stream;
 use httpmock::{Method as MockMethod, MockServer};
 use tower::ServiceExt;
 
@@ -413,6 +417,100 @@ fn session_token(state: &AppState, user_id: &Uuid) -> String {
     crate::auth::issue_controller_token(&state.config, user_id)
         .expect("a session token")
         .token
+}
+
+/// The relay holds no large file in memory, whichever way it goes, and adds to
+/// the answer to a chat's save whether the chat has it. Needs
+/// `TEST_DATABASE_URL` (`pnpm test:controller`).
+#[tokio::test]
+async fn the_relay_passes_files_on_without_holding_them() -> anyhow::Result<()> {
+    static PIECE: [u8; 64 * 1024] = [7; 64 * 1024];
+    const PIECES: usize = 1024;
+    let pool = require_origin_test_pool("the_relay_passes_files_on_without_holding_them").await?;
+    let sent = Arc::new(AtomicUsize::new(0));
+    let counted = sent.clone();
+    let film = move || async move {
+        Body::from_stream(stream::iter(0..PIECES).map(move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok::<_, std::io::Error>(&PIECE[..])
+        }))
+    };
+    let echo = |headers: HeaderMap, body: Body| async move {
+        let body = to_bytes(body, usize::MAX).await.expect("the whole body");
+        let length = headers["content-length"].to_str().expect("a length");
+        Json(json!({ "length": length, "body": String::from_utf8_lossy(&body) }))
+    };
+    let machine = Router::new().route("/raw/film.mp4", get(film));
+    let machine = serve(machine.fallback(echo)).await?;
+
+    let owner = Uuid::new_v4();
+    let (space, origin) = insert_machine(&pool, &owner, "instafy-cloud", &machine).await?;
+    let state = build_test_state(pool.clone(), tunnels_only("origin-relay-files"));
+    let runtime = "select runtime_id from origin_instances where origin_id = $1";
+    let runtime = pool.get().await?.query_one(runtime, &[&origin]).await?;
+    let token = mint_scoped_token(
+        &state.config,
+        ScopedTokenRequest {
+            audience: origin.to_string(),
+            subject: owner.to_string(),
+            project_id: space.to_string(),
+            origin_id: Some(origin.to_string()),
+            runtime_id: Some(runtime.get::<_, Uuid>(0).to_string()),
+            protocol: Some("http".to_string()),
+            scopes: vec!["fs.read".to_string(), "fs.write".to_string()],
+            lease_id: Some(Uuid::new_v4().to_string()),
+            run_id: None,
+            prefer_runtime: None,
+            ttl_seconds: None,
+        },
+    )
+    .expect("an origin token")
+    .token;
+    let relay = serve(router().with_state(state)).await?;
+    let ask = |method: reqwest::Method, path: &str| {
+        let request =
+            reqwest::Client::new().request(method, format!("{relay}/origin/{origin}/{path}"));
+        request.bearer_auth(&token)
+    };
+
+    let mut film = ask(reqwest::Method::GET, "raw/film.mp4").send().await?;
+    let mut size = film.chunk().await?.expect("a first piece").len();
+    let sent = sent.load(Ordering::SeqCst);
+    assert!(sent < PIECES / 2, "{sent} pieces were sent for the first");
+    while let Some(piece) = film.chunk().await? {
+        size += piece.len();
+    }
+    assert_eq!(size, PIECES * PIECE.len());
+
+    let upload = "x".repeat(3 * 1024 * 1024 + 1);
+    let expected = json!({ "length": upload.len().to_string(), "body": upload });
+    let answer = ask(reqwest::Method::POST, "apply")
+        .body(upload)
+        .send()
+        .await?;
+    assert!(answer.json::<JsonValue>().await? == expected);
+
+    // The second answer is over 1 MiB, since it repeats every quote with its escapes.
+    let quotes = "\"".repeat(300_000);
+    for (message, receipt) in [("Save", json!(false)), (&quotes, JsonValue::Null)] {
+        let id = Uuid::new_v4();
+        let save = json!({ "chatSaveMessageId": id, "paths": ["a.md"], "message": message });
+        let passed_on = json!({ "paths": ["a.md"], "message": message }).to_string();
+        let answer = ask(reqwest::Method::POST, "git/sync").json(&save);
+        let answer: JsonValue = answer.send().await?.json().await?;
+        assert_eq!(answer["length"], passed_on.len().to_string());
+        assert!(answer["body"] == passed_on);
+        assert_eq!(answer["chatSaveRecorded"], receipt);
+    }
+    Ok(())
+}
+
+/// The address `router` is served at.
+async fn serve(router: Router) -> anyhow::Result<String> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    Ok(address)
 }
 
 /// An own machine without its tunnel gets nothing from the relay or from the

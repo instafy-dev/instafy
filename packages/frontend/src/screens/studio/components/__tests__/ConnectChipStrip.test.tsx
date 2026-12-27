@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectChipStrip } from "../ConnectChipStrip";
+import { SlackMark } from "../connectorMarks";
 import {
   CARD_READ_ONLY_TOOL_CONNECTORS,
   CARD_TOOL_CONNECTORS,
@@ -19,18 +20,13 @@ const EM_DASH = "\u2014";
 // first (a device sign-in, nothing to paste), then Notion and FreeFinance,
 // which both ask for a key. Slack and Discord are still "soon" (packs not
 // published) and get no chip at all. The test seam covers a longer row with a
-// soon skill flipped to available.
+// made-up Slack plugin.
 const githubConnector = CARD_TOOL_CONNECTORS.find((entry) => entry.id === "github")!;
 const notionConnector = CARD_TOOL_CONNECTORS.find((entry) => entry.id === "notion")!;
 const freefinance = CONNECTORS.find(
   (entry): entry is SkillConnector => entry.kind === "skill" && entry.id === "freefinance",
 )!;
-const slackAvailable: SkillConnector = {
-  ...CONNECTORS.find(
-    (entry): entry is SkillConnector => entry.kind === "skill" && entry.id === "slack",
-  )!,
-  availability: "available",
-};
+const slackAvailable: SkillConnector = { ...freefinance, id: "slack", name: "Slack", mark: SlackMark, skillName: "slack" };
 
 describe("ConnectChipStrip", () => {
   let container: HTMLDivElement;
@@ -158,7 +154,6 @@ describe("ConnectChipStrip", () => {
     await act(async () => notion.click());
     expect(onSelect).toHaveBeenCalledTimes(1);
     expect(onSelect).toHaveBeenCalledWith(notionConnector);
-    expect(onSelect.mock.calls[0]?.[0]?.availability).toBe("available");
 
     const github = container.querySelector<HTMLButtonElement>('[data-testid="connect-chip-github"]')!;
     await act(async () => github.click());
@@ -194,7 +189,7 @@ describe("ConnectChipStrip", () => {
     expect(label("notion")).toBe("Connect Notion");
 
     await render({ installedSkillNames: new Set(["slack", "notion"]) });
-    expect(label("notion")).toBe("Notion, connected");
+    expect(label("notion")).toBe("Notion, skill installed");
     expect(label("github")).toBe("Import from GitHub");
   });
 
@@ -216,10 +211,10 @@ describe("ConnectChipStrip", () => {
   it("shows the check glyph for the available Notion chip once its skill folder is installed", async () => {
     await render({ installedSkillNames: new Set(["notion"]) });
     const notion = container.querySelector<HTMLButtonElement>('[data-testid="connect-chip-notion"]')!;
-    // Still pressable and in the same place: connecting changes a glyph and
+    // Still pressable and in the same place: installation changes a glyph and
     // a name, never the colour, the shape or the order.
     expect(notion.disabled).toBe(false);
-    expect(notion.getAttribute("aria-label")).toBe("Notion, connected");
+    expect(notion.getAttribute("aria-label")).toBe("Notion, skill installed");
     expect(container.querySelector('[data-testid="connect-chip-notion-connected"]')).not.toBeNull();
     expect(chipButtons().map((chip) => chip.dataset.testid)).toEqual([
       "connect-chip-notion",
@@ -265,7 +260,7 @@ describe("ConnectChipStrip", () => {
     });
 
     const chip = container.querySelector<HTMLButtonElement>('[data-testid="connect-chip-freefinance"]')!;
-    expect(chip.getAttribute("aria-label")).toBe("FreeFinance, connected");
+    expect(chip.getAttribute("aria-label")).toBe("FreeFinance, skill installed");
     expect(chip.querySelector('[data-testid="connect-chip-freefinance-connected"]')).not.toBeNull();
     expect(chip.querySelectorAll("svg")).toHaveLength(2);
     expect(container.querySelector('[data-testid="connect-chip-slack-connected"]')).toBeNull();

@@ -28,11 +28,12 @@ export type WorkspaceEmptyState = "hydrating" | "empty" | null;
 export function resolveWorkspaceEmptyState(input: {
   hasActiveTab: boolean;
   conversationTabsReady: boolean;
+  restoringChat: boolean;
   historyError: boolean;
   projectAccessBlocked: boolean;
 }): WorkspaceEmptyState {
   if (input.hasActiveTab || input.projectAccessBlocked) return null;
-  return input.conversationTabsReady || input.historyError ? "empty" : "hydrating";
+  return input.historyError || (input.conversationTabsReady && !input.restoringChat) ? "empty" : "hydrating";
 }
 
 /** A chat route that is still hydrating is about to open one of the space's

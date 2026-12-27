@@ -313,7 +313,7 @@ test.describe("Electron Personal Browser", () => {
     tracePaths.push(currentTracePath);
     await electronApp.context().tracing.start({ screenshots: true, snapshots: true });
     const page = await electronApp.firstWindow();
-    await page.waitForLoadState("domcontentloaded");
+    await page.waitForURL(env.INSTAFY_APP_URL, { waitUntil: "domcontentloaded" });
     return page;
   };
 

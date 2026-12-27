@@ -669,6 +669,26 @@ describe("ParticipantsDrawer", () => {
     expect(onManageAgents).toHaveBeenCalledTimes(1);
   });
 
+  // ChatPanel says what the switch needs first, if anything, and what a press
+  // does (chatPanelTurnEngineWiring.test.ts): the switch itself always takes one.
+  it("says what the assistant switch needs first only while it needs something, and takes a press either way", async () => {
+    for (const hint of ["Connect AI first.", null]) {
+      const onToggle = vi.fn();
+      await act(async () => {
+        publishChatParticipants(snapshot({ assistant: { enabled: false, hint, onToggle } }));
+      });
+      await render();
+
+      const toggle = container.querySelector('[data-testid="participants-assistant-toggle"]');
+      expect(toggle?.textContent).toBe(`Assistant replies here${hint ?? ""}`);
+      const input = toggle?.querySelector<HTMLInputElement>('input[role="switch"]');
+      expect(input?.disabled).toBe(false);
+      expect(input?.checked).toBe(false);
+      await act(async () => input?.click());
+      expect(onToggle).toHaveBeenCalledExactlyOnceWith(true);
+    }
+  });
+
   it("shows no assistant footer without the control", async () => {
     await act(async () => {
       publishChatParticipants(snapshot({ runningAgentHandles: [], totalQueuedCount: 0 }));

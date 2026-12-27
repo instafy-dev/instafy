@@ -33,9 +33,9 @@ import { useVisualViewportBounds } from "../../../hooks/useVisualViewportBounds"
 import { revealFocusedEditable } from "../../../utils/revealFocusedEditable";
 import { Surface } from "../../../components/Surface";
 import { AttachmentThumbnail } from "../../../components/AttachmentThumbnail";
-import { AttentionBadge } from "../../../components/AttentionBadge";
 import { Text } from "../../../components/Text";
 import { ComposerMessagePopover } from "./ComposerMessagePanel";
+import { ChatsIcon } from "../../../components/AppIcons";
 import { ComposerActionMenu } from "./ComposerActionMenu";
 import { ComposerArtifactPicker } from "./ComposerArtifactPicker";
 import { ComposerInviteModal } from "./ComposerInviteModal";
@@ -119,6 +119,7 @@ type ChatComposerSurfaceProps = {
   onHelpUnblockGoal: () => void;
   goalDetailsCollapseToken: number;
   nativeKeyboardOpen: boolean;
+  panelOwnsSafeArea?: boolean;
   onboardingInputLocked: boolean;
   onDragOver: DragEventHandler<HTMLDivElement>;
   onDrop: DragEventHandler<HTMLDivElement>;
@@ -136,7 +137,7 @@ type ChatComposerSurfaceProps = {
   composerNavigationDestination?: "drawer" | "chats" | "sheet";
   composerNavigationLabel?: string;
   onOpenNavigation: () => void;
-  homeAttentionCount: number;
+  hasUnreadChats?: boolean;
   // The surface supplies corner and glyph geometry; shared buttons own tone
   // and elevation for every rest-row control.
   composerActionMenuProps: Omit<
@@ -332,6 +333,7 @@ export function ChatComposerSurface({
   onHelpUnblockGoal,
   goalDetailsCollapseToken,
   nativeKeyboardOpen,
+  panelOwnsSafeArea = false,
   onboardingInputLocked,
   onDragOver,
   onDrop,
@@ -349,7 +351,7 @@ export function ChatComposerSurface({
   composerNavigationDestination = "drawer",
   composerNavigationLabel = "Back to chats",
   onOpenNavigation,
-  homeAttentionCount,
+  hasUnreadChats = false,
   composerActionMenuProps,
   onOpenImagePicker,
   imageUploadUnavailableReason = null,
@@ -392,8 +394,10 @@ export function ChatComposerSurface({
     });
     return () => cancelAnimationFrame(frame);
   }, [composerOverlayRef, draftExpanded]);
+  const gutter = Math.max(0, scrollbarInset);
   const composerHidden = composerAutoHidden && !draftExpanded && !viewNavigation;
   const latestAction = typeof aboveComposer === "function" ? aboveComposer(() => setDraftExpanded(false)) : aboveComposer;
+  const showLatestBar = latestAction && !draftExpanded;
   // A read-only composer swallows keystrokes at the Lexical layer; flash the
   // visible notice instead so a blocked attempt never feels like dead input.
   const [blockedInputFlash, setBlockedInputFlash] = useState(false);
@@ -620,14 +624,15 @@ export function ChatComposerSurface({
     (!artifactPicker.selected || (artifactPicker.awareness?.mode === "auto" && !artifactPicker.selected.detail));
   const picker = artifactPicker && <ComposerArtifactPicker key={artifactPicker.scope} {...artifactPicker} compact={inlinePicker} />;
   const artifactControl = inlinePicker ? null : picker ?? restoredArtifactNotice;
+  const showSavedMessageControls = Boolean(stashTrayProps?.stashes.length || queuedMessageCount > 0 || queueEditingItem);
   const compactLayout = useCompactComposerLayout(
     formRef, composerOverlayRef, compactBrowserViewport && composerInlineControlsInTextRow && !draftExpanded, visibleViewport.height,
   );
-  // A restored draft can move the controls below the text during mount.
-  // Reserve that space before the first paint of the transcript.
+  // Reserve space for a restored draft or queue before ResizeObserver runs.
+  // Changing transcript padding inside its callback can trigger another resize.
   useLayoutEffect(() => {
     onCompactLayoutChange?.();
-  }, [compactLayout, onCompactLayoutChange]);
+  }, [compactLayout, onCompactLayoutChange, showSavedMessageControls]);
   const mobileChatsNavigation = showComposerNavigationButton && composerNavigationDestination === "chats";
   const compactNavigationLayout = showComposerNavigationButton && composerNavigationDestination !== "drawer";
   const foldSuggestionIntoMenu = showMobileGhostSuggestionAcceptButton;
@@ -1070,6 +1075,8 @@ export function ChatComposerSurface({
       triggerIconClassName={composerActionIconClass}
     />
   );
+  const switchChats = composerNavigationDestination === "sheet";
+  const navigationLabel = mobileChatsNavigation ? composerNavigationLabel : switchChats ? "Switch chats" : "Open navigation";
   const navigationButtonNode = showComposerNavigationButton ? (
     <IconButton
       type="button"
@@ -1077,8 +1084,9 @@ export function ChatComposerSurface({
       variant="ghost"
       size="md"
       radius="xl"
-      aria-label={mobileChatsNavigation ? composerNavigationLabel : "Open navigation"}
-      title={mobileChatsNavigation ? composerNavigationLabel : "Open navigation"}
+      aria-label={navigationLabel}
+      title={navigationLabel}
+      aria-description={!mobileChatsNavigation && hasUnreadChats ? "Unread chats" : undefined}
       aria-haspopup={mobileChatsNavigation ? undefined : "dialog"}
       data-testid="chat-composer-navigation-button"
       className={composerActionClass}
@@ -1086,14 +1094,11 @@ export function ChatComposerSurface({
       <span className="relative flex h-full w-full items-center justify-center">
         {mobileChatsNavigation
           ? <NavArrowLeft className={composerActionIconClass} aria-hidden="true" />
+          : switchChats ? <ChatsIcon className={composerActionIconClass} aria-hidden="true" />
           : <Menu className={composerActionIconClass} aria-hidden="true" />}
-        {!mobileChatsNavigation && homeAttentionCount > 0 ? (
-          <AttentionBadge
-            count={homeAttentionCount}
-            aria-hidden={true}
-            testId="chat-composer-navigation-badge"
-            className="absolute right-[1px] top-[1px] ring-2 ring-white translate-x-[16%] -translate-y-[16%] dark:ring-[color:var(--color-studio-dark-panel)]"
-          />
+        {!mobileChatsNavigation && hasUnreadChats ? (
+          <span aria-hidden="true" data-testid="chat-composer-navigation-badge"
+            className="absolute right-0 top-0 h-2 w-2 rounded-full bg-blue-500 ring-2 ring-white dark:bg-blue-400 dark:ring-[color:var(--color-studio-dark-panel)]" />
         ) : null}
       </span>
     </IconButton>
@@ -1190,24 +1195,27 @@ export function ChatComposerSurface({
       <div
         ref={composerOverlayRef}
         className={`chat-composer-reading-area pointer-events-none absolute inset-x-0 bottom-0 z-20 transition-transform duration-200 ease-out ${
-          // One mechanism at a time: Tailwind's translate-y-full sets the CSS `translate` property, which adds to an
-          // inline `transform`, so the compact peek (inline) must not also get the class or it slides fully off.
-          composerHidden && !compactBrowserViewport ? "translate-y-full" : "translate-y-0"
+          composerHidden ? "translate-y-full" : "translate-y-0"
         } ${draftExpanded ? "top-0 pt-2" : ""}`}
         data-testid="chat-composer-overlay"
         data-expanded={draftExpanded || undefined}
         data-browser-session-safe-zone="true"
-        style={{
-          width: overlayWidth,
-          ...(composerHidden && compactBrowserViewport ? {
-            transform: "translateY(calc(100% - max(var(--instafy-safe-area-inset-bottom), 0.75rem)))",
-          } : {}),
-        }}
+        style={{ width: overlayWidth }}
       >
-        {latestAction && !draftExpanded ? <div className="pointer-events-none absolute inset-x-0 bottom-full flex justify-center pb-2">
-          {latestAction}
-        </div> : null}
-        <div className={draftExpanded ? "h-full min-h-0" : undefined} style={{ paddingInlineEnd: Math.max(0, scrollbarInset) }}>
+        {showLatestBar ? (
+          <div
+            className={`chat-latest-bar absolute inset-x-0 bottom-full flex justify-center pt-2 transition-[padding] duration-200 ease-out ${
+              composerHidden && !panelOwnsSafeArea ? "pb-[max(var(--instafy-safe-area-inset-bottom),0.5rem)]" : "pb-2"
+            }`}
+            style={{ marginInlineEnd: gutter }}
+          >
+            {latestAction}
+          </div>
+        ) : null}
+        <div
+          className={draftExpanded ? "h-full min-h-0" : showLatestBar ? "chat-latest-base" : undefined}
+          style={showLatestBar ? { marginInlineEnd: gutter } : { paddingInlineEnd: gutter }}
+        >
         <form
           ref={formRef}
           onSubmit={onSubmit}
@@ -1222,7 +1230,7 @@ export function ChatComposerSurface({
           style={{
             "--chat-composer-viewport-height": `${visibleViewport.height}px`,
             "--chat-composer-pane-height": compactLayout.paneHeight ? `${compactLayout.paneHeight}px` : undefined,
-            paddingBottom: nativeKeyboardOpen
+            paddingBottom: nativeKeyboardOpen || panelOwnsSafeArea
               ? "0.5rem"
               : "max(var(--instafy-safe-area-inset-bottom), 0.5rem)",
           } as CSSProperties}
@@ -1442,18 +1450,18 @@ export function ChatComposerSurface({
               style={{ "--chat-composer-viewport-height": `${visibleViewport.height}px` } as CSSProperties}
               data-testid="chat-composer-surface"
             >
-              {contextToken || viewNavigation || artifactControl || stashTrayProps?.stashes.length || queuedMessageCount > 0 || queueEditingItem ? (
+              {contextToken || viewNavigation || artifactControl || showSavedMessageControls ? (
                 <div
                   ref={joinedToolbarRef}
-                  className="flex min-w-0 flex-wrap items-center gap-2 px-1 pb-1"
+                  className="chat-composer-toolbar flex min-w-0 flex-wrap items-center gap-2 px-1 pb-1"
                   data-testid="chat-composer-joined-toolbar"
                 >
                   {contextToken}
                   {artifactControl}
                   {/* Wrap the saved controls before squeezing the view labels into
                       an overflowing strip (font metrics vary across platforms). */}
-                  {viewNavigation ? <div className="min-w-0 max-w-full flex-auto">{viewNavigation}</div> : null}
-                  {stashTrayProps?.stashes.length || queuedMessageCount > 0 || queueEditingItem ? (
+                  {viewNavigation ? <div className="chat-composer-views min-w-0 max-w-full flex-auto">{viewNavigation}</div> : null}
+                  {showSavedMessageControls ? (
                     <div
                       role="group"
                       aria-label="Saved messages"
@@ -1474,6 +1482,7 @@ export function ChatComposerSurface({
                         <div className="contents" data-testid="chat-send-queue">
                           <ChatSendQueueTrigger
                             totalQueuedCount={queuedMessageCount}
+                            chatSendQueueDisplay={queueSurfaceProps.chatSendQueueDisplay}
                             collapsedQueuedMessageSummary={queueSurfaceProps.collapsedQueuedMessageSummary}
                             expanded={openSavedMessagePanel === "queue"}
                             onToggleExpanded={handleQueuePanelToggle}

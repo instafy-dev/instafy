@@ -32,6 +32,14 @@ export type DeviceAuthFlowCompletionResult =
   | { success?: true; warning?: string | null }
   | { success: false; error?: string | null };
 
+/** What a person reads once a code's time has run out, with what to do next. */
+const DEVICE_LOGIN_TIMED_OUT = "Device login timed out. Generate a new code and try again.";
+
+/** The controller's own word for a code nobody approved in time, which says less. */
+function isControllerTimeout(error: string | null | undefined): boolean {
+  return /\bdevice login timed out\.?$/i.test(error?.trim() ?? "");
+}
+
 export function useDeviceAuthFlow({
   onCompleted,
   onCancelled,
@@ -214,13 +222,15 @@ export function useDeviceAuthFlow({
         return;
       }
 
+      // The controller settles a sign-in by itself and keeps its answer after
+      // the code has expired, so it is asked first: a sign-in approved while
+      // this page was suspended past the expiry still finishes here. The
+      // code's own expiry ends the wait only when the controller does not
+      // settle it: it still says pending, or it cannot be reached. A page
+      // that just woke can fail its first request, so that takes the same
+      // three tries as any lost contact.
       const expiresAtMs = Date.parse(session.expiresAt);
-      if (Number.isFinite(expiresAtMs) && expiresAtMs <= Date.now()) {
-        const message = "Device login timed out. Generate a new code and try again.";
-        setError(message);
-        setSession((prev) => (prev ? { ...prev, status: "failed", error: message } : prev));
-        return;
-      }
+      const expired = () => Number.isFinite(expiresAtMs) && expiresAtMs <= Date.now();
 
       pollInFlight = true;
       try {
@@ -235,7 +245,9 @@ export function useDeviceAuthFlow({
           if (sessionEnded || statusFailureCountRef.current >= 3) {
             const message = sessionEnded
               ? "This device login session ended. Generate a new code and try again."
-              : resultError || "Instafy lost contact with the device login. Check your connection and try again.";
+              : expired()
+                ? DEVICE_LOGIN_TIMED_OUT
+                : resultError || "Instafy lost contact with the device login. Check your connection and try again.";
             setError(message);
             setSession((prev) => (prev ? { ...prev, status: "failed", error: message } : prev));
           }
@@ -292,7 +304,9 @@ export function useDeviceAuthFlow({
           return;
         }
         if (result.status === "failed") {
-          const message = result.error ?? "Device login failed.";
+          const message = isControllerTimeout(result.error)
+            ? DEVICE_LOGIN_TIMED_OUT
+            : result.error ?? "Device login failed.";
           setError(message);
           setSession((prev) => (prev ? { ...prev, status: "failed", error: message } : prev));
           return;
@@ -302,6 +316,12 @@ export function useDeviceAuthFlow({
           setSession(null);
           setProvider(null);
           onCancelledRef.current?.();
+          return;
+        }
+        if (expired()) {
+          // Still pending there, past the code's expiry here.
+          setError(DEVICE_LOGIN_TIMED_OUT);
+          setSession((prev) => (prev ? { ...prev, status: "failed", error: DEVICE_LOGIN_TIMED_OUT } : prev));
         }
       } finally {
         pollInFlight = false;

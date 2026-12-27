@@ -19,7 +19,8 @@ describe("authenticated external notification click consumption", () => {
     expect(input.openResource).not.toHaveBeenCalled(); expect(updateState).not.toHaveBeenCalled();
     expect(await processNotificationClickDestination(input)).toEqual({ status: "opened", resourceUrl });
     expect(input.openResource).toHaveBeenCalledWith(resourceUrl);
-    expect(updateState).toHaveBeenCalledWith({ id: EVENT, action: "read", accessToken: "owner-token" });
+    expect(updateState).toHaveBeenCalledWith({ id: EVENT, action: "read", accessToken: "owner-token",
+      expectedUserId: ACCOUNT, isCurrent: input.isCurrent });
     expect(input.openResource.mock.invocationCallOrder[0]).toBeLessThan(updateState.mock.invocationCallOrder[0]);
   });
   it("never opens or acknowledges another account's notification after login", async () => {

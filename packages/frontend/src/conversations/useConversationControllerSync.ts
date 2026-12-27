@@ -25,6 +25,7 @@ import {
   extractConversationOwnerAgentFromMetadata,
   extractConversationTitleFromMetadata,
   hasRecommendationOrigin,
+  isOrdinaryRootChat,
   parseTimestamp,
   resolveConversationVisibility,
   toolSourceOf,
@@ -32,6 +33,7 @@ import {
 import {
   isAttachableConversation,
   isEmptyConversationPlaceholder,
+  makeConversationId,
   NEW_CHAT_TITLE,
   type ConversationState,
   type ConversationsAction,
@@ -45,6 +47,7 @@ import {
   controllerConversationHasRemoteMessages,
 } from "./conversationRemoteHistory";
 import { isRecord } from "../utils/isRecord";
+import { savedChatForStartup } from "../workspace/workspaceTabPersistence";
 
 const CONTROLLER_CONVERSATION_BACKFILL_INTERVAL_MS = 30_000;
 // A hydration that fails outright (no session token yet, controller hiccup)
@@ -55,6 +58,8 @@ const CONTROLLER_CONVERSATION_BACKFILL_INTERVAL_MS = 30_000;
 const CONTROLLER_CONVERSATION_RETRY_BASE_MS = 1_000;
 const CONTROLLER_CONVERSATION_RETRY_MAX_MS = 15_000;
 const CONTROLLER_CONVERSATION_RETRY_MAX_ATTEMPTS = 6;
+// The controller takes no more in one list request.
+const MAX_INCLUDED_CONVERSATIONS = 20;
 const runtimeControllerEnabled = controllerClient.core.enabled;
 
 type ControllerConversationFetcher = (args: {
@@ -62,6 +67,7 @@ type ControllerConversationFetcher = (args: {
   limit: number;
   internalOnly?: boolean;
   rootsOnly?: boolean;
+  includeIds?: readonly string[];
   signal?: AbortSignal;
 }) => Promise<ControllerProjectConversation[] | null>;
 
@@ -97,6 +103,31 @@ function conversationsRoutingPreferencesChanged(
   );
 }
 
+/**
+ * The chats the list is to hold whatever their age. By itself it holds the
+ * space's most recently active ones, but a link, a search result or a saved
+ * draft can be of an older chat, which has no name, agents, goal or lifecycle
+ * here without its record: those looked up (findConversation), the one on
+ * screen, and those this page knows only in part (remoteSummaryPending).
+ */
+function conversationIdsToInclude(state: ConversationsState, lookedUp: readonly string[]): string[] {
+  const ids = new Set(lookedUp);
+  const active = state.conversations.find((conversation) => conversation.localId === state.activeId);
+  const partlyKnown = state.conversations.filter((conversation) => conversation.remoteSummaryPending);
+  for (const conversation of [active, ...partlyKnown]) {
+    if (conversation?.controllerId && isUuid(conversation.controllerId)) {
+      ids.add(conversation.controllerId);
+    }
+  }
+  return [...ids].slice(0, MAX_INCLUDED_CONVERSATIONS);
+}
+
+type ConversationLookup = {
+  scope: string;
+  controllerId: string;
+  settle: (found: boolean) => void;
+};
+
 export function useConversationControllerSync({
   state,
   currentUserId,
@@ -127,6 +158,13 @@ export function useConversationControllerSync({
     setHistoryError((current) => current?.scope === hydrationScope ? null : current);
     bumpControllerConversationSyncEpoch();
   }, [bumpControllerConversationSyncEpoch, hydrationScope]);
+
+  // A lookup outlives a read that fails or is cut short: the next one asks again.
+  const lookupsRef = useRef<ConversationLookup[]>([]);
+  const findConversation = useCallback((controllerId: string) => new Promise<boolean>((settle) => {
+    lookupsRef.current = [...lookupsRef.current, { scope: hydrationScope, controllerId, settle }];
+    bumpControllerConversationSyncEpoch();
+  }), [bumpControllerConversationSyncEpoch, hydrationScope]);
 
   // The list is read while the space's access check is still running: the
   // controller checks access on the list route itself, and waiting for the
@@ -237,12 +275,18 @@ export function useConversationControllerSync({
     void (async () => {
       let remoteConversations: Awaited<ReturnType<ControllerConversationFetcher>> = null;
       let internalConversations: Awaited<ReturnType<ControllerConversationFetcher>> = null;
+      let lookups: ConversationLookup[] = [];
       for (let attempt = 0; attempt < 4 && !cancelled; attempt += 1) {
+        lookups = lookupsRef.current.filter((lookup) => lookup.scope === hydrationScope);
         try {
           [remoteConversations, internalConversations] = await Promise.all([
             fetchProjectConversationsFromController({
               projectId,
               limit: CONTROLLER_CONVERSATION_LIST_LIMIT,
+              includeIds: conversationIdsToInclude(
+                latestStateRef.current,
+                lookups.map((lookup) => lookup.controllerId),
+              ),
               signal: abortController.signal,
             }),
             fetchProjectConversationsFromController({
@@ -330,6 +374,9 @@ export function useConversationControllerSync({
       });
       remoteConversations = remoteConversations.filter((conversation) =>
         conversation.internalPurpose !== "space_review" && !internalIds.has(conversation.id));
+      const returnedIds = new Set(remoteConversations.map((conversation) => conversation.id));
+      lookupsRef.current = lookupsRef.current.filter((lookup) => !lookups.includes(lookup));
+      lookups.forEach((lookup) => lookup.settle(returnedIds.has(lookup.controllerId)));
       if (remoteConversations.length === 0) {
         completedSyncEpochsRef.current.set(
           hydrationScope,
@@ -355,12 +402,11 @@ export function useConversationControllerSync({
         }
       });
 
-      const attachableByLocalId = new Map<string, ConversationState>();
+      const unlinkedByLocalId = new Map<string, ConversationState>();
       latestState.conversations.forEach((conversation) => {
-        if (!isAttachableConversation(conversation)) {
-          return;
+        if (!conversation.controllerId) {
+          unlinkedByLocalId.set(conversation.localId, conversation);
         }
-        attachableByLocalId.set(conversation.localId, conversation);
       });
       const activeLocalConversation =
         latestState.conversations.find(
@@ -507,44 +553,50 @@ export function useConversationControllerSync({
         }
 
         const desiredLocalId = localIdFromMetadata ?? controllerId;
+        const lookedUp = lookups.some((lookup) => lookup.controllerId === controllerId);
         const findAttachableMatch = (): ConversationState | null => {
-          const candidate = attachableByLocalId.get(desiredLocalId) ?? null;
-          if (candidate) {
+          // The chat made for one here, even with its first message still on its
+          // way. That message is for no chat this one was before it was lost.
+          const candidate = unlinkedByLocalId.get(desiredLocalId);
+          if (candidate && (isAttachableConversation(candidate) || candidate.unavailableControllerId !== controllerId)) {
             return candidate;
           }
-          if (localIdFromMetadata) {
+          // The rest guesses which blank chat here this one is. An automation's
+          // thread took a new space's only chat over, with the draft in it. One
+          // opened by its ID is none of them either.
+          if (localIdFromMetadata || lookedUp || !isOrdinaryRootChat(remote)) {
             return null;
           }
-          if (
-            activeLocalConversation &&
-            attachableByLocalId.has(activeLocalConversation.localId)
-          ) {
-            if (!titleFromMetadata || activeLocalConversation.title === titleFromMetadata) {
-              return activeLocalConversation;
-            }
-          }
-          if (titleFromMetadata) {
-            for (const conversation of attachableByLocalId.values()) {
-              if (conversation.title === titleFromMetadata) {
-                return conversation;
-              }
-            }
-          }
-          if (attachableByLocalId.size === 1) {
-            return attachableByLocalId.values().next().value ?? null;
-          }
-          return null;
+          // Never one with words in it, or one that other people would then see:
+          // what this person writes there is meant for no other chat.
+          const blank = [...unlinkedByLocalId.values()].filter((conversation) =>
+            isEmptyConversationPlaceholder(conversation) && conversation.visibility === visibility);
+          return blank.find((conversation) => conversation.localId === latestState.activeId &&
+              (!titleFromMetadata || conversation.title === titleFromMetadata)) ??
+            blank.find((conversation) => conversation.title === titleFromMetadata) ??
+            (blank.length === 1 ? blank[0] : null);
         };
 
-        const existingAttachable = createdByIsSelf ? findAttachableMatch() : null;
+        // One that seemed to be gone, and was looked up and found, goes back
+        // to the chat it was, along with what the person was writing in it.
+        const foundAgain = lookedUp
+          ? [...unlinkedByLocalId.values()].find((chat) =>
+              chat.unavailableControllerId === controllerId && isAttachableConversation(chat))
+          : undefined;
+        const match = createdByIsSelf ? findAttachableMatch() : null;
+        // A replacement created from here names both its local ID and who
+        // can read it. An unrelated public chat can reuse the same local ID.
+        const misguessed = match?.unavailableControllerId &&
+          (match.localId !== localIdFromMetadata || match.visibility !== visibility);
+        const existingAttachable = foundAgain ?? (misguessed ? null : match);
         if (existingAttachable && !existingAttachable.controllerId) {
           // Dispatch updates React after this batch. Consume the snapshot's
           // placeholder now so another remote row cannot bind to it as well.
-          attachableByLocalId.delete(existingAttachable.localId);
+          unlinkedByLocalId.delete(existingAttachable.localId);
           dispatch({ type: "SET_CONTROLLER", id: existingAttachable.localId, controllerId });
           syncExistingConversationFromRemote(existingAttachable);
 
-          if (!localIdFromMetadata) {
+          if (!localIdFromMetadata && !foundAgain) {
             void updateControllerConversationMetadata({
               conversationId: controllerId,
               metadata: {
@@ -560,7 +612,8 @@ export function useConversationControllerSync({
 
         let localId = desiredLocalId;
         if (localIds.has(localId)) {
-          localId = controllerId;
+          // A chat opened by a link that did not work at first can have this ID.
+          localId = localIds.has(controllerId) ? makeConversationId() : controllerId;
         }
         localIds.add(localId);
 
@@ -605,42 +658,46 @@ export function useConversationControllerSync({
         if (!activeLocalConversation || !isEmptyConversationPlaceholder(activeLocalConversation)) {
           return false;
         }
-        if (latestState.conversations.length !== 1) {
-          return false;
-        }
         if (typeof window === "undefined") {
           return true;
         }
         try {
           const params = new URLSearchParams(window.location.search);
           const controllerParam = params.get("conversationControllerId");
-          return !isUuid(controllerParam ?? "");
+          return !isUuid(controllerParam ?? "") && !params.get("conversationId")?.trim();
         } catch {
           return true;
         }
       })();
 
       if (shouldAutoSelectControllerConversation) {
-        const latestRemote = [...remoteConversations]
+        // Resolve the saved tab before selecting a default. Once a conversation
+        // is active, the tab strip follows that choice and persists it again.
+        const savedId = savedChatForStartup(projectId);
+        const candidates = remoteConversations
           .filter((remote) => isUuid(typeof remote?.id === "string" ? remote.id : ""))
           .filter((remote) => !hasRecommendationOrigin(remote.metadata))
           // A tool's own work thread is not the chat to land in.
           .filter((remote) => toolSourceOf(remote.metadata) === null)
+          .filter((remote) => extractConversationLifecycleFromMetadata(remote.metadata, currentUserId) === "active")
           .map((remote) => ({
-            controllerId: remote.id as string,
-            createdAt: parseTimestamp(remote.createdAt ?? null),
-          }))
-          .sort((a, b) => b.createdAt - a.createdAt)[0];
-        const candidateLocalId = latestRemote
-          ? controllerToLocal.get(latestRemote.controllerId) ?? null
-          : null;
+            localId: controllerToLocal.get(remote.id),
+            controllerId: remote.id,
+            createdAt: parseTimestamp(remote.createdAt),
+            ordinary: isOrdinaryRootChat(remote),
+          }));
+        const restored = savedId
+          ? candidates.find((chat) => chat.localId === savedId || chat.controllerId === savedId)
+          : undefined;
+        const candidateLocalId = restored?.localId ?? (latestState.conversations.length === 1
+          ? candidates.filter((chat) => chat.ordinary).sort((a, b) => b.createdAt - a.createdAt)[0]?.localId : null);
         if (
           activeLocalConversation &&
           candidateLocalId &&
           candidateLocalId !== activeLocalConversation.localId
         ) {
           dispatch({ type: "SELECT", id: candidateLocalId });
-          if (attachableByLocalId.has(activeLocalConversation.localId)) {
+          if (unlinkedByLocalId.has(activeLocalConversation.localId)) {
             dispatch({ type: "CLOSE", id: activeLocalConversation.localId });
           }
         }
@@ -687,5 +744,10 @@ export function useConversationControllerSync({
       !controllerProjectMissing && !projectAccessPending && !projectAccessBlocked &&
       historyError?.scope === hydrationScope ? historyError.message : null,
     retryRemoteConversationHistory,
+    /**
+     * Asks the controller for a chat this page does not hold and adds it to
+     * the chats. Resolves to whether this person can open it.
+     */
+    findConversation,
   };
 }

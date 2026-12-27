@@ -4,7 +4,7 @@
 //! is 26 base32 characters (130 random bits) bound to one user and one
 //! preview. Only `sha256(label)` is stored. The broker asks
 //! `POST /tunnel-broker/hooks/preview-auth` about a label it has not cached and
-//! caches the answer for the `ttlSeconds` it gets back (at most 30 s).
+//! caches the answer for the `ttlSeconds` it gets back (at most 5 s).
 //!
 //! The label is in the page's origin, and browsers send the origin to every
 //! third party a site calls (CDNs, APIs, WebSockets), so proxied traffic
@@ -13,9 +13,7 @@
 //! session opened for a separate browser tab has no heartbeat; its own traffic
 //! extends it (`extended_by_use`).
 
-use std::collections::HashMap;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::{
     extract::{Path, Query, State},
@@ -23,7 +21,6 @@ use axum::{
     Json,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use once_cell::sync::Lazy;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -49,10 +46,9 @@ pub(super) const SESSION_IDLE_SECONDS: i64 = 30 * 60;
 pub(super) const SESSION_MAX_AGE_SECONDS: i64 = 12 * 60 * 60;
 /// Live sessions per user and preview; minting one more revokes the oldest.
 pub(super) const SESSIONS_PER_VIEWER: i64 = 5;
-const HOOK_MAX_TTL_SECONDS: i64 = 30;
+const HOOK_MAX_TTL_SECONDS: i64 = 5;
 /// `last_used_at` is written at most this often per session.
 const SESSION_TOUCH_INTERVAL_SECONDS: i64 = 60;
-const VIEWER_ACCESS_CACHE_TTL: Duration = Duration::from_secs(30);
 /// Viewing counts as activity in the space (the idle sweep does not stop a
 /// runtime someone is looking at), but each person's viewing does so for at
 /// most this long a day in one space: a tab left open overnight does not keep
@@ -336,8 +332,26 @@ pub(super) fn parse_viewer_host(host: &str) -> Option<(String, Uuid)> {
 #[serde(rename_all = "camelCase")]
 pub(super) struct PreviewViewResponse {
     viewer_url: String,
+    preview_generation: String,
     idle_timeout_seconds: i64,
     expires_at: String,
+}
+
+/// A non-secret version for Studio to compare with the pane it opened.
+/// The tunnel ID alone can survive replacements or wakes. No viewer URL
+/// or capability enters this value, and it confers no permissions.
+pub(super) fn preview_generation(grant: &PreviewGrant) -> String {
+    let version = serde_json::json!([
+        grant.record.id,
+        grant.record.runtime_id,
+        grant.record.runtime_lease_id,
+        grant.record.expires_at,
+        grant.preview_str("generationId"),
+        grant.preview_str("wakeId"),
+        grant.title(),
+        grant.path(),
+    ]);
+    hex::encode(Sha256::digest(version.to_string().as_bytes()))
 }
 
 /// `POST …/view?tab=true`: a viewer URL for a separate browser tab.
@@ -468,6 +482,7 @@ pub(super) async fn post_preview_view(
         .min(grant.record.expires_at);
     Ok(Json(PreviewViewResponse {
         viewer_url: origin.viewer_url(&label, &tunnel_id, &path),
+        preview_generation: preview_generation(&grant),
         idle_timeout_seconds: SESSION_IDLE_SECONDS,
         expires_at: expires_at.to_rfc3339(),
     }))
@@ -612,7 +627,7 @@ pub(super) async fn post_preview_view_revoke(
 /// person's daily window. `204` while the session is live and its holder may
 /// still see the preview; `410` once not (revoked, idle, too old, removed
 /// from the space), so the pane mints a new one. Another user's URL is
-/// treated like a dead one. Calls within the same minute change nothing.
+/// treated like a dead one. Session touches are limited to once a minute.
 #[instrument(skip(state, headers, body))]
 pub(super) async fn post_preview_view_heartbeat(
     State(state): State<AppState>,
@@ -663,9 +678,6 @@ pub(super) async fn post_preview_view_heartbeat(
     let Some(row) = row else {
         return Ok(StatusCode::GONE);
     };
-    if !row.get::<_, bool>("stale") {
-        return Ok(StatusCode::NO_CONTENT);
-    }
     // A person removed from the space (or from a private runtime) since the
     // Open must not keep the session, or the runtime, alive.
     let project_id: Uuid = row.get("project_id");
@@ -675,11 +687,13 @@ pub(super) async fn post_preview_view_heartbeat(
         Err((StatusCode::NOT_FOUND, _)) => return Ok(StatusCode::GONE),
         Err(error) => return Err(error),
     };
-    if !viewer_still_allowed(&state, &project_id, &user_id, &grant).await? {
+    if !viewer_may_see_preview(&state, &project_id, &user_id, &grant).await? {
         revoke_preview_session(&state.pool, &capability_hash(&label)).await;
         return Ok(StatusCode::GONE);
     }
-    touch_preview_session(&state.pool, &capability_hash(&label)).await;
+    if row.get::<_, bool>("stale") {
+        touch_preview_session(&state.pool, &capability_hash(&label)).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -795,65 +809,6 @@ pub(crate) async fn revoke_preview_sessions_for_tunnel(pool: &PgPool, tunnel_id:
     }
 }
 
-/// `(user, project, runtime)` → when that viewer last passed the membership
-/// and private-runtime check.
-static VIEWER_ACCESS_CACHE: Lazy<Mutex<HashMap<(Uuid, Uuid, Option<Uuid>), Instant>>> =
-    Lazy::new(|| Mutex::new(HashMap::new()));
-
-fn cached_viewer_access(key: &(Uuid, Uuid, Option<Uuid>)) -> Option<Duration> {
-    let cache = VIEWER_ACCESS_CACHE.lock().ok()?;
-    let age = cache.get(key)?.elapsed();
-    VIEWER_ACCESS_CACHE_TTL
-        .checked_sub(age)
-        .filter(|left| !left.is_zero())
-}
-
-fn remember_viewer_access(key: (Uuid, Uuid, Option<Uuid>)) {
-    if let Ok(mut cache) = VIEWER_ACCESS_CACHE.lock() {
-        if cache.len() > 4096 {
-            cache.retain(|_, at| at.elapsed() < VIEWER_ACCESS_CACHE_TTL);
-        }
-        cache.insert(key, Instant::now());
-    }
-}
-
-#[cfg(test)]
-pub(super) fn forget_viewer_access(user_id: &Uuid, project_id: &Uuid) {
-    if let Ok(mut cache) = VIEWER_ACCESS_CACHE.lock() {
-        cache.retain(|(user, project, _), _| user != user_id || project != project_id);
-    }
-}
-
-/// How long the viewer's membership check stays good (cached per node for
-/// [`VIEWER_ACCESS_CACHE_TTL`]), or `None` when they may no longer see it.
-async fn viewer_access_left(
-    state: &AppState,
-    project_id: &Uuid,
-    user_id: &Uuid,
-    grant: &PreviewGrant,
-) -> ApiResult<Option<Duration>> {
-    let cache_key = (*user_id, *project_id, grant.record.runtime_id);
-    if let Some(left) = cached_viewer_access(&cache_key) {
-        return Ok(Some(left));
-    }
-    if !viewer_may_see_preview(state, project_id, user_id, grant).await? {
-        return Ok(None);
-    }
-    remember_viewer_access(cache_key);
-    Ok(Some(VIEWER_ACCESS_CACHE_TTL))
-}
-
-async fn viewer_still_allowed(
-    state: &AppState,
-    project_id: &Uuid,
-    user_id: &Uuid,
-    grant: &PreviewGrant,
-) -> ApiResult<bool> {
-    Ok(viewer_access_left(state, project_id, user_id, grant)
-        .await?
-        .is_some())
-}
-
 async fn revoke_preview_session(pool: &PgPool, hash: &str) {
     match pool.get().await {
         Ok(connection) => {
@@ -946,7 +901,8 @@ pub(super) async fn post_preview_auth_hook(
     let extended_by_use: bool = row.get("extended_by_use");
     let now: DateTime<Utc> = row.get("checked_at");
 
-    let idle_left = SESSION_IDLE_SECONDS - (now - last_used_at).num_seconds();
+    let idle_seconds = (now - last_used_at).num_seconds();
+    let idle_left = SESSION_IDLE_SECONDS - idle_seconds;
     let age_left = SESSION_MAX_AGE_SECONDS - (now - created_at).num_seconds();
     if revoked_at.is_some()
         || idle_left <= 0
@@ -969,25 +925,19 @@ pub(super) async fn post_preview_auth_hook(
         return Ok(PreviewAuthHookResponse::deny());
     }
 
-    let Some(access_left) = viewer_access_left(&state, &project_id, &user_id, &grant).await? else {
+    if !viewer_may_see_preview(&state, &project_id, &user_id, &grant).await? {
         return Ok(PreviewAuthHookResponse::deny());
-    };
+    }
 
-    // Check only for a pane's session; see the module comment.
-    if extended_by_use {
+    // Only a separate tab extends on use. Avoid an UPDATE on every hook
+    // while the session is fresh. The write still guards concurrent touches.
+    if extended_by_use && idle_seconds >= SESSION_TOUCH_INTERVAL_SECONDS {
         touch_preview_session(&state.pool, &hash).await;
     }
-    let ttl_seconds = [
-        HOOK_MAX_TTL_SECONDS,
-        idle_left,
-        age_left,
-        grant_left,
-        access_left.as_secs() as i64,
-    ]
-    .into_iter()
-    .min()
-    .unwrap_or(0)
-    .max(1);
+    let ttl_seconds = HOOK_MAX_TTL_SECONDS
+        .min(idle_left)
+        .min(age_left)
+        .min(grant_left);
     Ok(Json(PreviewAuthHookResponse {
         allow: true,
         ttl_seconds,
@@ -1005,6 +955,7 @@ async fn touch_preview_session(pool: &PgPool, hash: &str) {
                 "update runtime_preview_sessions
                  set last_used_at = now()
                  where capability_hash = $1
+                   and revoked_at is null
                    and last_used_at < now() - make_interval(secs => $2)
                  returning project_id, user_id, created_at > now() - make_interval(secs => $3) as within_cap",
                 &[

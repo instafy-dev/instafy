@@ -9,6 +9,7 @@ import { DARK_DIVIDER_BORDER_CLASS } from "../../../theme/darkSurfaces";
 import type { StudioNavItem, StudioPanel } from "../types";
 
 type StudioSidebarMorePanelsProps = {
+  toolStrip?: boolean;
   triggerRef?: RefObject<HTMLButtonElement | null>;
   resolvedMoreItems: StudioNavItem[];
   showInlineMoreItems: boolean;
@@ -66,6 +67,7 @@ export function StudioSidebarMorePanels({
   showLabels,
   isLargeScreen,
   sidebarRowLayoutClass,
+  toolStrip,
   moreMenuOpen,
   onMoreMenuOpenChange,
   onMobileMoreToggle,
@@ -81,10 +83,16 @@ export function StudioSidebarMorePanels({
     return null;
   }
 
+  const moreLabel = toolStrip ? <span className="text-[11px] font-medium leading-4">More</span> : showLabels ? (
+    <span className="flex flex-1 items-center justify-between gap-2 text-sm font-medium text-slate-700 dark:text-slate-200">
+      <span>More</span>
+    </span>
+  ) : null;
+
   // The sidebar's quiet divider sets these setup pages apart from the daily
   // tools above them, in the expanded sidebar, the collapsed rail and on phones.
   return (
-    <li className={`border-t border-slate-200/70 pt-1 ${DARK_DIVIDER_BORDER_CLASS}`}>
+    <li className={toolStrip ? "min-w-0 flex-1" : `border-t border-slate-200/70 pt-1 ${DARK_DIVIDER_BORDER_CLASS}`}>
       <div className="space-y-1">
         {showInlineMoreItems ? (
           <ul className="space-y-1" aria-label="More panels">
@@ -154,11 +162,7 @@ export function StudioSidebarMorePanels({
                   <MoreHoriz className="text-base" aria-hidden="true" />
                   {renderIndicator(moreIndicator, "sidebar-nav-more-indicator")}
                 </span>
-                {showLabels ? (
-                  <span className="flex flex-1 items-center justify-between gap-2 text-sm font-medium text-slate-700 dark:text-slate-200">
-                    <span>More</span>
-                  </span>
-                ) : null}
+                {moreLabel}
               </Button>
               <StudioDialogPopover
                 placement="right bottom"
@@ -217,11 +221,7 @@ export function StudioSidebarMorePanels({
                 <MoreHoriz className="text-base" aria-hidden="true" />
                 {renderIndicator(moreIndicator, "sidebar-nav-more-indicator")}
               </span>
-              {showLabels ? (
-                <span className="flex flex-1 items-center justify-between gap-2 text-sm font-medium text-slate-700 dark:text-slate-200">
-                  <span>More</span>
-                </span>
-              ) : null}
+              {moreLabel}
             </Button>
           )
         ) : null}

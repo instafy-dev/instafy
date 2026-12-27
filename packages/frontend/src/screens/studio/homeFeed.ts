@@ -2,10 +2,10 @@ import { getOrgDisambiguator, getOrgDisplayName, isPersonalOrgName } from "../..
 import type { ConversationState } from "../../conversations/ConversationsProvider";
 import { isDefaultConversationTitle, NEW_CHAT_TITLE } from "../../conversations/conversationAutoTitle";
 import { spaceDisplayName } from "../../projects/spaceName";
-import { homeFailureStatusLabel, type HomeAttentionEntry, type HomeFailureStatusLabel } from "./homeAttention";
+import { homeFailureStatusLabel, newestWords, type HomeAttentionEntry, type HomeFailureStatusLabel } from "./homeAttention";
 import type { ActivityItem } from "../../services/runtimeController/activity";
 import type { ProductNotification } from "../../notifications/notificationContract";
-import { getHomeNotificationTarget, homeNotificationMakesUnread, mergeHomeNotificationEvents } from "./homeNotifications";
+import { getHomeNotificationTarget, homeNotificationMakesUnread, isAsNewAsNotification, mergeHomeNotificationEvents } from "./homeNotifications";
 import type { HomeSupportReport } from "./homeSupportReports";
 
 /**
@@ -35,6 +35,8 @@ export interface HomeFeedActor {
   handle: string | null;
   avatarSeed: string | null;
   displayName?: string | null;
+  /** A person's: their face keeps the colors it has in the chat. */
+  userId?: string | null;
   /** An AI named by its handle alone, with no row of its own: the hollow face. */
   textOnly?: boolean;
 }
@@ -156,25 +158,6 @@ export function getSpaceLabel(value: string | null | undefined): string {
   return spaceDisplayName(value);
 }
 
-export function formatRelativeTimestamp(at: number | null, now = Date.now()): string | null {
-  if (at === null || !Number.isFinite(at)) {
-    return null;
-  }
-  const diffMinutes = Math.max(0, Math.round((now - at) / 60000));
-  if (diffMinutes < 1) {
-    return "just now";
-  }
-  if (diffMinutes < 60) {
-    return `${diffMinutes}m`;
-  }
-  const diffHours = Math.round(diffMinutes / 60);
-  if (diffHours < 24) {
-    return `${diffHours}h`;
-  }
-  const diffDays = Math.round(diffHours / 24);
-  return `${diffDays}d`;
-}
-
 function parseTimestamp(raw: string | number | null | undefined): number | null {
   if (typeof raw === "number") {
     return Number.isFinite(raw) ? raw : null;
@@ -237,6 +220,14 @@ export function resolveConversationActor(conversation: ConversationState): HomeF
   return { kind: handle ? "agent" : "assistant", handle, avatarSeed, ...(handle && stampedHandle === null ? { textOnly: true } : {}) };
 }
 
+/** Who said the newest thing in a local conversation: a person, or its agent. */
+function resolveNewestAuthor(conversation: ConversationState): HomeFeedActor | null {
+  const newest = newestWords(conversation);
+  return newest?.role === "user"
+    ? { kind: "user", handle: null, avatarSeed: null, userId: newest.authorId ?? null }
+    : resolveConversationActor(conversation);
+}
+
 function conversationTimestamp(conversation: ConversationState): number {
   return conversation.messages.at(-1)?.timestamp ?? conversation.createdAt;
 }
@@ -294,7 +285,7 @@ function actorForActivity(item: ActivityItem): HomeFeedActor | null {
     return { kind: "agent", handle: actor.handle, avatarSeed: actor.avatarSeed, displayName: actor.displayName };
   }
   if (actor.kind === "user") {
-    return { kind: "user", handle: null, avatarSeed: null, displayName: actor.displayName };
+    return { kind: "user", handle: null, avatarSeed: null, displayName: actor.displayName, userId: actor.userId };
   }
   return null;
 }
@@ -441,7 +432,7 @@ export function buildHomeFeed({
       at: local ? conversationTimestamp(local) : null,
       project: { id: activeProject?.id ?? "", name: getSpaceLabel(activeProject?.name) },
       team: { key: teamKey, name: teamNameFor(teamKey, "Personal") },
-      actor: local ? resolveConversationActor(local) : null,
+      actor: !local ? null : entry.kind === "reply" ? resolveNewestAuthor(local) : resolveConversationActor(local),
       isNew: false,
       testId: entry.testId,
       dismissible: entry.kind === "reply",
@@ -651,7 +642,13 @@ export function buildHomeFeed({
     if (project) rememberTeam(project.orgId, project.orgName);
     const teamKey = project ? resolveTeamKey(project.orgId) : HOME_TEAM_FILTER_ALL;
     const unread = items.some(homeNotificationMakesUnread);
+    const at = parseTimestamp(item.occurredAt);
     const chatName = target.kind === "conversation" ? chatTitle(target.conversationId, null) : null;
+    // It holds no words of the message it is about. A chat of the open space does.
+    const chat = item.eventName === "conversation.reply" && target.conversationId
+      ? conversationsByControllerId.get(target.conversationId) : undefined;
+    const newest = chat ? newestWords(chat) : null;
+    const said = newest && isAsNewAsNotification(newest.timestamp, at) ? newest : null;
     if (target.kind === "conversation" && !chatName) unnamedNotificationKeys.add(`notification:${key}`);
     return {
       key: `notification:${key}`,
@@ -660,12 +657,12 @@ export function buildHomeFeed({
       title: (target.supportReportId ? supportById.get(target.supportReportId)?.title.trim() : null) ||
         chatName ||
         notificationKinds[item.eventName].title,
-      preview: item.body || null,
+      preview: said?.content.trim() || item.body || null,
       statusLabel: homeFailureStatusLabel(item.eventName),
-      at: parseTimestamp(item.occurredAt),
+      at,
       project: { id: target.projectId ?? "", name: project ? getSpaceLabel(project.name) : "" },
       team: { key: teamKey, name: project ? teamNameFor(teamKey, getOrgDisplayName(project.orgName)) : "All teams" },
-      actor: null,
+      actor: chat && said ? resolveNewestAuthor(chat) : null,
       isNew: false,
       testId: `home-notification-${item.id}`,
       dismissible: unread,

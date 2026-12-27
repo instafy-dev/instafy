@@ -1,3 +1,4 @@
+import { isAppForeground, useAppForeground } from "../../../mobile/appForeground";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   isRunFailurePromptFromThisClient,
@@ -266,10 +267,6 @@ function hostOf(options: Options): BrowserRequestHost {
   };
 }
 
-function isDocumentVisible() {
-  return typeof document === "undefined" || document.visibilityState !== "hidden";
-}
-
 /**
  * Whether the prompt that started a run is in the person's own words: not a
  * site's Ask Octo, whose words and timing the page chose (`siteIntent`), nor
@@ -449,17 +446,10 @@ export function useChatBrowserRequest(options: Options) {
   // Kept out of cardStates too: if it stops applying (someone wrote after the
   // card), the card shows what it would have shown.
   const [opensSoon, setOpensSoon] = useState<string | null>(null);
-  const [visible, setVisible] = useState(isDocumentVisible);
+  const visible = useAppForeground();
 
   const setCardState = useCallback((key: string, state: BrowserRequestCardState) => {
     setCardStates((current) => sameCardState(current.get(key), state) ? current : new Map(current).set(key, state));
-  }, []);
-
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    const update = () => setVisible(isDocumentVisible());
-    document.addEventListener("visibilitychange", update);
-    return () => document.removeEventListener("visibilitychange", update);
   }, []);
 
   const start = useCallback(async (
@@ -501,7 +491,7 @@ export function useChatBrowserRequest(options: Options) {
     // from the browser's tabs as read after it began: nothing read them while
     // the tab was hidden, and a blank tab no chat used then may show someone's
     // page by now. They are read now, and every 2.5 s while the card opens.
-    const tabsReadSince = autoStarted && transport === "shared" && !isDocumentVisible() ? startedAtMs : null;
+    const tabsReadSince = autoStarted && transport === "shared" && !isAppForeground() ? startedAtMs : null;
     pending.current = true;
     try {
       captured.activate(transport, plan);

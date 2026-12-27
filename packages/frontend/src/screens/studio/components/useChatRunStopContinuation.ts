@@ -1,5 +1,6 @@
 import { useCallback, useRef } from "react";
 import { carriedChoiceAnswer } from "../../../conversations/choiceAnswer";
+import { isAutomaticGoalStep } from "../../../conversations/conversationGoals";
 import { didSendFailForPromptSentFromThisPage } from "../../../conversations/sentPromptRegistry";
 import type { ChatMessage } from "../types";
 import { isBrowserNoticePrompt, readBrowserHandBackOf } from "./browserHandBack";
@@ -154,11 +155,13 @@ function requestTrail(messages: readonly ChatMessage[], prompt: ChatMessage): {
  * site's Ask Octo from the page's own words (`siteIntent`, which its turn
  * reads as page data only), nor an answer the controller wrote from Octo's
  * question (`userInputRequestId`), as the runtime reads none of them as theirs
- * (`is_person_message`, `reads_as_persons_own`).
+ * (`is_person_message`, `reads_as_persons_own`). Nor a goal's next step: the
+ * Stop paused the goal, and the goal's own bar goes on with it.
  */
 function inPersonsOwnWords(request: ChatMessage): boolean {
-  return !isBrowserNoticePrompt(request) && !isLetOctoContinuePrompt(request) && !promptRecords(request).some((record) =>
-    record["siteIntent"] !== undefined || record["userInputRequestId"] !== undefined);
+  return !isBrowserNoticePrompt(request) && !isLetOctoContinuePrompt(request) && !isAutomaticGoalStep(request) &&
+    !promptRecords(request).some((record) =>
+      record["siteIntent"] !== undefined || record["userInputRequestId"] !== undefined);
 }
 
 /**

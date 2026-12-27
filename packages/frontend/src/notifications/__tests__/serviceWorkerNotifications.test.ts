@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { MessageChannel, type MessagePort } from "node:worker_threads";
 import { describe, expect, it, vi } from "vitest";
 const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
@@ -31,17 +32,41 @@ function worker({ account = A as string | null, visible = false } = {}) {
   const events = new Map<string, (event: unknown) => void>();
   const values = new Map<string, unknown>([["active-account", account]]);
   const show = vi.fn(); const navigate = vi.fn(); const focus = vi.fn(); const post = vi.fn(); const openWindow = vi.fn();
-  const context = vm.createContext({ URL, Date, Promise, db: database(values), self: { location: { origin: "https://studio.example.test" }, addEventListener: (name: string, listener: (event: unknown) => void) => events.set(name, listener), registration: { showNotification: show }, clients: { matchAll: async () => [{ visibilityState: visible ? "visible" : "hidden", focused: visible, navigate, focus, postMessage: post }], openWindow } } });
+  const tab = { visibilityState: visible ? "visible" : "hidden", focused: visible, navigate, focus,
+    postMessage(data: { accountId?: string }, ports?: MessagePort[]) {
+      if (ports) ports[0].postMessage(!account ? "signed-out" : account === data.accountId ? "match" : null);
+      else post(data);
+    },
+  };
+  const context = vm.createContext({ URL, Date, Promise, MessageChannel, setTimeout, clearTimeout, db: database(values), self: { location: { origin: "https://studio.example.test" }, addEventListener: (name: string, listener: (event: unknown) => void) => events.set(name, listener), registration: { showNotification: show }, clients: { matchAll: async () => [tab], openWindow } } });
   vm.runInContext(readFileSync(new URL("../../../public/sw.js", import.meta.url), "utf8") + "\nnotificationDatabase = async () => db;", context);
   const dispatch = async (name: string, event: object) => {
     let work: Promise<unknown> = Promise.resolve();
     events.get(name)?.({ ...event, waitUntil: (promise: Promise<unknown>) => { work = promise; } });
     await work;
   };
-  return { values, show, navigate, focus, post, openWindow, dispatch, clients: context.self.clients };
+  return { values, show, navigate, focus, post, openWindow, dispatch, clients: context.self.clients, tab };
 }
 const payload = { eventId: B, accountId: A, title: "secret prompt", body: "internal logs and support notes", url: `/studio?supportReportId=${B}` };
 describe("service-worker push transport simulation", () => {
+  it("only sends the destination to the owning tab when another login was focused last", async () => {
+    const w = worker();
+    const other = worker({ account: B, visible: true });
+    const probe = vi.spyOn(other.tab, "postMessage");
+    w.clients.matchAll = async () => [other.tab, w.tab];
+    await w.dispatch("push", { data: { json: () => payload } });
+    await w.dispatch("notificationclick", { notification: { data: payload } });
+    expect(probe.mock.calls.map(([message]) => message)).toEqual([
+      { type: "instafy:notification-owner", accountId: A },
+      { type: "instafy:notification-owner", accountId: A },
+    ]);
+    expect(other.navigate).not.toHaveBeenCalled();
+    expect(other.focus).not.toHaveBeenCalled();
+    expect(w.post).toHaveBeenLastCalledWith({ type: "instafy:notification-click", accountId: A, eventId: B, url: payload.url });
+    expect(w.focus).toHaveBeenCalledOnce();
+    expect(w.navigate).not.toHaveBeenCalled();
+    expect(w.openWindow).not.toHaveBeenCalled();
+  });
   it("replaces retries with a stable tag and never displays arbitrary payload text", async () => {
     const w = worker();
     await Promise.all([w.dispatch("push", { data: { json: () => payload } }), w.dispatch("push", { data: { json: () => payload } })]);
@@ -52,10 +77,23 @@ describe("service-worker push transport simulation", () => {
     const w = worker({ visible: true });
     await w.dispatch("push", { data: { json: () => payload } });
     expect(w.show).toHaveBeenCalledOnce();
-    expect(w.post).toHaveBeenCalledWith({ type: "instafy:notification-received", accountId: A, eventId: B });
+    expect(w.post).toHaveBeenCalledWith({ type: "instafy:notification-received", accountId: A, eventId: B, url: payload.url });
     const background = worker(); background.values.set(`${A}:${B}`, Date.now());
     await background.dispatch("push", { data: { json: () => payload } });
     expect(background.show).toHaveBeenCalledOnce();
+  });
+  it.each([
+    ["Group invitation", "You’re invited to a live group. Open the chat to join."],
+    ["Group update", "Someone joined your live group."],
+    ["Instafy", "You have a new notification."],
+  ])("restricts %s to static copy and sends only the canonical chat target to tabs", async (title, body) => {
+    const w = worker({ visible: true });
+    const url = `/studio?conversationControllerId=${B}&projectId=${A}`;
+    const canonical = `/studio?projectId=${A}&conversationControllerId=${B}`;
+    await w.dispatch("push", { data: { json: () => ({ ...payload, body, url, title: "Not trusted" }) } });
+    expect(w.show).toHaveBeenCalledWith(title, expect.objectContaining({ body }));
+    expect(w.post).toHaveBeenCalledWith({ type: "instafy:notification-received", accountId: A, eventId: B, url: canonical });
+    expect(w.navigate).not.toHaveBeenCalled();
   });
   it("suppresses deliveries after signout/account switch and rejects unsafe URLs", async () => {
     for (const account of [null, B]) {

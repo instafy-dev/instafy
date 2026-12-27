@@ -38,3 +38,13 @@
     transition: none;
   }
 }
+
+/* A scrollbar drag can move beyond the compositor's rasterized tiles in one
+   frame. A fixed, transparent background keeps desktop scroll and row paint
+   on the same thread, so a jump can reveal its destination before paint. */
+@media (any-pointer: fine) {
+  .chat-message-row {
+    background-image: linear-gradient(transparent, transparent);
+    background-attachment: fixed;
+  }
+}

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { Capacitor } from "@capacitor/core";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { BrowserRouter, useLocation } from "react-router-dom";
@@ -65,6 +66,43 @@ describe("StudioTopBar mobile navigation integration", () => {
   async function click(testId: string) {
     expect(query(testId)).not.toBeNull(); await act(async () => query(testId)!.click());
   }
+
+  it("keeps iOS chat navigation outside the sticky layer that pans during keyboard dismissal", async () => {
+    const platform = vi.spyOn(Capacitor, "getPlatform").mockReturnValue("ios");
+    await render();
+    const header = query("mobile-studio-navigation-header")!.closest("header")!;
+    expect(header.classList.contains("sticky")).toBe(false);
+    platform.mockReturnValue("web");
+    await render();
+    expect(header.classList.contains("sticky")).toBe(true);
+  });
+
+  it("opens the shared chat sheet from the title without a second picker", async () => {
+    const onOpenChatNavigation = vi.fn();
+    mocks.controls.mockReturnValue({ ...mocks.controls(), onOpenChatNavigation });
+    mocks.tabs.mockReturnValue({ ...mocks.tabs(), conversationWorkspace: true });
+    await render();
+    await click("mobile-chat-switcher-trigger");
+    expect(onOpenChatNavigation).toHaveBeenCalledOnce();
+    expect(query("mobile-chat-switcher")).toBeNull();
+  });
+
+  it("waits for the saved chat title and skips a stale New chat tab label", async () => {
+    mocks.tabs.mockReturnValue({ ...mocks.tabs(), conversationWorkspace: true,
+      tabs: [{ id: "tab-a", kind: "conversation", conversationId: "chat-a", title: "New chat" }] });
+    const conversation = { localId: "chat-a", controllerId: "controller-a", title: "New chat" };
+    mocks.conversations.mockReturnValue({ conversations: [conversation], remoteConversationHistoryResolved: false });
+    await render();
+    expect(query("mobile-header-title")?.textContent).toBe("");
+    expect(query("mobile-chat-switcher-trigger")?.getAttribute("aria-label")).toBe("Switch chats");
+    mocks.conversations.mockReturnValue({ conversations: [{ ...conversation, title: "Weekend rides" }],
+      remoteConversationHistoryResolved: true });
+    await render();
+    expect(query("mobile-header-title")?.textContent).toBe("Weekend rides");
+    mocks.conversations.mockReturnValue({ conversations: [conversation], remoteConversationHistoryResolved: true });
+    await render();
+    expect(query("mobile-header-title")?.textContent).toBe("New chat");
+  });
 
   it("keeps a compact participants control beside the chat title, with page tools replacing it in explorers", async () => {
     mocks.tabs.mockReturnValue({ ...mocks.tabs(), conversationWorkspace: true });

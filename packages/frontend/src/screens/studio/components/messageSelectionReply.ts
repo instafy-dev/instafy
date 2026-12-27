@@ -1,4 +1,8 @@
+import { getDefaultAssistantHandle } from "../../../assistants/localBuiltInAssistantCatalog";
 import type { ChatMessage } from "../types";
+import { agentToAsk, type AskableAgents } from "./agentToAsk";
+import { extractAgentIdentityFromMetadata } from "./chatAssistantIdentity";
+import { agentJobThreadReplies } from "./chatMessagePresentation";
 
 export type MessageSelectionReplyAction = "reply" | "summarize" | "explain_more";
 
@@ -139,6 +143,68 @@ export function shouldStageSelectionReplyDraft(action: MessageSelectionReplyActi
   return action === "reply";
 }
 
+const lettersAndDigits = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+
+/**
+ * The saved message the selected words are in. An agent's turn with steps is
+ * one row in the chat, with an ID made up for it (`agent-job-thread:…`), so a
+ * quote that named the row led nowhere: "Open quoted source" could not load
+ * it, and nobody could tell that a reply to Octo was one.
+ */
+export function quotedMessage(row: ChatMessage, selectedText: string): ChatMessage {
+  const replies = agentJobThreadReplies(row);
+  // The page shows the words without their Markdown.
+  const words = lettersAndDigits(selectedText);
+  return replies.find((reply) => lettersAndDigits(reply.content).includes(words))
+    ?? replies.find((reply) => reply.role === "assistant")
+    ?? row;
+}
+
+/**
+ * What "Summarize" and "Explain more" send under the quote. An agent's words
+ * always have an agent to ask (`agentToAsk`). A person's go to whoever a
+ * message goes to now, who can be the teammates alone.
+ */
+export function askAboutSelection({
+  action,
+  quoted,
+  ...agents
+}: {
+  action: Exclude<MessageSelectionReplyAction, "reply">;
+  /** The message the words are in (`quotedMessage`). */
+  quoted: ChatMessage;
+} & AskableAgents): string {
+  const request = action === "summarize" ? "Summarize" : "Explain more";
+  const personsWords = quoted.role !== "assistant";
+  if (personsWords && agents.currentAgents.length !== 1) return request;
+  const author = personsWords ? null : extractAgentIdentityFromMetadata(quoted.metadata)?.handle;
+  return `${agentToAsk(author, agents).mention}${request}`;
+}
+
+/**
+ * The name a typed reply to an agent's words starts with, after the quote, so
+ * that it goes to that agent. The person sees in the message box who is asked,
+ * and can take the name out. Empty where the reply gets there by itself, and
+ * where it isn't clear that it should: a person's words, an agent this person
+ * can't use, or a draft that already says whom it is for.
+ */
+export function replyAddress({
+  quoted,
+  draftNamesAgent,
+  ...agents
+}: {
+  /** The message the words are in (`quotedMessage`). */
+  quoted: ChatMessage;
+  draftNamesAgent: boolean;
+} & AskableAgents): string {
+  const author = quoted.role === "assistant" ? extractAgentIdentityFromMetadata(quoted.metadata)?.handle : null;
+  if (!author || draftNamesAgent || !agents.nameableAgents.includes(author)) return "";
+  // Beside teammates, a reply to Octo's words is Octo's by the quote alone
+  // (resolveGroupParticipationReplyTargets). Any other agent has to be named.
+  const hasTeammates = agents.hasTeammates && author !== getDefaultAssistantHandle();
+  return agentToAsk(author, { ...agents, hasTeammates }).mention;
+}
+
 export function buildMessageSelectionReplyContext({
   action,
   conversationId,
@@ -155,7 +221,8 @@ export function buildMessageSelectionReplyContext({
     return null;
   }
 
-  const sourceContent = message.content ?? "";
+  const source = quotedMessage(message, selectedText);
+  const sourceContent = source.content ?? "";
   const exactStart = sourceContent.indexOf(normalizedSelection);
   const textStart = exactStart >= 0 ? exactStart : null;
   const textEnd = textStart !== null ? textStart + normalizedSelection.length : null;
@@ -163,7 +230,7 @@ export function buildMessageSelectionReplyContext({
   return {
     kind: "message_selection",
     conversationId,
-    messageId: message.id,
+    messageId: source.id,
     action,
     selectedText: normalizedSelection,
     textStart,

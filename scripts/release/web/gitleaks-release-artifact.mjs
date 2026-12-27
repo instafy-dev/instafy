@@ -40,6 +40,11 @@ const RELEASE_ARTIFACT_ALLOWLIST = String.raw`
 description = "Supabase publishable keys are intentionally browser-visible"
 targetRules = ["generic-api-key"]
 regexes = ['''^sb_publishable_[A-Za-z0-9_-]{20,}$''']
+
+[[allowlists]]
+description = "Property assignments in minified code are not keys"
+targetRules = ["generic-api-key"]
+regexes = ['''^[A-Za-z_]\w{0,2}=[A-Za-z_]\w{0,2}(?:\.[A-Za-z]+)+$''']
 `;
 
 function scannerEnvironment() {
@@ -145,10 +150,11 @@ function runReleaseArtifactGate({
   // The base config is also the frozen historical public-export scanner
   // policy, so do not mutate it to accommodate a release-artifact false
   // positive. Derive a release-only config which allows Supabase's explicitly
-  // browser-visible publishable-key shape and only the hosted-runner build
-  // root emitted into Apple's exact top-level UUID symbol-map sidecars. The
-  // symbol-map exception targets only instafy-absolute-personal-path; secret-key,
-  // private-marker and every other rule still scan those bytes.
+  // browser-visible publishable-key shape, a property assignment in minified
+  // code, and only the hosted-runner build root emitted into Apple's exact
+  // top-level UUID symbol-map sidecars. The symbol-map exception targets only
+  // instafy-absolute-personal-path; secret-key, private-marker and every other
+  // rule still scan those bytes.
   writeFileSync(
     scannerConfigPath,
     releaseArtifactScannerConfig(readFileSync(configPath, "utf8")),

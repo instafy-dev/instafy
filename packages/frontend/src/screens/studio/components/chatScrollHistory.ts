@@ -1,5 +1,10 @@
 import { getStudioVisitKey } from "../../../navigation/studioVisit";
 
+// Only message IDs and content presence travel with a saved reading position.
+export type ChatArrivalHistory = {
+  baseline?: { userId: string; initialNewest: number; seenContent: Map<string, boolean>; pending: boolean };
+};
+
 export type ChatScrollHistoryVisit = {
   key: string;
   userId: string;
@@ -8,7 +13,7 @@ export type ChatScrollHistoryVisit = {
   jobId?: string | null;
   messageId?: string | null;
   artifactId?: string;
-  resume?: boolean;
+  resume?: boolean | "reply";
 };
 
 /** A filtered transcript has different rows and therefore its own reading position.
@@ -31,6 +36,7 @@ export function chatScrollSnapshotKey(visit: ChatScrollHistoryVisit | null): str
 /** A route may be ahead of (or behind) the hydrated project/conversation providers. */
 export function resolveChatScrollHistoryVisit({
   location,
+  canReadHistory,
   userId,
   projectId,
   conversationsProjectKey,
@@ -39,6 +45,7 @@ export function resolveChatScrollHistoryVisit({
   jobThread,
 }: {
   location: { key: string; state?: unknown; search: string };
+  canReadHistory: boolean;
   userId: string | null;
   projectId: string | null;
   conversationsProjectKey: string | null;
@@ -46,7 +53,7 @@ export function resolveChatScrollHistoryVisit({
   conversationControllerId: string | null;
   jobThread?: { conversationId: string; jobId: string } | null;
 }): ChatScrollHistoryVisit | null {
-  if (!userId || !projectId || !conversationId || conversationsProjectKey !== projectId) return null;
+  if (!canReadHistory || !userId || !projectId || !conversationId || conversationsProjectKey !== projectId) return null;
   const params = new URLSearchParams(location.search);
   const panel = params.get("panel");
   if (panel && panel !== "chat") return null;
@@ -60,7 +67,7 @@ export function resolveChatScrollHistoryVisit({
   const { state } = location;
   // Opening Chats on a phone creates a route before a chat is selected.
   // Keep the transcript behind the drawer at its current position too.
-  const resume = !messageId && (params.get("workspaceTab") === "history" ||
-    (state !== null && typeof state === "object" && "instafyResumeChat" in state && state.instafyResumeChat === true));
+  const intent = state && typeof state === "object" && "instafyResumeChat" in state && state.instafyResumeChat;
+  const resume = !messageId && (intent === "reply" ? intent : intent === true || params.get("workspaceTab") === "history");
   return { key: getStudioVisitKey(location), userId, projectId, conversationId, jobId, messageId, resume };
 }

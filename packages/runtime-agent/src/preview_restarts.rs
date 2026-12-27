@@ -164,6 +164,8 @@ impl RestartsInFlight {
 /// Where a restart runs and what it may use.
 #[derive(Clone, Debug)]
 pub struct RestartEnvironment {
+    /// Runtime root for project caches, independent of any workspace override.
+    pub workspace_root: PathBuf,
     /// The space's workspace directory; `serve.cwd` is relative to it.
     pub workspace_dir: PathBuf,
     /// The home whose `.instafy` holds the CLI's preview state.
@@ -189,6 +191,7 @@ impl RestartEnvironment {
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| "rathole".to_string());
         Self {
+            workspace_root: config.workspace_root.clone(),
             workspace_dir: config.project_workspace_dir(&config.project_id),
             home_dir: std::env::var_os("HOME")
                 .map(PathBuf::from)
@@ -208,6 +211,27 @@ impl RestartEnvironment {
 
     fn instafy_dir(&self) -> PathBuf {
         self.home_dir.join(".instafy")
+    }
+
+    #[cfg(unix)]
+    fn apply_site_environment(&self, command: &mut tokio::process::Command) {
+        let extra: Vec<&str> = TERMINAL_HELPER_ENV_KEYS
+            .iter()
+            .chain(SITE_EXTRA_ENV_KEYS)
+            .copied()
+            .collect();
+        apply_allowlisted_tokio_environment(command, &extra);
+        // A restart runs outside the job lock. Derive the cache for this
+        // registration even when another turn has set its own process env.
+        match crate::skill_packs::prepare_skill_pack_cache_dir(
+            &self.workspace_root,
+            &self.project_id,
+        ) {
+            Ok(dir) => {
+                command.env(crate::skill_packs::SKILL_PACK_CACHE_DIR_ENV, dir);
+            }
+            Err(error) => warn!(?error, "preview skill pack cache folder unavailable"),
+        }
     }
 }
 
@@ -448,12 +472,7 @@ async fn start_site(
         .stderr(log)
         .process_group(0)
         .kill_on_drop(false);
-    let extra: Vec<&str> = TERMINAL_HELPER_ENV_KEYS
-        .iter()
-        .chain(SITE_EXTRA_ENV_KEYS)
-        .copied()
-        .collect();
-    apply_allowlisted_tokio_environment(&mut command, &extra);
+    environment.apply_site_environment(&mut command);
     let mut child = command.spawn().with_context(|| {
         format!(
             "could not run {:?} in {}",
@@ -1068,6 +1087,7 @@ mod tests {
 
         fn environment(&self) -> RestartEnvironment {
             RestartEnvironment {
+                workspace_root: self._dir.path().join("runtime"),
                 workspace_dir: self.workspace.clone(),
                 home_dir: self.home.clone(),
                 rathole_bin: self.rathole().display().to_string(),
@@ -1236,6 +1256,18 @@ mod tests {
         let env = std::fs::read_to_string(site.join("started.env")).context("started.env")?;
         assert!(!env.contains("must-not-leak"), "{env}");
         assert!(env.lines().any(|line| line.starts_with("PATH=")));
+        let cache = crate::skill_packs::skill_pack_cache_dir(
+            &environment.workspace_root,
+            &environment.project_id,
+        );
+        assert_eq!(
+            env.lines()
+                .find_map(|line| line.strip_prefix("INSTAFY_CACHE_DIR="))
+                .map(Path::new),
+            Some(cache.as_path())
+        );
+        assert!(cache.is_dir());
+        assert!(!cache.starts_with(&sandbox.workspace));
 
         let entry = &state["previews"][0];
         assert_eq!(entry["previewId"], json!(restart.preview_id));
@@ -1263,6 +1295,23 @@ mod tests {
         let args =
             std::fs::read_to_string(sandbox.bin.join("rathole.args")).context("rathole.args")?;
         assert!(args.starts_with("-c "), "{args}");
+        Ok(())
+    }
+
+    #[test]
+    fn an_unavailable_cache_leaves_the_site_without_a_cache_path() -> Result<()> {
+        let sandbox = Sandbox::new();
+        let environment = sandbox.environment();
+        std::fs::write(&environment.workspace_root, "not a directory")?;
+        let mut command = tokio::process::Command::new("serve");
+        command.env("INSTAFY_CACHE_DIR", "another project");
+        environment.apply_site_environment(&mut command);
+        assert!(
+            command
+                .as_std()
+                .get_envs()
+                .all(|(key, value)| { key != "INSTAFY_CACHE_DIR" || value.is_none() })
+        );
         Ok(())
     }
 

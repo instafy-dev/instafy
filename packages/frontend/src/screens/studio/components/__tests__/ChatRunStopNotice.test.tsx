@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -65,6 +68,31 @@ describe("persisted run stop notice", () => {
     expect(container.textContent).toBe("StoppedRetry");
     await render({ viewerUserId: "other", humanLabelByUserId: new Map([["viewer", "Alex"]]) });
     expect(container.textContent).toBe("StoppedAlex stopped this");
+  });
+  // This row has no header. In a chat with several agents, two messages stopped
+  // before they started read "Stopped" twice, each with a Retry, and nothing
+  // said which was whose.
+  it("names the agent it stopped in a chat that names its speakers", async () => {
+    await render();
+    const read = async (message: ChatMessage, namesSpeakers: boolean) => {
+      await act(async () => root.render(
+        <ChatRunStopNoticeProvider value={{ ...controls, namesSpeakers }}><ChatRunStopNotice message={message} /></ChatRunStopNoticeProvider>,
+      ));
+      return container.querySelector('[role="status"]')?.textContent;
+    };
+    const stopOf = (...agentHandles: string[]): ChatMessage => ({
+      ...notice, metadata: { details: { stopRequested: true, actorUserId: "viewer", agentHandles } },
+    });
+    expect(await read(stopOf("claude"), true)).toBe("Stopped @claude");
+    expect(await read(stopOf("octo", "claude"), true)).toBe("Stopped @octo and @claude");
+    expect(await read(stopOf("octo", "claude", "scribe"), true)).toBe("Stopped @octo, @claude and @scribe");
+    // A notice from before the controller named the agents, and a chat with Octo alone.
+    expect(await read({ ...notice, metadata: null }, true)).toBe("Stopped");
+    expect(await read(stopOf("octo"), false)).toBe("Stopped");
+    const componentsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+    expect(fs.readFileSync(path.resolve(componentsDir, "ChatPanel.tsx"), "utf8")).toContain(
+      'namesSpeakers: chatTranscriptIdentityLayout === "participants",',
+    );
   });
   // A local test, Nov 8: Continue sent "Continue the stopped turn from its current
   // state. …" as the person's message; the routing step sent it to the browser
@@ -380,7 +408,13 @@ describe("persisted run stop notice", () => {
     const answer: ChatMessage = {
       ...asked, content: "City: Porto", metadata: { runId: "run-1", userInputRequestId: "question-1" },
     };
-    for (const request of [siteAsk, answer]) {
+    // A goal's next step: the goal's own bar carries it on.
+    const goalStep: ChatMessage = {
+      ...asked, content: "Continuing the goal: Tidy up the site header", metadata: { runId: "run-1", prompt_metadata: {
+        goalContinuation: { goalId: "goal-1", turn: 1, source: "controller" },
+      } },
+    };
+    for (const request of [siteAsk, answer, goalStep]) {
       await render({ messages: [request, notice] });
       expect(controls!.canContinue(notice)).toBe(false);
       expect(container.querySelector('[data-testid="chat-run-stop-continue"]')).toBeNull();

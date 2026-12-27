@@ -1,16 +1,20 @@
 import { useCallback, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
+import { flushSync } from "react-dom";
 import type { RecoveredDraft } from "../../../conversations/conversationState";
 import type { ResolvedPromptAgentSelection } from "../../../conversations/assistantMentions";
 import { agentSteps } from "../../../conversations/agentHandoff";
 import { guardedReview, readPromptAgentReview, readReviewSourceId, type AgentReview } from "../../../conversations/agentReview";
 import { rememberReviewer } from "./reviewerPreference";
 import { isChoiceAnswer } from "../../../conversations/choiceAnswer";
+import { goalCommandStartsTurn } from "../../../conversations/conversationGoals";
 import { parseLearnCommand } from "../../../conversations/learnCommand";
 import { readRunFailureRetryOf } from "../../../conversations/runFailurePresentation";
-import type {
-  ConversationGroupParticipationPreflightInput,
-  ConversationGroupParticipationPreflightResult,
-  ConversationHumanPeerPresence,
+import {
+  isSentAgainByHand,
+  isSkillModeAmbientDispatchMetadata,
+  type ConversationGroupParticipationPreflightInput,
+  type ConversationGroupParticipationPreflightResult,
+  type ConversationHumanPeerPresence,
 } from "../../../conversations/groupParticipation";
 import type { SubmitConversationRuntimeOverride } from "../../../conversations/useConversation";
 import type { ControllerConversationParticipant } from "../../../services/runtimeController/conversations";
@@ -50,6 +54,7 @@ import { buildServerSendQueuePromptBody } from "./useChatServerSendQueue";
 import type { PersonalBrowserAgentPhase } from "./usePersonalBrowserBridge";
 import type { PreparedEmailInvite } from "../../../sharing/preparedEmailInvite";
 import { withUserMentionMetadata } from "../../../conversations/userMentions";
+import { generateUUID } from "../../../utils/uuid";
 
 export type SubmitMessageFn = (
   override?: ChatSubmitOverride,
@@ -88,6 +93,15 @@ export type SubmitMessageFn = (
      * every message comes from there.
      */
     onNeedsAi?: () => void;
+    /** As in ChatSubmitDispatchPayload, also when a check before the send held the message back. */
+    onNotSent?: ChatSubmitDispatchPayload["onNotSent"];
+    /**
+     * Only for a queued edit, which can also finish after participant
+     * confirmation. What stops it shows as a notice, not in the queue.
+     */
+    onInviteSent?: () => void;
+    /** Sending a saved message outside the editor must leave even a matching draft alone. */
+    preserveComposer?: boolean;
     /**
      * The send must start an agent turn (an Ask Octo click from a site): when
      * the conversation would only record it, nothing is sent and the submit
@@ -180,6 +194,7 @@ type ShowStatus = (
 
 type ConversationEntryLike = {
   controllerId?: string | null;
+  threadKind?: string | null;
   visibility?: string | null;
 } | null;
 
@@ -193,6 +208,7 @@ export function useChatSubmitFlow({
   activeOrgId,
   activeProjectId,
   appendMessages,
+  attachmentRefusal,
   broadcastTyping,
   clearComposerAfterQueue,
   clearComposerIfUnchanged,
@@ -204,6 +220,7 @@ export function useChatSubmitFlow({
   createConversation,
   createOrgInvitation,
   credentialsReady,
+  managedAiAllowanceUsedUp,
   currentUserId,
   effectiveRuntimeId,
   enqueueChatSendQueueItem,
@@ -215,10 +232,12 @@ export function useChatSubmitFlow({
   humanPeerContext,
   imageFiles,
   isAssistantTyping,
+  draftMayBeForTeammates = false,
   inputEditorState,
   inputValue,
   interruptConversationRuns,
   invitePrompt,
+  leaveOpenedMessage,
   listConversationParticipants,
   localTypingStateRef,
   onMaybeAutoTitleConversation,
@@ -258,6 +277,7 @@ export function useChatSubmitFlow({
   skillSetupConversation = false,
   submitSendIntent,
   targetsOverlapActiveRuns,
+  targetsRunOnTurnEngines,
   targetsWaitForBusyAgents,
 }: {
   activeConversationEntry: ConversationEntryLike;
@@ -293,9 +313,11 @@ export function useChatSubmitFlow({
     expiresAt?: string | null;
   }>;
   credentialsReady: boolean;
+  managedAiAllowanceUsedUp?: boolean;
   currentUserId: string | null;
   effectiveRuntimeId: string | null;
   enqueueChatSendQueueItem: (payload: {
+    id: string;
     message: string;
     editorState: string | null;
     targetAgentHandles: string[];
@@ -312,6 +334,11 @@ export function useChatSubmitFlow({
   humanPeerContext: ConversationHumanPeerPresence | null;
   imageFiles: File[];
   isAssistantTyping: boolean;
+  /**
+   * The draft names no agent in a chat with other people, and no AI gate shows
+   * for it yet: a check decides whether it is for them.
+   */
+  draftMayBeForTeammates?: boolean;
   inputEditorState: string | null;
   inputValue: string;
   interruptConversationRuns: (input: {
@@ -320,6 +347,11 @@ export function useChatSubmitFlow({
     accessToken: null;
   }) => Promise<string[] | null>;
   invitePrompt: PendingConversationInvitePrompt | null;
+  /**
+   * Goes to the chat's newest messages when the chat is opened at an old one.
+   * That view shows a fixed stretch of the chat, where nothing sent ever comes.
+   */
+  leaveOpenedMessage: () => void;
   listConversationParticipants: (input: {
     conversationId: string;
     accessToken: null;
@@ -355,7 +387,11 @@ export function useChatSubmitFlow({
   preferredBrowserPage: BrowserSessionPage | null;
   preferredRuntimeId: string | null;
   revealAiGatesForCurrentDraft: () => boolean;
-  requestRuntimeRecovery: () => void;
+  /**
+   * Asks for the machine the message needs. Without `hostedMachine` that is
+   * only one of the person's own: nothing of the message runs on a hosted one.
+   */
+  requestRuntimeRecovery: (needs: { hostedMachine: boolean }) => void | Promise<string | null>;
   resolveGroupParticipationBeforeSubmit: (
     input: ConversationGroupParticipationPreflightInput,
   ) => Promise<ConversationGroupParticipationPreflightResult>;
@@ -404,7 +440,19 @@ export function useChatSubmitFlow({
     targetAgentHandles: string[];
     expectedActiveJobId: string | null;
   }) => Promise<boolean>;
+  /**
+   * Why one of these agents can't take the message's attachments (agentRoute
+   * attachmentRefusal), or null when each of them can.
+   */
+  attachmentRefusal?: (targetAgentHandles: readonly string[]) => string | null;
   targetsOverlapActiveRuns: (targetAgentHandles: string[]) => boolean;
+  /**
+   * Whether every one of these agents runs its turns on a turn engine such as
+   * Claude Code (chatInputAiIntent messageRunsOnTurnEngines). A message to
+   * them needs no AI connection and no credits, so neither gate holds it.
+   * Without it, every AI message is held to both.
+   */
+  targetsRunOnTurnEngines?: (targetAgentHandles: string[]) => boolean;
   /**
    * Whether a message to these agents waits whole in the send queue while a
    * turn runs, rather than going out now (composerSendMode
@@ -416,9 +464,13 @@ export function useChatSubmitFlow({
   const inFlight = useRef<Submission | null>(null);
   const recoveryScope = useRef(0);
   useLayoutEffect(() => () => { recoveryScope.current += 1; }, [activeProjectId, currentUserId]);
+  const showNotice = showStatus;
+  const latestUserId = useRef(currentUserId);
+  latestUserId.current = currentUserId;
   const [pendingSubmission, setPendingSubmission] = useState<{
     sendingIn?: string | null;
-    intent?: "queue" | "steer";
+    /** What is said over the box while an agent works. The chat itself says that an idle chat's message is on its way. */
+    intent?: "queue" | "steer" | "send";
     steer?: { submission: Submission; jobId: string; draft: string };
   } | null>(null);
   const pendingSteer = pendingSubmission?.sendingIn === activeConversationId ? pendingSubmission.steer : undefined;
@@ -428,6 +480,11 @@ export function useChatSubmitFlow({
   const submitMessageOnce = useCallback(async (
     submission: Submission, ...[override, options]: Parameters<SubmitMessageFn>
   ) => {
+    const notSent = options?.onNotSent;
+    // What stops a message in the queue is said beside it there, and waits for
+    // its sender. One they edit is in the message box, where a notice says it.
+    const hold = options?.onInviteSent ? undefined : notSent;
+    const showStatus: ShowStatus = hold ? (reason) => hold({ reason }) : showNotice;
     const previous = inFlight.current;
     if (previous && (previous !== pendingSteer?.submission || !followUpJobId ||
         options?.intent !== "steer" || options.expectedActiveJobId !== followUpJobId)) return false;
@@ -436,6 +493,7 @@ export function useChatSubmitFlow({
     }
 
     const scopeAtSend = recoveryScope.current;
+    const isCurrent = () => scopeAtSend === recoveryScope.current;
     const stopAtSend = manualStopHold(activeProjectId);
     const allowWhileBusy = options?.allowWhileBusy ?? false;
     const requestedIntent = options?.intent ?? "send";
@@ -443,14 +501,16 @@ export function useChatSubmitFlow({
     const fromComposer = !override || options?.fromComposer;
     // Participation and runtime checks can take time before a send reaches
     // the transcript. A new chat may still have a null local ID here.
-    const idleComposerSend = fromComposer && !automatic && requestedIntent === "send" &&
-      !isAssistantTyping && !sendingAttachment && !inputValue.trimStart().startsWith("/");
+    const composerSend = fromComposer && !automatic && requestedIntent === "send" &&
+      !sendingAttachment && !inputValue.trimStart().startsWith("/");
+    const idleComposerSend = composerSend && !isAssistantTyping;
     const draft = fromComposer ? reviewDraft : undefined;
     const review = fromComposer ? guardedReview(draft) : readPromptAgentReview(override.metadata);
     // A retry can carry the exact text of an unsent draft with different permissions.
     const retry = !fromComposer && Boolean(
       review || readReviewSourceId(override.metadata) || readRunFailureRetryOf({ metadata: override.metadata ?? null }),
     );
+    const preserveComposer = retry || options?.preserveComposer;
     // A queued message, restored stash or site action is independent of the
     // current draft. A saved workspace target also wins over a now-open browser.
     const freshDraft = (!override || options?.voiceTranscript) && !automatic && !review &&
@@ -467,26 +527,28 @@ export function useChatSubmitFlow({
     const skipBrowser = detachedStash || retry || Boolean(savedWorkspace) ||
       (artifact != null && artifact.kind !== "browser");
     const transport = artifact?.kind === "browser" && browserSessionOpen ? composerBrowserTransport : null;
-    const browserAllowed = !skillSetupConversation && !skipBrowser;
+    // What waited in the queue goes out where it was written: in the chat, or in the browser it names.
+    const browserAllowed = !skillSetupConversation && !skipBrowser && !hold;
     const personalBrowserActive = browserAllowed && (transport ? transport === "personal" : personalBrowserShown);
     const sharedBrowserActive = browserAllowed && (transport ? transport === "shared" : sharedBrowserShown);
     if ((override?.metadata?.agentReview && !review) || (review && !review.targetAgentId)) {
-      showStatus("Choose the agent again to keep your message options.", "info", 4500);
+      showStatus("Choose the agent again to keep your message options.", "warning", 4500);
       return false;
     }
     if (review && (personalBrowserActive || sharedBrowserActive)) {
-      showStatus("Switch back to chat to send this request.", "info", 4000);
+      showStatus("Switch back to chat to send this request.", "warning", 4000);
       return false;
     }
     // A programmatic send (an Undo chip, a retry, a site's Ask Octo) carries
     // its own text and no image: the images in the tray are for the person's
     // next message, and go with a send from the composer alone.
-    const carriedImages = !override || options?.fromComposer === true ? imageFiles : [];
+    const composerImages = !override || options?.fromComposer === true ? imageFiles : [];
     const {
       agentSelection,
       browserLaunchMode,
       browserPageTarget,
       dispatchedMessage,
+      goalCommand,
       messageRequiresAi,
       messageRequiresRuntime,
       messageToSend,
@@ -501,7 +563,7 @@ export function useChatSubmitFlow({
       browserTargetingEnabled: !skipBrowser && !personalBrowserActive && !automatic && !review,
       browserSessionOpen,
       hasHiddenBrowserSession,
-      imageAttachmentCount: carriedImages.length,
+      imageAttachmentCount: composerImages.length,
       inputValue,
       override,
       pendingBrowserLaunchMode,
@@ -516,38 +578,60 @@ export function useChatSubmitFlow({
       return false;
     }
 
+    if (messageRequiresAi && !terminalRequest && artifact?.kind === "none" && artifact.blockedReason) {
+      showStatus(artifact.blockedReason, "warning");
+      return false;
+    }
+
     const learnCommand = parseLearnCommand(messageToSend);
     if (learnCommand === "invalid") {
-      showStatus("Use /learn to update space memory or /learn collect to show recent messages.", "info", 5000);
+      showStatus("Use /learn to update space memory or /learn collect to show recent messages.", "warning", 5000);
       focusInput();
       return false;
     }
     if (learnCommand && agentSelection.targetHandles.length !== 1) {
-      showStatus("Choose one agent for /learn.", "info", 4500);
+      showStatus("Choose one agent for /learn.", "warning", 4500);
       focusInput();
       return false;
     }
 
+    if (goalCommand && goalCommandStartsTurn(goalCommand)) {
+      // An agent's own thread is always that agent's.
+      if (agentSelection.targetHandles.length === 0 && activeConversationEntry?.threadKind !== "agent") {
+        const example = goalCommand.kind === "resume" ? "/goal resume @octo" : "/goal @octo fix the header";
+        showStatus(`No agent is in this chat. Name one, like ${example}.`, "warning", 6000);
+        focusInput();
+        return false;
+      }
+      if (composerImages.length > 0) {
+        showStatus("A goal can't take images yet. Send them in a message of their own first.", "warning", 5000);
+        focusInput();
+        return false;
+      }
+    }
+    // A command that only changes the goal leaves the tray for the next message.
+    const carriedImages = goalCommand ? [] : composerImages;
+
     const named = agentSelection.explicitMentionedHandles;
     if (review && !supportsReview) {
-      showStatus("These message options are unavailable. Reload your agents or clear the options.", "info", 4500);
+      showStatus("These message options are unavailable. Reload your agents or clear the options.", "warning", 4500);
       return false;
     }
     if (review && (requestedIntent !== "send" || sendingAttachment ||
         (isAssistantTyping && targetsOverlapActiveRuns(agentSelection.targetHandles)))) {
-      showStatus("Wait for this agent to finish, then send your draft.", "info", 4000);
+      showStatus("Wait for this agent to finish, then send your draft.", "warning", 4000);
       return false;
     }
     if (review && (named?.length !== 1 || agentSelection.targetHandles.length !== 1 ||
         messageToSend.match(/^@([a-z0-9_-]+)(?:\s|$)/i)?.[1]?.toLowerCase() !== named[0] ||
         agentSelection.targetHandles[0] !== named[0])) {
-      showStatus("Start with one agent’s @handle or clear the message options.", "info", 4500);
+      showStatus("Start with one agent’s @handle or clear the message options.", "warning", 4500);
       focusInput();
       return false;
     }
     const repeat = named?.length ? agentSteps(messageToSend, named).find((step) => step.repeatedTask) : null;
     if (repeat) {
-      showStatus(`Send the second task for @${repeat.handle} separately. Your draft is still here.`, "info", 4500);
+      showStatus(`Send the second task for @${repeat.handle} separately. Your draft is still here.`, "warning", 4500);
       focusInput();
       return false;
     }
@@ -590,23 +674,52 @@ export function useChatSubmitFlow({
     };
     const hasBrowserTask = !automatic && (personalBrowserActive || sharedBrowserActive ||
       shouldApplyBrowserPageTarget || shouldApplyNewBrowserLaunch);
+    // The AI connection and credit gates hold an AI message, but not one whose
+    // every agent runs on a turn engine such as Claude Code: its turns run on
+    // the sender's own computer, on no AI connection of theirs and for no
+    // credits (docs/Local-Engine-Turns.md 11.6).
+    const messageNeedsAiAccess = messageRequiresAi &&
+      !targetsRunOnTurnEngines?.(agentSelection.targetHandles);
     // Release ordinary text before participation checks or a wait for the
-    // first input poll. Leave drafts that may need a gate or prompt in place.
+    // first input poll. Leave drafts that may need a gate or prompt in place,
+    // but not one for teammates: it needs no AI and waits for no agent. Should
+    // the check find that it is for an agent, it comes back with the gate.
+    const mayBeForTeammates = draftMayBeForTeammates && !override && !!recoverDraft;
+    // Picking a teammate can ask whether to invite them, to a private chat only.
+    const mayAskToInvite = Boolean(baseSubmitMetadata.mentionedUserIds) && activeConversationEntry?.visibility === "private";
     const steer = requestedIntent === "steer" && !!options?.expectedActiveJobId && !!controllerId &&
       !!recoverDraft && !automatic && !sendingAttachment && !trimmed.startsWith("/");
-    const composerReleased = (idleComposerSend || steer) && !override && !review && !carriedImages.length &&
-      !hasBrowserTask && !baseSubmitMetadata.mentionedUserIds && !options?.requireAgentTurn &&
-      (!messageRequiresAi || (credentialsReady && !outOfCredits)) && !!activeConversationId;
+    const composerReleased = (idleComposerSend || steer || (composerSend && mayBeForTeammates)) &&
+      !override && !review && !carriedImages.length &&
+      !hasBrowserTask && !mayAskToInvite && !options?.requireAgentTurn &&
+      (!messageNeedsAiAccess || (credentialsReady && !outOfCredits) || mayBeForTeammates) && !!activeConversationId;
     if (previous && !composerReleased) return false;
     inFlight.current = submission;
+    // What the person sends shows at the chat's end, and so does what holds it
+    // back ("Connect AI"). A resend or a queued message (`input: null`) that
+    // goes out by itself leaves them reading.
+    if (!automatic && baseSubmitMetadata.input !== null) leaveOpenedMessage();
     const jobId = composerReleased && steer ? options.expectedActiveJobId : null;
     setPendingSubmission(jobId
       ? { sendingIn: activeConversationId, intent: "steer", steer: { submission, jobId, draft: trimmed } }
-      : idleComposerSend ? { sendingIn: activeConversationId } : {});
+      : idleComposerSend ? { sendingIn: activeConversationId }
+      : composerReleased ? { sendingIn: activeConversationId, intent: "send" } : {});
+    // Words that come back go to the chat they left, by its ID, wherever the
+    // person is by then. Never to another account.
     const restore = () => {
-      if (composerReleased && activeConversationId && scopeAtSend === recoveryScope.current) {
-        recoverDraft?.(activeConversationId, { draft: messageToSend, draftEditorState: submittedEditorState });
+      if (!composerReleased || !activeConversationId || latestUserId.current !== currentUserId) return false;
+      recoverDraft?.(activeConversationId, { draft: inputValue, draftEditorState: submittedEditorState });
+      return true;
+    };
+    // The AI gates show for the draft in the box, so the words go back first.
+    // With another draft there, or the person elsewhere, a notice says it all.
+    const gateShowsForDraft = (needs: string) => {
+      const cameBack = composerReleased && flushSync(restore);
+      const shows = revealAiGatesForCurrentDraft();
+      if (!shows && cameBack) {
+        showStatus(`Your message needs ${needs}, so it wasn’t sent. It’s kept as a draft.`, "warning", 6000);
       }
+      return shows;
     };
     if (composerReleased) {
       stopTyping();
@@ -630,26 +743,50 @@ export function useChatSubmitFlow({
       hasBrowserTask,
       humanPeerContext,
     });
+    // A released draft can still go back to its own chat after the panel
+    // closes. A waiting entry is already safe there and must not drain.
+    const canFinishLocally = () => isCurrent() || (composerReleased === true && latestUserId.current === currentUserId);
+    if (!canFinishLocally()) return false;
     const participationRecordOnly = participationPreflight.mode === "record_only";
     const participationControllerDeferred =
       participationPreflight.mode === "controller_deferred";
     const participationControllerCoverage =
       participationPreflight.mode === "controller_coverage";
+    // A message for teammates that names no agent only asks the sender's own
+    // whether to join in, which is free until one speaks. So it goes out with
+    // no AI connection and no credits, and starts no machine for them
+    // (docs/Group-Conversation-Participation.md).
+    const asksWhetherToJoinIn = isSkillModeAmbientDispatchMetadata(participationPreflight.metadata);
     const participationNeutralizesLocalPreflight =
       participationRecordOnly ||
       participationControllerDeferred ||
-      participationControllerCoverage;
+      participationControllerCoverage ||
+      (asksWhetherToJoinIn && messageNeedsAiAccess && (!credentialsReady || outOfCredits));
     const participationBypassesBusySerialization =
       participationRecordOnly || participationControllerCoverage;
+    // A message for teammates never waits for an agent at work: the controller
+    // shows it to everyone now, and asks the agent once it is free. One left to
+    // the controller's own check goes there too, but not with images, which
+    // can't be queued if it turns out to be for the agent.
+    const goesOutWhileAgentsWork =
+      asksWhetherToJoinIn || (participationControllerDeferred && carriedImages.length === 0);
     const effectiveMessageRequiresAi = participationNeutralizesLocalPreflight
       ? false
       : messageRequiresAi;
+    const effectiveMessageNeedsAiAccess = participationNeutralizesLocalPreflight
+      ? false
+      : messageNeedsAiAccess;
     const effectiveMessageRequiresRuntime = participationNeutralizesLocalPreflight
       ? false
       : messageRequiresRuntime;
     const effectiveTargetAgentHandles = participationRecordOnly
       ? []
       : agentSelection.targetHandles;
+    // An agent that is only asked whether to join in sits out what it can't take.
+    const refusedAttachments = carriedImages.length > 0 && !participationNeutralizesLocalPreflight &&
+      !asksWhetherToJoinIn
+      ? attachmentRefusal?.(effectiveTargetAgentHandles) ?? null
+      : null;
     // Keep the user's text intact. This metadata follows the message through
     // direct sends and the queue, including its original file revision.
     const workspaceMetadata = messageRequiresAi && !participationRecordOnly &&
@@ -730,6 +867,10 @@ export function useChatSubmitFlow({
     if (useSharedBrowserRuntime && browserLaunchMode !== "new_page") {
       try {
         chatBrowserTab = await resolveSharedBrowserTab?.() ?? null;
+        if (!isCurrent()) {
+          restore();
+          return false;
+        }
       } catch (error) {
         showStatus(error instanceof Error ? error.message : String(error), "error", 5000);
         return false;
@@ -779,27 +920,30 @@ export function useChatSubmitFlow({
       }
     };
     // Steering only delivers text. A learning command needs its own turn
-    // even if the primary action was still Steer when Enter was pressed.
-    const effectiveIntent = requestedIntent !== "steer" ? requestedIntent
-      : participationRecordOnly || effectiveTargetAgentHandles.length === 0 ? "send"
+    // even if the primary action was still Steer when Enter was pressed. What
+    // a steer can't carry to teammates is sent to them. A goal command is
+    // carried out by Studio, which saves the goal: the queue and a running
+    // turn would only pass its words on.
+    const effectiveIntent = goalCommand ? "send"
+      : requestedIntent !== "steer" ? requestedIntent
+      : participationRecordOnly || effectiveTargetAgentHandles.length === 0 ||
+          (asksWhetherToJoinIn && (carriedImages.length > 0 || workspaceMetadata)) ? "send"
       : learnCommand || artifact?.kind === "browser" || workspaceMetadata ? "queue" : "steer";
+    if (jobId && effectiveIntent === "send") {
+      setPendingSubmission((pending) => pending && { ...pending, intent: "send" });
+    }
 
     if (effectiveIntent === "queue" || effectiveIntent === "steer") {
       if (carriedImages.length > 0) {
-        showStatus(
-          effectiveIntent === "steer"
-            ? "Steer currently supports text only. Remove image attachments first."
-            : "Queue currently supports text only. Remove image attachments first.",
-          "info",
-          4500,
-        );
+        // Neither the queue nor a running reply takes images.
+        showStatus("Wait for the current reply before sending images.", "warning", 4000);
         focusInput();
         return false;
       }
       if (!activeConversationEntry?.controllerId) {
         showStatus(
           "Send the first message normally before using Queue or Steer.",
-          "info",
+          "warning",
           4500,
         );
         focusInput();
@@ -856,7 +1000,7 @@ export function useChatSubmitFlow({
     ) {
       showStatus(
         "Wait for the current reply before sending a Personal Browser task. Personal Browser tasks are not queued yet.",
-        "info",
+        "warning",
         5000,
       );
       return false;
@@ -901,8 +1045,12 @@ export function useChatSubmitFlow({
       scrollToBottom();
     };
 
+    // The server's queue may take the message although its answer is lost. The
+    // one that then waits on this device goes out under the same id.
+    const waitsAs = generateUUID();
     const queueCurrentMessage = (editorState: string | null) => {
       enqueueChatSendQueueItem({
+        id: waitsAs,
         message: messageToSend,
         editorState,
         targetAgentHandles: effectiveTargetAgentHandles,
@@ -914,14 +1062,16 @@ export function useChatSubmitFlow({
     };
 
     const queueMessageToServer = async (): Promise<boolean> => {
+      if (!isCurrent()) return false;
       return await enqueueServerSendQueueItem({
+        expectedUserId: currentUserId,
         message: dispatchedMessage,
         composerMessage: messageToSend,
         editorState: submittedEditorState,
         browserPageTarget: shouldApplyBrowserPageTarget ? browserPageTarget : null,
         browserLaunchMode: shouldApplyNewBrowserLaunch ? browserLaunchMode : null,
         targetAgentHandles: effectiveTargetAgentHandles,
-        metadata: queuedSubmitMetadata,
+        metadata: { ...queuedSubmitMetadata, clientMessageId: waitsAs },
         runtimeOverride: submitRuntimeOverride,
         intent: terminalRequest ? "terminal_command" : null,
       });
@@ -955,15 +1105,23 @@ export function useChatSubmitFlow({
       return runtimeAvailable;
     };
 
+    const bypassesBusySerialization = participationBypassesBusySerialization || goalCommand !== null;
+    // Whether the controller queues the turn itself when its agent is at work.
+    // A goal's always waits: Resume on the goal bar, pressed while the paused
+    // goal's last turn still runs, started a second one beside it.
+    const expectedLaneIdle = goalCommand !== null || (!allowWhileBusy && !participationBypassesBusySerialization);
+    let runtimeRecovery: ChatSubmitDispatchPayload["runtimeRecovery"];
     const preflight = await runChatSubmitPreflight({
+      canFinishLocally,
       activeConversationControllerId: activeConversationEntry?.controllerId ?? null,
       activeConversationId,
       activeConversationVisibility: activeConversationEntry?.visibility ?? null,
       activeOrgId,
       activeProjectId,
-      allowWhileBusy: allowWhileBusy || participationBypassesBusySerialization,
+      allowWhileBusy: allowWhileBusy || bypassesBusySerialization,
       appendMessages,
       attachedImageCount: carriedImages.length,
+      attachmentRefusal: refusedAttachments,
       // Clearing is conditional on the composer still holding the text that was
       // queued — the same match performSubmit and the steer path make. Passing
       // the live composer value instead would always match itself and so wipe
@@ -971,7 +1129,7 @@ export function useChatSubmitFlow({
       // else (a programmatic send like the conversational-undo request, whose
       // text never came from the composer).
       clearQueuedComposerDraft: () => {
-        if (!composerReleased && !automatic && !retry && activeConversationId) {
+        if (!composerReleased && !automatic && !preserveComposer && activeConversationId) {
           clearComposerAfterQueue(activeConversationId, messageToSend);
         }
       },
@@ -987,18 +1145,20 @@ export function useChatSubmitFlow({
       currentUserId,
       focusInput: automatic ? () => {} : focusInput,
       handleOutOfCredits: () => {
-        if (!(effectiveMessageRequiresAi && outOfCredits)) {
+        if (!(effectiveMessageNeedsAiAccess && outOfCredits)) {
           return false;
         }
         logAppWarn("Blocked assistant send because credits are exhausted.");
-        if (revealAiGatesForCurrentDraft()) {
+        if (notSent) {
+          notSent("credits");
+        } else if (!fromComposer || gateShowsForDraft("credits")) {
           openPanelTab("credits", { activate: true });
         }
         return true;
       },
       inputEditorState,
-      isAssistantTyping,
-      messageRequiresAi: effectiveMessageRequiresAi,
+      isAssistantTyping: isAssistantTyping && !goesOutWhileAgentsWork,
+      messageRequiresAi: effectiveMessageNeedsAiAccess,
       messageRequiresRuntime: effectiveMessageRequiresRuntime,
       messageToSend,
       onMaybeAutoTitleConversation,
@@ -1010,16 +1170,27 @@ export function useChatSubmitFlow({
       queueMessageToServer,
       recoverRuntime: () => {
         // A late status check must not undo a Stop or start a workspace we left.
-        if (scopeAtSend === recoveryScope.current && stopAtSend === manualStopHold(activeProjectId)) {
-          requestRuntimeRecovery();
+        if (isCurrent() && stopAtSend === manualStopHold(activeProjectId)) {
+          // Turns on a turn engine such as Claude Code wait for their person's
+          // own computer, and the dispatch starts nothing for them either
+          // (docs/Local-Engine-Turns.md 5.3): a hosted machine would only idle
+          // there. A command still runs on one.
+          const requested = requestRuntimeRecovery({ hostedMachine: messageNeedsAiAccess || Boolean(terminalRequest) });
+          if (requested && preferredRuntimeId && activeProjectId && currentUserId) {
+            runtimeRecovery = { projectId: activeProjectId, userId: currentUserId, requested };
+          }
         }
       },
       resolveRuntimeAvailable,
       runtimeControllerEnabled,
-      sendingAttachment: participationBypassesBusySerialization ? false : sendingAttachment,
+      sendingAttachment: bypassesBusySerialization ? false : sendingAttachment,
       showCredentialsGate: () => {
         options?.onNeedsAi?.();
-        showCredentialsGate();
+        notSent?.(managedAiAllowanceUsedUp ? "allowance" : "ai");
+        // A button's message says so itself, whatever draft is in the box.
+        if (fromComposer && (!composerReleased || gateShowsForDraft("AI"))) {
+          showCredentialsGate();
+        }
       },
       showStatus,
       targetAgentHandles: effectiveTargetAgentHandles,
@@ -1033,9 +1204,18 @@ export function useChatSubmitFlow({
       return preflight.submitted;
     }
 
+    if (!isCurrent()) {
+      restore();
+      return false;
+    }
     const { editorState } = preflight;
-    if (!composerReleased && !automatic && !retry) stopTyping();
+    if (!composerReleased && !automatic && !preserveComposer) stopTyping();
 
+    // An unchanged waiting message keeps its intended agents. A person
+    // can still name someone else when editing a stash or queue entry.
+    const targetAgentHandles = override?.targetAgentHandles &&
+      (isSentAgainByHand(submitMetadata) || agentSelection.explicitMentionedHandles.length === 0)
+      ? effectiveTargetAgentHandles : undefined;
     const invitePromptRequest = await resolvePrivateConversationInvitePrompt({
       activeConversationId,
       browserLaunchMode: shouldApplyNewBrowserLaunch ? browserLaunchMode : null,
@@ -1046,11 +1226,16 @@ export function useChatSubmitFlow({
       isPrivateConversation: activeConversationEntry?.visibility === "private",
       listConversationParticipants: listConversationParticipants,
       message: messageToSend,
-      expectedLaneIdle: !allowWhileBusy && !participationBypassesBusySerialization,
+      expectedLaneIdle,
+      clientMessageId: override?.clientMessageId,
     });
+    if (!isCurrent()) {
+      restore();
+      return false;
+    }
     if (invitePromptRequest) {
       if (review) {
-        showStatus("Invite teammates separately, then send this draft to one agent.", "info", 4500);
+        showStatus("Invite teammates separately, then send this draft to one agent.", "warning", 4500);
         return false;
       }
       if (usePersonalBrowserRuntime) {
@@ -1063,8 +1248,18 @@ export function useChatSubmitFlow({
       }
       openInvitePrompt({
         ...invitePromptRequest,
+        // A queue item has its own recovery path. Only a draft in the box
+        // belongs to this send, including the spaces around the message.
+        composerDraft: fromComposer && !notSent && !preserveComposer ? override?.message ?? inputValue : undefined,
+        runtimeRecovery,
+        onInviteSent: options?.onInviteSent,
+        targetAgentHandles,
+        onNotSent: notSent,
+        preserveComposer,
         workspaceMetadata: workspaceMetadata ?? undefined,
       });
+      // From here on: once closed, the question comes back only with Send now.
+      hold?.({ reason: "It mentions someone who can’t see this chat yet." });
       consumeBrowserComposerTarget();
       return false;
     }
@@ -1081,19 +1276,23 @@ export function useChatSubmitFlow({
       choice.primaryHandle === partnerPrimary(messageToSend, agentSelection)
       ? choice.request : undefined;
     const sent = await performSubmit({
-      // A local queue drain manages its own copy. A stored attachment
-      // belongs to its transcript row and cannot become a plain text draft.
-      ...(fromComposer && !carriedImages.length ? { recoverDraft: true } : {}),
+      // A local queue drain manages its own copy. Keep the untrimmed
+      // composer text for recovery, including sends that carry images.
+      ...(fromComposer ? { recoverDraft: true } : {}),
+      onNotSent: notSent,
       composerReleased,
       message: dispatchedMessage,
-      composerMessage: messageToSend,
+      composerMessage: fromComposer ? override?.message ?? inputValue : messageToSend,
       editorState,
       imageFiles: carriedImages,
       metadata: partner ? { ...submitMetadata, automaticPartner: partner } : submitMetadata,
+      ...(targetAgentHandles ? { targetAgentHandles } : {}),
       runtimeOverride: submitRuntimeOverride,
-      expectedLaneIdle: !allowWhileBusy && !participationBypassesBusySerialization,
+      runtimeRecovery,
+      expectedLaneIdle,
+      clientMessageId: override?.clientMessageId,
       automatic,
-      ...(retry ? { preserveComposer: true } : {}),
+      ...(preserveComposer ? { preserveComposer: true } : {}),
       ...(followingAtSend && !shouldAutoScrollRef.current ? { preserveReadingPosition: true } : {}),
     });
     if (!sent) {
@@ -1111,6 +1310,7 @@ export function useChatSubmitFlow({
     return true;
   }, [
     activeConversationEntry?.controllerId,
+    activeConversationEntry?.threadKind,
     activeConversationEntry?.visibility,
     activeConversationId,
     activeConversationMessages,
@@ -1120,6 +1320,7 @@ export function useChatSubmitFlow({
     activeOrgId,
     activeProjectId,
     appendMessages,
+    attachmentRefusal,
     broadcastTyping,
     browserSessionOpen,
     clearComposerAfterQueue,
@@ -1132,6 +1333,7 @@ export function useChatSubmitFlow({
     createConversation,
     createOrgInvitation,
     credentialsReady,
+    managedAiAllowanceUsedUp,
     currentUserId,
     effectiveRuntimeId,
     enqueueChatSendQueueItem,
@@ -1144,9 +1346,11 @@ export function useChatSubmitFlow({
     humanPeerContext,
     imageFiles,
     isAssistantTyping,
+    draftMayBeForTeammates,
     inputEditorState,
     inputValue,
     invitePrompt,
+    leaveOpenedMessage,
     listConversationParticipants,
     localTypingStateRef,
     onMaybeAutoTitleConversation,
@@ -1181,11 +1385,12 @@ export function useChatSubmitFlow({
     sharedBrowserBindingPage,
     sharedBrowserRuntimeId,
     showCredentialsGate,
-    showStatus,
+    showNotice,
     shouldAutoScrollRef,
     skillSetupConversation,
     submitSendIntent,
     targetsOverlapActiveRuns,
+    targetsRunOnTurnEngines,
     targetsWaitForBusyAgents,
   ]);
 
@@ -1204,13 +1409,13 @@ export function useChatSubmitFlow({
 
   const handleCancelActiveTerminalCommand = useCallback(async () => {
     if (!activeConversationId) {
-      showStatus("Open a conversation before cancelling terminal commands.", "info", 3500);
+      showStatus("Open a conversation before cancelling terminal commands.", "warning", 3500);
       return;
     }
 
     const controllerId = activeConversationEntry?.controllerId ?? null;
     if (!controllerId) {
-      showStatus("Run is still initializing. Try cancelling again in a moment.", "info", 3500);
+      showStatus("Run is still initializing. Try cancelling again in a moment.", "warning", 3500);
       return;
     }
 
@@ -1227,7 +1432,7 @@ export function useChatSubmitFlow({
         return;
       }
 
-      showStatus("No active run was available to cancel.", "info", 3500);
+      showStatus("No active run was available to cancel.", "warning", 3500);
     } catch (error) {
       console.warn("[chat] failed to interrupt active run", error);
       showStatus("Unable to cancel terminal command right now.", "error", 4500);

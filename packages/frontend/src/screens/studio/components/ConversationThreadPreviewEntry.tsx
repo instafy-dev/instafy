@@ -14,8 +14,10 @@ import { Spinner } from "../../../components/Spinner";
 import { Surface } from "../../../components/Surface";
 import { Text } from "../../../components/Text";
 import { useProject } from "../../../projects/useProject";
+import { useOptionalRuntimeState } from "../../../runtime/RuntimeStateProvider";
 import { useRuntimeMenuOptions } from "../../../runtime/useRuntimeMenu";
 import { useConversations } from "../../../conversations/ConversationsProvider";
+import { withoutSilentRuns } from "../../../conversations/groupParticipation";
 import { parseLearnCommand } from "../../../conversations/learnCommand";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
 import type { ChatMessage } from "../types";
@@ -61,6 +63,7 @@ export function ConversationThreadPreviewEntry({
       : null;
   const threadLocalId = typeof metadata?.threadLocalId === "string" ? metadata.threadLocalId.trim() : "";
   const { conversations } = useConversations();
+  const runs = useOptionalRuntimeState()?.runs;
   const { openConversationTab, requestUrlPush } = useWorkspaceTabs();
   const { activeProjectId } = useProject();
   const runtimeMenu = useRuntimeMenuOptions();
@@ -203,7 +206,8 @@ export function ConversationThreadPreviewEntry({
     return text ? truncate(text, 220) : "";
   }, [firstSeedUserMessage, isSlashSeedThread, rawThreadMessages, threadConversation]);
 
-  const isRunning = (threadConversation?.pendingRunIds ?? []).length > 0;
+  const isRunning = threadConversation !== null
+    && withoutSilentRuns([threadConversation], runs)[0].pendingRunIds.length > 0;
   const title = useMemo(() => {
     const explicitTitle = (threadConversation?.title ?? "").trim();
     if (explicitTitle) {

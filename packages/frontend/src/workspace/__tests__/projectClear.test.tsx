@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, RouterProvider, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerAppRouter } from "../../navigation/appRouterBridge";
+import { getLastProjectStorageKey, useWorkspaceStore } from "../../store";
 import { getStudioVisitKey } from "../../navigation/studioVisit";
 import { clearProjectState } from "../projectClear";
 
@@ -92,6 +93,10 @@ describe("clearProjectState", () => {
     const historyState = { usr: { from: "login" }, key: "entry-1", idx: 0 };
     window.history.replaceState(historyState, "", `/studio${SPACE_SEARCH}#latest`);
     window.localStorage.setItem("instafy.lastProjectId", PROJECT_ID);
+    const activeKey = getLastProjectStorageKey(useWorkspaceStore.getState().workspaceScope);
+    const otherKey = getLastProjectStorageKey("another-workspace");
+    window.localStorage.setItem(activeKey, PROJECT_ID);
+    window.localStorage.setItem(otherKey, "another-space");
     const replaceState = vi.spyOn(window.history, "replaceState");
 
     clearProjectState();
@@ -103,6 +108,8 @@ describe("clearProjectState", () => {
     expect(window.location.hash).toBe("#latest");
     expect(window.history.state).toEqual(historyState);
     expect(window.localStorage.getItem("instafy.lastProjectId")).toBeNull();
+    expect(window.localStorage.getItem(activeKey)).toBeNull();
+    expect(window.localStorage.getItem(otherKey)).toBe("another-space");
     expect(released.state.location.search).toBe(SPACE_SEARCH);
   });
 });

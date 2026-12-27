@@ -258,6 +258,55 @@ describe("CredentialsSettingsCard", () => {
     expect(mocks.listCredentials).toHaveBeenCalledTimes(1);
   });
 
+  it("refreshes the allowance on return and discards an earlier account's late count", async () => {
+    const row = () => container.querySelector('[data-testid="credentials-connection-row-managed-ai"]')?.textContent;
+    mocks.listCredentials.mockResolvedValue({ success: true, credentials: [] });
+    mocks.getCredentialRequirements.mockResolvedValue(managedRequirements);
+    await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+    expect(row()).toContain("17 of 20");
+    const next = new Date(Date.now() + 10 * 60_000).toISOString();
+    mocks.getCredentialRequirements.mockResolvedValue({
+      ...managedRequirements, requiresUserCredentials: true,
+      managedAi: { ...managedRequirements.managedAi, available: false, remainingPrompts: 0, nextAvailableAt: next },
+    });
+    await act(async () => { window.dispatchEvent(new Event("focus")); await flush(); });
+    expect(row()).toContain("0 of 20");
+    expect(row()).toContain("More are available");
+    expect(mocks.listCredentials).toHaveBeenCalledTimes(1);
+
+    let finish!: (result: typeof managedRequirements) => void;
+    mocks.getCredentialRequirements.mockReturnValueOnce(new Promise(done => { finish = done; }));
+    await act(async () => { window.dispatchEvent(new Event("focus")); await flush(); });
+    mocks.userId = "user-2";
+    mocks.getCredentialRequirements.mockResolvedValue({
+      ...managedRequirements, managedAi: { ...managedRequirements.managedAi, remainingPrompts: 9 },
+    });
+    await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+    await act(async () => { finish(managedRequirements); await flush(); });
+    expect(row()).toContain("9 of 20");
+  });
+
+  it("refreshes the stated next opportunity while Connections stays open", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.listCredentials.mockResolvedValue({ success: true, credentials: [] });
+      mocks.getCredentialRequirements.mockResolvedValueOnce({
+        ...managedRequirements, requiresUserCredentials: true,
+        managedAi: { ...managedRequirements.managedAi, available: false, remainingPrompts: 0,
+          nextAvailableAt: new Date(Date.now() + 10_000).toISOString() },
+      }).mockResolvedValue(managedRequirements);
+      await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
+      expect(mocks.getCredentialRequirements).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+      expect(mocks.getCredentialRequirements).toHaveBeenCalledTimes(2);
+      expect(container.textContent).toContain("17 of 20");
+      expect(mocks.listCredentials).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("switches the default to managed AI without removing saved connections", async () => {
     mocks.getCredentialRequirements.mockResolvedValue({ ...managedRequirements, hasDefaultCredential: true });
     mocks.clearDefaultCredential.mockResolvedValue({ success: true });
@@ -964,6 +1013,80 @@ describe("CredentialsSettingsCard", () => {
     expect(mocks.updateAgent.mock.lastCall?.[1]).not.toHaveProperty("model");
   });
 
+  // Instafy AI is the default and the person also has a connection that is
+  // not, as adding a key or unchecking "Use ChatGPT as my default AI" leaves
+  // it. An agent with no AI of its own then runs on Instafy AI, whatever
+  // connection its picker shows. The editor read "Following your default
+  // connection." and "Powered by Browser upload." beside Instafy AI's model.
+  describe("an agent that follows Instafy AI while a connection is saved", () => {
+    const login = { ...oldCredential, isDefault: false };
+    const props = () => mocks.agentProfileProps!;
+    beforeEach(() => {
+      mocks.getCredentialRequirements.mockResolvedValue({
+        ...managedRequirements, managedAi: { ...managedRequirements.managedAi, modelLabel: "GPT-6 Luna" },
+      });
+      mocks.listCredentials.mockResolvedValue({ success: true, credentials: [login] });
+    });
+
+    it.each(["helper", "octo"])("says @%s follows Instafy AI, not the connection its picker shows", async handle => {
+      await renderAgent({ ...inheritedAgent, handle });
+      await openAgent(handle);
+      expect(props().credentialId).toBe(login.id);
+      expect(props().credentialHint).toBe(
+        "Following Instafy AI, your default. Use this connection to give this agent its own AI, " +
+          "add backups or choose gpt-6.3-astra explicitly for Persistent reasoning.",
+      );
+      expect(props().managedModelLabel).toBe("GPT-6 Luna");
+      // Octo's header names its AI. Another agent's editor has no such line.
+      expect(props().subtitle).toBe(handle === "octo" ? "Powered by Instafy AI." : undefined);
+      // Saved as it is, the agent goes on following Instafy AI.
+      await act(async () => props().onBioChange!("A new bio"));
+      await saveProfile();
+      expect(mocks.updateAgent.mock.lastCall?.[1]).not.toHaveProperty("credentialId");
+    });
+
+    it.each(["helper", "octo"])("says @%s uses the connection once its button gives it that one", async handle => {
+      await renderAgent({ ...inheritedAgent, handle });
+      await openAgent(handle);
+      await act(async () => props().onCredentialChange!(login.id));
+      expect(props().credentialHint).toBeUndefined();
+      expect(props().managedModelLabel).toBeNull();
+      expect(props().subtitle).toBe(handle === "octo" ? "Powered by Browser upload." : undefined);
+      await saveProfile();
+      expect(mocks.updateAgent.mock.lastCall?.[1]).toMatchObject({ credentialId: login.id });
+    });
+
+    it("leaves Persistent out of the hint for a connection that cannot use it", async () => {
+      const key = { ...login, kind: "openai_api_key", label: "DeepSeek", metadata: { provider: "deepseek" } };
+      mocks.listCredentials.mockResolvedValue({ success: true, credentials: [key] });
+      await renderAgent();
+      await openAgent();
+      expect(props().credentialHint).toBe(
+        "Following Instafy AI, your default. Use this connection to give this agent its own AI and add backups.",
+      );
+    });
+
+    it("goes by the name the server gives its own AI", async () => {
+      mocks.getCredentialRequirements.mockResolvedValue({
+        ...managedRequirements, managedAi: { ...managedRequirements.managedAi, label: "Team AI" },
+      });
+      await renderAgent({ ...inheritedAgent, handle: "octo" });
+      await openAgent("octo");
+      expect(props().credentialHint).toContain("Following Team AI, your default.");
+      expect(props().subtitle).toBe("Powered by Team AI.");
+    });
+
+    it("still says an agent follows the default connection once the person has one", async () => {
+      mocks.getCredentialRequirements.mockResolvedValue({ ...managedRequirements, hasDefaultCredential: true });
+      mocks.listCredentials.mockResolvedValue({ success: true, credentials: [oldCredential] });
+      await renderAgent({ ...inheritedAgent, handle: "octo" });
+      await openAgent("octo");
+      expect(props().credentialHint).toContain("Following your default connection.");
+      expect(props().managedModelLabel).toBeNull();
+      expect(props().subtitle).toBe("Powered by Browser upload.");
+    });
+  });
+
   it("never offers Persistent or Astra for managed AI, even if Astra is the managed model", async () => {
     mocks.listCredentials.mockResolvedValue({ success: true, credentials: [] });
     mocks.getCredentialRequirements.mockResolvedValue({
@@ -1161,6 +1284,33 @@ describe("CredentialsSettingsCard", () => {
     expect(document.querySelector('[role="menu"]')).toBeNull();
   });
 
+  it.each([
+    ["the default", true, "Instafy AI"],
+    ["another connection", false, "your default AI"],
+  ])("says what the agents on %s use once it is removed, before removing it", async (_case, isDefault, next) => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    mocks.revokeCredential.mockResolvedValue({ success: true });
+    mocks.listCredentials.mockResolvedValue({ success: true, credentials: [
+      { ...oldCredential, kind: "openai_api_key", label: "Spare key", isDefault, metadata: { provider: "openai" } },
+    ] });
+    try {
+      await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+      const remove = container.querySelector<HTMLButtonElement>('[aria-label="Remove Spare key"]')!;
+      await act(async () => { remove.click(); await flush(); });
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(
+        `Remove Spare key (OpenAI API key)?\n\nAgents that use it switch to ${next} and lose their backups. ` +
+          "Work running on it now will fail.",
+      );
+      expect(mocks.revokeCredential).not.toHaveBeenCalled();
+
+      confirm.mockReturnValue(true);
+      await act(async () => { remove.click(); await flush(); });
+      expect(mocks.revokeCredential).toHaveBeenCalledExactlyOnceWith("cred-old");
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
   it("closes the mobile action menu for testing and keeps progress and recovery in the row", async () => {
     let finishTest!: (result: { success: false; error: string }) => void;
     mocks.testCredential.mockReturnValue(new Promise((resolve) => { finishTest = resolve; }));
@@ -1194,11 +1344,11 @@ describe("CredentialsSettingsCard", () => {
     expect(mocks.openConnectModalToReplace).toHaveBeenCalledOnce();
   });
 
-  it("keeps auth.json reconnect in the mobile menu without offering API-key replacement", async () => {
+  it("keeps auth.json reconnect in the mobile menu, after Sign in again, without offering API-key replacement", async () => {
     await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
     await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="credentials-connection-menu-cred-old"]')!.click());
     const labels = Array.from(document.querySelectorAll('[role="menuitem"]')).map(item => item.textContent);
-    expect(labels).toEqual(["Test", "Rename…", "Reconnect auth.json…", "Remove…"]);
+    expect(labels).toEqual(["Test", "Rename…", "Sign in again…", "Reconnect auth.json…", "Remove…"]);
   });
 
   describe("Rename", () => {
@@ -1440,10 +1590,28 @@ describe("CredentialsSettingsCard", () => {
       );
     });
 
-    it("is not offered on an uploaded auth.json, which reconnects in place", async () => {
+    // An uploaded or imported auth.json shares its login with Codex on the
+    // computer it came from, and Reconnect only uploads that login again. The
+    // device sign-in is the repair that lasts, so its row offers it too.
+    const importedLogin = { ...oldCredential, label: "Codex on this computer" };
+    it.each([
+      ["an uploaded auth.json", oldCredential],
+      ["a Codex login imported from this computer",
+        { ...importedLogin, metadata: { source: "codex_cli", account_id: "acct_1234567890" } }],
+      ["an imported login whose row names no ChatGPT account", { ...importedLogin, metadata: { source: "codex_cli" } }],
+    ])("replaces %s the same way, and keeps Reconnect beside it", async (_name, credential) => {
+      mocks.listCredentials.mockResolvedValue({ success: true, credentials: [credential] });
       await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
-      expect(container.querySelector('[data-testid="credentials-connection-sign-in-again-cred-old"]')).toBeNull();
+      const button = container.querySelector<HTMLButtonElement>(
+        '[data-testid="credentials-connection-sign-in-again-cred-old"]',
+      )!;
+      expect(button.textContent).toBe("Sign in again");
       expect(container.querySelector('[data-testid="credentials-connection-reconnect-cred-old"]')).not.toBeNull();
+      await act(async () => button.click());
+      expect(mocks.openConnectModalToReplace).toHaveBeenCalledExactlyOnceWith(
+        { id: "cred-old", label: credential.label, savedLabel: credential.label },
+        "codex",
+      );
     });
   });
 
@@ -1470,7 +1638,8 @@ describe("CredentialsSettingsCard", () => {
 
     expect(mocks.testCredential).toHaveBeenCalledWith("cred-old");
     expect(container.textContent).toContain("Needs reconnect");
-    expect(container.textContent).toContain("This sign-in no longer works. Reconnect it, then test it.");
+    expect(container.textContent).toContain("This sign-in no longer works. Sign in again, then test it.");
+    expect(container.querySelector('[data-testid="credentials-connection-sign-in-again-cred-old"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="credentials-connection-reconnect-cred-old"]')).not.toBeNull();
   });
 
@@ -1480,7 +1649,10 @@ describe("CredentialsSettingsCard", () => {
     'controller credential lease failed: controller credentials returned 500 Internal Server Error: {"message":"Codex OAuth refresh failed: Could not validate your refresh token. Please try signing in again."}';
   it.each([
     ["an uploaded auth.json", { ...oldCredential }, refusedSignIn,
-      "This sign-in no longer works. Reconnect it, then test it.", "reconnect"],
+      "This sign-in no longer works. Sign in again, then test it.", "sign-in-again"],
+    ["a Codex login imported from this computer",
+      { ...oldCredential, label: "Codex on this computer", metadata: { source: "codex_cli" } }, refusedSignIn,
+      "This sign-in no longer works. Sign in again, then test it.", "sign-in-again"],
     ["a ChatGPT sign-in", { ...oldCredential, label: "ChatGPT", metadata: { source: "device_code" } }, refusedSignIn,
       "This sign-in no longer works. Sign in again, then test it.", "sign-in-again"],
     ["an API key", { ...oldCredential, kind: "openai_api_key", label: "OpenAI", metadata: { provider: "openai" } },
@@ -1512,12 +1684,15 @@ describe("CredentialsSettingsCard", () => {
     expect(result.textContent).toBe("FailedYour AI account has reached its limit.");
   });
 
-  it("reconnects browser-upload auth.json without deleting the old row first", async () => {
+  it("reconnects an uploaded auth.json in the old sign-in's place and retires nothing itself", async () => {
+    // The controller put the upload in the old sign-in's place, with its
+    // agents and their backups, and retired the old one as it saved it.
     mocks.createCodexCredential.mockResolvedValue({
       success: true,
       credentialId: "cred-new",
       kind: "codex_auth_json",
       isDefault: true,
+      replaced: true,
     });
     mocks.revokeCredential.mockResolvedValue({ success: true });
 
@@ -1558,9 +1733,73 @@ describe("CredentialsSettingsCard", () => {
       authJson: { tokens: { access_token: "new-token" } },
       label: "Browser upload",
       makeDefault: true,
+      replacesCredentialId: "cred-old",
     });
-    expect(mocks.revokeCredential).toHaveBeenCalledWith("cred-old");
-    expect(mocks.showStatus).toHaveBeenCalledWith("Credential reconnected.", "success", 3000);
+    // A revoke here would move the agents it kept to the default and clear their backups.
+    expect(mocks.revokeCredential).not.toHaveBeenCalled();
+    expect(mocks.showStatus).toHaveBeenCalledExactlyOnceWith("Credential reconnected.", "success", 3000);
+  });
+
+  /** Presses Reconnect on the saved sign-in and picks an auth.json for it. */
+  async function reconnectWithAuthJson() {
+    await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="credentials-connection-reconnect-cred-old"]')!.click();
+      await flush();
+    });
+    const input = container.querySelector<HTMLInputElement>('[data-testid="credentials-reconnect-auth-json-input"]')!;
+    const file = { text: vi.fn().mockResolvedValue(JSON.stringify({ tokens: { access_token: "new-token" } })) };
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    await act(async () => {
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      await flush();
+    });
+  }
+
+  it.each([
+    ["of another ChatGPT account", { replaced: false, notReplacedReason: "different_account" },
+      "Credential reconnected with a different ChatGPT account. Agents pinned to the old one now use the default. Their backups were cleared."],
+    ["of an account that could not be read", { replaced: false, notReplacedReason: "account_unknown" },
+      "Credential reconnected. Agents pinned to the old one now use the default. Their backups were cleared."],
+    // A controller from before uploads replaced sign-ins says nothing about it.
+    ["saved by an older controller", {},
+      "Credential reconnected. Agents pinned to the old one now use the default. Their backups were cleared."],
+  ])("retires the old sign-in after an upload %s and says its agents now use the default", async (_name, outcome, toast) => {
+    mocks.createCodexCredential.mockResolvedValue({ success: true, credentialId: "cred-new", ...outcome });
+    mocks.revokeCredential.mockResolvedValue({ success: true });
+    await reconnectWithAuthJson();
+    expect(mocks.createCodexCredential.mock.lastCall?.[0]).toMatchObject({ replacesCredentialId: "cred-old" });
+    // The old one goes only once the new one is saved.
+    expect(mocks.revokeCredential).toHaveBeenCalledExactlyOnceWith("cred-old");
+    expect(mocks.revokeCredential.mock.invocationCallOrder[0]).toBeGreaterThan(
+      mocks.createCodexCredential.mock.invocationCallOrder[0],
+    );
+    expect(mocks.showStatus).toHaveBeenCalledExactlyOnceWith(toast, "warning", 6500);
+  });
+
+  it("says when the old sign-in could not be removed after an upload that did not replace it", async () => {
+    mocks.createCodexCredential.mockResolvedValue({
+      success: true, credentialId: "cred-new", replaced: false, notReplacedReason: "account_unknown",
+    });
+    mocks.revokeCredential.mockResolvedValue({ success: false, error: "Try again" });
+    await reconnectWithAuthJson();
+    expect(mocks.showStatus).toHaveBeenCalledExactlyOnceWith(
+      "Credential reconnected, but the old one could not be removed: Try again", "error", 6500,
+    );
+  });
+
+  it("retires nothing when the controller refuses the reconnect", async () => {
+    // The sign-in was removed in another tab, so it is no longer one to replace.
+    const refusal = "The connection this sign-in would replace isn't one of your ChatGPT sign-ins.";
+    mocks.createCodexCredential.mockImplementation(async () => {
+      mocks.listCredentials.mockResolvedValue({ success: true, credentials: [] });
+      return { success: false, error: refusal };
+    });
+    await reconnectWithAuthJson();
+    expect(mocks.revokeCredential).not.toHaveBeenCalled();
+    expect(mocks.showStatus).toHaveBeenCalledExactlyOnceWith(refusal, "error", 5000);
+    // The list shows what is left.
+    expect(container.querySelector('[data-testid="credentials-connection-row-cred-old"]')).toBeNull();
   });
 
   it.each([

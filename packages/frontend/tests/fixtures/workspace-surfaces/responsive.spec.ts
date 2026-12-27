@@ -201,8 +201,6 @@ async function openDocs(page: Page, hasTouch: boolean) {
 }
 
 async function replaceEditorText(page: Page, text: string) {
-  // The locally bundled Monaco uses Chromium's native EditContext rather than
-  // the textarea used by the older editor in the authenticated test helper.
   const editor = page.getByTestId("monaco-editor").getByRole("textbox", { name: "Editor content", exact: true });
   await page.getByTestId("monaco-editor").locator(".view-line").first().click({ position: { x: 10, y: 10 } });
   await expect(editor).toBeFocused();

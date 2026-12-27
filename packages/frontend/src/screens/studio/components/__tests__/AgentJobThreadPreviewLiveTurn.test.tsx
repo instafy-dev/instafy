@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type M
 import type { RunRecord } from "../../../../types";
 import type { ChatMessage } from "../../types";
 import { RunFailureRetryProvider } from "../RunFailureNotice";
+import { collapseLifecycleMessages } from "../chatMessagePresentation";
 import { AgentJobThreadPreviewLayout } from "../AgentJobThreadPreviewLayout";
 import { useAgentJobThreadPreviewState } from "../useAgentJobThreadPreviewState";
 import { ACTIVITY_LABEL_HOLD_MS } from "../useSteadyActivityLabel";
@@ -18,7 +19,7 @@ import { ACTIVITY_LABEL_HOLD_MS } from "../useSteadyActivityLabel";
 const JOB_ID = "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f";
 const CONTROLLER_ID = "0c1d2e3f-4a5b-4c6d-8e9f-a0b1c2d3e4f5";
 
-const live = vi.hoisted(() => ({ inFlight: false }));
+const live = vi.hoisted(() => ({ inFlight: false, messages: [] as ChatMessage[], promptId: null as string | null }));
 
 function inProgressRun(): RunRecord {
   const now = new Date().toISOString();
@@ -27,7 +28,7 @@ function inProgressRun(): RunRecord {
     projectId: "project-1",
     sessionId: null,
     conversationId: CONTROLLER_ID,
-    promptId: null,
+    promptId: live.promptId,
     runType: "prompt",
     status: "in_progress",
     progress: 0,
@@ -50,7 +51,7 @@ vi.mock("../../../../conversations/ConversationsProvider", async (importOriginal
           pendingRunIds: [JOB_ID],
           awaitingLeaseRunIds: [],
           pendingRunSubmittedAt: {},
-          messages: [],
+          messages: live.messages,
         }
       : null,
     conversations: [],
@@ -186,6 +187,8 @@ describe("AgentJobThreadPreviewLayout live turn", () => {
     container.remove();
     clientWidth.mockRestore();
     live.inFlight = false;
+    live.messages = [];
+    live.promptId = null;
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
@@ -263,6 +266,60 @@ describe("AgentJobThreadPreviewLayout live turn", () => {
       expect(container.querySelector('[data-testid="chat-command-output"]')).toBeNull();
     },
   );
+
+  it("keeps an installed skill's setup visible between steps without an import receipt", async () => {
+    const steps = earlierSteps();
+    live.messages = [
+      { id: "setup", role: "user", content: "/skills start writer", timestamp: base - 1, metadata: { runId: JOB_ID } },
+      ...steps,
+    ];
+    await renderTurn(steps);
+    expect(activityLine()?.textContent).toBe("Setting up skill…");
+  });
+
+  it("finds the setup prompt by the run's prompt id before its dispatched run id arrives", async () => {
+    const steps = earlierSteps();
+    live.promptId = "prompt-id";
+    live.messages = [
+      { id: "setup", role: "user", content: "/skills start writer", timestamp: base - 1, promptId: live.promptId },
+      ...steps,
+    ];
+    await renderTurn(steps);
+    expect(activityLine()?.textContent).toBe("Setting up skill…");
+  });
+
+  it.each(["command_execution", "mcp_tool_call"])(
+    "keeps the sweep through a collapsed %s until another message follows",
+    async (type) => {
+      const first = agentUpdate("reasoning", "reasoning", "Reading", base);
+      const step = (id: string, offset: number, status: string) =>
+        agentUpdate(id, type, "ls", base + offset, { status, itemId: "call_1", command: "ls" });
+      live.messages = [first, step("start", 1, "in_progress"), step("end", 2, "completed")];
+      const steps = collapseLifecycleMessages(live.messages);
+      expect(steps.map((step) => step.id)).toEqual(["reasoning", "end"]);
+      await renderTurn(steps);
+      expect(activityLine()?.querySelector(".instafy-status-sweep")).toBeInstanceOf(HTMLElement);
+
+      live.messages = [
+        ...live.messages,
+        { id: "later", role: "user", content: "Another message", timestamp: base + 3 },
+      ];
+      await renderTurn(steps);
+      expect(activityLine()?.querySelector(".instafy-status-sweep")).toBeNull();
+    },
+  );
+
+  it("never borrows setup from a nearby prompt or a steer", async () => {
+    const steps = earlierSteps();
+    live.messages = [
+      { id: "old", role: "user", content: "/skills start writer", timestamp: base - 2, metadata: { runId: "older" } },
+      { id: "steer", role: "user", content: "/skills start writer", timestamp: base - 1,
+        metadata: { runId: JOB_ID, sendIntent: { mode: "steer" } } },
+      ...steps,
+    ];
+    await renderTurn(steps);
+    expect(activityLine()?.textContent).toBe("Thinking…");
+  });
 
   it("keeps setup visible between steps, then retires the live line when the reply arrives", async () => {
     vi.useFakeTimers();

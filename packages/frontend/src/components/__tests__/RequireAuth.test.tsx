@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RequireAuth } from "../RequireAuth";
+import { StudioEntryBoundary, StudioEntryFrame } from "../StudioEntryFrame";
 
 const auth = vi.hoisted(() => ({ loading: true, user: null as { id: string } | null }));
 const loadProtectedPage = vi.fn(async () => ({ default: () => <p>Private workspace</p> }));
@@ -21,13 +22,13 @@ describe("RequireAuth entry handoff", () => {
   let root: Root;
   let ProtectedPage: ComponentType;
 
-  const render = async (initialUrl = "/studio?projectId=project-1&from=landing") => {
+  const render = async (initialUrl = "/studio?projectId=project-1&from=landing", studio = false) => {
     await act(async () => {
       root.render(
         <MemoryRouter initialEntries={[initialUrl]}>
           <Routes>
             <Route path="/studio" element={
-              <RequireAuth>
+              <RequireAuth pending={studio ? <StudioEntryFrame /> : undefined}>
                 <Suspense fallback={<p>Loading protected bundle</p>}><ProtectedPage /></Suspense>
               </RequireAuth>
             } />
@@ -52,12 +53,16 @@ describe("RequireAuth entry handoff", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
   it("shows one polite handoff with a swimming Octo while withholding private content and premature redirects", async () => {
+    vi.useFakeTimers();
     await render();
+    expect(container.querySelector('[role="status"]')).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(300));
 
     expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
     expect(container.querySelector('[role="status"]')?.getAttribute("aria-live")).toBe("polite");
@@ -72,6 +77,7 @@ describe("RequireAuth entry handoff", () => {
   });
 
   it("respects reduced-motion changes during loading and releases its listener when the session is ready", async () => {
+    vi.useFakeTimers();
     let reducedMotion = true;
     const listeners = new Set<() => void>();
     vi.stubGlobal("matchMedia", (query: string) => ({
@@ -81,6 +87,7 @@ describe("RequireAuth entry handoff", () => {
     }));
     await render();
 
+    await act(async () => vi.advanceTimersByTimeAsync(300));
     expect(container.querySelector('[data-octo-motion="thinking"]')?.getAttribute("data-octo-animated"))
       .toBe("false");
     expect(container.querySelector("animate, animateTransform")).toBeNull();
@@ -109,6 +116,70 @@ describe("RequireAuth entry handoff", () => {
     expect(container.textContent).toBe("Private workspace");
     expect(container.querySelector('[data-testid="entry-loading-screen"]')).toBeNull();
     expect(listeners.size).toBe(0);
+  });
+
+  it.each([
+    ["?conversationId=private-title", "Chat"],
+    ["?panel=home&teamId=private-title", "Home"],
+    ["?panel=settings&settingsTab=profile&name=private-title", "Your settings"],
+    ["?panel=private-title", "Studio"],
+  ])("reserves only an anonymous destination for %s until signed in", async (search, title) => {
+    vi.useFakeTimers();
+    await render("/studio" + search, true);
+    const frame = container.querySelector('[data-testid="studio-entry-frame"]');
+    expect(frame?.querySelector(".studio-entry-title")?.textContent).toBe(title);
+    // The destination is the only text until the delayed status appears.
+    expect(frame?.textContent).toBe(title);
+    expect(Boolean(frame?.querySelector(".studio-chat-placeholder"))).toBe(title === "Chat");
+    expect(frame?.querySelector("input,textarea,button,[contenteditable]")).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(499));
+    expect(frame?.querySelector('[role="status"]')).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(frame?.querySelector('[role="status"]')?.textContent).toBe("Opening Studio…");
+    expect(loadProtectedPage).not.toHaveBeenCalled();
+    auth.loading = false;
+    auth.user = { id: "current" };
+    await render("/studio" + search, true);
+    expect(container.textContent).toBe("Private workspace");
+    expect(loadProtectedPage).toHaveBeenCalledOnce();
+  });
+
+  it("opens a restored chat immediately without announcing a brief Studio wait", async () => {
+    vi.useFakeTimers();
+    const url = "/studio?conversationControllerId=restored";
+    await render(url, true);
+    await act(async () => vi.advanceTimersByTimeAsync(450));
+    expect(container.querySelector('[role="status"]')).toBeNull();
+
+    auth.loading = false;
+    auth.user = { id: "current" };
+    await render(url, true);
+    expect(container.textContent).toBe("Private workspace");
+    await act(async () => vi.advanceTimersByTimeAsync(100));
+    expect(container.querySelector('[role="status"]')).toBeNull();
+  });
+
+  it("keeps one 500 ms timer and live region across startup stages", async () => {
+    vi.useFakeTimers();
+    const renderStage = (stage: string) => act(async () => root.render(
+      <MemoryRouter initialEntries={["/studio"]}>
+        <StudioEntryBoundary>
+          {stage === "ready" ? <p>Workspace</p> : <StudioEntryFrame key={stage} />}
+        </StudioEntryBoundary>
+      </MemoryRouter>,
+    ));
+    await renderStage("auth");
+    await act(async () => vi.advanceTimersByTimeAsync(200));
+    await renderStage("code");
+    await act(async () => vi.advanceTimersByTimeAsync(299));
+    expect(container.querySelector('[role="status"]')).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    const status = container.querySelector('[role="status"]');
+    expect(status?.textContent).toBe("Opening Studio…");
+    await renderStage("space");
+    expect(container.querySelector('[role="status"]')).toBe(status);
+    await renderStage("ready");
+    expect(container.textContent).toBe("Workspace");
   });
 
   it("opens protected content when the restored session is ready", async () => {

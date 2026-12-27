@@ -23,28 +23,52 @@ const CONTENT = [
   ].join("\n"),
 ].join("\n\n");
 
-async function mountFixture(page: Page, dark: boolean, ownMessage?: { content: string; repeatedQuote: string }): Promise<void> {
+async function mountFixture(page: Page, dark: boolean, options: {
+  ownMessage?: { content: string; repeatedQuote: string };
+  showAppearance?: boolean;
+} = {}): Promise<void> {
+  const { ownMessage, showAppearance = false } = options;
   const deps = await resolveViteReactDependencies(page);
   const main = `
     import "/src/styles/tailwind.css";
     import ReactNS from "${deps.react}";
     import ReactDomClientNS from "${deps.reactDomClient}";
     import { MessageContent } from "/src/screens/studio/components/ChatMessageContent.tsx";
+    import { ChatBubbleRow } from "/src/screens/studio/components/ChatBubbleRow.tsx";
+    import { ChatTypingRows } from "/src/screens/studio/components/ChatTypingRows.tsx";
+    import { NotchedMessageShell } from "/src/screens/studio/components/ChatMessageEntries.tsx";
+    import { ThemeProvider } from "/src/theme/ThemeProvider.tsx";
+    import { PersonalAppearanceSettings } from "/src/screens/studio/components/PersonalAppearanceSettings.tsx";
     const React = ReactNS.default ?? ReactNS;
     const { createRoot } = ReactDomClientNS.default ?? ReactDomClientNS;
-    // Human and assistant bodies both use MessageContent with its default typography.
+    // Both roles use the same message typography as the live transcript.
+    const transcript = React.createElement("main", { style: { padding: "16px", container: "chat-transcript / inline-size" } },
+      ${ownMessage ? `React.createElement(MessageContent, ${JSON.stringify({ ...ownMessage, isOwnMessage: true })}),` : ""}
+      ...["human", "assistant"].map((role) => React.createElement("article", {
+        key: role, "data-testid": "reading-" + role,
+        style: { width: "100%", maxWidth: "800px", marginBottom: "32px" },
+      }, React.createElement(MessageContent, {
+        content: ${JSON.stringify(showAppearance ? CONTENT + "\n\n- A list item" : CONTENT)},
+        isAssistantReply: role === "assistant",
+        isOwnMessage: role === "human",
+      }))),
+    );
+    const draft = (testId, content) => React.createElement(ChatBubbleRow, { testId },
+      React.createElement(NotchedMessageShell, { className: "chat-reply-draft pr-2" },
+        React.createElement(MessageContent, { isReplyDraft: true, content })));
+    const firstLine = React.createElement("section", { "data-chat-identity-layout": "solo" },
+      React.createElement(ChatTypingRows, {
+        identityLayout: "solo", sendingMessage: true, keepStatusWhileSending: true,
+        isAssistantTyping: true, typingAgentHandle: "octo", typingAgentAvatarSeed: "octo",
+        typingIndicatorState: { phase: "thinking" }, typingStatusLabel: "Thinking…",
+      }),
+      draft("opening-markup", "**"),
+      draft("first-reply", "**Hello"),
+      draft("first-marker", "Island birds\\n\\n1."),
+      draft("first-item", "Island birds\\n\\n1. Atlantic"),
+    );
     createRoot(document.getElementById("root")).render(
-      React.createElement("main", { style: { padding: "16px", container: "chat-transcript / inline-size" } },
-        ${ownMessage ? `React.createElement(MessageContent, ${JSON.stringify({ ...ownMessage, isOwnMessage: true })}),` : ""}
-        ...["human", "assistant"].map((role) => React.createElement("article", {
-          key: role, "data-testid": "reading-" + role,
-          style: { width: "100%", maxWidth: "800px", marginBottom: "32px" },
-        }, React.createElement(MessageContent, {
-          content: ${JSON.stringify(CONTENT)},
-          isAssistantReply: role === "assistant",
-          isOwnMessage: role === "human",
-        }))),
-      ),
+      ${showAppearance} ? React.createElement(ThemeProvider, null, React.createElement(PersonalAppearanceSettings), transcript, firstLine) : transcript,
     );`;
   const html = `<!doctype html><html class="${dark ? "dark" : ""}"><head>
     <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -61,6 +85,9 @@ async function mountFixture(page: Page, dark: boolean, ownMessage?: { content: s
   const js = (body: string) => ({ contentType: "application/javascript", body });
   await page.route(`**${FIXTURE_PATH}`, (route) => route.fulfill({ contentType: "text/html", body: html }));
   await page.route(`**${FIXTURE_PATH}/main.js`, (route) => route.fulfill(js(main)));
+  await page.route("**/src/conversations/ConversationsProvider.tsx*", (route) => route.fulfill(js(
+    "export function useConversations() { throw new Error('No conversation data in this fixture'); }",
+  )));
   await page.route("**/src/conversations/ConversationMessageMetadata.tsx*", (route) => route.fulfill(js(
     "export function useConversationMessageMetadata() { return { extraAgentHandles: [], resolveConversationLocalId: id => id }; }",
   )));
@@ -122,8 +149,7 @@ async function expectAttachedPunctuation(code: Locator, expectedText: string, pu
 
 test("inline 3D and document references share the text baseline", async ({ page }) => {
   await mountFixture(page, false, {
-    content: "See `marker.glb`, `walk.md` and `a.usdz`.",
-    repeatedQuote: "",
+    ownMessage: { content: "See `marker.glb`, `walk.md` and `a.usdz`.", repeatedQuote: "" },
   });
   for (const width of [1120, 360]) {
     await page.setViewportSize({ width, height: 720 });
@@ -151,8 +177,10 @@ test("own references expand in a narrow chat and stay visible when the pane grow
   await page.setViewportSize({ width: 320, height: 640 });
   const repeatedQuote = "> From honey\n> The example still uses the old name.";
   await mountFixture(page, false, {
-    content: "Compare these.\n[[conversation:rename|Project rename]] · [[thread:release|Release checklist]] · [[thread:example|Example app]]\n" + repeatedQuote,
-    repeatedQuote,
+    ownMessage: {
+      content: "Compare these.\n[[conversation:rename|Project rename]] · [[thread:release|Release checklist]] · [[thread:example|Example app]]\n" + repeatedQuote,
+      repeatedQuote,
+    },
   });
   const quote = page.getByTestId("chat-repeated-quote-toggle");
   const reply = page.getByText("The example still uses the old name.");
@@ -208,6 +236,46 @@ test("a narrow reply keeps row labels beside the last column as the table scroll
   await page.setViewportSize({ width: 320, height: 800 });
   await page.addStyleTag({ content: "html { font-size: 24px; }" });
   await expect(label).toHaveCSS("position", "static");
+});
+
+test("chat text size changes messages and replies without resizing the controls", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 900 });
+  await mountFixture(page, false, { showAppearance: true });
+  const sizes = page.getByRole("radiogroup", { name: "Chat text size" });
+  const control = sizes.getByText("16px", { exact: true });
+  const preview = page.getByText("Your messages and replies will look like this.");
+  const checkSize = async (size: "14px" | "16px") => {
+    await expect(control).toHaveCSS("font-size", "14px");
+    await expect(preview).toHaveCSS("font-size", size);
+    // The full row moves the pinned transcript, even if its inner shell stays the same height.
+    const rowSize = (id: string) => page.getByTestId(id).evaluate(node => {
+      const { width, height } = (node.closest(".chat-bubble-row") ?? node).getBoundingClientRect();
+      return { width, height };
+    });
+    const line = await rowSize("first-reply");
+    expect(await rowSize("chat-message-sending")).toEqual(line);
+    expect(await rowSize("assistant-typing-indicator")).toEqual(line);
+    expect(await rowSize("opening-markup")).toEqual(line);
+    expect(await rowSize("first-marker")).toEqual(await rowSize("first-item"));
+    for (const role of ["human", "assistant"]) {
+      const body = page.getByTestId(`reading-${role}`);
+      const paragraph = body.locator("p").first();
+      await expect(paragraph).toHaveCSS("font-family", /^(-apple-system|BlinkMacSystemFont|system-ui),/i);
+      await expect(paragraph).toHaveCSS("font-size", size);
+      await expect(paragraph).toHaveCSS("line-height", size === "16px" ? "26px" : "22.75px");
+      await expect(body.getByRole("listitem")).toHaveCSS("font-size", size);
+      await expect(body.getByTestId("chat-message-inline-code").first()).toHaveCSS("font-family", /monospace/);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
+  };
+  await checkSize("14px");
+  await control.click();
+  await checkSize("16px");
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await page.reload();
+  await checkSize("16px");
+  await sizes.getByText("14px (default)", { exact: true }).click();
+  await checkSize("14px");
 });
 
 for (const width of [360, 1024]) {

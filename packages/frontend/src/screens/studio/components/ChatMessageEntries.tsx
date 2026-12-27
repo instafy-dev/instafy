@@ -13,15 +13,18 @@ import {
   useRef,
   useState,
 } from "react";
-import { Globe, MoreHoriz, WarningTriangle } from "iconoir-react";
+import { Archery, Globe, MoreHoriz, WarningTriangle } from "iconoir-react";
 import { AttachmentThumbnail } from "../../../components/AttachmentThumbnail";
 import { Button } from "../../../components/Button";
 import { OWN_MESSAGE_BUBBLE_CLASS } from "../../../components/messageStyles";
 import { Surface } from "../../../components/Surface";
 import { Text } from "../../../components/Text";
 import { getSkillImportMessageLabel } from "../../../conversations/conversationAutoTitle";
+import { isAutomaticGoalStep } from "../../../conversations/conversationGoals";
 import { useConversations } from "../../../conversations/ConversationsProvider";
+import { withoutSilentRuns } from "../../../conversations/groupParticipation";
 import { downloadChatAttachment, isChatAttachmentStoragePath } from "../../../lib/chatAttachments";
+import { useOptionalRuntimeState } from "../../../runtime/RuntimeStateProvider";
 import { writeClipboardText } from "../../../runtime/runtimeMenuShared";
 import { controllerClient } from "../../../sdk/instafy";
 import { useStatus } from "../../../status/useStatus";
@@ -39,6 +42,7 @@ import {
 import { AgentJobThreadPreviewLayout } from "./AgentJobThreadPreviewLayout";
 import { ChatFileChangeList } from "./ChatFileChangeList";
 import { ChoiceQuestionCard } from "./ChoiceQuestionCard";
+import { EvidenceReading } from "./EvidenceReading";
 import { useReplyChoiceQuestion } from "./choiceQuestionHost";
 import { IntegrationRequestEntry, SecretRequestEntry } from "./ChatCredentialRequestEntries";
 import { MessageContent } from "./ChatMessageContent";
@@ -483,6 +487,28 @@ export function BrowserRequestNoticeRow({ message }: { message: ChatMessage }) {
   );
 }
 
+/**
+ * A goal going on by itself: a muted one-line notice, "Continuing the goal:
+ * <objective>", with the goal bar's own mark, not a bubble of the person whose
+ * goal it is. A chat can hold a hundred of these, so a long objective is cut
+ * to the one line.
+ */
+export function GoalStepNoticeRow({ message }: { message: ChatMessage }) {
+  const line = message.content.trim();
+  return (
+    <div
+      data-chat-message-id={message.id}
+      data-testid="chat-goal-step-notice"
+      className="flex justify-center px-2 py-0.5"
+    >
+      <Text as="div" variant="caption" tone="muted" className="flex min-w-0 items-center gap-1.5">
+        <Archery className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 truncate" title={line}>{line}</span>
+      </Text>
+    </div>
+  );
+}
+
 export type UserMessageBubbleProps = {
   message: ChatMessage;
   repeatedQuote?: string;
@@ -508,6 +534,9 @@ export function UserMessageBubble({
 }: UserMessageBubbleProps) {
   if (isBrowserNoticePrompt(message)) {
     return isUnsentBrowserNoticePrompt(message) ? null : <BrowserRequestNoticeRow message={message} />;
+  }
+  if (isAutomaticGoalStep(message)) {
+    return <GoalStepNoticeRow message={message} />;
   }
   return (
     <PersonMessageBubble
@@ -674,11 +703,12 @@ function AgentJobThreadPreviewEntry({
     hideThreadSpine,
   });
   const { conversations } = useConversations();
+  const runs = useOptionalRuntimeState()?.runs;
   const savedAgents = useContext(ViewerAgentsContext);
   const { openConversationTab, requestUrlPush } = useWorkspaceTabs();
   const branchThreads = useMemo(
-    () => buildAgentThreadBranchRows({ message, conversations, savedAgents }),
-    [conversations, message, savedAgents],
+    () => buildAgentThreadBranchRows({ message, conversations: withoutSilentRuns(conversations, runs), savedAgents }),
+    [conversations, message, runs, savedAgents],
   );
   const handleOpenBranchThread = useCallback(
     (threadLocalId: string) => {
@@ -752,8 +782,8 @@ function ControllerConversationNoticeEntry({
       workspaceStarting,
       workspaceStartingSince,
     });
-  const spineTone: ThreadSpineTone = "warning";
   const label = resolveControllerConversationNoticeLabel(message);
+  const spineTone: ThreadSpineTone = label === null ? "neutral" : "warning";
   const noticeClassName = isRuntimeAlert
     ? "border-secondary-200/80 bg-secondary-50/80 text-secondary-900 shadow-sm dark:border-secondary-400/25 dark:bg-secondary-500/10 dark:text-secondary-100"
     : "border-rose-200/80 bg-rose-50/80 text-rose-900 shadow-sm dark:border-rose-400/25 dark:bg-rose-500/10 dark:text-rose-100";
@@ -792,12 +822,12 @@ function ControllerConversationNoticeEntry({
         className={`pointer-events-none absolute top-0 h-full ${CHAT_LEFT_SPINE_OFFSET_CLASS}`}
         notches={[{ maskLine: true }]}
       /> : null}
-      {!isRuntimeAlert ? <ChatRunStopNotice message={message} /> : superseded ? (
+      {!isRuntimeAlert ? <ChatRunStopNotice message={message} /> : label === null || superseded ? (
         <div
           className={`${CHAT_BUBBLE_MAX_WIDTH.notice} px-1 py-0.5 text-xs text-slate-500 dark:text-slate-400`}
-          data-runtime-alert-superseded="true"
+          data-runtime-alert-superseded={superseded || undefined}
         >
-          Earlier: {label.toLowerCase()}. A new workspace start is in progress below.
+          {label === null ? displayContent : `Earlier: ${label.toLowerCase()}. A new workspace start is in progress below.`}
         </div>
       ) : (
         <div className={`${CHAT_BUBBLE_MAX_WIDTH.notice} rounded-xl border px-3 py-2 text-sm ${noticeClassName}`}>
@@ -1210,13 +1240,15 @@ export function AssistantMessageEntry({
       >
         <div className="min-w-0">
           {choice?.before === "" ? null : (
-            <MessageContent
-              isAssistantReply={message.role === "assistant"}
-              content={choice ? choice.before : message.content}
-              metadata={metadataRecord}
-              projectId={projectId ?? null}
-              mentionableAgentHandles={mentionableAgentHandles}
-            />
+            <EvidenceReading message={renderContext === "conversation" ? message : null}>
+              <MessageContent
+                isAssistantReply={message.role === "assistant"}
+                content={choice ? choice.before : message.content}
+                metadata={metadataRecord}
+                projectId={projectId ?? null}
+                mentionableAgentHandles={mentionableAgentHandles}
+              />
+            </EvidenceReading>
           )}
           {message.files && message.files.length > 0 ? (
             <div className="mt-2">
@@ -1248,7 +1280,7 @@ export function AssistantMessageEntry({
     );
   }
 
-  return (
+  const failure = (
     <div
       data-chat-message-id={message.id}
       className="chat-message-shell group relative inline-flex max-w-full"
@@ -1302,4 +1334,5 @@ export function AssistantMessageEntry({
       </ErrorBubbleSurface>
     </div>
   );
+  return <EvidenceReading message={renderContext === "conversation" ? message : null}>{failure}</EvidenceReading>;
 }

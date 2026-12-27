@@ -13,7 +13,7 @@ export type WorkspaceArtifact =
   | { kind: "preview"; previewId: string; mapSelection?: MapSelection }
   | { kind: "model"; path: string; modelSelection: ModelSelection }
   | (Exclude<OpenArtifact, { kind: "browser" }> & ArtifactVersion);
-export type ComposerArtifact = WorkspaceArtifact | { kind: "browser" } | { kind: "none" };
+export type ComposerArtifact = WorkspaceArtifact | { kind: "browser" } | { kind: "none"; blockedReason?: string };
 type OpenArtifact =
   | { kind: "file" | "model"; path: string }
   | { kind: "preview"; previewId: string }
@@ -104,6 +104,16 @@ export function conversationArtifacts(
     if (!isArtifactPath(file.path)) continue;
     const choice = fileChoice(file.path, conversationFileLabel(file, surfaces.files), details);
     if (unavailableFiles?.has(file.path) || (details?.unavailable && details.path === file.path)) {
+      // Dropping a pick would turn “this” into an unbound edit. Keep the
+      // draft local without disclosing a missing path or suggesting a fallback.
+      if (part?.path === file.path && modelFormat(file.path) === "glb" && !surfaces.artifactVersion &&
+          surfaces.artifactId === file.id && surfaces.resourceId === file.id) {
+        const target: ComposerArtifact = {
+          kind: "none",
+          blockedReason: "The selected model is unavailable. Retry in the viewer or remove the file reference.",
+        };
+        return { choices: [], selected: undefined, target, awareness: null };
+      }
       if (surfaces.artifactPicked && surfaces.artifactVersion?.id === file.id) historicalFile = choice;
     } else {
       choices.push(choice);

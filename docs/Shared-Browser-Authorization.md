@@ -18,7 +18,10 @@ input changes an ephemeral Chromium session, not the canonical workspace.
   `browser.view`.
 - `/browser/collaboration` requires `browser.view` plus the controller-signed
   browser surface identity. View-only members may publish bounded presence and
-  cursors but cannot acquire control.
+  cursors but cannot acquire control. When a token refreshes, the current
+  connection carries presence and control until the server welcomes its
+  replacement. A disconnect clears Studio’s local control state immediately.
+  Joining a different session discards any queued cursor movement.
 - `/browser/pages/:pageId/focus`, `/browser/pages/:pageId/command`, and the
   input-only websocket require `browser.control` and the exact live driver
   lease. Ownership is rechecked immediately before every mutation.

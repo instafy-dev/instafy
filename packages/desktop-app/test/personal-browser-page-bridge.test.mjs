@@ -10,7 +10,7 @@ const packageRoot = path.resolve(__dirname, "..");
 const bridge = await import(path.join(packageRoot, "dist", "personalBrowserPageBridge.js"));
 const security = await import(path.join(packageRoot, "dist", "personalBrowserSecurity.js"));
 
-function createPageHarness() {
+function createPageHarness(crypto = webcrypto) {
   let nextX = 10;
   let focused = null;
 
@@ -200,7 +200,7 @@ function createPageHarness() {
     },
   };
   const context = vm.createContext({
-    crypto: webcrypto,
+    crypto,
     URL,
     document,
     location: { href: "https://example.test/form" },
@@ -704,7 +704,9 @@ test("a reading says which controls are open, chosen or selected, and counts tho
 });
 
 test("a text area is never named by what it holds", async () => {
-  const harness = createPageHarness();
+  // Target identities include a random hex document token. Keep it from
+  // accidentally containing "4821" while checking the entire snapshot.
+  const harness = createPageHarness({ getRandomValues: (words) => words.fill(0xabcdef01) });
   const codes = new harness.HTMLTextAreaElement({ text: "4821 7730 9912 0045" });
   const note = new harness.HTMLTextAreaElement({ text: "Draft: meet at noon", "aria-label": "Note" });
   harness.document.elements = [codes, note];

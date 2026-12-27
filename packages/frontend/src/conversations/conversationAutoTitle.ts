@@ -5,6 +5,7 @@ import {
   deriveSkillSourceLabel,
   humanizeSkillName,
   normalizeSkillName,
+  isSkillUpdate,
   parseSkillImportMessage,
 } from "./skillCommands";
 
@@ -235,14 +236,14 @@ export interface SkillImportDescription {
   label: string;
 }
 
-/** What a `/skills import` line sets up, in words a person reads. */
+/** What a `/skills import` or `/skills update` line brings in, in words a person reads. */
 export function describeSkillImport(message: string): SkillImportDescription | null {
   const parsed = parseSkillImportMessage(message);
   if (!parsed) {
     return null;
   }
   const connector = findConnectorForSkillImport(parsed.source);
-  if (connector) {
+  if (connector && (!parsed.skillName || parsed.skillName === connector.skillName)) {
     return { firstParty: true, label: connector.name };
   }
   // The source label reads past `.agents/skills` and SKILL.md to the pack or
@@ -253,42 +254,21 @@ export function describeSkillImport(message: string): SkillImportDescription | n
   return slug ? { firstParty: false, label: humanizeSkillName(slug) } : null;
 }
 
-export function getSkillImportConversationTitle(message: string): string | null {
+function skillImportTitle(message: string, context: "conversation" | "bubble"): string | null {
   const description = describeSkillImport(message);
-  if (!description) {
-    return null;
-  }
-  return description.firstParty ? `Connect ${description.label}` : `Set up ${description.label}`;
+  // In the bubble, keep the full command visible for custom sources and
+  // destinations. The source alone cannot say which folder is replaced.
+  if (!description || (context === "bubble" && !description.firstParty)) return null;
+  const verb = isSkillUpdate(message) ? "Update" : description.firstParty ? "Connect" : "Set up";
+  return `${verb} ${description.label}`;
 }
 
-const SKILL_IMPORT_SWITCHES = new Set(["--overwrite", "--start"]);
+export function getSkillImportConversationTitle(message: string): string | null {
+  return skillImportTitle(message, "conversation");
+}
 
-/**
- * What a chat bubble says for a first-party connector's `/skills import` line
- * ("Connect FreeFinance"), the words of its chip and of the chat title. Any
- * other source shows as written: a `--name` is chosen by whoever wrote the
- * line, so plain words could pass someone's pack off as a connector, and the
- * source is what a person needs to see. Only a line of the command and its own
- * flags qualifies, so nothing else a person typed is hidden.
- */
 export function getSkillImportMessageLabel(message: string): string | null {
-  const trimmed = message.trim();
-  if (trimmed.includes("\n")) {
-    return null;
-  }
-  // "/skills", "import" and the source come first; only flags may follow.
-  const tokens = trimmed.split(/\s+/);
-  for (let index = 3; index < tokens.length; index += 1) {
-    if (tokens[index] === "--name" && index + 1 < tokens.length) {
-      index += 1;
-      continue;
-    }
-    if (!SKILL_IMPORT_SWITCHES.has(tokens[index] ?? "")) {
-      return null;
-    }
-  }
-  const description = describeSkillImport(trimmed);
-  return description?.firstParty ? `Connect ${description.label}` : null;
+  return skillImportTitle(message, "bubble");
 }
 
 function stripLeadingFiller(text: string): string {

@@ -2366,12 +2366,18 @@ async fn a_granted_turn_reads_only_its_persons_words() -> anyhow::Result<()> {
                 .map(|found| found["snippet"].as_str().unwrap_or_default().to_string())
                 .collect()
         };
-        // The owner's own search reads all of it.
+        // The owner's own search reads all of it but the goal's own step, which
+        // is nobody's message.
         let (status, page) = harness
             .search(&harness.token(space.owner), "q=red%20cup")
             .await?;
         assert_eq!(status, StatusCode::OK, "{page}");
-        assert_eq!(snippets(&page).len(), 11, "{page}");
+        let found = snippets(&page);
+        assert_eq!(found.len(), 10, "{page}");
+        assert!(
+            !found.iter().any(|words| words.contains("a goal says")),
+            "{page}"
+        );
 
         let job = harness.send(space.owner, space.log, person()).await?;
         let (leased, token) = harness.lease_granted(job.id).await?;

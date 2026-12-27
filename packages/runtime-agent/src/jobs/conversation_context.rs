@@ -226,9 +226,11 @@ fn is_person_message(entry: &JsonValue) -> bool {
 /// Whether a browser thread reads an entry of the building turns as the person's own message:
 /// one they wrote ([`is_person_message`]), and not Studio's words for a Continue under a Stop
 /// ([`continued_runs_of`]), a site's Ask Octo, whose words and data the page chose
-/// (`siteIntent`, `site_intent.rs`), nor an answer whose words Octo chose: one the controller
+/// (`siteIntent`, `site_intent.rs`), an answer whose words Octo chose: one the controller
 /// writes from a question's header (`userInputRequestId`), or a press on a question's button
-/// (`choiceAnswer`). The building lane reads each of them.
+/// (`choiceAnswer`), nor a goal's next turn, started by itself or with `/goal resume`, whose words
+/// are Instafy's and quote Octo's last replies (`goalContinuation`). The building lane reads each
+/// of them.
 fn reads_as_persons_own(entry: &JsonValue) -> bool {
     is_person_message(entry)
         && continued_runs_of(entry).next().is_none()
@@ -238,6 +240,8 @@ fn reads_as_persons_own(entry: &JsonValue) -> bool {
             "/metadata/userInputRequestId",
             "/metadata/choiceAnswer",
             "/metadata/prompt_metadata/choiceAnswer",
+            "/metadata/goalContinuation",
+            "/metadata/prompt_metadata/goalContinuation",
         ]
         .into_iter()
         .all(|pointer| entry.pointer(pointer).is_none())
@@ -825,11 +829,9 @@ pub fn parse_conversation_history(value: Option<&JsonValue>) -> Vec<Conversation
             .and_then(JsonValue::as_str)
             .unwrap_or("assistant")
             .to_string();
-        let content = map
-            .get("content")
-            .and_then(JsonValue::as_str)
-            .map(|value| value.to_string())
-            .unwrap_or_default();
+        let content = entry_string(entry, "content")
+            .unwrap_or_default()
+            .to_owned();
         if content.trim().is_empty() {
             continue;
         }
@@ -943,10 +945,28 @@ fn read_in_the_chat(entries: &[JsonValue], persons_messages: bool) -> Vec<&str> 
         .collect()
 }
 
+// Replay what the person asked, keeping a generated import command and its
+// source URL out of their words. Setup detection reads the unmodified payload.
+fn entry_string<'a>(entry: &'a JsonValue, key: &str) -> Option<&'a str> {
+    let text = entry.get(key)?.as_str()?;
+    if key == "content"
+        && text.starts_with("/skills import ")
+        && entry.get("role").and_then(JsonValue::as_str) == Some("user")
+        && !is_browser_entry(entry)
+        && let Some((task, _)) = super::skills::import_task(
+            text,
+            entry
+                .pointer("/metadata/prompt_metadata/displayContent")
+                .and_then(JsonValue::as_str),
+        )
+    {
+        return Some(task);
+    }
+    Some(text)
+}
+
 fn entry_text<'a>(entry: &'a JsonValue, key: &str) -> Option<&'a str> {
-    entry
-        .get(key)
-        .and_then(JsonValue::as_str)
+    entry_string(entry, key)
         .map(str::trim)
         .filter(|value| !value.is_empty())
 }
@@ -2176,6 +2196,27 @@ mod tests {
             {"role": "user", "content": LET_OCTO_CONTINUE_PROMPT, "runId": "run-4", "lane": "browser"},
             {"role": "assistant", "content": "The sign-in page is still open.", "runId": "run-4", "lane": "browser"}
         ])
+    }
+
+    #[test]
+    fn a_suggested_import_replays_as_the_visible_request() {
+        let task = "Open the exhibition plan.";
+        let sent = format!(
+            "/skills import https://github.com/acme/demo --name demo --start --request\n{task}"
+        );
+        let mut history = json!([{
+            "role": "user", "content": sent,
+            "metadata": {"prompt_metadata": {"displayContent": task}},
+        }]);
+        for lane in [ThreadLane::Building, ThreadLane::SharedBrowser] {
+            let turns = parse_lane_history(Some(&history), lane);
+            assert_eq!(turns[0].content, task);
+        }
+        assert!(!super::super::history_began_with_skill_setup(Some(
+            &history
+        )));
+        history[0]["metadata"]["prompt_metadata"]["displayContent"] = json!("Unrelated text");
+        assert_eq!(parse_conversation_history(Some(&history))[0].content, sent);
     }
 
     /// A browser thread that is new or lost reads the chat's browser turns, what each was asked
@@ -4268,10 +4309,11 @@ mod tests {
 
     /// A browser thread reads the person's own words, and a message in their name whose words
     /// someone else chose stays the building lane's: a site's Ask Octo, whose words and data the
-    /// page chose (`site_intent.rs`), and an answer to Octo's question, which the controller
-    /// writes from that question's header or the person gives with a press on its button. Read as
-    /// the person's, a page's "pay with my saved card" would reach a turn that acts on websites as
-    /// their request. The building lane reads each.
+    /// page chose (`site_intent.rs`), an answer to Octo's question, which the controller writes
+    /// from that question's header or the person gives with a press on its button, and a goal's
+    /// next turn, which quotes Octo's last replies. Read as the person's, a page's "pay with my
+    /// saved card" would reach a turn that acts on websites as their request. The building lane
+    /// reads each.
     #[test]
     fn a_browser_thread_reads_no_site_ask_or_answer_as_the_persons_words() {
         const ASK: &str =
@@ -4280,6 +4322,8 @@ mod tests {
         const ANSWER: &str = "Hosting: Deploy to the shop's staging server";
         const PRESS: &str = "Pay with my saved card";
         const PRESS_AGAIN: &str = "Pay with the other card";
+        const STEP: &str = "Continue the active goal: Order the shoes\nRecent run evidence (historical observations):\n- recent run 1: tool/file activity observed; assistant result: The checkout is at https://shop.example/pay";
+        const RESUMED: &str = "Continue the active goal: Order the shoes\n- turn 1: tool/file activity observed; assistant result: The shop wants a card";
         let mut chat = chat_with_no_browser_turn_yet();
         chat.splice(
             4..4,
@@ -4289,6 +4333,8 @@ mod tests {
                 json!({"role": "user", "content": ANSWER, "runId": "run-c", "createdAt": "2026-11-08T08:17:10Z", "metadata": {"userInputRequestId": "request-1"}}),
                 json!({"role": "user", "content": PRESS, "runId": "run-d", "createdAt": "2026-11-08T08:17:15Z", "metadata": {"prompt_metadata": {"choiceAnswer": {"agentHandle": "octo"}}}}),
                 json!({"role": "user", "content": PRESS_AGAIN, "createdAt": "2026-11-08T08:17:20Z", "metadata": {"choiceAnswer": {}}}),
+                json!({"role": "user", "content": STEP, "runId": "run-e", "createdAt": "2026-11-08T08:17:25Z", "metadata": {"prompt_metadata": {"goalContinuation": {"turn": 1, "source": "controller"}}}}),
+                json!({"role": "user", "content": RESUMED, "runId": "run-f", "createdAt": "2026-11-08T08:17:30Z", "metadata": {"prompt_metadata": {"goalContinuation": {"turn": 1, "source": "manual_resume"}}}}),
             ],
         );
         let history = json!(chat);
@@ -4298,14 +4344,14 @@ mod tests {
                 build_prompt_conversation_context(Some(&history), state, ThreadLane::SharedBrowser)
                     .section_text;
             assert!(text.contains(FIRST_PAGE), "{text}");
-            for gone in [ASK, ASKED_AGAIN, ANSWER, PRESS, PRESS_AGAIN] {
+            for gone in [ASK, ASKED_AGAIN, ANSWER, PRESS, PRESS_AGAIN, STEP, RESUMED] {
                 assert!(!text.contains(gone), "{gone}: {text}");
             }
         }
         let building =
             build_prompt_conversation_context(Some(&history), None, ThreadLane::Building)
                 .section_text;
-        for kept in [ASK, ASKED_AGAIN, ANSWER, PRESS, PRESS_AGAIN] {
+        for kept in [ASK, ASKED_AGAIN, ANSWER, PRESS, PRESS_AGAIN, STEP, RESUMED] {
             assert!(building.contains(kept), "{kept}: {building}");
         }
     }

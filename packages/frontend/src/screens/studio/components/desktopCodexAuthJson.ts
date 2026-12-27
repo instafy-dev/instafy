@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Capacitor } from "@capacitor/core";
-import { supabase } from "../../../lib/supabaseClient";
+import { currentSession } from "../../../auth/session";
 import { controllerBaseUrl } from "../../../sdk/instafy";
 
 export type DesktopCodexCredentialConnectResult =
@@ -107,10 +107,8 @@ export async function connectDesktopCodexAuthJson(options: {
 
   let hasVisibleSession = false;
   try {
-    const result = await supabase.auth.getSession();
-    hasVisibleSession = Boolean(
-      result.data.session?.access_token && result.data.session.user?.id,
-    );
+    const session = await currentSession();
+    hasVisibleSession = Boolean(session?.accessToken && session.userId);
   } catch {
     hasVisibleSession = false;
   }

@@ -37,20 +37,20 @@ describe("skills writes as versions", () => {
   it("turns a skill on with one manifest: write the target, delete the source", async () => {
     vi.mocked(files.readAt).mockResolvedValue(readOk());
     const result = await toggleSkillAsVersion({
-      projectId: "space-a", versioning: stateless, sourcePath: ".agents/skills/x/SKILL.md.disabled",
+      projectId: "space-a", versioning: stateless, sourcePath: ".agents/skills/x/SKILL.disabled.md",
       targetPath: ".agents/skills/x/SKILL.md", enabled: true, slug: "x", title: "X",
     });
     expect(result).toEqual({ ok: true });
     expect(files.readAt).toHaveBeenCalledWith({
-      projectId: "space-a", path: ".agents/skills/x/SKILL.md.disabled", routing: "default", originId: "origin-1",
+      projectId: "space-a", path: ".agents/skills/x/SKILL.disabled.md", routing: "default", originId: "origin-1",
     });
     expect(save.changes).toHaveBeenCalledExactlyOnceWith({
       projectId: "space-a",
       originId: "origin-1",
       files: [{ path: ".agents/skills/x/SKILL.md", content: "# Skill", encoding: "utf8" }],
-      deletes: [".agents/skills/x/SKILL.md.disabled"],
+      deletes: [".agents/skills/x/SKILL.disabled.md"],
       baseRev: REV,
-      expected: { ".agents/skills/x/SKILL.md.disabled": BLOB },
+      expected: { ".agents/skills/x/SKILL.disabled.md": BLOB, ".agents/skills/x/SKILL.md": null },
       commitMessage: "Turn on skill x",
     });
     expect(files.read).not.toHaveBeenCalled();
@@ -62,13 +62,13 @@ describe("skills writes as versions", () => {
       ok: false, stage: "apply", error: { status: 409, code: "main_busy", message: "", routeUnavailable: false },
     } as never);
     const result = await toggleSkillAsVersion({
-      projectId: "space-a", versioning: desktop, sourcePath: "a/SKILL.md", targetPath: "a/SKILL.md.disabled",
+      projectId: "space-a", versioning: desktop, sourcePath: "a/SKILL.md", targetPath: "a/SKILL.disabled.md",
       enabled: false, slug: "a", title: "A",
     });
     expect(save.changes).toHaveBeenCalledExactlyOnceWith({
       projectId: "space-a", originId: "desk-1",
-      files: [{ path: "a/SKILL.md.disabled", content: "# Skill", encoding: "utf8" }],
-      deletes: ["a/SKILL.md"], commitMessage: "Turn off skill a",
+      files: [{ path: "a/SKILL.disabled.md", content: "# Skill", encoding: "utf8" }],
+      deletes: ["a/SKILL.md"], expected: { "a/SKILL.disabled.md": null }, commitMessage: "Turn off skill a",
     });
     expect(result).toEqual({ ok: false, message: "The space is busy saving other changes. Try again in a moment." });
   });
@@ -101,7 +101,7 @@ describe("skills writes as versions", () => {
   });
 
   it("keeps today's runtime-first reads in legacy mode and pins reads otherwise", async () => {
-    const legacy = skillsWorkspaceReads({ mode: "legacy", originId: "origin-1" }, false, "runtime-1");
+    const legacy = skillsWorkspaceReads({ mode: "legacy", originId: "origin-1" }, "runtime-1");
     await legacy.list("space-a", ".agents/skills");
     await legacy.readText("space-a", "a/SKILL.md");
     await legacy.rawUrl("space-a", "a/icon.png");
@@ -110,7 +110,7 @@ describe("skills writes as versions", () => {
     expect(files.getRawUrl).toHaveBeenCalledWith({ projectId: "space-a", path: "a/icon.png", runtimeId: "runtime-1" });
 
     vi.mocked(files.listAt).mockResolvedValue({ ok: true, entries: [], rev: REV, originId: "origin-1", originMode: "hosted" } as never);
-    const pinned = skillsWorkspaceReads(stateless, true, "runtime-1");
+    const pinned = skillsWorkspaceReads(stateless, "runtime-1");
     await pinned.list("space-a", ".agents/skills");
     expect(files.listAt).toHaveBeenCalledWith({
       projectId: "space-a", path: ".agents/skills", routing: "default", originId: "origin-1",

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { controllerClient } from "../../sdk/instafy";
 import type { ActivityItem, ListMyActivityResult } from "../../services/runtimeController/activity";
 import {
@@ -46,6 +46,20 @@ function mergeActivity(current: ActivityItem[], incoming: ActivityItem[]): Activ
     const right = numericCursor(b.id);
     return left === null || right === null || left === right ? 0 : left > right ? -1 : 1;
   });
+}
+
+/**
+ * A run that ends with nothing to tell (its agent declined, or a quiet
+ * automation found nothing) is no news, but Home may have shown it at work.
+ * The controller drops the started row of a run that is over, and polling only
+ * adds rows, so its `run.quiet` row takes the cached one away. It is listed
+ * nowhere itself, and only moves the cursor on.
+ */
+function withoutQuietRuns(items: ActivityItem[]): ActivityItem[] {
+  const quiet = new Set(items.flatMap((item) => (item.kind === "run.quiet" && item.run ? [item.run.id] : [])));
+  if (quiet.size === 0) return items;
+  return items.filter((item) => item.kind !== "run.quiet"
+    && !(item.kind === "run.started" && item.run && quiet.has(item.run.id)));
 }
 
 interface ActivityState {
@@ -281,5 +295,6 @@ export function useHomeActivity(viewerUserId: string | null, pageSize = 24, mark
 
   // Do not expose the previous user's rows during the render before effect cleanup.
   const current = state.viewerUserId === viewerUserId ? state : initialState(viewerUserId);
-  return { ...current, loadMoreActivity, retryActivity };
+  const activityItems = useMemo(() => withoutQuietRuns(current.activityItems), [current.activityItems]);
+  return { ...current, activityItems, loadMoreActivity, retryActivity };
 }

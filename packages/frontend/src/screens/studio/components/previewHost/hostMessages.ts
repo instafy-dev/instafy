@@ -40,6 +40,12 @@ export function isSiteMessageSource(value: unknown): value is string {
   return typeof value === "string" && value !== HOST_MESSAGE_SOURCE && /^[a-z][a-z0-9-]{0,39}$/.test(value);
 }
 
+/** A site gets a short display label. Email and identity fallbacks stay inside Studio. */
+export function siteParticipantName(name: string, userId: string) {
+  const label = name.trim();
+  return !label || label.includes(userId) || /@|https?:\/\/|data:image\//i.test(label) ? "Member" : label.slice(0, 40);
+}
+
 export type HostLayoutMessage = {
   source: typeof HOST_MESSAGE_SOURCE;
   v: typeof HOST_MESSAGE_VERSION;
@@ -121,7 +127,7 @@ export function currentStudioTheme(): "light" | "dark" {
 
 export type SiteEvent =
   /** What the site supports, e.g. "view" and "tap" for follow mode. */
-  | { type: "layout-ack"; supports: string[] }
+  | { type: "layout-ack"; supports: string[]; activities?: PreviewActivity[] }
   /**
    * Follow mode (docs/Follow-Mode.md). `view` is opaque JSON describing what is
    * visible, sent only while Studio told the site it presents; `tap` is where
@@ -152,12 +158,26 @@ export function previewDisplayTitle({ title, pageTitle }: { title: string; pageT
   return pageTitle && pageTitle !== title ? `${pageTitle} · ${title}` : title;
 }
 
-const MAX_SUPPORTS = 16;
+const MAX_SUPPORTS = 24;
 
-/** What a site says it can do (`layout-ack` `supports`): short lowercase names, at most 16. */
+export type PreviewActivity = { id: string; label: string };
+
+// Activity labels are untrusted presentation data. They cannot name an action or a recipient.
+function readActivities(value: unknown): PreviewActivity[] {
+  if (!Array.isArray(value)) return [];
+  const choices = new Map<string, PreviewActivity>();
+  for (const item of value.slice(0, 12)) {
+    if (!isRecord(item) || typeof item.id !== "string" || !/^[a-z][a-z0-9_-]{0,31}$/.test(item.id)
+      || typeof item.label !== "string" || !/^[\p{L}\p{M}][\p{L}\p{M}0-9 -]{0,21}$/u.test(item.label)) continue;
+    choices.set(item.id, { id: item.id, label: item.label });
+  }
+  return [...choices.values()];
+}
+
+/** What a site says it can do (`layout-ack` `supports`): bounded, short lowercase names. */
 function readSupports(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
-  const names = value.filter((item): item is string => typeof item === "string" && /^[a-z][a-z0-9-]{0,23}$/.test(item));
+  const names = value.slice(0, MAX_SUPPORTS * 2).filter((item): item is string => typeof item === "string" && /^[a-z][a-z0-9-]{0,23}$/.test(item));
   return [...new Set(names)].slice(0, MAX_SUPPORTS);
 }
 
@@ -171,8 +191,12 @@ export function parseSiteMessage(data: unknown): SiteEvent | null {
   if (data.v !== HOST_MESSAGE_VERSION || typeof data.type !== "string") return null;
   const payload = isRecord(data.payload) ? data.payload : {};
   switch (data.type) {
-    case "layout-ack":
-      return { type: "layout-ack", supports: readSupports(payload.supports) };
+    case "layout-ack": {
+      const supports = readSupports(payload.supports);
+      return supports.includes("shared-location")
+        ? { type: "layout-ack", supports, activities: readActivities(payload.activities) }
+        : { type: "layout-ack", supports };
+    }
     case "view":
     case "tap": {
       // The payload stays as the site sent it (opaque); followMode.ts drops anything that is not small plain JSON.

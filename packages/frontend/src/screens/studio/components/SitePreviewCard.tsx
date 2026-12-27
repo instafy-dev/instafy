@@ -17,9 +17,12 @@ import {
 } from "../../../services/runtimeController/previews";
 import { useConversationPreviewOpener } from "../../../workspace/ConversationPreviewContext";
 import { sitePreviewCardTitle, type SitePreviewRequest } from "./sitePreviewRequest";
-import { requestFollow, setFollowPresence, useFollowAccount, useFollowEntry } from "./previewHost/followStore";
-import { getFollowState } from "../../../services/runtimeController/previewFollow";
-import { PreviewWakeError, START_NEEDS_BUILDER_TEXT, wakeUntilLive } from "./sitePreviewWake";
+import { onWorkspaceReconnect } from "./workspaceReconnect";
+import { refreshFollowPresence, requestFollow, useFollowAccount, useFollowEntry } from "./previewHost/followStore";
+import { PreviewWakeError, START_FAILED_TEXT, START_NEEDS_BUILDER_TEXT, wakeUntilLive } from "./sitePreviewWake";
+import { useSitePreviewWake, type SitePreviewKey } from "./useSitePreviewWake";
+import { isAppForeground, subscribeForeground } from "../../../mobile/appForeground";
+import { PreviewSessionCardControls } from "./PreviewSessionInvitations";
 import { SitePreviewCardView, type SitePreviewCardAction, type SitePreviewCardStatus, type SitePreviewCardViewProps } from "./SitePreviewCardView";
 import { useAuthorizedImage, useNearViewport } from "./useAuthorizedImage";
 
@@ -79,18 +82,29 @@ export function sitePreviewState(input: {
 }
 
 /** A settled answer about a preview, which every card for it reads. */
-type SharedAnswer = { preview: ControllerSitePreview } | { gone: true };
+type SharedAnswer =
+  | { preview: ControllerSitePreview }
+  | { gone: true }
+  | { failure: "passing" | "final" }
+  | { wakeError: PreviewWakeError }
+  | { opening: ControllerSitePreview | null };
+type CardPosition = "earlier" | "latest" | "copy";
 type CardMember = {
   read: (answer: SharedAnswer) => void;
   setLeads: (leads: boolean) => void;
-  setLatest: (latest: boolean) => void;
+  setPosition: (position: CardPosition) => void;
   /** Whether this card would follow its site now, if it were the one to. */
   wants: boolean;
   /** When its message was posted, and which message it is (a message drawn twice is one card). */
   postedAt: number;
   messageKey: string;
 };
-type PreviewCards = { members: Set<CardMember>; unseenFollows: number };
+type PreviewCards = {
+  members: Set<CardMember>;
+  unseenFollows: number;
+  /** A health check belongs to all cards asking in the same project. Never cache an answer. */
+  check?: AbortController;
+};
 
 /**
  * The cards on the page for each preview. Octo may post several for one site
@@ -101,64 +115,60 @@ type PreviewCards = { members: Set<CardMember>; unseenFollows: number };
  * while the pane is not on screen are counted once per preview, so N cards
  * never ask N times.
  */
-const cardsByPreview = new Map<string, PreviewCards>();
+const cardsByPreview = new Map<SitePreviewKey, PreviewCards>();
 
-function latestKey(cards: PreviewCards): string | null {
+function electFollower(cards: PreviewCards) {
   let latest: CardMember | null = null;
   for (const member of cards.members) {
     if (!latest || member.postedAt > latest.postedAt || (member.postedAt === latest.postedAt && member.messageKey > latest.messageKey)) {
       latest = member;
     }
   }
-  return latest?.messageKey ?? null;
-}
-
-function electFollower(cards: PreviewCards) {
-  const key = latestKey(cards);
-  for (const member of cards.members) member.setLatest(member.messageKey === key);
-  const follower = [...cards.members].reverse().find((member) => member.wants && member.messageKey === key)
-    ?? [...cards.members].reverse().find((member) => member.wants)
-    ?? null;
+  // The same message can be open in chat and in a run thread. Both draw in
+  // full, but only one needs to fetch the presenter for the shared store.
+  let follower: CardMember | null = null;
+  for (const member of cards.members) {
+    const current = member.messageKey === latest?.messageKey;
+    member.setPosition(member === latest ? "latest" : current ? "copy" : "earlier");
+    if (member.wants && (current || follower?.messageKey !== latest?.messageKey)) follower = member;
+  }
   for (const member of cards.members) member.setLeads(member === follower);
 }
 
-function joinPreviewCards(previewId: string, member: CardMember): () => void {
-  const cards = cardsByPreview.get(previewId) ?? { members: new Set<CardMember>(), unseenFollows: 0 };
-  cardsByPreview.set(previewId, cards);
+function joinPreviewCards(key: SitePreviewKey, member: CardMember): () => void {
+  const cards: PreviewCards = cardsByPreview.get(key) ?? { members: new Set(), unseenFollows: 0 };
+  cardsByPreview.set(key, cards);
   cards.members.add(member);
   electFollower(cards);
   return () => {
     cards.members.delete(member);
     if (cards.members.size) electFollower(cards);
-    else cardsByPreview.delete(previewId);
+    else {
+      cards.check?.abort();
+      cardsByPreview.delete(key);
+    }
   };
 }
 
-function setWantsToFollow(previewId: string, member: CardMember, wants: boolean) {
+function setWantsToFollow(key: SitePreviewKey, member: CardMember, wants: boolean) {
   member.wants = wants;
-  const cards = cardsByPreview.get(previewId);
+  const cards = cardsByPreview.get(key);
   if (cards?.members.has(member)) electFollower(cards);
 }
 
-function shareAnswer(previewId: string, from: CardMember, answer: SharedAnswer) {
-  for (const member of cardsByPreview.get(previewId)?.members ?? []) {
-    if (member !== from) member.read(answer);
-  }
-}
-
-/**
- * A record the preview's pane just read, for every card of that preview: the
- * pane checks its site every 15 s while it is on screen, so a card beside it
- * reads those answers instead of asking the controller the same thing.
- */
-export function shareSitePreviewRecord(previewId: string, preview: ControllerSitePreview) {
-  for (const member of cardsByPreview.get(previewId)?.members ?? []) member.read({ preview });
+/** A newer answer from the pane or wake supersedes a pending card check. */
+export function shareSitePreviewRecord(key: SitePreviewKey, answer: SharedAnswer) {
+  const cards = cardsByPreview.get(key);
+  if (!cards) return;
+  cards.check?.abort();
+  cards.check = undefined;
+  for (const member of cards.members) member.read(answer);
 }
 
 /** The cards that started a site and wait for its page to show in the pane, per preview. */
-const pageWaiters = new Map<string, Set<() => void>>();
+const pageWaiters = new Map<SitePreviewKey, Set<() => void>>();
 /** How many panes hold each preview's loaded page now. */
-const pagesShown = new Map<string, number>();
+const pagesShown = new Map<SitePreviewKey, number>();
 
 /**
  * The pane showed the site's page (its frame loaded), or closed before it
@@ -166,8 +176,8 @@ const pagesShown = new Map<string, number>();
  * site that answers its first check can take many seconds more to show its
  * page, and no page shows in a pane that closed.
  */
-export function shareSitePreviewPageShown(previewId: string) {
-  for (const shown of [...(pageWaiters.get(previewId) ?? [])]) shown();
+export function shareSitePreviewPageShown(key: SitePreviewKey) {
+  for (const shown of [...(pageWaiters.get(key) ?? [])]) shown();
 }
 
 /**
@@ -175,42 +185,44 @@ export function shareSitePreviewPageShown(previewId: string) {
  * that starts waiting meanwhile has nothing to wait for (the pane showed the
  * page before the card started the site, and keeps it).
  */
-export function holdSitePreviewPage(previewId: string): () => void {
-  pagesShown.set(previewId, (pagesShown.get(previewId) ?? 0) + 1);
-  shareSitePreviewPageShown(previewId);
+export function holdSitePreviewPage(key: SitePreviewKey): () => void {
+  pagesShown.set(key, (pagesShown.get(key) ?? 0) + 1);
+  shareSitePreviewPageShown(key);
   return () => {
-    const left = (pagesShown.get(previewId) ?? 1) - 1;
-    if (left > 0) pagesShown.set(previewId, left);
-    else pagesShown.delete(previewId);
+    const left = (pagesShown.get(key) ?? 1) - 1;
+    if (left > 0) pagesShown.set(key, left);
+    else pagesShown.delete(key);
   };
 }
 
 /** Calls `shown` when a pane shows this preview's page, at once when one does already. Returns the unregister. */
-export function waitForSitePreviewPage(previewId: string, shown: () => void): () => void {
-  if (pagesShown.has(previewId)) {
+export function waitForSitePreviewPage(key: SitePreviewKey, shown: () => void): () => void {
+  if (pagesShown.has(key)) {
     shown();
     return () => undefined;
   }
-  const waiters = pageWaiters.get(previewId) ?? new Set<() => void>();
-  pageWaiters.set(previewId, waiters);
+  const waiters = pageWaiters.get(key) ?? new Set<() => void>();
+  pageWaiters.set(key, waiters);
   waiters.add(shown);
   return () => {
     waiters.delete(shown);
-    if (!waiters.size) pageWaiters.delete(previewId);
+    if (!waiters.size) pageWaiters.delete(key);
   };
 }
 
 /** The pane on screen for each preview, as its own "check the site now". */
-const paneChecks = new Map<string, () => void>();
+type PaneStart = { wake: () => void; failed: (error: PreviewWakeError) => void };
+const paneChecks = new Map<SitePreviewKey, { check: () => void; start?: PaneStart }>();
 
 /**
  * While a preview's pane is on screen, its cards ask the pane to check the site instead of asking themselves, so the
  * pane and the cards read the same answer. Returns the unregister.
  */
-export function registerSitePreviewPaneCheck(previewId: string, check: () => void): () => void {
-  paneChecks.set(previewId, check);
+export function registerSitePreviewPaneCheck(key: SitePreviewKey, check: () => void, start?: PaneStart): () => void {
+  const pane = { check, start };
+  paneChecks.set(key, pane);
   return () => {
-    if (paneChecks.get(previewId) === check) paneChecks.delete(previewId);
+    if (paneChecks.get(key) === pane) paneChecks.delete(key);
   };
 }
 
@@ -230,17 +242,16 @@ function checkFailure(error: unknown): "gone" | "final" | "passing" {
 
 /** Runs `run` now if the page is visible, or once it next becomes visible. Returns a cancel. */
 function whenVisible(run: () => void): () => void {
-  if (typeof document === "undefined" || document.visibilityState !== "hidden") {
+  if (isAppForeground()) {
     run();
     return () => {};
   }
-  const onChange = () => {
-    if (document.visibilityState === "hidden") return;
-    document.removeEventListener("visibilitychange", onChange);
+  const cancel = subscribeForeground(() => {
+    if (!isAppForeground()) return;
+    cancel();
     run();
-  };
-  document.addEventListener("visibilitychange", onChange);
-  return () => document.removeEventListener("visibilitychange", onChange);
+  });
+  return cancel;
 }
 
 /**
@@ -323,6 +334,7 @@ export function SitePreviewCard({
   messageKey?: string;
 }) {
   const opener = useConversationPreviewOpener();
+  const { key: previewKey, waking, begin, finish } = useSitePreviewWake(projectId, preview.previewId);
   const [server, setServer] = useState<ControllerSitePreview | null>(null);
   const [gone, setGone] = useState(false);
   // Failed checks in a row, and whether the controller said it will not answer.
@@ -332,83 +344,110 @@ export function SitePreviewCard({
   // per preview, in cardsByPreview) ran out.
   const [followsSpent, setFollowsSpent] = useState(false);
   const signals = useStoreSignals(preview.previewId, server?.runtimeId ?? null);
-  const request = useRef<AbortController | null>(null);
   // Whether this is the card that follows its preview for every card of it.
   const [leads, setLeads] = useState(false);
   // Whether this is the latest card posted for its preview on the page (drawn in full).
-  const [latest, setLatest] = useState(true);
+  const [position, setPosition] = useState<CardPosition>("latest");
+  const latest = position !== "earlier";
+  // Keep Starting until the pane shows the page or the bounded wait ends.
+  const [awaitingPage, setAwaitingPage] = useState(false);
+  const [wakeError, setWakeError] = useState<string | null>(null);
   const member = useMemo<CardMember>(() => ({
     read: (answer) => {
+      if ("failure" in answer) {
+        const final = answer.failure === "final";
+        setCannotCheck(final);
+        setFailures(count => final ? 0 : count + 1);
+        return;
+      }
+      if ("opening" in answer) {
+        setWakeError(null);
+        setAwaitingPage(true);
+        if (!answer.opening) return;
+        answer = { preview: answer.opening };
+      }
+      if ("wakeError" in answer) {
+        if (answer.wakeError.gone) setGone(true);
+        setWakeError(answer.wakeError.message);
+        return;
+      }
+      setFailures(0);
+      setCannotCheck(false);
       if ("gone" in answer) {
         setGone(true);
         return;
       }
+      if (answer.preview.canStart === true) {
+        setWakeError(current => current === START_NEEDS_BUILDER_TEXT ? null : current);
+      }
       setServer(answer.preview);
       setGone(false);
-      setFailures(0);
-      setCannotCheck(false);
     },
     setLeads,
-    setLatest,
+    setPosition,
     wants: false,
     postedAt: Number.isFinite(postedAt) ? postedAt : 0,
     messageKey,
     // A card's message keeps its time and id.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), []);
-  useEffect(() => joinPreviewCards(preview.previewId, member), [member, preview.previewId]);
+  useEffect(() => joinPreviewCards(previewKey, member), [member, previewKey]);
 
-  // `fresh`: a new probe of the site, not the controller's answer of a few seconds ago.
-  const refresh = useCallback(async (fresh = false) => {
-    if (!projectId) return;
-    request.current?.abort();
+  // Cards mounting together share a request, including its failures. A later
+  // press or event supersedes it, and an ended turn needs a fresh probe.
+  const refresh = useCallback(async (reason?: "mount" | "fresh") => {
+    const cards = cardsByPreview.get(previewKey);
+    if (!projectId || !cards?.members.has(member)) return;
+    if (cards.check && reason === "mount") return;
+    cards.check?.abort();
     const controller = new AbortController();
-    request.current = controller;
+    cards.check = controller;
+    let answer: SharedAnswer;
     try {
-      const next = fresh
+      const next = reason === "fresh"
         ? await getSitePreview(projectId, preview.previewId, controller.signal, { fresh: true })
         : await getSitePreview(projectId, preview.previewId, controller.signal);
-      if (controller.signal.aborted) return;
-      member.read({ preview: next });
-      shareAnswer(preview.previewId, member, { preview: next });
+      answer = { preview: next };
     } catch (error) {
-      if (controller.signal.aborted) return;
       const failure = checkFailure(error);
-      if (failure === "gone") {
-        member.read({ gone: true });
-        shareAnswer(preview.previewId, member, { gone: true });
-      } else if (failure === "final") setCannotCheck(true);
-      else setFailures((count) => count + 1);
+      answer = failure === "gone" ? { gone: true } : { failure };
     }
-  }, [member, preview.previewId, projectId]);
+    if (controller.signal.aborted) return;
+    cards.check = undefined;
+    for (const card of cards.members) card.read(answer);
+  }, [member, preview.previewId, previewKey, projectId]);
 
   // Something new happened (a press, a tunnel or runtime event, a turn that
   // ended): every automatic check the card gave up on may answer now, so ask again.
-  const renew = useCallback((fresh = false) => {
+  const renew = useCallback((reason?: "mount" | "fresh") => {
     setFailures(0);
     setCannotCheck(false);
-    const cards = cardsByPreview.get(preview.previewId);
+    const cards = cardsByPreview.get(previewKey);
     if (cards) cards.unseenFollows = 0;
     setFollowsSpent(false);
-    void refresh(fresh);
-  }, [preview.previewId, refresh]);
+    void refresh(reason);
+  }, [previewKey, refresh]);
 
   // Wake (a model-free restart): `instafy preview open` recorded how to start
   // this site, so Open on a stopped one starts it again without an Octo turn,
   // then opens it. Nothing here knows what the site is.
-  const [waking, setWaking] = useState(false);
-  // The site answered and its pane opened: the card keeps "Starting…" until
-  // the pane shows the page, or for at most SITE_PREVIEW_PAGE_WAIT_MS.
-  const [awaitingPage, setAwaitingPage] = useState(false);
-  const [wakeError, setWakeError] = useState<string | null>(null);
-  const wakeRequest = useRef<AbortController | null>(null);
-  useEffect(() => () => wakeRequest.current?.abort(), []);
+  // Choosing another tab while the start is in flight takes precedence
+  // over the original request to select this site when it answers.
+  const selectAfterWake = useRef(false);
+  useEffect(() => { selectAfterWake.current = false; }, [opener?.visiblePreviewId]);
   const wake = useCallback(async (then: () => void) => {
-    if (!projectId || wakeRequest.current) return;
-    const controller = new AbortController();
-    wakeRequest.current = controller;
-    setWaking(true);
+    if (!projectId) return;
+    // The pane is already selected. Let it own the start so closing it
+    // cancels the follow-up instead of selecting the same tab again later.
+    const start = paneChecks.get(previewKey)?.start;
+    if (start) {
+      start.wake();
+      return;
+    }
+    const controller = begin();
+    if (!controller) return;
     setWakeError(null);
+    selectAfterWake.current = true;
     try {
       const live = await wakeUntilLive({
         signal: controller.signal,
@@ -417,42 +456,48 @@ export function SitePreviewCard({
         onPreview: (next) => { if (!controller.signal.aborted) member.read({ preview: next }); },
       });
       if (controller.signal.aborted) return;
-      if (live) {
-        member.read({ preview: live });
-        shareAnswer(preview.previewId, member, { preview: live });
-      } else renew();
-      // A pane already showing the stopped site opens it again now, not at its next check.
-      paneChecks.get(preview.previewId)?.();
-      setAwaitingPage(true);
-      then();
+      const pane = paneChecks.get(previewKey);
+      if (!pane && !selectAfterWake.current) {
+        if (live) shareSitePreviewRecord(previewKey, { preview: live });
+        else renew();
+        return;
+      }
+      shareSitePreviewRecord(previewKey, { opening: live });
+      // A pane opened during the start skipped its initial health check.
+      // Let it check now, after releasing the in-flight request.
+      if (pane) {
+        finish(controller);
+        pane.check();
+      } else {
+        if (!live) renew();
+        then();
+      }
     } catch (cause) {
       if (controller.signal.aborted) return;
-      if (cause instanceof PreviewWakeError && cause.gone) member.read({ gone: true });
-      setWakeError(cause instanceof PreviewWakeError ? cause.message : "Couldn't start it.");
+      const error = cause instanceof PreviewWakeError ? cause : new PreviewWakeError("Couldn't start it.");
+      shareSitePreviewRecord(previewKey, { wakeError: error });
+      paneChecks.get(previewKey)?.start?.failed(error);
     } finally {
-      if (wakeRequest.current === controller) {
-        wakeRequest.current = null;
-        setWaking(false);
-      }
+      finish(controller);
     }
-  }, [member, preview.previewId, projectId, renew]);
+  }, [begin, finish, member, preview.previewId, previewKey, projectId, renew]);
 
   // Until the pane it opened shows the page (or the wait runs out).
   useEffect(() => {
     if (!awaitingPage) return;
     const done = () => setAwaitingPage(false);
-    const stopWaiting = waitForSitePreviewPage(preview.previewId, done);
+    const stopWaiting = waitForSitePreviewPage(previewKey, done);
     const timer = window.setTimeout(done, SITE_PREVIEW_PAGE_WAIT_MS);
     return () => {
       stopWaiting();
       window.clearTimeout(timer);
     };
-  }, [awaitingPage, preview.previewId]);
+  }, [awaitingPage, previewKey]);
 
   // A failed check is no answer: ask again a few times, more slowly each
   // time and only while the page is visible, then stop.
   useEffect(() => {
-    if (!failures || failures > RETRY_DELAYS_MS.length) return;
+    if (position !== "latest" || !failures || failures > RETRY_DELAYS_MS.length) return;
     let cancelVisible = () => {};
     const timer = window.setTimeout(() => {
       cancelVisible = whenVisible(() => void refresh());
@@ -461,12 +506,9 @@ export function SitePreviewCard({
       window.clearTimeout(timer);
       cancelVisible();
     };
-  }, [failures, refresh]);
+  }, [failures, position, refresh]);
 
-  useEffect(() => {
-    renew();
-    return () => request.current?.abort();
-  }, [renew]);
+  useEffect(() => { renew("mount"); }, [renew]);
 
   // A tunnel or runtime event for this preview (its grant was revoked, its
   // runtime came back) asks again at once. What the store already showed when
@@ -478,8 +520,8 @@ export function SitePreviewCard({
     seenSignals.current = { grantStatus: signals.grantStatus, runtimeStatus: signals.runtimeStatus };
     const grantNews = signals.grantStatus !== seen.grantStatus && signals.grantStatus !== serverStatus;
     const runtimeNews = seen.runtimeStatus !== null && signals.runtimeStatus !== seen.runtimeStatus;
-    if (grantNews || runtimeNews) renew();
-  }, [renew, serverStatus, signals.grantStatus, signals.runtimeStatus]);
+    if (position === "latest" && (grantNews || runtimeNews)) renew();
+  }, [position, renew, serverStatus, signals.grantStatus, signals.runtimeStatus]);
 
   const unavailable = cannotCheck || failures > 0;
   // A preview is keyed by its machine and port, so a later site on the same
@@ -501,10 +543,12 @@ export function SitePreviewCard({
   // Starting its stopped machine takes someone who may change the space: others see why before they press Open.
   const startBlocked = wakeable && down && server?.canStart === false;
   // Someone else (another member, another tab) is waking it: follow along.
-  const wakingElsewhere = !waking && !replaced && server?.wake?.state === "waking";
+  const wakingElsewhere = !waking && !wakeError && !replaced && server?.wake?.state === "waking";
   const starting = waking || wakingElsewhere || awaitingPage;
   // The site came back some other way (Octo restarted it, someone else woke it): the failure is old news.
-  useEffect(() => { if (state === "live" && wakeError && !waking) setWakeError(null); }, [state, wakeError, waking]);
+  useEffect(() => {
+    if (state === "live" && wakeError && !waking && server?.wake?.state !== "waking") setWakeError(null);
+  }, [state, wakeError, waking, server]);
 
   // While its pane is on screen, the card reads the pane's own checks of the
   // site (shareSitePreviewRecord), so it never reads Live beside a site that
@@ -514,16 +558,18 @@ export function SitePreviewCard({
   // preview asks; the others read its answers. Nothing follows while a failed
   // check is being retried or after the controller said it will not answer.
   const settled = state === "live" || state === "stopped";
-  const wantsToFollow = !failures && !cannotCheck && !gone &&
+  // A confirmed start failure can still recover on a later health check.
+  // A refused request must not restart polling from an older waking record.
+  const wantsToFollow = !waking && (!wakeError || wakeError === START_FAILED_TEXT) && !failures && !cannotCheck && !gone &&
     (wakingElsewhere || (!showing && !settled && !followsSpent));
-  useEffect(() => setWantsToFollow(preview.previewId, member, wantsToFollow), [member, preview.previewId, wantsToFollow]);
+  useEffect(() => setWantsToFollow(previewKey, member, wantsToFollow), [member, previewKey, wantsToFollow]);
   const following = leads && wantsToFollow;
   useEffect(() => {
     if (!following) return;
     const timer = window.setInterval(() => {
-      if (document.visibilityState === "hidden") return;
+      if (!isAppForeground()) return;
       if (!showing) {
-        const cards = cardsByPreview.get(preview.previewId);
+        const cards = cardsByPreview.get(previewKey);
         if (!cards || cards.unseenFollows >= MAX_UNSEEN_FOLLOWS) {
           window.clearInterval(timer);
           setFollowsSpent(true);
@@ -534,40 +580,45 @@ export function SitePreviewCard({
       void refresh();
     }, wakingElsewhere ? SITE_PREVIEW_WAKE_FOLLOW_MS : SITE_PREVIEW_FOLLOW_MS);
     return () => window.clearInterval(timer);
-  }, [following, preview.previewId, refresh, showing, wakingElsewhere]);
+  }, [following, previewKey, refresh, showing, wakingElsewhere]);
 
-  // A turn ended: Octo may have stopped, restarted or replaced the site in it,
-  // and a stopped server sends no event. The latest card for the preview asks
-  // for a new probe at once (the pane does, when it is on screen), and every
-  // card reads the answer, so none still looks live after "stop the preview".
+  // The pane supersedes its own outstanding probe. A competing card check
+  // could otherwise lose a newer thumbnail or a stopped site to that probe.
+  const recheck = useCallback((reason?: "fresh") => {
+    const pane = paneChecks.get(previewKey);
+    if (pane) pane.check();
+    else renew(reason);
+  }, [previewKey, renew]);
+
+  // A stopped server sends no event. Probe when the turn ends.
   useTurnEnded(signals.runs, () => {
-    if (!latest) return;
-    const paneCheck = showing ? paneChecks.get(preview.previewId) : undefined;
-    if (paneCheck) paneCheck();
-    else renew(true);
+    if (position === "latest") recheck("fresh");
   });
 
-  // Follow mode: who presents this site now (events keep it current; one look when the card first reads Live).
-  const followEntry = useFollowEntry(preview.previewId);
+  // The controller stream has no replay. Only one live card checks who
+  // presents, on first display and when it may have missed a change.
+  const follow = useFollowEntry(preview.previewId);
   const selfId = useFollowAccount();
-  const askedFollow = useRef(false);
   useEffect(() => {
-    if (!projectId || state !== "live" || askedFollow.current) return;
-    askedFollow.current = true;
-    const controller = new AbortController();
-    void getFollowState(projectId, preview.previewId, controller.signal)
-      .then((snapshot) => { if (!controller.signal.aborted) setFollowPresence(preview.previewId, snapshot.presence); })
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [preview.previewId, projectId, state]);
+    if (!projectId || state !== "live" || position !== "latest") return;
+    let pending: AbortController | undefined;
+    const refreshPresence = () => {
+      pending?.abort();
+      pending = new AbortController();
+      void refreshFollowPresence(projectId, preview.previewId, pending.signal).catch(() => undefined);
+    };
+    refreshPresence();
+    const unsubscribe = onWorkspaceReconnect(projectId, refreshPresence);
+    return () => { unsubscribe(); pending?.abort(); };
+  }, [position, preview.previewId, projectId, selfId, state]);
   // A stopped site has nothing to follow.
-  const followPresence = down ? null : followEntry.presence;
+  const followPresence = state === "live" ? follow.presence : null;
   // My own presentation from another screen: never "Follow" myself.
   const mine = Boolean(selfId && followPresence?.presenter.id === selfId);
-  const followable = Boolean(followPresence) && !mine && followEntry.role !== "presenting" && followEntry.role !== "following";
+  const followable = Boolean(followPresence) && !mine && follow.role !== "presenting" && follow.role !== "following";
   const watching = followPresence?.followers ? ` · ${followPresence.followers} watching` : "";
   const followLine = !followPresence ? null
-    : followEntry.role === "presenting" ? `You're presenting${watching}`
+    : follow.role === "presenting" ? `You're presenting${watching}`
       : mine ? `You're presenting on another screen${watching}`
         : `${followPresence.presenter.name} ${followPresence.state === "away" ? "is away" : "is presenting"}${watching}`;
 
@@ -599,14 +650,14 @@ export function SitePreviewCard({
   // card for the preview reads the answer.
   const thumbnailVersion = server?.thumbnail?.version ?? null;
   useEffect(() => {
-    if (!latest || typeof window === "undefined") return;
+    if (position !== "latest" || typeof window === "undefined") return;
     const onPicture = (event: Event) => {
       const detail = (event as CustomEvent<SitePreviewThumbnailEventDetail | null>).detail;
-      if (detail?.previewId === preview.previewId && detail.version !== thumbnailVersion) renew();
+      if (detail?.previewId === preview.previewId && detail.version !== thumbnailVersion) recheck();
     };
     window.addEventListener(SITE_PREVIEW_THUMBNAIL_EVENT, onPicture);
     return () => window.removeEventListener(SITE_PREVIEW_THUMBNAIL_EVENT, onPicture);
-  }, [latest, preview.previewId, renew, thumbnailVersion]);
+  }, [position, preview.previewId, recheck, thumbnailVersion]);
 
   // What the record says about the site (picture, facts) belongs to this card only while the record is still this
   // site's: a preview that is gone has none, and a later site on the same port must not lend this card its picture.
@@ -614,7 +665,7 @@ export function SitePreviewCard({
   // The picture, with this person's own session, once the card is near the screen. Never a signed URL or a frame.
   const thumbnail = record?.thumbnail ?? null;
   const [pictureRef, near] = useNearViewport();
-  const pictureKey = `preview-picture:${preview.previewId}:${thumbnail?.version ?? "none"}`;
+  const pictureKey = `preview-picture:${previewKey}:${thumbnail?.version ?? "none"}`;
   const { state: picture } = useAuthorizedImage(
     pictureKey,
     () => projectId && thumbnail
@@ -694,6 +745,9 @@ export function SitePreviewCard({
       busy={starting}
       onOpen={open}
       followLine={followLine}
+      sessionControls={state === "live" && !showing && !followPresence && pressable && projectId && record
+        ? <PreviewSessionCardControls projectId={projectId} preview={record} />
+        : null}
       actions={actions}
       pictureRef={pictureRef}
     />

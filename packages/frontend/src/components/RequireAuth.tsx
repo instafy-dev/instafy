@@ -4,12 +4,12 @@ import { Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "../providers/AuthProvider";
 import { EntryLoadingScreen } from "./EntryLoadingScreen";
 
-export function RequireAuth({ children }: { children: ReactNode }) {
+export function RequireAuth({ children, pending }: { children: ReactNode; pending?: ReactNode }) {
   const { user, loading } = useAuth();
   const location = useLocation();
 
   if (loading) {
-    return <EntryLoadingScreen />;
+    return pending ?? <EntryLoadingScreen />;
   }
 
   if (!user) {

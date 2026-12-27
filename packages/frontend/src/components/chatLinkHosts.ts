@@ -1,6 +1,4 @@
-import type { ComponentType } from "react";
-import { Discord, Github } from "iconoir-react";
-import { FreeFinanceMark, NotionMark, SlackMark } from "../screens/studio/components/connectorMarks";
+import { PRODUCT_CONNECTORS, type ProductConnector } from "../screens/studio/components/connectors";
 
 /**
  * The static, first-party list of hosts a chat link may wear a mark for.
@@ -11,7 +9,7 @@ import { FreeFinanceMark, NotionMark, SlackMark } from "../screens/studio/compon
  * it liked and the person would have nothing to read but the word Notion.
  *
  * So a link is drawn one of two ways. A host on this list is a host a reviewer
- * approved in this file, and it carries its own mark: the person sees the
+ * approved in connectors.ts, and it carries its own mark: the person sees the
  * product, not a string. Every other host is written out beside the label, so
  * the label can never be the only thing they have to go on.
  *
@@ -25,17 +23,12 @@ export type KnownLinkHost = {
   host: string;
   /** What the person knows it as. */
   name: string;
-  mark: ComponentType<{ className?: string; "aria-hidden"?: boolean }>;
+  mark: ProductConnector["mark"];
 };
 
-export const KNOWN_LINK_HOSTS: readonly KnownLinkHost[] = [
-  { host: "notion.so", name: "Notion", mark: NotionMark },
-  { host: "notion.com", name: "Notion", mark: NotionMark },
-  { host: "github.com", name: "GitHub", mark: Github },
-  { host: "slack.com", name: "Slack", mark: SlackMark },
-  { host: "discord.com", name: "Discord", mark: Discord },
-  { host: "freefinance.at", name: "FreeFinance", mark: FreeFinanceMark },
-];
+export const KNOWN_LINK_HOSTS: readonly KnownLinkHost[] = PRODUCT_CONNECTORS.flatMap(
+  ({ linkHosts = [], name, mark }) => linkHosts.map((host) => ({ host, name, mark })),
+);
 
 /** The host of a link, lowercased and stripped of a leading www, or null. */
 export function readLinkHost(url: string): string | null {

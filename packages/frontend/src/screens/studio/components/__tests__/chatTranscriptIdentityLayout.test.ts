@@ -54,6 +54,34 @@ describe("resolveChatTranscriptIdentityLayout", () => {
     expect(resolveChatTranscriptIdentityLayout({ ...pending, layoutOctoId: OTHER_OCTO_ID })).toBe("participants");
   });
 
+  it("waits only for a saved Octo id that could still resolve the layout", () => {
+    const pending = input({
+      rosterUnresolved: true,
+      rosterAgents: [{ ...railOcto, agentId: null }],
+      messages: [prompt, message({ metadata: { agent: ownOctoStamp } })],
+    });
+    expect(resolveChatTranscriptIdentityLayout(pending)).toBe("unresolved");
+    expect(resolveChatTranscriptIdentityLayout({ ...pending, layoutOctoId: OWN_OCTO_ID })).toBe("solo");
+    expect(resolveChatTranscriptIdentityLayout({ ...pending, layoutOctoId: OTHER_OCTO_ID })).toBe("participants");
+    expect(resolveChatTranscriptIdentityLayout({ ...pending, messages: [prompt] })).toBe("solo");
+    expect(resolveChatTranscriptIdentityLayout({ ...pending, messages: [prompt], runMetadata: [{ agent: ownOctoStamp }] })).toBe("unresolved");
+    expect(resolveChatTranscriptIdentityLayout({ ...pending, humanPeerContext: { resolved: true, hasHumanPeer: true } })).toBe("participants");
+    expect(resolveChatTranscriptIdentityLayout({
+      ...pending, runMetadata: [{ agent: { ...ownOctoStamp, id: OTHER_OCTO_ID } }],
+    })).toBe("participants");
+  });
+
+  it("waits for people only when the loaded speakers could still be solo", () => {
+    const pending = input({ humanPeerContext: { resolved: false, hasHumanPeer: false } });
+    expect(resolveChatTranscriptIdentityLayout(pending)).toBe("unresolved");
+    for (const other of [
+      message({ role: "user", authorId: "teammate" }),
+      message({ metadata: { agent: { ...ownOctoStamp, id: OTHER_OCTO_ID } } }),
+    ]) {
+      expect(resolveChatTranscriptIdentityLayout({ ...pending, messages: [prompt, other] })).toBe("participants");
+    }
+  });
+
   it("uses solo layout when every reply and run carries the id of the rail's Octo", () => {
     const replies = [
       prompt,
@@ -138,7 +166,6 @@ describe("resolveChatTranscriptIdentityLayout", () => {
   it.each([
     { currentUserId: null },
     { humanPeerContext: null },
-    { humanPeerContext: { resolved: false, hasHumanPeer: false } },
     { humanPeerContext: { resolved: true, hasHumanPeer: true } },
     { historyLoaded: false },
     { rosterAgents: [] },
@@ -171,6 +198,15 @@ describe("resolveChatTranscriptIdentityLayout", () => {
   it("does not treat a browser hand-back notice as an unknown human message", () => {
     expect(resolveChatTranscriptIdentityLayout(input({ messages: [
       message({ role: "user", authorId: null, metadata: { browserHandBack: { browserJobId: "browser-job" } } }),
+      message(),
+    ] }))).toBe("solo");
+  });
+
+  it("does not treat a goal's next step as another person's message", () => {
+    expect(resolveChatTranscriptIdentityLayout(input({ messages: [
+      message({ role: "user", authorId: "teammate", metadata: { prompt_metadata: {
+        goalContinuation: { goalId: "goal-1", turn: 1, source: "controller" },
+      } } }),
       message(),
     ] }))).toBe("solo");
   });

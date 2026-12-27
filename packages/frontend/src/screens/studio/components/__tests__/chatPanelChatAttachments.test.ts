@@ -57,6 +57,12 @@ describe("ChatPanel chat attachments", () => {
     expect(chatPanel).not.toContain("clearImageAttachments");
   });
 
+  it("places the allowance notice by the composer only when the transcript gate is hidden", () => {
+    const composer = jsxProps(chatPanel, "ChatComposerSurface");
+    expect(composer).toMatch(/!chatVisible && credentialGateState && isManagedAiAllowanceUsedUp[^}]+composer-allowance-notice/);
+    expect(composer).toContain("No Instafy AI prompts left. {describeManagedAiNextAvailable(");
+  });
+
   it("sends a merge through the attachment-aware helper with the space's answer and the files it builds", () => {
     // Resolve the current draft at submission time, even when it needs attachments.
     expect(chatPanel).toContain("const merge = conflictForMerge(notice, current.activeProjectId, filesVersioningOriginId, file);");
@@ -108,12 +114,16 @@ describe("ChatPanel chat attachments", () => {
     expect(body).toMatch(/setRestoredMessageStash\(current => current === restoredStash \? null : current\);\s*try \{\s*await removeServerMessageStash\(restoredStash\.id\);/);
   });
 
-  it("gives a failed send's restored draft its reply context back", () => {
+  it("gives a failed send's restored draft its reply context back, by the words it sent", () => {
+    // Not by the box here: the words come back in their own chat, which can be closed or open in a new tab by then.
+    // Words that wait in the queue have not come back, and their link must not stay behind on the empty box.
     const start = chatPanel.indexOf("const invokeSubmitMessage = useCallback<SubmitMessageFn>");
     const body = chatPanel.slice(start, chatPanel.indexOf("return submitted;", start));
     expect(body).toMatch(
-      /!submitted &&\s*!automatic &&\s*pendingReplyContext &&\s*pendingReplyContextRef\.current === null &&\s*shouldAttachPendingReplyContext\(pendingReplyContext, latestInputValueRef\.current \?\? ""\)/,
+      /!submitted &&\s*!queued &&\s*!automatic &&\s*pendingReplyContext &&\s*pendingReplyContextRef\.current === null &&\s*shouldAttachPendingReplyContext\(pendingReplyContext, candidateMessage\)/,
     );
     expect(body).toContain("pendingReplyContextRef.current = pendingReplyContext;");
+    expect(body).toContain("onQueued: () => { queued = true; options?.onQueued?.(); },");
+    expect(body).toMatch(/\(submitted \|\| queued\) && !automatic &&/);
   });
 });

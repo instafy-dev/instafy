@@ -1,0 +1,83 @@
+/* Safe even before React starts. Only the canvas and column edges are painted. */
+.studio-entry, html[data-studio-entry] #root:empty {
+  --entry-top: calc(3.5rem + var(--instafy-safe-area-inset-top));
+  --entry-nav: 0px;
+  --entry-rail: 0px;
+  --entry-panel: var(--thread-spine-surface);
+  --entry-line: var(--color-slate-200);
+  display: flex;
+  height: 100dvh;
+  padding-inline: var(--instafy-safe-area-inset-left) var(--instafy-safe-area-inset-right);
+  background: var(--color-slate-50);
+  color: var(--color-slate-700);
+  overflow: hidden;
+}
+.dark .studio-entry, html.dark[data-studio-entry] #root:empty {
+  --entry-line: var(--color-studio-dark-divider);
+  background: var(--color-studio-dark-rail);
+  color: var(--color-slate-200);
+}
+.studio-entry-rail { display: none; }
+.studio-entry-title {
+  display: flex;
+  align-items: center;
+  height: var(--entry-top);
+  padding: var(--instafy-safe-area-inset-top) 1rem 0;
+  font-size: .875rem;
+  font-weight: 600;
+}
+.studio-entry-title > span { display: flex; align-items: center; gap: .5rem; }
+.studio-entry-body, html[data-studio-entry] #root:empty::after {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  background: var(--entry-panel);
+  overflow: hidden;
+}
+html[data-studio-entry] #root:empty::after {
+  content: "";
+  margin: var(--entry-top) 0 0 calc(var(--entry-nav) + var(--entry-rail));
+}
+@media (min-width: 900px) {
+  .studio-entry, html[data-studio-entry] #root:empty {
+    --entry-safe-top: var(--instafy-safe-area-inset-top);
+    --entry-top: calc(var(--studio-desktop-header-height) + var(--entry-safe-top));
+    --entry-rail: var(--studio-organization-width);
+    --entry-nav: var(--studio-expanded-width);
+  }
+  .studio-entry[data-studio-entry="collapsed"], html[data-studio-entry="collapsed"] #root:empty {
+    --entry-nav: var(--studio-collapsed-width);
+  }
+  .studio-entry[data-studio-entry="global"], html[data-studio-entry="global"] #root:empty { --entry-nav: 0px; }
+  .studio-entry[data-titlebar-free="true"] { --entry-safe-top: 0px; }
+  .studio-entry[data-titlebar-free="true"] .studio-entry-rail { margin-top: var(--entry-top); }
+  .studio-entry-rail {
+    display: grid;
+    grid-template-rows: var(--studio-desktop-header-height);
+    place-items: center;
+    flex: none;
+    width: var(--entry-rail);
+    padding-top: var(--entry-safe-top);
+    /* Leave room for the real sidebar without drawing temporary controls. */
+    margin-right: var(--entry-nav);
+    background: var(--entry-line);
+  }
+  .studio-entry-title { padding: var(--entry-safe-top) 1rem 0 1.75rem; align-items: flex-end; }
+  .studio-entry-title > span {
+    height: calc(100% - 7px);
+    padding: 0 .875rem;
+    min-width: 10rem;
+    border: 1px solid var(--entry-line);
+    border-bottom: 0;
+    border-radius: .75rem .75rem 0 0;
+    background: var(--entry-panel);
+    position: relative;
+    top: 1px;
+  }
+  .studio-entry-body, html[data-studio-entry] #root:empty::after {
+    border-top: 1px solid var(--entry-line);
+    box-shadow: inset 1px 0 var(--entry-line);
+    border-top-left-radius: 1rem;
+  }
+}

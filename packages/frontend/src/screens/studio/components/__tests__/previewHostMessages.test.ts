@@ -49,6 +49,29 @@ describe("site → host events", () => {
     expect(parseSiteMessage({ ...ready, type: "layout-ack", title: "Loading" })).toEqual({ type: "layout-ack", supports: [] });
   });
 
+  it("accepts the map kit's complete capability list and bounds extra names", () => {
+    const supports = ["insets", "title", "caps.geolocation", "caps.location", "reload", "hotkey", "select", "lens",
+      "draft", "done", "page", "navigate", "view", "tap", "ready", "map-resume", "map-selection", "map-selection-confirm",
+      "shared-location", ...Array.from({ length: 40 }, (_, i) => "extra-" + i)];
+    const ack = parseSiteMessage({ source: "instafy-map", v: 1, type: "layout-ack", payload: { supports } });
+    expect(ack?.type).toBe("layout-ack");
+    if (ack?.type !== "layout-ack") return;
+    expect(ack.supports).toHaveLength(24);
+    expect(ack.supports).toEqual(expect.arrayContaining(["map-resume", "map-selection", "map-selection-confirm", "shared-location"]));
+  });
+
+  it("only accepts short activity choices from a shared-location site", () => {
+    const ack = { source: "site-kit", v: 1, type: "layout-ack" };
+    const walk = { id: "walk", label: "Walking" };
+    const activities = [walk, walk, { id: "http://example.test", label: "Link" },
+      { id: "ride", label: "Ride\nShare" }, { id: "tour", label: "<b>Tour</b>" }];
+    expect(parseSiteMessage({ ...ack, payload: { activities } })).toEqual({ type: "layout-ack", supports: [] });
+    const supports = ["shared-location"];
+    expect(parseSiteMessage({ ...ack, payload: { supports, activities } })).toEqual({
+      type: "layout-ack", supports, activities: [walk],
+    });
+  });
+
   it("takes any site kit's name as the source, but not Studio's own and not odd shapes", () => {
     for (const source of ["instafy-site", "site-kit", "acme-kit"]) expect(isSiteMessageSource(source)).toBe(true);
     for (const source of ["instafy-host", "", "Bad Name", "x".repeat(41), 3, null]) expect(isSiteMessageSource(source)).toBe(false);

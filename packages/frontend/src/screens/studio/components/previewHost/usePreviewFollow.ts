@@ -1,9 +1,9 @@
+import { isAppForeground, subscribeForeground } from "../../../../mobile/appForeground";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { ControllerApiError } from "../../../../services/runtimeController/core";
 import {
   FollowRateLimitedError,
   FollowReplacedError,
-  getFollowState,
   openFollowStream,
   sendFollowTap,
   sendFollowView,
@@ -35,15 +35,18 @@ import {
 import {
   applyFollowPresenceEvent,
   followEntry,
+  followAccountVersion,
   forgetOwnPresentation,
   ownPresentation,
   publishFollowRole,
   nextOwnSeq,
+  refreshFollowPresence,
   rememberOwnPresentation,
   setFollowPresence,
   takeFollowRequest,
   useFollowEntry,
 } from "./followStore";
+import { holdBrowserScreen } from "./navigationScreen";
 import type { SiteEvent } from "./hostMessages";
 import { usePreviewFeedbackTimer } from "./usePreviewFeedbackTimer";
 
@@ -94,7 +97,7 @@ export function usePreviewFollow(deps: Deps) {
   const [ripples, setRipples] = useState<FollowRipple[]>([]);
   const [locationLeftOut, setLocationLeftOut] = useState(false);
   const [checked, setChecked] = useState(false);
-  const fetchGeneration = useRef(0);
+  const pendingRead = useRef<AbortController | null>(null);
 
   // What the space knows → this pane's state.
   useEffect(() => { dispatch({ type: "self", id: deps.selfId ?? null }); }, [deps.selfId]);
@@ -105,22 +108,25 @@ export function usePreviewFollow(deps: Deps) {
   useEffect(() => () => publishFollowRole(previewId, "none"), [previewId]);
 
   const refresh = useCallback(async () => {
-    const generation = ++fetchGeneration.current;
+    pendingRead.current?.abort();
+    const controller = new AbortController();
+    pendingRead.current = controller;
     try {
-      const snapshot = await getFollowState(projectId, previewId);
-      // A present or stop since the request started is newer than this answer.
-      if (generation !== fetchGeneration.current) return;
-      setFollowPresence(previewId, snapshot.presence);
-      setFollowers(snapshot.followers);
+      const roster = await refreshFollowPresence(projectId, previewId, controller.signal);
+      if (roster && !controller.signal.aborted) setFollowers(roster);
     } catch {
       // An older controller without follow mode, or a passing error: nobody presents as far as we know.
     } finally {
-      if (generation === fetchGeneration.current) setChecked(true);
+      if (!controller.signal.aborted) setChecked(true);
     }
   }, [previewId, projectId]);
 
   // Once the site is on screen: is someone presenting it?
   const askedOnce = useRef(false);
+  useEffect(() => () => {
+    pendingRead.current?.abort();
+    askedOnce.current = false;
+  }, [refresh]);
   useEffect(() => {
     if (!frameOnScreen || askedOnce.current) return;
     askedOnce.current = true;
@@ -143,18 +149,18 @@ export function usePreviewFollow(deps: Deps) {
   const endOwn = useCallback((reason: "stopped" | "replaced" | "gone" | "ended", by: FollowPerson | null = null) => {
     const own = stateRef.current.ownPresentationId;
     if (own) forgetOwnPresentation(previewId, own);
-    depsRef.current.postToFrame(buildPresentMessage(false));
-    fetchGeneration.current += 1;
+    pendingRead.current?.abort();
     if (reason === "replaced") dispatch({ type: "replaced", by, at: now() });
     // The relay ended it while this page was away (the phone went to the call screen): say so.
     else if (reason === "ended") dispatch({ type: "own-ended", at: now() });
     else dispatch({ type: "stop-presenting" });
-    setLocationLeftOut(false);
     // Who presents now: the relay's answer only named them.
     if (reason === "replaced") void refresh();
   }, [now, previewId, refresh]);
 
-  const handleSendError = useCallback((cause: unknown, retry: string | null) => {
+  const handleSendError = useCallback((presentationId: string, cause: unknown, retry: string | null) => {
+    // A reply from the previous presenter can arrive after a handoff.
+    if (presentationId !== stateRef.current.ownPresentationId) return;
     if (cause instanceof FollowReplacedError) { endOwn("replaced", cause.presenter); return; }
     if (cause instanceof FollowRateLimitedError) {
       coalescer.current?.pauseUntil(cause.retryAt);
@@ -188,48 +194,49 @@ export function usePreviewFollow(deps: Deps) {
   useEffect(() => {
     const before = lastOwn.current;
     lastOwn.current = state.ownPresentationId;
-    if (before && before !== state.ownPresentationId) forgetOwnPresentation(previewId, before);
+    if (!before || before === state.ownPresentationId) return;
+    forgetOwnPresentation(previewId, before);
+    // Presence can announce a takeover before any request fails. Sites
+    // ignore incoming views while they still think they are presenting.
+    if (!state.ownPresentationId) {
+      depsRef.current.postToFrame(buildPresentMessage(false));
+      latestView.current = null;
+      setLocationLeftOut(false);
+    }
   }, [previewId, state.ownPresentationId]);
 
   useEffect(() => {
     if (!presenting) return;
-    const sender = createCoalescer<string>({
-      send: payloadJson => {
-        lastSentAt.current = now();
-        void sendFollowView(projectId, previewId, { presentationId: presenting, seq: nextSeq(presenting), payloadJson })
-          .catch(cause => handleSendError(cause, payloadJson));
-      },
-      now,
-    });
+    const sendView = (payloadJson?: string) => {
+      if (!isAppForeground() || presenting !== stateRef.current.ownPresentationId) return;
+      lastSentAt.current = now();
+      void sendFollowView(projectId, previewId, { presentationId: presenting, seq: nextSeq(presenting), payloadJson })
+        .catch(cause => handleSendError(presenting, cause, payloadJson ?? null));
+    };
+    const sender = createCoalescer<string>({ send: sendView, now });
     coalescer.current = sender;
     lastSentAt.current = now();
-    if (resumeBeat.current) {
+    if (resumeBeat.current && isAppForeground()) {
       resumeBeat.current = false;
-      void sendFollowView(projectId, previewId, { presentationId: presenting, seq: nextSeq(presenting) }).catch(cause => handleSendError(cause, null));
+      sendView();
     }
     // Heartbeat: a presenter who sends no view stays "live" while the page is visible.
     const heartbeat = window.setInterval(() => {
-      if (document.visibilityState === "hidden" || now() - lastSentAt.current < FOLLOW_HEARTBEAT_MS) return;
-      lastSentAt.current = now();
-      void sendFollowView(projectId, previewId, { presentationId: presenting, seq: nextSeq(presenting) })
-        .catch(cause => handleSendError(cause, null));
+      if (now() - lastSentAt.current >= FOLLOW_HEARTBEAT_MS) sendView();
     }, 1_000);
     // Back from the background: the latest view at once, so followers see "live" again.
     const onVisible = () => {
-      if (document.visibilityState !== "visible") return;
+      if (!isAppForeground()) return;
       if (latestView.current) sender.push(latestView.current);
-      else {
-        lastSentAt.current = now();
-        void sendFollowView(projectId, previewId, { presentationId: presenting, seq: nextSeq(presenting) }).catch(cause => handleSendError(cause, null));
-      }
+      else sendView();
     };
     // Leaving the page ends it for everyone (followStore's pagehide, docs/Follow-Mode.md).
-    document.addEventListener("visibilitychange", onVisible);
+    const unsubscribe = subscribeForeground(onVisible);
     return () => {
       sender.dispose();
       if (coalescer.current === sender) coalescer.current = null;
       window.clearInterval(heartbeat);
-      document.removeEventListener("visibilitychange", onVisible);
+      unsubscribe();
     };
   }, [handleSendError, nextSeq, now, presenting, previewId, projectId]);
 
@@ -249,15 +256,17 @@ export function usePreviewFollow(deps: Deps) {
   useEffect(() => {
     if (!presenting) return;
     void refresh();
-    const timer = window.setInterval(() => { if (document.visibilityState !== "hidden") void refresh(); }, FOLLOW_FOLLOWERS_POLL_MS);
+    const timer = window.setInterval(() => { if (isAppForeground()) void refresh(); }, FOLLOW_FOLLOWERS_POLL_MS);
     return () => window.clearInterval(timer);
   }, [followerCount, presenting, refresh]);
 
   const present = useCallback(async () => {
     if (!depsRef.current.supportsView || stateRef.current.role === "presenting") return;
-    fetchGeneration.current += 1;
+    pendingRead.current?.abort();
+    const account = followAccountVersion();
     try {
       const result = await startPresenting(projectId, previewId);
+      if (account !== followAccountVersion()) return;
       const presence: FollowPresence = { presentationId: result.presentationId, presenter: result.presenter, state: "live", followers: 0 };
       seq.current = 0;
       latestView.current = null;
@@ -269,6 +278,7 @@ export function usePreviewFollow(deps: Deps) {
       // The site hears `present` from the effect below, once, as for a reloaded frame.
       setFollowPresence(previewId, presence);
     } catch (cause) {
+      if (account !== followAccountVersion()) return;
       depsRef.current.onError?.(cause instanceof ControllerApiError && cause.status === 429
         ? "You are presenting too many sites at once." : "Couldn't start presenting.");
     }
@@ -398,33 +408,14 @@ export function usePreviewFollow(deps: Deps) {
 
   // A phone held during a call must not dim while presenting or following (no prompt; where supported).
   const keepAwake = state.role === "presenting" || state.role === "following";
-  useEffect(() => {
-    if (!keepAwake) return;
-    const wakeLock = (navigator as Navigator & { wakeLock?: { request: (type: "screen") => Promise<{ release: () => Promise<void> }> } }).wakeLock;
-    if (!wakeLock) return;
-    let sentinel: { release: () => Promise<void> } | null = null;
-    let active = true;
-    const acquire = () => {
-      if (document.visibilityState !== "visible") return;
-      void wakeLock.request("screen").then(lock => {
-        if (active) sentinel = lock; else void lock.release().catch(() => undefined);
-      }).catch(() => undefined);
-    };
-    acquire();
-    document.addEventListener("visibilitychange", acquire);
-    return () => {
-      active = false;
-      document.removeEventListener("visibilitychange", acquire);
-      void sentinel?.release().catch(() => undefined);
-    };
-  }, [keepAwake]);
+  useEffect(() => keepAwake ? holdBrowserScreen() : undefined, [keepAwake]);
 
   /** Follow mode's share of the site's messages; true when it consumed one. */
   const handleSiteEvent = useCallback((event: SiteEvent): boolean => {
     if (event.type === "interact") { personInteracted(); return true; }
     if (event.type !== "view" && event.type !== "tap") return false;
     const current = stateRef.current;
-    if (current.role !== "presenting" || !current.ownPresentationId) return true;
+    if (!isAppForeground() || current.role !== "presenting" || !current.ownPresentationId) return true;
     if (event.type === "view") {
       const json = encodeFollowPayload(event.payload);
       if (!json) return true;
@@ -449,7 +440,7 @@ export function usePreviewFollow(deps: Deps) {
     tapTimes.current.push(at);
     const presentationId = current.ownPresentationId;
     void sendFollowTap(projectId, previewId, { presentationId, seq: nextSeq(presentationId), payloadJson: JSON.stringify(tap) })
-      .catch(cause => handleSendError(cause, null));
+      .catch(cause => handleSendError(presentationId, cause, null));
     return true;
   }, [handleSendError, nextSeq, now, personInteracted, previewId, projectId]);
 

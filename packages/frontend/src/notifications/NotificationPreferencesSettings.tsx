@@ -194,7 +194,7 @@ export function NotificationPreferencesSettings({ userId, accessToken }: {
   return (
     <section className="min-w-0 space-y-4" aria-label="Notification preferences" data-testid="notification-preferences-settings">
       <SettingsFormLayout>
-        <Text variant="caption" tone="muted">Choose which alerts reach you. Activity stays available in Home when alerts are off.</Text>
+        <Text variant="caption" tone="muted">Conversation alerts include messages, group invites and joins. Find live groups in chat and other activity in Home.</Text>
         {state?.error ? (
           <InlineNotice tone="danger" role="alert" density="comfortable"
             actions={!state.value ? <Button variant="ghost" preset="inline" onPress={() => void load()}>Retry</Button> : null}>

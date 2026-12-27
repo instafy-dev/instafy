@@ -5,6 +5,7 @@ import {
   type ConversationRoutingPreferences,
 } from "./conversationRoutingMetadata";
 import {
+  CONVERSATION_LIFECYCLE_CHANGED,
   getConversationLifecycleMetadataKey,
   type ConversationLifecycleStatus,
 } from "./conversationMetadata";
@@ -46,7 +47,13 @@ export function useConversationMetadataPersistence({
         return;
       }
       const metadataKey = getConversationLifecycleMetadataKey(userId);
-      void updateControllerConversationMetadata({
+      const changed = (settled: boolean) => {
+        window.dispatchEvent(new CustomEvent(CONVERSATION_LIFECYCLE_CHANGED, {
+          detail: { userId, conversationId: conversation.controllerId, status, settled },
+        }));
+      };
+      changed(false);
+      void Promise.resolve(updateControllerConversationMetadata({
         conversationId: conversation.controllerId,
         metadata: {
           [metadataKey]: {
@@ -54,7 +61,7 @@ export function useConversationMetadataPersistence({
             updatedAt: new Date().toISOString(),
           },
         },
-      });
+      })).then(() => changed(true), () => changed(true));
     },
     [currentUserId, dispatch, latestStateRef, updateControllerConversationMetadata],
   );

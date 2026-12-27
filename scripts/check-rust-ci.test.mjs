@@ -352,6 +352,7 @@ test('all seven check and thirty-one test commands, their scheduling and working
 // filter, so a new module or top-level test runs in CI or is named here.
 const proxyIntegrationNotRunInCi = {
   code_mode_host_support: 'shared with proxy_retry_budget, whose whole run in CI covers its one test',
+  fixture_git: 'plain git for the fixtures, shared with proxy_retry_budget and run_instructions: it holds no test',
   codex_proxy_live_creates_file: 'a live probe: it needs RUN_LIVE_PROXY_TEST=1 and the Codex login of the machine',
   codex_proxy_live_browser_prompt_simulation: 'a live probe: it needs RUN_LIVE_BROWSER_SIM_TEST=1 and the Codex login of the machine',
   codex_proxy_live_browser_prompt_direct_codex_client_probe: 'a live probe: it needs RUN_LIVE_BROWSER_DIRECT_PROBE_TEST=1 and the Codex login of the machine',
@@ -784,7 +785,7 @@ test('the restore-only mitigation preserves every other byte of the reviewed Bui
   // runtime-agent retains pnpm setup, caching and installation among Rust children.
   // All Cargo commands, aggregate guards, routing, permissions and other jobs are exact.
   assert.equal(createHash('sha256').update(normalized).digest('hex'),
-    'b5cb9e50c21e15c651859e35035c6d55e09186c92dfa228d8aeffeb2d4b375ec');
+    '2cb398291159f1ec84119dde472830ff0176f7394e808063b5b7f59112701d90');
 });
 
 test('actual inline runner qualification rejects wrong native identity, ambient private env and missing compilers', () => {

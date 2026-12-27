@@ -5,17 +5,16 @@ import type { RuntimeStopFlush } from "../services/runtimeController/runtimes";
  *
  * The state-driven auto-ensure would otherwise see "no ready runtime" and
  * relaunch the machine ~10 seconds after every idle stop, turning the pause
- * into a stop/restart billing loop for any open tab. A pause holds until the
- * person writes in or clicks into the composer, sends, or starts the machine.
+ * into a stop/restart billing loop for any open tab. Drafts leave the pause
+ * in place. A send that needs the machine or an explicit start lifts it.
  */
 export const IDLE_PAUSE_CLEARED_EVENT = "instafy:idle-pause-cleared";
 
 /**
  * Projects whose hosted machine the user stopped on purpose.
  *
- * Unlike the idle pause, a manual stop must survive typing in the composer:
- * the user is still working in the tab, they just do not want the machine
- * back. The hold lifts only on an explicit start, reconnect or send.
+ * A manual stop also holds work that the stop itself returned to the queue.
+ * The hold lifts on an explicit start, reconnect or send.
  */
 export const MANUAL_STOP_CHANGED_EVENT = "instafy:manual-stop-changed";
 
@@ -43,9 +42,7 @@ const supersededPersonStops = new Map<string, number>();
  * is marked here: opening a space is not a request for its machine. On a plan
  * with one hosted machine an automatic start took the only slot, from another
  * space when that one looked idle, before the person had done anything. The
- * hold lifts on the first intent in that space (writing in or clicking into
- * the composer, a send, an explicit Start), and nothing else about auto-start
- * changes.
+ * hold lifts when someone requests the machine, including through Send.
  */
 const restoredAwaitingIntent = new Set<string>();
 

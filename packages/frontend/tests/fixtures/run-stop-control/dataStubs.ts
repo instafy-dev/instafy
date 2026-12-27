@@ -9,6 +9,7 @@ export const RUN_STOP_FIXTURE_STUBS: Record<string, string> = {
     };
   `,
   "/src/lib/supabaseClient.ts": `
+    export const accountAuth = () => undefined;
     export const hasSupabaseConfig = false;
     export const supabase = new Proxy({}, { get() { throw new Error("Storage is disabled in this playground"); } });
   `,
@@ -35,6 +36,7 @@ export const RUN_STOP_FIXTURE_STUBS: Record<string, string> = {
   `,
   "/src/store.ts": `
     export const useWorkspaceStore = () => { throw new Error("The playground must not load workspace state"); };
+    export const getLastProjectStorageKey = () => { throw new Error("The playground must not use a saved space"); };
   `,
   "/src/providers/AuthProvider.tsx": `
     export const useAuth = () => { throw new Error("The playground must not load an account"); };

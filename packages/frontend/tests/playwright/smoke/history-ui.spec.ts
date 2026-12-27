@@ -159,7 +159,7 @@ test.describe("History UI (stateless gateway)", () => {
 
     const status = page.getByTestId("history-status");
     await expect(status).toContainText(
-      "Later changes touch the same lines, so this can't be reverted automatically.",
+      `Couldn't undo this without overwriting later edits to ${filePath}.`,
       { timeout: 60_000 },
     );
     await expect(page.getByTestId("history-revert-ask-agent")).toBeVisible();

@@ -17,7 +17,11 @@ function runtimeSkillCopy(unmarkedHead: string, rest: string): string {
 const mocks = vi.hoisted(() => ({
   chat: { isAssistantTyping: false, messages: [] as ChatMessage[] },
   list: vi.fn(),
+  write: vi.fn(),
+  delete: vi.fn(),
+  activeConversationId: null as string | null,
   openPanelTab: vi.fn(),
+  openFileTab: vi.fn(),
   requestConnectTools: vi.fn(),
   discover: vi.fn(),
   openImport: vi.fn(),
@@ -48,7 +52,10 @@ vi.mock("../../../../sdk/instafy", () => ({
   controllerClient: {
     skills: { discover: mocks.discover },
     workspace: {
-      files: { list: mocks.list, read: mocks.read, listAt: mocks.listAt, readAt: mocks.readAt, getRawUrl: mocks.getRawUrl },
+      files: {
+        list: mocks.list, read: mocks.read, listAt: mocks.listAt, readAt: mocks.readAt, getRawUrl: mocks.getRawUrl,
+        write: mocks.write, delete: mocks.delete,
+      },
     },
   },
 }));
@@ -64,7 +71,7 @@ vi.mock("../../../../projects/useProject", () => ({ useProject: () => ({ activeP
 vi.mock("../../../../status/useStatus", () => ({ useStatus: () => ({ showStatus: vi.fn() }) }));
 vi.mock("../../../../conversations/useConversation", () => ({
   useConversation: () => ({
-    activeConversationId: null,
+    activeConversationId: mocks.activeConversationId,
     assistantEnabled: false,
     onInputChange: vi.fn(),
     onSubmit: vi.fn(),
@@ -72,7 +79,7 @@ vi.mock("../../../../conversations/useConversation", () => ({
   }),
 }));
 vi.mock("../../../../workspace/WorkspaceTabsProvider", () => ({
-  useWorkspaceTabs: () => ({ openPanelTab: mocks.openPanelTab, requestUrlPush: vi.fn() }),
+  useWorkspaceTabs: () => ({ conversationWorkspace: true, openFileTab: mocks.openFileTab, openPanelTab: mocks.openPanelTab, requestUrlPush: vi.fn() }),
 }));
 vi.mock("../connectToolRequest", () => ({ requestConnectTools: mocks.requestConnectTools }));
 vi.mock("../SettingsShell", () => ({ SettingsShell: ({ children, actions }: { children: ReactNode; actions: ReactNode }) => <div>{actions}{children}</div> }));
@@ -83,17 +90,7 @@ vi.mock("../SkillsImportModal", () => ({ SkillsImportModal: (props: NonNullable<
 } }));
 vi.mock("../useSkillsImportFlow", () => ({
   useSkillsImportFlow: () => ({
-    importSource: "",
-    setImportSource: vi.fn(),
-    importName: "",
-    setImportName: vi.fn(),
-    importOverwrite: false,
-    setImportOverwrite: vi.fn(),
-    importPending: false,
-    addSkillModalOpen: false,
-    setAddSkillModalOpen: vi.fn(),
-    queueSkillImportTask: vi.fn(),
-    handleSubmitImport: mocks.submitImport,
+    modalProps: { onOpenChange: vi.fn(), onSubmitImport: mocks.submitImport },
     handleOpenAddSkillModal: mocks.openImport,
   }),
 }));
@@ -127,6 +124,7 @@ describe("SkillsPanel reads", () => {
     mocks.versioning.originId = null;
     mocks.versioningInputs.length = 0;
     mocks.projectId = "space-a";
+    mocks.activeConversationId = null;
     mocks.availability.issue = null;
     mocks.availability.recoveryVersion = 0;
     mocks.runtime.desktopOrigin = null;
@@ -155,6 +153,18 @@ describe("SkillsPanel reads", () => {
     await act(async () => container.querySelector<HTMLElement>('[data-testid="skills-actions"]')?.click());
     return document.querySelector('[role="menu"]');
   }
+
+  it("picks up a completed import without commit events and still sees manual saves", async () => {
+    await render();
+    mocks.list.mockClear().mockResolvedValue([]);
+    await act(async () => {
+      for (const name of ["instafy:skills-imported", "instafy:workspace-commit"]) {
+        window.dispatchEvent(new CustomEvent(name, { detail: { projectId: "space-b" } }));
+        window.dispatchEvent(new CustomEvent(name, { detail: { projectId: "space-a" } }));
+      }
+    });
+    expect(mocks.list).toHaveBeenCalledTimes(2);
+  });
 
   it("keeps setup in sight above the list while its chat is working, with a way back", async () => {
     const opener: ChatMessage = { id: "1", role: "user", content: "/skills import ./writer --start", timestamp: 1 };
@@ -287,7 +297,7 @@ describe("SkillsPanel reads", () => {
     await render();
     expect(mocks.importModalProps?.workspaceUnavailable).toBe(false);
     await act(async () => mocks.importModalProps?.onSubmitImport());
-    expect(mocks.submitImport).toHaveBeenCalledExactlyOnceWith({ closeModalOnSuccess: true });
+    expect(mocks.submitImport).toHaveBeenCalledExactlyOnceWith();
   });
 
   it("offers one recovery action when loading fails and does not present an empty list", async () => {
@@ -419,6 +429,56 @@ describe("SkillsPanel reads", () => {
     expect(container.querySelector('[data-testid="skills-included-interactive-map"]')).toBeNull();
   });
 
+  it("rechecks a legacy toggle when the other copy appeared after loading", async () => {
+    await render();
+    await until('[data-testid="skills-toggle-writer"]');
+    mocks.list.mockImplementation(async ({ path }: { path: string }) =>
+      path === ".agents/skills"
+        ? [{ name: "writer", path: ".agents/skills/writer", kind: "directory" }]
+        : ["SKILL.md", "SKILL.disabled.md"].map((name) => ({ name, path: `${path}/${name}`, kind: "file" })),
+    );
+    await act(async () => container.querySelector<HTMLInputElement>('[role="switch"]')!.click());
+    expect(mocks.write).not.toHaveBeenCalled();
+    expect(mocks.delete).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Both skill files exist");
+  });
+
+  it("offers both guides for review without a toggle or uninstall when they coexist", async () => {
+    mocks.activeConversationId = "chat-a";
+    const path = ".agents/skills/writer";
+    mocks.list.mockResolvedValueOnce([{ name: "writer", path, kind: "directory" }])
+      .mockResolvedValueOnce(["SKILL.md", "SKILL.disabled.md"].map((name) => ({ name, path: `${path}/${name}`, kind: "file" })));
+    await render();
+    await until('[data-testid="skills-item-writer"]');
+    const row = container.querySelector<HTMLElement>('[data-testid="skills-item-writer"]')!;
+    expect(row.textContent).toContain("Both skill files exist");
+    expect(row.querySelector('[role="switch"], [data-testid="skills-actions-writer"], [data-testid="skills-uninstall-writer"]')).toBeNull();
+    expect(Array.from(row.querySelectorAll("button"), button => button.textContent)).toEqual(["SKILL.md", "SKILL.disabled.md"]);
+    expect(mocks.read).not.toHaveBeenCalled();
+    await act(async () => row.querySelectorAll("button")[1]!.click());
+    const file = path + "/SKILL.disabled.md";
+    expect(mocks.openFileTab).toHaveBeenCalledWith(
+      { id: file, path: file, label: "SKILL.disabled.md" }, { markdownView: "preview" },
+    );
+    expect(mocks.openPanelTab).not.toHaveBeenCalled();
+  });
+
+  it("keeps a disabled guide editable even when it still carries an intact runtime marker", async () => {
+    const slug = "interactive-map";
+    const path = `.agents/skills/${slug}`;
+    mocks.runtime.runtimeStatuses = [{ runtimeId: "runtime-1", isPreferred: true, skillPacks: [
+      { name: slug, version: "1", title: "Runtime map", summary: null },
+    ] }];
+    mocks.list.mockResolvedValueOnce([{ name: slug, path, kind: "directory" }])
+      .mockResolvedValueOnce([{ name: "SKILL.disabled.md", path: `${path}/SKILL.disabled.md`, kind: "file" }]);
+    mocks.read.mockResolvedValueOnce({ contentText: runtimeSkillCopy("> Runtime note.\n", "# My map\n") });
+    await render();
+    await until('[data-testid="skills-toggle-interactive-map"]');
+    expect(container.querySelector('[data-testid="skills-included-interactive-map"]')).toBeNull();
+    expect(container.querySelector('[data-testid="skills-item-interactive-map"]')?.textContent).toContain("My map");
+    expect(container.querySelector<HTMLInputElement>('[role="switch"]')?.checked).toBe(false);
+  });
+
   it("lists the packs of the runtime that runs the space, not another runtime's", async () => {
     mocks.versioning.mode = "stateless";
     mocks.versioning.originId = "origin-1";
@@ -438,6 +498,14 @@ describe("SkillsPanel reads", () => {
     await render();
     await until('[data-testid="skills-included-label-interactive-map"]');
     expect(container.querySelector('[data-testid="skills-included-label-interactive-map"]')?.textContent).toBe("Included with Instafy · 0.1.4");
+
+    // A preferred machine without packs must never inherit a different machine's list.
+    mocks.runtime.runtimeStatuses = [
+      { runtimeId: "runtime-1", isPreferred: true },
+      { runtimeId: "runtime-cloud", isPreferred: false, skillPacks: [{ name: "interactive-map", version: "0.1.4", title: "Interactive map sites", summary: null }] },
+    ];
+    await render();
+    expect(container.querySelector('[data-testid="skills-included-interactive-map"]')).toBeNull();
   });
 
   it("never pairs a cloud space with the previous Desktop space's origin", async () => {

@@ -1127,7 +1127,8 @@ pub async fn list_active_rathole_bindings_for_ingress(
         order by rathole_port asc
         "#
     );
-    let bindings = sqlx::query_as::<_, RatholeBinding>(&query)
+    // The query interpolates only the constant column list above.
+    let bindings = sqlx::query_as::<_, RatholeBinding>(sqlx::AssertSqlSafe(query))
         .bind(ingress_id)
         .fetch_all(pool)
         .await?;

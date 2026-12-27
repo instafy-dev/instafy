@@ -4,7 +4,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { studioPerformance, type StudioPerformanceSample, type StudioVisibleContent } from "../studioPerformance";
-import { useStudioPerformanceContent } from "../useStudioPerformanceContent";
+import { DelayedOpeningStatus, OpeningStatusRef } from "../../components/OpeningStatus";
+import { useStudioOpeningStatus, useStudioPerformanceContent } from "../useStudioPerformanceContent";
 
 const ready: StudioVisibleContent = {
   projectId: "project", organizationId: null, conversationId: "chat", messageCount: 400, loading: false, error: false,
@@ -20,7 +21,10 @@ describe("committed Studio performance content", () => {
 
   function Harness({ content = ready, enabled = true }: { content?: StudioVisibleContent; enabled?: boolean }) {
     useStudioPerformanceContent(content, enabled);
-    return <div>{content.loading ? "Loading" : "Committed content"}</div>;
+    const status = useStudioOpeningStatus(content, enabled);
+    return <OpeningStatusRef.Provider value={status}>
+      {content.loading ? <DelayedOpeningStatus>Opening chat…</DelayedOpeningStatus> : "Committed content"}
+    </OpeningStatusRef.Provider>;
   }
 
   async function paint() {
@@ -70,14 +74,38 @@ describe("committed Studio performance content", () => {
     expect(frames.size).toBe(0);
   });
 
-  it("records loading, then completes the matching ready destination", async () => {
+  it("completes fast navigation without counting a silent wait as visible loading", async () => {
     studioPerformance.beginConversation("project", "chat");
     await act(async () => root.render(<Harness content={{ ...ready, loading: true, messageCount: 0 }} />));
     expect(frames.size).toBe(0);
     await act(async () => root.render(<Harness />));
     await paint();
     await paint();
-    expect(samples).toMatchObject([{ outcome: "ready", loadingShown: true }]);
+    expect(samples).toMatchObject([{ outcome: "ready", loadingShown: false }]);
+  });
+
+  it.each([true, false])("counts a delayed status only when it intersects the viewport (visible: %s)", async visible => {
+    const disconnect = vi.fn();
+    const observe = vi.fn();
+    let report!: (entries: Partial<IntersectionObserverEntry>[]) => void;
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(callback: typeof report) { report = callback; }
+      observe = observe;
+      disconnect = disconnect;
+    });
+    studioPerformance.beginConversation("project", "chat");
+    await act(async () => root.render(<Harness content={{ ...ready, loading: true, messageCount: 0 }} />));
+    await act(async () => vi.advanceTimersByTime(299));
+    expect(observe).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTime(1));
+    expect(observe).toHaveBeenCalledWith(container.querySelector("[role=status]"));
+    report([{ isIntersecting: visible, intersectionRatio: visible ? 1 : 0 }]);
+    expect(samples).toEqual([]);
+    await act(async () => root.render(<Harness />));
+    expect(disconnect).toHaveBeenCalled();
+    await paint();
+    await paint();
+    expect(samples).toMatchObject([{ outcome: "ready", loadingShown: visible }]);
   });
 
   it("cancels the scheduled completion when ready content becomes loading before paint", async () => {
@@ -91,7 +119,7 @@ describe("committed Studio performance content", () => {
     await act(async () => root.render(<Harness content={{ ...ready, messageCount: 0, error: true }} />));
     await paint();
     await paint();
-    expect(samples).toMatchObject([{ outcome: "error", loadingShown: true }]);
+    expect(samples).toMatchObject([{ outcome: "error", loadingShown: false }]);
   });
 
   it.each([0, 1])("cancels a pending frame when unmounted after %s frames", async (paints) => {

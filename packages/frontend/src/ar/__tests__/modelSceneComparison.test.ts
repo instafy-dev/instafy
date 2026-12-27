@@ -241,3 +241,31 @@ it("keeps orbit, pan and relative zoom across taller saved bytes, hidden layout 
     disposeModel(taller.model);
   }
 });
+
+it("repaints on the next frame after restoration and cancels pending paints on disposal", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const frame = vi.fn<typeof requestAnimationFrame>().mockReturnValue(42);
+  const cancel = vi.fn();
+  vi.stubGlobal("requestAnimationFrame", frame);
+  vi.stubGlobal("cancelAnimationFrame", cancel);
+  const scene = await loadScene(triangle());
+  const canvas = document.createElement("canvas");
+  Object.defineProperties(canvas, { clientWidth: { value: 390 }, clientHeight: { value: 320 } });
+  const view = mountView(canvas, scene);
+  view.update(initialEdit);
+  const camera = view.captureCamera();
+  draw.mockClear();
+  canvas.dispatchEvent(new Event("webglcontextrestored"));
+  view.redraw();
+  expect(frame).toHaveBeenCalledOnce();
+  expect(draw).not.toHaveBeenCalled();
+  frame.mock.calls[0][0](0);
+  expect(draw).toHaveBeenCalledOnce();
+  expect(view.captureCamera()).toEqual(camera);
+  view.redraw();
+  view.dispose();
+  expect(cancel).toHaveBeenCalledWith(42);
+  canvas.dispatchEvent(new Event("webglcontextrestored"));
+  expect(frame).toHaveBeenCalledTimes(2);
+  disposeModel(scene.model);
+});

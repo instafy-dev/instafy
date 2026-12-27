@@ -173,6 +173,51 @@ describe("CredentialsConnectModal", () => {
     expect(document.body.textContent).toContain("Use local Codex login");
   });
 
+  it.each([
+    ["a computer", true],
+    ["a phone", false],
+  ])("says which key a new one replaces, and what it keeps, on %s", async (_case, desktop) => {
+    mockDesktopWidth(desktop);
+    const heading = () => document.querySelector('[role="dialog"] h2')?.textContent;
+    const note = () => document.querySelector('[data-testid="credentials-replace-key-note"]')?.textContent;
+    const name = (step: string) =>
+      document.querySelector<HTMLInputElement>(`[data-testid="credentials-${step}-label-input"]`)?.placeholder;
+    const props = createProps({ replacingKey: { label: "Work key", savedLabel: "Work key" } });
+
+    for (const step of ["openai", "deepseek", "zai", "gemini"] as const) {
+      await act(async () => root.render(<CredentialsConnectModal {...props} connectModalStep={step} />));
+      expect(heading()).toBe("Replace API key");
+      expect(document.querySelector('[role="dialog"]')?.getAttribute("aria-label")).toBe("Replace API key");
+      expect(note()).toBe(
+        "Paste a new key to replace Work key. It keeps its name, its agents and whether it is the default.",
+      );
+      // The name it takes when none is typed. Gemini's step asks for none.
+      expect(name(step)).toBe(step === "gemini" ? undefined : "Work key");
+    }
+
+    // One saved without a name has none to keep.
+    const unnamed = { label: "this connection", savedLabel: null };
+    await act(async () => root.render(
+      <CredentialsConnectModal {...props} connectModalStep="openai" replacingKey={unnamed} />,
+    ));
+    expect(note()).toBe(
+      "Paste a new key to replace this connection. It keeps its agents and whether it is the default.",
+    );
+    expect(name("openai")).toBe("OpenAI");
+
+    // A key that replaces nothing is an addition, as before.
+    await act(async () => root.render(
+      <CredentialsConnectModal {...props} connectModalStep="openai" replacingKey={null} />,
+    ));
+    expect(heading()).toBe("Add AI connection");
+    expect(note()).toBeUndefined();
+    expect(name("openai")).toBe("OpenAI");
+    await act(async () => root.render(
+      <CredentialsConnectModal {...props} connectModalStep="codex" replacingKey={null} signInAgainOf="Work plan" />,
+    ));
+    expect(heading()).toBe("Sign in again");
+  });
+
   it("keeps the phone key field and selection mounted while its keyboard viewport changes", async () => {
     mockDesktopWidth(false);
     const viewport = Object.assign(new EventTarget(), {
@@ -458,6 +503,31 @@ describe("CredentialsConnectModal", () => {
     expect(onTriggerUpload).toHaveBeenCalledOnce();
     await act(async () => root.render(<CredentialsConnectModal {...props} connectPending />));
     expect(upload!.disabled).toBe(true);
+  });
+
+  // An import copies one login, which Codex goes on renewing by itself, so
+  // either of the two can be signed out when the other renews it.
+  const SHARED_LOGIN_NOTE = "Codex keeps using the same login, so if either one stops working, sign in again there.";
+  it.each([
+    ["Desktop found the local Codex login", true, { exists: true }],
+    ["Desktop found no local Codex login", true, { exists: false }],
+    ["Desktop has not said whether there is one", true, null],
+    ["a browser on a computer imports auth.json", false, null],
+  ] as const)("says before an import that Codex keeps using the same login, when %s", async (_case, canUseDesktopConnect, desktopCodexAuthJsonStatus) => {
+    mockDesktopWidth(true, true);
+    const props = createProps({ connectModalStep: "codex", canUseDesktopConnect, desktopCodexAuthJsonStatus });
+    await act(async () => root.render(<CredentialsConnectModal {...props} />));
+    expect(document.body.textContent).toContain(SHARED_LOGIN_NOTE);
+    // Sign in again offers no import, so nothing there is shared.
+    await act(async () => root.render(<CredentialsConnectModal {...props} signInAgainOf="Codex on this computer" />));
+    expect(document.body.textContent).not.toContain(SHARED_LOGIN_NOTE);
+  });
+
+  it("says nothing of a shared login on a phone, which offers no import", async () => {
+    mockDesktopWidth(false);
+    const props = createProps({ connectModalStep: "codex", canUseDesktopConnect: false, showAdvanced: true });
+    await act(async () => root.render(<CredentialsConnectModal {...props} />));
+    expect(document.body.textContent).not.toContain(SHARED_LOGIN_NOTE);
   });
 
   it("offers a name directly for another import but never on a device-only replacement", async () => {

@@ -9,6 +9,7 @@ import type {
 } from "./types";
 import { createDefaultCodeWorkspace } from "./code/defaults";
 import { createDefaultBillingState } from "./credits/defaults";
+import { projectStorage, setProjectStorageScope, WORKSPACE_SCOPE_KEY } from "./projects/projectStorage";
 import { writePendingProjectSwitch } from "./screens/pendingProjectSwitch";
 import { forgetWorkspaceTabsForProjects, rememberWorkspaceTabsForProject } from "./workspace/workspaceTabPersistence";
 import { isUUID } from "./utils/uuid";
@@ -29,7 +30,6 @@ function hydrateProjectState(state: SiteBuilderState): SiteBuilderState {
 }
 
 const WORKSPACE_STORAGE_BASE_KEY = "instafy.workspace";
-const WORKSPACE_SCOPE_STORAGE_KEY = `${WORKSPACE_STORAGE_BASE_KEY}.scope`;
 const WORKSPACE_STORAGE_PREFIX = `${WORKSPACE_STORAGE_BASE_KEY}.user`;
 const DEFAULT_WORKSPACE_SCOPE = "anonymous";
 
@@ -37,12 +37,19 @@ function getWorkspaceStorageKey(scope: string): string {
   return `${WORKSPACE_STORAGE_PREFIX}:${scope}`;
 }
 
+// Keep the small recovery hint in the same workspace namespace even when
+// the larger editor snapshot cannot be written.
+export function getLastProjectStorageKey(scope: string): string {
+  return `${getWorkspaceStorageKey(scope)}.lastProjectId`;
+}
+
 function loadWorkspaceScope(): string {
+  if (projectStorage.scope) return projectStorage.scope;
   try {
     if (typeof window === "undefined" || !window.localStorage) {
       return DEFAULT_WORKSPACE_SCOPE;
     }
-    const raw = window.localStorage.getItem(WORKSPACE_SCOPE_STORAGE_KEY);
+    const raw = window.localStorage.getItem(WORKSPACE_SCOPE_KEY);
     const trimmed = raw?.trim() ?? "";
     return trimmed.length > 0 ? trimmed : DEFAULT_WORKSPACE_SCOPE;
   } catch {
@@ -51,11 +58,12 @@ function loadWorkspaceScope(): string {
 }
 
 function persistWorkspaceScope(scope: string) {
+  if (projectStorage.scope) return;
   try {
     if (typeof window === "undefined" || !window.localStorage) {
       return;
     }
-    window.localStorage.setItem(WORKSPACE_SCOPE_STORAGE_KEY, scope);
+    window.localStorage.setItem(WORKSPACE_SCOPE_KEY, scope);
   } catch {
     // ignore storage failures
   }
@@ -223,6 +231,7 @@ export const useWorkspaceStore = create<SessionStore>()(
   workspaceScope: initialWorkspaceScope,
   setWorkspaceScope: (nextScope) => {
     const scope = nextScope.trim() || DEFAULT_WORKSPACE_SCOPE;
+    setProjectStorageScope(scope);
     const store = get();
     if (store.workspaceScope === scope) {
       return;

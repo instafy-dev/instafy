@@ -127,6 +127,15 @@ describe("a routed card that is still opening", () => {
     expect(resolveRoutedBrowserFold(stopped).waitingCardKeys.size).toBe(0);
     expect(shown(stopped)).toEqual(["ask", "stopped"]);
   });
+
+  it("is not once a Stop of several turns ended it, whichever the notice is filed under", () => {
+    const notice = message({ ...stoppedBeforeItShowedAnything,
+      metadata: { runId: "run-codey", source: "controller", kind: "run_cancellation",
+        details: { runIds: ["run-codey", BROWSER_RUN], jobIds: ["job-codey", BROWSER_JOB], outcome: "canceled", runStatus: "canceled" } } });
+    const stopped = [ask, routedCard(), continuation(), notice];
+    expect(resolveRoutedBrowserFold(stopped).waitingCardKeys.size).toBe(0);
+    expect(shown(stopped)).toEqual(["ask", "stopped"]);
+  });
 });
 
 describe("a message sent straight to the browser", () => {

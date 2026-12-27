@@ -3,7 +3,7 @@ name: instafy-automations
 description: Save reminder preferences for Octo suggestions, including dismissals and postponements, and create or update Instafy schedules, once an hour at most, from natural-language requests. For anything more often, ask, with buttons if you can, best first: “Every hour”, “Just once, now”, “Don't set it up”.
 context_kind: workflow
 context_parent: instafy-skill-router
-routing_keywords: automation, reminder, remind, reminded, stop reminding, don't remind, do not remind, tonight, weekend, postpone, later, less often, check-ins, space reviews, check this space every, cadence, schedule, every day, every week, hourly, every hour, recurring task, run later
+routing_keywords: automation, reminder, remind, reminded, stop reminding, don't remind, do not remind, tonight, weekend, postpone, later, less often, check-ins, space reviews, check this space every, cadence, schedule, every day, every morning, every evening, every week, hourly, every hour, recurring task, run later
 ---
 
 # Automations
@@ -33,6 +33,8 @@ Inspect the returned `status`, `remindAt` and `timezone` before confirming. If a
 Keep the reply natural: “I won't bring up this task again,” or a brief confirmation of when you'll remind them here. State the exact saved local date/time for a postponement and mention any assumed time briefly. Don't do the task now or schedule it to run automatically unless the person explicitly requested automatic execution.
 
 ## Start or change space reviews
+
+For a recurring check across spaces, schedule one Space Review here. Only connections with “Include in space reviews” enabled can contribute. A schedule grants no access. Never claim that every connected space will be reviewed.
 
 List `instafy automations list --space "<Project ID>" --json` first and locate the existing `mode: "space_review"` automation for this space. Preserve its managed prompt, private visibility and mode. Reuse that record rather than creating another review.
 

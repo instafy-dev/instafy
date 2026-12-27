@@ -66,12 +66,26 @@ test("Last-Event-ID replays missed events from the ring buffer", async () => {
     // wait until b is done on the server side before reconnecting
     for (let i = 0; i < 100 && binder.sites[0].jobs.jobs.find((j) => j.intent.id === b.id)?.state !== "done"; i += 1) await new Promise((r) => setTimeout(r, 20));
 
-    const replay = openSse(eventsUrl(binder), { lastEventId: doneA.id });
+    // On reconnect the browser sends its latest cursor, even when the
+    // stream URL still carries the cursor from before the first action.
+    const replay = openSse(eventsUrl(binder) + "&lastEventId=0", { lastEventId: doneA.id });
     await replay.opened;
     const results = await replay.waitFor((e) => e.event === "results" && e.data.id === b.id);
     assert.ok(results.id > doneA.id);
     assert.ok(!replay.events.some((e) => e.data.id === a.id), "events up to Last-Event-ID are not replayed");
     replay.close();
+    const firstPage = openSse(eventsUrl(binder) + "&lastEventId=0");
+    const liveOnly = openSse(eventsUrl(binder));
+    await Promise.all([firstPage.opened, liveOnly.opened]);
+    const c = intentMessage("mark", { name: "c" });
+    await postIntent(binder, c);
+    for (const stream of [firstPage, liveOnly]) {
+      await stream.waitFor(e => e.event === "done" && e.data.id === c.id);
+      stream.close();
+    }
+    const finished = stream => stream.events.filter(e => e.event === "done").map(e => e.data.id);
+    assert.deepEqual(finished(firstPage), [a.id, b.id, c.id]);
+    assert.deepEqual(finished(liveOnly), [c.id], "a missing cursor must not replay old commands");
   } finally {
     await binder.close();
     cleanup(dir);

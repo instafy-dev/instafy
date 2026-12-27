@@ -1,19 +1,31 @@
 /* Keep the desktop tab strip on the expanded navigation's content edge. */
 .studio-context-layout {
-  --studio-context-height: 52px;
+  --studio-context-height: var(--studio-desktop-header-height);
   --studio-context-column-width: 14rem;
   --studio-context-inset: 8px;
   --studio-navigation-bend: 14px;
   --studio-working-surface: white;
 }
 .dark .studio-context-layout { --studio-working-surface: var(--color-studio-dark-panel); }
+
+/* Match the opening window in portrait. Contract early in landscape so a
+   late WebKit resize still clears the moving keyboard. */
+.studio-context-layout[data-rotating] {
+  transition: height 230ms ease-in-out, min-height 230ms ease-in-out;
+}
+@media (orientation: landscape) {
+  .studio-context-layout[data-rotating] {
+    transition-duration: 150ms;
+    transition-timing-function: ease-out;
+  }
+}
 /* Page content, docked panes and search share the same flat working surface.
    The surrounding shell owns the outline; pages do not add another frame. */
 .studio-content-surface,
 .studio-context-search-screen { background: var(--studio-working-surface); }
 .studio-context-header {
   position: absolute;
-  left: calc(64px + var(--instafy-safe-area-inset-left));
+  left: calc(var(--studio-organization-width) + var(--instafy-safe-area-inset-left));
   right: var(--instafy-safe-area-inset-right);
   top: var(--studio-context-top);
   height: var(--studio-context-height);
@@ -67,7 +79,7 @@
 }
 .studio-desktop-drawer-header:empty { background: transparent; border-right-color: transparent; }
 .studio-desktop-drawer-header > * { width: 100%; }
-.studio-context-header[data-navigation-collapsed="true"] .studio-desktop-drawer-header { --studio-navigation-width: 4rem; }
+.studio-context-header[data-navigation-collapsed="true"] .studio-desktop-drawer-header { --studio-navigation-width: var(--studio-collapsed-width); }
 .studio-context-header[data-navigation-hidden="true"] .studio-desktop-drawer-header { --studio-navigation-width: 0px; }
 .dark .studio-desktop-drawer-header:not(:empty) { background: var(--color-studio-dark-panel); border-color: var(--color-studio-dark-divider); }
 .studio-desktop-tabs { flex: 1; min-width: 0; align-self: flex-end; margin-bottom: -1px; }
@@ -79,6 +91,11 @@
 .studio-context-header[data-home-overview="true"] .studio-desktop-context-column { width: 100%; }
 .studio-context-header[data-search-open="true"] .studio-desktop-context-column { width: 100%; max-width: 940px; }
 .studio-context-header[data-search-open="true"] .studio-context-slot { flex: 1; }
+/* Short landscape previews keep the conversation view bar (including Chat)
+   in the workspace. Reclaim only the separate Studio navigation row. */
+.studio-context-layout[data-wide="true"][data-preview-keyboard="short"] { --studio-context-height: 0px; }
+.studio-context-layout[data-wide="true"][data-preview-keyboard="short"] .studio-context-header { display: none; }
+.studio-context-layout[data-wide="false"][data-preview-keyboard="short"] .studio-context-workspace { padding-top: var(--studio-context-top); }
 .studio-context-layout[data-wide="true"] [data-testid="sidebar-context-navigation"],
 .studio-context-layout[data-wide="true"] .studio-context-drawer {
   margin-top: calc(var(--studio-context-height) + var(--studio-context-top));
@@ -96,10 +113,31 @@
 .studio-context-search-mobile { padding: calc(8px + var(--instafy-safe-area-inset-top)) 8px 8px; background: var(--color-slate-50); border-bottom: 1px solid var(--color-slate-200); }
 .studio-context-mobile-picker[hidden] { display: none; }
 .studio-context-mobile-picker { border-bottom: 1px solid var(--color-slate-200); }
+.studio-context-mobile-picker[data-position="bottom"] {
+  border-bottom: 0;
+  border-top: 1px solid var(--color-slate-200);
+  padding-inline: clamp(4px, calc(10vw - 28px), 12px);
+}
+@media (max-width: 359px) {
+  .studio-context-mobile-picker[data-position="bottom"] { gap: 0; }
+  .studio-context-mobile-picker[data-position="bottom"] .sidebar-path-space .text-sm { font-size: 13px; }
+}
+/* Fit whole two-line rows in landscape. If the keyboard leaves less than
+   one row, use all remaining space and scroll the actions with the list. */
+@supports (height: round(down, 5px, 2px)) {
+  .studio-chat-sheet {
+    --chat-sheet-limit: min(var(--chat-available-height), calc(var(--chat-controls-height) + max(3rem,
+      round(down, var(--chat-available-height) - var(--chat-controls-height), 3rem))));
+  }
+}
+@container chat-sheet (height < 160px) {
+  .studio-chat-picker-nav { padding-bottom: 0; }
+  .studio-chat-picker-body { overflow-y: auto; overscroll-behavior: contain; }
+  .studio-chat-picker-list { flex: none; overflow: visible; }
+}
 .dark .studio-context-header, .dark .studio-context-search-mobile { background: var(--color-studio-dark-rail); border-color: var(--color-studio-dark-divider); color: var(--color-slate-100); }
 .dark .studio-context-mobile-picker { border-color: var(--color-studio-dark-divider); }
 @media (pointer: coarse) {
-  .studio-context-layout { --studio-context-height: 64px; }
   .studio-context-slot .studio-search-field { min-height: 48px; }
   .studio-context-header .studio-desktop-search-trigger { min-height: 44px; min-width: 44px; }
   .studio-desktop-context .studio-breadcrumb-trigger { min-height: 44px; }
@@ -116,13 +154,10 @@
 .studio-context-layout[data-wide="true"] {
   /* Wider names must not force a second header row. Grow navigation and its
      matching context column together, preserving content at medium widths. */
-  --studio-context-column-width: 15rem;
+  --studio-context-column-width: var(--studio-expanded-width);
   --studio-navigation-divider: var(--color-slate-200);
   --studio-navigation-surface: var(--color-slate-50);
   --studio-organization-surface: var(--color-slate-50);
-}
-@media (min-width: 1280px) {
-  .studio-context-layout[data-wide="true"] { --studio-context-column-width: 17rem; }
 }
 .dark .studio-context-layout[data-wide="true"] {
   --studio-navigation-divider: var(--color-studio-dark-divider);
@@ -143,7 +178,7 @@
   background: var(--studio-navigation-surface);
 }
 .studio-context-layout[data-wide="true"] .studio-context-header[data-navigation-collapsed="true"] {
-  --studio-header-navigation-width: 4rem;
+  --studio-header-navigation-width: var(--studio-collapsed-width);
 }
 .studio-context-layout[data-wide="true"] .studio-context-header[data-navigation-hidden="true"],
 .studio-context-layout[data-wide="true"] .studio-context-header[data-search-open="true"] {

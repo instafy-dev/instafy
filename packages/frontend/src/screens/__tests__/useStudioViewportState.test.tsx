@@ -8,6 +8,8 @@ const capacitor = vi.hoisted(() => ({ platform: "web" }));
 vi.mock("@capacitor/core", () => ({ Capacitor: { getPlatform: () => capacitor.platform } }));
 
 class TestViewport extends EventTarget {
+  width = 400;
+  offsetLeft = 0;
   height = 800;
   offsetTop = 0;
   scale = 1;
@@ -25,8 +27,8 @@ describe("Studio viewport and software-keyboard state", () => {
     useEffect(() => { mounted(); return unmounted; }, []);
     return <input aria-label="Inert draft" defaultValue="kept draft" />;
   }
-  function Harness({ trackKeyboard = true }: { trackKeyboard?: boolean }) {
-    state = useStudioViewportState({ trackKeyboard });
+  function Harness({ trackKeyboard = true, trackPreviewKeyboard }: { trackKeyboard?: boolean; trackPreviewKeyboard?: boolean }) {
+    state = useStudioViewportState({ trackKeyboard, trackPreviewKeyboard });
     return <><Editor /><button>Navigation</button></>;
   }
   const render = async (trackKeyboard = true) => {
@@ -158,6 +160,126 @@ describe("Studio viewport and software-keyboard state", () => {
     await render(); const input = container.querySelector("input")!; input.readOnly = true;
     await focus(input); await resize(430);
     expect(state.keyboardOpen).toBe(false);
+  });
+
+  it("recognizes a focused preview through visual and layout shrink without reading the frame", async () => {
+    await render();
+    const frame = document.createElement("iframe");
+    container.dataset.previewCompact = "composer";
+    frame.dataset.siteKeyboard = "true";
+    container.append(frame);
+    Object.defineProperty(frame, "contentDocument", { get: () => { throw Error("must not inspect a preview"); } });
+    await focus(frame);
+    expect(state.keyboardOpen).toBe(false);
+    await resize(460);
+    expect(state.previewKeyboardOpen).toBe(true);
+    await resize(29, 311);
+    expect(state.viewportHeightPx).toBe(29);
+    expect(state.previewKeyboardOpen).toBe(true);
+    await resize(800);
+    expect(state.previewKeyboardOpen).toBeFalsy();
+    for (const height of [770, 740, 670, 520, 325]) await resize(height, height);
+    expect(state.previewKeyboardOpen).toBe(true);
+    expect(document.activeElement).toBe(frame);
+    await resize(800, 800);
+    expect(state.keyboardOpen).toBe(false);
+    expect(state.previewKeyboardOpen).toBeFalsy();
+  });
+
+  async function rotatePreview(landscapeHeight: number) {
+    const userActivation = { isActive: true };
+    vi.stubGlobal("navigator", { userActivation });
+    vi.stubGlobal("innerWidth", 812);
+    vi.stubGlobal("innerHeight", 311);
+    viewport.width = 812; viewport.height = 311;
+    await render();
+    const frame = document.createElement("iframe");
+    frame.dataset.siteKeyboard = "true"; container.dataset.previewCompact = "composer";
+    container.append(frame); await focus(frame);
+    await resize(29);
+    expect(state.previewKeyboardOpen).toBe(true);
+    if (landscapeHeight === 307) await resize(225);
+    await resize(landscapeHeight);
+    userActivation.isActive = false;
+    window.dispatchEvent(new Event("orientationchange")); await flush();
+    vi.stubGlobal("innerWidth", 375);
+    await resize(landscapeHeight, 664);
+    viewport.width = 375;
+    return { frame, userActivation };
+  }
+
+  it("keeps the full height through Safari's stale resize after Done and rotation, including a trip to Chat", async () => {
+    const { frame, userActivation } = await rotatePreview(307);
+    expect(state.viewportHeightPx).toBe(664);
+    await resize(321);
+    expect(state.viewportHeightPx).toBe(664);
+    expect(state.previewKeyboardOpen).toBeFalsy();
+    userActivation.isActive = true;
+    await focus(container.querySelector("button")!);
+    await focus(frame); await resize(321);
+    expect(state.viewportHeightPx).toBe(664);
+    await resize(322);
+    expect(state.viewportHeightPx).toBe(322);
+    expect(state.previewKeyboardOpen).toBe(true);
+    await resize(664);
+    expect(state.keyboardOpen).toBe(false);
+    expect(document.activeElement).toBe(frame);
+  });
+
+  it.each([29, -17])("keeps tracking a real keyboard through rotation from a %i px preview", async height => {
+    await rotatePreview(height);
+    await resize(321);
+    expect(state.previewKeyboardOpen).toBe(true);
+    expect(state.viewportHeightPx).toBe(321);
+  });
+
+  it("ignores other frames, hidden sites and pinch zoom, and releases preview mode on chat focus", async () => {
+    await render();
+    const frame = document.createElement("iframe"); container.append(frame);
+    await focus(frame); await resize(400);
+    expect(state.keyboardOpen).toBe(false);
+    container.dataset.previewCompact = "composer";
+    frame.dataset.siteKeyboard = "true";
+    frame.hidden = true;
+    await resize(410);
+    expect(state.keyboardOpen).toBe(false);
+    frame.hidden = false;
+    viewport.scale = 2; await resize(420);
+    expect(state.keyboardOpen).toBe(false);
+    viewport.scale = 1; await resize(430);
+    expect(state.previewKeyboardOpen).toBe(true);
+    await focus();
+    expect(state.keyboardOpen).toBe(true);
+    expect(state.previewKeyboardOpen).toBeFalsy();
+    await render(false); await focus(frame); await resize(400);
+    expect(state.keyboardOpen).toBe(false);
+    expect(state.previewKeyboardOpen).toBeFalsy();
+  });
+
+  it("tracks only an unsplit preview on wide touch layouts with header tabs", async () => {
+    vi.stubGlobal("innerWidth", 932);
+    await act(async () => root.render(<Harness trackKeyboard={false} trackPreviewKeyboard />));
+    await flush();
+    await focus(); await resize(460);
+    expect(state.keyboardOpen).toBe(false);
+    expect(state.previewKeyboardOpen).toBeFalsy();
+    const frame = document.createElement("iframe"); container.append(frame);
+    frame.dataset.siteKeyboard = "true";
+    await focus(frame); await resize(450);
+    expect(state.previewKeyboardOpen).toBeFalsy(); // split
+    await resize(800);
+    expect(state.viewportHeightPx).toBeNull();
+    container.dataset.previewCompact = "header";
+    window.dispatchEvent(new Event("blur")); await flush();
+    expect(state.viewportHeightPx).toBe(800); // keep the frame stable before the first layout shrink
+    await resize(440);
+    expect(state.previewKeyboardOpen).toBe(true);
+    expect(state.keyboardOpen).toBe(false);
+    await resize(190, 190);
+    expect(state.viewportHeightPx).toBe(190);
+    expect(state.previewKeyboardOpen).toBe(true);
+    await resize(800, 800);
+    expect(state.previewKeyboardOpen).toBeFalsy();
   });
 
   it("recognizes editable focus in a portal without reading its value", async () => {
@@ -294,6 +416,54 @@ describe("Studio viewport and software-keyboard state", () => {
     await keyboardWillShow(336); await resize(464, 464);
   };
 
+  it("keeps the focused composer in view across both halves of an iPhone turn", async () => {
+    await openIosKeyboard();
+    const turn = async (width: number, height: number) => {
+      // Capacitor forwards did-hide before the queued will-hide on rotation.
+      window.dispatchEvent(new Event("keyboardDidHide"));
+      await keyboardWillHide();
+      vi.stubGlobal("innerWidth", width);
+      viewport.width = width;
+      await resize(height, height);
+      expect(state.rotating).toBe(true);
+      expect(state.keyboardOpen).toBe(true);
+    };
+    await turn(800, 13);
+    expect(state.viewportHeightPx).toBe(200);
+    vi.stubGlobal("screen", { orientation: { type: "landscape-primary", angle: 90 } });
+    await resize(400, 400);
+    await keyboardWillShow(200);
+    window.dispatchEvent(new Event("keyboardDidShow"));
+    expect(state).toMatchObject({ viewportHeightPx: 200, keyboardOpen: true });
+    await resize(200, 200);
+
+    await turn(400, 800);
+    expect(state.viewportHeightPx).toBe(464);
+    vi.stubGlobal("screen", { orientation: { type: "portrait-primary", angle: 0 } });
+    await keyboardWillShow(336);
+    expect(state.viewportHeightPx).toBe(464);
+    window.dispatchEvent(new Event("keyboardDidShow"));
+    await resize(464, 464);
+    expect(state).toEqual({ viewportHeightPx: 464, keyboardOpen: true });
+  });
+
+  it.each(["timeout", "hardware keyboard"])("drops the rotation estimate on %s", async reason => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    await openIosKeyboard();
+    window.dispatchEvent(new Event("keyboardDidHide"));
+    await keyboardWillHide();
+    vi.stubGlobal("innerWidth", 800);
+    viewport.width = 800;
+    await resize(400, 400);
+    expect(state.viewportHeightPx).toBe(200);
+    if (reason === "timeout") {
+      vi.advanceTimersByTime(NATIVE_KEYBOARD_LEAD_MS); await flush();
+    } else {
+      await keyboardWillShow(0);
+    }
+    expect(state).toEqual({ viewportHeightPx: 400, keyboardOpen: false });
+  });
+
   it("restores Studio synchronously on hide, before the web view grows", async () => {
     await openIosKeyboard();
     container.querySelector("input")!.blur(); await flush();
@@ -304,6 +474,25 @@ describe("Studio viewport and software-keyboard state", () => {
     expect(state).toEqual({ viewportHeightPx: 800, keyboardOpen: false });
     await resize(800, 800, 336); // WebKit can pan for one frame as the web view grows.
     expect(state).toEqual({ viewportHeightPx: 800, keyboardOpen: false });
+  });
+
+  it("leads another iOS keyboard when WebKit restores both dimensions but leaves its old scale", async () => {
+    await openIosKeyboard();
+    await keyboardWillHide();
+    viewport.scale = 800 / 464;
+    await resize(800, 800);
+    expect(state.keyboardOpen).toBe(false);
+    await keyboardWillShow(336);
+    expect(state).toEqual({ viewportHeightPx: 464, keyboardOpen: true });
+  });
+
+  it("still respects a narrowed, zoomed viewport during an iOS keyboard announcement", async () => {
+    capacitor.platform = "ios";
+    await render(); await focus();
+    viewport.scale = 2; viewport.width = 200;
+    await resize(400, 800);
+    await keyboardWillShow(336);
+    expect(state).toEqual({ viewportHeightPx: 400, keyboardOpen: false });
   });
 
   it.each(["before", "after"])("handles WebKit panning %s hide while the editor keeps focus", async order => {
@@ -331,6 +520,7 @@ describe("Studio viewport and software-keyboard state", () => {
   it("retains the original height when the keyboard reopens during dismissal", async () => {
     await openIosKeyboard();
     await keyboardWillHide(); await keyboardWillShow(336);
+    window.dispatchEvent(new Event("keyboardDidHide")); // The first dismissal finishes late.
     expect(state).toEqual({ viewportHeightPx: 464, keyboardOpen: true });
     await keyboardWillHide();
     expect(state).toEqual({ viewportHeightPx: 800, keyboardOpen: false });

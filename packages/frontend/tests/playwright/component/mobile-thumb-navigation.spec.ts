@@ -36,6 +36,7 @@ async function mountNavigation(page: Page, width: number, height: number, bottom
   }, { width, height, bottom });
   const main = `
     import '/src/styles/tailwind.css';
+    import '/src/screens/studio/StudioContextLayout.css';
     import ReactNS from '${deps.react}';
     import ReactDomNS from '${deps.reactDomClient}';
     import {createBrowserRouter,RouterProvider,useLocation} from '${router}';
@@ -61,6 +62,7 @@ async function mountNavigation(page: Page, width: number, height: number, bottom
       // directory inside it that the chat switcher's Switch space opened.
       // The composer opens the same drawer at the bottom.
       const [drawer,setDrawer]=React.useState(null),[bottom,setBottom]=React.useState(false);
+      const [chatReady,setChatReady]=React.useState(false);
       const [draft,setDraft]=React.useState(''),[longList,setLongList]=React.useState(false);
       const [spaceSearch,setSpaceSearch]=React.useState(false),[spaceQuery,setSpaceQuery]=React.useState('');
       const spacesTrigger=React.useRef(null);
@@ -79,15 +81,16 @@ async function mountNavigation(page: Page, width: number, height: number, bottom
       return h(React.Fragment,null,
         h('main',{'data-testid':'thumb-shell','data-keyboard-open':viewport.keyboardOpen,
           style:{height:viewport.viewportHeightPx??'100dvh',display:'flex',flexDirection:'column',overflow:'hidden'}},
-          h(MobileStudioNavigationHeader,{key:location.key+'|'+project,history,title,spaceName:current.name,
+          h(MobileStudioNavigationHeader,{key:location.key+'|'+project,history,title:chatReady?title:'Chat',spaceName:current.name,
             onOpenPicker:()=>setDrawer('sidebar'),sidebarOpen:drawer!==null,
             onOpenSettings:()=>go({kind:'panel',panel:'settings'}),
             // As the top bar passes it in a chat: the chats on hand, All chats and Switch space.
-            conversationSwitcher:inChat?{tabs:loaded.map(c=>({id:c.id,title:c.title,spaceName:current.name})),activeId:chat,
+            conversationSwitcher:chatReady&&inChat?{tabs:loaded.map(c=>({id:c.id,title:c.title,spaceName:current.name})),activeId:chat,
               onSelect:openChat,onBrowseChats:openChats,onSwitchSpace:()=>setDrawer('spaces')}:undefined}),
           h('div',{style:{flex:1,minHeight:0,overflow:'auto',padding:16}},
             h('h1',{style:{fontSize:18}},'Inert thumb-navigation fixture'),
             h('output',{'data-testid':'thumb-destination'},overview==='home'?'Home':overview==='chat'?'Chats overview':overview==='projects'?'Spaces overview':(chat??'No selected chat')+' / '+project),
+            !chatReady?h('button',{onClick:()=>setChatReady(true)},'Resolve saved chat'):null,
             h('p',null,'Production navigation; synthetic retained input below.'),
             overview==='chat'?chats.map(c=>h('button',{key:c.id,onClick:()=>openChat(c.id)},'Open inert '+c.title)):null,
             overview==='projects'?projects.map(p=>h('button',{key:p.id,onClick:()=>go({kind:'conversation',projectId:p.id})},'Open inert '+p.name)):null,
@@ -98,10 +101,10 @@ async function mountNavigation(page: Page, width: number, height: number, bottom
             h('input',{'aria-label':'Synthetic retained draft',value:draft,onChange:e=>setDraft(e.target.value),style:{display:'block',width:'100%',minHeight:48,border:'1px solid #64748b'}})),
           posture.showTouchBottomDock&&overview&&!viewport.keyboardOpen?h(MobileBottomDock,{activeSlot:overview,homeAttentionCount:2,
             onHomePress:()=>go({kind:'panel',panel:'home'}),onChatPress:openChats,onProjectsPress:()=>go({kind:'panel',panel:'projects'})}):null),
-        // As Studio lays it out: compact while the bottom drawer shows the
-        // sidebar, whose handle closes it, and a footer Close in its other views.
+        // Stand in for the context controls, using Studio's real sheet layout.
         drawer?h(StudioMobileSidebarOverlay,{onClose:closeDrawer,presentation:bottom?'bottom':'side',
-          compact:bottom&&drawer==='sidebar',showCloseFooter:drawer!=='sidebar'},
+          showCloseFooter:drawer!=='sidebar',
+          contextBar:bottom&&drawer==='sidebar'?h('button',{style:{minHeight:56},onClick:()=>go({kind:'panel',panel:'home'})},'Home'):null},
           h('nav',{'aria-label':'Inert sidebar',style:{position:'relative',width:288,height:'100%',display:'flex',flexDirection:'column',gap:8,padding:12}},
             h('button',{onClick:()=>go({kind:'panel',panel:'code'}),style:{minHeight:48}},'Files'),
             h('button',{onClick:openChats,style:{minHeight:48}},'All chats'),
@@ -176,8 +179,13 @@ for (const layout of [
     await expect(header.getByTestId("mobile-header-back")).toHaveCount(0);
     await expect(header.getByTestId("mobile-header-open-chats")).toHaveCount(0);
     await expect(header.getByTestId("mobile-history-controls")).toHaveCount(0);
+    await expect(header.getByTestId("mobile-header-title")).toHaveText("Chat");
+    const caption = header.getByTestId("mobile-header-space");
+    const opening = await caption.boundingBox();
+    await page.getByRole("button", { name: "Resolve saved chat" }).tap();
     await expect(header.getByTestId("mobile-header-title")).toHaveText("Alpha chat");
-    await expect(header.getByTestId("mobile-header-space")).toHaveText("Alpha space");
+    expect((await caption.boundingBox())!.x).toBe(opening!.x);
+    await expect(caption).toHaveText("Alpha space");
     await expect(header.getByTestId("mobile-header-picker")).toHaveAccessibleName("Open space navigation: Alpha space");
     await expect(header.getByTestId("mobile-chat-switcher-trigger")).toHaveAccessibleName("Switch chats: Alpha chat");
     for (const id of ["mobile-header-picker", "mobile-chat-switcher-trigger", "mobile-header-more"]) {
@@ -337,8 +345,23 @@ for (const layout of [
     await expect(page.getByTestId("mobile-sidebar-surface")).toHaveAttribute("data-presentation", "bottom");
     await expect(drawer.getByTestId("mobile-navigation-sheet-handle")).toHaveAccessibleName("Close navigation");
     await expect(drawer.getByTestId("mobile-navigation-sheet-close")).toHaveCount(0);
+    const sheet = page.getByTestId("mobile-sidebar-surface");
+    const home = drawer.getByRole("button", { name: "Home", exact: true });
+    const homeBox = (await home.boundingBox())!;
+    expect(homeBox.y + homeBox.height).toBe(layout.height - layout.bottom);
+    const initialHeight = (await sheet.boundingBox())!.height;
+    if (layout.height > 500) {
+      const handle = (await drawer.getByTestId("mobile-navigation-sheet-handle").boundingBox())!;
+      await page.mouse.move(handle.x + 80, handle.y + 22);
+      await page.mouse.down();
+      await page.mouse.move(handle.x + 80, handle.y - 60, { steps: 4 });
+      await page.mouse.up();
+      expect((await sheet.boundingBox())!.height).toBeGreaterThan(initialHeight);
+      expect(await home.boundingBox()).toEqual(homeBox);
+    }
     await drawer.getByRole("button", { name: "Spaces", exact: true }).tap();
     await expect(spaces).toBeVisible();
+    await expect(home).toHaveCount(0);
     const drawerClose = drawer.getByTestId("mobile-navigation-sheet-close");
     await expect(drawerClose).toHaveAccessibleName("Close navigation");
     const drawerCloseBox = await drawerClose.boundingBox();

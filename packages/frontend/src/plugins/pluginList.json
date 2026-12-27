@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "plugins": {
+    "freefinance": {
+      "repo": "instafy-dev/skills",
+      "path": "packs/bookkeeping/.agents/skills/freefinance",
+      "commit": "a0ae80af72290c9d21fa37a01a84f945b8516766",
+      "version": "0.2.0",
+      "description": "Read your FreeFinance books: bank lines, journals and incoming invoices. For companies in Austria.",
+      "license": "MIT",
+      "entry": "client.mjs",
+      "settings": [
+        "FREEFINANCE_API_CLIENT_ID",
+        "FREEFINANCE_API_CLIENT_SECRET",
+        "FREEFINANCE_CLIENT_ID",
+        "FREEFINANCE_API_BASE_URL"
+      ],
+      "writes": [
+        "Upload a document to FreeFinance for you to review"
+      ],
+      "earlier": []
+    },
+    "instafy-ar": {
+      "repo": "instafy-dev/ar-skill-pack",
+      "path": "skills/instafy-ar",
+      "commit": "7423948cdc3f48331c565fa8729518fad2e7b3f5",
+      "version": "0.2.0",
+      "description": "Build, measure and change 3D models and view them in your room with a phone.",
+      "license": "MIT",
+      "entry": "scripts/ar.mjs",
+      "settings": [],
+      "writes": [],
+      "earlier": []
+    },
+    "instafy-spatial": {
+      "repo": "instafy-dev/skills",
+      "path": "packs/spatial/.agents/skills/instafy-spatial",
+      "commit": "dd13fd28cb998c5d964f580e0e475b44970be9dc",
+      "version": "0.6.1",
+      "description": "Turn scans and 3D models into interactive websites, guided tours or room layouts you can edit in chat.",
+      "license": "MIT",
+      "entry": "spatial.mjs",
+      "settings": [],
+      "writes": [],
+      "earlier": [
+        "1e231831af8e56c5aa06f6654fe5f39fd9fcda62",
+        "fe1b01a663cfacbb4bb766744a28bd9c923879c9",
+        "a9cdeab2048c9705bd596aa4a822fa3730341847",
+        "8b56f610c82431a791fa0c2692b76eed9b346d6a",
+        "a0ae80af72290c9d21fa37a01a84f945b8516766"
+      ]
+    },
+    "notion": {
+      "repo": "instafy-dev/skills",
+      "path": "packs/team/.agents/skills/notion",
+      "commit": "a0ae80af72290c9d21fa37a01a84f945b8516766",
+      "version": "0.2.0",
+      "description": "Search, read and add to your Notion workspace.",
+      "license": "MIT",
+      "entry": "notion.mjs",
+      "settings": [
+        "NOTION_API_KEY"
+      ],
+      "writes": [
+        "Add text to a page",
+        "Create a page"
+      ],
+      "earlier": []
+    }
+  }
+}

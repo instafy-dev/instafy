@@ -11,13 +11,13 @@
 }
 
 /* Keep the 48px tap target independent of the compact visible breadcrumb. */
-.studio-mobile-context-header .studio-breadcrumb-trigger {
+.studio-mobile-context-header .studio-breadcrumb-trigger:not([data-studio-popover-anchor]) {
   position: relative;
   isolation: isolate;
   background: transparent !important;
 }
 
-.studio-mobile-context-header .studio-breadcrumb-trigger::before {
+.studio-mobile-context-header .studio-breadcrumb-trigger:not([data-studio-popover-anchor])::before {
   content: "";
   position: absolute;
   inset-inline: 0;
@@ -34,15 +34,25 @@
   inset-inline: 6px;
 }
 
-.studio-mobile-context-header .studio-breadcrumb-trigger:is([data-hovered], [data-pressed], [aria-expanded="true"])::before {
+.studio-mobile-context-header .studio-breadcrumb-trigger:is([data-hovered], [data-pressed])::before {
   background: var(--color-slate-100);
 }
 
-.dark .studio-mobile-context-header .studio-breadcrumb-trigger:is([data-hovered], [data-pressed], [aria-expanded="true"])::before {
+.dark .studio-mobile-context-header .studio-breadcrumb-trigger:is([data-hovered], [data-pressed])::before {
   background: var(--color-studio-dark-rail-hover);
 }
 
-.studio-mobile-context-header .studio-breadcrumb-trigger:focus-visible {
+/* Bring the open highlight within 2px of the tap edge without moving the label. */
+.studio-mobile-context-header .studio-breadcrumb-trigger[aria-expanded="true"]::before {
+  height: calc(100% - 4px);
+  background: var(--color-slate-200);
+}
+
+.dark .studio-mobile-context-header .studio-breadcrumb-trigger[aria-expanded="true"]::before {
+  background: var(--color-studio-dark-active);
+}
+
+.studio-mobile-context-header .studio-breadcrumb-trigger:not([data-studio-popover-anchor]):focus-visible {
   box-shadow: none;
 }
 

@@ -204,6 +204,18 @@ describe("Status toast presentations", () => {
     expect(document.body.textContent).toContain("Open");
   });
 
+  it("lets a time-limited Undo replace an optional action", async () => {
+    await act(async () => statusContext?.showStatus("Get notified?", "info", 15_000, {
+      actionLabel: "Enable", onAction: vi.fn(), optionalAction: true, nonPreemptive: true,
+    }));
+    expect(document.body.textContent).toContain("Enable");
+    await act(async () => statusContext?.showStatus("Moved to Trash.", "warning", 6000, {
+      actionLabel: "Undo", onAction: vi.fn(), behavior: statusBehavior.deadline(Date.now() + 6000),
+    }));
+    expect(document.body.textContent).toContain("Undo");
+    expect(document.body.textContent).not.toContain("Enable");
+  });
+
   it("queues a non-preemptive background alert behind a visible warning", async () => {
     await act(async () => {
       statusContext?.showStatus("Publishing failed.", "error", 0);
@@ -396,6 +408,16 @@ describe("Status toast presentations", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1300); });
     expect(document.querySelector('[data-testid="status-toast"]')).toBeNull();
     expect(disconnect).toHaveBeenCalledOnce();
+  });
+
+  it.each(["pointerenter", "pointerover"])("ignores an emulated mouse %s on a touch-only screen", async type => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    await act(async () => statusContext?.showStatus("New reply", "info", 10_000, { behavior: statusBehavior.informational }));
+    const notice = document.querySelector<HTMLElement>('[data-testid="status-toast"]')!;
+    const event = Object.assign(new MouseEvent(type, { bubbles: true }), { pointerType: "mouse" });
+    await act(async () => notice.dispatchEvent(event));
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(document.querySelector('[data-testid="status-toast"]')).toBeNull();
   });
 
   it("pauses for mouse hover at the primitive DOM boundary", async () => {

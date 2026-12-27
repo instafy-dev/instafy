@@ -3,7 +3,7 @@ import { resolveViteReactDependencies } from "./viteComponentDependencies.js";
 
 const model = "workshop/prototypes/display-stand-with-a-very-long-model-name-and-revision.glb";
 
-async function mount(page: Page, mobile: boolean) {
+async function mount(page: Page, mobile: boolean, partLabel?: string) {
   const deps = await resolveViteReactDependencies(page);
   await page.route("**/__artifacts__", route => route.fulfill({ contentType: "text/html", body: `
     <!doctype html><html class="${mobile ? "dark" : ""}"><head>
@@ -20,14 +20,17 @@ async function mount(page: Page, mobile: boolean) {
     import { ComposerArtifactPicker } from "/src/screens/studio/components/ComposerArtifactPicker.tsx";
     import { conversationArtifacts } from "/src/screens/studio/components/composerArtifact.ts";
     const {createElement: h, useState} = React.default ?? React, wide = ${!mobile};
-    const files = ["notes.md", "${model}"];
+    const files = ["notes.md", "${partLabel ? "car.glb" : model}"];
     const opened = files.reduce((state,path) => openConversationFile(state, { id: "file:"+path, path }),
       openConversationPreview(DEFAULT_CONVERSATION_SURFACES, { previewId: "lisbon-1234", title: "Lisbon map" }));
     function App() {
       const [state, update] = useState(selectConversationView(opened, "chat"));
       const details = state.resourceId === "file:notes.md" ? { path: files[0], startLine: 3, endLine: 5 }
         : { path: files[1], scalePercent: 120, yaw: 90 };
-      const {choices, selected, target, awareness} = conversationArtifacts(state, { label: "Browser", active: false }, details);
+      const part = ${partLabel ? JSON.stringify({ path: "car.glb", details: { label: partLabel, selection: {
+        state: "verified", revision: "a".repeat(40), blobOid: "b".repeat(40), nodeIndex: 12,
+      } } }) : "undefined"};
+      const {choices, selected, target, awareness} = conversationArtifacts(state, { label: "Browser", active: false }, details, undefined, part);
       return h("div", { className: "flex flex-col justify-end p-3 bg-white dark:bg-slate-900 dark:text-slate-100",
           style: { minHeight: "100dvh" }, "data-target": JSON.stringify(target), "data-awareness": JSON.stringify(awareness) },
         h(ConversationSurfaceTabs, { presentation: wide ? "header" : "composer", wide, split: wide, ratio: state.ratio,
@@ -35,12 +38,28 @@ async function mount(page: Page, mobile: boolean) {
           resources: choices.map(({ id, label }) => ({ id, label, panelId: id })),
           onSelect: id => update(current => selectConversationView(current, id)) }),
         h("form", { id:"chat", className:"flex flex-col gap-2 rounded-xl border p-3", style:{ width: wide ? "45%" : "100%" } },
-          h(ComposerArtifactPicker, { choices, selected, awareness, onChoose: id => update(current => chooseConversationArtifact(current,id)) }),
+          h("div", { className: "flex min-w-0 flex-wrap items-center" },
+            h(ComposerArtifactPicker, { choices, selected, awareness, onChoose: id => update(current => chooseConversationArtifact(current,id)) })),
           h("input", { "aria-label":"Draft", className:"min-w-0 bg-transparent" })));
     }
     (DOM.default ?? DOM).createRoot(document.querySelector("main")).render(h(App));` }));
   await page.goto("/__artifacts__");
 }
+
+test("uses spare space for a selected model part and keeps long names within the phone", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await mount(page, true, "Left front silver rim");
+  const picker = page.getByTestId("composer-artifact");
+  const detail = picker.getByText("Left front silver rim");
+  await expect(detail).toBeVisible();
+  expect(await detail.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await page.setViewportSize({ width: 320, height: 640 });
+  const longName = "Left-front-tire-tread".repeat(20);
+  await mount(page, true, longName);
+  await expect(picker.getByText(longName)).toBeVisible();
+  await expect(picker.getByRole("button", { name: "Remove context" })).toBeInViewport({ ratio: 1 });
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
 
 for (const mobile of [true, false]) test.describe(mobile ? "dark phone" : "split desktop", () => {
   test.use({ hasTouch: mobile, viewport: mobile ? { width: 360, height: 740 } : { width: 1200, height: 760 } });

@@ -508,6 +508,10 @@ export async function runSharedBrowserAgentTabsFixture() {
         "POST", "/v1/tabs/open", { url: `${sources.origin}${address}` }, ["allow_origin"],
       );
       assert.ok(sources.requests.includes(`GET ${address}`), "The site was asked");
+      // The CLI awaits close on its own connection. This fixture can receive
+      // Chromium's close event just after the CLI has exited.
+      const closingTab = browserPages().find((entry) => entry !== runPage && entry !== personsTab);
+      if (closingTab) await closingTab.waitForEvent("close", { timeout: 1_000 });
       assert.deepEqual(browserPages(), [runPage, personsTab], "The tab it opened closed again");
       assert.deepEqual(tabsRecord().tabs, [], "No tab of Octo's is left");
       assert.equal(tabsRecord().currentTabId, null);

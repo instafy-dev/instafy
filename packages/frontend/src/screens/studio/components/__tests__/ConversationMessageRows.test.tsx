@@ -4,7 +4,13 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationState } from "../../../../conversations/conversationState";
-import { mergeAndSortMessages } from "../../../../conversations/conversationMessageUtils";
+import { mapControllerMessageToChat, mergeAndSortMessages } from "../../../../conversations/conversationMessageUtils";
+import { GOAL_STEP_OWNER, storedGoalStep } from "../../../../conversations/__tests__/storedGoalStepFixture";
+import {
+  forgetPromptsSentFromThisPageForTests,
+  recordSendFailedForPromptSentFromThisPage,
+  rememberPromptSentFromThisPage,
+} from "../../../../conversations/sentPromptRegistry";
 import * as runtimeMenu from "../../../../runtime/runtimeMenuShared";
 import type { ChatMessage } from "../../types";
 import { ConversationMessageRows } from "../ConversationMessageRows";
@@ -307,10 +313,32 @@ describe("ConversationMessageRows", () => {
     const target = createMessage({ id: "matched-event", content: "Recovered the missing report", messageType: "status", timestamp: Date.UTC(2026, 8, 10, 12, 30),
       metadata: { messageType: "status", agent: { handle: "octo" } } });
     await renderSpeakerBoundaryMessages([target], target.id);
-    expect(container.querySelector('[data-testid="chat-matched-message-content"]')?.textContent).toContain("Recovered the missing report");
+    const matched = container.querySelector('[data-testid="chat-matched-message-content"]');
+    expect(matched?.textContent).toContain("Recovered the missing report");
+    // Known by its ID like any other row: its words can be quoted, and it counts as read.
+    expect(matched?.getAttribute("data-chat-message-id")).toBe(target.id);
     expect(container.querySelector('[data-chat-message-target="true"]')?.getAttribute("data-chat-scroll-message-id")).toBe(target.id);
     expect(container.querySelector(CHAT_SPEAKER_MARKER_SELECTOR)).not.toBeNull();
     expect(container.querySelector('.chat-message-row time')).not.toBeNull();
+  });
+
+  it("opens an answer in its turn's own row, drawn as it always is", async () => {
+    const answer = createMessage({ id: "answer", content: "All of them pass.", timestamp: 2,
+      metadata: { source: "agent", jobId: "job-1", outcome: "succeeded" } });
+    const turn = createMessage({ id: "agent-job-thread:job-1", timestamp: 1, messageType: "agent_job_thread",
+      metadata: { messageType: "agent_job_thread", jobId: "job-1", agent: { handle: "octo" }, threadMessages: [answer] } });
+    await renderSpeakerBoundaryMessages([turn]);
+    const asEver = container.querySelector('[data-testid="agent-job-thread-preview"]')?.textContent;
+    expect(asEver).toContain("All of them pass.");
+
+    await renderSpeakerBoundaryMessages([turn], turn.id);
+    const row = container.querySelector<HTMLElement>('[data-chat-message-target="true"]')!;
+    expect(row.getAttribute("data-chat-scroll-message-id")).toBe(turn.id);
+    expect(row.tabIndex).toBe(-1);
+    expect(row.querySelector('[data-testid="agent-job-thread-preview"]')?.textContent).toBe(asEver);
+    expect(container.querySelector('[data-testid="chat-matched-message-content"]')).toBeNull();
+    // The scroll finds the answer by the messages its turn's row says it shows.
+    expect(row.querySelector('[data-chat-message-ids~="answer"] [data-chat-reply-body]')?.textContent).toBe(answer.content);
   });
 
   it("keeps the search destination focusable after its temporary highlight clears", async () => {
@@ -353,6 +381,7 @@ describe("ConversationMessageRows", () => {
       title: "Whitespace fix",
       messages,
       pendingRunIds: [],
+      awaitingLeaseRunIds: [],
     });
     const threadCard = () =>
       createMessage({
@@ -505,10 +534,11 @@ describe("ConversationMessageRows", () => {
     const handlers = { onOpenMachines: vi.fn(), onShowSelfHostHelp: vi.fn(), onOpenCredits: vi.fn() };
 
     await renderWithNoticeActions([notice], { ...handlers, viewerUserId: sender });
-    expect(noticeText()).toContain("so your computer runs this while it's on.");
+    expect(noticeText()).toBe("Your computer is handling this request. Keep it on.");
+    expect(container.querySelector('[data-testid="chat-controller-notice-action"]')).toBeNull();
 
     await renderWithNoticeActions([notice], { ...handlers, viewerUserId: "22222222-2222-4222-8222-222222222222" });
-    expect(noticeText()).toContain("so the sender's computer runs this while it's on.");
+    expect(noticeText()).toBe("The sender’s computer is handling this request.");
     expect(noticeText()).not.toContain("your computer");
   });
 
@@ -830,6 +860,60 @@ describe("ConversationMessageRows", () => {
       label: "Teammate",
       avatarSeed: "user-2",
     });
+  });
+
+  // In a chat with a goal, Dec 24: each of the goal's next steps was a bubble of
+  // its owner's, with the whole prompt Instafy wrote for the agent, for everyone.
+  it("reads a goal's next step as one quiet line, and starts the next speaker anew after it", async () => {
+    const before = createMessage({
+      id: "before", role: "user", authorId: GOAL_STEP_OWNER, content: "Lunch at noon?", timestamp: 1,
+    });
+    const step = { ...mapControllerMessageToChat(storedGoalStep()), timestamp: 2 };
+    const after = createMessage({
+      id: "after", role: "user", authorId: GOAL_STEP_OWNER, content: "One o'clock then.", timestamp: 3,
+    });
+    await renderSpeakerBoundaryMessages([before, step, after]);
+
+    const lines = [...container.querySelectorAll('[data-testid="chat-goal-step-notice"]')];
+    expect(lines.map((line) => line.textContent)).toEqual(["Continuing the goal: Tidy up the site header"]);
+    expect([...container.querySelectorAll('[data-testid="chat-bubble-user"]')].map((bubble) => bubble.textContent))
+      .toEqual(["Lunch at noon?", "One o'clock then."]);
+    expect(container.textContent).not.toContain("automatic goal continuation");
+    expect(container.textContent).not.toContain("goal_update");
+    // The line stands between two messages of one person: each names them.
+    expect(container.querySelectorAll('[data-testid="chat-human-speaker-label"]')).toHaveLength(2);
+  });
+
+  // A chat opened at one of these lines looked for its row, found none, and
+  // never settled: it loaded nothing older. Search finds the browser's line.
+  it("gives a one-line notice a row a chat can be opened at", async () => {
+    const step = mapControllerMessageToChat(storedGoalStep());
+    const opened = createMessage({
+      id: "opened-browser", role: "user", authorId: GOAL_STEP_OWNER, timestamp: 2,
+      content: "Octo opened Instafy's browser for www.example.test",
+      metadata: { prompt_metadata: { browserRequestOf: "card-1", browserAutoStarted: true } },
+    });
+    for (const [message, line] of [
+      [step, "Continuing the goal: Tidy up the site header"],
+      [opened, "Octo opened Instafy's browser for www.example.test"],
+    ] as const) {
+      await renderSpeakerBoundaryMessages([message], message.id);
+      const row = container.querySelector<HTMLElement>(`[data-chat-scroll-message-id="${message.id}"]`);
+      expect(row?.textContent).toBe(line);
+      expect(row?.dataset.chatMessageTarget).toBe("true");
+      expect(container.querySelector('[data-testid="chat-bubble-user"]')).toBeNull();
+    }
+    // Also at one this page took for unsent, whose answer was lost.
+    rememberPromptSentFromThisPage(opened);
+    recordSendFailedForPromptSentFromThisPage(opened);
+    try {
+      await renderSpeakerBoundaryMessages([opened]);
+      expect(container.querySelector('[data-testid="chat-browser-request-notice"]')).toBeNull();
+      await renderSpeakerBoundaryMessages([opened], opened.id);
+      expect(container.querySelector(`[data-chat-scroll-message-id="${opened.id}"]`)).not.toBeNull();
+    } finally {
+      forgetPromptsSentFromThisPageForTests();
+    }
   });
 
   it("renders a human speaker marker for a user-authored long message", async () => {
@@ -2549,6 +2633,81 @@ describe("ConversationMessageRows", () => {
     expect(container.querySelector('[data-message-type="multi_agent_plan"] [data-testid="thread-spine"]')).toBeNull();
     expect(container.querySelector('[data-message-type="agent_job_thread"] [data-testid="thread-spine"]')).toBeNull();
     expect(container.querySelector('[data-message-type="agent_job_thread"] [data-workflow-spine-notch-anchor="true"]')).not.toBeNull();
+  });
+
+  it("folds independent findings but keeps the answer, normal replies and search results visible", async () => {
+    const reading = createMessage({
+      id: "reader", content: "The updated timetable lists Friday.",
+      metadata: { source: "agent", jobId: "first", outcome: "succeeded", evidenceCheck: "reading" },
+    });
+    const answer = createMessage({
+      id: "answer", content: "Use the holiday timetable.",
+      metadata: { source: "agent", jobId: "last", outcome: "succeeded", evidenceCheck: "answer" },
+    });
+    const normal = createMessage({
+      id: "normal", content: "Regular reply",
+      metadata: { source: "agent", outcome: "succeeded", details: { evidenceCheck: "reading" } },
+    });
+    const messages = [reading, answer, normal];
+    await renderSpeakerBoundaryMessages(messages);
+    const details = container.querySelector<HTMLDetailsElement>('[data-testid="chat-evidence-reading"]')!;
+    expect(details.open).toBe(false);
+    expect(details.classList.contains("chat-evidence-inline")).toBe(true);
+    expect(details.textContent).toContain(reading.content);
+    for (const reply of [answer, normal]) {
+      expect(findTextNode(container, reply.content).parentElement?.closest("details")).toBeNull();
+    }
+    await act(async () => details.querySelector("summary")!.click());
+    expect(details.open).toBe(true);
+    await renderSpeakerBoundaryMessages(messages, reading.id);
+    expect(findTextNode(container, reading.content).parentElement?.closest("details")).toBeNull();
+  });
+
+  it("folds a missed helper start but leaves other controller failures visible", async () => {
+    const failure = (kind: string) => createMessage({
+      id: kind, content: "The turn could not start.", messageType: "error",
+      metadata: {
+        source: "controller", messageType: "error", jobId: kind, outcome: "failed",
+        evidenceCheck: "reading", kind,
+      },
+    });
+    await renderSpeakerBoundaryMessages([failure("evidence_helper_unavailable"), failure("dependency_failed")]);
+    const disclosures = container.querySelectorAll('[data-testid="chat-evidence-reading"]');
+    expect(disclosures).toHaveLength(1);
+    expect(disclosures[0]?.querySelector("summary")?.textContent).toContain("Couldn’t check");
+    const bodies = container.querySelectorAll('[data-testid="run-failure-body"]');
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]?.closest("details")).toBe(disclosures[0]);
+    expect(bodies[1]?.closest("details")).toBeNull();
+  });
+
+  it("keeps activity and a final failure visible when the helper could not check the evidence", async () => {
+    const step = createMessage({
+      id: "search", messageType: "web_search", content: "Find the exception",
+      metadata: { source: "agent", jobId: "first", messageType: "web_search", outcome: "in_progress" },
+    });
+    const reading = createMessage({
+      id: "reader", content: "The holiday notice applies.",
+      metadata: { source: "agent", jobId: "first", outcome: "succeeded", evidenceCheck: "reading" },
+    });
+    const failure = (id: string, evidenceCheck: string) => createMessage({
+      id, messageType: "error", content: "Connection lost.",
+      metadata: { source: "agent", jobId: id, messageType: "error", outcome: "failed", evidenceCheck },
+    });
+    const messages = [step, reading, failure("second", "reading"), failure("last", "answer")];
+    const rows = synthesizeAgentJobThreadMessages(messages, messages.filter(shouldDisplayChatMessage));
+    await renderSpeakerBoundaryMessages(rows);
+    const disclosures = container.querySelectorAll<HTMLDetailsElement>('[data-testid="chat-evidence-reading"]');
+    expect(disclosures).toHaveLength(2);
+    expect(disclosures[0]?.textContent).toContain(reading.content);
+    expect(disclosures[0]?.classList.contains("chat-evidence-inline")).toBe(false);
+    expect(disclosures[0]?.querySelector('[data-testid="turn-activity-line"]')).toBeNull();
+    expect(disclosures[1]?.querySelector("summary")?.textContent).toContain("Couldn’t check");
+    expect(disclosures[1]?.classList.contains("chat-evidence-inline")).toBe(true);
+    const failures = container.querySelectorAll('[data-testid="run-failure-body"]');
+    expect(failures).toHaveLength(2);
+    expect(failures[0]?.closest("details")).toBe(disclosures[1]);
+    expect(failures[1]?.closest("details")).toBeNull();
   });
 
   it("renders failed-run error bubbles with a friendly body, details toggle, and retry", async () => {

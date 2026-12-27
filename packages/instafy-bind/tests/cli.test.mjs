@@ -296,3 +296,27 @@ test("serve --detach keeps credentials the binder does not need out of the long-
   const source = fs.readFileSync(BIN, "utf8");
   assert.match(source, /env: detachedBinderEnv\(process\.env, \[\]\.concat\(flags\["allow-env"\] \|\| \[\]\), \{ keepLogin: Boolean\(flags\["agent-executor"\]\) \}\)/, "serveDetached must not pass process.env through, nor the login without --agent-executor");
 });
+
+test("actions exposes the form schema and try cannot bypass confirmation, even with --save", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bind-declarations-"));
+  const run = (...args) => execFileSync(process.execPath, [BIN, ...args], { env: cleanEnv, stdio: "pipe", encoding: "utf8" });
+  try {
+    run("init", dir);
+    const file = path.join(dir, "bound.json");
+    const bound = JSON.parse(fs.readFileSync(file, "utf8"));
+    bound.intents.hello.confirm = true;
+    fs.writeFileSync(file, JSON.stringify(bound));
+    const actions = JSON.parse(run("actions", dir));
+    assert.deepEqual(actions.map(action => [action.name, action.executor, action.confirm]),
+      [["hello", "script", true], ["ask_octo", "agent", false]]);
+    assert.deepEqual(actions[0].params, bound.intents.hello.params);
+    assert.ok(!("handler" in actions[0]) && !("agent" in actions[1]));
+    for (const flags of [[], ["--save"]]) {
+      assert.throws(() => run("try", dir, "hello", '{"name":"Kim","ref":"greetings:kim"}', ...flags), error =>
+        error.status === 64 && /requires confirmation/.test(error.stdout + error.stderr));
+    }
+    assert.ok(!fs.existsSync(path.join(dir, "data/records/hello.json")));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

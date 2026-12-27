@@ -1,5 +1,5 @@
 import type { StudioNavigationOptions } from "../navigation/studioNavigation";
-import { conversationSurfaceScope, openConversationFile, useConversationSurfacesOwner } from "./conversationSurfaces";
+import { type ConversationFileView, conversationSurfaceScope, openConversationFile, useConversationSurfacesOwner } from "./conversationSurfaces";
 import { readWorkspacePanelDestination, type WorkspacePanelDestination } from "./workspacePanelDestination";
 import { useStudioDraftSnapshot } from "./StudioDrafts";
 import { useStudioGuardedNavigation } from "../navigation/StudioDraftNavigationGuard";
@@ -106,7 +106,7 @@ interface WorkspaceTabsContextValue {
     panel: StudioPanel,
     meta: { title?: string; icon?: ReactNode }
   ) => void;
-  openFileTab: (file: Pick<CodeFile, "id" | "path" | "label">, options?: { preview?: boolean }) => void;
+  openFileTab: (file: Pick<CodeFile, "id" | "path" | "label">, options?: { preview?: boolean; markdownView?: ConversationFileView["markdownView"] }) => void;
   openGitDiffTab: (options: {
     path: string;
     title?: string;
@@ -175,6 +175,7 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
   const {
     conversations,
     activeConversationId,
+    activeConversation: selectedConversation,
     selectConversation,
     markConversationRead,
     createConversation,
@@ -273,13 +274,12 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
   const tabsUserRef = useRef(conversationWorkspaceUserId);
   const parkedViews = useRef(new Map<string, WorkspaceTabState[]>());
 
-  // A space we have not opened before starts with a single local placeholder
-  // while its real conversations are still being fetched. Giving that
-  // placeholder a tab puts a generic "New chat" in the strip, which on
-  // an org switch reads as the previous org's tab surviving. Hold the strip
-  // until the real conversations land.
-  const conversationHistoryPending =
-    !remoteConversationHistoryResolved && conversations.every(isEmptyConversationPlaceholder);
+  // A draft in another chat can arrive before the selected chat. Writing
+  // the placeholder into the URL would turn it into an explicit deep link
+  // and prevent history from restoring the selected tab.
+  const conversationHistoryPending = !remoteConversationHistoryResolved &&
+    (selectedConversation ? isEmptyConversationPlaceholder(selectedConversation)
+      : conversations.every(isEmptyConversationPlaceholder));
 
   // ConversationsProvider swaps its reducer state one commit after the active
   // project changes, so there is always a commit where workspaceProjectId is
@@ -291,10 +291,6 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
   const conversationTabsReady = conversationsMatchProject && !conversationHistoryPending;
   const conversationWorkspaceScope = conversationTabsReady
     ? conversationSurfaceScope(conversationWorkspaceUserId, workspaceProjectId, activeConversationId) : null;
-  const conversationSurfaces = useConversationSurfacesOwner(conversationTabsReady && conversationWorkspaceUserId && workspaceProjectId
-    ? { userId: conversationWorkspaceUserId, projectId: workspaceProjectId, conversations,
-      historyResolved: remoteConversationHistoryResolved }
-    : null);
   const conversationBrowser = useMemo(() => (conversationWorkspaceScope && browsers[conversationWorkspaceScope]) || NO_CONVERSATION_BROWSER, [conversationWorkspaceScope, browsers]);
   const savedConversationIds = workspaceProjectId
     ? persistedStateRef.current?.projects[workspaceProjectId]?.conversations ?? []
@@ -303,6 +299,11 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
   // the saved set while hydration has supplied only part of that space.
   const canRestoreSavedTabs = remoteConversationHistoryResolved
     || savedConversationIds.every((id) => conversations.some((conversation) => conversation.localId === id));
+
+  // Typing in the temporary chat would make it replace the saved selection.
+  // A restored draft remains editable even if the user clears it.
+  const awaitingSavedSelection = conversationHistoryPending && !canRestoreSavedTabs &&
+    !savedConversationIds.some((id) => id === activeConversationId);
 
   useEffect(() => {
     seenConversationIdsRef.current = new Set();
@@ -376,6 +377,21 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
     setActiveTabId,
   });
 
+  // The tabs opened beside a chat go with it when it is lost. The new chat in
+  // its place comes forward if one of them was in front.
+  const closeTabsOfLostChat = useCallback((conversationId: string) => {
+    const owned = tabsRef.current.filter(({ workspaceOwner: owner }) => owner?.conversationId === conversationId &&
+      owner.projectId === workspaceProjectId && owner.userId === conversationWorkspaceUserId);
+    if (owned.some((tab) => tab.id === activeTabIdRef.current)) openConversationTab(conversationId, { preview: true });
+    owned.forEach((tab) => closeTab(tab.id));
+  }, [closeTab, conversationWorkspaceUserId, openConversationTab, workspaceProjectId]);
+  // It knows the chats of this space also while their list is loading: one can
+  // be lost before that, and only this page knows which it was.
+  const conversationSurfaces = useConversationSurfacesOwner(conversationsMatchProject && conversationWorkspaceUserId && workspaceProjectId
+    ? { userId: conversationWorkspaceUserId, projectId: workspaceProjectId, conversations,
+      historyResolved: remoteConversationHistoryResolved }
+    : null, closeTabsOfLostChat);
+
   const previousProtectedPanels = useRef(new Set<StudioPanel>());
   useEffect(() => {
     const protectedPanels = new Set([...draftSnapshot.drafts, ...draftSnapshot.protections].map(item => item.panel));
@@ -389,7 +405,7 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
 
   const currentFileDestination = useRef({ userId: conversationWorkspaceUserId, projectId: workspaceProjectId, conversationId: activeConversationId });
   currentFileDestination.current = { userId: conversationWorkspaceUserId, projectId: workspaceProjectId, conversationId: activeConversationId };
-  const openWorkspaceFile = useCallback((file: Pick<CodeFile, "id" | "path" | "label">, options?: { preview?: boolean }) => {
+  const openWorkspaceFile = useCallback<WorkspaceTabsContextValue["openFileTab"]>((file, options) => {
     if (!conversationWorkspace) { openFileTab(file, options); return; }
     // Never attach a late result to the next space while its history is hydrating.
     const current = currentFileDestination.current;
@@ -398,7 +414,9 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
     const conversation = conversations.find(item => item.localId === activeConversationId && item.lifecycleStatus !== "deleted");
     const scope = conversationSurfaceScope(conversationWorkspaceUserId, workspaceProjectId, conversation?.localId ?? null);
     if (!scope || !conversation) { openFileTab(file, options); return; }
-    conversationSurfaces.update(scope, state => openConversationFile(state, { id: `file:${file.path}`, path: file.path }));
+    conversationSurfaces.update(scope, state => openConversationFile(state, {
+      id: `file:${file.path}`, path: file.path, markdownView: options?.markdownView,
+    }));
     openConversationTab(conversation.localId);
   }, [conversationWorkspace, conversationWorkspaceUserId, workspaceProjectId, conversationsProjectKey,
     conversations, activeConversationId, conversationSurfaces, openFileTab, openConversationTab]);
@@ -464,12 +482,19 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
     }
 
     const conversationLookup = new Map(conversations.map((conversation) => [conversation.localId, conversation]));
+    // A controller-only link saved its tab before the chat list supplied
+    // the local id. Reopen that same chat under its current id.
+    for (const chat of conversations) {
+      if (chat.controllerId && !conversationLookup.has(chat.controllerId)) {
+        conversationLookup.set(chat.controllerId, chat);
+      }
+    }
     const nonConversationTabs = tabsRef.current.filter((tab) => tab.kind !== "conversation" && (tab.kind !== "jobThread" || Boolean(tab.workspaceOwner)));
     const nextConversationTabs: WorkspaceConversationTabState[] = [];
 
     projectState.conversations.forEach((conversationId) => {
       const conversation = conversationLookup.get(conversationId);
-      if (!conversation) {
+      if (!conversation || nextConversationTabs.some(tab => tab.conversationId === conversation.localId)) {
         return;
       }
       const tab = createTabForConversation(conversation);
@@ -530,7 +555,8 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
     }
 
     appliedProjectRef.current = workspaceProjectId;
-    const targetConversationId = projectState.activeConversationId;
+    const targetConversationId = projectState.activeConversationId
+      && conversationLookup.get(projectState.activeConversationId)?.localId;
     const target = targetConversationId
       ? nextTabs.find((tab) => tab.kind === "conversation" && tab.conversationId === targetConversationId)
       : null;
@@ -959,6 +985,7 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
   // for it, under the same id, so its area mounts once.
   const activeTab = useMemo(() => {
     const selected = activeTabId ? visibleTabs.find((tab) => tab.id === activeTabId) ?? null : null;
+    if (selected?.kind === "conversation" && awaitingSavedSelection) return null;
     if (!activeConversationId || activePanel !== "chat" || selected?.kind !== "conversation" ||
         selected.conversationId === activeConversationId) {
       return selected;
@@ -969,7 +996,7 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
     return conversation && conversation.lifecycleStatus !== "deleted"
       ? prepareConversationTabOpen(visibleTabs, conversation, conversations, true).tab
       : selected;
-  }, [activeConversationId, activePanel, conversations, visibleTabs, activeTabId]);
+  }, [activeConversationId, activePanel, conversations, visibleTabs, activeTabId, awaitingSavedSelection]);
 
   useEffect(() => {
     if (locationSearch === undefined || activeTab?.kind !== "panel") return;

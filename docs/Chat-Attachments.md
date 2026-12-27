@@ -4,6 +4,31 @@ Images and text files sent with a chat message are kept in Supabase Storage, not
 space's files. They never enter the space's git history, so deleting or reverting files never
 touches them, and publishing a turn never includes them.
 
+## Adding a file to a space from chat
+
+In a writable hosted space, choose **+ → Add file to space** for a document, dataset,
+media file or 3D asset up to 20 MiB. This includes Gaussian scans in `.spz`, `.ply` and
+`.splat` files. Check the name and size before pressing **Save to space**.
+Everyone with access to the space can see that file and its history, even from a private chat.
+The picker saves a new path in `uploads/` and adds the path to the current draft. The
+message waits for Send. Clearing the draft leaves the saved file in the space.
+
+For a classic `.splat` scan over 20 MiB and up to 64 MiB, choose **Make smaller copy**.
+Studio reads the scan on this device and prepares an SPZ file. The original stays on the
+device. The copy keeps the coordinate frame and up to one million splats, favoring larger,
+more visible points. Compression and reduction can soften edges or lose small details.
+**Cancel** during preparation stops the worker. Afterward, review the new name and size.
+**Save to space** uploads only that copy. The draft stays editable until you send it.
+
+This option comes from the optional `SPATIAL_SCAN_MODULE` in the default frontend manifests.
+It requires a browser with worker and gzip compression support. For larger sources, a
+different scan format, or a build without this module, export a compatible scan under 20 MiB
+from your capture software first.
+
+Use **Upload image** to keep an image with its conversation. The private chat storage and
+delivery rules below apply to attachments. A saved space file uses the usual workspace
+permissions, revision history and machine sync.
+
 ## Storage
 
 - Bucket `chat-attachments`, private, 20 MiB per object, `image/png`, `image/jpeg`,
@@ -76,6 +101,13 @@ it goes only with its space or its team, whose purge covers it.
   failed upload removes the ones that did succeed, shows plain copy (never Storage's own error
   text), and puts the draft back in the composer with its images still attached. The draft
   keeps its reply context and browser target.
+- No machine has to be ready for that. A message with images goes out while the space's
+  machine is asleep, just as one without them does, and an image sent only to people starts
+  no machine. Images never wait in a send queue, which holds words only: while an agent is
+  replying, Send says to wait for it.
+- An agent that can't take attachments, such as one on Claude Code
+  (`docs/Local-Engine-Turns.md` 11.4), is named above the composer as soon as one is
+  attached, and Send holds the message back before anything is uploaded.
 - A message shows a Storage image by downloading it with the session into an object URL that
   is revoked when the image goes away. It never creates a signed URL. Images download once
   they are near the screen, at most four at a time. The page keeps the downloaded bytes of
@@ -336,7 +368,8 @@ wherever that file exists.
   need the local stack, or a `TEST_DATABASE_URL` whose database has Supabase Storage's own
   migrations applied. The policy fixture fails on purpose against a database without them, such
   as plain PostgreSQL or the one `scripts/test-durable-notifications.py --controller-test`
-  prepares.
+  prepares. The CI job for
+  [plain PostgreSQL](Testing.md#controller-tests-on-plain-postgresql) skips that one test by name.
 - `cargo test attachment` in `packages/runtime-agent` covers:
   - the download path in the conversation's folder, and the name and URL checks, other
     conversations' paths included;

@@ -1,4 +1,4 @@
-import { isConnectorAvailable, type Connector, type SkillConnector } from "./connectors";
+import type { Connector, SkillConnector } from "./connectors";
 
 // Where a chip, sheet-row or menu-row press goes. Pure so every branch can be
 // asserted without mounting ChatPanel: a skill opens the confirm stage, GitHub
@@ -18,7 +18,7 @@ export type ConnectorRoutingActions = {
 };
 
 export function routeConnectorSelection(connector: Connector, actions: ConnectorRoutingActions): void {
-  if (!isConnectorAvailable(connector)) {
+  if (connector.kind === "soon") {
     return;
   }
   if (connector.kind === "skill") {

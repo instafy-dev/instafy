@@ -44,6 +44,7 @@ describe("Personal appearance", () => {
   });
 
   const themeOption = (mode: string) => container.querySelector<HTMLLabelElement>(`[data-testid="profile-preference-theme-${mode}"]`)!;
+  const sizeOption = (size: string) => container.querySelector<HTMLLabelElement>(`[data-testid="profile-preference-chat-size-${size}"]`)!;
 
   it("applies and persists theme changes immediately through the existing ThemeProvider", async () => {
     await act(async () => root.render(<Harness />));
@@ -72,7 +73,34 @@ describe("Personal appearance", () => {
     expect(themeOption("system").querySelector("input")?.checked).toBe(true);
   });
 
-  it("holds only the theme choice, with no checkbox", async () => {
+  it("defaults to 14px, remembers 16px across mounts and resets independently of theme", async () => {
+    await act(async () => root.render(<Harness />));
+    expect(sizeOption("14").querySelector("input")?.checked).toBe(true);
+    await act(async () => sizeOption("16").click());
+    await act(async () => themeOption("dark").click());
+    expect(window.localStorage.getItem("instafy.chatTextSize")).toBe("16");
+
+    await act(async () => root.render(<Harness key="reopened" />));
+    expect(sizeOption("16").querySelector("input")?.checked).toBe(true);
+    await act(async () => sizeOption("14").click());
+    expect(window.localStorage.getItem("instafy.chatTextSize")).toBeNull();
+    expect(themeOption("dark").querySelector("input")?.checked).toBe(true);
+  });
+
+  it("ignores an unknown chat size and lets the reader resize even when storage is blocked", async () => {
+    window.localStorage.setItem("instafy.chatTextSize", "18");
+    await act(async () => root.render(<Harness />));
+    expect(sizeOption("14").querySelector("input")?.checked).toBe(true);
+    const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("blocked"); });
+    try {
+      await act(async () => sizeOption("16").click());
+      expect(sizeOption("16").querySelector("input")?.checked).toBe(true);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it("keeps the retired file-saving checkbox out of Appearance", async () => {
     await act(async () => root.render(<Harness />));
     expect(container.querySelector('[data-testid="personal-appearance-settings"] input[type="checkbox"]')).toBeNull();
     expect(container.textContent).not.toMatch(/auto-save/i);

@@ -3,10 +3,9 @@
 // location-request messages; anywhere else the page asks navigator.geolocation itself.
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import vm from "node:vm";
 
-const SOURCE = fs.readFileSync(new URL("../client/bind-client.js", import.meta.url), "utf8");
+import { SOURCE } from "./vm-client.mjs";
 const SITE = "https://p-site.example";
 const STUDIO = "https://studio.example";
 

@@ -4,6 +4,7 @@ import {
   resolveControllerRequestContext,
   runtimeControllerEnabled,
 } from "./core";
+import { pinnedRequestContext } from "./pinnedRequest";
 
 /**
  * Home's activity feed: the controller's ledger of what happened across every
@@ -213,6 +214,43 @@ export async function listMyActivity(
     const message = error instanceof Error ? error.message : String(error);
     return { success: false, error: `Unable to load activity: ${message}` };
   }
+}
+
+export interface RecentChatItem {
+  projectId: string;
+  projectName: string | null;
+  orgId?: string | null;
+  conversationId: string;
+  title: string | null;
+  at: string;
+  unread: boolean;
+}
+
+/** Keep shortcuts separate from the event ledger. Older controllers cannot
+ * prove the destination's per-viewer lifecycle and should signal unavailable. */
+export async function listRecentChats(params: {
+  accessToken: string;
+  expectedUserId: string;
+  isCurrent: () => boolean;
+  includeIds?: string[];
+  conversationId?: string;
+}): Promise<RecentChatItem[]> {
+  const context = await pinnedRequestContext(params.accessToken, params);
+  if (!context.baseUrl || !params.isCurrent()) throw new Error("Chat list unavailable");
+  const url = new URL(`${context.baseUrl}/me/recent-chats`);
+  if (params.conversationId) url.searchParams.set("conversationId", params.conversationId);
+  else if (params.includeIds?.length) url.searchParams.set("includeIds", params.includeIds.join(","));
+  const response = await fetch(url.toString(), {
+    headers: { authorization: `Bearer ${params.accessToken}`, accept: "application/json" },
+    cache: "no-store",
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!response.ok) throw new Error("Chat list unavailable");
+  const body: unknown = await response.json();
+  if (!params.isCurrent() || !body || typeof body !== "object" || !("items" in body) || !Array.isArray(body.items)) {
+    throw new Error("Chat list unavailable");
+  }
+  return body.items;
 }
 
 export interface MarkMyActivitySeenParams {

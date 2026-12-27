@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
 import { CompressLines } from "iconoir-react";
 import { AI_TILE_SHAPE_CLASS } from "../../../components/OctoCoin";
+import { textVariants } from "../../../styles/typography";
+import { useChatTextSize } from "../../../theme/ThemeProvider";
 import { aiFaceKey, resolveAiFace, stackAiFaces, type AiFaceIdentity } from "../../../utils/aiFace";
 import { ChatActivityBubble } from "./ChatActivityBubble";
 import { ChatBubbleRow } from "./ChatBubbleRow";
@@ -47,10 +49,12 @@ function usesCanonicalOctoAvatar({
 
 function AssistantTypingStatusLine({
   snapshot,
+  lineClassName,
   hidden = false,
   onToggleThinkingLabel,
 }: {
   snapshot: AssistantTypingStatusSnapshot;
+  lineClassName: string;
   hidden?: boolean;
   onToggleThinkingLabel: () => void;
 }) {
@@ -80,7 +84,8 @@ function AssistantTypingStatusLine({
     <div
       data-testid="assistant-typing-indicator"
       className={[
-        "flex min-h-8 w-fit max-w-full min-w-0 items-center gap-2 px-1 text-sm",
+        "flex w-fit max-w-full min-w-0 items-center gap-2 px-1",
+        lineClassName,
         isFinalizing
           ? "text-primary-700 dark:text-primary-200"
           : "text-slate-500 dark:text-slate-400",
@@ -115,6 +120,8 @@ export function ChatTypingRows({
   identityLayout = "participants",
   peerTypingLabel,
   sendingMessage = false,
+  composerPadding,
+  keepStatusWhileSending = false,
   isAssistantTyping,
   isAssistantTypingCoveredByJobThreadPreview,
   typingAgents,
@@ -137,6 +144,9 @@ export function ChatTypingRows({
   identityLayout?: "solo" | "participants";
   peerTypingLabel: string | null;
   sendingMessage?: boolean;
+  composerPadding?: string;
+  /** The status is of a turn that waits, not of the message on its way, so both show. */
+  keepStatusWhileSending?: boolean;
   isAssistantTyping: boolean;
   isAssistantTypingCoveredByJobThreadPreview: boolean;
   typingAgents: AssistantTypingAgent[];
@@ -174,7 +184,35 @@ export function ChatTypingRows({
   // face with no words under that row.
   const coveredByNewestRow = isAssistantTyping && isAssistantTypingCoveredByJobThreadPreview;
   const canShowStatus = !coveredByNewestRow && !suppressAssistantStatus;
-  const showAssistantStatus = canShowStatus && isAssistantTyping && !sendingMessage;
+  // Reserve one line of reply text plus the message shell's py-1.
+  const large = useChatTextSize() === "16";
+  const lineClassName = [
+    large ? textVariants.bodyLg : textVariants.body,
+    "min-h-[calc(1lh+0.5rem)]",
+    // The avatar gutter also sets a minimum in wide participant chats.
+    !large && identityLayout === "participants" ? "@min-[640px]/chat-transcript:min-h-8" : "",
+  ].join(" ");
+
+  // That row speaks for a turn, never for a message on its way.
+  const showSending = sendingMessage && !suppressAssistantStatus;
+  // Clearing a draft can paint before its message is appended. Let
+  // Sending… occupy the released space until the transcript advances.
+  const sendingRow = useRef<HTMLDivElement>(null);
+  const draft = useRef({ tail: latestDisplayedMessageId, padding: 0 });
+  useLayoutEffect(() => {
+    const row = sendingRow.current;
+    const padding = Number.parseFloat(composerPadding ?? "") || 0;
+    if (!row) {
+      draft.current = { tail: latestDisplayedMessageId, padding };
+      return;
+    }
+    const released = draft.current.padding - padding;
+    // The column already supplies space-y-2.5 above the status.
+    row.style.height = latestDisplayedMessageId && draft.current.tail === latestDisplayedMessageId && released > 0
+      ? `calc(${released}px - 0.625rem)` : "";
+  }, [composerPadding, latestDisplayedMessageId, showSending]);
+
+  const showAssistantStatus = canShowStatus && isAssistantTyping && (!sendingMessage || keepStatusWhileSending);
   const usesCanonicalOcto = usesCanonicalOctoAvatar({
     handle: typingAgentHandle,
     avatarSeed: typingAgentAvatarSeed,
@@ -313,9 +351,10 @@ export function ChatTypingRows({
     setLingeringAssistantStatus(null);
   }, [suppressAssistantStatus]);
 
+  // A suppressed spacer would still count when the parent pins the first reply.
   const assistantStatusToRender = showAssistantStatus
     ? assistantStatusSnapshot
-    : coveredByNewestRow ? null : lingeringAssistantStatus;
+    : canShowStatus ? lingeringAssistantStatus : null;
   const assistantAvatarMotion =
     showAssistantStatus && assistantStatusToRender?.phase === "thinking" ? "thinking" : "idle";
   // Two lanes that wear the same face (one persona in two plans) draw it
@@ -348,11 +387,7 @@ export function ChatTypingRows({
           />
         </ChatBubbleRow>
       ) : null}
-      {canShowStatus && sendingMessage ? (
-        <div role="status" data-testid="chat-message-sending" className="flex min-h-8 items-center px-1 text-xs text-slate-500 dark:text-slate-400">
-          Sending…
-        </div>
-      ) : assistantStatusToRender ? (
+      {assistantStatusToRender && (showAssistantStatus || !showSending) ? (
         <ChatBubbleRow
           align="left"
           collapseAvatarOnNarrow
@@ -424,6 +459,7 @@ export function ChatTypingRows({
         >
           <AssistantTypingStatusLine
             snapshot={assistantStatusToRender}
+            lineClassName={lineClassName}
             hidden={!showAssistantStatus}
             onToggleThinkingLabel={onToggleThinkingLabel}
           />
@@ -433,6 +469,11 @@ export function ChatTypingRows({
             </div>
           ) : null}
         </ChatBubbleRow>
+      ) : null}
+      {showSending ? (
+        <div ref={sendingRow} role="status" data-testid="chat-message-sending" className={`flex flex-col justify-end px-1 text-slate-500 dark:text-slate-400 ${lineClassName}`}>
+          <span className="flex min-h-[inherit] items-center text-xs">Sending…</span>
+        </div>
       ) : null}
     </>
   );

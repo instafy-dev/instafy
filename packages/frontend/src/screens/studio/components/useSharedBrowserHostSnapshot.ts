@@ -1,3 +1,4 @@
+import { useAppForeground } from "../../../mobile/appForeground";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { controllerClient } from "../../../sdk/instafy";
 import type { SharedBrowserHostSnapshot } from "../../../services/runtimeController/browserSession";
@@ -49,10 +50,6 @@ type Options = {
   /** Tests only. */
   fetchHost?: FetchHost;
 };
-
-function isDocumentVisible() {
-  return typeof document === "undefined" || document.visibilityState !== "hidden";
-}
 
 const defaultFetchHost: FetchHost = (params) => controllerClient.browserSessions.fetchHost(params);
 
@@ -176,14 +173,7 @@ export function useSharedBrowserHostSnapshot(options: Options) {
     return promise;
   }, []);
 
-  const [visible, setVisible] = useState(isDocumentVisible);
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    const update = () => setVisible(isDocumentVisible());
-    document.addEventListener("visibilitychange", update);
-    return () => document.removeEventListener("visibilitychange", update);
-  }, []);
-
+  const visible = useAppForeground();
   useEffect(() => {
     if (!key || !poll || (!visible && !pollWhileHidden)) return;
     const timer = window.setInterval(() => { void refresh(); }, SHARED_BROWSER_HOST_SNAPSHOT_POLL_MS);

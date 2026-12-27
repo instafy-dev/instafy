@@ -16,7 +16,7 @@ const USER_RUNTIME_STOP_REASONS = new Set([
 // Deliberate platform stops: auto-restarting would either undo the pause
 // (idle), immediately die again (credits_exhausted), or run straight back
 // into the same memory wall (oom_killed). The machine wakes via the normal
-// ensure path when the user writes in the chat, sends or presses Start.
+// ensure path when a message needs the machine or someone presses Start.
 const PLATFORM_HOLD_STOP_REASONS = new Set(["idle", "credits_exhausted", "oom_killed"]);
 
 const MANUAL_RUNTIME_STOP_REASONS = new Set([

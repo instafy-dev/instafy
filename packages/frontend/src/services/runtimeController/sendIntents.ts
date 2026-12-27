@@ -1,5 +1,6 @@
 import {
   ControllerApiError,
+  controllerSenderChanged,
   readControllerApiError,
   resolveControllerRequestContext,
   runtimeControllerEnabled,
@@ -94,6 +95,7 @@ export function createConversationSendIntentAttemptKey(params: {
 }
 
 type SendIntentParams = {
+  expectedUserId?: string | null;
   conversationId: string;
   clientSendId: string;
   mode: ConversationSendIntentMode;
@@ -119,6 +121,7 @@ export async function sendConversationIntent(params: SendIntentParams): Promise<
 async function postSendIntent(params: SendIntentParams, signal: AbortSignal) {
   const requestContext = await resolveControllerRequestContext(params.accessToken ?? null);
   signal.throwIfAborted();
+  if (params.expectedUserId && controllerSenderChanged(requestContext, params.expectedUserId)) return null;
   if (!requestContext.accessToken) {
     console.warn("[runtime-controller] No access token available; skipping send intent.");
     return null;

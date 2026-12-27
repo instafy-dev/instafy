@@ -156,26 +156,18 @@
     pending.delete(id);
     return p;
   }
-  // Another viewer's click: events carry only intent ids, so ask the binder's job list for name and ref.
-  const lookedUp = new Set();
-  async function noteRemote(msg) {
-    const id = msg?.id;
-    if (!id || pending.has(id) || lookedUp.has(id) || msg.status === "rejected") return;
-    lookedUp.add(id);
-    try {
-      const job = (await bind.jobs()).find((j) => (j.ids || []).includes(id)) || null;
-      if (!job || !itemByRef(job.ref) || ["done", "error"].includes(job.state) || pending.has(id)) return;
-      pending.set(id, { name: job.name, ref: job.ref, params: {}, cells: cellsFor(job.name, {}), started: Date.now(), remote: true });
-      log("remote", `${job.name} ${job.ref} (another viewer)`);
-      render();
-    } catch {
-      /* the skeleton is a nicety; results still arrive */
-    }
+  // Use the public reference carried by the event. Only the sending tab
+  // has the original request and can retry or cancel it.
+  function noteRemote({ id, name, ref, mine, status }) {
+    if (mine || !id || pending.has(id) || status === "rejected" || !itemByRef(ref)) return;
+    pending.set(id, { name, ref, cells: cellsFor(name, {}), started: Date.now(), remote: true });
+    log("remote", `${name} ${ref} (another viewer)`);
+    render();
   }
   const isPending = (ref, cell) => [...pending.values()].some((p) => p.ref === ref && p.cells.has(cell));
   function pendingId(ref, cell) {
     // The cancel ✕ sits in the job's first cell only, so one job shows one ✕.
-    for (const [id, p] of pending) if (p.ref === ref && p.cells.values().next().value === cell) return id;
+    for (const [id, p] of pending) if (!p.remote && p.ref === ref && p.cells.values().next().value === cell) return id;
     return null;
   }
   function pendingNote(ref, cell) {
@@ -189,7 +181,7 @@
     for (const [id, p] of pending) {
       if (Date.now() - p.started > (TIMEOUT_S[p.name] || 60) * 1000) {
         pending.delete(id);
-        for (const c of p.cells) errors.set(`${p.ref}|${c}`, { code: "timeout", message: "No answer in time", retry: { name: p.name, params: p.params } });
+        if (!p.remote) for (const c of p.cells) errors.set(`${p.ref}|${c}`, { code: "timeout", message: "No answer in time", retry: { name: p.name, params: p.params } });
         changed = true;
       }
     }
@@ -458,7 +450,7 @@
         if (p && !p.remote) toast(msg.reason === "cooldown" ? "Just checked. Try again in a few seconds." : `Not sent: ${msg.reason || "rejected"}`);
         render();
       } else if (msg.status === "needs_confirm") {
-        statusEl.textContent = "Waiting for confirmation in chat…";
+        statusEl.textContent = "Waiting for confirmation…";
       }
     });
     bind.on("progress", (msg) => {
@@ -501,13 +493,13 @@
       render();
     });
     bind.on("error", (msg) => {
-      const p = settle(msg.id) || (msg.ref && msg.name ? { ref: msg.ref, name: msg.name, params: msg.params, cells: cellsFor(msg.name, msg.params) } : null);
+      const p = settle(msg.id);
       const e = msg.error || {};
       log("error", `${p?.ref || msg.id} ${e.code || "error"} ${e.message || ""}`);
       if (p && e.code === "cancelled") {
         statusEl.textContent = `${itemByRef(p.ref)?.model || p.ref}: cancelled`;
       } else if (p) {
-        for (const c of p.cells) errors.set(`${p.ref}|${c}`, { code: e.code || "error", message: e.message || "Something went wrong", retry: { name: p.name, params: p.params } });
+        if (!p.remote) for (const c of p.cells) errors.set(`${p.ref}|${c}`, { code: e.code || "error", message: e.message || "Something went wrong", retry: { name: p.name, params: p.params } });
         statusEl.textContent = `${itemByRef(p.ref)?.model || p.ref}: ${e.message || e.code}`;
       }
       render();

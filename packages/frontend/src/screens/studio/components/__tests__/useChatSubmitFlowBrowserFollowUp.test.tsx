@@ -15,7 +15,7 @@ import type { ResolvedPromptAgentSelection } from "../../../../conversations/ass
 import { toBrowserSessionPageTarget, type BrowserSessionPage } from "../browserSessionPages";
 import { BROWSER_CONTINUES_RUN_METADATA_KEY } from "../useChatBrowserHandoff";
 import { useChatSubmitFlow } from "../useChatSubmitFlow";
-import { DEFAULT_CONVERSATION_SURFACES, openConversationFile, openConversationPreview, selectConversationView } from "../../../../workspace/conversationSurfaces";
+import { DEFAULT_CONVERSATION_SURFACES, chooseConversationArtifact, openConversationFile, openConversationPreview, selectConversationView } from "../../../../workspace/conversationSurfaces";
 import { conversationArtifacts, type ArtifactAwareness } from "../composerArtifact";
 import { normalizeChatMessageStashEnvelope } from "../chatMessageStashEnvelope";
 
@@ -112,6 +112,7 @@ function createOptions(overrides: Partial<HookOptions> = {}): HookOptions {
     inputValue: DRAFT,
     interruptConversationRuns: vi.fn(async () => []),
     invitePrompt: null,
+    leaveOpenedMessage: vi.fn(),
     listConversationParticipants: vi.fn(async () => []),
     localTypingStateRef: { current: { isTyping: false, lastSentAt: 0 } },
     onMaybeAutoTitleConversation: vi.fn(),
@@ -360,6 +361,40 @@ describe("a message from the chat right after a browser turn", () => {
     expect(await submit(options, { message: "Make this taller", editorState: null }, { voiceTranscript: true })).toBe(true);
     expect(payload(options).metadata.artifactContext).toEqual(artifact);
     expect(payload(options).metadata.artifactAwareness).toEqual(awareness);
+  });
+
+  it("keeps a fresh part edit local if its model disappears, until recovery or explicit removal", async () => {
+    const path = "car.glb";
+    const other = openConversationFile(DEFAULT_CONVERSATION_SURFACES, { id: "file:other.glb", path: "other.glb" });
+    const chat = selectConversationView(openConversationFile(other, { id: "file:" + path, path }), "chat");
+    const pick = { state: "verified" as const, revision: "a".repeat(40), blobOid: "b".repeat(40), nodeIndex: 2 };
+    const draft = (views = chat, unavailable = true, reselected = false) => {
+      const details = reselected ? { selection: pick, label: "Rim" }
+        : { selection: { state: "reselect" as const }, label: "Select again" };
+      const { target, awareness } = conversationArtifacts(views, { label: "Browser", active: true },
+        { path, unavailable }, undefined, { path, details });
+      return createOptions({ composerArtifact: target, composerAwareness: awareness,
+        inputValue: "Make this bigger", sharedBrowserActive: true });
+    };
+    const missing = draft();
+    expect(await submit(missing)).toBe(false);
+    expect(await submit(missing, undefined, { intent: "queue" })).toBe(false);
+    expect(await submit(missing, { message: "Make this bigger", editorState: null }, { voiceTranscript: true })).toBe(false);
+    expect(missing.showStatus).toHaveBeenCalledWith(expect.stringMatching(/unavailable/i), "warning");
+    expect(missing.performSubmit).not.toHaveBeenCalled();
+    expect(missing.submitSendIntent).not.toHaveBeenCalled();
+    expect(missing.clearComposerIfUnchanged).not.toHaveBeenCalled();
+    const recovered = draft(chat, false);
+    expect(await submit(recovered)).toBe(true);
+    expect(payload(recovered).metadata.artifactContext).toEqual({ kind: "model", path, modelSelection: { state: "reselect" } });
+    const selected = draft(chat, false, true);
+    expect(await submit(selected)).toBe(true);
+    expect(payload(selected).metadata.artifactContext).toEqual({ kind: "model", path, modelSelection: pick });
+    const removed = draft(chooseConversationArtifact(chat, null));
+    expect(await submit(removed)).toBe(true);
+    expect(payload(removed).metadata).not.toHaveProperty("artifactContext");
+    expect(payload(removed).metadata).not.toHaveProperty("artifactAwareness");
+    expect(payload(removed).metadata).not.toHaveProperty("browserTransport");
   });
 
   it("allows ordinary steering again after the person removes context", async () => {

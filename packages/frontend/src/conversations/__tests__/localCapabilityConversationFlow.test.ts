@@ -49,6 +49,40 @@ describe("local capability conversation flow", () => {
     dispatchObservedProviderEventsMock.mockReset();
   });
 
+  it.each([
+    ["provider_access_denied", 0],
+    ["provider_tool_failed", 1],
+  ])("reports a failure of kind %s %i times outside the chat, whose reply says it", async (code, times) => {
+    dispatchLocalBuiltInCapabilityPromptMock.mockResolvedValue({
+      handled: true,
+      responseText: "Octo cannot do that.",
+      error: "The reason, for the log.",
+      metadata: { capability: { id: "camera_observation", status: "failed", code } },
+    });
+    const messages = createMessageStore({
+      "conversation-1": [{ id: "user-1", role: "user", content: "take a photo", timestamp: 1, metadata: null }],
+    });
+    const onCapabilityError = vi.fn();
+
+    const result = await runLocalCapabilityConversationFlow({
+      handle: "octo",
+      prompt: "take a photo",
+      conversationId: "conversation-1",
+      displayConversationId: "conversation-1",
+      promptMetadata: null,
+      userMessageId: "user-1",
+      conversationMessages: messages.store.get("conversation-1") ?? [],
+      appendMessages: messages.appendMessages,
+      updateMessage: messages.updateMessage,
+      recordMessageToController: vi.fn().mockResolvedValue(null),
+      onCapabilityError,
+    });
+
+    expect(result.handled).toBe(true);
+    expect(messages.store.get("conversation-1")?.at(-1)).toMatchObject({ content: "Octo cannot do that.", messageType: "error" });
+    expect(onCapabilityError).toHaveBeenCalledTimes(times);
+  });
+
   it("forwards conversation history and persists both sides of a local turn", async () => {
     dispatchLocalBuiltInCapabilityPromptMock.mockResolvedValue({
       handled: true,

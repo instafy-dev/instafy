@@ -3,7 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { pageFolder, pageFolderAge, recordPage, TURN_FOLDERS_FILE } from "../src/space-pages";
+import {
+  pageFolder, pageFolderAge, PAGES_RECORD_FILE, recordPage, type RecordedPage, TURN_FOLDERS_FILE,
+} from "../src/space-pages";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -23,7 +25,62 @@ function space(list: unknown): string {
 
 const began = (folders: string[]) => ({ version: 1, job: "job-1", folders, complete: true });
 
+/** A full record, newest first, as restored from a controller lease. */
+function fullRecord(firstOwner: unknown = "chat-0") {
+  const root = space(began(["sites"]));
+  const file = path.join(root, PAGES_RECORD_FILE);
+  const pages = Array.from({ length: 200 }, (_, index) => {
+    const folder = `sites/${index}`;
+    fs.mkdirSync(path.join(root, folder), { recursive: true });
+    return {
+      folder, title: folder, conversationId: index === 0 ? firstOwner : `chat-${index}`,
+      server: ["instafy", "bind"], openedAt: new Date(200 - index).toISOString(),
+    };
+  });
+  fs.writeFileSync(file, JSON.stringify({ version: 1, pages }));
+  const open = (folder: string, conversationId: string | null) => {
+    fs.mkdirSync(path.join(root, folder), { recursive: true });
+    return recordPage(root, {
+      folder, title: folder, argv: ["instafy", "bind"], age: "existing", opening: "opener", held: { conversationId },
+    });
+  };
+  const saved = (): RecordedPage[] => JSON.parse(fs.readFileSync(file, "utf8")).pages;
+  return { pages, open, saved };
+}
+
 describe("which chat a page is written down with", () => {
+  it("keeps all 200 chats when a card opens again, moving just that page to the front", () => {
+    const { pages, open, saved } = fullRecord();
+    const reopened = open("sites/1", "chat-1");
+    expect(saved()).toHaveLength(200);
+    expect(saved()).toEqual([reopened, pages[0], ...pages.slice(2)]);
+  });
+
+  it("keeps a full record of owners over an unowned page, and makes room for a new owner", () => {
+    const { pages, open, saved } = fullRecord();
+    expect(open("sites/other", null)).toMatchObject({ folder: "sites/other" });
+    expect(saved()).toHaveLength(200);
+    expect(saved()).toEqual(pages);
+    const newest = open("sites/new", "new-chat");
+    expect(saved()).toEqual([newest, ...pages.slice(0, -1)]);
+  });
+
+  it("drops the oldest page without a chat before dropping an older owner", () => {
+    const { pages, open, saved } = fullRecord();
+    open("sites/0", null);
+    const unowned = open("sites/1", null);
+    const newest = open("sites/new", "new-chat");
+    expect(saved()).toHaveLength(200);
+    expect(saved()).toEqual([newest, unowned, ...pages.slice(2)]);
+  });
+
+  it.each(["  ", 42])("does not reserve a place for a malformed chat id (%j)", (invalid) => {
+    const { pages, open, saved } = fullRecord(invalid);
+    const newest = open("sites/new", "new-chat");
+    expect(saved()).toHaveLength(200);
+    expect(saved()).toEqual([newest, ...pages.slice(1)]);
+  });
+
   // A page goes to the chat that opens its card only when that chat's turn made its folder. With the record gone (a
   // hosted space after a release), the first chat to open another chat's page used to become its maker.
   it("reads a folder as made in this turn only when it was not there as the turn began", () => {

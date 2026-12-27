@@ -1,34 +1,18 @@
 import type { ComponentType } from "react";
-import { CubeScan, Discord, Github, Puzzle } from "iconoir-react";
+import { Cube, CubeScan, Discord, Github, Puzzle } from "iconoir-react";
 import { buildSkillImportMessage } from "../../../conversations/skillCommands";
+import pluginList from "../../../plugins/pluginList.json";
 import { FreeFinanceMark, NotionMark, SlackMark } from "./connectorMarks";
 
-// The static, first-party, build-time connector list: the one place in
-// packages/frontend where product names and the secret names their setup asks
-// for may appear. Never fetched, never merged with server data, never editable
-// from the UI: a name shown here is one a reviewer approved in this file.
-
-/**
- * "available" routes and confirms as usual. "soon" is listed only in the
- * Connect sheet, greyed with a "Soon" Badge and never pressable
- * (routeConnectorSelection returns without action, so the confirm stage is
- * unreachable for it); the card chips and the composer rows leave it out
- * entirely, so every entry a first-run card offers leads somewhere. An entry
- * may be "soon" when the only missing piece is its pack folder; when the
- * missing piece is platform machinery, it is not in this file at all.
- */
-export type ConnectorAvailability = "available" | "soon";
-
-export type ConnectorCategoryId = "chat" | "docs" | "code" | "finance" | "design" | "email" | "files";
-
-export type ConnectorCategory = {
-  id: ConnectorCategoryId;
-  label: string;
-};
+// The static, first-party, build-time Connect list. What a plugin is, from its
+// version to what it can change, comes from the plugin's own small file:
+// scripts/plugins.mjs writes it into pluginList.json. How Connect shows it
+// (name, mark, category, search words) is chosen here. Never fetched, never
+// merged with server data, never editable from the UI.
 
 // Section order in the browse sheet. Only categories with at least one
 // connector render.
-export const CONNECTOR_CATEGORIES: readonly ConnectorCategory[] = [
+export const CONNECTOR_CATEGORIES = [
   { id: "chat", label: "Chat and community" },
   { id: "docs", label: "Docs and notes" },
   { id: "code", label: "Code" },
@@ -42,7 +26,9 @@ export const CONNECTOR_CATEGORIES: readonly ConnectorCategory[] = [
   // later. "files" waits on a pack in the same way.
   { id: "email", label: "Email and calendar" },
   { id: "files", label: "Files" },
-];
+] as const;
+
+export type ConnectorCategoryId = (typeof CONNECTOR_CATEGORIES)[number]["id"];
 
 // The browse sheet's "Popular" row shows at most this many marks.
 export const FEATURED_CONNECTOR_LIMIT = 8;
@@ -57,8 +43,6 @@ type ConnectorBase = {
 
 type ProductConnectorBase = ConnectorBase & {
   category: ConnectorCategoryId;
-  /** See ConnectorAvailability. A skill is "soon" until its pack repo is published. */
-  availability: ConnectorAvailability;
   /**
    * Curated, not measured: a featured connector sits in the sheet's "Popular"
    * row, in the composer's Connect rows and, once it is available, as a chip
@@ -67,172 +51,178 @@ type ProductConnectorBase = ConnectorBase & {
   featured: boolean;
   /** Lowercase search terms matched by filterConnectors, next to the name. */
   keywords: readonly string[];
+  /** Websites whose links in a chat wear this mark, subdomains included. */
+  linkHosts?: readonly string[];
   /** Short muted meta shown on the row when the tool serves one market. */
   region?: string;
 };
 
+/** A plugin's row in pluginList.json: what its own small file says at `commit`. */
+export type ListedPlugin = {
+  /** "owner/repo", and the plugin's folder in it. */
+  repo: string;
+  path: string;
+  commit: string;
+  version: string;
+  description: string;
+  license: string;
+  /** Its main script, relative to its folder. Only its presence is checked. */
+  entry?: string;
+  /** The settings its setup asks for. */
+  settings: readonly string[];
+  /** What it can change outside the space, by its own word. Nothing enforces it. */
+  writes: readonly string[];
+  /** Older commits that people may have added it from. */
+  earlier: readonly string[];
+};
+
 export type SkillConnector = ProductConnectorBase & {
+  /** Specific phrases or file suffixes that warrant offering setup at Send. */
+  offer?: { phrases: readonly string[]; extensions?: readonly string[] };
   kind: "skill";
-  /** Import URL (a GitHub tree URL to one skill folder today). */
-  source: string;
-  /** "owner/repo" shown in the sheet. */
-  sourceLabel: string;
-  /** Folder under .agents/skills. */
+  /** Its name, and its folder's name under .agents/skills. */
   skillName: string;
-  /**
-   * The environment variable names this skill's setup asks for. Not copy: no
-   * customer reads one, and nothing here is shown on any surface. It is the
-   * trusted half of the key `findConnectorForSecret` resolves on, which is why
-   * it survived the move of the card's words into the pack: a request arrives
-   * untrusted, so the name it asks for has to be matched against a list a
-   * reviewer approved in this file.
-   */
+  /** Import URL: its folder at the listed commit. */
+  source: string;
+  /** Approved setting names for setup card identity. The skill supplies the explanatory text. */
   secretNames: readonly string[];
-  /**
-   * Display-only. Set when the tool is used through its web app inside the
-   * shared display: the human signs in there once and the project's browser
-   * profile keeps the session. Unset until a connector actually works that
-   * way; only ConnectSheet reads it.
-   */
-  app?: { url: string };
+  plugin: ListedPlugin;
+};
+
+/**
+ * A tool whose plugin does not exist yet. It is listed only in the Connect
+ * sheet, greyed with a "Soon" Badge and never pressable; the card chips and the
+ * composer rows leave it out, so every entry a first-run card offers leads
+ * somewhere. When the missing piece is platform machinery rather than the
+ * plugin's folder, the tool is not in this file at all.
+ */
+export type SoonConnector = ProductConnectorBase & {
+  kind: "soon";
+  secretNames: readonly string[];
 };
 
 /**
  * Routes to the existing GitHub import and device-login flow rather than a
- * skill import: it installs nothing, so it never carries the connected glyph.
+ * skill import: it installs nothing, so it never carries the installation glyph.
  */
 export type GithubConnector = ProductConnectorBase & { kind: "github" };
 
-export type ProductConnector = SkillConnector | GithubConnector;
+export type ProductConnector = SkillConnector | SoonConnector | GithubConnector;
 
 /** "Import custom skill": the sheet's footer action, never a row or a chip. */
 export type OtherConnector = ConnectorBase & { kind: "other" };
 
 export type Connector = ProductConnector | OtherConnector;
 
+function pluginSource({ repo, path }: ListedPlugin, ref: string): string {
+  return `https://github.com/${repo}/tree/${ref}/${path}`;
+}
+
+/** What the list knows about a plugin. An arbitrary import never supplies an install target or branding. */
+function plugin(name: keyof typeof pluginList.plugins) {
+  const listed: ListedPlugin = pluginList.plugins[name];
+  return {
+    id: name, kind: "skill" as const, skillName: name, plugin: listed,
+    source: pluginSource(listed, listed.commit), secretNames: listed.settings,
+  };
+}
+
+export const CUSTOM_SKILL_IMPORT: OtherConnector = {
+  id: "other", name: "Import custom skill", mark: Puzzle, kind: "other",
+};
+
 export const CONNECTORS: readonly Connector[] = [
   {
     id: "slack",
-    // Flip to "available" once packs/team/.agents/skills/slack lands in instafy-dev/skills.
-    availability: "soon",
     name: "Slack",
     mark: SlackMark,
-    kind: "skill",
+    kind: "soon",
     category: "chat",
     featured: true,
     keywords: ["chat", "team", "messages"],
-    source: "https://github.com/instafy-dev/skills/tree/main/packs/team/.agents/skills/slack",
-    sourceLabel: "instafy-dev/skills",
-    skillName: "slack",
+    linkHosts: ["slack.com"],
     secretNames: ["SLACK_BOT_TOKEN"],
   },
-  // Ordering rule for the featured entries, which is what the card's chip row
-  // and the sheet's Popular row read: a named product the customer already
-  // uses comes first, and the developer entry follows it. The first-run chip
-  // row is the first offer someone sees in an empty chat, and leading it with
-  // a repo import says "this is for programmers" before any copy can say
-  // otherwise. Notion therefore leads and GitHub sits next to it; a product
-  // tool added later enters at the front and GitHub drifts right, with no
-  // layout change anywhere.
+  // The card and Popular row both follow this order.
   {
-    id: "notion",
-    availability: "available",
+    ...plugin("notion"),
     name: "Notion",
     mark: NotionMark,
-    kind: "skill",
     category: "docs",
     featured: true,
     keywords: ["notes", "docs", "wiki", "database"],
-    source: "https://github.com/instafy-dev/skills/tree/main/packs/team/.agents/skills/notion",
-    sourceLabel: "instafy-dev/skills",
-    skillName: "notion",
-    // What Notion calls this value on screen is the pack's to say, and it has
-    // said it twice already this year. This list holds the variable name and
-    // nothing else.
-    secretNames: ["NOTION_API_KEY"],
+    linkHosts: ["notion.so", "notion.com"],
   },
   {
     id: "github",
-    availability: "available",
     name: "GitHub",
     mark: Github,
     kind: "github",
     category: "code",
     featured: true,
     keywords: ["repo", "git", "code", "pull request"],
+    linkHosts: ["github.com"],
   },
   {
     id: "discord",
-    // Flip to "available" once packs/team/.agents/skills/discord lands in instafy-dev/skills.
-    availability: "soon",
     name: "Discord",
     mark: Discord,
-    kind: "skill",
+    kind: "soon",
     category: "chat",
     featured: true,
     keywords: ["chat", "community", "server"],
-    source: "https://github.com/instafy-dev/skills/tree/main/packs/team/.agents/skills/discord",
-    sourceLabel: "instafy-dev/skills",
-    skillName: "discord",
+    linkHosts: ["discord.com"],
     secretNames: ["DISCORD_BOT_TOKEN"],
   },
   {
-    id: "freefinance",
-    availability: "available",
+    ...plugin("freefinance"),
     name: "FreeFinance",
     mark: FreeFinanceMark,
-    kind: "skill",
     category: "finance",
-    // Featured, and last of the three that can be picked today: Notion leads
-    // the row and GitHub follows it by the ordering rule above. This still
-    // leaves two of the five card slots free.
     featured: true,
     region: "Austria",
     keywords: ["bookkeeping", "accounting", "buchhaltung", "invoices", "uva"],
-    source: "https://github.com/instafy-dev/skills/tree/main/packs/bookkeeping/.agents/skills/freefinance",
-    sourceLabel: "instafy-dev/skills",
-    skillName: "freefinance",
-    // All four names the pack declares, not only the two sensitive ones: a
-    // name missing here resolves to no connector, so that value's card loses
-    // FreeFinance's mark and the pack's own sentence naming FreeFinance with
-    // it. The pack's optional needs are cards too.
-    secretNames: [
-      "FREEFINANCE_API_CLIENT_ID",
-      "FREEFINANCE_API_CLIENT_SECRET",
-      "FREEFINANCE_CLIENT_ID",
-      "FREEFINANCE_API_BASE_URL",
-    ],
+    linkHosts: ["freefinance.at"],
   },
   {
-    id: "instafy-ar",
+    ...plugin("instafy-ar"),
     name: "Instafy AR",
+    offer: { phrases: ["in augmented reality", "create an ar model"] },
     mark: CubeScan,
-    kind: "skill",
     category: "design",
-    availability: "available",
     featured: false,
     keywords: ["ar", "augmented reality", "3d", "glb", "usdz", "model", "scan", "measure"],
-    source: "https://github.com/instafy-dev/ar-skill-pack/tree/main/skills/instafy-ar",
-    sourceLabel: "instafy-dev/ar-skill-pack",
-    skillName: "instafy-ar",
-    secretNames: [],
   },
-  { id: "other", name: "Import custom skill", mark: Puzzle, kind: "other" },
+  {
+    ...plugin("instafy-spatial"),
+    name: "Instafy Spatial",
+    offer: {
+      phrases: [
+        "room scan", "scanned room", "scan of my room", "scan of a room", "room i scanned",
+        "scanned my room", "scanned my living room", "scan of my apartment", "scanned my apartment",
+        "gaussian splat", "gaussian splatting", "gaussian ply", "try some furniture", "place furniture in my room",
+      ],
+      extensions: ["spz", "splat"],
+    },
+    mark: Cube,
+    category: "design",
+    featured: false,
+    keywords: ["room scan", "gaussian splat", "spz", "ply", "furniture", "layout", "3d", "spark", "guided tour", "exhibit"],
+  },
+  CUSTOM_SKILL_IMPORT,
 ];
 
 export function isProductConnector(connector: Connector): connector is ProductConnector {
-  return connector.kind === "skill" || connector.kind === "github";
+  return connector.kind !== "other";
 }
 
 /** Every product connector in list order; the paste link is not one. */
 export const PRODUCT_CONNECTORS: readonly ProductConnector[] = CONNECTORS.filter(isProductConnector);
+export const SKILL_CONNECTORS: readonly SkillConnector[] = PRODUCT_CONNECTORS.filter(entry => entry.kind === "skill");
 
-/**
- * True when the connector can be selected today. The paste link is always
- * available; a product connector is available unless its pack is still "soon".
- */
+/** True when the connector can be selected today. */
 export function isConnectorAvailable(connector: Connector): boolean {
-  return connector.kind === "other" || connector.availability === "available";
+  return connector.kind !== "soon";
 }
 
 /** Every curated entry in list order, "soon" ones included. */
@@ -280,6 +270,11 @@ export const CARD_TOOL_CONNECTORS: readonly ProductConnector[] =
 export const CARD_READ_ONLY_TOOL_CONNECTORS: readonly ProductConnector[] =
   CARD_TOOL_CONNECTORS.filter((connector) => connector.kind === "github");
 
+/** Repository import has no durable installed state in this space. */
+export function isConnectorInstalled(connector: ProductConnector, names: ReadonlySet<string>): boolean {
+  return connector.kind === "skill" && names.has(connector.skillName);
+}
+
 export function connectorCategoryLabel(id: ConnectorCategoryId): string {
   return CONNECTOR_CATEGORIES.find((category) => category.id === id)?.label ?? id;
 }
@@ -311,13 +306,14 @@ export function filterConnectors(query: string): ProductConnector[] {
  *
  * The request is untrusted, so resolution needs a key we curate. The variable
  * name must be one this entry declares in `secretNames`, and when the request
- * also names a skill folder, that slug must be this entry's own `skillName`.
+ * also names a skill folder, that slug must be this entry's own `id`.
  * Both must agree or the card goes generic. Keying on the slug alone would let
  * any pack claim `skill: "notion"` and wear Notion's mark; keying on the name
  * alone is the status quo, and requiring both costs nothing.
  *
- * Returns null for a name no first-party connector declares, which is how the
- * card falls back to its own generic chrome and the Key glyph.
+ * Returns null for a name no first-party connector declares, and for one that
+ * several do when the request names no folder. The card then falls back to its
+ * own generic chrome and the Key glyph.
  */
 export function findConnectorForSecret(
   secretName: string | null | undefined,
@@ -328,35 +324,30 @@ export function findConnectorForSecret(
     return null;
   }
   const slug = (skillSlug ?? "").trim().toLowerCase();
-  for (const connector of PRODUCT_CONNECTORS) {
-    if (connector.kind !== "skill") {
-      continue;
-    }
-    if (!connector.secretNames.some((name) => name.trim().toUpperCase() === needle)) {
-      continue;
-    }
-    if (slug && slug !== connector.skillName) {
-      return null;
-    }
-    return connector;
-  }
-  return null;
+  const owners = PRODUCT_CONNECTORS.filter(
+    (entry) => entry.kind !== "github" && entry.secretNames.includes(needle) && (!slug || slug === entry.id),
+  );
+  return owners.length === 1 ? owners[0] : null;
+}
+
+/** Only reviewed pins can have sent an approved setup request. */
+export function pinnedConnectorSources(listed: ListedPlugin) {
+  return [listed.commit, ...listed.earlier].map(ref => pluginSource(listed, ref));
 }
 
 /**
  * The first-party connector a `/skills import` line installs, for naming a
  * chat or an untitled space after it. Keyed on the import URL alone: a
  * `--name notion` is chosen by whoever wrote the line, so a link to any other
- * pack could otherwise borrow Notion's name.
+ * pack could otherwise borrow Notion's name. Chats keep the line they were
+ * opened with, so every commit Connect ever listed counts, and so does `main`,
+ * which Connect sent before it listed commits.
  */
 export function findConnectorForSkillImport(source: string): SkillConnector | null {
-  const normalizedSource = source.trim().replace(/\/+$/, "").toLowerCase();
-  for (const connector of PRODUCT_CONNECTORS) {
-    if (connector.kind === "skill" && connector.source.toLowerCase() === normalizedSource) {
-      return connector;
-    }
-  }
-  return null;
+  const wanted = source.trim().replace(/\/+$/, "").toLowerCase();
+  return SKILL_CONNECTORS.find(({ plugin: listed }) =>
+    [pluginSource(listed, "main"), ...pinnedConnectorSources(listed)].some(source => source.toLowerCase() === wanted),
+  ) ?? null;
 }
 
 export function buildConnectorImportMessage(connector: SkillConnector): string {

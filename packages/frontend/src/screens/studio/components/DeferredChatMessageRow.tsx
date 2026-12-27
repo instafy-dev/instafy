@@ -9,6 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 import type { ChatMessage } from "../types";
 import "./DeferredChatMessageRow.css";
 
@@ -33,6 +34,22 @@ type RowObserver = {
 function createRowObserver(enabled: boolean): RowObserver {
   const rows = new Map<Element, { update: (visible: boolean) => void; measure: () => void }>();
   let intersection: IntersectionObserver | null = null;
+  let scroller: HTMLElement | null = null;
+  let previousTop = 0;
+  const revealJump = () => {
+    if (!scroller) return;
+    const distance = Math.abs(scroller.scrollTop - previousTop);
+    previousTop = scroller.scrollTop;
+    if (distance < OVERSCAN_PX / 2) return;
+    const viewport = scroller.getBoundingClientRect();
+    flushSync(() => {
+      for (const [node, row] of rows) {
+        if (!node.hasAttribute("data-chat-row-deferred")) continue;
+        const rect = node.getBoundingClientRect();
+        if (rect.bottom > viewport.top && rect.top < viewport.bottom) row.update(true);
+      }
+    });
+  };
   let resize: ResizeObserver | null = null;
   let observingWindowResize = false;
   let measurementFrame: number | null = null;
@@ -51,12 +68,15 @@ function createRowObserver(enabled: boolean): RowObserver {
   return {
     measureAll: measureRows,
     observe(node, update, measure) {
-      const root = node.closest('[data-testid="chat-message-scroll"]');
+      const root = node.closest<HTMLElement>('[data-testid="chat-message-scroll"]');
       if (!observingWindowResize) {
         window.addEventListener("resize", handleWindowResize);
         observingWindowResize = true;
       }
       if (enabled && root && !intersection) {
+        scroller = root;
+        previousTop = root.scrollTop;
+        root.addEventListener("scroll", revealJump);
         intersection = new IntersectionObserver((entries) => {
           for (const entry of entries) {
             // Keep an offscreen action/menu trigger mounted while it owns focus.
@@ -93,6 +113,8 @@ function createRowObserver(enabled: boolean): RowObserver {
       };
     },
     disconnect() {
+      scroller?.removeEventListener("scroll", revealJump);
+      scroller = null;
       intersection?.disconnect();
       resize?.disconnect();
       intersection = null;
@@ -184,15 +206,17 @@ export function DeferredChatMessageRow({ message, layoutKey, eager, eligible, ta
   const cached = measurements.get(message);
   const validMeasurement = cached?.layoutKey === layoutKey && cached.viewportWidth === window.innerWidth
     ? cached : null;
-  const [visible, setVisible] = useState(() => eager || !validMeasurement);
-  const deferred = Boolean(context?.enabled && eligible && !eager && !visible && validMeasurement);
+  // An offscreen row renders once to measure a new layout. Record which layout
+  // was observed so the next "still offscreen" notification can defer it again.
+  const [offscreenLayout, setOffscreenLayout] = useState(() => !eager && validMeasurement ? layoutKey : null);
+  const deferred = Boolean(context?.enabled && eligible && !eager && offscreenLayout === layoutKey && validMeasurement);
   const measure = useCallback(() => {
     const node = nodeRef.current;
     if (!node) return;
     const rect = node.getBoundingClientRect();
     if (node.dataset.chatRowDeferred === "true") {
       const previous = measurements.get(message);
-      if (previous?.width !== rect.width || previous.viewportWidth !== window.innerWidth) setVisible(true);
+      if (previous?.width !== rect.width || previous.viewportWidth !== window.innerWidth) setOffscreenLayout(null);
       return;
     }
     if (rect.height > 0 && rect.width > 0) {
@@ -205,8 +229,8 @@ export function DeferredChatMessageRow({ message, layoutKey, eager, eligible, ta
     const node = nodeRef.current;
     if (!node) return;
     if (!context) { measure(); return; }
-    return context.observer.observe(node, setVisible, measure);
-  }, [context, measure]);
+    return context.observer.observe(node, (visible) => setOffscreenLayout(visible ? null : layoutKey), measure);
+  }, [context, layoutKey, measure]);
 
   return (
     <div

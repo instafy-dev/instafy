@@ -65,8 +65,11 @@ export class EventHub {
     });
     res.write("retry: 2000\n\n");
     if (hello) res.write(`event: ${hello.type}\ndata: ${JSON.stringify(hello)}\n\n`);
-    const last = Number(lastEventId ?? req.headers["last-event-id"]);
-    if (Number.isFinite(last) && last > 0) {
+    // Zero from health means the stream was empty when the page loaded.
+    // A client with no cursor still gets live events only.
+    const cursor = lastEventId ?? req.headers["last-event-id"];
+    const last = Number(cursor);
+    if (/^\d+$/.test(cursor) && Number.isSafeInteger(last)) {
       for (const entry of this.ring) if (entry.id > last) res.write(entry.frame);
     }
     this.clients.add(res);

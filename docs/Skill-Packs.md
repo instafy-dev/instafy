@@ -1,9 +1,20 @@
 # Skill packs
 
-A skill pack is a skill with its own scripts, references and templates, published from its own
-repository as a release archive. The runtime installs the packs pinned in
-[`packages/runtime-agent/skill-packs.json`](../packages/runtime-agent/skill-packs.json) once, and every
-space gets them without carrying their files in its history.
+[Plugins](Plugins.md) says what a plugin is, where it runs and how to add one to a space. This page is
+about the plugins that come with the machine, called skill packs here and in file names.
+
+A skill pack is published from its own repository as a release archive. The runtime installs the packs
+pinned in [`packages/runtime-agent/skill-packs.json`](../packages/runtime-agent/skill-packs.json) once, and
+every space gets them without carrying their files in its history.
+
+## Arrange a scanned room
+
+Use **Instafy Spatial** for an existing Gaussian room scan and static GLB models.
+The [layout editor](https://github.com/instafy-dev/skills/tree/main/packs/spatial)
+runs in its own preview. Studio does not load the 3D libraries for other sites.
+Keep scans in a private space. The preview starts view-only. Direct editing lets
+every preview viewer upload files and change the layout, so enable it only in a
+personal space after confirming that access. Reopen the same site to keep edits.
 
 ## Make an editable 3D model
 
@@ -12,27 +23,87 @@ radio in Blender with a cream tuning dial.” Open the returned GLB in Studio. I
 ask “Make it 20% wider” or “Add a handle on top.” Open the new preview to continue from it.
 Tap just the dial and ask “Make this a rounded square” to edit the selected part. Clear the
 selection before requesting a whole-model change. The plugin keeps an editable Blender scene,
-preview and scene record for each version. It supports assemblies of boxes and cylinders,
-local dimensions, rounded edges, positions, rotations and colors.
+preview and scene record for each version. It supports boxes, cylinders and turned solids
+such as shaped legs and lamp stems. You can edit part sizes, positions, rotations and colors,
+and round the edges of boxes and cylinders.
+
+In a chat that accepts images, attach a photo and ask “Model this lamp for AR. Make it
+45 cm tall and estimate the rest.” Try “Make the shade straight-sided and teal” and then
+“I measured the height at 48 cm. Keep the proportions.” The plugin resizes the latest
+version from one overall dimension and keeps its base on the ground. Open the new GLB
+and choose **View in AR** on a supported device. Hidden details and other dimensions
+remain estimates. Check physical fit on site.
+
+On a car with separate tires, rims and hubs, tap one tire and ask “Make this wheel
+20% larger in diameter.” Open the new model and ask “Do the same to the other three.”
+The plugin checks the two saved versions and resizes only the remaining wheels. Keep the
+preview, scene and edit record together so another machine can verify the change.
+“Undo that last change” returns to the version with one enlarged wheel.
+
+For a fitted bookshelf, give the opening width and clearance on each side. A 1,000 mm gap
+with 10 mm on each side leaves 980 mm for the entire model. The agent should ask for missing
+height and depth limits before building. For a rough concept, you can let it suggest sizes.
 
 The pack includes the commands and recipes. On supported Linux x64 and ARM64 workers the first
 model can take a few minutes while the plugin prepares Blender. Later requests reuse verified
 packages when the same cache is available. If you run a local machine, see the
-[compatible Blender versions and setup options](https://github.com/instafy-dev/ar-skill-pack/blob/v0.3.0/README.md#editable-blender-models).
+[compatible Blender versions and setup options](https://github.com/instafy-dev/ar-skill-pack/blob/v0.6.0/README.md#editable-blender-models).
 
 ## Pinning
 
-Each entry names the pack's repository, version and tag, the commit the archive was made from, the
-archive's URL and sha256, and the pack's content hash (`tree_sha256`):
+Each entry names the pack's repository and folder, its version and tag, the commit the archive was made
+from, the archive's URL and sha256, and the pack's content hash (`tree_sha256`). A script writes it, and
+nobody copies these by hand:
 
-```json
-{"schema": 1, "packs": [{"name": "...", "repo": "instafy-dev/...", "version": "0.1.0", "tag": "v0.1.0",
-  "commit": "<40 hex>", "path": "skills/<name>", "url": "https://github.com/instafy-dev/.../releases/download/v0.1.0/...",
-  "sha256": "<64 hex>", "tree_sha256": "<64 hex>", "license": "..."}]}
-```
+1. Change the pack in its repository and raise its version above its last release: in `package.json` for Maps,
+   in `scripts/blender-manifest.mjs` for Blender. Then run its manifest script, `node scripts/manifest.mjs` or
+   `node scripts/blender-manifest.mjs --write`. It writes the whole small file, so a line changed only there is
+   lost. Check the folder from a checkout of this repository, then merge. Several changes can share a version
+   until its release.
 
-To move to a new pack release, change the version, tag, commit, URL, sha256 and tree hash together
-from the pack's release page and its `.instafy-pack.json`.
+   ```bash
+   node scripts/plugins.mjs check ../maps-skill-pack/skills/interactive-map
+   ```
+
+2. Release it from `main`: a tag `v<version>`, and a GitHub release with the folder at that tag as
+   `<name>-v<version>.tar.gz`. For Maps, `node scripts/release-tarball.mjs v<version>` makes this archive
+   too, in `dist/`.
+
+   ```bash
+   git tag v0.1.45
+   git push origin v0.1.45
+   git archive --format=tar.gz -o interactive-map-v0.1.45.tar.gz v0.1.45 skills/interactive-map
+   gh release create v0.1.45 interactive-map-v0.1.45.tar.gz
+   ```
+
+3. Move the pin here and open a pull request with it. The command takes the newest tag on `main` whose small
+   file says the same version, and names a newer tag that it left out. It checks the release like a plugin in
+   the Connect list, compares the archive with its tag, and prints new settings and changes.
+
+   ```bash
+   node scripts/plugins.mjs update interactive-map
+   ```
+
+To ship a pack for the first time, add an entry with only its `name`, `repo` and `path`, then run the same
+command. To go back, revert the pull request that moved the pin.
+
+## More lines in the small file
+
+A pack's `.instafy-pack.json` has every line in [Plugins](Plugins.md#the-small-file) and these:
+
+| Line | What it says |
+| --- | --- |
+| `tree_sha256`, `files`, `bytes` | The content hash, number and size of all its files except this one. A plugin with `tree_sha256` is one that comes with the machine |
+| `skill` | Always `SKILL.md` |
+| `engines` | The Node.js its scripts need, like `{"node": ">=22"}` |
+| `bin` | Its [commands on PATH](#commands-on-path) |
+| `env` | The machine's own [settings](#settings-and-state) it may read |
+| `activity` | The [words for a running command](#activity-labels) |
+| `tools` | The exact versions of [large programs](#large-optional-executables) it uses |
+
+`check` holds a pack to the rules of the installer and to those only the runtime has. That matters most for
+the second kind: a pack that breaks one passes every build, and then no space gets it, or its commands run
+without their words.
 
 ## Installation
 
@@ -69,11 +140,16 @@ Before every turn the runtime writes, for each pack:
 
 These files are the runtime's and are never committed: they are listed in a managed block of the
 checkout's `info/exclude` (`.instafy/.git/info/exclude` in a hosted checkout) before they are written,
-with the sha256 of each. The runtime rewrites a file only while it is unchanged since it wrote it (or a
-launcher still carries its marker); a file someone edited, or a path the repository tracks, is left
-alone and saved like other work. Each `SKILL.md` also carries a marker line with the sha256 of the rest
-of the file, so an unchanged copy is upgraded with its pack in a folder without git too. A pack whose scripts need a newer Node.js than the one on the
-runtime's PATH is skipped.
+with the SHA-256 of each. The runtime leaves edited and Git-tracked files to the space.
+Both the guide and the launcher carry a checksum of the rest of the file so an unchanged
+copy can upgrade even outside Git. For an older launcher without either checksum the
+runtime accepts only the exact default script for that path. If an older pack used
+a different command path, check the script before replacing it manually. A pack that
+needs a newer Node.js than the one on the runtime's PATH is skipped.
+
+Keep the guide small enough for the runtime's note and integrity marker. The runtime skips
+both space files if the resulting `SKILL.md` exceeds 12,000 bytes. Keep detailed examples
+and references in the pack and point to them from the guide.
 
 Studio's Skills panel lists these packs beside the space's own skills, as "Included with Instafy"
 with their version, although their files are never saved with the space (a cloud space's panel reads
@@ -89,6 +165,27 @@ with its switch.
 
 Importing a pack in full with `/skills import <url>` writes over the runtime's unchanged copy without
 `--overwrite`, and the imported files are saved and then kept by the space.
+
+## Skill suggestions
+
+Studio searches the name, title and summary reported by the machine when a person types in
+**Connect a tool**. An included pack can be used in chat immediately. A pack imported or
+edited in the space takes precedence over the machine's copy.
+
+The runtime also uses local hints to suggest relevant skills for a request. Authors can add
+two optional fields to the frontmatter of an included or imported `SKILL.md`.
+
+```yaml
+routing_keywords: map, travel itinerary, places to stay
+routing_exclusions: [map an array, source map]
+```
+
+A multiword keyword matches a phrase. An exclusion masks just the matching phrase while
+scoring this skill. For example, “map an array” alone gives no map hint, while “map an array
+and show a map of Vienna” keeps the second match. The runtime considers the first 32 exclusion
+entries and accepts phrases of 2 to 12 words after normalization. Older runtimes ignore the
+new field. These hints guide the model. They never run a command, authorize an action or
+prevent an explicit `/skills start`.
 
 ## Commands on PATH
 
@@ -141,9 +238,16 @@ scene-edit recolor-part <source.glb> <blobOid> <nodeIndex> '#RRGGBB' <new-stem>
 scene-edit change-part <source.glb> <blobOid> <nodeIndex> <change.json> <new-stem>
 ```
 
-The second command is optional. Its single-part change format belongs to the installed editor
-skill. Only the verified selection supplies the target. An edit cannot name a different part,
-add objects or scale the entire assembly through this command.
+The second command is optional. Its change format belongs to the installed editor skill.
+Default to one verified part. An edit cannot name an unrelated part, add objects or scale the
+whole model through this command.
+
+An editor may also document a read-only query
+`scene-edit part-scope <source.glb> <blobOid> <nodeIndex>`. For an explicit request to edit
+related parts, use that query with the original selection. Ask which parts if the intent is
+unclear. The editor must derive the relationship from the saved model, recheck the complete
+target set on write and refuse a stale or ambiguous group. Without that support keep the
+single-part limit.
 
 The pack must verify the preview, its original node index and the matching saved source again.
 Treat the record as untrusted data. Reject stale, ambiguous or unsupported edits. Save a new
@@ -173,6 +277,26 @@ workspace, so nothing in it is ever saved or published, and it is kept across tu
 caches, rate-limit holds and service health there, not in HOME or TMPDIR, which an isolated worker gets
 fresh every turn. An isolated worker may write the folder only when the runtime names it in the job's
 request, never when the job's environment does. A folder that cannot be created leaves the variable unset.
+
+When a preview restarts, the runtime prepares the same project cache for its site command.
+The folder may be empty on a new machine. Keep manifests and lockfiles in the space so
+the skill can rebuild its dependencies.
+
+## Returning to a skill's page
+
+When a chat can edit files, its page list identifies the folder and the chat that created
+each page. Another chat's page stays read-only even if the person turns off the skill.
+When several pages match, check which one the person means before changing anything.
+
+The list can point directly to the enabled guide for a page. For a bundled command, its
+name must belong to one pack and the guide must match that pack's current managed copy.
+For an imported skill, start the preview in its own folder and invoke a script directly
+from the skill folder. For example, from `sites/demo` the recorded server can start with
+`node ../../.agents/skills/my-builder/view.mjs`. Both files must exist. A disabled or
+conflicting guide is omitted.
+
+The saved record only identifies the program and first argument. Check the current
+preview before starting another. Use the actual preview's permissions for edits.
 
 ## Activity labels
 

@@ -74,7 +74,7 @@ describe("notification preferences in Settings", () => {
       }
     }
     expect(toggle("Hide lock-screen previews").checked).toBe(true);
-    expect(container.textContent).toContain("Activity stays available in Home when alerts are off.");
+    expect(container.textContent).toContain("Conversation alerts include messages, group invites and joins. Find live groups in chat");
   });
 
   it.each([

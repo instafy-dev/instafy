@@ -21,6 +21,12 @@ export type AiCredentialsGateState =
 
 type AiCredentialsWizardIntent = "gate" | "connect";
 
+/**
+ * What the person tried to send: the message in the box, an answer to the
+ * assistant's question, or what another button sends for them (Retry, Undo).
+ */
+export type AiCredentialsGateFor = "message" | "answer" | "press";
+
 interface AiCredentialsStatusBubbleProps {
   state: AiCredentialsGateState;
   detail?: string | null;
@@ -54,10 +60,10 @@ interface AiCredentialsStatusBubbleProps {
    */
   hasTeammates?: boolean;
   /**
-   * Gate only: the person pressed an answer to the assistant's question. The
-   * answer is kept nowhere but on its button, and it is for the assistant.
+   * Gate only. An answer, or another button's message, is kept nowhere but on
+   * its button, and it is for the assistant.
    */
-  forAnswer?: boolean;
+  gateFor?: AiCredentialsGateFor;
   onClose?: () => void;
 }
 
@@ -82,7 +88,7 @@ export function AiCredentialsStatusBubble({
   onChatWithoutAi,
   onConnectAi,
   hasTeammates = false,
-  forAnswer = false,
+  gateFor = "message",
   onClose,
 }: AiCredentialsStatusBubbleProps) {
   const effectiveState: AiCredentialsGateState =
@@ -123,17 +129,23 @@ export function AiCredentialsStatusBubble({
       default:
         if (managedAiUsedUp && managedAi) {
           return `You've used today's ${managedAi.label} messages. ${
-            forAnswer ? "Your answer wasn't sent." : "Your message is kept."
+            {
+              message: "Your message is kept.",
+              answer: "Your answer wasn't sent.",
+              press: "Nothing was sent.",
+            }[gateFor]
           }`;
         }
-        return forAnswer
-          ? "Connect AI to send your answer, then pick it again."
-          : "Connect AI to send this. Your message is kept.";
+        return {
+          message: "Connect AI to send this. Your message is kept.",
+          answer: "Connect AI to send your answer, then pick it again.",
+          press: "Connect AI to do this, then try again.",
+        }[gateFor];
     }
   }, [
     connectedCredentials.length,
     effectiveState,
-    forAnswer,
+    gateFor,
     intent,
     managedAi,
     managedAiUsedUp,
@@ -277,8 +289,8 @@ export function AiCredentialsStatusBubble({
             className="mt-1 text-xs"
             data-testid="ai-gate-managed-ai-used-up"
           >
-            {describeManagedAiNextAvailable(managedAi?.nextAvailableAt)} Connect your own AI to send it
-            now.
+            {describeManagedAiNextAvailable(managedAi?.nextAvailableAt)}{" "}
+            {gateFor === "press" ? "Connect your own AI to do it now." : "Connect your own AI to send it now."}
           </Text>
         ) : null}
         <div className="mt-2.5 flex flex-wrap items-center gap-2">
@@ -307,7 +319,7 @@ export function AiCredentialsStatusBubble({
             </Button>
           ) : null}
         </div>
-        {intent === "gate" && hasTeammates && !forAnswer && onChatWithoutAi ? (
+        {intent === "gate" && hasTeammates && gateFor === "message" && onChatWithoutAi ? (
           <Button
             onPress={() => {
               if (!isBusy) {

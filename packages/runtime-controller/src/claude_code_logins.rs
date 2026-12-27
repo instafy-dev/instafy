@@ -12,14 +12,18 @@
 //! (`claude_code_lane`).
 //!
 //! The routes serve a person's own session only (`require_user_session`),
-//! never the service role or a job token:
-//! - `GET /me/claude-code-logins` lists them, oldest first;
+//! never the service role, a job token or a runtime's:
+//! - `GET /me/claude-code-logins` lists them, oldest first, each with
+//!   `limitResetsAt` while the controller holds it at its Claude plan's limit
+//!   (11.20);
 //! - `POST /me/claude-code-logins` adds one, only while the rollout switch
 //!   covers the person (403 `claude_code_turn_not_allowed`);
 //! - `PATCH /me/claude-code-logins/:id` renames one;
 //! - `DELETE /me/claude-code-logins/:id` removes one, and the agents that
 //!   named it run on the person's first login from then on (`on delete set
-//!   null`).
+//!   null`);
+//! - `POST /me/claude-code-logins/:id/clear-limit` clears the limit recorded
+//!   on one, so that it is tried again before its reset ([`clear_limit`]).
 //!
 //! Another person's login is never found (404).
 
@@ -27,7 +31,7 @@ use std::str::FromStr;
 
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{get, patch};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -37,6 +41,7 @@ use tokio_postgres::Row;
 use uuid::Uuid;
 
 use crate::auth::{authenticate_request, require_user_session};
+use crate::sign_in_room::login_limit;
 use crate::{bad_request, internal_error, not_found, ApiError, AppState};
 
 type Refusal = (StatusCode, Json<ApiError>);
@@ -58,6 +63,14 @@ pub(crate) const LIMIT: &str = "claude_code_login_limit";
 /// The unique index that keeps a person's labels apart ignoring case.
 const LABEL_INDEX: &str = "claude_code_logins_user_label_idx";
 
+/// The columns of a `claude_code_logins` row that [`ClaudeCodeLogin::of`]
+/// reads, with the database's clock, the one the lease reads room by.
+macro_rules! login_columns {
+    () => {
+        "id, label, created_at, limit_resets_at, statement_timestamp() as now"
+    };
+}
+
 /// One login as the routes answer it.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,6 +78,12 @@ struct ClaudeCodeLogin {
     id: Uuid,
     label: String,
     created_at: String,
+    /// Until when the controller leases no turn on it, on any computer, since
+    /// a turn on it reached its Claude plan's limit (11.20,
+    /// crate::sign_in_room); left out while no such reset is ahead. Plan
+    /// information, which only its owner's session reads here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit_resets_at: Option<String>,
 }
 
 impl ClaudeCodeLogin {
@@ -73,6 +92,8 @@ impl ClaudeCodeLogin {
             id: row.get("id"),
             label: row.get("label"),
             created_at: row.get::<_, DateTime<Utc>>("created_at").to_rfc3339(),
+            limit_resets_at: login_limit(row.get("limit_resets_at"), row.get("now"))
+                .map(|reset| reset.to_rfc3339()),
         }
     }
 }
@@ -95,6 +116,10 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/me/claude-code-logins/:login_id",
             patch(rename_login).delete(delete_login),
+        )
+        .route(
+            "/me/claude-code-logins/:login_id/clear-limit",
+            post(clear_limit),
         )
 }
 
@@ -202,10 +227,13 @@ async fn list_logins(
         .map_err(|error| internal_error(format!("failed to get connection: {error}")))?;
     let rows = connection
         .query(
-            "select id, label, created_at
-               from claude_code_logins
-              where user_id = $1
-              order by created_at, id",
+            concat!(
+                "select ",
+                login_columns!(),
+                " from claude_code_logins
+                  where user_id = $1
+                  order by created_at, id"
+            ),
             &[&user_id],
         )
         .await
@@ -267,9 +295,12 @@ async fn add_login(
     }
     let row = transaction
         .query_one(
-            "insert into claude_code_logins (user_id, label)
-             values ($1, $2)
-             returning id, label, created_at",
+            concat!(
+                "insert into claude_code_logins (user_id, label)
+                 values ($1, $2)
+                 returning ",
+                login_columns!()
+            ),
             &[&user_id, &label],
         )
         .await
@@ -298,10 +329,13 @@ async fn rename_login(
         .map_err(|error| internal_error(format!("failed to get connection: {error}")))?;
     let row = connection
         .query_opt(
-            "update claude_code_logins
-                set label = $3
-              where id = $1 and user_id = $2
-              returning id, label, created_at",
+            concat!(
+                "update claude_code_logins
+                    set label = $3
+                  where id = $1 and user_id = $2
+                  returning ",
+                login_columns!()
+            ),
             &[&login_id, &user_id, &label],
         )
         .await
@@ -340,6 +374,54 @@ async fn delete_login(
         return Err(login_not_found());
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Clears the limit recorded on a login of the person's before it resets
+/// (11.20), when they say its plan has room again: they upgraded, say, or
+/// signed that login's folder in to another account. No turn is leased on a
+/// login while its limit is ahead, so nothing else could tell the controller.
+/// The turns that wait on the login are leased again, and each runs once: if
+/// the limit still holds, the first that reaches it fails and records it
+/// again.
+///
+/// The computer whose turn reached the limit holds the login itself, in
+/// memory. `limit_cleared_at` tells it to try the login again, with the
+/// answer to its lease poll (`claude_code_lane::logins_to_try_again`), so it
+/// is set also where the controller has no limit recorded.
+async fn clear_limit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(login_id_raw): AxumPath<String>,
+) -> Result<Json<ClaudeCodeLogin>, Refusal> {
+    let context = authenticate_request(&state.config, &headers).await?;
+    let user_id = require_user_session(&context)?;
+    let login_id = parse_login_id(&login_id_raw)?;
+    let connection = state
+        .pool
+        .get()
+        .await
+        .map_err(|error| internal_error(format!("failed to get connection: {error}")))?;
+    let row = connection
+        .query_opt(
+            concat!(
+                "update claude_code_logins
+                    set limit_resets_at = null,
+                        limit_recorded_at = null,
+                        limit_cleared_at = now()
+                  where id = $1 and user_id = $2
+                  returning ",
+                login_columns!()
+            ),
+            &[&login_id, &user_id],
+        )
+        .await
+        .map_err(|error| {
+            internal_error(format!(
+                "failed to clear the Claude Code login's limit: {error}"
+            ))
+        })?
+        .ok_or_else(login_not_found)?;
+    Ok(Json(ClaudeCodeLogin::of(&row)))
 }
 
 #[cfg(test)]
