@@ -16,6 +16,14 @@ describe("chat history visit identity", () => {
     expect(resolveChatScrollHistoryVisit({ ...input, location })?.messageId).toBe("old-message");
   });
 
+  it("distinguishes a reply notice from a tab and gives an explicit message priority", () => {
+    const location = { ...input.location, state: { instafyResumeChat: "reply" } };
+    expect(resolveChatScrollHistoryVisit({ ...input, location })?.resume).toBe("reply");
+    expect(resolveChatScrollHistoryVisit({ ...input,
+      location: { ...location, search: location.search + "&messageId=exact" },
+    })?.resume).toBe(false);
+  });
+
   it("resumes the chat behind the mobile history drawer unless targeting a message", () => {
     const search = input.location.search + "&workspaceTab=history";
     const visit = (suffix: string) => resolveChatScrollHistoryVisit({ ...input,

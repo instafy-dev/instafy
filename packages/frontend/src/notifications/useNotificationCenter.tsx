@@ -80,7 +80,7 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName,
   userId: string | null;
   activeProjectId?: string | null;
   accessToken: string | null;
-  navigate: (url: string) => void;
+  navigate: (url: string, resume?: "reply") => void;
   chatName?: (conversationId: string) => string | null;
 }): HomeNotifications {
   const chatNameRef = useRef(chatName);
@@ -334,7 +334,8 @@ export function useNotificationCenter({ userId, accessToken, navigate, chatName,
           }, onClose: () => replyByToast.current.delete(id), onAction: () => {
             if (!current()) return;
             void acknowledge(item.id, "read").then(() => refresh()).catch(() => {});
-            navigate(item.url);
+            if (conversationId) navigate(item.url, "reply");
+            else navigate(item.url);
           } });
         } else {
           presented = await notifyAssistantMessage({ title: "Instafy", body: prefs.hidePreviews ? "You have a new notification." : item.body, url: item.url, eventId: item.id, accountId: userId });

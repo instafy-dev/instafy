@@ -1291,6 +1291,31 @@ describe("useChatScrollController", () => {
     expect(scroller().scrollTop).toBe(following ? 1000 : 430);
   });
 
+  it.each([
+    ["reply", "job", "saved"], ["reply", "job", "turn"], [true, "job", "saved"], ["reply", "other", "saved"],
+  ] as const)("resumes a followed draft only from its reply notice (%s, %s, %s)", async (resume, jobId, row) => {
+    const id = "notice-" + resume + jobId + row;
+    const reading = resume === "reply" && jobId === "job";
+    await act(async () => root.render(<AnchorHarness conversationId={id} live scrollHeight={900}
+      rows={[{ id: "reply-draft:job", top: 400, height: 500 }]} />));
+    expect(savedAnchor(id)).toBeNull();
+    await act(async () => root.render(null));
+    const historyVisit = { ...visit(id, "return"), resume };
+    await act(async () => root.render(<AnchorHarness conversationId={id} historyVisit={historyVisit}
+      loading rows={[]} scrollHeight={200} />));
+    await act(async () => root.render(<AnchorHarness conversationId={id} historyVisit={historyVisit}
+      historyMessages={[{ ...createMessage("saved"), metadata: { jobId } }]}
+      rows={[row === "turn" ? { id: row, top: 40, height: 1560, shows: "saved", replyInset: 160 }
+        : { id: row, top: 200, height: 1400 }]} scrollHeight={1600} />));
+    const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    expect(node.dataset.aboveLatest).toBe(String(reading));
+    if (reading) {
+      // The first unseen line (200 + 500) should be inside the viewport.
+      expect(node.scrollTop).toBeLessThan(700);
+      expect(node.scrollTop + node.clientHeight).toBeGreaterThan(700);
+    } else expect(node.scrollTop).toBe(1400);
+  });
+
   it("resumes a tab by message through loading and follows the newest reply after returning to the bottom", async () => {
     const conversationId = "resume-change";
     const render = async (key: string, extra: number, loading = false) => {

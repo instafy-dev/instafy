@@ -550,6 +550,8 @@ describe("notification center", () => {
     expect(mocks.show).toHaveBeenCalledWith("There is a new reply in “Open github.com in your browser, sign me…”.", "info", 10_000, expect.objectContaining({ id: `notification:${A}:${C}` }));
     // A chat this tab cannot name keeps the plain words.
     expect(mocks.show).toHaveBeenCalledWith("There is a new reply in your conversation.", "info", 10_000, expect.objectContaining({ id: `notification:${A}:${D}` }));
+    await act(async () => mocks.show.mock.calls.find(call => call[3].id === `notification:${A}:${C}`)![3].onAction());
+    expect(mocks.navigate).toHaveBeenCalledWith(reply(C, NAMED).url, "reply");
   });
 
   it("leaves a failed run in the open chat to the chat, and toasts one elsewhere", async () => {
