@@ -20,9 +20,7 @@ export type FollowPresence = {
   presentationId: string;
   presenter: FollowPerson;
   state: "live" | "away";
-  /** How many follow; `followerList` when the relay named them. */
   followers: number;
-  followerList?: FollowPerson[];
 };
 
 const readString = (value: unknown) => typeof value === "string" && value.trim() ? value.trim() : null;
@@ -49,13 +47,11 @@ export function mapFollowPresence(value: unknown, followersValue?: unknown): Fol
   if (!presentationId || !presenter) return null;
   const rawState = readString(value.state)?.toLowerCase();
   if (rawState === "ended") return null;
-  const list = Array.isArray(followersValue) ? followersValue.map(mapFollowPerson).filter((person): person is FollowPerson => Boolean(person)) : null;
-  const count = readNumber(followersValue) ?? readNumber(value.followers) ?? list?.length ?? 0;
+  const count = readNumber(followersValue) ?? readNumber(value.followers) ?? 0;
   return {
     presentationId, presenter,
     state: rawState === "away" ? "away" : "live",
     followers: Math.max(0, Math.round(count)),
-    ...(list ? { followerList: list.slice(0, 12) } : {}),
   };
 }
 
@@ -162,7 +158,7 @@ function readSnapshot(value: unknown): FollowSnapshot {
   if (!isRecord(value)) return { presence: null, followers: [] };
   const followers = Array.isArray(value.followers)
     ? value.followers.map(mapFollowPerson).filter((person): person is FollowPerson => Boolean(person)) : [];
-  return { presence: mapFollowPresence(value.presentation, value.followers), followers };
+  return { presence: mapFollowPresence(value.presentation, Array.isArray(value.followers) ? followers.length : value.followers), followers };
 }
 
 export type PresentResult = { presentationId: string; presenter: FollowPerson; startedAt: string | null; replaced: FollowPerson | null };

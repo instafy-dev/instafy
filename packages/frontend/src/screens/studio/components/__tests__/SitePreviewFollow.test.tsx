@@ -340,15 +340,22 @@ describe("SitePreviewPane follow mode", () => {
       expect(q("[data-testid=follow-note]")).toBeNull();
     });
 
-    it("hands over when someone else presents: the next view gets 409 and the pill says who", async () => {
+    it.each(["presence", "409"])("hands over on %s and lets the old presenter follow in the same frame", async source => {
       const { FollowReplacedError } = await import("../../../../services/runtimeController/previewFollow");
       await renderAcked();
       await present();
-      mocks.sendFollowView.mockRejectedValueOnce(new FollowReplacedError(kim));
-      server.presence = { presentationId: "pres-kim", presenter: kim, state: "live", followers: 0 };
+      const takeover = { presentationId: "pres-kim", presenter: kim, state: "live" as const, followers: 0 };
+      server.presence = takeover;
+      let refuse!: (error: Error) => void;
+      mocks.sendFollowView.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject; }));
       await fromSite("view", { payload: { i: 1 } });
+      if (source === "presence") {
+        await act(async () => applyFollowPresenceEvent(PREVIEW_ID, takeover.presentationId, takeover));
+      } else {
+        await act(async () => refuse(new FollowReplacedError(kim)));
+      }
       await flush();
-      expect(toSite("present").at(-1)).toMatchObject({ on: false });
+      expect(toSite("present").map(message => message.on)).toEqual([true, false]);
       expect(q("[data-testid=follow-note]")!.textContent).toBe("Kim is presenting now");
       expect(q("[data-testid=follow-status]")!.textContent).toBe("Kim is presenting");
       expect(q("[data-testid=follow-action]")!.textContent).toBe("Follow");
@@ -357,6 +364,15 @@ describe("SitePreviewPane follow mode", () => {
       expect(label.textContent).toBe("Present instead");
       expect(label.className).not.toContain("sr-only");
       expect(q("[data-testid=follow-present]")!.getAttribute("aria-label")).toBe("Present instead of Kim");
+      await click("[data-testid=follow-action]");
+      if (source === "presence") {
+        // The outstanding request belongs to the old presentation.
+        const { ControllerApiError } = await import("../../../../services/runtimeController/core");
+        await act(async () => refuse(new ControllerApiError({ status: 410, message: "Ended", code: "presentation_ended", details: null })));
+        expect(q("[data-testid=follow-status]")!.textContent).toBe("Following Kim");
+      }
+      await streamEvent({ type: "view", seq: 1, payload: { stop: 2 }, at: null });
+      expect(toSite("apply-view").at(-1)).toMatchObject({ payload: { stop: 2 } });
     });
   });
 
@@ -454,10 +470,15 @@ describe("SitePreviewPane follow mode", () => {
 
     it("follows the preview through a takeover, shows away, and says when it ended", async () => {
       await following();
-      await streamEvent({ type: "state", snapshot: { presence: { presentationId: "pres-kim", presenter: kim, state: "away", followers: 1 }, followers: [] } });
+      const live = { presentationId: "pres-kim", presenter: { ...kim, avatarUrl: "/kim.png" }, state: "live" as const, followers: 1 };
+      await streamEvent({ type: "state", snapshot: { presence: live, followers: [] } });
+      // Project events have only an id and name, even after the relay supplied a portrait.
+      await act(async () => applyFollowPresenceEvent(PREVIEW_ID, live.presentationId, { ...live, presenter: kim, state: "away" }));
       expect(q("[data-testid=follow-status]")!.textContent).toBe("Kim is away");
+      expect(q("[data-testid=follow-bar-chip] img")?.getAttribute("src")).toBe("/kim.png");
       await streamEvent({ type: "state", snapshot: { presence: { presentationId: "pres-lena", presenter: lena, state: "live", followers: 1 }, followers: [] } });
       expect(q("[data-testid=follow-status]")!.textContent).toBe("Following Lena");
+      expect(q("[data-testid=follow-bar-chip] img")).toBeNull();
       expect(q("[data-testid=follow-note]")!.textContent).toBe("Lena took over from Kim");
       await wait(3_000);
       expect(q("[data-testid=follow-note]")).toBeNull();

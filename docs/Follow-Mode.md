@@ -105,9 +105,11 @@ mechanism in `redis_bus.rs`, each with its own connection and queue.
   space's machine) while presenting or following and the page is visible. Following
   stops on the site's `interact` (ignored for 300 ms after an applied view) or when focus moves into the frame;
   Studio's own controls never stop it.
-- `followStore.ts`: who presents each preview, from `preview.follow` and GET follow; late events are ignored. A
-  presentation belongs to the page, not to the pane: opening a run tab or another conversation unmounts the pane but
-  does not end the presentation. Without the pane's heartbeats the presenter reads as away; a pane for that preview that
+- `followStore.ts`: who presents each preview, from `preview.follow` and GET follow. Late events are ignored.
+  A project event carries only an ID and name. Studio keeps the photo from the relay for that presenter and
+  presentation until a full snapshot replaces or clears it. A presentation belongs to the page. Opening a run tab
+  or another conversation unmounts the pane and keeps the presentation alive.
+  Without the pane's heartbeats the presenter reads as away; a pane for that preview that
   mounts again presents again at once, carrying on from the seq the page last sent (the relay ignores a seq at or
   below the last one, so starting again from 0 would freeze followers). Closing the preview's tab, Stop, or leaving the
   page ends it.
@@ -146,6 +148,8 @@ Studio → site  {source:"instafy-host", v:1, type:"apply-tap", payload, from:{i
   stay in Studio. An email address or profile URL in the name becomes `"Member"`.
 - Studio sends `present` and `apply-view` only to a frame whose ack listed `"view"`, and offers **Present** only for
   one. Within one page load the supported list only grows; a new page load starts empty.
+- On takeover, Studio tells the previous presenter’s frame `present` with `on:false` as soon as presence or a
+  request reports the change. The same frame can then follow. Late send errors from the old presentation are ignored.
 - `smooth:false` is for the first view after (re)connecting, a late join and **Follow again**.
 - **The relay does not check a payload's shape, so sites must.** A view comes from another member, and a member can
   send any JSON of the right size straight to the relay, without the site. Studio hands it to followers' frames as it

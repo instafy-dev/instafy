@@ -107,7 +107,9 @@ describe("follow relay client", () => {
       followers: [{ id: "u-mira", name: "Mira" }, { id: "u-lena", name: "Lena" }],
     }));
     const snapshot = await getFollowState("project-1", "preview-1");
-    expect(snapshot.presence).toMatchObject({ presentationId: "pres-1", state: "away", followers: 2 });
+    expect(snapshot.presence).toEqual({
+      presentationId: "pres-1", presenter: { id: "u-kim", name: "Kim", avatarUrl: null }, state: "away", followers: 2,
+    });
     expect(snapshot.followers.map(person => person.name)).toEqual(["Mira", "Lena"]);
     fetchMock.mockResolvedValueOnce(json(200, { presentation: null, followers: [] }));
     expect((await getFollowState("project-1", "preview-1")).presence).toBeNull();

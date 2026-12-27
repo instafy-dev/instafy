@@ -190,7 +190,8 @@ is printed: the 20px thread stack, the conversation roster, a phone's header.
   uploaded picture, clipped to the tile, always wins. No AI face carries a
   gradient or an initial.
 - **People** stay round. `HumanAvatar`, a photo or initials on a muted
-  ID-derived color, is a circle at every size.
+  ID-derived color, is a circle at every size. If a photo cannot load, show
+  the person's initials or the person icon until a replacement is available.
 - **Team and space identities** keep their own rounded squares (`OrgIdentity`,
   `SpaceIdentity`). They are places, not faces, and never sit in a face slot,
   so a square in a face slot always means an AI.

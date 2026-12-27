@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { HumanAvatar } from "../../../components/HumanAvatar";
 import { useAppForeground } from "../../../mobile/appForeground";
 import { fetchHumanProfile } from "../../../profile/humanProfileService";
-import { normalizeIdentityImageSrc } from "../../../utils/identityImageSrc";
 import { useFollowAccount } from "./previewHost/followStore";
 
 type Member = { projectId: string; userId: string; name: string };
@@ -21,12 +20,10 @@ function RosterPhoto({ projectId, userId, name }: Member) {
   useEffect(() => {
     const request = new AbortController();
     void fetchHumanProfile({ projectId, userId, accessToken: null, signal: request.signal }).then(profile => {
-      if (!request.signal.aborted) setPhoto(normalizeIdentityImageSrc(profile.avatarUrl));
+      if (!request.signal.aborted) setPhoto(profile.avatarUrl);
     }).catch(() => { /* Keep initials when a profile is unavailable or access was lost. */ });
     return () => request.abort();
   }, [projectId, userId]);
 
-  return <span className="shrink-0 leading-none" onErrorCapture={() => setPhoto(null)}>
-    <HumanAvatar userId={userId} displayName={name} avatarUrl={photo} className="h-7 w-7 text-xs" />
-  </span>;
+  return <HumanAvatar userId={userId} displayName={name} avatarUrl={photo} className="h-7 w-7 text-xs leading-none" />;
 }
