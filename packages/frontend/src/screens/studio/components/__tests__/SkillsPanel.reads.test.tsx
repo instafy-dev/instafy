@@ -151,6 +151,18 @@ describe("SkillsPanel reads", () => {
     return document.querySelector('[role="menu"]');
   }
 
+  it("picks up a completed import without commit events and still sees manual saves", async () => {
+    await render();
+    mocks.list.mockClear().mockResolvedValue([]);
+    await act(async () => {
+      for (const name of ["instafy:skills-imported", "instafy:workspace-commit"]) {
+        window.dispatchEvent(new CustomEvent(name, { detail: { projectId: "space-b" } }));
+        window.dispatchEvent(new CustomEvent(name, { detail: { projectId: "space-a" } }));
+      }
+    });
+    expect(mocks.list).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps setup in sight above the list while its chat is working, with a way back", async () => {
     const opener: ChatMessage = { id: "1", role: "user", content: "/skills import ./writer --start", timestamp: 1 };
     mocks.chat = { isAssistantTyping: true, messages: [opener] };

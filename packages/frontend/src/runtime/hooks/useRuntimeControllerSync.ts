@@ -1,3 +1,4 @@
+import { trackSkillImports } from "../../workspace/skillImports";
 import { applyReplyDraftEvent, clearReplyDrafts, endReplyDraftRun, REPLY_DRAFT_EVENT_KIND } from "../../conversations/replyDrafts";
 import { useEffect, useRef, type Dispatch } from "react";
 import type { RunRecord, RuntimeState } from "../../types";
@@ -410,9 +411,18 @@ export function useRuntimeControllerSync({
       }
     };
 
+    const imports = trackSkillImports(projectId);
+    const finishRun = (id: string, status: RunRecord["status"] | undefined) => {
+      if (status && ["success", "failed", "canceled", "merged"].includes(status)) {
+        endReplyDraftRun(id, status);
+        imports.finish(id);
+      }
+    };
+
     // Live delivery has no replay, so whatever the stream did not deliver is
     // read again through the authorized endpoints.
     const resyncMissedEvents = () => {
+      imports.reset();
       void reconcileRunsAfterReconnect();
       if (typeof window !== "undefined") {
         window.dispatchEvent(
@@ -429,7 +439,7 @@ export function useRuntimeControllerSync({
         projectId,
         quietErrors: true,
         onRun: (run) => {
-          if (["success", "failed", "canceled", "merged"].includes(run.status)) endReplyDraftRun(run.id, run.status);
+          finishRun(run.id, run.status);
           rememberInternalConversation(run.conversationId, run.metadata);
           logRunEvent("controller:onRun", run);
           receivedRunEventRef.current = true;
@@ -441,7 +451,7 @@ export function useRuntimeControllerSync({
           upsertRun(run);
         },
         onRunPatch: (patch) => {
-          if (patch.status && ["success", "failed", "canceled", "merged"].includes(patch.status)) endReplyDraftRun(patch.id, patch.status);
+          finishRun(patch.id, patch.status);
           rememberInternalConversation(patch.conversationId, patch.metadata);
           receivedRunEventRef.current = true;
           runEventSequence += 1;
@@ -694,6 +704,7 @@ export function useRuntimeControllerSync({
           if (event.kind === "conversation.message_created" && event.data) {
             const message = parseConversationEvent(event);
             if (message) {
+              if (!cancelled && !controllerSyncTerminated && message.projectId === projectId) imports.message(message);
               dispatch({ type: "pushConversationMessage", message });
             }
           }

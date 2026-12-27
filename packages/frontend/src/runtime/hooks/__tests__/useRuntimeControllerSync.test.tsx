@@ -381,6 +381,46 @@ describe("useRuntimeControllerSync controller access results", () => {
     expect(conversationReplyDrafts("conversation-1")).toHaveLength(0);
   });
 
+  it("signals a skill import once at its own checkpoint or on the final receipt", async () => {
+    const dependencies = createHookDependencies();
+    controllerMocks.fetchRuns.mockResolvedValue(fetchResult());
+    controllerMocks.subscribeToRuns.mockReturnValue(() => {});
+    await act(async () => root.render(<Harness projectId="project-current" dependencies={dependencies} />));
+    const subscription = controllerMocks.subscribeToRuns.mock.calls[0][0] as SubscribeControllerRunsParams;
+    const received = vi.fn();
+    const send = (runId: string, metadata: Record<string, unknown>, role = "assistant") => {
+      const event = conversationEvent("conversation.message_created", "chat", { source: "agent", ...metadata });
+      subscription.onEvent?.({ ...event, run_id: runId, data: { ...event.data, role } });
+    };
+    const receipt = { artifacts: [{ kind: "skills/import" }, { kind: "skills/import" }] };
+    const saved = { kind: "update", details: { kind: "workspace_commit", status: "completed", gitSyncStatus: "synced" } };
+    window.addEventListener("instafy:skills-imported", received);
+    try {
+      send("setup", { kind: "update", details: { kind: "skills/import", setupRequested: true } });
+      send("setup", { kind: "update", details: { kind: "workspace_commit", status: "applying" } });
+      send("other", saved);
+      send("other", receipt, "user");
+      send("other", { artifacts: [{ kind: "origin/apply" }] });
+      expect(received).not.toHaveBeenCalled();
+
+      send("setup", saved);
+      expect(received).toHaveBeenCalledOnce();
+      expect(received.mock.calls[0][0].detail).toEqual({ projectId: "project-current" });
+      send("setup", receipt);
+      subscription.onRunPatch({ id: "setup", status: "success" });
+      expect(received).toHaveBeenCalledOnce();
+      send("update", receipt);
+      expect(received).toHaveBeenCalledTimes(2);
+
+      // Setup may fail after writing files, without sending a checkpoint.
+      send("legacy", { kind: "update", details: { kind: "skills/import" } });
+      subscription.onRunPatch({ id: "legacy", status: "failed" });
+      expect(received).toHaveBeenCalledTimes(3);
+    } finally {
+      window.removeEventListener("instafy:skills-imported", received);
+    }
+  });
+
   it.each([
     ["conversation.created", "pushConversationCreation"],
     ["conversation.updated", "pushConversationUpdate"],

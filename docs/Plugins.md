@@ -277,6 +277,9 @@ can lose it sooner after a week without use or when its server is replaced. Repe
 update keeps the previous copy even if setup added `node_modules`, `__pycache__`, `.DS_Store` or
 `package-lock.json`. A file supplied by the plugin still counts when it changes.
 
+Connect checks the space’s files when the machine reports the import checkpoint or finishes the import.
+Setup can still be running. Reopening Connect also checks the files again, even if the notification was missed.
+
 **Installed** says only which files are there. Verify access with the plugin's own setup before reporting
 success. An unreadable folder gets a retry. Manage disabled or incomplete ones from **Skills**, and keep copies
 of edits before removing a folder.

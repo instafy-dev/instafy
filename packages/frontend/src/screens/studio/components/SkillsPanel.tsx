@@ -1,3 +1,4 @@
+import { onSkillsChanged } from "../../../workspace/skillImports";
 import { useActiveWorkspaceVersioning } from "../../../workspace/useActiveWorkspaceVersioning";
 import { useWorkspaceAvailability } from "../../../workspace/WorkspaceAvailabilityProvider";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -636,33 +637,7 @@ export function SkillsPanel() {
     if (recovered) void loadSkills(true);
   }, [recoveryVersion, loadSkills]);
 
-  useEffect(() => {
-    if (typeof window === "undefined") {
-      return;
-    }
-    const handleWorkspaceCommit = (event: Event) => {
-      const detail =
-        event instanceof CustomEvent && event.detail && typeof event.detail === "object"
-          ? (event.detail as { projectId?: string })
-          : {};
-      const committedProjectId = detail.projectId?.trim();
-      const activeId = activeProjectId?.trim() ?? "";
-      if (committedProjectId && activeId && committedProjectId !== activeId) {
-        return;
-      }
-      void loadSkills();
-    };
-    window.addEventListener(
-      "instafy:workspace-commit",
-      handleWorkspaceCommit as EventListener,
-    );
-    return () => {
-      window.removeEventListener(
-        "instafy:workspace-commit",
-        handleWorkspaceCommit as EventListener,
-      );
-    };
-  }, [activeProjectId, loadSkills]);
+  useEffect(() => onSkillsChanged(activeProjectId, loadSkills, true), [activeProjectId, loadSkills]);
 
   useEffect(() => {
     setBrokenSkillIcons({});
@@ -673,7 +648,6 @@ export function SkillsPanel() {
     assistantEnabled,
     onSubmit,
     showStatus,
-    loadSkills,
     // The person can open chat from the toast or the setup line.
     onOpenChat: () => openPanelTab("chat"),
   });
