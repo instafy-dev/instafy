@@ -13,6 +13,8 @@ export type {
   ArtifactChangeReviewProps,
   ArtifactChangeScope,
   FrontendArtifactChangeReviewContribution,
+  FilePreparationResult,
+  FrontendFilePreparation,
   FrontendFeatureComposition,
   FrontendFeatureContributions,
   FrontendFeatureModule,

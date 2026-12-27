@@ -485,6 +485,17 @@ export interface FrontendPhotoScannerContribution {
   createWorker: () => Worker;
 }
 
+/** Trusted on-device conversion offered for an oversized space file.
+ * The worker receives a File only on request, and returns a File or a safe error. */
+export interface FrontendFilePreparation {
+  extension: string;
+  maxBytes: number;
+  description: string;
+  createWorker: () => Worker;
+}
+
+export type FilePreparationResult = { progress: number } | { file: File } | { error: string };
+
 export interface FrontendFeatureContributions {
   assistantProviders?: readonly AssistantProviderDefinition[];
   capabilityAssistantProviders?: readonly AssistantProviderDefinition[];
@@ -501,6 +512,7 @@ export interface FrontendFeatureContributions {
   turnEngines?: readonly FrontendTurnEngineContribution[];
   modelActions?: readonly FrontendModelActionContribution[];
   artifactChangeReviews?: readonly FrontendArtifactChangeReviewContribution[];
+  filePreparations?: readonly FrontendFilePreparation[];
   photoScanners?: readonly FrontendPhotoScannerContribution[];
 }
 
@@ -523,6 +535,7 @@ export interface FrontendFeatureComposition {
   turnEngines: readonly FrontendTurnEngineContribution[];
   modelActions: readonly FrontendModelActionContribution[];
   artifactChangeReviews: readonly FrontendArtifactChangeReviewContribution[];
+  filePreparations: readonly FrontendFilePreparation[];
   photoScanner: FrontendPhotoScannerContribution | undefined;
 }
 
@@ -631,6 +644,8 @@ export function createFrontendFeatureComposition(
   );
   const modelActions = collectInstafyFeatureModuleContributions(validatedModules, "modelActions");
   const artifactChangeReviews = collectInstafyFeatureModuleContributions(validatedModules, "artifactChangeReviews");
+  const filePreparations = collectInstafyFeatureModuleContributions(validatedModules, "filePreparations");
+  assertUniqueContributionIds("file preparation", filePreparations, (p) => p.extension);
   const photoScanners = collectInstafyFeatureModuleContributions(validatedModules, "photoScanners");
   if (photoScanners.length > 1) throw new Error("Choose at most one photo scanner in the frontend manifest.");
 
@@ -718,6 +733,7 @@ export function createFrontendFeatureComposition(
     turnEngines,
     modelActions,
     artifactChangeReviews,
+    filePreparations,
     photoScanner: photoScanners[0],
   });
 }
