@@ -96,10 +96,18 @@ export function StudioOrganizationRail({
   const listRef = useRef<HTMLDivElement | null>(null);
   const selectedRef = useRef<HTMLButtonElement | null>(null);
   const contextTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const movedTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [contextOrgKey, setContextOrgKey] = useState<string | null>(null);
   const contextOrg = organizations.find(org => org.key === contextOrgKey);
   const hasContextActions = Boolean(onOpenOrganizationOverview || onOpenOrganizationSettings || reorderEnabled);
   const contextIndex = teams.findIndex(org => org.key === contextOrgKey);
+  useEffect(() => {
+    // Reordering can detach the focused button. Restore focus once the
+    // menu has released the rail and the new order is in the DOM.
+    const trigger = movedTriggerRef.current;
+    movedTriggerRef.current = null;
+    if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+  }, [orderedOrganizations]);
   useEffect(() => { setContextOrgKey(null); }, [selectedOrgKey, homeActive]);
   useEffect(() => {
     if (!contextOrg || !hasContextActions) setContextOrgKey(null);
@@ -227,8 +235,12 @@ export function StudioOrganizationRail({
             if (key === "overview") onOpenOrganizationOverview?.(contextOrg.key);
             if (key === "settings") onOpenOrganizationSettings?.(contextOrg.key, "profile");
             if (key === "members") onOpenOrganizationSettings?.(contextOrg.key, "members");
-            if (key === "move-up" && contextIndex > 0) reorder(contextOrg.key, teams[contextIndex - 1].key);
-            if (key === "move-down" && contextIndex < teams.length - 1) reorder(contextOrg.key, teams[contextIndex + 1].key);
+            if (contextIndex >= 0 && (key === "move-up" || key === "move-down")) {
+              const neighbor = teams[contextIndex + (key === "move-up" ? -1 : 1)];
+              if (!neighbor) return;
+              movedTriggerRef.current = contextTriggerRef.current;
+              reorder(contextOrg.key, neighbor.key);
+            }
           }}>
           {onOpenOrganizationOverview ? <StudioMenuItem id="overview" textValue="Team overview" data-testid="sidebar-org-context-overview">
             <MenuItemContent start={<Group className="h-4 w-4" aria-hidden="true" />}>Team overview</MenuItemContent>
