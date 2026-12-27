@@ -1050,6 +1050,39 @@ describe("useChatScrollController", () => {
     expect(node.scrollTop).toBe(740);
   });
 
+  it("defers streaming pins during a touch and catches up only if the reader stayed put", async () => {
+    let controller: ReturnType<typeof useChatScrollController>;
+    const render = (height: number) => act(async () => root.render(<AnchorHarness conversationId="live-swipe"
+      live rows={[{ id: "reply-draft:job", top: 0, height }]} scrollHeight={height}
+      onController={value => { controller = value; }} />));
+    await render(1000);
+    const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    const release = () => act(async () => {
+      node.dispatchEvent(new TouchEvent("touchend"));
+      node.dispatchEvent(new Event("scrollend"));
+    });
+    node.dispatchEvent(new TouchEvent("touchstart"));
+    await render(1038);
+    await act(async () => { resizeCallback?.([], {} as ResizeObserver); });
+    expect(node.scrollTop).toBe(800); // WebKit can echo this pin during the first swipe frame.
+    await release();
+    expect(node.scrollTop).toBe(838); // No further token or resize after the tap.
+
+    node.dispatchEvent(new TouchEvent("touchstart"));
+    node.scrollTop = 829;
+    await render(1038);
+    expect(node.scrollTop).toBe(829); // Still within the usual follow threshold.
+    node.scrollTop = 790;
+    await render(1060);
+    await release();
+    expect(node.scrollTop).toBe(790);
+
+    node.dispatchEvent(new TouchEvent("touchstart"));
+    await act(async () => controller.scrollToBottom());
+    expect(node.scrollTop).toBe(860); // Explicit jumps still work.
+    await release();
+  });
+
   it.each([false, true])("recognizes an earlier bottom pin echoed by WebKit (draft removed: %s)", async (clamp) => {
     const conversationId = "delayed-pin-" + clamp;
     let controller: ReturnType<typeof useChatScrollController>;
