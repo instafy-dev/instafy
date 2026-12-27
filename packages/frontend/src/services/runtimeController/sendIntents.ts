@@ -95,6 +95,7 @@ export function createConversationSendIntentAttemptKey(params: {
 }
 
 type SendIntentParams = {
+  signal?: AbortSignal;
   expectedUserId?: string | null;
   conversationId: string;
   clientSendId: string;
@@ -110,7 +111,7 @@ export async function sendConversationIntent(params: SendIntentParams): Promise<
     return null;
   }
 
-  const budget = createControllerRequestBudget(30_000, "Message action timed out.");
+  const budget = createControllerRequestBudget(30_000, "Message action timed out.", params.signal);
   try {
     return await budget.wait(() => postSendIntent(params, budget.signal));
   } finally {

@@ -366,8 +366,12 @@ export function useConversationSubmitFlow({
           },
         ) : await sendPromptToController(...args);
         if (receipt) {
-          if (result.ok) receipt.accepted = true;
-          else receipt.errorMessage = result.errorMessage;
+          if (result.ok) {
+            receipt.accepted = true;
+            if (result.runIds?.length === 1) {
+              options?.onRunAccepted?.(result.runIds[0], result.jobIds?.length === 1 ? result.jobIds[0] : null);
+            }
+          } else receipt.errorMessage = result.errorMessage;
         }
         if (result.ok) {
           // The runs this prompt started, so an automatic retry resends it

@@ -37,6 +37,7 @@ import { Text } from "../../../components/Text";
 import { ComposerMessagePopover } from "./ComposerMessagePanel";
 import { ChatsIcon } from "../../../components/AppIcons";
 import { ComposerActionMenu } from "./ComposerActionMenu";
+import { ContinuousTypingNotice, ContinuousTypingStatus, type ContinuousTypingControl } from "./ContinuousTypingStatus";
 import { ComposerArtifactPicker } from "./ComposerArtifactPicker";
 import { ComposerInviteModal } from "./ComposerInviteModal";
 import { ChatComposerRunActions, resolveComposerRunStopPlacement } from "./ChatComposerRunActions";
@@ -81,6 +82,8 @@ import { CHAT_COMPOSER_COLUMN_CLASS_NAME } from "./ChatColumn";
 import "./ChatReadingLayout.css";
 import { useTouchSendModePicker } from "./useTouchSendModePicker";
 import type { TouchSendModePickerOutcome } from "./touchSendModePicker";
+
+export type { ContinuousTypingControl } from "./ContinuousTypingStatus";
 
 type ChatComposerSurfaceProps = {
   overlayWidth?: string;
@@ -142,8 +145,9 @@ type ChatComposerSurfaceProps = {
   // and elevation for every rest-row control.
   composerActionMenuProps: Omit<
     ComponentProps<typeof ComposerActionMenu>,
-    "triggerClassName" | "triggerIconClassName"
+    "triggerClassName" | "triggerIconClassName" | "continuousTyping"
   >;
+  continuousTyping?: ContinuousTypingControl | null;
   onOpenImagePicker: () => void;
   /** Why images can't be attached here (no attachment storage), or null. */
   imageUploadUnavailableReason?: string | null;
@@ -353,6 +357,7 @@ export function ChatComposerSurface({
   onOpenNavigation,
   hasUnreadChats = false,
   composerActionMenuProps,
+  continuousTyping,
   onOpenImagePicker,
   imageUploadUnavailableReason = null,
   sendingAttachment,
@@ -1046,6 +1051,7 @@ export function ChatComposerSurface({
   const actionMenuNode = (
     <ComposerActionMenu
       {...composerActionMenuProps}
+      continuousTyping={continuousTyping}
       onReturnToDraft={() => chatInputRef.current?.focus()}
       queueDisabled={editingQueueMessage || composerActionMenuProps.queueDisabled}
       stashDisabled={editingQueueMessage || composerActionMenuProps.stashDisabled}
@@ -1725,6 +1731,13 @@ export function ChatComposerSurface({
                   <ChatInput
                     ref={chatInputRef}
                     {...chatInputProps}
+                    continuousTyping={continuousTyping?.enabled}
+                    pendingPrefix={
+                      continuousTyping?.enabled &&
+                      (continuousTyping.phase === "pending" || continuousTyping.phase === "sending")
+                        ? continuousTyping.prefix
+                        : null
+                    }
                     compact={false}
                     compactViewport={compactBrowserViewport}
                     compactTextHeight={compactLayout.textHeight}
@@ -1738,6 +1751,13 @@ export function ChatComposerSurface({
                     className={`chat-composer-trailing-controls flex flex-none items-center justify-end gap-0.5 ${draftExpanded ? "col-start-3 row-start-2" : ""}`}
                     data-testid="chat-composer-trailing-controls"
                   >
+                    {continuousTyping?.enabled && (
+                      <ContinuousTypingStatus
+                        {...continuousTyping}
+                        buttonClassName={composerActionClass}
+                        reserveRecipient={chatInputProps.agentHandles.length > 1}
+                      />
+                    )}
                     {inlinePicker ? picker : null}
                     {compactNavigationLayout ? actionMenuNode : null}
                     <ChatComposerRunActions {...runStopActionProps}
@@ -1769,6 +1789,7 @@ export function ChatComposerSurface({
                 </div>
               ) : null}
               {providerTriggerNoticeProps ? <ProviderTriggerNotice {...providerTriggerNoticeProps} /> : null}
+              {continuousTyping?.enabled ? <ContinuousTypingNotice {...continuousTyping} /> : null}
               {showVoiceActiveStrip ? (
                 <div className="pt-1.5">
                   <div className="space-y-2">

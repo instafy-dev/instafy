@@ -1,9 +1,10 @@
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Bookmark,
   Brain,
   Cpu,
   CubeScan,
+  EditPencil,
   Expand,
   Github,
   Group,
@@ -29,6 +30,8 @@ import { Badge } from "../../../components/Badge";
 import { IconButton } from "../../../components/Button";
 import { MenuItemContent } from "../../../components/MenuItemContent";
 import { Text } from "../../../components/Text";
+import { Toggle } from "../../../components/Toggle";
+import type { ContinuousTypingControl } from "./ContinuousTypingStatus";
 import { StudioMenuAction, StudioMenuSeparator, moveStudioMenuActionFocus } from "../../../components/aria/StudioMenu";
 import { StudioDialogPopover } from "../../../components/aria/StudioPopover";
 import { useNativeBackButtonAction } from "../../../native/useNativeBackButtonAction";
@@ -36,6 +39,9 @@ import { CHAT_SLASH_COMMANDS } from "../../../conversations/slashCommands";
 import { AVAILABLE_FEATURED_CONNECTORS, isConnectorInstalled, type ProductConnector } from "./connectors";
 
 type ComposerActionMenuView = "main" | "commands" | "connect";
+
+const continuousTypingDescription =
+  "Personal AI reads your draft and sends requests automatically. May use credits or quota.";
 
 const NO_INSTALLED_SKILLS: ReadonlySet<string> = new Set();
 
@@ -120,6 +126,7 @@ export function ComposerActionMenu({
   triggerIconClassName,
   mutationDisabled = false,
   inviteActionLabel = "Invite teammates",
+  continuousTyping,
 }: {
   disabled?: boolean;
   showBrowserAction?: boolean;
@@ -172,9 +179,13 @@ export function ComposerActionMenu({
   triggerIconClassName: string;
   mutationDisabled?: boolean;
   inviteActionLabel?: string;
+  continuousTyping?: Pick<ContinuousTypingControl, "enabled" | "onToggle" | "disabledReason" | "onCorrectLast"> & Partial<Pick<ContinuousTypingControl, "phase">> | null;
 }) {
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<ComposerActionMenuView>("main");
+
+  const typingDescriptionId = useId();
+  const typingDescription = continuousTyping?.disabledReason || continuousTypingDescription;
 
   const trigger = useRef<HTMLButtonElement>(null);
   const openedByMouse = useRef(false);
@@ -354,6 +365,42 @@ export function ComposerActionMenu({
               title="Measure a space"
               onPress={() => { closeMenu(); onMeasureSpace(); }}
               testId="composer-action-menu-measure-space" />}
+            {continuousTyping?.onCorrectLast && !mutationDisabled ? (
+              <ActionRow
+                icon={<EditPencil className="h-4 w-4" aria-hidden="true" />}
+                title="Correct last message"
+                onPress={() => {
+                  closeMenu();
+                  continuousTyping.onCorrectLast?.();
+                }}
+                testId="composer-action-menu-correct-last"
+              />
+            ) : null}
+            {continuousTyping && !mutationDisabled ? (
+              <div
+                title={typingDescription}
+                className="px-2.5 py-1.5"
+              >
+                <Toggle
+                  label={
+                    <span data-testid={continuousTyping.enabled ? "chat-continuous-typing-off" : undefined}>
+                      Continuous typing
+                    </span>
+                  }
+                  aria-label="Continuous typing"
+                  aria-describedby={typingDescriptionId}
+                  description={<span id={typingDescriptionId}>{typingDescription}</span>}
+                  isSelected={continuousTyping.enabled}
+                  isDisabled={continuousTyping.phase === "sending" || (!continuousTyping.enabled && Boolean(continuousTyping.disabledReason))}
+                  onChange={() => {
+                    closeMenu();
+                    continuousTyping.onToggle();
+                  }}
+                  data-testid="composer-action-menu-continuous-typing"
+                  className="w-full justify-between"
+                />
+              </div>
+            ) : null}
             {!mutationDisabled && onStartVoiceInput ? (
               <ActionRow
                 icon={<Microphone className="h-4 w-4" aria-hidden="true" />}

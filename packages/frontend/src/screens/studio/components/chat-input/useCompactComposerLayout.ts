@@ -64,7 +64,9 @@ export function useCompactComposerLayout(
       frame = 0;
       if (!input.clientWidth) return;
       const lineHeight = parseFloat(getComputedStyle(input).lineHeight) || CHAT_INPUT_LINE_HEIGHT_PX;
-      const multiline = wrapsBesideControls(input, row, lineHeight);
+      // Keep the text column stable when a delivered row disappears. On a
+      // phone, don't move the buttons back beside a live continuous draft.
+      const multiline = input.hasAttribute("data-continuous") || wrapsBesideControls(input, row, lineHeight);
       const paneHeight = pane?.clientHeight;
       const formLimit = parseFloat(getComputedStyle(form).maxHeight) || viewportHeight;
       const room = Math.min(paneHeight ?? viewportHeight, formLimit);
@@ -94,7 +96,7 @@ export function useCompactComposerLayout(
       cancelAnimationFrame(frame);
       flushSync(measure);
     });
-    text.observe(input, { subtree: true, childList: true, characterData: true });
+    text.observe(input, { subtree: true, childList: true, characterData: true, attributeFilter: ["data-continuous"] });
     measure();
     return () => {
       size.disconnect();

@@ -211,6 +211,10 @@ import {
   type QueuedChatSendItem,
   withoutQueuedItemSentAs,
 } from "./chatSendQueueStorage";
+import { useContinuousTyping } from "./useContinuousTyping";
+import { sendContinuousFollowUp } from "./continuousTypingDelivery";
+import { resolveChatLocalCapabilityHandle } from "./chatLocalCapabilityIntent";
+import { cancelAgentJob } from "../../../services/runtimeController/jobs";
 import { useChatLocalSendQueue } from "./useChatLocalSendQueue";
 import {
   shouldAssistantMessagesShareVisualGroup,
@@ -2772,6 +2776,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       return true;
     },
   });
+  const continuousRef = useRef<ReturnType<typeof useContinuousTyping> | null>(null);
+  const currentContinuousScope = useRef<string | null>(null);
   const submitMessageRef = useRef<SubmitMessageFn>(async () => false);
   const offerConnectorRef = useRef<(text: string) => boolean>(() => false);
   const partnerPickerRef = useRef<PartnerPicker>(undefined);
@@ -2787,7 +2793,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   }, [scrollToBottom, shouldAutoScrollRef]);
   const { pressNeedsAi, watchSend } = usePressNeedsAi(activeConversationId, pinAiOnboardingToBottom);
   const invokeSubmitMessage = useCallback<SubmitMessageFn>(async (override, sendOptions) => {
-    if (!ensureProjectWriteAccess()) {
+    const manualTargets = !override && continuousRef.current?.control.enabled
+      ? resolvePromptAgentTargets(latestInputValueRef.current ?? "", { updateSticky: false }).targetHandles : undefined;
+    if (!ensureProjectWriteAccess() || continuousRef.current?.beforeManualSubmit(!override, manualTargets) === false) {
       return false;
     }
     const options = watchSend(sendOptions, Boolean(override));
@@ -2905,7 +2913,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       }
     }
     return submitted;
-  }, [ensureProjectWriteAccess, imageAttachments.length, keepComposerTabOpen, pendingReplyContextRef, removeServerMessageStash, restoredMessageStash, restoredContext, showStatus, watchSend]);
+  }, [ensureProjectWriteAccess, imageAttachments.length, keepComposerTabOpen, pendingReplyContextRef, removeServerMessageStash, resolvePromptAgentTargets, restoredMessageStash, restoredContext, showStatus, watchSend]);
 
   // Conversational undo (#165): the Undo chip on an agent message dispatches a
   // window event; this panel owns the composer, so it turns the request into a
@@ -3095,6 +3103,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   });
 
   const handleInputKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+      continuousRef.current?.hold();
+    } else if (event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      continuousRef.current?.onTyping();
+    }
     const findVisibleComposerElement = (selectors: string[]) => {
       if (typeof document === "undefined") {
         return null;
@@ -3162,7 +3175,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       !onboardingInputLocked &&
       !sendingAttachment
     ) {
-      const inlineSuggestionRemainder = composerGhostSuggestion?.remainder ?? "";
+      const inlineSuggestionRemainder = continuousRef.current?.control.enabled ? "" : composerGhostSuggestion?.remainder ?? "";
       if (inlineSuggestionRemainder.trim().length > 0) {
         event.preventDefault();
         chatInputRef.current?.acceptGhostSuggestion(inlineSuggestionRemainder);
@@ -5957,10 +5970,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             }
           : null);
 
+    if (continuousRef.current?.beforeManualSubmit(false) === false) return false;
+    const scope = currentContinuousScope.current;
+    const editorState = latestInputEditorStateRef.current;
     try {
       const stash = await createServerMessageStash({
         text,
-        editorState: latestInputEditorStateRef.current,
+        editorState,
         composerEnvelope: {
           targetAgentHandles,
           browserPageTarget,
@@ -5973,6 +5989,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         showStatus("Unable to stash this draft right now.", "warning", 4000);
         return false;
       }
+      // A slow private save must not erase a later edit or another chat's draft.
+      if (currentContinuousScope.current !== scope || latestInputValueRef.current !== text ||
+          latestInputEditorStateRef.current !== editorState) return true;
       latestInputValueRef.current = "";
       latestInputEditorStateRef.current = null;
       onInputChange(activeConversationId, "", null);
@@ -6546,15 +6565,169 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       assistantTurnPending || sendingAttachment || imageAttachments.length || pendingReplyContextRef.current ||
       inputEditorState?.includes('"user-mention"') || skillSetupConversation || pendingBrowserLaunchMode ||
       workspaceArtifactMetadata(composerArtifact, composerAwareness));
+  const continuousReceipt = useRef<{ handle: string; runId: string; jobId: string } | null>(null);
+  // A queue receipt can arrive before the first queue refresh. A correction
+  // following it must never steer (or offer to stop) the preceding job.
+  const queuedBehind = useRef(new Map<string, string>());
+  const acceptedQueue = useRef(new Map<string, string>());
+  // Use only enabled identities, never the wider mention/autocomplete catalog.
+  const continuousRuns = activeConversationRuns.map(run => {
+    const metadata = isRecord(run.metadata) ? run.metadata : null;
+    const agent = metadata && isRecord(metadata.agent) ? metadata.agent : null;
+    return {
+      run, handle: extractAgentIdentityFromMetadata(metadata)?.handle,
+      clientMessageId: typeof metadata?.clientMessageId === "string" ? metadata.clientMessageId : null,
+      id: typeof agent?.id === "string" ? agent.id : null,
+    };
+  });
+  const continuousTargets = agentHandles.map(handle => {
+    const profile = agentByHandle.get(handle);
+    const id = profile?.id;
+    const matching = continuousRuns.filter(entry => entry.handle === handle);
+    const current = matching[0];
+    const disabledReason = matching.length > 1 || (id && current && current.id !== id)
+      ? "Waiting for a single matching turn."
+      : current?.run.status === "awaiting_approval" ? "Review the agent’s request first."
+      : targetsRunOnTurnEngines([handle]) ? "Use a regular agent for continuous typing." : null;
+    const receipt = continuousReceipt.current;
+    const stop = receipt && receipt.handle === handle && receipt.runId === current?.run.id &&
+      matching.length === 1 && (!id || id === current.id)
+      ? async () => {
+          if (continuousReceipt.current !== receipt || !ensureProjectWriteAccess()) return;
+          continuousReceipt.current = null;
+          const result = await cancelAgentJob(receipt.jobId, "Stopped from the composer").catch(() => null);
+          if (!result?.canceledJobIds.includes(receipt.jobId))
+            showStatus("Couldn't confirm the stop. Check the chat.", "warning", 4000);
+        }
+      : undefined;
+    return {
+      handle, id, displayName: profile?.displayName, description: profile?.description,
+      runId: current?.run.id ?? null, queued: current?.run.status === "queued",
+      acknowledgedTurn: !!current?.clientMessageId && acceptedQueue.current.get(current.clientMessageId) === handle,
+      backlog: queuedAgentHandles.has(handle) || (current && queuedBehind.current.get(handle) === current.run.id),
+      disabledReason, stop,
+      jobId: current && steeringActiveConversationRuns.includes(current.run)
+        ? resolveExpectedSteerJobId(current.run, messages) : null,
+    };
+  });
+  const continuousDisabledReason = (() => {
+    if (!runtimeControllerEnabled || !activeProjectId || !currentUserId || !activeConversationEntry ||
+        activeProjectId !== conversationsProjectKey || !spaceWritable || isInitialHistoryLoading ||
+        activeConversationEntry.lifecycleStatus !== "active") return "Waiting for a writable chat.";
+    if (activeConversationEntry.unavailableControllerId || !serverQueueHydrated) return "Waiting for the chat to sync.";
+    if (!credentialsReady || !defaultAiCredential) return "Choose a personal AI connection to use continuous typing.";
+    if (outOfCredits || onboardingInputLocked) return "Finish AI setup and check your credits.";
+    if (!continuousTargets.length || activeConversationEntry.threadKind || activeConversationEntry.parentConversationId)
+      return "Choose an agent in a top-level chat.";
+    if (continuousTargets.some(t => !t.id && t.handle !== getDefaultAssistantHandle()))
+      return "Waiting for agent profiles…";
+    if (activeConversationControllerId) {
+      if (!conversationHumanPeerContext.resolved) return "Checking chat participants…";
+      if (conversationHumanPeerContext.hasHumanPeer) return "Use a chat without other people.";
+    } else {
+      // A new local chat has no participant directory until the first send.
+      if (activeConversationEntry.hasRemoteMessages) return "Waiting for the chat to sync.";
+      if (activeConversationEntry.visibility === "public") {
+        if (projectMemberContextLoading || projectMembersError || orgMembersLoading || orgMembersError)
+          return "Checking space members…";
+        if ([...projectMembers, ...orgMembers].some(member => member.userId !== currentUserId))
+          return "Use a private chat without other people.";
+      }
+    }
+    if (workerQuestionReply.active || queueEditPending || restoredMessageStash || normalizedJobThread ||
+        activeConversation?.reviewDraft || activeConversation?.nextDraft || activeConversationEntry.activeGoal?.status === "active" ||
+        activeConversationEntry.startedByOther || skillSetupConversation || workspaceArtifactMetadata(composerArtifact, composerAwareness) ||
+        browserSessionOpen || hasHiddenBrowserSession || pendingBrowserLaunchMode || browserModeActive ||
+        voiceActionActive || voiceInputListening || voiceInputStarting || voiceInputTranscribing || voiceHoldActive ||
+        imageAttachments.length || invitePrompt || editingQueuedItem || shouldAttachPendingReplyContext(pendingReplyContextRef.current, inputValue))
+      return "Continuous typing is for plain text chat.";
+    if (sendingAttachment || submissionPending || (totalQueuedCount && !queuedAgentHandles.size))
+      return "Waiting for prior messages…";
+    if ((isAssistantTyping && !activeConversationRun) ||
+        continuousRuns.some(entry => !entry.handle || !agentHandles.includes(entry.handle)))
+      return "Waiting for the agent to start…";
+    return null;
+  })();
+  const continuousScope = JSON.stringify([composerDraftKey, activeConversationEntry?.unavailableControllerId,
+    continuousTargets.map(({ handle, id, displayName, description }) =>
+      [handle, id, displayName, description]), defaultAiCredential?.id, conversationHumanPeerContext.hasHumanPeer]);
+  useLayoutEffect(() => {
+    acceptedQueue.current.clear();
+    queuedBehind.current.clear();
+    continuousReceipt.current = null;
+  }, [continuousScope]);
+  const continuous = useContinuousTyping({
+    scope: continuousScope,
+    projectId: activeProjectId ?? null,
+    credentialId: defaultAiCredential?.id ?? null,
+    controllerId: activeConversationControllerId,
+    targets: continuousTargets,
+    disabledReason: continuousDisabledReason,
+    value: inputValue,
+    editorState: inputEditorState,
+    editor: chatInputRef,
+    submit: async (prefix, handle, signal) => {
+      const target = continuousTargets.find(t => t.handle === handle);
+      if (!ensureProjectWriteAccess() || !activeConversationId || !target || target.runId || target.disabledReason ||
+          resolveChatLocalCapabilityHandle({ activeConversationMessages: messages, carriesAttachments: false,
+            prompt: prefix, targetHandles: [handle] })) return false;
+      let receipt: { runId: string } | null = null;
+      await onSubmit(activeConversationId, prefix, {
+        agentHandles: mentionableAgentHandles,
+        targetAgentHandles: [handle],
+        requireDispatch: true,
+        expectedLaneIdle: true,
+        assertDispatchCurrent: () => {
+          signal.throwIfAborted();
+          if (currentContinuousScope.current !== continuousScope || !ensureProjectWriteAccess()) throw new Error("Chat changed.");
+        },
+        // The composer retains the original draft until a receipt. Use the
+        // existing deferred transcript path so a refusal adds no duplicate.
+        onWaitingMessageNotSent: () => {},
+        onRunAccepted: (runId, jobId) => {
+          receipt = { runId };
+          continuousReceipt.current = jobId ? { handle, runId, jobId } : null;
+        },
+      });
+      if (shouldAutoScrollRef.current) scrollToBottom();
+      return receipt ?? true;
+    },
+    followUp: async request => {
+      const target = continuousTargets.find(t => t.handle === request.targetAgentHandle);
+      if (!currentUserId || !target || target.runId !== request.expectedRunId || target.disabledReason ||
+          !ensureProjectWriteAccess()) return "unavailable";
+      const status = await sendContinuousFollowUp(request, {
+        userId: currentUserId,
+        jobId: target.jobId,
+        refreshQueue: () => { void refreshServerSendQueue(); },
+      });
+      if (status === "accepted" && request.mode === "queue" && !request.signal.aborted) {
+        continuousReceipt.current = null;
+        // The controller preserves the queued message's client ID on dispatch.
+        // Match that receipt, never just the handle of a newly appearing turn.
+        const receipts = acceptedQueue.current;
+        receipts.set(request.clientMessageId, target.handle);
+        if (receipts.size > 64) receipts.delete(receipts.keys().next().value!);
+        if (target.runId) queuedBehind.current.set(target.handle, target.runId);
+      }
+      return status;
+    },
+  });
+  useLayoutEffect(() => {
+    continuousRef.current = continuous;
+    currentContinuousScope.current = continuousScope;
+    return () => { currentContinuousScope.current = null; };
+  });
+
   const partnerPicker = useAutomaticPartner({
     draftKey: composerDraftKey, draft: inputValue, selection: composerSelection, agents: availableAgents, routes,
-    disabled: plainDraftDisabled,
+    disabled: plainDraftDisabled || continuous.control.enabled,
   });
   partnerPickerRef.current = partnerPicker;
   const singleRecipient = plainMessageHandles.length === 1 && composerTargetAgentHandles.length === 1 &&
     composerTargetAgentHandles[0] === plainMessageHandles[0] && !conversationHumanPeerContext.hasHumanPeer;
   const draftConnector = useConnectorOffer({
-    draft: singleRecipient && spaceWritable && assistantEnabled && !plainMessageOnTurnEngine && !toolSetupBlocker
+    draft: !continuous.control.enabled && singleRecipient && spaceWritable && assistantEnabled && !plainMessageOnTurnEngine && !toolSetupBlocker
       ? { draftKey: composerDraftKey, text: inputValue.trim(), recipient: plainMessageHandles[0] } : null,
     disabled: plainDraftDisabled || !!partnerPicker?.choice || !credentialsReady || outOfCredits || submissionPending ||
       (!!activeConversationEntry?.controllerId && !conversationHumanPeerContext.resolved),
@@ -6638,7 +6811,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   useEffect(() => {
     const projectId = activeProjectId?.trim() ?? null;
     if (
-      !shouldRequestComposerInlineCompletion({
+      continuous.control.enabled || !shouldRequestComposerInlineCompletion({
         projectId,
         inputValue,
         anyAgentsEnabled,
@@ -6684,6 +6857,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     activeConversationId,
     activeProjectId,
     anyAgentsEnabled,
+    continuous.control.enabled,
     credentialsReady,
     defaultAiCredential?.id,
     imageAttachments.length,
@@ -7831,6 +8005,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       <CredentialsConnectModal {...gettingStartedConnectModalProps} />
 
       <ChatComposerSurface
+        continuousTyping={continuous.control}
         scrollbarInset={chatVisible ? chatScrollbarWidth : 0}
         composerRunStopController={runStop}
         replyContext={<>
@@ -7999,13 +8174,16 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         panelOwnsSafeArea={panelOwnsSafeArea}
         onboardingInputLocked={onboardingInputLocked}
         onDragOver={handleComposerDragOver}
-        onDrop={handleComposerDrop}
+        onDrop={event => {
+          continuous.hold();
+          handleComposerDrop(event);
+        }}
         chatInputRef={chatInputRef}
         chatInputProps={{
           draftKey: `${activeProjectId ?? "no-project"}:${activeConversationId ?? "no-conversation"}`,
           value: inputValue,
           editorState: inputEditorState,
-          ghostSuggestionRemainder: workerQuestionReply.active ? null : composerGhostSuggestion?.remainder ?? null,
+          ghostSuggestionRemainder: workerQuestionReply.active || continuous.control.enabled ? null : composerGhostSuggestion?.remainder ?? null,
           recordingIndicatorActive: false,
           recordingIndicatorLabel,
           agentHandles: mentionableAgentHandles,
@@ -8016,7 +8194,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           ariaLabel: workerQuestionReply.active ? `Reply to ${workerQuestionReply.active.label}` : undefined,
           onChange: handleChatInputChange,
           onKeyDown: handleInputKeyDown,
-          onPaste: handleComposerPaste,
+          onTyping: continuous.onTyping,
+          onCompositionStart: continuous.onCompositionStart,
+          onCompositionEnd: continuous.onCompositionEnd,
+          onPaste: event => {
+            continuous.hold();
+            handleComposerPaste(event);
+          },
         }}
         imageInputRef={imageInputRef}
         onImageInputChange={handleImageInputChange}
@@ -8070,7 +8254,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             !activeConversationId ||
             !activeConversationEntry?.controllerId,
           stashDisabled:
-            Boolean(workerQuestionReply.active) || messageStashMutating ||
+            Boolean(workerQuestionReply.active) || messageStashMutating || continuous.sending ||
             submissionPending ||
             !inputValue.trim() ||
             imageAttachments.length > 0 ||

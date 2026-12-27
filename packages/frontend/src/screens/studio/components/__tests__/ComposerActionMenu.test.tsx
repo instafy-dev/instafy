@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -70,6 +70,7 @@ describe("ComposerActionMenu", () => {
     showNewBrowserAction: boolean,
     showInviteAction = true,
     sendActions: {
+      continuousTyping?: ComponentProps<typeof ComposerActionMenu>["continuousTyping"];
       onQueueMessage?: () => void;
       onStashDraft?: () => void;
       queueDisabled?: boolean;
@@ -113,6 +114,35 @@ describe("ComposerActionMenu", () => {
       );
     });
   }
+
+  it("explains automatic sending and credit use before continuous typing is enabled", async () => {
+    const onToggle = vi.fn();
+    await renderMenu(true, true, { continuousTyping: { enabled: false, onToggle } });
+    const toggle = container.querySelector<HTMLInputElement>('input[role="switch"]')!;
+    expect(toggle.checked).toBe(false);
+    expect(toggle.getAttribute("aria-label")).toBe("Continuous typing");
+    const description = document.getElementById(toggle.getAttribute("aria-describedby")!);
+    expect(description?.textContent).toContain("Personal AI reads your draft");
+    expect(description?.textContent).toContain("sends requests automatically");
+    expect(description?.textContent).toContain("credits or quota");
+    await act(async () => toggle.click());
+    expect(onToggle).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables unavailable continuous typing but always permits turning it off", async () => {
+    const control = { enabled: false, onToggle: vi.fn(), disabledReason: "Connect personal AI." };
+    const toggle = () => container.querySelector<HTMLInputElement>('input[role="switch"]')!;
+    await renderMenu(true, true, { continuousTyping: control });
+    expect(toggle().disabled).toBe(true);
+    expect(container.textContent).toContain(control.disabledReason);
+    await renderMenu(true, true, { continuousTyping: { ...control, enabled: true } });
+    expect(toggle().checked).toBe(true);
+    expect(toggle().disabled).toBe(false);
+    await act(async () => toggle().click());
+    expect(control.onToggle).toHaveBeenCalledTimes(1);
+    await renderMenu(true, true, { continuousTyping: control, mutationDisabled: true });
+    expect(toggle()).toBeNull();
+  });
 
   it("omits the folded composer controls unless the composer hands them over", async () => {
     await renderMenu(true);

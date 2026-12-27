@@ -15,7 +15,10 @@ vi.mock("../../sdk/instafy", async () => {
   return { ...actual, controllerClient: {
     ...actual.controllerClient,
     core: { ...actual.controllerClient.core, enabled: true },
-    conversations: { ...actual.controllerClient.conversations, sendMessage, createBlank, recordMessage, resolveParticipation },
+    conversations: {
+      ...actual.controllerClient.conversations, sendMessage, createBlank, recordMessage, resolveParticipation,
+      listMessages: vi.fn().mockResolvedValue(null),
+    },
     runtimes: { ...actual.controllerClient.runtimes, ensure: vi.fn(), fetchStatus: vi.fn() },
   } };
 });
@@ -155,6 +158,57 @@ describe("real submit flow and controller dispatch", () => {
     expect(sendMessage.mock.calls[0][0]).not.toHaveProperty("assertDispatchCurrent");
     expect(sendMessage.mock.calls[0][0]).not.toHaveProperty("requireDispatch");
     expect(resolveParticipation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { response: { runId: "run", jobId: "job" }, receipt: ["run", "job"] },
+    { response: { runIds: ["run"], jobIds: ["job"] }, receipt: ["run", "job"] },
+    { response: { runId: "run" }, receipt: ["run", null] },
+    { response: { runId: "run", jobIds: ["a", "b"] }, receipt: ["run", null] },
+    { response: { runIds: ["first", "second"], jobIds: ["a", "b"] }, receipt: null },
+    { response: { status: "queued" }, receipt: null },
+  ])("binds a follow-up only to a single confirmed run for $response", async ({ response, receipt }) => {
+    conversation.extraAgentHandles = ["sage"];
+    const onRunAccepted = vi.fn();
+    const onWaitingMessageNotSent = vi.fn();
+    const text = "give me teh CSS unit for root font size";
+    const pending = Promise.withResolvers<unknown>();
+    sendMessage.mockReturnValueOnce(pending.promise);
+    let sent!: Promise<void>;
+    await act(async () => {
+      sent = flow.handleSubmit("conversation-local", text, {
+        requireDispatch: true, expectedLaneIdle: true, agentHandles: ["octo", "sage"],
+        targetAgentHandles: ["sage"], onRunAccepted, onWaitingMessageNotSent,
+      });
+    });
+    expect(sendMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      promptText: text, metadata: expect.objectContaining({ agentSelection: { active: ["octo", "sage"], mentions: ["sage"] } }),
+    }));
+    expect(sendMessage.mock.calls[0][0]).not.toHaveProperty("onRunAccepted");
+    expect(appendMessages).not.toHaveBeenCalled();
+    expect(onRunAccepted).not.toHaveBeenCalled();
+    pending.resolve(response);
+    await sent;
+    expect(onRunAccepted.mock.calls).toEqual(receipt ? [receipt] : []);
+    expect(onWaitingMessageNotSent).not.toHaveBeenCalled();
+    expect(appendMessages).toHaveBeenCalledExactlyOnceWith("conversation-local", [
+      expect.objectContaining({ role: "user", content: text }),
+    ]);
+  });
+
+  it("keeps a failed continuous draft out of the transcript and never acknowledges a run", async () => {
+    const onRunAccepted = vi.fn();
+    const onWaitingMessageNotSent = vi.fn();
+    sendMessage.mockRejectedValueOnce(new Error("controller unavailable"));
+    await expect(flow.handleSubmit("conversation-local", "make it two words", {
+      requireDispatch: true, expectedLaneIdle: true, agentHandles: ["octo"],
+      targetAgentHandles: ["octo"], onRunAccepted, onWaitingMessageNotSent,
+    })).rejects.toThrow("controller unavailable");
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(onWaitingMessageNotSent).toHaveBeenCalledExactlyOnceWith("not-sent");
+    expect(onRunAccepted).not.toHaveBeenCalled();
+    const rows = appendMessages.mock.calls.flatMap(([, messages]) => messages as ChatMessage[]);
+    expect(rows.filter(row => row.role === "user")).toEqual([]);
   });
 
   // A hand-back the controller refuses (its browser turn is too old, or

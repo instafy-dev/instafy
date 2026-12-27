@@ -1,0 +1,46 @@
+#studio-chat-input ::highlight(instafy-draft) {
+  background-color: color-mix(in srgb, var(--color-primary-500) 20%, transparent);
+}
+
+/* Use the normal row padding for a second line while auto-send is on. */
+#studio-chat-input[data-continuous] {
+  padding-block: 0;
+}
+
+#studio-chat-input[data-continuous] + [data-chat-placeholder] {
+  top: 0;
+}
+
+#studio-chat-input > p[data-sent-text]::before,
+#studio-chat-input > p[data-clearing-text]::after {
+  color: color-mix(in srgb, currentColor 50%, transparent);
+  white-space: pre-wrap;
+  pointer-events: none;
+  user-select: none;
+}
+
+#studio-chat-input > p[data-sent-text]::before {
+  content: attr(data-sent-text);
+  content: attr(data-sent-text) / "";
+}
+
+#studio-chat-input > p[data-clearing-text] {
+  position: relative;
+}
+
+#studio-chat-input > p[data-clearing-text]::after {
+  content: attr(data-clearing-text);
+  content: attr(data-clearing-text) / "";
+  position: absolute;
+  inset-inline: 0;
+  bottom: 100%;
+  animation: instafy-row-fade 180ms ease-out forwards;
+}
+
+#studio-chat-input:has(> p[data-clearing-text]) + [data-chat-placeholder] {
+  visibility: hidden;
+}
+
+@keyframes instafy-row-fade {
+  to { opacity: 0; }
+}
