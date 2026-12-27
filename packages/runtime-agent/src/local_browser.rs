@@ -1298,7 +1298,7 @@ mod tests {
             json!({
                 "protocolVersion": "2025-06-18",
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "rmcp", "version": "3.6.0" },
+                "serverInfo": { "name": "rmcp", "version": "3.14.0" },
                 "instructions": "Observe a public HTTP(S) page in a fresh owner-local headless browser. This capability is read-only and has no saved login state.",
             }),
             "{}",
@@ -1384,7 +1384,12 @@ mod tests {
         let cell = serde_json::to_string(&result).expect("the cell's result");
         assert_eq!(cell.matches("Observed heading text").count(), 1, "{cell}");
         assert_eq!(
-            result.as_function_call_output_payload().body.to_text(),
+            result
+                .as_function_call_output_payload(
+                    codex_protocol::models::McpOutputMode::PreferStructured,
+                )
+                .body
+                .to_text(),
             Some(payload.to_string())
         );
     }
