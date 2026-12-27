@@ -9,6 +9,7 @@ export const loginKeyboardBoundaries: Record<string, string> = {
   // Every name LoginPage imports. Only the real client holds an other-account
   // link, so the account switch that would use the client never runs here.
   "/src/lib/supabaseClient.ts": `
+    export const accountAuth = () => undefined;
     export const hasSupabaseConfig = true;
     export const sessionPersistsAcrossLoads = true;
     export const supabase = null;

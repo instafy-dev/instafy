@@ -9,6 +9,7 @@ export const RUN_STOP_FIXTURE_STUBS: Record<string, string> = {
     };
   `,
   "/src/lib/supabaseClient.ts": `
+    export const accountAuth = () => undefined;
     export const hasSupabaseConfig = false;
     export const supabase = new Proxy({}, { get() { throw new Error("Storage is disabled in this playground"); } });
   `,

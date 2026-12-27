@@ -7,7 +7,7 @@ const sidebarAdapter = "/tests/fixtures/context-hierarchy/sidebar-adapters.tsx";
 const stubs: Record<string, string> = {
   "virtual:instafy/frontend-feature-manifest": "export const APPLICATION_FRONTEND_FEATURE_MODULES = [];",
   "/src/lib/supabaseClient.ts":
-    'export const hasSupabaseConfig = false; export const supabaseUrl = undefined; export const supabaseAnonKey = undefined; export const supabase = new Proxy({}, { get() { throw new Error("No auth or storage transport in this preview"); } });',
+    'export const hasSupabaseConfig = false; export const supabaseUrl = undefined; export const supabaseAnonKey = undefined; export const accountAuth = () => undefined; export const supabase = new Proxy({}, { get() { throw new Error("No auth or storage transport in this preview"); } });',
   "/src/projects/useProject.ts": `export { useProject } from "${adapter}";`,
   "/src/providers/AuthProvider.tsx": `export { useAuth } from "${adapter}";`,
   "/src/conversations/ConversationsProvider.tsx": `export { useConversations } from "${adapter}";`,
