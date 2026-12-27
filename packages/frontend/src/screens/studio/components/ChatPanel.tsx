@@ -645,6 +645,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     onRemoveAgentHandle,
     isAssistantTyping,
     isAssistantDispatching,
+    canReadHistory,
     hasMoreHistory: hasMoreRecentHistory,
     isHistoryLoading: isRecentHistoryLoading,
     isInitialHistoryLoading: isInitialRecentHistoryLoading,
@@ -775,7 +776,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const requestedMessageId = new URLSearchParams(location.search).get("messageId")?.trim() || null;
   const messageTargetActive = Boolean(requestedMessageId && !jobThread);
   const chatScrollHistoryVisit = resolveChatScrollHistoryVisit({
-    location, userId: currentUserId, projectId: activeProjectId ?? null,
+    location, canReadHistory, userId: currentUserId, projectId: activeProjectId ?? null,
     conversationsProjectKey, conversationId: activeConversationId,
     conversationControllerId: activeConversationControllerId, jobThread,
   });
@@ -6912,7 +6913,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     selectedConversationId: activeConversationId,
     messageCount: normalizedJobThread ? jobThreadMessages.length : messages.length,
     projectInitialized,
-    projectAccessPending,
+    projectAccessPending: projectAccessPending || !canReadHistory,
     conversationListResolved: remoteConversationHistoryResolved,
     initialHistoryLoading: openingChat,
     error: Boolean(initialHistoryError || remoteConversationHistoryError),

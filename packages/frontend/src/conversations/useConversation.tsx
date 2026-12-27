@@ -57,6 +57,7 @@ interface UseConversationResult {
    */
   isAssistantDispatching: boolean;
   isWorkspaceSettingUp: boolean;
+  canReadHistory: boolean;
   hasMoreHistory: boolean;
   hasResolvedHistory: boolean;
   isHistoryLoading: boolean;
@@ -107,9 +108,13 @@ export function useConversation(): UseConversationResult {
     endConversationDispatch,
   } = useConversations();
   const { showStatus } = useStatus();
-  const { activeProjectId } = useProject();
+  const {
+    activeProjectId, projectInitialized, projectAccessPending, projectAccessBlocked,
+    projectAccessConfirmed, projectDiscoveryError, projectProvisionFailed,
+  } = useProject();
   const { user } = useAuth();
   const {
+    runtime,
     preferredRuntimeId,
     runtimeStatuses,
     effectiveRuntimeId,
@@ -117,6 +122,12 @@ export function useConversation(): UseConversationResult {
     runs,
   } = useRuntime();
   const currentUserId = user?.id ?? null;
+
+  // A URL can seed a chat even on the missing-space page. Both recent and
+  // targeted reads wait for the space, independently of the chat list.
+  const canReadHistory = projectInitialized && projectAccessConfirmed && Boolean(activeProjectId) && projectKey === activeProjectId &&
+    !projectAccessPending && !projectAccessBlocked && !runtime.controllerProjectMissing &&
+    !projectDiscoveryError && !projectProvisionFailed;
 
   const {
     messages,
@@ -129,7 +140,7 @@ export function useConversation(): UseConversationResult {
     retryInitialHistory,
     loadOlderMessages,
   } = useConversationHistoryState({
-    activeConversation,
+    activeConversation: canReadHistory ? activeConversation : null,
     projectId: projectKey,
     currentUserId,
     runs,
@@ -406,6 +417,7 @@ export function useConversation(): UseConversationResult {
     isAssistantTyping,
     isAssistantDispatching,
     isWorkspaceSettingUp,
+    canReadHistory,
     hasMoreHistory,
     hasResolvedHistory,
     isHistoryLoading,

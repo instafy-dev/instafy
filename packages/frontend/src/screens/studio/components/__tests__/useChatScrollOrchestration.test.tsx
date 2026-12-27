@@ -244,6 +244,7 @@ function RouterHistoryHarness() {
   const open = useStudioNavigation();
   const conversationId = new URLSearchParams(location.search).get("conversationId")!;
   const historyVisit = resolveChatScrollHistoryVisit({
+    canReadHistory: true,
     location, userId: "router-user", projectId: "router-project", conversationsProjectKey: "router-project",
     conversationId, conversationControllerId: null,
   });

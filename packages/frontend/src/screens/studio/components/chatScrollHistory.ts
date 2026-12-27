@@ -36,6 +36,7 @@ export function chatScrollSnapshotKey(visit: ChatScrollHistoryVisit | null): str
 /** A route may be ahead of (or behind) the hydrated project/conversation providers. */
 export function resolveChatScrollHistoryVisit({
   location,
+  canReadHistory,
   userId,
   projectId,
   conversationsProjectKey,
@@ -44,6 +45,7 @@ export function resolveChatScrollHistoryVisit({
   jobThread,
 }: {
   location: { key: string; state?: unknown; search: string };
+  canReadHistory: boolean;
   userId: string | null;
   projectId: string | null;
   conversationsProjectKey: string | null;
@@ -51,7 +53,7 @@ export function resolveChatScrollHistoryVisit({
   conversationControllerId: string | null;
   jobThread?: { conversationId: string; jobId: string } | null;
 }): ChatScrollHistoryVisit | null {
-  if (!userId || !projectId || !conversationId || conversationsProjectKey !== projectId) return null;
+  if (!canReadHistory || !userId || !projectId || !conversationId || conversationsProjectKey !== projectId) return null;
   const params = new URLSearchParams(location.search);
   const panel = params.get("panel");
   if (panel && panel !== "chat") return null;

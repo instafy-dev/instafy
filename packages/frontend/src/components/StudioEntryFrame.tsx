@@ -9,6 +9,8 @@ import { OctoMark } from "./OctoMark";
 import { OpeningStatus, useOpeningStatusDue } from "./OpeningStatus";
 import "./StudioEntryFrame.css";
 
+const STUDIO_OPENING_DELAY_MS = 500;
+
 // Use only fixed labels here. A URL, the previous account's tabs and a remembered
 // space are not evidence that the viewer can read a particular conversation.
 function destination(search: string) {
@@ -79,7 +81,8 @@ function EntrySurface({ stage }: { stage: EntryStage }) {
   const title = destination(search);
   const global = title === "Home" || title === "Your settings";
   const [collapsed] = useState(readStoredSidebarCollapsed);
-  const due = useOpeningStatusDue();
+  // StudioStartupGate already delays the more specific space lookup status.
+  const showStatus = useOpeningStatusDue(true, STUDIO_OPENING_DELAY_MS) || stage === "finding";
   const titleBarFree = desktopTitleBarFree();
   return (
     <div className="studio-entry" data-testid="studio-entry-frame" data-global={global} data-collapsed={collapsed}>
@@ -99,7 +102,7 @@ function EntrySurface({ stage }: { stage: EntryStage }) {
           <span>{title === "Chat" && <ChatLines className="h-4 w-4" aria-hidden="true" />}{title}</span>
         </div>
         <div className="studio-entry-body">
-          {due && <div className="flex justify-center p-4">
+          {showStatus && <div className="flex justify-center p-4">
             <OpeningStatus>{stage === "finding" ? "Finding your spaces…" : "Opening Studio…"}</OpeningStatus>
           </div>}
           {title === "Chat" && <ChatEntryPlaceholder />}
