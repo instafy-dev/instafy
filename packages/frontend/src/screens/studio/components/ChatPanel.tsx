@@ -137,6 +137,7 @@ import {
   markBrowserNotificationsNudgeSeen,
   shouldOfferBrowserNotificationsNudge,
 } from "../../../notifications/assistantMessageNotifications";
+import { offerReplyNotifications } from "../../../notifications/offerReplyNotifications";
 import { recordGenuineAssistantResponseAndMaybeOfferNativeNotifications } from "../../../notifications/nativeNotificationsNudge";
 import {
   createNotificationNudgeConversationObservation,
@@ -1385,9 +1386,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     keepTabOpen,
   });
   const { pendingConversationInviteId, clearConversationInvite } = useWorkspaceUi();
-  const [notificationsNudgeOpen, setNotificationsNudgeOpen] = useState(false);
-  const [notificationsNudgeKind, setNotificationsNudgeKind] = useState<"browser" | "native">("browser");
-  const [notificationsNudgeAnchorTimestamp, setNotificationsNudgeAnchorTimestamp] = useState<number | null>(null);
   const [outOfCreditsAnchorTimestamp, setOutOfCreditsAnchorTimestamp] = useState<number | null>(null);
 
   const composerOverlayRef = useRef<HTMLDivElement | null>(null);
@@ -6472,8 +6470,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     displayedMessages: visibleTranscriptMessages,
     isAssistantTyping,
     lastScrollHeightRef,
-    notificationsNudgeAnchorTimestamp,
-    notificationsNudgeOpen,
     peerTypingLabel,
     scrollContainerRef,
     scrollToBottom,
@@ -6568,45 +6564,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const machineHint = agentMenu.target && partnerPicker && !partnerPicker.setup
     ? partnerMachineHint(runtimeStatuses ?? [], spaceStartOnThisComputer.available) : undefined;
 
-  const dismissNotificationsNudge = useCallback(() => {
-    setNotificationsNudgeOpen(false);
-    setNotificationsNudgeAnchorTimestamp(null);
-  }, []);
-
-  const enableNotificationsFromChat = useCallback(async () => {
-    return await enableMessageNotifications();
-  }, []);
-
-  useEffect(() => {
-    if (notificationsNudgeOpen) {
-      return;
-    }
-    setNotificationsNudgeAnchorTimestamp(null);
-  }, [notificationsNudgeOpen]);
-
-  useEffect(() => {
-    if (!notificationsNudgeOpen) {
-      return;
-    }
-    setNotificationsNudgeAnchorTimestamp(null);
-  }, [activeConversationId, notificationsNudgeOpen]);
-
-  useEffect(() => {
-    if (!notificationsNudgeOpen) {
-      return;
-    }
-    if (notificationsNudgeAnchorTimestamp !== null) {
-      return;
-    }
-    if (displayedMessages.length === 0) {
-      return;
-    }
-    const latestTimestamp = displayedMessages.reduce((maxTimestamp, message) => {
-      return Math.max(maxTimestamp, message.timestamp);
-    }, 0);
-    setNotificationsNudgeAnchorTimestamp(Math.max(Date.now(), latestTimestamp + 1));
-  }, [displayedMessages, notificationsNudgeAnchorTimestamp, notificationsNudgeOpen]);
-
   useEffect(() => {
     setOutOfCreditsAnchorTimestamp(null);
   }, [activeConversationId]);
@@ -6645,30 +6602,15 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     });
     notificationNudgeObservationsRef.current.set(conversationObservationKey, result.observation);
 
-    if (
-      !result.freshAssistantResponse ||
-      notificationsNudgeOpen ||
-      aiOnboardingOpen ||
-      credentialGateState
-    ) {
-      return;
-    }
+    if (!result.freshAssistantResponse || aiOnboardingOpen || credentialGateState) return;
 
     if (Capacitor.isNativePlatform()) {
-      if (!recordGenuineAssistantResponseAndMaybeOfferNativeNotifications()) {
-        return;
-      }
-      setNotificationsNudgeKind("native");
-      setNotificationsNudgeOpen(true);
-      return;
+      if (!recordGenuineAssistantResponseAndMaybeOfferNativeNotifications()) return;
+    } else {
+      if (!shouldOfferBrowserNotificationsNudge()) return;
+      markBrowserNotificationsNudgeSeen();
     }
-
-    if (!shouldOfferBrowserNotificationsNudge()) {
-      return;
-    }
-    markBrowserNotificationsNudgeSeen();
-    setNotificationsNudgeKind("browser");
-    setNotificationsNudgeOpen(true);
+    offerReplyNotifications(showStatus, enableMessageNotifications);
   }, [
     activeConversationId,
     aiOnboardingOpen,
@@ -6678,8 +6620,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     initialHistoryError,
     isInitialHistoryLoading,
     messages,
-    notificationsNudgeOpen,
     remoteConversationHistoryResolved,
+    showStatus,
   ]);
 
   useEffect(() => {
@@ -7442,18 +7384,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             {(() => {
               const rows: JSX.Element[] = [];
               const timedSyntheticRows = buildTimedSyntheticChatRows({
-                notificationsNudgeOpen,
-                credentialGateState: presentedCredentialGateState,
-                aiOnboardingOpen,
-                notificationsNudgeAnchorTimestamp,
-                notificationsNudgeKind,
-                onEnableNotifications: enableNotificationsFromChat,
-                onDismissNotificationsNudge: dismissNotificationsNudge,
                 outOfCredits: showOutOfCreditsNotice,
                 outOfCreditsAnchorTimestamp,
                 creditLimit: creditBilling.creditLimit,
                 onOpenCredits: () => openPanelTab("credits", { activate: true }),
-                renderAssistantAvatar,
               });
 
               rows.push(

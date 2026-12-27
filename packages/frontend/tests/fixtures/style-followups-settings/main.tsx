@@ -5,7 +5,11 @@ import { Text } from "../../../src/components/Text";
 import { ProjectSettingsSections } from "../../../src/screens/studio/components/ProjectSettingsSections";
 import { NotificationPreferencesSettings } from "../../../src/notifications/NotificationPreferencesSettings";
 import { PersonalAppearanceSettings } from "../../../src/screens/studio/components/PersonalAppearanceSettings";
-import { NotificationsNudgeBubble } from "../../../src/screens/studio/components/NotificationsNudgeBubble";
+import { setNotificationSession } from "../../../src/notifications/notificationSession";
+import { offerReplyNotifications } from "../../../src/notifications/offerReplyNotifications";
+import { Status } from "../../../src/status/Status";
+import { StatusProvider } from "../../../src/status/StatusProvider";
+import { useStatus } from "../../../src/status/useStatus";
 import { reportAction } from "./adapters";
 import "../../../src/styles/tailwind.css";
 import "./review.css";
@@ -65,20 +69,21 @@ function InvitationReview() {
 }
 
 function NudgeReview() {
-  const [attempt, setAttempt] = useState(0);
-  const [dismissed, setDismissed] = useState(false);
-  if (dismissed) return <Text role="status">Notification prompt dismissed.</Text>;
-  return <NotificationsNudgeBubble
-    title="Enable notifications for new assistant messages?"
-    onDismiss={() => setDismissed(true)}
-    onEnable={async () => {
-      setAttempt((value) => value + 1);
+  const { showStatus } = useStatus();
+  useEffect(() => {
+    setNotificationSession({ userId: "review-user", accessToken: "inert-review-token" });
+    let fail = surface === "nudge-error";
+    offerReplyNotifications(showStatus, async () => {
       if (surface === "nudge-pending") return new Promise<boolean>(() => {});
       await new Promise<void>((resolve) => setTimeout(resolve, 650));
-      if (surface === "nudge-error" && attempt === 0) throw new Error("Permission could not be requested. Check your browser settings and try again.");
+      if (fail) {
+        fail = false;
+        throw new Error("Permission could not be requested. Check your browser settings and try again.");
+      }
       return true;
-    }}
-  />;
+    });
+  }, [showStatus]);
+  return null;
 }
 
 function Review() {
@@ -97,4 +102,7 @@ function Review() {
   </main>;
 }
 
-createRoot(document.getElementById("root")!).render(<ThemeProvider><Review /></ThemeProvider>);
+createRoot(document.getElementById("root")!).render(<ThemeProvider><StatusProvider>
+  <Review />
+  <Status />
+</StatusProvider></ThemeProvider>);

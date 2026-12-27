@@ -11,18 +11,10 @@ import {
 describe("buildTimedSyntheticChatRows", () => {
   function createRows({ outOfCredits }: { outOfCredits: boolean }) {
     return buildTimedSyntheticChatRows({
-      notificationsNudgeOpen: false,
-      credentialGateState: null,
-      aiOnboardingOpen: false,
-      notificationsNudgeAnchorTimestamp: null,
-      notificationsNudgeKind: "browser",
-      onEnableNotifications: async () => true,
-      onDismissNotificationsNudge: vi.fn(),
       outOfCredits,
       outOfCreditsAnchorTimestamp: outOfCredits ? 123 : null,
       creditLimit: 200,
       onOpenCredits: vi.fn(),
-      renderAssistantAvatar: () => <span data-testid="assistant-avatar" />,
     });
   }
 

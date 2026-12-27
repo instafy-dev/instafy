@@ -204,6 +204,18 @@ describe("Status toast presentations", () => {
     expect(document.body.textContent).toContain("Open");
   });
 
+  it("lets a time-limited Undo replace an optional action", async () => {
+    await act(async () => statusContext?.showStatus("Get notified?", "info", 15_000, {
+      actionLabel: "Enable", onAction: vi.fn(), optionalAction: true, nonPreemptive: true,
+    }));
+    expect(document.body.textContent).toContain("Enable");
+    await act(async () => statusContext?.showStatus("Moved to Trash.", "warning", 6000, {
+      actionLabel: "Undo", onAction: vi.fn(), behavior: statusBehavior.deadline(Date.now() + 6000),
+    }));
+    expect(document.body.textContent).toContain("Undo");
+    expect(document.body.textContent).not.toContain("Enable");
+  });
+
   it("queues a non-preemptive background alert behind a visible warning", async () => {
     await act(async () => {
       statusContext?.showStatus("Publishing failed.", "error", 0);

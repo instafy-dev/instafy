@@ -49,6 +49,8 @@ export interface StatusToastOptions {
    * notices are protected from ordinary replacement even without this option.
    */
   nonPreemptive?: boolean;
+  /** A suggestion like enabling notifications can yield to other feedback, including Undo. */
+  optionalAction?: boolean;
   /**
    * Use for short, transient success acknowledgements such as a completed copy.
    * Confirmations are visible without `forceVisible` and render as a compact,
@@ -261,6 +263,7 @@ export function StatusProvider({ children }: { children: ReactNode }) {
         return;
       }
       const hasAction = Boolean(options?.actionLabel && options?.onAction);
+      const protectAction = hasAction && !options?.optionalAction;
       const behavior = options?.behavior;
       const resolvedDuration = behavior?.kind === "action-required" ? 0
         : duration ?? (behavior?.kind === "acknowledgement" ? 2200
@@ -297,8 +300,8 @@ export function StatusProvider({ children }: { children: ReactNode }) {
         onClose: options?.onClose,
         onShow: options?.onShow,
         sourceAction: options?.onAction,
-        priority: expiresAt !== undefined ? 4 : intent === "error" || behavior?.kind === "action-required" ? 3 : hasAction ? 2 : intent === "warning" ? 1 : 0,
-        protected: intent === "error" || hasAction || behavior?.kind === "action-required" || expiresAt !== undefined,
+        priority: expiresAt !== undefined ? 4 : intent === "error" || behavior?.kind === "action-required" ? 3 : protectAction ? 2 : intent === "warning" ? 1 : 0,
+        protected: intent === "error" || protectAction || behavior?.kind === "action-required" || expiresAt !== undefined,
         expiresAt,
       };
       if (content.onAction) {

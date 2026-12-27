@@ -194,9 +194,6 @@ const AccountConversationsProvider = ({ children }: PropsWithChildren) => {
   const controllerProjectMissing = runtimeContext.runtime.controllerProjectMissing;
   const currentUserId = user?.id ?? null;
 
-  // Note: notification nudges are rendered inside the Chat panel so they feel like part of the
-  // conversation flow (instead of a global toast).
-
   useLayoutEffect(() => {
     latestStateRef.current = state;
   }, [state]);

@@ -40,6 +40,17 @@ describe("notification nudge eligibility", () => {
     expect(isGenuineAssistantResponseForNotifications(createMessage({ content: " " }))).toBe(false);
   });
 
+  it.each([
+    { source: "controller", kind: "runtime_alert" },
+    { source: "controller", kind: "run_cancellation" },
+    { kind: "update", outcome: "in_progress" },
+    { presentation: { hidden: true } },
+    { source: "agent", outcome: "succeeded", multiAgentPlan: { role: "worker" } },
+  ])("ignores untyped activity and hidden rows (%j)", (metadata) => {
+    const row = createMessage({ authorId: null, messageType: null, metadata });
+    expect(isGenuineAssistantResponseForNotifications(row)).toBe(false);
+  });
+
   it("baselines hydrated history and ignores older pages loaded later", () => {
     const initial = createNotificationNudgeConversationObservation(10_000);
     const hydrated = observeNotificationNudgeAssistantResponses({

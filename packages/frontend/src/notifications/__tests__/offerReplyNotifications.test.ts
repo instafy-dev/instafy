@@ -1,0 +1,36 @@
+import { afterEach, expect, it, vi } from "vitest";
+import type { StatusContextValue } from "../../status/StatusProvider";
+import { setNotificationSession } from "../notificationSession";
+import { offerReplyNotifications } from "../offerReplyNotifications";
+
+afterEach(() => setNotificationSession(null));
+
+it("waits for Enable and updates the same offer through a failed request and retry", async () => {
+  const show = vi.fn<StatusContextValue["showStatus"]>();
+  setNotificationSession({ userId: "a", accessToken: "before" });
+  const enable = vi.fn().mockRejectedValueOnce(new Error()).mockResolvedValueOnce(true);
+  offerReplyNotifications(show, enable);
+  const offer = show.mock.calls[0][3]!;
+  expect(offer).toMatchObject({ actionLabel: "Enable", nonPreemptive: true, optionalAction: true });
+  expect(offer.actionOnPress).toBeFalsy();
+  expect(enable).not.toHaveBeenCalled();
+  setNotificationSession({ userId: "a", accessToken: "refreshed" });
+  await offer.onAction!();
+  expect(show.mock.calls[1][0]).toBe("Requesting permission…");
+  const failed = show.mock.calls[2];
+  expect(failed[1]).toBe("error");
+  expect(failed[3]?.actionLabel).toBe("Retry");
+  await failed[3]!.onAction!();
+  expect(show.mock.calls.at(-1)?.[0]).toBe("Notifications enabled.");
+  expect(show.mock.calls.every((call) => call[3]?.id === offer.id)).toBe(true);
+});
+
+it("ignores an offer queued before switching accounts", () => {
+  const show = vi.fn<StatusContextValue["showStatus"]>();
+  const enable = vi.fn();
+  setNotificationSession({ userId: "a", accessToken: "a" });
+  offerReplyNotifications(show, enable);
+  setNotificationSession({ userId: "b", accessToken: "b" });
+  show.mock.calls[0][3]?.onAction?.();
+  expect(enable).not.toHaveBeenCalled();
+});
