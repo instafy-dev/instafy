@@ -509,7 +509,7 @@ import {
   writeBrowserTransportPreference,
 } from "./browserTransportPreference";
 import { ChatHistoryPlaceholder, ChatHistorySpacer, ChatTranscriptViewport } from "./ChatTranscriptViewport";
-import { resolveChatTranscriptIdentityLayout, useKeepOpeningSpeakerLabels } from "./chatTranscriptIdentityLayout";
+import { resolveChatTranscriptIdentityLayout, useOpeningSpeakerLayout } from "./chatTranscriptIdentityLayout";
 import { resolveSharedBrowserControlOwner } from "./sharedBrowserControlOwner";
 import { useSharedBrowserApprovalTransport } from "./useSharedBrowserApprovalTransport";
 import { useChatBrowserHandoff } from "./useChatBrowserHandoff";
@@ -2476,15 +2476,29 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     runAgentIdentityByRunId,
     typingRowRuns,
   ]);
-  const speakerLookup = !conversationHumanPeerContext.resolved ? "waiting"
-    : resolvedIdentityLayout === "unresolved" ? rosterLookup : null;
-  const keepSpeakerLabels = useKeepOpeningSpeakerLabels(
+  // A transport gap is not evidence that the controller stopped a healthy turn.
+  const activeReplyRunIds = useMemo(() => new Set(Object.values(runs ?? {})
+    .filter((run) => run.conversationId === activeConversationEntry?.controllerId &&
+      ["queued", "in_progress", "awaiting_approval"].includes(run.status))
+    .map((run) => run.id)), [runs, activeConversationEntry?.controllerId]);
+  // Initial history is pending only while there are no local or saved rows.
+  const waitingForSavedHistory = !messageTargetActive && Boolean(isInitialRecentHistoryLoading || recentHistoryError);
+  const replyDrafts = useReplyDraftMessages(
+    activeConversationEntry?.controllerId ?? null, messages, activeReplyRunIds, waitingForSavedHistory,
+  );
+  const directoryLoading = conversationHumanPeerContext.resolved
+    ? rosterLookup === "waiting"
+    : conversationParticipantsLoading || (activeConversationEntry?.visibility === "public" &&
+      (orgMembersLoading || projectMemberContextLoading));
+  const openingLayout = useOpeningSpeakerLayout(
     !jobThread && !messageTargetActive && hasResolvedRecentHistory && recentMessages.length
       ? activeConversationEntry?.controllerId ?? null : null,
-    activeConversationEntry?.messages.length ? null : speakerLookup,
+    resolvedIdentityLayout,
+    directoryLoading && !activeConversationEntry?.messages.length && !replyDrafts.messages.length &&
+      !isAssistantTyping && !isAssistantDispatching && !activeConversationRuns.length,
   );
-  const chatTranscriptIdentityLayout = keepSpeakerLabels || resolvedIdentityLayout === "unresolved"
-    ? "participants" : resolvedIdentityLayout;
+  const chatTranscriptIdentityLayout = openingLayout ?? "participants";
+  const loadingTranscript = isInitialHistoryLoading || !openingLayout;
   const chatScrollMutationIdentity = JSON.stringify([
     location.key, currentUserId, activeProjectId, conversationsProjectKey,
     activeConversationId, jobThread?.jobId ?? null, browserSubtab, filterId,
@@ -2519,9 +2533,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       conversationsProjectKey === activeProjectId && activeConversationId
       ? { userId: currentUserId, projectId: activeProjectId, conversationId: activeConversationId, artifactId: filterId ?? undefined }
       : undefined,
-    hasMoreHistory,
+    hasMoreHistory: hasMoreHistory && Boolean(openingLayout),
     isHistoryLoading,
-    isInitialHistoryLoading,
+    isInitialHistoryLoading: loadingTranscript,
     loadOlderMessages,
     messages,
   });
@@ -2550,16 +2564,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     });
   }, [scrollContainerRef, selectSurface]);
 
-  // A transport gap is not evidence that the controller stopped a healthy turn.
-  const activeReplyRunIds = useMemo(() => new Set(Object.values(runs ?? {})
-    .filter((run) => run.conversationId === activeConversationEntry?.controllerId &&
-      ["queued", "in_progress", "awaiting_approval"].includes(run.status))
-    .map((run) => run.id)), [runs, activeConversationEntry?.controllerId]);
-  // Initial history is pending only while there are no local or saved rows.
-  const waitingForSavedHistory = !messageTargetActive && Boolean(isInitialRecentHistoryLoading || recentHistoryError);
-  const replyDrafts = useReplyDraftMessages(
-    activeConversationEntry?.controllerId ?? null, messages, activeReplyRunIds, waitingForSavedHistory,
-  );
   useReplyBurst(
     chatVisible && !messageTargetActive && !filterId && !jobThread ? scrollSnapshotKey : null,
     replyDrafts.messages, messages, scrollContainerRef, shouldAutoScrollRef,
@@ -6908,7 +6912,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     organizationId: activeOrgId,
     conversationId: normalizedJobThread?.conversationId ?? activeConversationId,
   };
-  const openingChat = isInitialHistoryLoading || showPositionRecovery;
+  const openingChat = loadingTranscript || showPositionRecovery;
   const openingStatus = useStudioOpeningStatus(performanceDestination, conversationsProjectKey === activeProjectId && openingChat);
   const beginHistoryRetry = useStudioChatPerformance({
     ...performanceDestination,
@@ -7367,7 +7371,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                 />
               </ChatBubbleRow>
             ) : null}
-            {(messageTargetActive || !shouldShowGettingStarted) && !sendingFirstMessage && isInitialHistoryLoading && !initialHistoryError && !remoteConversationHistoryError ? (
+            {(messageTargetActive || !shouldShowGettingStarted) && !sendingFirstMessage && loadingTranscript && !initialHistoryError && !remoteConversationHistoryError ? (
               <ChatHistoryPlaceholder targeted={messageTargetActive} />
             ) : null}
             {displayedHistoryError || remoteConversationHistoryError ? (
@@ -7390,7 +7394,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                 </div>
               </div>
             ) : null}
-            {messageFilter.active && !visibleTranscriptMessages.length && !isInitialHistoryLoading &&
+            {messageFilter.active && !visibleTranscriptMessages.length && !loadingTranscript &&
               !displayedHistoryError && !remoteConversationHistoryError && (
               <p role="status" className="px-3 py-4 text-center text-sm text-slate-500 [overflow-wrap:anywhere] dark:text-slate-400">
                 {isHistoryLoading ? "Looking for related messages…" :
@@ -7399,6 +7403,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               </p>
             )}
             {(() => {
+              if (!openingLayout) return null;
               const rows: JSX.Element[] = [];
               const timedSyntheticRows = buildTimedSyntheticChatRows({
                 outOfCredits: showOutOfCreditsNotice,

@@ -17,20 +17,31 @@ import { isRecord } from "../../../utils/isRecord";
 
 export type ChatTranscriptIdentityLayout = "solo" | "participants";
 
-// A saved page can beat the roster. Show the messages with names straight
-// away and keep those labels for this visit so the text doesn't jump when
-// a late lookup confirms a solo chat.
-export function useKeepOpeningSpeakerLabels(savedChatId: string | null, lookup: "waiting" | "failed" | null) {
+// Keep the first-page placeholder briefly when the saved page beats a
+// directory lookup. If it stalls or fails, keep the names for this visit
+// so a late solo result can't move text someone is already reading.
+export function useOpeningSpeakerLayout(
+  savedChatId: string | null,
+  layout: ChatTranscriptIdentityLayout | "unresolved",
+  canWait: boolean,
+): ChatTranscriptIdentityLayout | null {
   const [opened, setOpened] = useState<{ id: string; keepLabels: boolean } | null>(null);
   const current = opened?.id === savedChatId ? opened : null;
+  const unresolved = layout === "unresolved";
+  const waiting = savedChatId && !current && unresolved && canWait;
   useEffect(() => {
     if (!savedChatId) {
       setOpened(null);
       return;
     }
-    if (!current) setOpened({ id: savedChatId, keepLabels: Boolean(lookup) });
-  }, [savedChatId, current, lookup]);
-  return current?.keepLabels ?? Boolean(savedChatId && lookup);
+    if (current) return;
+    const open = () => setOpened({ id: savedChatId, keepLabels: unresolved });
+    if (!waiting) return open();
+    const timer = window.setTimeout(open, 500);
+    return () => window.clearTimeout(timer);
+  }, [savedChatId, current, waiting, unresolved]);
+  if (waiting) return null;
+  return current?.keepLabels || unresolved ? "participants" : layout;
 }
 
 type IdentityLayoutInput = {
@@ -134,7 +145,7 @@ export function resolveChatTranscriptIdentityLayout({
   runAgentIdentityByRunId,
   runMetadata,
 }: IdentityLayoutInput): ChatTranscriptIdentityLayout | "unresolved" {
-  if (!currentUserId?.trim() || !humanPeerContext?.resolved || humanPeerContext.hasHumanPeer || !historyLoaded) {
+  if (!currentUserId?.trim() || !humanPeerContext || humanPeerContext.hasHumanPeer || !historyLoaded) {
     return "participants";
   }
   const defaultHandle = getDefaultAssistantHandle();
@@ -172,5 +183,5 @@ export function resolveChatTranscriptIdentityLayout({
     if (runId && !runIdentity && !extractAgentIdentityFromMetadata(metadata)) return "participants";
     if (runIdentity && !isChatOcto(runIdentity)) return "participants";
   }
-  return pendingId ? "unresolved" : "solo";
+  return pendingId || !humanPeerContext.resolved ? "unresolved" : "solo";
 }
