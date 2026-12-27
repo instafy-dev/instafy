@@ -64,9 +64,9 @@ describe("adding a file to space history from chat", () => {
     expect(onUse).not.toHaveBeenCalled();
   });
 
-  it("writes exactly one new binary file on the original origin and returns a safe reference", async () => {
+  it.each(["spz", "splat"])("writes one new binary .%s file on the original origin and returns a safe reference", async extension => {
     await render();
-    const read = await choose("My [room]`\n@all.SPZ", 20 * 1024 * 1024);
+    const read = await choose("My [room]`\n@all." + extension.toUpperCase(), 20 * 1024 * 1024);
     expect(read).not.toHaveBeenCalled();
     await act(async () => {
       const confirm = button("Save to space");
@@ -74,7 +74,7 @@ describe("adding a file to space history from chat", () => {
       confirm.click();
     });
     const path = onUse.mock.calls[0][0];
-    expect(path).toMatch(/^uploads\/My-room-all-[a-f0-9]{8}\.spz$/);
+    expect(path).toMatch(new RegExp(`^uploads/My-room-all-[a-f0-9]{8}\\.${extension}$`));
     expect(save).toHaveBeenCalledExactlyOnceWith({
       projectId: "space", originId: "pinned", files: [{ path, bytes: Uint8Array.of(0, 255), encoding: "binary" }],
       expected: { [path]: null },

@@ -88,36 +88,59 @@
   },
   "instafy-spatial": {
     "files": {
-      ".instafy-pack.json": "1c2920a28ad524dbe02f5432e2b01ac9ed5ab0ca",
-      "SKILL.md": "da09212ce45ca6702fc41a9b437fba90c4ba5483",
+      ".instafy-pack.json": "405ae55db773e8d423d61b67de5287891bdae594",
+      "SKILL.md": "082e59ed84054b3a38defd81dd8233670f1a67a6",
       "package-lock.json": "aaf15126882bd454dd51f347a34ca9d59d2f397f",
       "package.json": "74618533267127bb8d27482e0af35061d54b0b7c",
-      "spatial.mjs": "27d5b7da159f6c202571ccd19ebc43c633b0b790",
+      "references/authoring.md": "fcde35999f7c1514206f21be51165805b429fafb",
+      "spatial.mjs": "032c9e2235ea26127b0d1cc53dd4e2ef050b3b2b",
       "src/dependencies.mjs": "70780e37ddfc7386ea6302947e02e236956a70a0",
       "src/inspect.mjs": "5cbe6ca5922f0bcbf45858ae57924f951a246781",
       "src/layout.mjs": "f18382a479421d083d1228a2a97aebc18d9b2012",
-      "src/preview.mjs": "949347db3c044bf77b02fbc121889633dd315186",
-      "src/template.mjs": "8941cb1a403daf6e3b2b2fdc7e3a92dee3ea68be",
-      "viewer/client.js": "7b445b496056d4a301a03425f4d85a2313df6231",
+      "src/preview.mjs": "fe4c1fda4ad3873d4aae4db2f98f4975e657e122",
+      "src/scan.mjs": "5bb88e0363d2fc8951d3d43df45c4bd96a2107dd",
+      "src/site.mjs": "17cff177231982d09f614f3cb114ea0453d88235",
+      "src/template.mjs": "258bb05de02a78ff937507c544f9ef060554de22",
+      "starter/index.html": "b611a33d6aba66e289725a845c26c647d9f47842",
+      "starter/main.js": "b76aff4b1c437f4da73ac57830f0c3dc6daef9ce",
+      "starter/style.css": "63e93b630edab3e7816f274de0130187f61acf6b",
+      "viewer/client.js": "2317b0d6c16c5c69200ca7d30f859822f0d4ef2f",
       "viewer/index.html": "04400ae1f1c621aaf4fbeea3464e2fbf179ac91a",
-      "viewer/stage.js": "e8f4bbc1c2ff4f9569386f119ec8d978ba398518",
+      "viewer/stage.js": "8322a472714b18e7c28ac3c848ed8a58edf864d5",
       "viewer/viewer.css": "806ff643393c7896c215e034bc6b8222c977a399",
       "viewer/viewer.js": "bc873bdd0c6cc46a0380a40a78614193bdeb6a5c"
     },
     "older": {
       ".instafy-pack.json": [
+        "1c2920a28ad524dbe02f5432e2b01ac9ed5ab0ca",
         "1728fbe1f9d907d049d2c1084598ba516633f0d7"
       ],
       "SKILL.md": [
+        "da09212ce45ca6702fc41a9b437fba90c4ba5483",
         "32cfcde3e052d8149f5921018abda187df668382",
         "c09d3fceaee5dcd9122bff7cba47cca7bb4b3b55",
         "a2646544d12470279514f69d8964a67b65cc2fe1"
       ],
       "spatial.mjs": [
+        "27d5b7da159f6c202571ccd19ebc43c633b0b790",
         "7c8fa8c146692a3b311bf797058df3a87eaef910",
         "fbeab662994e749e808e7b98255f84189ed3ad47",
         "b833d8d96e71b4475b9702ba53872782b601c0b2",
         "c4e95beaac925e4176b0dced58e6395fc863c75d"
+      ],
+      "src/preview.mjs": [
+        "949347db3c044bf77b02fbc121889633dd315186"
+      ],
+      "src/template.mjs": [
+        "8941cb1a403daf6e3b2b2fdc7e3a92dee3ea68be"
+      ],
+      "viewer/client.js": [
+        "7b445b496056d4a301a03425f4d85a2313df6231",
+        "3533b233ea4e9d8b4f6757fc0618936613c14b16",
+        "7c11d182594043e8ba6ad49cb730f8d717c86068"
+      ],
+      "viewer/stage.js": [
+        "e8f4bbc1c2ff4f9569386f119ec8d978ba398518"
       ],
       "src/layout.mjs": [
         "8a56e13b59798548244667b86b4c1d6f99eb881c"
@@ -155,10 +178,6 @@
       ],
       "package.json": [
         "da2a8ec7d04a96417dffa1acfef8f5c5ac4d36eb"
-      ],
-      "viewer/client.js": [
-        "3533b233ea4e9d8b4f6757fc0618936613c14b16",
-        "7c11d182594043e8ba6ad49cb730f8d717c86068"
       ],
       "viewer/viewer.js": [
         "f33efd003d532faa82056671db38dbc07cc46311",

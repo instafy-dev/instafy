@@ -17,7 +17,7 @@ const FORMATS = new Set([
   "csv", "tsv", "geojson", "txt", "md", "pdf", "docx", "xlsx", "pptx",
   "png", "jpg", "jpeg", "webp", "gif", "avif", "heic", "tiff",
   "mp3", "m4a", "wav", "mp4", "mov", "webm",
-  "glb", "usdz", "stl", "obj", "ply", "spz",
+  "glb", "usdz", "stl", "obj", "ply", "spz", "splat",
 ]);
 
 function destination(file: File) {
