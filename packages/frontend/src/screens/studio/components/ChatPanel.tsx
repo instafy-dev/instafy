@@ -941,8 +941,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const previewOpener = useMemo<ConversationPreviewOpener>(() => ({
     openPreview: openSurfacePreview,
     visiblePreviewId,
+    recentViews: surfaces.recentViews,
     titleFor: id => surfaces.previews.find(item => item.previewId === id)?.title,
-  }), [openSurfacePreview, visiblePreviewId, surfaces.previews]);
+  }), [openSurfacePreview, visiblePreviewId, surfaces.recentViews, surfaces.previews]);
   const fileRequest = useMemo(() => selectedFile ? (
     fileOpenRequest?.scope === surfaceScope && fileOpenRequest.request.path === selectedFile.path ? fileOpenRequest.request : {
       path: selectedFile.path, projectId: activeProjectId, line: selectedFile.line, markdownView: selectedFile.markdownView,

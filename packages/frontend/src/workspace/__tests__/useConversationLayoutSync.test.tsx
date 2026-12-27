@@ -227,6 +227,21 @@ describe("personal chat views on another device", () => {
     expect(api.mock.calls.map(([r]) => r.method)).toEqual(["GET", "GET"]);
   });
 
+  it("counts Resume views as a choice of the person, and views that come back by themselves as none", async () => {
+    queue(ok("a", doc));
+    await render();
+    expect(read().files).toEqual(doc.files);
+    expect(read().recentViews).toBeUndefined();
+    queue(ok("b", model));
+    await reconnect();
+    expect(notice?.kind).toBe("choose");
+    queue(ok("b", model));
+    await act(async () => notice!.resume());
+    expect(read().files).toEqual(model.files);
+    // A site that is still starting waits for this new list (SitePreviewCard).
+    expect(read().recentViews).toBeDefined();
+  });
+
   it("does not replace a protected viewer, draft or manual selection when a read returns", async () => {
     const reply = deferred();
     await render();

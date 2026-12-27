@@ -7,6 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ControllerApiError } from "../../../../services/runtimeController/core";
 import type { ControllerSitePreview } from "../../../../services/runtimeController/previews";
 import { ConversationPreviewContext, type ConversationPreviewOpener } from "../../../../workspace/ConversationPreviewContext";
+import {
+  DEFAULT_CONVERSATION_SURFACES, closeConversationFile, conversationResourceId, openConversationFile, openConversationPreview,
+  selectConversationView, sitePreviewViewId, visibleSitePreviewId, type ConversationSurfaces,
+} from "../../../../workspace/conversationSurfaces";
 import { SITE_PREVIEW_PAGE_WAIT_MS, SitePreviewCard, shareSitePreviewPageShown } from "../SitePreviewCard";
 import { sitePreviewKey } from "../useSitePreviewWake";
 import { SitePreviewPane } from "../SitePreviewPane";
@@ -293,6 +297,109 @@ describe("the card wakes a stopped site on Open", () => {
     expect(text("[data-testid=preview-ready-status]")).toBe("Starting…");
     await act(async () => shareSitePreviewPageShown(PREVIEW_KEY));
     expect(text("[data-testid=preview-ready-status]")).toBe("");
+  });
+});
+
+describe("another view chosen while the card starts its site", () => {
+  const SITE = sitePreviewViewId(PREVIEW_ID);
+  const APP = { id: "file:src/App.tsx", path: "src/App.tsx" };
+  let surfaces: ConversationSurfaces;
+  let split: boolean;
+  let hasBrowser: boolean;
+  beforeEach(() => { split = true; hasBrowser = false; });
+
+  /** The view beside the chat, or the one view on a narrow screen. */
+  const onScreen = () => split && (hasBrowser || surfaces.files.length || surfaces.previews.length)
+    ? conversationResourceId(surfaces, hasBrowser) : surfaces.activeId;
+  /** The card, told about the conversation's views as ChatPanel tells it. */
+  async function show(next: ConversationSurfaces) {
+    surfaces = next;
+    const resourceId = conversationResourceId(surfaces, hasBrowser);
+    await act(async () => root.render(
+      <ConversationPreviewContext.Provider value={{
+        openPreview: preview => { surfaces = openConversationPreview(surfaces, preview); },
+        visiblePreviewId: visibleSitePreviewId(surfaces, { resourceId, activeId: surfaces.activeId, split }),
+        recentViews: surfaces.recentViews,
+      }}>
+        <SitePreviewCard preview={{ previewId: PREVIEW_ID, title: "Site preview", port: 4173 }} projectId="project-1" />
+      </ConversationPreviewContext.Provider>,
+    ));
+    await flush();
+  }
+  async function startSite(from: ConversationSurfaces = DEFAULT_CONVERSATION_SURFACES) {
+    mocks.getSitePreview.mockResolvedValue(stopped());
+    mocks.wakeSitePreview.mockResolvedValue({ state: "waking" });
+    await show(from);
+    await press("[data-testid=preview-ready-open]");
+    expect(text("[data-testid=preview-ready-status]")).toBe("Starting…");
+  }
+  async function siteAnswers() {
+    mocks.getSitePreview.mockResolvedValue(record());
+    await advance(2_000);
+    expect(mocks.wakeSitePreview).toHaveBeenCalledOnce();
+  }
+
+  it("leaves a file opened meanwhile in its place, and opens the site on the next press", async () => {
+    await startSite();
+    await show(openConversationFile(surfaces, APP));
+    await siteAnswers();
+    expect(onScreen()).toBe(APP.id);
+    // The card says that the site runs.
+    expect(container.querySelector<HTMLElement>("[data-testid=preview-ready-status]")!.dataset.state).toBe("live");
+    expect(text("[data-testid=preview-ready-status]")).toBe("");
+    await press("[data-testid=preview-ready-open]");
+    expect(onScreen()).toBe(SITE);
+  });
+
+  it("leaves the file beside the chat when another line of it is opened", async () => {
+    await startSite(openConversationFile(DEFAULT_CONVERSATION_SURFACES, APP));
+    await show(openConversationFile(surfaces, { ...APP, line: 120 }));
+    await siteAnswers();
+    expect(onScreen()).toBe(APP.id);
+  });
+
+  it("leaves the Browser opened meanwhile in its place", async () => {
+    await startSite();
+    hasBrowser = true;
+    await show(selectConversationView(surfaces, "browser"));
+    await siteAnswers();
+    expect(onScreen()).toBe("browser");
+  });
+
+  it("stays in Chat after a look at a file on a narrow screen", async () => {
+    split = false;
+    await startSite();
+    await show(openConversationFile(surfaces, APP));
+    expect(onScreen()).toBe(APP.id);
+    await show(selectConversationView(surfaces, "chat"));
+    await siteAnswers();
+    expect(onScreen()).toBe("chat");
+  });
+
+  it("stays in Chat when it is chosen after the window got narrow", async () => {
+    await startSite(openConversationFile(DEFAULT_CONVERSATION_SURFACES, APP));
+    split = false;
+    await show(surfaces);
+    expect(onScreen()).toBe(APP.id);
+    await show(selectConversationView(surfaces, "chat"));
+    await siteAnswers();
+    expect(onScreen()).toBe("chat");
+  });
+
+  it.each<[string, () => void, string]>([
+    ["nothing happens", () => {}, APP.id],
+    ["the file closes", () => { surfaces = closeConversationFile(surfaces, APP.id, false); }, "chat"],
+    ["the window gets narrow", () => { split = false; }, "chat"],
+    ["Octo opens a browser", () => { hasBrowser = true; }, "browser"],
+  ])("opens the site when the person chooses nothing else: %s", async (_what, happens, shows) => {
+    // Browser is the stored choice: the file stands in for it while there is none.
+    await startSite({ ...DEFAULT_CONVERSATION_SURFACES, files: [APP] });
+    expect(onScreen()).toBe(APP.id);
+    happens();
+    await show(surfaces);
+    expect(onScreen()).toBe(shows);
+    await siteAnswers();
+    expect(onScreen()).toBe(SITE);
   });
 });
 

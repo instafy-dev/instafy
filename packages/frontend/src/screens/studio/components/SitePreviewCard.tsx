@@ -431,10 +431,11 @@ export function SitePreviewCard({
   // Wake (a model-free restart): `instafy preview open` recorded how to start
   // this site, so Open on a stopped one starts it again without an Octo turn,
   // then opens it. Nothing here knows what the site is.
-  // Choosing another tab while the start is in flight takes precedence
-  // over the original request to select this site when it answers.
+  // Choosing another view while the start is in flight (a site, a file, the
+  // Browser, Chat) takes precedence over the original request to select this
+  // site when it answers.
   const selectAfterWake = useRef(false);
-  useEffect(() => { selectAfterWake.current = false; }, [opener?.visiblePreviewId]);
+  useEffect(() => { selectAfterWake.current = false; }, [opener?.visiblePreviewId, opener?.recentViews]);
   const wake = useCallback(async (then: () => void) => {
     if (!projectId) return;
     // The pane is already selected. Let it own the start so closing it
