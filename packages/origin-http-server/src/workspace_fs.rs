@@ -25,7 +25,7 @@ use cap_std::fs::{Dir as CapabilityDir, OpenOptions, OpenOptionsExt};
 #[cfg(unix)]
 use rustix::fd::OwnedFd;
 #[cfg(unix)]
-use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags};
+use rustix::fs::{self, AtFlags, Dir, FileType, Gid, Mode, OFlags, Uid};
 use uuid::Uuid;
 
 #[cfg(unix)]
@@ -38,6 +38,16 @@ const FILE_OPEN_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::NONBLOCK)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
+/// An existing regular file, opened to write it in place or to learn whether that is allowed.
+#[cfg(unix)]
+const WRITE_IN_PLACE_FLAGS: OFlags = OFlags::WRONLY
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::NOCTTY)
+    .union(OFlags::CLOEXEC);
+/// The bits of a folder made for a path, before the umask.
+#[cfg(unix)]
+const DIRECTORY_MODE: Mode = Mode::from_raw_mode(0o755);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WorkspaceEntryKind {
@@ -79,7 +89,7 @@ impl WorkspaceDir {
     /// Open a descendant directory without following any path component.
     pub fn open_dir(&self, relative: &str) -> io::Result<Self> {
         let components = validated_components(relative, true)?;
-        let fd = self.walk_directories(&components, false)?;
+        let fd = self.walk_directories(&components, None)?;
         Ok(Self { fd: Arc::new(fd) })
     }
 
@@ -87,7 +97,7 @@ impl WorkspaceDir {
     /// component. Existing symlinks are rejected rather than traversed.
     pub fn create_dir_all(&self, relative: &str) -> io::Result<Self> {
         let components = validated_components(relative, true)?;
-        let fd = self.walk_directories(&components, true)?;
+        let fd = self.walk_directories(&components, Some(DIRECTORY_MODE))?;
         Ok(Self { fd: Arc::new(fd) })
     }
 
@@ -96,7 +106,7 @@ impl WorkspaceDir {
             return Ok(WorkspaceEntryKind::Directory);
         }
         let components = validated_components(relative, false)?;
-        let (parent, leaf) = self.open_parent(&components, false)?;
+        let (parent, leaf) = self.open_parent(&components, None)?;
         let stat = fs::statat(&parent, &leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(to_io_error)?;
         match FileType::from_raw_mode(stat.st_mode) {
             FileType::RegularFile => Ok(WorkspaceEntryKind::File),
@@ -111,7 +121,7 @@ impl WorkspaceDir {
 
     pub fn open_file(&self, relative: &str) -> io::Result<File> {
         let components = validated_components(relative, false)?;
-        let (parent, leaf) = self.open_parent(&components, false)?;
+        let (parent, leaf) = self.open_parent(&components, None)?;
         let fd = fs::openat(&parent, &leaf, FILE_OPEN_FLAGS, Mode::empty()).map_err(to_io_error)?;
         let file = File::from(fd);
         if !file.metadata()?.is_file() {
@@ -183,6 +193,71 @@ impl WorkspaceDir {
         self.replace_file_with_mode(relative, reader, Mode::from_raw_mode(0o600))
     }
 
+    /// Replace a workspace file as `replace_file` does, with what a write in
+    /// place allows and leaves. A regular file already at `relative` refuses
+    /// the replacement if this process may not write it, and otherwise passes
+    /// on its permission bits and, as far as this process may give them, its
+    /// owner and group; where its group cannot be given, the group the new file
+    /// gets instead has no more access than everyone else, so nobody can read
+    /// the new file who could not read the old one. Its ACLs and extended
+    /// attributes are not carried over. Anything else there (nothing, a
+    /// symlink, a special file) gives way to a file created with `0o666` less
+    /// the umask, and folders the path needs are made with `0o777` less the
+    /// umask, as `std::fs::write` and `create_dir_all` make them. A symlink is
+    /// replaced, never followed, so its target neither receives the payload
+    /// nor lends its permissions. The path gets a new inode, so a hard link
+    /// elsewhere keeps the old contents. Only where the folder takes no new
+    /// file is a regular file written in place, as before, and then only one
+    /// that no other hard link names.
+    pub fn replace_file_keeping_mode<R: Read>(
+        &self,
+        relative: &str,
+        reader: &mut R,
+    ) -> io::Result<u64> {
+        let components = validated_components(relative, false)?;
+        let (parent, leaf) = self.open_parent(&components, Some(Mode::from_raw_mode(0o777)))?;
+        let kept = match fs::statat(&parent, &leaf, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => {
+                // A rename needs only the folder's permission. Opened for writing (not
+                // truncated, closed at once), the file says whether a write in place was
+                // allowed, and a file that refused one refuses its replacement too.
+                match fs::openat(&parent, &leaf, WRITE_IN_PLACE_FLAGS, Mode::empty()) {
+                    Err(error)
+                        if error == rustix::io::Errno::ACCESS
+                            || error == rustix::io::Errno::PERM =>
+                    {
+                        return Err(to_io_error(error));
+                    }
+                    _ => {}
+                }
+                Some(Ownership {
+                    uid: Uid::from_raw_unchecked(stat.st_uid),
+                    gid: Gid::from_raw_unchecked(stat.st_gid),
+                    mode: Mode::from_raw_mode(stat.st_mode & 0o777),
+                })
+            }
+            Ok(_) => None,
+            Err(error) if error == rustix::io::Errno::NOENT => None,
+            Err(error) => return Err(to_io_error(error)),
+        };
+        let Some(kept) = kept else {
+            return replace_leaf(&parent, &leaf, reader, Mode::from_raw_mode(0o666), None);
+        };
+        // Created for its owner alone. It gets the old file's bits only once it has the old
+        // file's owner and group, so nobody who could not read that file can open this one
+        // meanwhile and read the payload through the descriptor.
+        let owner_only = Mode::from_raw_mode(kept.mode.as_raw_mode() & 0o700);
+        match create_temp(&parent, owner_only) {
+            Ok(temp) => publish_temp(&parent, temp, &leaf, reader, Some(kept), None),
+            Err(error)
+                if error == rustix::io::Errno::ACCESS || error == rustix::io::Errno::PERM =>
+            {
+                write_in_place(&parent, &leaf, reader, error)
+            }
+            Err(error) => Err(to_io_error(error)),
+        }
+    }
+
     fn replace_file_with_mode<R: Read>(
         &self,
         relative: &str,
@@ -190,41 +265,15 @@ impl WorkspaceDir {
         mode: Mode,
     ) -> io::Result<u64> {
         let components = validated_components(relative, false)?;
-        let (parent, leaf) = self.open_parent(&components, true)?;
-        let temp_name = OsString::from(format!(".instafy-write-{}", Uuid::new_v4()));
-        let temp_fd = fs::openat(
-            &parent,
-            &temp_name,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            mode,
-        )
-        .map_err(to_io_error)?;
-
-        let result = (|| {
-            let mut temp_file = File::from(temp_fd);
-            let copied = io::copy(reader, &mut temp_file)?;
-            temp_file.flush()?;
-            temp_file.sync_all()?;
-            fs::fchmod(&temp_file, mode).map_err(to_io_error)?;
-            drop(temp_file);
-            fs::renameat(&parent, &temp_name, &parent, &leaf).map_err(to_io_error)?;
-            // Directory fsync is supported on Linux and macOS. A durability
-            // failure should be reported even though containment is intact.
-            fs::fsync(&parent).map_err(to_io_error)?;
-            Ok(copied)
-        })();
-
-        if result.is_err() {
-            let _ = fs::unlinkat(&parent, &temp_name, AtFlags::empty());
-        }
-        result
+        let (parent, leaf) = self.open_parent(&components, Some(DIRECTORY_MODE))?;
+        replace_leaf(&parent, &leaf, reader, mode, Some(mode))
     }
 
     /// Unlink one leaf without following links or recursively removing a
     /// directory. Scoped file writers must use this instead of `remove`.
     pub fn remove_file(&self, relative: &str) -> io::Result<()> {
         let components = validated_components(relative, false)?;
-        let (parent, leaf) = self.open_parent(&components, false)?;
+        let (parent, leaf) = self.open_parent(&components, None)?;
         fs::unlinkat(&parent, &leaf, AtFlags::empty()).map_err(to_io_error)
     }
 
@@ -232,7 +281,7 @@ impl WorkspaceDir {
     /// symlink encountered in the tree.
     pub fn remove(&self, relative: &str) -> io::Result<()> {
         let components = validated_components(relative, false)?;
-        let (parent, leaf) = self.open_parent(&components, false)?;
+        let (parent, leaf) = self.open_parent(&components, None)?;
         remove_entry(&parent, &leaf)
     }
 
@@ -242,8 +291,8 @@ impl WorkspaceDir {
     pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
         let from_components = validated_components(from, false)?;
         let to_components = validated_components(to, false)?;
-        let (from_parent, from_leaf) = self.open_parent(&from_components, false)?;
-        let (to_parent, to_leaf) = self.open_parent(&to_components, true)?;
+        let (from_parent, from_leaf) = self.open_parent(&from_components, None)?;
+        let (to_parent, to_leaf) = self.open_parent(&to_components, Some(DIRECTORY_MODE))?;
         fs::renameat(&from_parent, &from_leaf, &to_parent, &to_leaf).map_err(to_io_error)
     }
 
@@ -251,22 +300,31 @@ impl WorkspaceDir {
         rustix::io::dup(self.fd.as_ref()).map_err(to_io_error)
     }
 
-    fn walk_directories(&self, components: &[OsString], create: bool) -> io::Result<OwnedFd> {
+    /// Open the folder `components` names, one component at a time with no link followed,
+    /// making each missing one with the bits `create` gives, less the umask, if any.
+    fn walk_directories(
+        &self,
+        components: &[OsString],
+        create: Option<Mode>,
+    ) -> io::Result<OwnedFd> {
         let mut current = rustix::io::dup(self.fd.as_ref()).map_err(to_io_error)?;
         for component in components {
-            match fs::openat(&current, component, DIRECTORY_OPEN_FLAGS, Mode::empty()) {
-                Ok(next) => current = next,
-                Err(error) if create && error == rustix::io::Errno::NOENT => {
-                    match fs::mkdirat(&current, component, Mode::from_raw_mode(0o755)) {
+            current = match (
+                fs::openat(&current, component, DIRECTORY_OPEN_FLAGS, Mode::empty()),
+                create,
+            ) {
+                (Ok(next), _) => next,
+                (Err(error), Some(mode)) if error == rustix::io::Errno::NOENT => {
+                    match fs::mkdirat(&current, component, mode) {
                         Ok(()) => {}
                         Err(error) if error == rustix::io::Errno::EXIST => {}
                         Err(error) => return Err(to_io_error(error)),
                     }
-                    current = fs::openat(&current, component, DIRECTORY_OPEN_FLAGS, Mode::empty())
-                        .map_err(to_io_error)?;
+                    fs::openat(&current, component, DIRECTORY_OPEN_FLAGS, Mode::empty())
+                        .map_err(to_io_error)?
                 }
-                Err(error) => return Err(to_io_error(error)),
-            }
+                (Err(error), _) => return Err(to_io_error(error)),
+            };
         }
         Ok(current)
     }
@@ -274,7 +332,7 @@ impl WorkspaceDir {
     fn open_parent(
         &self,
         components: &[OsString],
-        create: bool,
+        create: Option<Mode>,
     ) -> io::Result<(OwnedFd, OsString)> {
         let (leaf, parents) = components
             .split_last()
@@ -536,6 +594,17 @@ impl WorkspaceDir {
         self.replace_file(relative, reader, false)
     }
 
+    /// Windows has no POSIX permission bits to keep: the new file inherits
+    /// the destination directory's ACL, as `replace_file`'s does, not an
+    /// explicit ACL of the file it replaces.
+    pub fn replace_file_keeping_mode<R: Read>(
+        &self,
+        relative: &str,
+        reader: &mut R,
+    ) -> io::Result<u64> {
+        self.replace_file(relative, reader, false)
+    }
+
     pub fn remove(&self, relative: &str) -> io::Result<()> {
         let components = validated_components(relative, false)?;
         let (parent, leaf) = self.open_parent(&components, false)?;
@@ -627,6 +696,132 @@ impl WorkspaceDir {
         }
         Ok(output)
     }
+}
+
+/// Copy `reader` into a fresh temporary leaf of `parent`, created with
+/// `create_mode` less the umask and then given exactly `final_mode`, if any,
+/// and rename it over `leaf`, which is replaced and never followed.
+#[cfg(unix)]
+fn replace_leaf<R: Read>(
+    parent: &OwnedFd,
+    leaf: &OsStr,
+    reader: &mut R,
+    create_mode: Mode,
+    final_mode: Option<Mode>,
+) -> io::Result<u64> {
+    let temp = create_temp(parent, create_mode).map_err(to_io_error)?;
+    publish_temp(parent, temp, leaf, reader, None, final_mode)
+}
+
+/// A fresh temporary leaf of `parent`, created with `mode` less the umask.
+#[cfg(unix)]
+fn create_temp(parent: &OwnedFd, mode: Mode) -> rustix::io::Result<(OsString, OwnedFd)> {
+    let name = OsString::from(format!(".instafy-write-{}", Uuid::new_v4()));
+    let fd = fs::openat(
+        parent,
+        &name,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        mode,
+    )?;
+    Ok((name, fd))
+}
+
+/// The owner, group and permission bits of a regular file that a new one replaces.
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+struct Ownership {
+    uid: Uid,
+    gid: Gid,
+    mode: Mode,
+}
+
+/// Copy `reader` into the temporary leaf `temp` of `parent` and rename it over
+/// `leaf`, which is replaced and never followed. Before the payload, it takes
+/// what it can of the file it replaces (`kept`, see [`take_ownership`]); after
+/// it, exactly `final_mode`, if any. The temporary leaf is removed on failure.
+#[cfg(unix)]
+fn publish_temp<R: Read>(
+    parent: &OwnedFd,
+    (temp_name, temp_fd): (OsString, OwnedFd),
+    leaf: &OsStr,
+    reader: &mut R,
+    kept: Option<Ownership>,
+    final_mode: Option<Mode>,
+) -> io::Result<u64> {
+    let result = (|| {
+        let mut temp_file = File::from(temp_fd);
+        if let Some(kept) = kept {
+            let mode = take_ownership(&temp_file, kept)?;
+            fs::fchmod(&temp_file, mode).map_err(to_io_error)?;
+        }
+        let copied = io::copy(reader, &mut temp_file)?;
+        temp_file.flush()?;
+        temp_file.sync_all()?;
+        if let Some(mode) = final_mode {
+            fs::fchmod(&temp_file, mode).map_err(to_io_error)?;
+        }
+        drop(temp_file);
+        fs::renameat(parent, &temp_name, parent, leaf).map_err(to_io_error)?;
+        // Directory fsync is supported on Linux and macOS. A durability
+        // failure should be reported even though containment is intact.
+        fs::fsync(parent).map_err(to_io_error)?;
+        Ok(copied)
+    })();
+
+    if result.is_err() {
+        let _ = fs::unlinkat(parent, &temp_name, AtFlags::empty());
+    }
+    result
+}
+
+/// Give a new, still empty file the owner and group of the one it replaces, as
+/// far as this process may give them, and return the bits it may then have:
+/// the old file's, unless the group could not be given. The group it has
+/// instead (the folder's, or this process's) then gets no more than everyone
+/// else, so nobody can read the new file who could not read the old one.
+#[cfg(unix)]
+fn take_ownership(file: &File, kept: Ownership) -> io::Result<Mode> {
+    if fs::fchown(file, Some(kept.uid), Some(kept.gid)).is_err() {
+        // Only root may give a file away; its owner may still give it a group of theirs.
+        let _ = fs::fchown(file, None, Some(kept.gid));
+    }
+    let given = fs::fstat(file).map_err(to_io_error)?;
+    Ok(if Gid::from_raw_unchecked(given.st_gid) == kept.gid {
+        kept.mode
+    } else {
+        group_no_wider_than_others(kept.mode)
+    })
+}
+
+/// `mode` with its group's bits cut to those everyone else has.
+#[cfg(unix)]
+fn group_no_wider_than_others(mode: Mode) -> Mode {
+    let bits = mode.as_raw_mode();
+    Mode::from_raw_mode((bits & !0o070) | (bits & ((bits & 0o007) << 3)))
+}
+
+/// Write `reader` over the regular file `leaf` of `parent` in place, as a
+/// write in place did, where the folder takes no new file (`refusal` is why).
+/// The file is opened with no link followed, and one that another hard link
+/// also names is refused with `refusal`, so nothing changes under another name.
+#[cfg(unix)]
+fn write_in_place<R: Read>(
+    parent: &OwnedFd,
+    leaf: &OsStr,
+    reader: &mut R,
+    refusal: rustix::io::Errno,
+) -> io::Result<u64> {
+    let fd = fs::openat(parent, leaf, WRITE_IN_PLACE_FLAGS, Mode::empty()).map_err(to_io_error)?;
+    let found = fs::fstat(&fd).map_err(to_io_error)?;
+    if FileType::from_raw_mode(found.st_mode) != FileType::RegularFile || found.st_nlink != 1 {
+        return Err(to_io_error(refusal));
+    }
+    fs::ftruncate(&fd, 0).map_err(to_io_error)?;
+    let mut file = File::from(fd);
+    let copied = io::copy(reader, &mut file)?;
+    file.flush()?;
+    file.sync_all()?;
+    Ok(copied)
 }
 
 #[cfg(unix)]
@@ -886,6 +1081,227 @@ mod tests {
             .replace_file("dir-link/secret.txt", &mut blocked, false)
             .is_err());
         assert_eq!(fs::read(&outside_file).unwrap(), b"outside");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_keeps_a_files_permissions_and_never_writes_through_a_link() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::Path;
+
+        let workspace = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        let mode = |path: &Path| fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777;
+        // What creating a file gives in this process, its umask applied.
+        fs::write(workspace.path().join("created"), b"").unwrap();
+        let created = mode(&workspace.path().join("created"));
+        let kept = [("private", 0o600), ("script", 0o755), ("shared", 0o666)];
+        for (name, bits) in kept {
+            fs::write(workspace.path().join(name), b"before").unwrap();
+            fs::set_permissions(
+                workspace.path().join(name),
+                fs::Permissions::from_mode(bits),
+            )
+            .unwrap();
+        }
+        fs::hard_link(
+            workspace.path().join("private"),
+            outside.path().join("private"),
+        )
+        .unwrap();
+        let target = outside.path().join("target");
+        fs::write(&target, b"outside").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(&target, workspace.path().join("link")).unwrap();
+        symlink(outside.path(), workspace.path().join("dir-link")).unwrap();
+
+        let root = WorkspaceDir::open(workspace.path()).unwrap();
+        for name in ["private", "script", "shared", "link", "new/nested/file"] {
+            root.replace_file_keeping_mode(name, &mut Cursor::new(b"after".to_vec()))
+                .unwrap();
+            assert_eq!(
+                fs::read(workspace.path().join(name)).unwrap(),
+                b"after",
+                "{name}"
+            );
+        }
+        for (name, bits) in kept {
+            assert_eq!(mode(&workspace.path().join(name)), bits, "{name}");
+        }
+        // A new inode: the hard link elsewhere keeps what it held.
+        assert_eq!(fs::read(outside.path().join("private")).unwrap(), b"before");
+        // A link gives way to a file of the folder's own, which takes nothing of the target.
+        assert!(fs::symlink_metadata(workspace.path().join("link"))
+            .unwrap()
+            .is_file());
+        assert_eq!(mode(&workspace.path().join("link")), created);
+        assert_eq!(mode(&workspace.path().join("new/nested/file")), created);
+        // The folders the path needed are made as `create_dir_all` makes them, the umask
+        // deciding: one that leaves the group write leaves it on them too.
+        fs::create_dir_all(workspace.path().join("made/by/std")).unwrap();
+        for folder in ["new", "new/nested"] {
+            assert_eq!(
+                mode(&workspace.path().join(folder)),
+                mode(&workspace.path().join("made")),
+                "{folder}"
+            );
+        }
+        assert_eq!(fs::read(&target).unwrap(), b"outside");
+        assert_eq!(mode(&target), 0o755);
+        // Below a link, nothing is written, at any depth.
+        for blocked in ["dir-link/new.txt", "dir-link/sub/new.txt"] {
+            assert!(
+                root.replace_file_keeping_mode(blocked, &mut Cursor::new(b"blocked".to_vec()))
+                    .is_err(),
+                "{blocked}"
+            );
+        }
+        // A file this process may not write refuses its replacement, as it refused a write in
+        // place. A process that may write any file, as root may, replaces it.
+        let read_only = workspace.path().join("read-only");
+        fs::write(&read_only, b"before").unwrap();
+        fs::set_permissions(&read_only, fs::Permissions::from_mode(0o444)).unwrap();
+        let writable = fs::OpenOptions::new().write(true).open(&read_only).is_ok();
+        let replaced =
+            root.replace_file_keeping_mode("read-only", &mut Cursor::new(b"after".to_vec()));
+        if writable {
+            replaced.unwrap();
+        } else {
+            assert_eq!(
+                replaced.unwrap_err().kind(),
+                std::io::ErrorKind::PermissionDenied
+            );
+            assert_eq!(fs::read(&read_only).unwrap(), b"before");
+        }
+        assert_eq!(mode(&read_only), 0o444);
+        let mut names = fs::read_dir(outside.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(names, ["private", "target"]);
+        assert!(!fs::read_dir(workspace.path()).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".instafy-write-")));
+    }
+
+    /// A file of a group other than the one a new file gets (the folder's, or this process's)
+    /// keeps that group, and its owner, so its group's bits go on applying to that group: a
+    /// `0640` file of a team's group, rewritten, was left readable by that other group instead. A
+    /// process in one group only has no other group to give a file, and keeps it trivially.
+    #[cfg(unix)]
+    #[test]
+    fn replacing_keeps_a_files_owner_and_group() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let workspace = TempDir::new().unwrap();
+        let path = workspace.path().join("team-only.txt");
+        fs::write(&path, b"before").unwrap();
+        let given = fs::metadata(&path).unwrap().gid();
+        let other = rustix::process::getgroups()
+            .unwrap()
+            .into_iter()
+            .chain([rustix::process::getegid()])
+            .map(|gid| gid.as_raw())
+            .find(|gid| *gid != given);
+        if let Some(gid) = other {
+            std::os::unix::fs::chown(&path, None, Some(gid)).unwrap();
+        }
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        let before = fs::metadata(&path).unwrap();
+
+        WorkspaceDir::open(workspace.path())
+            .unwrap()
+            .replace_file_keeping_mode("team-only.txt", &mut Cursor::new(b"after".to_vec()))
+            .unwrap();
+
+        let after = fs::metadata(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"after");
+        assert_ne!(after.ino(), before.ino());
+        assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
+        assert_eq!(after.permissions().mode() & 0o777, 0o640);
+    }
+
+    /// Where the new file cannot have the old one's group, the group it gets instead (the
+    /// folder's, or this process's) gets no more than everyone else does, so nobody can read the
+    /// new file who could not read the old one.
+    #[cfg(unix)]
+    #[test]
+    fn a_group_that_cannot_be_kept_gets_no_more_than_everyone_else() {
+        use super::group_no_wider_than_others;
+        use rustix::fs::Mode;
+
+        for (kept, given) in [
+            (0o640, 0o600),
+            (0o660, 0o600),
+            (0o664, 0o644),
+            (0o775, 0o755),
+            (0o644, 0o644),
+            (0o604, 0o604),
+            (0o600, 0o600),
+        ] {
+            assert_eq!(
+                group_no_wider_than_others(Mode::from_raw_mode(kept)),
+                Mode::from_raw_mode(given),
+                "{kept:o}"
+            );
+        }
+    }
+
+    /// A folder this process may not write takes no new file, so no file in it can be replaced,
+    /// while a write in place of a file it may write worked: such a file is written in place,
+    /// still with no link followed. One that another hard link also names is refused, so nothing
+    /// changes under the other name.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_in_a_folder_that_takes_no_new_file_is_written_in_place() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let workspace = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        let locked = workspace.path().join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::write(locked.join("file.txt"), b"before").unwrap();
+        fs::set_permissions(locked.join("file.txt"), fs::Permissions::from_mode(0o640)).unwrap();
+        fs::write(locked.join("shared.txt"), b"before").unwrap();
+        fs::hard_link(locked.join("shared.txt"), outside.path().join("shared.txt")).unwrap();
+        let inode = fs::metadata(locked.join("file.txt")).unwrap().ino();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        // Root makes files in any folder, and so replaces these as anywhere else.
+        let takes_new_files = fs::File::create(locked.join("probe")).is_ok();
+
+        let root = WorkspaceDir::open(workspace.path()).unwrap();
+        let written =
+            root.replace_file_keeping_mode("locked/file.txt", &mut Cursor::new(b"after".to_vec()));
+        let shared = root
+            .replace_file_keeping_mode("locked/shared.txt", &mut Cursor::new(b"after".to_vec()));
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+        written.unwrap();
+        assert_eq!(fs::read(locked.join("file.txt")).unwrap(), b"after");
+        let found = fs::metadata(locked.join("file.txt")).unwrap();
+        assert_eq!(found.permissions().mode() & 0o777, 0o640);
+        assert_eq!(
+            fs::read(outside.path().join("shared.txt")).unwrap(),
+            b"before"
+        );
+        if takes_new_files {
+            shared.unwrap();
+        } else {
+            assert_eq!(found.ino(), inode);
+            assert_eq!(
+                shared.unwrap_err().kind(),
+                std::io::ErrorKind::PermissionDenied
+            );
+            assert_eq!(fs::read(locked.join("shared.txt")).unwrap(), b"before");
+        }
+        assert!(!fs::read_dir(&locked).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".instafy-write-")));
     }
 
     #[cfg(unix)]
