@@ -989,7 +989,7 @@ describe("StudioSidebar organization navigation", () => {
     expect(fixture.onToggleSidebar).toHaveBeenCalledOnce();
     await render({ collapsed: true });
     expect(container.querySelector('[data-testid="sidebar-context-navigation"]')).toBe(nav);
-    expect(nav?.classList.contains("w-[4rem]")).toBe(true);
+    expect(nav?.classList.contains("w-[var(--studio-collapsed-width)]")).toBe(true);
     expect(container.querySelector('[data-testid="sidebar-organization-rail"]')).not.toBeNull();
     expect(container.querySelectorAll('[data-testid="sidebar-drawer-toggle"]')).toHaveLength(1);
     expect(container.querySelector('[data-testid="sidebar-drawer-toggle"]')).toBe(toggle);

@@ -137,7 +137,7 @@ export function StudioOrganizationRail({
       aria-label="Home and teams"
       data-testid="sidebar-organization-rail"
       className={[
-        "relative flex h-full min-h-0 w-16 shrink-0 flex-col items-center pb-4 text-slate-600 dark:text-slate-300",
+        "relative flex h-full min-h-0 w-[var(--studio-organization-width)] shrink-0 flex-col items-center pb-4 text-slate-600 dark:text-slate-300",
         titleBarFree
           ? "[&>*:not([data-rail-surface])]:relative [&>*:not([data-rail-surface])]:z-[1]"
           : `border-r border-slate-200/70 bg-slate-50 pt-[var(--instafy-safe-area-inset-top)] ${DARK_RAIL_SURFACE_CLASS}`,

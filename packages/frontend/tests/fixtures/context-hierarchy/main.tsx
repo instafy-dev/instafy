@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { BrowserRouter } from "react-router-dom";
 import { StudioSidebar } from "../../../src/screens/studio/components/StudioSidebar";
+import { StudioEntryFrame } from "../../../src/components/StudioEntryFrame";
 import { WorkspaceControlsProvider } from "../../../src/screens/studio/workspaceControls";
 import type { StudioPanel } from "../../../src/screens/studio/types";
 import {
@@ -143,6 +144,7 @@ function Review() {
   const surfaceStyle = {
     "--studio-context-top": "0px",
   } as CSSProperties;
+  if (params.has("entry")) return <StudioEntryFrame />;
   if (mobileHistory)
     return (
       <main

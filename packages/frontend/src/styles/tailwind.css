@@ -151,6 +151,20 @@
   --instafy-safe-area-inset-left: var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
 }
 
+/* Reserve the same space before Studio loads and after its navigation mounts. */
+:root {
+  --studio-organization-width: 4rem;
+  --studio-collapsed-width: 4rem;
+  --studio-expanded-width: 15rem;
+  --studio-desktop-header-height: 52px;
+}
+@media (min-width: 1280px), (pointer: coarse) {
+  :root { --studio-expanded-width: 17rem; }
+}
+@media (pointer: coarse) {
+  :root { --studio-desktop-header-height: 64px; }
+}
+
 /* Brand tokens read by CSS rules and by script (getComputedStyle), so they
    live outside @theme where Tailwind could drop a variable no utility uses.
    See docs/Brand.md.

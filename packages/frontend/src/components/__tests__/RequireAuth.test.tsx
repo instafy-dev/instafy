@@ -128,7 +128,8 @@ describe("RequireAuth entry handoff", () => {
     await render("/studio" + search, true);
     const frame = container.querySelector('[data-testid="studio-entry-frame"]');
     expect(frame?.querySelector(".studio-entry-title")?.textContent).toBe(title);
-    expect(frame?.textContent).not.toContain("private-title");
+    // The destination is the only text until the delayed status appears.
+    expect(frame?.textContent).toBe(title);
     expect(Boolean(frame?.querySelector(".studio-chat-placeholder"))).toBe(title === "Chat");
     expect(frame?.querySelector("input,textarea,button,[contenteditable]")).toBeNull();
     await act(async () => vi.advanceTimersByTimeAsync(499));

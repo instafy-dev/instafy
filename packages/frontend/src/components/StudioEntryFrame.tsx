@@ -1,11 +1,10 @@
 import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from "react";
-import { ChatLines, Clock, GitBranch, Page } from "iconoir-react";
+import { ChatLines } from "iconoir-react";
 import { useLocation } from "react-router-dom";
-import { desktopTitleBarFree, DESKTOP_TITLE_BAR_HEIGHT_PX } from "../lib/desktopShell";
+import { desktopTitleBarFree } from "../lib/desktopShell";
 import { CHAT_COLUMN_CLASS_NAME } from "../screens/studio/components/ChatColumn";
 import { CHAT_INPUT_CONTROL_HEIGHT_CLASS } from "../screens/studio/components/chat-input/chatInputGrowth";
 import { readStoredSidebarCollapsed } from "../screens/studio/sidebarPreference";
-import { ChatsIcon } from "./AppIcons";
 import { OctoMark } from "./OctoMark";
 import { OpeningStatus, useOpeningStatusDue } from "./OpeningStatus";
 import "../screens/studio/components/ChatReadingLayout.css";
@@ -82,8 +81,6 @@ export function StudioEntryFrame({ findingSpaces = false }: { findingSpaces?: bo
   return setStage ? null : <EntrySurface stage={stage} />;
 }
 
-const navigation = [["Chats", ChatsIcon], ["Automations", Clock], ["Files", Page], ["Changes", GitBranch]] as const;
-
 function EntrySurface({ stage }: { stage: EntryStage }) {
   const { search } = useLocation();
   const title = destination(search);
@@ -93,18 +90,11 @@ function EntrySurface({ stage }: { stage: EntryStage }) {
   const showStatus = useOpeningStatusDue(true, STUDIO_OPENING_DELAY_MS) || stage === "finding";
   const titleBarFree = desktopTitleBarFree();
   return (
-    <div className="studio-entry" data-testid="studio-entry-frame" data-global={global} data-collapsed={collapsed}>
-      <div className="studio-entry-rail" aria-hidden="true" style={titleBarFree ? { marginTop: DESKTOP_TITLE_BAR_HEIGHT_PX } : undefined}>
+    <div className="studio-entry" data-testid="studio-entry-frame" data-titlebar-free={titleBarFree}
+      data-studio-entry={global ? "global" : collapsed ? "collapsed" : "expanded"}>
+      <div className="studio-entry-rail" aria-hidden="true">
         <OctoMark className="h-6 w-6 text-brand-ink dark:text-brand-paper" />
       </div>
-      {!global && <div className="studio-entry-nav" aria-hidden="true">
-        {navigation.map(([label, Icon]) => (
-          <div className="flex h-[52px] items-center gap-4 font-medium" key={label}>
-            <Icon className="h-6 w-6 shrink-0" />
-            {!collapsed && <span>{label}</span>}
-          </div>
-        ))}
-      </div>}
       <div className="flex min-w-0 flex-1 flex-col">
         <div className={titleBarFree ? "studio-entry-title instafy-titlebar-drag" : "studio-entry-title"}>
           <span>{title === "Chat" && <ChatLines className="h-4 w-4" aria-hidden="true" />}{title}</span>

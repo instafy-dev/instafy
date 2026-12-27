@@ -10,10 +10,21 @@
     <script>
       (function () {
         try {
-          if (window.location.pathname === "/studio") {
-            document.documentElement.setAttribute("data-studio-entry", "");
-          }
           var params = new URLSearchParams(window.location.search);
+          if (window.location.pathname === "/studio") {
+            // Match StudioEntryFrame before React mounts. Only read the layout preference.
+            var panel = params.get("panel");
+            var globalPage = panel === "home" || (panel === "settings" && params.get("settingsTab") === "profile");
+            var sidebar = globalPage ? "global" : "expanded";
+            try {
+              if (!globalPage && window.localStorage.getItem("instafy.sidebar.collapsed.v1") === "1") {
+                sidebar = "collapsed";
+              }
+            } catch (err) {
+              // Keep the first-visit layout when storage is unavailable.
+            }
+            document.documentElement.setAttribute("data-studio-entry", sidebar);
+          }
           var mode = (params.get("mode") || "").trim().toLowerCase();
           var isExtensionMode = mode.indexOf("extension") === 0;
           var resolvedTheme = null;

@@ -339,7 +339,7 @@ export function StudioSidebar({
     ? isLargeScreen
       ? externalHeader ? "w-[var(--studio-context-column-width,14rem)]" : pathHeader && touchLikeInput ? "w-60" : "w-56"
       : mobileExpandedWidthClass
-    : "w-[4rem]";
+    : "w-[var(--studio-collapsed-width)]";
   const getSidebarNavIconClass = useCallback(
     (active: boolean, accentClass = "text-primary-600 dark:text-primary-500") =>
       [
@@ -1352,7 +1352,7 @@ export function StudioSidebar({
         {desktopRail && !desktopChatActions ? <div
           className={`${externalHeader ? "h-12 min-h-12 border-b border-transparent" : "min-h-11"} shrink-0 ${pathHeader ? "gap-x-0 flex items-center border-b border-slate-200/70 dark:border-[color:var(--color-studio-dark-divider)]" : "gap-x-1 flex items-center"} ${showLabels ? pathHeader ? "pr-px" : "pr-[7px]" : ""}`}
           data-testid="sidebar-team-header">
-          <div className={`flex w-[calc(4rem-1px)] shrink-0 items-center justify-center ${pathHeader ? "h-11" : ""}`}>
+          <div className={`flex w-[calc(var(--studio-collapsed-width)-1px)] shrink-0 items-center justify-center ${pathHeader ? "h-11" : ""}`}>
             <IconButton variant="ghost" size="sm"
               aria-label={showLabels ? "Collapse sidebar" : "Expand sidebar"}
               title={showLabels ? "Collapse sidebar" : "Expand sidebar"}
