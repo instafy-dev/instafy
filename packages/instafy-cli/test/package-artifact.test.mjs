@@ -255,6 +255,10 @@ test("npm artifact installs and runs without workspace dependencies", () => {
     assert.match(installedHelp, /support/);
     assert.match(installedHelp, /recommendations/);
     assert.match(
+      run(process.execPath, [installedCli, "connections", "briefing", "--help"], installDirectory),
+      /--json/,
+    );
+    assert.match(
       run(process.execPath, [installedCli, "agents", "capacity", "--help"], installDirectory),
       /--json/,
     );

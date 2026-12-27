@@ -1,3 +1,4 @@
+import { ConversationMessageContext } from "../../../../workspace/ConversationMessageContext";
 import { ConversationPreviewContext } from "../../../../workspace/ConversationPreviewContext";
 import { ConversationFileContext } from "../../../../workspace/ConversationFileContext";
 // @vitest-environment jsdom
@@ -154,6 +155,25 @@ describe("ChatMessageContent", () => {
 
     expect(Array.from(container.querySelectorAll('[data-testid="chat-agent-mention"]')).map((node) => node.textContent))
       .toEqual(["@custom-agent", "@supplied-agent", "@octo"]);
+  });
+
+  it("keeps a connected citation scoped even when a local ID appears to match", async () => {
+    const open = vi.fn(() => false);
+    const target = "e9aac03b-ab7d-4596-89a6-aeac5744b723";
+    const chat = "f72f60cc-91c3-4629-9870-8d0b46618ff1";
+    resolveConversationByController.mockReturnValue({ localId: "wrong-chat" });
+    await act(async () => root.render(
+      <ConversationMessageContext.Provider value={open}>
+        <MessageContent projectId="current" content={`Waiting for [[conversation:${target}/${chat}|Launch review]].`} />
+      </ConversationMessageContext.Provider>,
+    ));
+    const chip = container.querySelector<HTMLButtonElement>('[data-testid="chat-message-inline-reference"]')!;
+    expect(chip.textContent).toBe("Launch review");
+    expect(chip.title).not.toContain(chat);
+    chip.click();
+    expect(open).toHaveBeenCalledWith({ projectId: "current", connectedProjectId: target, conversationControllerId: chat });
+    expect(openConversationTab).not.toHaveBeenCalled();
+    expect(showStatusMock).toHaveBeenCalledOnce();
   });
 
   it("renders inline conversation, thread, and message references and opens the containing conversation", async () => {

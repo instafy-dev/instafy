@@ -258,6 +258,13 @@ async function executeControllerApiRequest(
 
   if (!response.ok) {
     if (response.status === 401 || response.status === 403) {
+      // A scoped job cannot repair a lack of permission by signing in as someone else.
+      if (resolved.runtimeControllerUrl) {
+        throw new ControllerApiError(
+          response.status,
+          `Controller denied this runtime request (${response.status}). Stay within the active session’s permissions.`,
+        );
+      }
       throw formatAuthRejectedError({
         status: response.status,
         responseBody: responseText,

@@ -89,6 +89,9 @@ Use these mappings unless a project-specific skill overrides them.
   - Interpret “write access” as `builder`; project sharing only offers `viewer` and `builder`.
   - Do not run CLI sharing commands from a runtime job. Scoped runtime/tool tokens intentionally cannot manage sharing.
 
+- **“What changed across my spaces?” / “What needs my attention across projects?”**
+  - Use `instafy-conversation-history` and `instafy connections briefing --json` from the current space. Answer in this chat with source links. A question alone never starts a review or a schedule.
+
 - **Earlier chat / other conversation / previous discussion / “we talked about this before”**
   - Use `instafy-conversation-history`.
   - Prefer normal-language lookup over teaching special composer syntax.

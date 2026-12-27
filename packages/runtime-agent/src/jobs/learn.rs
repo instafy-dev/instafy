@@ -391,6 +391,8 @@ const LEGACY_SPACE_REVIEW_SHA256: &[&str] = &[
     "c3ffbff7d4ce7f67f43664f2c6cae359540ae5d80554163398dec0dacb00c4d5", // v2
     "415bba2222ae161bea6bca1fd7347220205a8f703e082b5bf018d243de6ac297", // v3
     "429d120eb04d8496a4a4f8895250feb31e2cde4176582eb0583b17614c1288ee", // v4
+    // Before scheduled reviews could consider connected chats.
+    "8062916ad3e050d080f44f1655af91129f13a5e827e811f7a6c0539fb13ee933", // v5
 ];
 const DIAGNOSTICS_OPENAI_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -4163,6 +4165,13 @@ mod tests {
         assert!(snapshot.text.contains(
             "instafy conversation show <conversation-id> --limit 20 --transcript --json"
         ));
+        assert!(
+            snapshot
+                .text
+                .contains("instafy connections briefing --json")
+        );
+        assert!(snapshot.text.contains("For connected evidence use"));
+        assert!(SPACE_REVIEW_TEMPLATE.len() <= super::super::PROJECT_MEMORY_MAX_FILE_BYTES);
         fs::write(&skill, "project-specific review guidance").expect("customized review skill");
         ensure_project_memory_scaffold(workspace.path());
         assert_eq!(

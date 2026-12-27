@@ -7,7 +7,8 @@ export interface ConversationMessageReference {
   messageId: string;
 }
 
-export type ConversationMessageOpener = (reference: ConversationMessageReference) => boolean;
+export type ConnectedChatReference = Omit<ConversationMessageReference, "messageId"> & { connectedProjectId: string };
+export type ConversationMessageOpener = (reference: ConversationMessageReference | ConnectedChatReference) => boolean;
 
 /** Message bodies use the chat's existing route owner without subscribing to its draft. */
 export const ConversationMessageContext = createContext<ConversationMessageOpener | null>(null);

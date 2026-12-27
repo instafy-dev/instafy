@@ -462,7 +462,8 @@ import { ConversationSurfaceLayout, ConversationSurfaceTabs, type ConversationSu
 import { ConversationWorkspaceViews } from "../../../workspace/ConversationWorkspaceViews";
 import { useConversationLayoutSync } from "../../../workspace/useConversationLayoutSync";
 import { ConversationFileContext } from "../../../workspace/ConversationFileContext";
-import { ConversationMessageContext, openConversationMessageReference, type ConversationMessageReference } from "../../../workspace/ConversationMessageContext";
+import { ConversationMessageContext, openConversationMessageReference, type ConversationMessageOpener } from "../../../workspace/ConversationMessageContext";
+import { useConnectedChatOpener } from "./useConnectedChatOpener";
 import { useConversationMessageMetadata } from "../../../conversations/ConversationMessageMetadata";
 import { ConversationPreviewContext, type ConversationPreviewOpener } from "../../../workspace/ConversationPreviewContext";
 import { browserViewTabDetails } from "../../../workspace/browserViewTab";
@@ -765,11 +766,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   }, [activeConversationId, conversations]);
   const goToStudio = useStudioNavigation();
   const { resolveConversationLocalId } = useConversationMessageMetadata();
-  const openReferencedMessage = useCallback((reference: ConversationMessageReference) =>
-    openConversationMessageReference(reference, {
+  const openConnectedChat = useConnectedChatOpener(activeProjectId, conversationsProjectKey, activeConversationId, location.key, goToStudio);
+  const openReferencedMessage = useCallback<ConversationMessageOpener>((reference) =>
+    "connectedProjectId" in reference ? openConnectedChat(reference) : openConversationMessageReference(reference, {
       activeProjectId, conversationsProjectKey, resolveConversationLocalId,
     }, goToStudio),
-  [activeProjectId, conversationsProjectKey, goToStudio, resolveConversationLocalId]);
+  [activeProjectId, conversationsProjectKey, goToStudio, openConnectedChat, resolveConversationLocalId]);
   const searchReturn = useStudioSearchReturn();
   const messageQueryClient = useQueryClient();
   const requestedMessageId = new URLSearchParams(location.search).get("messageId")?.trim() || null;

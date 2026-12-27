@@ -68,7 +68,7 @@ impl Plan {
         receipts: &RoutingEvidenceReceipts,
     ) -> String {
         let lookup = if self.missing.context_retrieval {
-            "- Obtain the missing prior-conversation/context evidence with a focused read-only Instafy CLI lookup. Use conversation search/show or agents context list as appropriate; do not substitute raw runtime/session logs.\n"
+            "- Obtain the missing prior-conversation/context evidence with a focused read-only Instafy CLI lookup. Use connections briefing across spaces, or conversation search/show or agents context list here; do not substitute raw runtime/session logs.\n"
         } else {
             ""
         };
