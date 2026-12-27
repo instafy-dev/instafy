@@ -658,6 +658,11 @@ real controller and tunnel broker (`pnpm test:cli:tunnel:e2e`). The CLI's browse
 the runner has one and skip otherwise. A new CLI test file is added to a step with its hash and a
 reviewed comment, and the three `build.yml` pins are taken again.
 
+The frontend's unit suite also builds every page under `packages/frontend/tests/fixtures` that has its
+own `vite.config.ts` (`tests/unit/fixturePages.test.ts`). It fails when a page's stand-in for an app
+module lacks a name that a component imports, because the browser would then show a blank page. It opens
+no page, so an error in a page that is running still shows only in a browser.
+
 Each tracked `scripts/**/*.test.mjs` file is named by a workflow, directly or by a folder glob, or is
 imported by a test file that is, or is on the short manual list in `scripts/check-script-tests-ci.test.mjs`
 with its one-line reason; that test fails when a file is in neither, or when a manual entry is gone or

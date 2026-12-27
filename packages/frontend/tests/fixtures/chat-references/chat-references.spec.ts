@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 const fixture = "/tests/fixtures/chat-references/index.html";
 const filePath = "src/workspace/navigation/components/ConversationHistoryPanel.tsx";
+const openedSource = "Opened message: 00000000-0000-4000-8000-000000000001 in review-chat";
 async function openPreview(page: Page) {
   const chip = page.getByTestId("chat-message-file-reference-inline");
   await chip.focus();
@@ -29,7 +30,7 @@ for (const width of [320, 390, 1280]) for (const theme of ["light", "dark"]) {
       expect(box!.width).toBeGreaterThanOrEqual(width < 768 ? 44 : 32);
       expect(box!.height).toBeGreaterThanOrEqual(width < 768 ? 44 : 32);
       await source.click();
-      await expect(page.getByTestId("review-event")).toHaveText("Opened message: source-message in review-chat");
+      await expect(page.getByTestId("review-event")).toHaveText(openedSource);
       await expect(page.locator("#draft")).toHaveValue("Please keep this draft while I check the source.");
     });
     test("keyboard preview fits and Escape returns to its trigger", async ({ page }) => {
@@ -132,7 +133,7 @@ test("preview stays bounded when rotating from portrait to landscape", async ({ 
 test("inline message reference retains the exact message destination", async ({ page }) => {
   await page.goto(`${fixture}?theme=dark`);
   await page.getByTestId("chat-message-inline-reference").click();
-  await expect(page.getByTestId("review-event")).toHaveText("Opened message: source-message in review-chat");
+  await expect(page.getByTestId("review-event")).toHaveText(openedSource);
 });
 
 test("a stale space refuses source navigation and keeps the draft", async ({ page }) => {

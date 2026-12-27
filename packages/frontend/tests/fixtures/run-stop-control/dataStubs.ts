@@ -55,6 +55,7 @@ export const RUN_STOP_FIXTURE_STUBS: Record<string, string> = {
     export const resolveBuiltInAssistantMentionToken = token => token.toLowerCase();
     export const normalizeAgentHandle = handle => handle?.replace(/^@/, "").toLowerCase() ?? null;
     export const resolveBuiltInAssistantHandle = handle => listBuiltInAssistantHandles().includes(normalizeAgentHandle(handle)) ? normalizeAgentHandle(handle) : null;
+    export const isReservedBuiltInAgentHandle = handle => resolveBuiltInAssistantHandle(handle) !== null;
     export const normalizeCustomAgentHandle = handle => resolveBuiltInAssistantHandle(handle) ? null : normalizeAgentHandle(handle);
     export const listBuiltInAssistantDefinitions = () => listBuiltInAssistantHandles().map(handle => ({
       handle, mentionToken: "@" + handle, displayName: getBuiltInAssistantDisplayName(handle),
