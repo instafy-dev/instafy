@@ -2,6 +2,8 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { registerFilePreparations } from "../../../../features/filePreparation";
+import { SPATIAL_SCAN_MODULE } from "../../../../features/spatial/spatialFeatureModule";
 import { ChatSpaceFileDialog } from "../ChatSpaceFileDialog";
 import type { FilesVersioning } from "../filesVersioning";
 
@@ -29,6 +31,8 @@ describe("adding a file to space history from chat", () => {
   });
   afterEach(async () => {
     await act(async () => root.unmount());
+    registerFilePreparations([]);
+    vi.unstubAllGlobals();
     container.remove();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
@@ -94,6 +98,93 @@ describe("adding a file to space history from chat", () => {
     expect(button("Save to space").disabled).toBe(true);
     expect(read).not.toHaveBeenCalled();
     expect(save).not.toHaveBeenCalled();
+  });
+
+  function enablePreparation() {
+    const workers: Worker[] = [];
+    vi.stubGlobal("Worker", class {
+      constructor() { workers.push(this as unknown as Worker); }
+      terminate = vi.fn();
+      postMessage = vi.fn();
+    });
+    registerFilePreparations(SPATIAL_SCAN_MODULE.filePreparations!);
+    return workers;
+  }
+
+  async function reply(worker: Worker, data: unknown) {
+    await act(async () => worker.onmessage?.call(worker, new MessageEvent("message", { data })));
+  }
+
+  it("prepares on demand and saves only the approved smaller copy", async () => {
+    const workers = enablePreparation();
+    await render();
+    const read = await choose("Room.SPLAT", 45 * 1024 * 1024);
+    expect(container.textContent).toContain("Some detail may be lost");
+    expect(workers).toHaveLength(0);
+    expect(button("Save to space")).toBeUndefined();
+    await click("Make smaller copy");
+    expect(workers[0].postMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: "Room.SPLAT" }));
+    await reply(workers[0], { progress: 25 });
+    expect(container.querySelector("[aria-valuenow]")?.getAttribute("aria-valuenow")).toBe("25");
+    expect(button("Change file").disabled).toBe(true);
+    const file = new File(["copy"], "Room.spz");
+    Object.defineProperty(file, "arrayBuffer", { value: vi.fn().mockResolvedValue(Uint8Array.of(7, 9).buffer) });
+    await reply(workers[0], { file });
+    expect(workers[0].terminate).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain("Room.SPLAT");
+    const path = container.querySelector('[role="status"] bdi')?.textContent;
+    expect(path).toMatch(/^uploads\/Room-[a-f0-9]{8}\.spz$/);
+    expect(save).not.toHaveBeenCalled();
+    expect(onUse).not.toHaveBeenCalled();
+    await click("Save to space");
+    expect(read).not.toHaveBeenCalled();
+    expect(save).toHaveBeenCalledExactlyOnceWith({
+      projectId: "space", originId: "pinned", files: [{ path, bytes: Uint8Array.of(7, 9), encoding: "binary" }],
+      expected: { [path!]: null },
+    });
+    expect(onUse).toHaveBeenCalledExactlyOnceWith(path);
+  });
+
+  it("never converts a hidden or oversized source and rejects unsupported output", async () => {
+    await render();
+    const size = 21 * 1024 * 1024;
+    await choose("sample.splat", size);
+    expect(button("Make smaller copy")).toBeUndefined();
+    const workers = enablePreparation();
+    for (const [name, bytes] of [[".hidden.splat", size], ["../room.splat", size], ["room.splat", 64 * 1024 * 1024 + 1]] as const) {
+      await choose(name, bytes);
+      expect(button("Make smaller copy")).toBeUndefined();
+      expect(button("Save to space").disabled).toBe(true);
+    }
+    await choose("sample.splat", size);
+    await click("Make smaller copy");
+    await reply(workers[0], { file: new File(["x"], "script.js") });
+    expect(container.textContent).toContain("can’t be saved");
+    expect(button("Save to space")).toBeUndefined();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("cancels the worker on request, access loss or unmount and discards late results", async () => {
+    const workers = enablePreparation();
+    await render();
+    await choose("sample.splat", 21 * 1024 * 1024);
+    await click("Make smaller copy");
+    await click("Cancel");
+    expect(onClose).not.toHaveBeenCalled();
+    await click("Make smaller copy");
+    await reply(workers[0], { file: new File(["old"], "old.spz") });
+    await render(null);
+    await reply(workers[1], { file: new File(["late"], "late.spz") });
+    await render();
+    await click("Make smaller copy");
+    await reply(workers[2], { error: "Choose a classic export." });
+    expect(container.textContent).toContain("Choose a classic export.");
+    await click("Make smaller copy");
+    await act(async () => root.render(null));
+    expect(workers).toHaveLength(4);
+    workers.forEach(worker => expect(worker.terminate).toHaveBeenCalledOnce());
+    expect(save).not.toHaveBeenCalled();
+    expect(onUse).not.toHaveBeenCalled();
   });
 
   it("does not retarget a file after space, origin, mode or access changes", async () => {

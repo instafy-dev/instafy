@@ -13,6 +13,18 @@ Everyone with access to the space can see that file and its history, even from a
 The picker saves a new path in `uploads/` and adds the path to the current draft. The
 message waits for Send. Clearing the draft leaves the saved file in the space.
 
+For a classic `.splat` scan over 20 MiB and up to 64 MiB, choose **Make smaller copy**.
+Studio reads the scan on this device and prepares an SPZ file. The original stays on the
+device. The copy keeps the coordinate frame and up to one million splats, favoring larger,
+more visible points. Compression and reduction can soften edges or lose small details.
+**Cancel** during preparation stops the worker. Afterward, review the new name and size.
+**Save to space** uploads only that copy. The draft stays editable until you send it.
+
+This option comes from the optional `SPATIAL_SCAN_MODULE` in the default frontend manifests.
+It requires a browser with worker and gzip compression support. For larger sources, a
+different scan format, or a build without this module, export a compatible scan under 20 MiB
+from your capture software first.
+
 Use **Upload image** to keep an image with its conversation. The private chat storage and
 delivery rules below apply to attachments. A saved space file uses the usual workspace
 permissions, revision history and machine sync.

@@ -240,6 +240,17 @@ describe("ConnectSheet", () => {
     });
   }
 
+  it("keeps a trailing upload visible outside the scrollable question and preserves the exact draft", async () => {
+    const spatial = CONNECTORS.find((c): c is SkillConnector => c.kind === "skill" && c.id === "instafy-spatial")!;
+    const path = "`uploads/Apartment-abc98765.spz`";
+    const text = "Show a table in my room. ".repeat(30) + "\n" + path;
+    await render({ initial: spatial, spies: spies(), offer: { text, onSendOnly: vi.fn() } });
+    const draft = query<HTMLElement>('[data-testid="connect-draft"]')!;
+    expect(draft.textContent).toBe(text);
+    expect(draft.querySelector(".overflow-y-auto")?.textContent).not.toContain(path);
+    expect(draft.querySelector("code")?.textContent?.trim()).toBe(path);
+  });
+
   it("shows a proposed draft and distinguishes consent from sending only the message", async () => {
     const s = spies();
     const spatial = CONNECTORS.find((c): c is SkillConnector => c.kind === "skill" && c.id === "instafy-spatial")!;

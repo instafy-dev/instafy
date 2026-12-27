@@ -413,14 +413,18 @@ function ConfirmStage({
       rootRef.current?.focus();
     }
   }, [showBack]);
+  // Keep the final upload added by the file picker visible beside a long,
+  // scrollable question. This is presentation only, preserving every character.
+  const upload = offer?.text.match(/(?:^|\n)`uploads\/[\p{L}\p{N}_-]{1,64}\.[a-z0-9]{1,8}`$/u);
   return (
     <div ref={rootRef} tabIndex={-1} className={STAGE_ROOT_CLASS} data-testid="connect-confirm-stage">
       {offer && (
         <blockquote
-          className="max-h-24 overflow-y-auto whitespace-pre-wrap break-words rounded-xl bg-slate-950/[0.04] px-3 py-2 text-sm dark:bg-white/[0.06]"
+          className="break-words rounded-xl bg-slate-950/[0.04] px-3 py-2 text-sm dark:bg-white/[0.06]"
           data-testid="connect-draft"
         >
-          {offer.text}
+          <span className="block max-h-24 overflow-y-auto whitespace-pre-wrap">{offer.text.slice(0, upload?.index)}</span>
+          {upload && <code className="block break-all text-xs">{upload[0]}</code>}
         </blockquote>
       )}
       {setupBlocker ? (
