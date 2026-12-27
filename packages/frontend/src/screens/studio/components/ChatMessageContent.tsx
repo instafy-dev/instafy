@@ -1,3 +1,4 @@
+import { openInCodePanel } from "./openInCodePanel";
 import { modelFormat } from "../../../ar/modelFile";
 import { ChatModelReference } from "./ChatModelReference";
 import { ARTIFACT_ICON, ChatArtifactCard, ChatArtifactChevron, fileReferenceClass } from "./ChatArtifactCard";
@@ -1507,13 +1508,7 @@ const MessageContentBody = memo(function MessageContentBody({
         openConversationFile(detail);
         return;
       }
-      const runtimeWindow = window as typeof window & {
-        __INSTAFY_PENDING_OPEN_WORKSPACE_FILE__?: typeof detail | null;
-      };
-      runtimeWindow.__INSTAFY_PENDING_OPEN_WORKSPACE_FILE__ = detail;
-      requestUrlPush();
-      openPanelTab("code");
-      window.dispatchEvent(new CustomEvent("instafy:open-workspace-file", { detail }));
+      openInCodePanel(detail, openPanelTab, requestUrlPush);
     },
     [openConversationFile, openPanelTab, projectId, requestUrlPush],
   );

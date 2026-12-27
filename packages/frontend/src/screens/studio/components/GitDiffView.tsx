@@ -1,3 +1,4 @@
+import { openInCodePanel } from "./openInCodePanel";
 import { useCallback } from "react";
 import { useProject } from "../../../projects/useProject";
 import { useRuntime } from "../../../runtime/useRuntime";
@@ -28,15 +29,7 @@ export function GitDiffView({
         return;
       }
 
-      const detail: { path: string; projectId?: string | null } = { path: normalizedPath };
-      detail.projectId = activeProjectId;
-      const runtimeWindow = window as typeof window & {
-        __INSTAFY_PENDING_OPEN_WORKSPACE_FILE__?: typeof detail | null;
-      };
-      runtimeWindow.__INSTAFY_PENDING_OPEN_WORKSPACE_FILE__ = detail;
-      requestUrlPush();
-      openPanelTab("code");
-      window.dispatchEvent(new CustomEvent("instafy:open-workspace-file", { detail }));
+      openInCodePanel({ path: normalizedPath, projectId: activeProjectId }, openPanelTab, requestUrlPush);
     },
     [activeProjectId, openPanelTab, requestUrlPush, showStatus],
   );

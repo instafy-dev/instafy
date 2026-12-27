@@ -19,7 +19,9 @@ const mocks = vi.hoisted(() => ({
   list: vi.fn(),
   write: vi.fn(),
   delete: vi.fn(),
+  activeConversationId: null as string | null,
   openPanelTab: vi.fn(),
+  openFileTab: vi.fn(),
   requestConnectTools: vi.fn(),
   discover: vi.fn(),
   openImport: vi.fn(),
@@ -69,7 +71,7 @@ vi.mock("../../../../projects/useProject", () => ({ useProject: () => ({ activeP
 vi.mock("../../../../status/useStatus", () => ({ useStatus: () => ({ showStatus: vi.fn() }) }));
 vi.mock("../../../../conversations/useConversation", () => ({
   useConversation: () => ({
-    activeConversationId: null,
+    activeConversationId: mocks.activeConversationId,
     assistantEnabled: false,
     onInputChange: vi.fn(),
     onSubmit: vi.fn(),
@@ -77,7 +79,7 @@ vi.mock("../../../../conversations/useConversation", () => ({
   }),
 }));
 vi.mock("../../../../workspace/WorkspaceTabsProvider", () => ({
-  useWorkspaceTabs: () => ({ openPanelTab: mocks.openPanelTab, requestUrlPush: vi.fn() }),
+  useWorkspaceTabs: () => ({ conversationWorkspace: true, openFileTab: mocks.openFileTab, openPanelTab: mocks.openPanelTab, requestUrlPush: vi.fn() }),
 }));
 vi.mock("../connectToolRequest", () => ({ requestConnectTools: mocks.requestConnectTools }));
 vi.mock("../SettingsShell", () => ({ SettingsShell: ({ children, actions }: { children: ReactNode; actions: ReactNode }) => <div>{actions}{children}</div> }));
@@ -122,6 +124,7 @@ describe("SkillsPanel reads", () => {
     mocks.versioning.originId = null;
     mocks.versioningInputs.length = 0;
     mocks.projectId = "space-a";
+    mocks.activeConversationId = null;
     mocks.availability.issue = null;
     mocks.availability.recoveryVersion = 0;
     mocks.runtime.desktopOrigin = null;
@@ -429,6 +432,7 @@ describe("SkillsPanel reads", () => {
   });
 
   it("offers both guides for review without a toggle or uninstall when they coexist", async () => {
+    mocks.activeConversationId = "chat-a";
     const path = ".agents/skills/writer";
     mocks.list.mockResolvedValueOnce([{ name: "writer", path, kind: "directory" }])
       .mockResolvedValueOnce(["SKILL.md", "SKILL.disabled.md"].map((name) => ({ name, path: `${path}/${name}`, kind: "file" })));
@@ -439,6 +443,12 @@ describe("SkillsPanel reads", () => {
     expect(row.querySelector('[role="switch"], [data-testid="skills-actions-writer"], [data-testid="skills-uninstall-writer"]')).toBeNull();
     expect(Array.from(row.querySelectorAll("button"), button => button.textContent)).toEqual(["SKILL.md", "SKILL.disabled.md"]);
     expect(mocks.read).not.toHaveBeenCalled();
+    await act(async () => row.querySelectorAll("button")[1]!.click());
+    const file = path + "/SKILL.disabled.md";
+    expect(mocks.openFileTab).toHaveBeenCalledWith(
+      { id: file, path: file, label: "SKILL.disabled.md" }, { markdownView: "preview" },
+    );
+    expect(mocks.openPanelTab).not.toHaveBeenCalled();
   });
 
   it("keeps a disabled guide editable even when it still carries an intact runtime marker", async () => {

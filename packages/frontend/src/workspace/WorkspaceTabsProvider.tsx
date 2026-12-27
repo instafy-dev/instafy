@@ -1,5 +1,5 @@
 import type { StudioNavigationOptions } from "../navigation/studioNavigation";
-import { conversationSurfaceScope, openConversationFile, useConversationSurfacesOwner } from "./conversationSurfaces";
+import { type ConversationFileView, conversationSurfaceScope, openConversationFile, useConversationSurfacesOwner } from "./conversationSurfaces";
 import { readWorkspacePanelDestination, type WorkspacePanelDestination } from "./workspacePanelDestination";
 import { useStudioDraftSnapshot } from "./StudioDrafts";
 import { useStudioGuardedNavigation } from "../navigation/StudioDraftNavigationGuard";
@@ -106,7 +106,7 @@ interface WorkspaceTabsContextValue {
     panel: StudioPanel,
     meta: { title?: string; icon?: ReactNode }
   ) => void;
-  openFileTab: (file: Pick<CodeFile, "id" | "path" | "label">, options?: { preview?: boolean }) => void;
+  openFileTab: (file: Pick<CodeFile, "id" | "path" | "label">, options?: { preview?: boolean; markdownView?: ConversationFileView["markdownView"] }) => void;
   openGitDiffTab: (options: {
     path: string;
     title?: string;
@@ -405,7 +405,7 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
 
   const currentFileDestination = useRef({ userId: conversationWorkspaceUserId, projectId: workspaceProjectId, conversationId: activeConversationId });
   currentFileDestination.current = { userId: conversationWorkspaceUserId, projectId: workspaceProjectId, conversationId: activeConversationId };
-  const openWorkspaceFile = useCallback((file: Pick<CodeFile, "id" | "path" | "label">, options?: { preview?: boolean }) => {
+  const openWorkspaceFile = useCallback<WorkspaceTabsContextValue["openFileTab"]>((file, options) => {
     if (!conversationWorkspace) { openFileTab(file, options); return; }
     // Never attach a late result to the next space while its history is hydrating.
     const current = currentFileDestination.current;
@@ -414,7 +414,9 @@ export function WorkspaceTabsProvider({ children, locationSearch, onRestorePanel
     const conversation = conversations.find(item => item.localId === activeConversationId && item.lifecycleStatus !== "deleted");
     const scope = conversationSurfaceScope(conversationWorkspaceUserId, workspaceProjectId, conversation?.localId ?? null);
     if (!scope || !conversation) { openFileTab(file, options); return; }
-    conversationSurfaces.update(scope, state => openConversationFile(state, { id: `file:${file.path}`, path: file.path }));
+    conversationSurfaces.update(scope, state => openConversationFile(state, {
+      id: `file:${file.path}`, path: file.path, markdownView: options?.markdownView,
+    }));
     openConversationTab(conversation.localId);
   }, [conversationWorkspace, conversationWorkspaceUserId, workspaceProjectId, conversationsProjectKey,
     conversations, activeConversationId, conversationSurfaces, openFileTab, openConversationTab]);
