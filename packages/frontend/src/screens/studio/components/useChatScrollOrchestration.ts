@@ -153,8 +153,6 @@ type UseChatAutoScrollSyncOptions = {
   displayedMessages: ChatMessage[];
   isAssistantTyping: boolean;
   lastScrollHeightRef: MutableRefObject<number>;
-  notificationsNudgeAnchorTimestamp: number | null;
-  notificationsNudgeOpen: boolean;
   peerTypingLabel: string | null;
   scrollContainerRef: MutableRefObject<HTMLDivElement | null>;
   scrollToBottom: (options?: ScrollToBottomOptions) => void;
@@ -1117,8 +1115,6 @@ export function useChatAutoScrollSync({
   displayedMessages,
   isAssistantTyping,
   lastScrollHeightRef,
-  notificationsNudgeAnchorTimestamp,
-  notificationsNudgeOpen,
   peerTypingLabel,
   scrollContainerRef,
   scrollToBottom,
@@ -1155,8 +1151,6 @@ export function useChatAutoScrollSync({
     followLatest,
     isAssistantTyping,
     lastScrollHeightRef,
-    notificationsNudgeAnchorTimestamp,
-    notificationsNudgeOpen,
     peerTypingLabel,
     scrollContainerRef,
     scrollToBottom,

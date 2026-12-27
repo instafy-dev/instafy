@@ -204,8 +204,6 @@ function AnchorHarness({
     composerOverlayHeight: 0,
     credentialGateStateForBubble: null,
     isAssistantTyping: live,
-    notificationsNudgeAnchorTimestamp: null,
-    notificationsNudgeOpen: false,
     peerTypingLabel: null,
   });
   return (
@@ -1880,8 +1878,6 @@ describe("useChatAutoScrollSync", () => {
       displayedMessages: messages,
       isAssistantTyping: false,
       lastScrollHeightRef,
-      notificationsNudgeAnchorTimestamp: null,
-      notificationsNudgeOpen: false,
       peerTypingLabel: null,
       scrollContainerRef,
       scrollToBottom,

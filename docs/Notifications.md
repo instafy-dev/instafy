@@ -279,6 +279,12 @@ Failed push cleanup stays visible with a retry action. Blocked permission shows 
 off, disabled switch with instructions and a read-only permission recheck. Android
 push remains unavailable; its in-app category preferences are still editable.
 
+Eligible browsers can offer notifications after a new AI reply. On iOS the
+offer follows the third new answer. History, progress and computer handoffs
+do not count. The offer appears above the chat without moving the conversation.
+Only **Enable** starts the permission request. Dismissing it leaves the device
+switch available in Settings.
+
 ## Home and navigation
 
 Home is the single catch-up surface on browser, mobile and Desktop. Unread updates
