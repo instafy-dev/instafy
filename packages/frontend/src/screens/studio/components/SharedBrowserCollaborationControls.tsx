@@ -6,6 +6,7 @@ import { AiTag } from "../../../components/AiTag";
 import { Button } from "../../../components/Button";
 import { Text } from "../../../components/Text";
 import { DARK_DIVIDER_BORDER_CLASS } from "../../../theme/darkSurfaces";
+import { resolveHumanAvatarInitials } from "../../../utils/humanAvatar";
 import { BrowserStateBadge } from "./BrowserStateBadge";
 import type { SharedBrowserControlOwner } from "./sharedBrowserControlOwner";
 import {
@@ -14,14 +15,6 @@ import {
   type SharedBrowserCollaborationClientState,
   type SharedBrowserCollaborationParticipant,
 } from "./sharedBrowserCollaboration";
-
-function participantInitials(displayName: string): string {
-  const parts = displayName.trim().split(/\s+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0]?.[0] ?? ""}${parts[1]?.[0] ?? ""}`.toUpperCase();
-  }
-  return (parts[0] ?? "?").slice(0, 2).toUpperCase();
-}
 
 function participantById(
   participants: SharedBrowserCollaborationParticipant[],
@@ -193,6 +186,7 @@ export function SharedBrowserCollaborationControls({
       title={participantNames}
     >
       {visibleParticipants.map((participant) => {
+        const initials = isSelf(participant) ? null : resolveHumanAvatarInitials(participant.displayName);
         const ownsControl =
           serverOwner?.kind === "human" && serverOwner.participantId === participant.id;
         return (
@@ -204,9 +198,7 @@ export function SharedBrowserCollaborationControls({
             key={participant.id}
             style={{ backgroundColor: participant.color }}
           >
-            {isSelf(participant)
-              ? <User className={compact ? "h-3 w-3" : "h-3.5 w-3.5"} />
-              : participantInitials(participant.displayName)}
+            {initials ?? <User className={compact ? "h-3 w-3" : "h-3.5 w-3.5"} />}
           </span>
         );
       })}

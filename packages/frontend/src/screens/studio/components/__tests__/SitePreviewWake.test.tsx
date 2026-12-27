@@ -8,9 +8,11 @@ import { ControllerApiError } from "../../../../services/runtimeController/core"
 import type { ControllerSitePreview } from "../../../../services/runtimeController/previews";
 import { ConversationPreviewContext, type ConversationPreviewOpener } from "../../../../workspace/ConversationPreviewContext";
 import { SITE_PREVIEW_PAGE_WAIT_MS, SitePreviewCard, shareSitePreviewPageShown } from "../SitePreviewCard";
+import { sitePreviewKey } from "../useSitePreviewWake";
 import { SitePreviewPane } from "../SitePreviewPane";
 
 const PREVIEW_ID = "11111111-1111-4111-8111-111111111111";
+const PREVIEW_KEY = sitePreviewKey("project-1", PREVIEW_ID);
 const VIEWER = "https://p-aaaaaaaaaaaaaaaaaaaaaaaaaa--11111111111141118111111111111111.preview.localhost/";
 const mocks = vi.hoisted(() => ({
   getSitePreview: vi.fn(),
@@ -112,7 +114,7 @@ describe("the card wakes a stopped site on Open", () => {
     expect(text("[data-testid=preview-ready-status]")).toBe("Starting…");
     await advance(10_000);
     expect(text("[data-testid=preview-ready-status]")).toBe("Starting…");
-    await act(async () => shareSitePreviewPageShown(PREVIEW_ID));
+    await act(async () => shareSitePreviewPageShown(PREVIEW_KEY));
     // Live is the normal state: nothing is said.
     expect(container.querySelector<HTMLElement>("[data-testid=preview-ready-status]")!.dataset.state).toBe("live");
     expect(text("[data-testid=preview-ready-status]")).toBe("");
@@ -289,7 +291,7 @@ describe("the card wakes a stopped site on Open", () => {
     expect(opener.openPreview).toHaveBeenCalledExactlyOnceWith({ previewId: PREVIEW_ID, title: "Site preview" });
     // Starting until the pane it opened shows the page.
     expect(text("[data-testid=preview-ready-status]")).toBe("Starting…");
-    await act(async () => shareSitePreviewPageShown(PREVIEW_ID));
+    await act(async () => shareSitePreviewPageShown(PREVIEW_KEY));
     expect(text("[data-testid=preview-ready-status]")).toBe("");
   });
 });
@@ -431,6 +433,10 @@ describe("a card beside its open pane", () => {
     // The pane's four checks a minute, and nothing more from the card.
     expect(mocks.getSitePreview).toHaveBeenCalledTimes(4);
     expect(text("[data-testid=preview-ready-status]")).toBe("Stopped · opening restarts it");
+    mocks.getSitePreview.mockRejectedValueOnce(apiError(403));
+    await advance(15_000);
+    expect(container.querySelector<HTMLElement>("[data-testid=site-preview-pane]")!.dataset.state).toBe("no_access");
+    expect(text("[data-testid=preview-ready-status]")).toBe("Stopped · ask Octo to start it again");
   });
 
   it("has the pane check the site when a turn ends, so the pane and the card say Stopped at once", async () => {
