@@ -246,6 +246,7 @@ export function StudioRecentSpaces({
         <StudioDialogPopover
           placement={!pathPresentation ? "right top" : compactPath ? "top" : "bottom start"}
           layout="menu"
+          joinTrigger
           className="w-72 max-h-[min(32rem,calc(100dvh-2rem))]"
           data-testid="sidebar-recent-spaces-popover"
         >

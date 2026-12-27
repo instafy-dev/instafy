@@ -11,13 +11,13 @@
 }
 
 /* Keep the 48px tap target independent of the compact visible breadcrumb. */
-.studio-mobile-context-header .studio-breadcrumb-trigger {
+.studio-mobile-context-header .studio-breadcrumb-trigger:not([data-studio-popover-anchor]) {
   position: relative;
   isolation: isolate;
   background: transparent !important;
 }
 
-.studio-mobile-context-header .studio-breadcrumb-trigger::before {
+.studio-mobile-context-header .studio-breadcrumb-trigger:not([data-studio-popover-anchor])::before {
   content: "";
   position: absolute;
   inset-inline: 0;
@@ -52,7 +52,7 @@
   background: var(--color-studio-dark-active);
 }
 
-.studio-mobile-context-header .studio-breadcrumb-trigger:focus-visible {
+.studio-mobile-context-header .studio-breadcrumb-trigger:not([data-studio-popover-anchor]):focus-visible {
   box-shadow: none;
 }
 

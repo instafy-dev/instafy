@@ -1,0 +1,68 @@
+[data-studio-popover-join] { display: none; }
+
+/* Preserve the native focus outline and the ordinary separated panel in
+   forced colors, where the silhouette alone can't convey the open state. */
+@media (forced-colors: none) {
+  [data-studio-popover-anchor],
+  [data-studio-popover-joined] {
+    --join-fill: white;
+    --join-edge: var(--color-slate-200);
+    --join-shadow: rgb(40 30 20 / 0.11);
+  }
+  .dark [data-studio-popover-anchor],
+  .dark [data-studio-popover-joined] {
+    --join-fill: var(--color-studio-dark-floating);
+    --join-edge: var(--color-studio-dark-floating-border);
+    --join-shadow: rgb(0 0 0 / 0.36);
+  }
+
+  [data-studio-popover-joined] {
+    overflow: visible;
+    background: transparent;
+    box-shadow: none;
+  }
+  [data-studio-popover-joined] > [data-studio-popover-surface] { display: none; }
+  [data-studio-popover-joined] > [data-studio-popover-join] {
+    display: block;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    overflow: visible;
+    fill: var(--join-fill);
+    stroke: var(--join-edge);
+    stroke-linejoin: round;
+    filter: drop-shadow(0 5px 10px var(--join-shadow));
+  }
+
+  /* The button stays in its own stacking context, underneath the portal. */
+  button[data-studio-popover-anchor] {
+    background: var(--join-fill) !important;
+    border-color: transparent;
+    box-shadow: 0 0 0 1px var(--join-edge), 0 4px 14px var(--join-shadow);
+    transition: none;
+  }
+  button[data-studio-popover-anchor]:focus-visible {
+    outline: 2px solid var(--color-primary-500);
+    outline-offset: -3px;
+  }
+  [data-studio-popover-anchor="top"] { border-radius: 0 0 11px 11px; }
+  [data-studio-popover-anchor="bottom"] { border-radius: 11px 11px 0 0; }
+  [data-studio-popover-anchor="left"] { border-radius: 0 11px 11px 0; }
+  [data-studio-popover-anchor="right"] { border-radius: 11px 0 0 11px; }
+
+  [data-studio-popover-joined][data-studio-popover-layout="form"]::after {
+    content: "";
+    position: absolute;
+    inset-inline: 12px;
+    top: 0;
+    height: 1px;
+    background: var(--join-edge);
+    pointer-events: none;
+  }
+  [data-studio-popover-joined="top"][data-studio-popover-layout="form"]::after {
+    top: auto;
+    bottom: 0;
+  }
+}
