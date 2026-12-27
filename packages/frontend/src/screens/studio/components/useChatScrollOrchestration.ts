@@ -121,6 +121,7 @@ function findTurnRow(node: HTMLDivElement, messageId: string): HTMLElement | nul
 
 type ScrollToBottomOptions = {
   behavior?: "auto" | "smooth";
+  follow?: boolean;
 };
 
 type UseChatScrollControllerOptions = {
@@ -497,10 +498,15 @@ export function useChatScrollController({
     if (autoScrollPendingRef.current) {
       return;
     }
+    // Even a pin just before a swipe starts can echo mid-drag on WebKit,
+    // briefly hiding the live jump button. Explicit jumps still take effect.
+    if (options?.follow && touchScrollIdleRef.current) return;
+
     cancelScrollAnimation();
 
     const targetTop = Math.max(0, node.scrollHeight - node.clientHeight);
     const currentTop = node.scrollTop;
+
     // WebKit can report an earlier pin after the next one. Remember that
     // bottom for the scroll handler even if removing a draft briefly clamped
     // the transcript to a smaller offset before the saved reply arrived.
@@ -798,6 +804,11 @@ export function useChatScrollController({
       finish();
       finish = undefined;
       touchScrollIdleRef.current = null;
+      // A stationary tap can outlast the final token.
+      if (!events.signal.aborted && shouldAutoScrollRef.current &&
+          hasNotScrolledUpFromPin(node, pinnedScrollTopRef.current) && node.scrollTop + node.clientHeight < node.scrollHeight) {
+        scrollToBottom();
+      }
     };
     const start = () => {
       touching = true;
@@ -835,7 +846,7 @@ export function useChatScrollController({
       touching = false;
       settle();
     };
-  }, [saveCurrentConversationScrollSnapshot, scrollContentNode, scrollSnapshotKey]);
+  }, [saveCurrentConversationScrollSnapshot, scrollContentNode, scrollSnapshotKey, scrollToBottom]);
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -909,7 +920,7 @@ export function useChatScrollController({
         lastScrollHeightRef.current = node.scrollHeight;
         return;
       }
-      scrollToBottom();
+      scrollToBottom({ follow: true });
     };
 
     const scheduleSync = () => {
@@ -1144,7 +1155,7 @@ export function useChatAutoScrollSync({
     if (!shouldAutoScrollRef.current) {
       return;
     }
-    scrollToBottom({ behavior: "auto" });
+    scrollToBottom({ follow: true });
   }, [
     aiOnboardingOpen,
     autoScrollSuspendedRef,

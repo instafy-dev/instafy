@@ -2564,6 +2564,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     chatVisible && !messageTargetActive && !filterId && !jobThread ? scrollSnapshotKey : null,
     replyDrafts.messages, messages, scrollContainerRef, shouldAutoScrollRef,
   );
+  const hasReplyDraft = replyDrafts.messages.length > 0;
   const { hasNewMessages, replyInProgress, jumpToLatest: jumpToNewMessages } = useChatNewMessages({
     visitKey: chatScrollSnapshotKey(chatScrollHistoryVisit),
     routeKey: location.key,
@@ -2574,7 +2575,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     hasResolvedHistory: hasResolvedRecentHistory,
     arrivalMessages: latestArrivalMessages,
     arrivalHistoryRef,
-    hasReplyDraft: replyDrafts.messages.length > 0,
+    hasReplyDraft,
     composerOverlayRef,
     messageTargetActive: messageTargetActive || Boolean(filterId),
     scrollContainerRef,
@@ -7912,7 +7913,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         aboveComposer={chatVisible && (hasNewMessages || replyInProgress || (aboveLatest && !filterId && !jobThread && hasResolvedRecentHistory) || (messageTargetActive && chatScrollHistoryVisit)) ? collapseDraft => (
           <ChatNewMessagesButton
             hasNewMessages={hasNewMessages}
-            replyInProgress={replyInProgress}
+            // The scroll position can expose the button a frame before the arrival observer.
+            replyInProgress={hasReplyDraft && !messageTargetActive}
             readingRegionRef={scrollContainerRef}
             onPress={() => {
               collapseDraft();
