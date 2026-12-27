@@ -31,6 +31,7 @@ const messages = Array.from({ length: 40 }, (_, i) => ({
 function ReturningChat({ controller }: { controller: ChatRunStopController }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const composerOverlayRef = useRef<HTMLDivElement>(null);
+  const [scrollbarInset, setScrollbarInset] = useState(0);
   const draft = useState(query.get("draft") ?? "");
   const history = { activeConversationId: pendingTab.conversationId, hasMoreHistory: false, isHistoryLoading: false };
   const scroll = useChatScrollController({ ...history, messages, pendingTab, historyVisit: null, loadOlderMessages: () => {} });
@@ -42,13 +43,13 @@ function ReturningChat({ controller }: { controller: ChatRunStopController }) {
     voiceHoldActive: false, voiceInputListening: false,
   });
   return <div ref={rootRef} className="relative flex h-dvh flex-col overflow-hidden">
-    <ChatTranscriptViewport ariaLabel="Saved chat" scrollContainerRef={scroll.scrollContainerRef}
+    <ChatTranscriptViewport ariaLabel="Saved chat" scrollContainerRef={scroll.scrollContainerRef} onScrollbarWidthChange={setScrollbarInset}
       scrollPaddingBottom={layout.chatScrollPaddingBottom} onScroll={layout.handleScroll}>
       <div ref={scroll.handleScrollContentRef}>
         {messages.map(message => <div key={message.id} className="h-12" data-chat-scroll-message-id={message.id}>{message.content}</div>)}
       </div>
     </ChatTranscriptViewport>
-    <Composer controller={controller} draftState={draft} readOnly={false} recording={false}
+    <Composer controller={controller} scrollbarInset={scrollbarInset} draftState={draft} readOnly={false} recording={false}
       overlayProps={{ composerOverlayRef, onCompactLayoutChange: layout.syncComposerOverlap }} />
   </div>;
 }

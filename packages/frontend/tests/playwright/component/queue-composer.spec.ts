@@ -43,6 +43,20 @@ async function openFixture(page: Page, options: { width: number; theme?: string;
 }
 
 for (const reopen of ["studio", "workspace"] as const) {
+  test(`the ${reopen} placeholder matches both desktop composer edges`, async ({ page }) => {
+    const { errors } = await openFixture(page, { width: 1240, reopen });
+    const pane = await page.locator(".studio-entry-body, [data-testid=workspace-tabs-hydrating]").boundingBox();
+    const pill = await page.locator(".studio-chat-placeholder > :last-child").boundingBox();
+    await openSavedChat(page).click();
+    // ReturningChat renders only the chat pane, without Studio’s navigation.
+    await page.setViewportSize({ width: pane!.width, height: 900 });
+    await expect.poll(async () => {
+      const field = await page.getByTestId("chat-composer-surface").boundingBox();
+      return [field!.x, field!.width];
+    }).toEqual([pill!.x - pane!.x, pill!.width]);
+    expect(errors).toEqual([]);
+  });
+
   test(`the ${reopen} placeholder reserves the empty composer above the iPhone safe area`, async ({ page }) => {
     const { errors } = await openFixture(page, { width: 402, reopen });
     await page.evaluate(() => document.documentElement.style.setProperty("--instafy-safe-area-inset-bottom", "34px"));
