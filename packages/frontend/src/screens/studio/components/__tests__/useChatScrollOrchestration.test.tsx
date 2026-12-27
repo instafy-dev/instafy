@@ -128,7 +128,7 @@ function ScrollHarness({
   );
 }
 
-type AnchorRow = { id: string; top: number; height: number; replyInset?: number;
+type AnchorRow = { id: string; top: number; height: number; replyInset?: number; text?: string[];
   /** The messages a turn's row shows, which have no row of their own. */ shows?: string };
 
 function AnchorHarness({
@@ -228,7 +228,7 @@ function AnchorHarness({
                 body.getBoundingClientRect = () => ({
                   top: row.top + (row.replyInset ?? 0) - (controller.scrollContainerRef.current?.scrollTop ?? 0),
                 } as DOMRect);
-              }} />}
+              }}>{row.text?.map((part, i) => <span key={i}>{part}</span>)}</div>}
             </div>
           </div>
         ))}
@@ -1347,6 +1347,29 @@ describe("useChatScrollController", () => {
       expect(node.scrollTop).toBeLessThan(700);
       expect(node.scrollTop + node.clientHeight).toBeGreaterThan(700);
     } else expect(node.scrollTop).toBe(1400);
+  });
+
+  it.each([250, 850])("resumes at the last streamed text after it rewraps to %i px", async end => {
+    const id = "rewrap-" + end;
+    await act(async () => root.render(<AnchorHarness conversationId={id} live scrollHeight={900}
+      rows={[{ id: "reply-draft:job", top: 400, height: 500, replyInset: 0, text: ["first", "sec"] }]} />));
+    await act(async () => root.render(null));
+
+    // The completed reply has different text nodes and a different line count.
+    const range = document.createRange();
+    range.getBoundingClientRect = () => {
+      expect(range.endContainer.textContent).toBe("second");
+      expect(range.endOffset).toBe(3);
+      return { top: 200 + end, height: 20 } as DOMRect;
+    };
+    vi.spyOn(document, "createRange").mockReturnValue(range);
+    await act(async () => root.render(<AnchorHarness conversationId={id} scrollHeight={1600}
+      historyVisit={{ ...visit(id, "return"), resume: "reply" }}
+      historyMessages={[{ ...createMessage("saved"), metadata: { jobId: "job" } }]}
+      rows={[{ id: "turn", top: 40, height: 1560, shows: "saved", replyInset: 160, text: ["fi", "rst", "second", "third"] }]} />));
+    const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    expect(node.scrollTop).toBeLessThan(200 + end);
+    expect(node.scrollTop + node.clientHeight).toBeGreaterThan(200 + end);
   });
 
   it("resumes a tab by message through loading and follows the newest reply after returning to the bottom", async () => {
