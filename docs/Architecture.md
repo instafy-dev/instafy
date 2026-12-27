@@ -503,6 +503,31 @@ This does **not** require a dedicated public file server. Private storage stays 
   connection, and other requests on the node wait behind them.
 - Supabase is a fallback when the controller is disabled.
 
+## Continuous typing
+
+Studio resolves one enabled agent and isolates the first request before
+asking `POST /projects/:project_id/composer/decision` to check a plain-text
+draft. A check can include a short continuation and the last acknowledged
+request for that recipient. It never needs a transcript. The controller checks
+project write access and the user's selected personal connection, then calls
+the configured proxy. The controller allows one check at a time and up to 30
+checks per user per minute. A missing connection or exhausted budget cannot
+fall back to managed AI.
+
+The model may wait or identify an end position in the supplied text. When
+Studio has already isolated one request at a recipient boundary, it sets
+`wholeRequest`. The only allowed cut then includes the entire request, so
+the model cannot drop a trailing constraint. The controller slices the
+original string and Studio verifies the prefix, route,
+editor state and turn again before sending. A decision cannot authorize a
+tool, choose a recipient or submit rewritten text. Ordinary dispatch requires
+an idle lane. Independent follow-ups use a queue intent and revisions use an
+exact-job steer. Only the same pending steer ID can be reconciled automatically.
+An uncertain receipt pauses the draft for review. A queue receipt confirms
+acceptance into the queue, while a steer needs an applied message on the
+expected job. See [the live benchmark](Onboarding-Benchmarking.md#live-continuous-typing)
+for checks against persisted turns and final answers.
+
 ## Conversation delivery intents
 
 Prompt dispatch uses an existing, authorized project. Interactive clients create

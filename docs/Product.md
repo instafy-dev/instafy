@@ -1050,9 +1050,38 @@ Send or Steer for a text or image draft. Recording and transcription keep the mi
 available until capture finishes. Use **Dictate message** in `+` to start voice input with
 an existing draft. Clients without voice input retain the Send control.
 
+### Continuous typing
+
+Choose **+ → Continuous typing** in a writable, top-level chat with agents only.
+This opts the current composer into **Auto-send**. A draft already in the box
+starts paused. Click the switch at the bottom to resume or pause, or press
+`Esc` to pause. Turn off Continuous typing in **+** for normal manual sending.
+
+While Auto-send is on, your personal AI checks fragments of the plain-text
+draft through the Instafy proxy. These checks use subscription quota or
+credits. A connected ChatGPT subscription uses Luna for the checks, with no
+additional key to configure. Studio previews a complete request before sending
+the original wording, typos included. Keep typing during the preview. Editing
+the beginning invalidates the preview. Acknowledged words turn gray until the
+row can clear upward. Only the unsent part remains in the editable draft.
+
+In a group, start a request with an enabled handle. For example, type
+`@octo write a title for a Rome travel guide then @sage count the unique IDs in 2 2 3`.
+Studio can follow a clear reference to the previous agent or match a request to
+one specialist. If the recipient is unclear, name the agent. Independent work
+queues behind a busy agent. An explicit revision can steer that agent's current
+turn. **+ → Correct last message** starts a follow-up when the editor is empty.
+
+Pausing or typing a cancellation such as `actually wait` keeps unsent text in
+the editor. It cannot recall a message already sent. Use **Stop** when offered
+to interrupt the matching job. After an uncertain delivery, check the chat and
+queue before resuming. Use manual sending for attachments, commands, sensitive
+details and other drafts that require review. Turn the mode off **before**
+typing anything you do not want your personal AI to check.
+
 ### Delivery actions
 
-The composer exposes three one-shot actions instead of a persistent delivery mode:
+The composer exposes three one-shot delivery actions:
 
 - **Steer** adds the message to the matching agent's active turn. While that turn is active,
   `Enter` and the primary send control steer it. If the agent is starting up, the controller
