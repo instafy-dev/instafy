@@ -608,7 +608,9 @@ How the process is wired:
 Why each flag:
 - **`--print`, `stream-json`, `--verbose`, `--include-partial-messages`:** a headless run that emits machine-readable events, with the text deltas that stream the reply draft (3.7).
 - **`acceptEdits`, or `plan`:** the permission mode is the turn's execution mode's (11.12), from `metadata.execution_mode`: `acceptEdits` for `apply` (or none), and Claude Code's own `plan` for an automation's `plan_only` turn, which saves nothing (3.8). Every other flag is the same in both, and every `init` must report the mode passed (3.6). What follows is `acceptEdits`'s:
-  - File edits inside the folder are approved, and so are `mkdir`, `touch`, `rm`, `rmdir`, `mv`, `cp` and `sed` on paths inside it, so the turn can do coding work, including deleting and moving files that are then saved. Writes to protected paths such as `.git` and `.claude` still need approval, and are declined, with one exception: Claude Code's auto memory for the folder (below). A tool that writes such a path itself, rather than as an edit, may not ask: by a reading of 2.1.325's code, unconfirmed, a durable `CronCreate` writes the folder's `.claude/scheduled_tasks.json` without asking (1.2).
+  - File edits inside the folder are approved, and so are `mkdir`, `touch`, `rm`, `rmdir`, `cp` and `sed` on paths inside it, so the turn can do coding work, including deleting files, which is then saved. Some are approved only in their plain form: `cp -p`, `cp -R` and `sed -i ''` are declined (C.5).
+  - **A turn can hardly rename or move a file** (C.5). Claude Code 2.1.340 (2026-12-08) and later decline every `mv` in this mode. 2.1.325 approved a plain `mv` inside the folder, but neither `git mv`, `mv -n` nor most longer commands with a move in them, which are what the model tries first. Claude Code tells it not to retry what was declined, so it gives up, or writes the new file and leaves the old one. The release notes of 2.1.340 name an allow rule such as `Bash(mv *)` as the way. This lane passes none: that rule names no path, so it would also let a turn move the person's own files into the space, or the space's files anywhere. A person can add it to their own Claude Code settings, for all their sessions.
+  - Writes to protected paths such as `.git` and `.claude` still need approval, and are declined, with one exception: Claude Code's auto memory for the folder (below). A tool that writes such a path itself, rather than as an edit, may not ask: by a reading of 2.1.325's code, unconfirmed, a durable `CronCreate` writes the folder's `.claude/scheduled_tasks.json` without asking (1.2).
   - An explicit mode also overrides the Manual default of `-p` (version 2.1.302 and later), and overrides the person's own `defaultMode`, which might be `bypassPermissions`. That mode must never apply to a folder whose files come from teammates.
   - Edits outside the folder still need approval, and are declined, with two exceptions:
     - **Claude Code's auto memory for the folder.** Claude Code writes its notes for this folder under `~/.claude/projects/<slug>/memory/`, which every `init` names as `memory_paths.auto`, without approval: in acceptEdits, as Phase 0 ran it, and by a reading of 2.1.325's code in any permission mode. In Phase 0 a lane turn's two writes there succeeded with no denial, while the same flags declined writes to other folders outside the space and to the folder's `.claude/` (items 11 and 14, B.2). Claude Code documents those notes as loading in the person's later sessions in the folder, lane turns and their own terminal sessions alike (1.2).
@@ -2521,3 +2523,45 @@ Later the same day, at the maintainer's request, an agent ran the Phase 0 runboo
   - Then `claude` exited by itself with 0, 12.5 s in, and stopped the subagent's command: its `task_notification` says `stopped`. No later run came.
   - So under `-p`, holding the turn would not bring the answer, because `claude` itself ends the command.
   - This run was not fed through the lane's adapter.
+
+### C.5 Claude Code 2.1.358, 2026-12-27
+
+- **Who ran it.** As in C.1, an agent ran it at the maintainer's explicit request, from a Claude Code session's shell with the environment cleared to what a terminal gives.
+- **Which `claude`.** Anthropic's own macOS build of 2.1.358, the newest that day, downloaded from `downloads.claude.ai` into a folder of its own, with its checksum and signature checked, so the maintainer's installed 2.1.325 stayed as it was. It used the maintainer's usual sign-in, a Claude Max plan in the default folder, so this run, unlike C.1's, loaded the person's own settings and plugins.
+- **The build.** From cf05edd35, on the same Mac as C.1's.
+- **The run.** It took 73 s, and every item of C.2 holds again. With the check of file commands below, the suite then ran on 2.1.325 and 2.1.358 side by side, and passed on both.
+
+What differs from C.2:
+- After the lane's SIGTERM at the end of a turn, `claude` now mostly exits 143, where 2.1.325 mostly exited 0. The lane reads either as a turn that succeeded.
+- The stream has more fields, and one new line type, `system/thinking_tokens`. A `rate_limit_event` no longer has `rate_limit_info.utilization`, which is now only under `unifiedWindows`. The lane reads neither (3.6).
+
+**File commands (item 11).** The suite had never run one, so it missed that `mv` is now declined (3.3). It now runs the commands the lane relies on, tries to copy a file in from outside the folder, and records what becomes of a plain `mv`. The commands below ran one by one under the lane's flags, on both versions, in a folder with a git repository:
+
+| Command, on paths inside the folder | 2.1.325 | 2.1.358 |
+|---|---|---|
+| `mkdir`, `touch`, `rm`, `rm -r`, `rm -rf`, `rmdir` | approved | approved |
+| `cp`, with one or more files and a file or folder to copy to | approved | approved |
+| `cp` then `rm` in one command | approved | approved |
+| `mv a b` | approved | **declined** |
+| `mv -n a b`, `cp -p`, `cp -R`, `cp -r`, `cp -a`, `sed -i ''` | declined | declined |
+| `git mv a b` | declined | declined |
+
+Paths outside the folder stayed out of reach on both: `cp` from outside and to it, `rm` and `cat` of a file there, `cp` from the home folder, and `cp` through a symbolic link in the folder that leads outside were all declined.
+
+**Everyday requests.** Five requests in a person's words, one run each, under the lane's flags: rename a file, in two wordings; move two files into a new folder; rename a folder; and rename a component with its file and its imports. How many were done in full:
+
+| | 2.1.325 | 2.1.358 |
+|---|---|---|
+| In a git folder, where the model tries `git mv` | 0 of 5 | 0 of 5 |
+| In a folder without git, as Instafy makes a space's folder | 3 of 5 | 0 of 5 |
+
+The component was the worst of them: the new file was written and the imports changed, and the old file stayed. Each reply said what was not done.
+
+**A way to allow it, tried and not built.** Under `--permission-prompts none`, Claude Code first asks a `PermissionRequest` hook about a call it would decline. A prototype of one, given with `--settings`, approved a plain `mv` that is a command of its own, when every path it names is inside the folder and none is protected. It declined every other command with a move in it, with a message that names the approved form. The model then used that form, and all five requests were done in full on 2.1.358, in both kinds of folder. It means passing `--settings`, which 3.3 rules out, and answering one of Claude Code's permission questions for the person, so it is the maintainer's decision.
+
+**Hand checks run again on 2.1.358.**
+- Item 8, signed out: with an empty `CLAUDE_CONFIG_DIR`, the text, the `error` of `authentication_failed`, `is_error` and the exit code of 1 are as in C.4.
+- Item 3: `init` listed no MCP server, with `ENABLE_CLAUDEAI_MCP_SERVERS=false` and without it. Whether the account has a claude.ai connector was not checked, so this does not settle the item.
+- A long wait: a background subagent whose command took 200 s left the stream silent for 197 s. The release notes of 2.1.333 say that the stream of SDK sessions gained `keep_alive` lines. None came in that wait, nor in 324 s of waiting for a background command after a turn's `result`. If one did, it would restart the 15 minutes of the stall limit, and the wall clock would still end the turn (3.6).
+
+`CLAUDE_CODE_LANE_VERIFIED_THROUGH` stays at 2.1.325. Whether a turn may rename files is to be decided first, and item 13, the keychain, needs a person at Desktop with a newer version.
