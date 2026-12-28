@@ -72,14 +72,14 @@ export function useConversationHistoryState({
     removeOtherAccountsConversationHistory(queryClient, currentUserId);
   }, [queryClient, currentUserId]);
 
-  const fetchPage = useCallback(async (cursor: string | null, signal: AbortSignal): Promise<ConversationHistoryPage> => {
+  const fetchPage = useCallback(async (cursor: string | null, signal: AbortSignal, limit = CONVERSATION_HISTORY_PAGE_SIZE): Promise<ConversationHistoryPage> => {
     if (!controllerConversationId || !currentUserId) {
       return { messages: [], nextCursor: null, hasMore: false, notFound: false, accessDenied: false, readVersion: ++historyReadVersion };
     }
     const page = await fetchConversationMessagesFromController({
       conversationId: controllerConversationId,
       cursor: cursor ?? undefined,
-      limit: CONVERSATION_HISTORY_PAGE_SIZE,
+      limit,
       accessToken: null,
       signal,
     });
@@ -103,15 +103,15 @@ export function useConversationHistoryState({
     };
   }, [controllerConversationId, currentUserId]);
 
-  const beforePrependRef = useRef<BeforePrepend | undefined>(undefined);
+  const prependRef = useRef<{ beforePrepend?: BeforePrepend; limit?: number } | undefined>(undefined);
   const controllerMessagesQuery = useInfiniteQuery({
     queryKey,
     enabled,
     initialPageParam: null as string | null,
     queryFn: async ({ pageParam, signal }) => {
-      const beforePrepend = pageParam === null ? undefined : beforePrependRef.current;
-      const page = await fetchPage(pageParam, signal);
-      if (beforePrepend && page.messages.length) await beforePrepend();
+      const prepend = pageParam === null ? undefined : prependRef.current;
+      const page = await fetchPage(pageParam, signal, prepend?.limit);
+      if (prepend?.beforePrepend && page.messages.length) await prepend.beforePrepend();
       signal.throwIfAborted();
       if (pageParam === null) {
         // Seed the recent-page observer so the first rendered messages do not
@@ -364,18 +364,21 @@ export function useConversationHistoryState({
     await controllerMessagesQuery.refetch();
   }, [controllerMessagesQuery, needsInitialHistory]);
 
-  const loadOlderMessages = useCallback(async (beforePrepend?: BeforePrepend) => {
+  const loadOlderMessages = useCallback(async (beforePrepend?: BeforePrepend, reason?: "restore") => {
     if (!controllerConversationId) {
       return;
     }
     if (!controllerMessagesQuery.hasNextPage || controllerMessagesQuery.isFetchingNextPage) {
       return;
     }
-    beforePrependRef.current = beforePrepend;
+    // Only a saved position needs to traverse history before showing the chat.
+    // Use the controller's full page size there and keep scrolling lightweight.
+    const prepend = { beforePrepend, limit: reason === "restore" ? 200 : undefined };
+    prependRef.current = prepend;
     try {
       await controllerMessagesQuery.fetchNextPage();
     } finally {
-      if (beforePrependRef.current === beforePrepend) beforePrependRef.current = undefined;
+      if (prependRef.current === prepend) prependRef.current = undefined;
     }
   }, [controllerConversationId, controllerMessagesQuery]);
 

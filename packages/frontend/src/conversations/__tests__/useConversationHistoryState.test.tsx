@@ -469,6 +469,20 @@ describe("useConversationHistoryState", () => {
     expect(container.textContent).toBe("Updated conversation-a");
   });
 
+  it("only requests full pages when recovering a saved position", async () => {
+    mocks.listMessages
+      .mockResolvedValueOnce(historyRange("conversation-a", 300, 251))
+      .mockResolvedValueOnce(historyRange("conversation-a", 250, 51))
+      .mockResolvedValueOnce(historyRange("conversation-a", 50, 1));
+    await select("conversation-a");
+    await act(async () => { await latestHistoryState.loadOlderMessages(undefined, "restore"); });
+    await advance(1);
+    await act(async () => { await latestHistoryState.loadOlderMessages(); });
+    await advance(1);
+    expect(mocks.listMessages.mock.calls.map(([args]) => args.limit)).toEqual([50, 200, 50]);
+    expect(latestHistoryState.messages).toHaveLength(300);
+  });
+
   it("refreshes only the newest page of a multipage history on a stale revisit and poll", async () => {
     mocks.listMessages
       .mockResolvedValueOnce(historyRange("conversation-a", 150, 101))
