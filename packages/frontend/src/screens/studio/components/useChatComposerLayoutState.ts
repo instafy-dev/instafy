@@ -10,6 +10,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { getChatScrollObstructionPaddingPx } from "./browserSessionLayout";
+import { rememberComposerRow } from "./chat-input/composerOutline";
 import { hasNotScrolledUpFromPin } from "./useChatScrollOrchestration";
 import { isNativeKeyboardViewportOpen } from "../../../utils/keyboardViewport";
 export { isNativeKeyboardViewportOpen } from "../../../utils/keyboardViewport";
@@ -512,12 +513,16 @@ export function useChatComposerLayoutState({
     window.addEventListener("resize", scheduleSync);
     window.visualViewport?.addEventListener("resize", scheduleSync);
     window.visualViewport?.addEventListener("scroll", scheduleSync);
+    const row = overlay.querySelector('[data-testid="chat-composer-text-row"]');
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver((entries) => {
+      const resize = entries.find(entry => entry.target === row);
+      if (resize && !overlay.hasAttribute("data-expanded")) rememberComposerRow(resize.contentRect);
       // While typing, the editor can reflow again as its controls wrap.
       // Let those resize notifications settle together.
       if (entries.some(entry => entry.target === overlay) && !isChatInputFocused()) syncOverlap(true);
       else scheduleSync();
     });
+    if (row) observer?.observe(row);
     observer?.observe(overlay);
     observer?.observe(scrollContainer);
     if (frame !== scrollContainer) {
