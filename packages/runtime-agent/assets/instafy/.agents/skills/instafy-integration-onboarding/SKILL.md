@@ -6,7 +6,7 @@ routing_keywords: token, api key, secret, connection, portal, dashboard, develop
 
 # Integration onboarding (action-card contract)
 
-Goal: make provider workflows (GitHub, Slack, WhatsApp, etc.) proactively guide setup instead of failing silently.
+For incoming events (including GitHub issues), skip the steps below. Use `instafy-automations` and only `request_automation_setup` without arguments.
 
 ## Capability preflight
 

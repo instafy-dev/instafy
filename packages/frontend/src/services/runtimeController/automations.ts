@@ -427,6 +427,7 @@ export interface ControllerAutomationConnectionOffer extends RepositoryAccess {
 
 type ConnectionRequest =
   | { kind: "list"; signal?: AbortSignal }
+  | { kind: "offers" }
   | { kind: "revoke" | "preview" | "accept"; id: string }
   | { kind: "proposal"; id: string; signal?: AbortSignal }
   | { kind: "grantProposal"; id: string }
@@ -434,6 +435,7 @@ type ConnectionRequest =
 
 function connectionPath(operation: ConnectionRequest) {
   if (operation.kind === "list") return "";
+  if (operation.kind === "offers") return "/offers";
   const id = normalizeUuidParam(operation.id);
   if (!id || id !== operation.id) throw new Error("Invalid automation connection request.");
   switch (operation.kind) {
@@ -475,6 +477,7 @@ async function connectionRequest(automationId: string, operation: ConnectionRequ
   // from that binding or treat an unsupported write as confirmation.
   if ((operation.kind === "list" || operation.kind === "proposal") &&
       [403, 404, 405].includes(response.status)) return undefined;
+  if (operation.kind === "offers" && [404, 405].includes(response.status)) return undefined;
   if (!response.ok) {
     throw new ControllerApiError(await readControllerApiError(response, "Connection unavailable", context));
   }
@@ -533,15 +536,28 @@ export async function fetchAutomationConnections(params: {
 
 type OfferTarget = { automationId: string; offerId: string };
 
-export async function previewAutomationConnectionOffer(params: OfferTarget): Promise<ControllerAutomationConnectionOffer> {
-  const record = connectionRecord(await connectionRequest(params.automationId, { kind: "preview", id: params.offerId }));
+function connectionOffer(value: unknown): ControllerAutomationConnectionOffer {
+  const record = connectionRecord(value);
   const verifiedAt = timestamp(record.verifiedAt);
   const expiresAt = timestamp(record.expiresAt);
   const duration = Date.parse(expiresAt) - Date.parse(verifiedAt);
-  if (record.id !== params.offerId || duration <= 0 || duration > 15 * 60_000) {
+  if (duration <= 0 || duration > 15 * 60_000) {
     throw new Error("Invalid connection offer.");
   }
   return { ...repository(record), verifiedAt, expiresAt };
+}
+
+export async function fetchPendingAutomationConnectionOffer(params: { automationId: string }) {
+  const offers = await connectionRequest(params.automationId, { kind: "offers" });
+  if (offers === undefined) return null;
+  if (!Array.isArray(offers) || offers.length > 1) throw new Error("Invalid connection offers.");
+  return offers.length ? connectionOffer(offers[0]) : null;
+}
+
+export async function previewAutomationConnectionOffer(params: OfferTarget): Promise<ControllerAutomationConnectionOffer> {
+  const offer = connectionOffer(await connectionRequest(params.automationId, { kind: "preview", id: params.offerId }));
+  if (offer.id !== params.offerId) throw new Error("Invalid connection offer.");
+  return offer;
 }
 
 export async function acceptAutomationConnectionOffer(params: OfferTarget) {

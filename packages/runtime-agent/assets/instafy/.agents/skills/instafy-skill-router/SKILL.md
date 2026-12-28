@@ -18,14 +18,8 @@ Treat the selected skill set as the active branch of the persistent context tree
 
 ## How to use (strict)
 
-1. Skim the **Skills index** in the project memory snapshot (names + descriptions).
-2. Pick the smallest set of skills that apply.
-3. Follow those skill runbooks. Do not invent new workflows when a relevant skill exists.
+Pick the smallest applicable set from the **Skills index**. Follow their runbooks instead of improvising commands. Keep combined workflows distinct. Mention skills only if asked.
 
-Notes:
-- Do not mention “skills” to the user unless they asked.
-- Prefer skill guidance over ad-hoc shell commands.
-- If two skills apply, you may combine them, but keep the execution mode clear (for example: “Tunnel preview mode” vs “Live browser assist mode”).
 - An outside lookup that is unavailable (exit 4, `status: "unavailable"`: a place search, a router, a store's site did
   not answer) is not "not found": never retry it with another query or call the thing missing. Use what was found,
   say plainly what could not be looked up, and offer to try again.
@@ -33,6 +27,8 @@ Notes:
 ## Routing rules (default)
 
 Use these mappings unless a project-specific skill overrides them.
+
+- **New issues, bug reports or alerts** → `instafy-automations` for event setup.
 
 - **A site or server running in this space** (a dev server, a static file server, "show me a preview", localhost, 127.0.0.1, any port here)
   - Use `instafy-frontend-previews`: show it to people with a private Studio preview card (`instafy preview open ... --serve-cmd "<command>" --start`, which also keeps it running after the turn) and check it yourself with `instafy preview check`.

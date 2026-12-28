@@ -20,6 +20,7 @@ import {
   fetchAutomationProposalPermission,
   grantAutomationProposalPermission,
   revokeAutomationProposalPermission,
+  fetchPendingAutomationConnectionOffer,
   previewAutomationConnectionOffer,
   acceptAutomationConnectionOffer,
   revokeAutomationConnection,
@@ -213,6 +214,40 @@ describe("automation controller client", () => {
     ...access, id: review.offerId, grantedAt: undefined,
     verifiedAt: "2026-12-01T09:59:00Z", expiresAt: "2026-12-01T10:09:00Z",
   };
+
+  it("finds one verified offer using only the signed-in automation owner and never accepts it", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json([{ ...offer, extra: "discard" }]));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await fetchPendingAutomationConnectionOffer({ automationId: AUTOMATION_ID })).toEqual(offer);
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(path + "/offers", expect.objectContaining({
+      method: "GET", headers: { authorization: "Bearer token-123" }, body: undefined,
+      redirect: "error", cache: "no-store", credentials: "omit",
+    }));
+  });
+
+  it("allows manual preview when there is no pending offer or the controller predates discovery", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: 405 }));
+    vi.stubGlobal("fetch", fetchMock);
+    for (let i = 0; i < 3; i++) expect(await fetchPendingAutomationConnectionOffer(target)).toBeNull();
+  });
+
+  it("does not pick an ambiguous offer, widen scope or treat access errors as no offer", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json(offer))
+      .mockResolvedValueOnce(Response.json([offer, offer]))
+      .mockResolvedValueOnce(Response.json([{ ...offer, action: "github.pull_request.propose" }]))
+      .mockResolvedValueOnce(Response.json([{ ...offer, id: "invalid" }]))
+      .mockResolvedValueOnce(Response.json([{ ...offer, expiresAt: "2026-12-01T10:20:00Z" }]))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }));
+    vi.stubGlobal("fetch", fetchMock);
+    readControllerApiErrorMock.mockResolvedValue({ status: 403, message: "Not available" });
+    await expect(fetchPendingAutomationConnectionOffer({ automationId: "../other" })).rejects.toThrow();
+    expect(fetchMock).not.toHaveBeenCalled();
+    for (let i = 0; i < 5; i++) await expect(fetchPendingAutomationConnectionOffer(target)).rejects.toThrow();
+    await expect(fetchPendingAutomationConnectionOffer(target)).rejects.toMatchObject({ status: 403 });
+  });
+
   it("previews one opaque offer and sends only an empty object to its explicit consent endpoint", async () => {
     const receipt = { id: access.id, grantedAt: access.grantedAt };
     const fetchMock = vi.fn().mockResolvedValueOnce(Response.json(offer)).mockResolvedValueOnce(Response.json(receipt));
