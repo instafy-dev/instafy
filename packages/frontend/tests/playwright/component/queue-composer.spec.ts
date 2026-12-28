@@ -94,6 +94,36 @@ for (const width of [402, 1240]) {
   });
 }
 
+test("turning an iPhone upright ignores stale side insets even with the keyboard open", async ({ page }) => {
+  // Keep the draft on one line even with Linux fonts and classic scrollbars.
+  const { errors } = await openFixture(page, { width: 402, reopen: "studio", draft: "Will it rain?" });
+  await openSavedChat(page).click();
+  await editor(page).focus();
+  await page.setViewportSize({ width: 402, height: 194 });
+  const row = page.getByTestId("chat-composer-text-row");
+  const rowSize = () => row.evaluate(node => [node.clientWidth, node.clientHeight]);
+  await expect(row).toHaveCSS("height", "44px");
+  const portrait = await rowSize();
+  await page.setViewportSize({ width: 874, height: 194 });
+  await page.evaluate(() => {
+    const shell = document.getElementById("root")!;
+    shell.className = "studio-context-layout";
+    shell.dataset.nativeIos = "true";
+    for (const side of ["left", "right"]) {
+      document.documentElement.style.setProperty(`--instafy-safe-area-inset-${side}`, "62px");
+      shell.style.setProperty(`padding-${side}`, `var(--instafy-safe-area-inset-${side})`);
+    }
+  });
+  const shell = page.locator("#root");
+  await expect(shell).toHaveCSS("padding-left", "62px");
+  await expect(shell).toHaveCSS("padding-right", "62px");
+  // The keyboard may leave the new viewport wider than it is tall.
+  await page.setViewportSize({ width: 402, height: 194 });
+  expect(await rowSize()).toEqual(portrait);
+  await expect(editor(page)).toBeFocused();
+  expect(errors).toEqual([]);
+});
+
 test("reopening a chat with a wrapping draft pins the last reply from the first frame", async ({ page }) => {
   const draft = "Which one is best for a clear night?";
   const { errors } = await openFixture(page, { width: 402, reopen: "workspace", draft });

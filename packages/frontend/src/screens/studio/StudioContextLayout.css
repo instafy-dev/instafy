@@ -8,6 +8,15 @@
 }
 .dark .studio-context-layout { --studio-working-surface: var(--color-studio-dark-panel); }
 
+/* WebKit can keep both landscape cutout insets for the first narrow
+   iPhone layout. The keyboard can still make that layout wider than tall. */
+@media (width < 520px) {
+  .studio-context-layout[data-native-ios] {
+    --instafy-safe-area-inset-left: 0px;
+    --instafy-safe-area-inset-right: 0px;
+  }
+}
+
 /* Match the opening window in portrait. Contract early in landscape so a
    late WebKit resize still clears the moving keyboard. */
 .studio-context-layout[data-rotating] {
