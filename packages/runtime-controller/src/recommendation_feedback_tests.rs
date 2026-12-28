@@ -706,7 +706,7 @@ async fn connected_review_requires_opt_in_and_revocation_cancels_the_reminder() 
             ],
         )
         .await?;
-    db.execute("update agent_jobs set payload=payload || $2 where id=$1",
+    db.execute("update agent_jobs set lease_attempts=1, payload=payload || $2 where id=$1",
         &[&job_id, &PgJson(json!({"metadata":{"spaceReview":{"enforcedBy":"runtime-controller","automationId":automation["id"]}}}))]).await?;
     let mut body = proposal(f.other);
     body["evidence"][0]["projectId"] = json!(f.other_project);
@@ -740,6 +740,18 @@ async fn connected_review_requires_opt_in_and_revocation_cancels_the_reminder() 
         .is_success());
     let (status, second) = grant(true).await?;
     assert!(status.is_success(), "{second}");
+    assert_eq!(
+        f.request(&job, "POST", &path, body.clone()).await?.0,
+        StatusCode::CONFLICT
+    );
+    let (status, briefing) = f
+        .request(&job, "GET", &format!("{connections}/briefing"), Value::Null)
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        briefing["spaces"][0]["projectId"],
+        f.other_project.to_string()
+    );
     let mut bad = body.clone();
     bad["evidence"][0]["messageId"] = json!(f.message);
     assert_eq!(

@@ -46,6 +46,21 @@ The same review compares local evidence and recent shared excerpts, skips
 resolved issues and can still deliver at most one finding per run. It uses
 the existing recommendation history, dismissal and reminder controls.
 
+When at least one connection is enabled for review, the agent must read
+`instafy connections briefing --json` before submitting a finding or finishing
+quietly. This applies even when the local space has no chats. An enabled
+space with no shared chats still counts as checked. An interactive Home
+read or a previous attempt's read cannot satisfy this check.
+
+The controller records the grants returned to that attempt after a successful
+read. The receipt contains no chat content. If a review reports success
+without checking all eligible spaces, the controller retries the same job
+once. The retry keeps the original run and schedule. A second miss leaves
+a failed run in Automations and sends no alert. Reviews that already delivered
+a finding, wrote files, started another job or used billed web searches are
+never replayed by this check. A review without
+eligible connections can finish locally as usual.
+
 A scheduled review can include an evidence item with `projectId` and
 `conversationId` for a connected shared chat. Only use IDs returned by the
 briefing. The controller checks the grant and audience again and supplies

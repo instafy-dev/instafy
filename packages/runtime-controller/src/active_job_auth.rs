@@ -40,6 +40,7 @@ pub(crate) struct ActiveJobLease {
 /// still-leased job, then use this bounded authorization context.
 #[derive(Clone, Debug)]
 pub(crate) struct ActiveJobAuthorization {
+    pub(crate) space_review: bool,
     pub(crate) job_id: Uuid,
     pub(crate) project_id: Uuid,
     pub(crate) subject_user_id: Uuid,
@@ -53,6 +54,10 @@ pub(crate) struct ActiveJobAuthorization {
     runtime_generation: Option<Uuid>,
     conversation_is_private: bool,
     subject_is_service: bool,
+}
+
+pub(crate) fn review_lease_scope(job: Uuid, attempt: i32) -> String {
+    format!("job.review.lease.{job}.{attempt}")
 }
 
 impl ActiveJobAuthorization {
@@ -356,6 +361,18 @@ pub(crate) async fn authorize_active_job(
     }
 
     let payload: JsonValue = row.get("payload");
+    let space_review = crate::space_connections::is_review(&payload);
+    // Both the run and the runtime can survive a retry. The old token must
+    // not be able to check spaces or submit findings on the next attempt.
+    let attempt: i32 = row.get("lease_attempts");
+    if space_review
+        && attempt > 1
+        && !claims
+            .scopes
+            .contains(&review_lease_scope(row.get("id"), attempt))
+    {
+        return Err(unauthorized("The review lease has changed"));
+    }
     let payload_user_id = payload_uuid(&payload, "user_id");
     let expected_subject = payload_user_id.or(state.config.service_runtime_user_id);
     if expected_subject != Some(subject_user_id) {
@@ -414,6 +431,7 @@ pub(crate) async fn authorize_active_job(
         .filter(|_| payload_uuid(&payload, "required_runtime_id") == Some(runtime_id))
         .and_then(|value| serde_json::from_value(value.clone()).ok());
     Ok(ActiveJobAuthorization {
+        space_review,
         current_placement,
         job_id: row.get("id"),
         runtime_id,
@@ -506,6 +524,7 @@ mod tests {
         root: Uuid,
     ) -> ActiveJobAuthorization {
         ActiveJobAuthorization {
+            space_review: false,
             job_id: Uuid::new_v4(),
             runtime_id: Uuid::new_v4(),
             lease_attempt: 1,

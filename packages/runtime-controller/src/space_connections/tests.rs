@@ -17,6 +17,7 @@ impl Fixture {
         h.app = h.app.merge(
             router()
                 .merge(crate::home::router())
+                .merge(crate::recommendations::router())
                 .with_state(h.state.clone()),
         );
         let target = Uuid::new_v4();
@@ -67,6 +68,100 @@ impl Fixture {
             .await?;
         Ok(body["spaces"].clone())
     }
+
+    async fn lease_review(&self) -> anyhow::Result<Value> {
+        let h = &self.h;
+        let path = format!("/projects/{}/automations", h.space.project_id);
+        let (status, review) = h
+            .call(
+                "POST",
+                path,
+                Some(&self.token),
+                Some(json!({
+                    "name":"Check in", "mode":"space_review", "scheduleKind":"hourly",
+                    "intervalHours":24,"timezone":"UTC","runtimeMode":"existing","status":"paused"
+                })),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{review}");
+        let id = Uuid::parse_str(review["id"].as_str().unwrap())?;
+        let (status, body) = h
+            .call(
+                "POST",
+                format!("/automations/{id}/run"),
+                Some(&self.token),
+                None,
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        eventually("the manual review launch", || async {
+            let ready: bool = sql_one(&h.pool,
+                "select locked_until is null and last_run_at is not null from automations where id=$1",
+                &[&id]).await?;
+            Ok(ready.then_some(()))
+        }).await?;
+        let error: Option<String> = sql_one(
+            &h.pool,
+            "select last_error from automations where id=$1",
+            &[&id],
+        )
+        .await?;
+        assert_eq!(error, None);
+        let leased = h.lease(h.space.runtime).await?;
+        assert_eq!(leased["conversation_id"], review["conversationId"]);
+        Ok(leased)
+    }
+
+    async fn finish_quietly(&self, lease: &Value) -> anyhow::Result<Value> {
+        let id = Uuid::parse_str(lease["id"].as_str().unwrap())?;
+        self.h
+            .complete(
+                self.h.space.runtime,
+                id,
+                json!({
+                    "outcome":"succeeded","summary":"NO_RESPONSE","artifacts":[]
+                }),
+            )
+            .await?;
+        sql_one(
+            &self.h.pool,
+            "select jsonb_build_object(
+                'job', j.status, 'run', r.status, 'error', j.error_message,
+                'released', j.leased_by_runtime_id is null and j.lease_expires_at is null,
+                'retry', j.payload ? 'spaceReviewRetry', 'reason', j.payload->>'requeuedReason')
+             from agent_jobs j join runs r on r.id = j.run_id where j.id=$1",
+            &[&id],
+        )
+        .await
+    }
+
+    async fn deliver(&self, lease: &Value) -> anyhow::Result<(StatusCode, Value)> {
+        self.h.call("POST",
+            format!("/projects/{}/recommendations", self.h.space.project_id),
+            lease["controller_token"].as_str(),
+            Some(json!({
+                "key":"release-date", "title":"Release date", "reason":"The release needs a date.",
+                "prompt":"Choose the release date.", "message":"When should the release go out?",
+                "evidence":[{"conversationId": self.h.space.log}]
+            }))).await
+    }
+
+    async fn assert_no_delivery(&self) -> anyhow::Result<()> {
+        let empty: bool = sql_one(
+            &self.h.pool,
+            "select not exists(select from space_recommendations where project_id=$1)
+                and not exists(select from conversations where project_id=$1
+                               and visibility='private' and internal_purpose is null)
+                and not exists(select from notification_events where project_id=$1)",
+            &[&self.h.space.project_id],
+        )
+        .await?;
+        assert!(
+            empty,
+            "a quiet or incomplete review reached a delivery surface"
+        );
+        Ok(())
+    }
 }
 
 #[tokio::test]
@@ -75,7 +170,7 @@ async fn grants_need_both_owners_and_cannot_reappear_after_a_transfer() -> anyho
         let f = Fixture::new(h).await?;
         let pool = &f.h.pool;
         let s = &f.h.space;
-        assert_controller_only(pool, &["space_connections"]).await?;
+        assert_controller_only(pool, &["space_connections", "space_review_briefings"]).await?;
         let member = f.h.token(s.member);
         let grant = |id| Some(json!({"targetProjectId":id}));
         f.call(&member, "POST", "", grant(f.target), StatusCode::FORBIDDEN)
@@ -323,28 +418,176 @@ async fn leased_managed_review_reads_only_grants_with_explicit_review_consent() 
         let s = &h.space;
         f.connect(false).await?;
         let second = Uuid::new_v4();
-        sql(&h.pool,"insert into projects(id,org_id,owner_user_id,name) values($1,$2,$3,'Reviewable')",&[&second,&s.org_id,&s.owner]).await?;
-        f.call(&f.token,"POST","",Some(json!({"targetProjectId":second,"includeReviews":true})),StatusCode::OK).await?;
-        let path = format!("/projects/{}/automations",s.project_id);
-        let (status, review) = h.call("POST",path,Some(&f.token),Some(json!({
-            "name":"Check in", "mode":"space_review", "scheduleKind":"hourly",
-            "intervalHours":24,"timezone":"UTC","runtimeMode":"existing","status":"paused"
-        }))).await?;
-        assert_eq!(status,StatusCode::OK,"{review}");
-        let id = Uuid::parse_str(review["id"].as_str().unwrap())?;
-        let (status, body) = h.call("POST",format!("/automations/{id}/run"),Some(&f.token),None).await?;
-        assert_eq!(status,StatusCode::OK,"{body}");
-        eventually("the manual review launch",||async {
-            let ready:bool = sql_one(&h.pool,"select locked_until is null and last_run_at is not null from automations where id=$1",&[&id]).await?;
-            Ok(ready.then_some(()))
-        }).await?;
-        let error:Option<String> = sql_one(&h.pool,"select last_error from automations where id=$1",&[&id]).await?;
-        assert_eq!(error,None);
-        let leased = h.lease(s.runtime).await?;
+        sql(
+            &h.pool,
+            "insert into projects(id,org_id,owner_user_id,name) values($1,$2,$3,'Reviewable')",
+            &[&second, &s.org_id, &s.owner],
+        )
+        .await?;
+        f.call(
+            &f.token,
+            "POST",
+            "",
+            Some(json!({"targetProjectId":second,"includeReviews":true})),
+            StatusCode::OK,
+        )
+        .await?;
+        let leased = f.lease_review().await?;
         let token = leased["controller_token"].as_str().expect("review token");
-        assert_eq!(f.spaces(token).await?,json!([{"projectId":second,"name":"Reviewable","chats":[]}]));
-        sql(&h.pool,"update agent_jobs set payload=payload #- '{metadata,spaceReview}' where project_id=$1",&[&s.project_id]).await?;
-        f.call(token,"GET","/briefing",None,StatusCode::FORBIDDEN).await?;
+        assert_eq!(
+            f.spaces(token).await?,
+            json!([{"projectId":second,"name":"Reviewable","chats":[]}])
+        );
+        sql(
+            &h.pool,
+            "update agent_jobs set payload=payload #- '{metadata,spaceReview}' where project_id=$1",
+            &[&s.project_id],
+        )
+        .await?;
+        f.call(token, "GET", "/briefing", None, StatusCode::FORBIDDEN)
+            .await?;
         Ok(())
-    }).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn missed_review_retries_the_same_run_and_checks_even_an_empty_space() -> anyhow::Result<()> {
+    with_space("review-retry", false, |h| async move {
+        let f = Fixture::new(h).await?;
+        f.connect(true).await?;
+        let first = f.lease_review().await?;
+        // A person opening Home while the review runs cannot complete its check.
+        let expected = json!([{"projectId":f.target,"name":"Launch","chats":[]}]);
+        assert_eq!(f.spaces(&f.token).await?, expected);
+        let queued = f.finish_quietly(&first).await?;
+        assert_eq!(
+            queued,
+            json!({
+                "job":"queued", "run":"queued", "released":true, "error":null,
+                "retry":true, "reason":"space_review_incomplete"
+            })
+        );
+        let retry = f.h.lease(f.h.space.runtime).await?;
+        assert_eq!(retry["id"], first["id"]);
+        assert_eq!(retry["run_id"], first["run_id"]);
+        assert_eq!(retry["lease_attempts"], 2);
+        assert_eq!(
+            f.spaces(retry["controller_token"].as_str().unwrap())
+                .await?,
+            expected
+        );
+        let done = f.finish_quietly(&retry).await?;
+        assert_eq!(done["job"], "completed");
+        assert_eq!(done["run"], "success");
+        f.assert_no_delivery().await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn two_missed_checks_fail_privately_and_block_premature_local_delivery() -> anyhow::Result<()>
+{
+    with_space("review-missed", false, |h| async move {
+        let f = Fixture::new(h).await?;
+        f.connect(true).await?;
+        let first = f.lease_review().await?;
+        let s = &f.h.space;
+        let (status, body) = f.deliver(&first).await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(f.finish_quietly(&first).await?["job"], "queued");
+        let retry = f.h.lease(s.runtime).await?;
+        assert_eq!(retry["id"], first["id"]);
+        let failed = f.finish_quietly(&retry).await?;
+        assert_eq!(failed["job"], "failed");
+        assert_eq!(failed["run"], "failed");
+        assert!(
+            failed["error"]
+                .as_str()
+                .unwrap()
+                .contains("connected spaces"),
+            "{failed}"
+        );
+        assert!(f.h.lease(s.runtime).await?.is_null());
+        f.assert_no_delivery().await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn interactive_only_connections_do_not_require_a_review_briefing() -> anyhow::Result<()> {
+    with_space("review-local", false, |h| async move {
+        let f = Fixture::new(h).await?;
+        f.connect(false).await?;
+        let lease = f.lease_review().await?;
+        let done = f.finish_quietly(&lease).await?;
+        assert_eq!(done["job"], "completed");
+        assert_eq!(done["run"], "success");
+        assert_eq!(done["retry"], false);
+        f.assert_no_delivery().await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_briefing_does_not_cover_a_replacement_grant_or_a_later_lease() -> anyhow::Result<()> {
+    with_space("review-stale", false, |h| async move {
+        let f = Fixture::new(h).await?;
+        let grant = f.connect(true).await?;
+        let first = f.lease_review().await?;
+        let token = first["controller_token"].as_str().unwrap();
+        assert_eq!(f.spaces(token).await?[0]["projectId"], f.target.to_string());
+        let delete = format!("/{}", grant["id"].as_str().unwrap());
+        f.call(&f.token, "DELETE", &delete, None, StatusCode::OK)
+            .await?;
+        assert_ne!(f.connect(true).await?["id"], grant["id"]);
+        assert_eq!(f.finish_quietly(&first).await?["job"], "queued");
+
+        let retry = f.h.lease(f.h.space.runtime).await?;
+        f.call(token, "GET", "/briefing", None, StatusCode::UNAUTHORIZED)
+            .await?;
+        let token = retry["controller_token"].as_str().unwrap();
+        assert_eq!(f.spaces(token).await?[0]["projectId"], f.target.to_string());
+        // Simulate a runtime stop after that successful read and before completion.
+        let id = Uuid::parse_str(retry["id"].as_str().unwrap())?;
+        sql(
+            &f.h.pool,
+            "update agent_jobs set status='queued', leased_at=null, lease_expires_at=null,
+             leased_by_runtime_id=null where id=$1",
+            &[&id],
+        )
+        .await?;
+        let resumed = f.h.lease(f.h.space.runtime).await?;
+        assert_eq!(resumed["id"], retry["id"]);
+        assert_eq!(resumed["lease_attempts"], 3);
+        f.call(token, "GET", "/briefing", None, StatusCode::UNAUTHORIZED)
+            .await?;
+        assert_eq!(f.finish_quietly(&resumed).await?["job"], "failed");
+        f.assert_no_delivery().await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn enabling_another_connection_after_delivery_does_not_repeat_the_run() -> anyhow::Result<()>
+{
+    with_space("review-delivered", false, |h| async move {
+        let f = Fixture::new(h).await?;
+        let lease = f.lease_review().await?;
+        let (status, body) = f.deliver(&lease).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        f.connect(true).await?;
+        let done = f.finish_quietly(&lease).await?;
+        assert_eq!(done["job"], "completed");
+        assert_eq!(done["retry"], false);
+        let count: i64 = sql_one(
+            &f.h.pool,
+            "select count(*) from space_recommendations where delivered_run_id=$1",
+            &[&Uuid::parse_str(lease["run_id"].as_str().unwrap())?],
+        )
+        .await?;
+        assert_eq!(count, 1);
+        Ok(())
+    })
+    .await
 }
