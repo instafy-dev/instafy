@@ -203,6 +203,8 @@ fn can_view_automation(
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct AutomationPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    support_intake: Option<String>,
     mode: String,
     id: String,
     project_id: String,
@@ -551,11 +553,29 @@ fn row_to_record(row: &tokio_postgres::Row) -> AutomationRecord {
     }
 }
 
-fn record_to_payload(mut record: AutomationRecord) -> AutomationPayload {
+// This projection runs in the same statement as the automation read or edit.
+// Only expose the state of intake to the signed-in private owner. A scoped
+// job can act as its subject for other fields, but cannot inspect enrollment.
+const OWNER_SUPPORT_INTAKE: &str = "
+    case when automations.mode='prompt' and automations.result_visibility='private'
+          and exists (select from projects p where p.id=automations.project_id
+                      and p.owner_user_id=automations.user_id)
+    then coalesce(
+        (select case when r.retired_at is not null then 'retired'
+                     when r.enabled then 'enabled' else 'disabled' end
+           from support_automation_routes r where r.automation_id=automations.id),
+        case when automations.metadata ? 'supportSubscription' then 'unconfigured' end)
+    end";
+
+fn record_to_payload(
+    mut record: AutomationRecord,
+    support_intake: Option<String>,
+) -> AutomationPayload {
     if let Some(map) = record.metadata.as_object_mut() {
         map.remove(subscription::PIN);
     }
     AutomationPayload {
+        support_intake,
         mode: record.mode,
         id: record.id.to_string(),
         project_id: record.project_id.to_string(),
@@ -1707,7 +1727,8 @@ async fn list_project_automations(
     let include_team_visible = active_job.is_none();
     let rows = transaction
         .query(
-            "select id,
+            &format!(
+                "select id,
 	                    project_id,
 	                    user_id,
 	                    name,
@@ -1732,12 +1753,19 @@ async fn list_project_automations(
                     next_run_at,
                     last_error,
                     created_at,
-                    updated_at
+                    updated_at,
+                    case when user_id=$4::uuid then {OWNER_SUPPORT_INTAKE} end as support_intake
              from automations
              where project_id = $1
                and (user_id = $2 or ($3 and result_visibility = 'team'))
-             order by created_at desc",
-            &[&project_id, &user_id, &include_team_visible],
+             order by created_at desc"
+            ),
+            &[
+                &project_id,
+                &user_id,
+                &include_team_visible,
+                &crate::auth::require_user_session(&context).ok(),
+            ],
         )
         .await
         .map_err(|error| internal_error(format!("failed to list automations: {error}")))?;
@@ -1749,7 +1777,7 @@ async fn list_project_automations(
 
     Ok(Json(
         rows.into_iter()
-            .map(|row| record_to_payload(row_to_record(&row)))
+            .map(|row| record_to_payload(row_to_record(&row), row.get("support_intake")))
             .collect(),
     ))
 }
@@ -1790,7 +1818,8 @@ async fn get_automation(
 
     let row = transaction
         .query_opt(
-            "select id,
+            &format!(
+                "select id,
                     project_id,
                     user_id,
                     name,
@@ -1815,10 +1844,15 @@ async fn get_automation(
                     next_run_at,
                     last_error,
                     created_at,
-                    updated_at
+                    updated_at,
+                    case when user_id=$2::uuid then {OWNER_SUPPORT_INTAKE} end as support_intake
              from automations
-             where id = $1",
-            &[&automation_id],
+             where id = $1"
+            ),
+            &[
+                &automation_id,
+                &crate::auth::require_user_session(&context).ok(),
+            ],
         )
         .await
         .map_err(|error| internal_error(format!("failed to load automation: {error}")))?;
@@ -1860,7 +1894,7 @@ async fn get_automation(
         .await
         .map_err(|error| internal_error(format!("failed to commit automation load: {error}")))?;
 
-    Ok(Json(record_to_payload(record)))
+    Ok(Json(record_to_payload(record, row.get("support_intake"))))
 }
 
 async fn create_project_automation(
@@ -2233,7 +2267,7 @@ async fn create_project_automation(
         );
     }
 
-    Ok(Json(record_to_payload(row_to_record(&inserted))))
+    Ok(Json(record_to_payload(row_to_record(&inserted), None)))
 }
 
 /// An ordinary live user turn can opt its subject into reviews. A background
@@ -2644,7 +2678,7 @@ async fn update_automation(
     let metadata_param = PgJson(&metadata);
     let updated = transaction
         .query_one(
-            "update automations
+            &format!("update automations
 	             set name = $2,
 	                 prompt_text = $3,
 	                 metadata = $4::jsonb,
@@ -2688,7 +2722,8 @@ async fn update_automation(
                        next_run_at,
                        last_error,
                        created_at,
-                       updated_at",
+                       updated_at,
+                       case when user_id=$18::uuid then {OWNER_SUPPORT_INTAKE} end as support_intake"),
             &[
                 &automation_id,
                 &name,
@@ -2707,6 +2742,7 @@ async fn update_automation(
                 &next_run_at,
                 &silent_when_nothing_to_report,
                 &result_visibility,
+                &crate::auth::require_user_session(&context).ok(),
             ],
         )
         .await
@@ -2720,7 +2756,10 @@ async fn update_automation(
         state.events.wake_support_automation(automation_id);
     }
 
-    Ok(Json(record_to_payload(row_to_record(&updated))))
+    Ok(Json(record_to_payload(
+        row_to_record(&updated),
+        updated.get("support_intake"),
+    )))
 }
 
 async fn delete_automation(

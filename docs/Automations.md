@@ -304,6 +304,24 @@ automation. Browser roles have no direct access to these tables.
   The command does not return report content, answer or resolve the case,
   or grant operator access.
 
+### Check Support intake in Studio
+
+Open **Automations** as the private owner. **Triggered by Support reports**
+replaces the schedule and **Run now**. The row shows two separate settings.
+
+- **Intake enabled** lets eligible new reports enter the queue. **Intake
+  disabled** stops intake and dispatch. **Intake not configured** means
+  the destination has no route yet. **Intake retired** is permanent.
+- **Automation paused** keeps pending events waiting. **Resume** lets the
+  scheduler check for eligible work and leaves the intake setting unchanged.
+  A retired destination has no **Resume** action. **Automation active** alone
+  cannot confirm that a report qualified or that a run started.
+
+Use **Edit** to change the name or prompt and review repository permissions.
+Only an administrator can configure intake. The controller supplies the
+read-only `supportIntake` field to the interactive owner. Older controllers
+can still show the ordinary schedule controls in Studio.
+
 ### Require the worker's own ChatGPT subscription
 
 A Support worker can use a specific ChatGPT connection for every event.
@@ -743,8 +761,12 @@ same private controller environment. Supply the single-submission input
 above, omitting only `binding.leaseId` and `binding.originId`. Keep the job,
 run, conversation and project from the original controller dispatch.
 
-The controller requires exactly one released lease and origin pair with a
-write grant for that job attempt. Renewals for the same pair are allowed.
+The controller requires one released lease and origin pair with a write
+grant for the proposal. Desktop can refresh the workspace before the job
+claims the report. The controller excludes leases released before the claim
+and requires the save lease to begin at or after the claim. It rejects a
+lease spanning the claim or multiple possible writers. Renewals for the same
+pair are allowed.
 It checks the stored claim, checkpoint and save against the current active
 or paused assignment before returning one line of JSON with `leaseId` and
 `originId`. A missing, ambiguous or stale match returns `null`. Stop on
@@ -952,7 +974,7 @@ picked in Machines.
 
 ## Reviewing scheduled work in Studio
 
-Automations is a primary space navigation item. Each row separates its schedule state, next run,
+Automations is a primary space navigation item. Each scheduled row separates its schedule state, next run,
 last launch attempt and launch error from the latest attributable turn. **View thread** opens
 and activates the result chat, updating browser history so Back returns to Automations. It does so
 for an automation made a moment ago too, before the chat list has its thread.

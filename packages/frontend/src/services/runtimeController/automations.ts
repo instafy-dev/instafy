@@ -14,6 +14,7 @@ export type ControllerAutomationStatus = "active" | "paused";
 export interface ControllerAutomation {
   mode?: "prompt" | "space_review";
   resultVisibility?: "private" | "team";
+  supportIntake?: "unconfigured" | "disabled" | "enabled" | "retired";
   id: string;
   projectId: string;
   userId: string;
@@ -132,6 +133,10 @@ function normalizeAutomationPayload(payload: unknown): ControllerAutomation | nu
     mode: record.mode === "prompt" || record.mode === "space_review" ? record.mode : undefined,
     resultVisibility: record.resultVisibility === "private" || record.resultVisibility === "team"
       ? record.resultVisibility : undefined,
+    supportIntake: record.mode === "prompt" && record.resultVisibility === "private" &&
+      (record.supportIntake === "unconfigured" || record.supportIntake === "disabled" ||
+        record.supportIntake === "enabled" || record.supportIntake === "retired")
+      ? record.supportIntake : undefined,
     id,
     projectId,
     userId,

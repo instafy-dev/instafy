@@ -158,8 +158,8 @@ describe("automation activity and thread navigation", () => {
   const byTestId = <T extends HTMLElement>(testId: string) => document.querySelector<T>(`[data-testid="${testId}"]`);
   const press = (testId: string) => act(async () => byTestId(testId)!.click());
   const type = (testId: string, value: string) => act(async () => {
-    const field = byTestId<HTMLInputElement>(testId)!;
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+    const field = byTestId<HTMLInputElement | HTMLTextAreaElement>(testId)!;
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
     field.dispatchEvent(new Event("input", { bubbles: true }));
   });
   const openMenu = async () => {
@@ -179,6 +179,118 @@ describe("automation activity and thread navigation", () => {
     id: "connection-a", action: "github.repository.metadata.read", repositoryId: "9007199254740993",
     accountId: "12", appId: "13", installationId: "14", grantedAt: "2026-09-08T10:00:00Z",
   };
+  const supportTask = { ...privateTask, supportIntake: "enabled", runAt: "2000-01-01T00:00:00Z" };
+
+  it.each([
+    ["paused", "Resume", "active"],
+    ["active", "Pause", "paused"],
+  ])("shows eligible Support reports separately from a %s automation and changes only its status", async (status, action, next) => {
+    mocks.list.mockResolvedValue([{ ...supportTask, status }]);
+    mocks.update.mockResolvedValue({ ...supportTask, status: next });
+    await render();
+    const row = byTestId("automation-row-automation-a")!;
+    expect(row.textContent).toContain("Support reports");
+    expect(row.textContent).toContain("Intake enabled");
+    expect(row.textContent).toContain(`Automation ${status}`);
+    expect(row.textContent).not.toMatch(/schedule|once|next run/i);
+    expect(byTestId("automation-open-thread-automation-a")).not.toBeNull();
+    const menu = await openMenu();
+    expect(menu.some((item) => item.textContent?.startsWith("Run now"))).toBe(false);
+    await act(async () => menu.find((item) => item.textContent === action)!.click());
+    expect(mocks.update).toHaveBeenCalledExactlyOnceWith({ automationId: automation.id, status: next });
+    expect(mocks.showStatus).toHaveBeenCalledWith(
+      next === "active" ? "Automation resumed." : "Automation paused.", "success", 2500,
+    );
+  });
+
+  it("does not claim that a Support automation resumed after an empty response", async () => {
+    mocks.list.mockResolvedValue([supportTask]);
+    mocks.update.mockResolvedValue(null);
+    await render();
+    await choose("Resume");
+    expect(mocks.update).toHaveBeenCalledOnce();
+    expect(mocks.showStatus).toHaveBeenCalledWith(expect.stringContaining("confirm"), "error", 6000);
+  });
+
+  it.each([
+    ["unconfigured", "Intake not configured"],
+    ["disabled", "Intake disabled"],
+    ["retired", "Intake retired"],
+  ])("keeps a paused automation distinct from %s Support intake", async (supportIntake, label) => {
+    mocks.list.mockResolvedValue([{ ...supportTask, supportIntake, runAt: "2099-01-01T00:00:00Z" }]);
+    mocks.update.mockResolvedValue({ ...supportTask, supportIntake, status: "active" });
+    await render();
+    expect(container.textContent).toContain(label);
+    expect(container.textContent).toContain("Automation paused");
+    const menu = await openMenu();
+    expect(menu.some((item) => item.textContent?.startsWith("Run now"))).toBe(false);
+    const resume = menu.find((item) => item.textContent?.startsWith("Resume"));
+    if (supportIntake === "retired") {
+      expect(resume).toBeUndefined();
+    } else {
+      expect(resume?.textContent).toContain("Intake stays off");
+      await act(async () => resume!.click());
+      expect(mocks.update).toHaveBeenCalledExactlyOnceWith({ automationId: automation.id, status: "active" });
+    }
+  });
+
+  it("renames a Support automation without resending the exact prompt or changing intake", async () => {
+    const task = { ...supportTask, supportIntake: "disabled", promptText: "Check reports.\n" };
+    mocks.list.mockResolvedValue([task]);
+    mocks.update.mockResolvedValue({ ...task, name: "Investigate reports" });
+    mocks.connections.mockResolvedValue([binding]);
+    mocks.proposal.mockResolvedValue({ state: "available" });
+    await render();
+    await choose("Edit");
+    await vi.waitFor(() => expect(byTestId("automation-proposal-review")).not.toBeNull());
+    expect(byTestId("automation-revoke-connection")).not.toBeNull();
+    expect(byTestId("automation-prompt-input")).not.toBeNull();
+    expect(byTestId("automation-timezone-input")).toBeNull();
+    expect(byTestId("automation-runat-input")).toBeNull();
+    expect(byTestId("automation-enabled-checkbox")).toBeNull();
+    expect(document.querySelector('input[type="radio"][value="once"]')).toBeNull();
+    await type("automation-name-input", "Investigate reports");
+    await press("automation-save-button");
+    expect(mocks.update).toHaveBeenCalledExactlyOnceWith({ automationId: automation.id, name: "Investigate reports" });
+    expect(mocks.showStatus).toHaveBeenCalledWith("Automation saved.", "success", 2500);
+  });
+
+  it("rejects a blank Support prompt and sends an intentional edit with its whitespace intact", async () => {
+    const promptText = "  Investigate the report.\n\nSave the result.\n";
+    mocks.list.mockResolvedValue([supportTask]);
+    mocks.update.mockResolvedValue({ ...supportTask, promptText });
+    await render();
+    await choose("Edit");
+    await type("automation-prompt-input", "   \n");
+    await press("automation-save-button");
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.showStatus).toHaveBeenCalledWith("Prompt is required.", "error", 3500);
+    await type("automation-prompt-input", promptText);
+    await press("automation-save-button");
+    expect(mocks.update).toHaveBeenCalledExactlyOnceWith({ automationId: automation.id, promptText });
+    expect(mocks.showStatus).toHaveBeenCalledWith("Automation saved.", "success", 2500);
+  });
+
+  it("leaves an unchanged Support prompt alone when finishing repository setup", async () => {
+    mocks.list.mockResolvedValue([supportTask]);
+    await render();
+    await choose("Edit");
+    await press("automation-save-button");
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(byTestId("automation-save-button")).toBeNull();
+  });
+
+  it("keeps the Support edit open after an empty save response", async () => {
+    mocks.list.mockResolvedValue([supportTask]);
+    mocks.update.mockResolvedValue(null);
+    await render();
+    await choose("Edit");
+    await type("automation-name-input", "Investigate reports");
+    await press("automation-save-button");
+    expect(mocks.update).toHaveBeenCalledOnce();
+    expect(mocks.showStatus).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("confirm"), "error", 6000);
+    expect(byTestId<HTMLInputElement>("automation-name-input")?.value).toBe("Investigate reports");
+  });
 
   const offerId = "55555555-5555-4555-8555-555555555555";
   const freshOffer = () => ({
