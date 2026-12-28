@@ -7,7 +7,7 @@ import { StudioDialogFooter } from "../../components/aria/StudioDialogLayout";
 import { StudioDialogGutterContext } from "../../components/aria/StudioDialogSpacing";
 import { BrowserChromeShell } from "../studio/components/BrowserChromeShell";
 import { browserApprovalSentence } from "../studio/components/browserApprovalWords";
-// The studio's own edge glow (RemoteControlSurface.tsx): its classes and CSS.
+// The studio's own control line (RemoteControlSurface.tsx): its classes and CSS.
 import "../studio/components/RemoteControlSurface.css";
 import { LANDING_CREW, type CrewColor } from "./landingCrew";
 import type { BrowserStage } from "./landingPanes";
@@ -18,7 +18,7 @@ import type { BrowserScript } from "./landingTurnScript";
 // container BrowserSessionModal (ChatPanel.tsx:5915-5925) with its compact
 // toolbar (every landing pane is under 900px, browserSessionLayout.ts), the
 // stage, and what the studio overlays on a live page (BrowserSessionModal.tsx
-// 2783-2815): the edge glow while Octo controls it, Octo's cursor at a click,
+// 2783-2815): the control line while Octo controls it, Octo's cursor at a click,
 // a teammate's named pointer and the action ticker, plus the site approval
 // prompt. The page is a stand-in for the remote screencast, so like the real
 // stage it carries no readable DOM text (the whole view is aria-hidden).
@@ -386,7 +386,7 @@ export function LandingBrowserView({ stage, script, playing }: { stage: BrowserS
         {stage.glow ? (
           <div className="pointer-events-none absolute inset-0 z-10" data-testid="landing-browser-glow">
             <div className="browser-agent-surface" data-working="true">
-              <div className="browser-agent-glow" />
+              <div className="browser-control-line" />
             </div>
           </div>
         ) : null}

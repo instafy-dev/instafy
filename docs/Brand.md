@@ -569,7 +569,7 @@ already open beside the chat:
   to approve the preview's site before it may read it: the prompt opens at its
   top with routine browsing unticked (Allow site), she scrolls it to the
   routine browsing box and ticks it, and presses Allow routine browsing. Then
-  the page shows what the studio overlays on it: the edge glow while Octo
+  the page shows what the studio overlays on it: the control line while Octo
   controls it, the ticker in the runtime's own words (Go to the address, the
   page title, Scroll, Click "Choose Team"), each caption up for about a second
   to be read, Octo's unlabeled cursor at its click (the centre of the button,

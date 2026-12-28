@@ -20,7 +20,11 @@ export function ResizablePanels({ main, side, mode, ratio, minRatio, maxRatio, o
   const latestRatio = useRef(ratio);
   const split = mode === "split";
   const clamp = useCallback((value: number) => Math.min(maxRatio, Math.max(minRatio, value)), [minRatio, maxRatio]);
-  const layout = useMemo(() => mode === "main" ? [100, 0] : mode === "side" ? [0, 100] : [(1 - clamp(ratio)) * 100, clamp(ratio) * 100], [mode, ratio, clamp]);
+  // Keep the group's split ratio even when only one pane is visible. Hiding
+  // the other flex item lets the selected pane fill the group immediately.
+  // On return the native browser measures the correct width in its layout
+  // effect, before setLayout or a resize frame could correct a collapsed pane.
+  const layout = useMemo(() => [(1 - clamp(ratio)) * 100, clamp(ratio) * 100], [ratio, clamp]);
 
   useEffect(() => {
     latestRatio.current = ratio;
@@ -41,8 +45,8 @@ export function ResizablePanels({ main, side, mode, ratio, minRatio, maxRatio, o
   }, [split, clamp, onRatioPreview, onRatioChange, ratio]);
 
   return <PanelGroup ref={groupRef} direction="horizontal" className="flex h-full" onLayout={handleLayout}>
-    <Panel className="overflow-hidden" defaultSize={layout[0]} minSize={split ? (1 - maxRatio) * 100 : 0} maxSize={split ? (1 - minRatio) * 100 : 100} order={1}>
-      <div className="h-full min-w-0" hidden={mode === "side"}>{main}</div>
+    <Panel className="overflow-hidden" hidden={mode === "side"} defaultSize={layout[0]} minSize={(1 - maxRatio) * 100} maxSize={(1 - minRatio) * 100} order={1}>
+      <div className="h-full min-w-0">{main}</div>
     </Panel>
     <PanelResizeHandle
       disabled={!split}
@@ -52,8 +56,8 @@ export function ResizablePanels({ main, side, mode, ratio, minRatio, maxRatio, o
       }}
       className={split ? `relative w-px bg-slate-200 ${DARK_DIVIDER_CLASS} after:absolute after:-inset-x-1 after:inset-y-0 hover:bg-primary-500 focus-visible:bg-primary-500 focus-visible:outline-none` : "hidden"}
     />
-    <Panel className="overflow-hidden" defaultSize={layout[1]} minSize={split ? minRatio * 100 : 0} maxSize={split ? maxRatio * 100 : 100} order={2}>
-      <div className="h-full min-w-0" hidden={mode === "main"}>{side}</div>
+    <Panel className="overflow-hidden" hidden={mode === "main"} defaultSize={layout[1]} minSize={minRatio * 100} maxSize={maxRatio * 100} order={2}>
+      <div className="h-full min-w-0">{side}</div>
     </Panel>
   </PanelGroup>;
 }

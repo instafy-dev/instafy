@@ -143,8 +143,8 @@ describe("the landing's resource pane", () => {
     expect(view.querySelector('[data-testid="landing-browser-allow"]')?.className).toContain("scale-[0.98]");
     view = await browserAt("allowed");
     expect(approval()).toBeNull();
-    // The studio's own edge glow while Octo controls the page.
-    expect(view.querySelector('[data-testid="landing-browser-glow"] .browser-agent-surface[data-working="true"] .browser-agent-glow')).not.toBeNull();
+    // The studio's own control line while Octo controls the page.
+    expect(view.querySelector('[data-testid="landing-browser-glow"] .browser-agent-surface[data-working="true"] .browser-control-line')).not.toBeNull();
   });
 
   it("draws Octo's unlabeled cursor and Kim's named pointer the way the studio does", async () => {

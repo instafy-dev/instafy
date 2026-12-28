@@ -454,8 +454,10 @@ export function PersonalBrowserSurface({
   }, [ownerId]);
 
   useLayoutEffect(() => {
+    // Take over removes the reading row. Hand the new page area back to
+    // Electron immediately, even when animation frames are suspended.
     reportBoundsRef.current?.();
-  }, [occluded, agentWorking]);
+  }, [occluded, agentWorking, model.status?.agentControlEnabled]);
   useLayoutEffect(() => { setOverlayPreview(null); }, [previewIdentity]);
 
   const navigateToAddress = useCallback(
