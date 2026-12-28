@@ -903,6 +903,7 @@ the closing line points at it, the send button enables on the first character, a
 the card to one row, **Notion**, **GitHub** and **More tools**, which unfolds when the draft is
 cleared; history and dismissal hide it as before. The collapsed row is the full row's first tools
 in text form, under the same names and in the same order, so typing only drops tools from the end.
+Where the repo import is the only tool, the row shows its whole name, **Import from GitHub**.
 
 A member without write access keeps the heading, the closing line and the **GitHub** chip,
 whose press opens the import form and sends nothing. The skill chips and **More tools** are

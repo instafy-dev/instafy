@@ -4032,21 +4032,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const WaitingTurnNote = waitingTurn
     ? registeredTurnEngines().find((engine) => engine.id === waitingTurn.waitingEngine?.engineId)?.WaitingNote ?? null
     : null;
-  const spaceStartOnThisComputer = useStartSpaceOnThisComputer();
-  const startSpaceHere = spaceStartOnThisComputer.start;
-  const startWaitingTurnSpaceHere = useMemo(
-    () =>
-      spaceStartOnThisComputer.available && activeProjectId
-        ? () => void startSpaceHere(activeProjectId)
-        : null,
-    [activeProjectId, spaceStartOnThisComputer.available, startSpaceHere],
-  );
+  const spaceStartOnThisComputer = useStartSpaceOnThisComputer(activeProjectId);
   const typingStatusNote =
     WaitingTurnNote && activeProjectId ? (
       <WaitingTurnNote
         projectId={activeProjectId}
         runtimes={runtimeStatuses}
-        startOnThisComputer={startWaitingTurnSpaceHere}
+        startOnThisComputer={spaceStartOnThisComputer.start}
         starting={spaceStartOnThisComputer.starting}
         resolveControllerUrl={resolveTurnEngineControllerUrl}
         runMetadata={waitingTurn?.run?.metadata ?? null}

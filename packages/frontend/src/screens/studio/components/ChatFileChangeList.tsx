@@ -15,7 +15,10 @@ import { useStatus } from "../../../status/useStatus";
 import { controllerClient } from "../../../sdk/instafy";
 import { WORKSPACE_SAVE_LEASE_RETRY_DELAY_MS } from "../../../services/runtimeController/workspaceSave";
 import { recordChangeUndone } from "../../../services/runtimeController/changeUndone";
-import type { RevertWorkspaceGitCommitResult } from "../../../services/runtimeController/workspaceGit";
+import {
+  isTransientWorkspaceBusyError,
+  type RevertWorkspaceGitCommitResult,
+} from "../../../services/runtimeController/workspaceGit";
 import { useRuntime } from "../../../runtime/useRuntime";
 import { useOptionalProjectAccess } from "../../../projects/ProjectAccessProvider";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
@@ -32,6 +35,7 @@ import type {
 } from "../types";
 import { truncateMultiline } from "./chatContentHelpers";
 import { ArtifactReviewMenu, CompareVersions } from "./ArtifactReviewActions";
+import { renamedFile, wholeFileLines } from "./renamedFile";
 import { savedArtifactReview } from "./savedArtifactReview";
 import { ChatModelReference } from "./ChatModelReference";
 import {
@@ -70,6 +74,9 @@ const {
   revertCommit: revertWorkspaceGitCommitFromController,
 } = controllerClient.workspace.git;
 const { read: readWorkspaceFileFromController } = controllerClient.workspace.files;
+
+// Rows that ask together are told apart within moments; a save takes seconds.
+const BUSY_DIFF_RETRY_DELAYS_MS = [250, 500, 1_000, 2_000, 2_000, 2_000, 2_000];
 
 function resolveChangeMeta(changeType: ChatMessageFileChangeType): { label: string; badgeClass: string } {
   switch (changeType) {
@@ -110,6 +117,8 @@ type ChatFileDiffStat =
       truncated: boolean;
       previewMode?: "diff" | "content";
       synthetic?: boolean;
+      // The whole file, of one a change that may be a rename added or removed.
+      lines?: string[] | null;
     }
   | { kind: "unsupported" }
   | { kind: "error"; error: string | null };
@@ -536,6 +545,11 @@ export function ChatFileChangeList({
 
   const uniquePathsKey = useMemo(() => uniquePaths.join("\n"), [uniquePaths]);
 
+  // One file removed and one added may be a single file under another name.
+  const mayBeRenamed = resolvedFiles.length === 2 &&
+    resolvedFiles.some(({ file }) => file.changeType === "deleted") &&
+    resolvedFiles.some(({ file }) => file.changeType === "created");
+
   useEffect(() => {
     if (uniquePaths.length === 0) {
       setUndoStatusByPath({});
@@ -601,6 +615,40 @@ export function ChatFileChangeList({
 
   const siteLabel = revertedCount === 0 ? siteChangeLabel(chatSite, madeSite, madeTheSite, files) : null;
   const siteSummary = siteLabel !== null;
+  // Stats load only from a ready runtime. A space whose machine is not running
+  // (it waits until someone writes in the chat) is not loading anything, so
+  // it shows no placeholder rather than one that never resolves.
+  const statsLoading =
+    runtimeReady &&
+    pendingPaths.some((path) => {
+      const stat = statsByPath[path];
+      return !stat || stat.kind === "loading";
+    });
+  // What is in the two files says whether they are one: until both are read
+  // the row waits for its words, rather than count two files and then name one.
+  const renameKnowable = mayBeRenamed && Boolean(projectId) && revertedCount === 0 && !siteSummary;
+  const renamePending = renameKnowable && statsLoading;
+  const renamed = useMemo(
+    () => renameKnowable
+      ? renamedFile(resolvedFiles.map(({ file, workspacePath }) => {
+          const stat = statsByPath[workspacePath];
+          return {
+            path: workspacePath,
+            changeType: file.changeType,
+            lines: stat?.kind === "ready" ? stat.lines ?? null : null,
+          };
+        }))
+      : null,
+    [renameKnowable, resolvedFiles, statsByPath],
+  );
+  const chipLabels = resolveChipLabels(resolvedFiles);
+  const renameLabel = (() => {
+    const [from, to] = (["deleted", "created"] as const).map((changeType) => {
+      const path = resolvedFiles.find(({ file }) => file.changeType === changeType)?.workspacePath ?? "";
+      return middleTruncateLabel(chipLabels.get(path) ?? path);
+    });
+    return `Renamed ${from} to ${to}`;
+  })();
   // A page's row says nothing until its words are known: its title and
   // "Created" or "Changed" come from the page's card, which the chat's history
   // may still be bringing. Once the cards are all here, a page none of them
@@ -629,13 +677,15 @@ export function ChatFileChangeList({
   // The chat's site can show up after these files did (a later turn opened its
   // card): its files then fold behind the site's line, unless the person opened them.
   // So do the files of a change that is undone, behind "Undone", before the row
-  // is drawn, also when it was undone elsewhere or before a reload.
+  // is drawn, also when it was undone elsewhere or before a reload. A renamed
+  // file's two names are in the row's words already.
   const railToggledByPerson = useRef(false);
+  const namedByRow = siteSummary || allUndone || renamePending || renamed !== null;
   useLayoutEffect(() => {
     if (!railToggledByPerson.current) {
-      setRailExpanded(!siteSummary && !allUndone && totalCount <= MAX_FILES_EXPANDED_BY_DEFAULT);
+      setRailExpanded(!namedByRow && totalCount <= MAX_FILES_EXPANDED_BY_DEFAULT);
     }
-  }, [allUndone, siteSummary, totalCount]);
+  }, [namedByRow, totalCount]);
   const compactSummaryLabel = (() => {
     if (totalCount === 0) {
       return "No file changes";
@@ -648,13 +698,19 @@ export function ChatFileChangeList({
     if (siteLabel) {
       return `${siteLabel}${notSavedSuffix}`;
     }
+    if (renamed) {
+      return `${renameLabel}${notSavedSuffix}`;
+    }
     if (revertedCount > 0) {
       return `${resolveChangeSetVerb(pendingEntries)} ${formatFileCount(totalCount)} · ${revertedCount} undone${notSavedSuffix}`;
     }
     return `${resolveChangeSetVerb(pendingEntries)} ${formatFileCount(pendingCount)}${notSavedSuffix}`;
   })();
 
-  const likelyLabel = likelyWords ? `${likelyWords}${notSavedCount > 0 ? ` · ${notSavedCount} not saved` : ""}` : null;
+  const wordsPending = pageWordsPending || renamePending;
+  const likelyLabel = likelyWords
+    ? `${likelyWords}${notSavedCount > 0 ? ` · ${notSavedCount} not saved` : ""}`
+    : renamePending ? renameLabel : null;
 
   // A change a Stop left unsaved that a later turn's save took with its own
   // (that turn's reply says which files): the row says so once a save took
@@ -759,16 +815,6 @@ export function ChatFileChangeList({
   const visibleChipEntries = compactArtifact && !siteSummary
     ? resolvedFiles.filter(entry => entry.workspacePath === compactArtifact.primaryPath)
     : filesExpanded || !showSummaryToggle ? resolvedFiles : [];
-  const chipLabels = resolveChipLabels(resolvedFiles);
-  // Stats load only from a ready runtime. A space whose machine is not running
-  // (it waits until someone writes in the chat) is not loading anything, so
-  // it shows no placeholder rather than one that never resolves.
-  const statsLoading =
-    runtimeReady &&
-    pendingPaths.some((path) => {
-      const stat = statsByPath[path];
-      return !stat || stat.kind === "loading";
-    });
 
   useEffect(() => {
     if (compactArtifact || !projectId || !runtimeReady || uniquePaths.length === 0) {
@@ -780,12 +826,10 @@ export function ChatFileChangeList({
     setStatsByPath(() => Object.fromEntries(uniquePaths.map((path) => [path, { kind: "loading" } as const])));
     setGitSupported(null);
 
-    void (async () => {
-      for (const path of uniquePaths) {
-        if (cancelled) {
-          return;
-        }
-
+    // Another row of the chat may be asking at the same moment, or the space
+    // is saving: its machine then says that it is busy.
+    const askForDiff = async (path: string) => {
+      for (const retryInMs of [...BUSY_DIFF_RETRY_DELAYS_MS, null]) {
         const result = await fetchWorkspaceGitDiffFromController({
           projectId,
           runtimeId: effectiveRuntimeId ?? null,
@@ -793,6 +837,24 @@ export function ChatFileChangeList({
           base: commitRange?.base ?? null,
           commit: commitRange?.head ?? null,
         });
+        if (cancelled || retryInMs === null || !isTransientWorkspaceBusyError(result?.error)) {
+          return result;
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, retryInMs));
+        if (cancelled) {
+          break;
+        }
+      }
+      return null;
+    };
+
+    void (async () => {
+      for (const path of uniquePaths) {
+        if (cancelled) {
+          return;
+        }
+
+        const result = await askForDiff(path);
 
         if (cancelled) {
           return;
@@ -853,10 +915,19 @@ export function ChatFileChangeList({
                 truncated: preview.truncated,
                 previewMode: "diff",
                 synthetic: true,
+                lines: mayBeRenamed ? wholeFileLines(syntheticPreview.diff) : null,
               },
             }));
             continue;
           }
+        }
+
+        // No diff and a reason for it says nothing of the file: not that none
+        // of its lines changed.
+        const diffError = result.error;
+        if (diffError && diffValue.trim().length === 0) {
+          setStatsByPath((prev) => ({ ...prev, [path]: { kind: "error", error: diffError } }));
+          continue;
         }
 
         const { added, removed } = countUnifiedDiffStats(diffValue);
@@ -871,6 +942,7 @@ export function ChatFileChangeList({
             truncated: Boolean(result.truncated) || preview.truncated,
             previewMode: "diff",
             synthetic: false,
+            lines: mayBeRenamed ? wholeFileLines(diffValue) : null,
           },
         }));
       }
@@ -887,6 +959,7 @@ export function ChatFileChangeList({
     commitRange?.head,
     diffRefreshNonce,
     effectiveRuntimeId,
+    mayBeRenamed,
     projectId,
     runtimeReady,
     uniquePaths,
@@ -896,6 +969,10 @@ export function ChatFileChangeList({
   const totals = useMemo(() => {
     if (pendingPaths.length === 0) {
       return null;
+    }
+    // Only what changed on the way, not the whole file twice.
+    if (renamed) {
+      return { added: renamed.added, removed: renamed.removed };
     }
     const allReady = pendingPaths.every((path) => statsByPath[path]?.kind === "ready");
     if (!allReady) {
@@ -911,7 +988,7 @@ export function ChatFileChangeList({
       }
     }
     return { added: totalAdded, removed: totalRemoved };
-  }, [pendingPaths, statsByPath]);
+  }, [pendingPaths, renamed, statsByPath]);
 
   const openConversationFile = useConversationFileOpener();
   // The page this turn made or changed, for the person to look at. A site with
@@ -1751,9 +1828,9 @@ export function ChatFileChangeList({
               aria-controls={`${cardIdBase}-files`}
               title={filesExpanded ? "Hide files" : "Show files"}
               data-testid="chat-file-change-toggle-files"
-              aria-busy={pageWordsPending || undefined}
+              aria-busy={wordsPending || undefined}
             >
-              {pageWordsPending ? (
+              {wordsPending ? (
                 <>
                   <span className="sr-only">Loading…</span>
                   {likelyLabel ? (

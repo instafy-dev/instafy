@@ -5,6 +5,7 @@ import type { FrontendTurnEngineWaitingNoteProps } from "../frontendFeatureModul
 import { CLAUDE_CODE_COPY, claudeCodeNotReadySentence } from "./claudeCodeCopy";
 import {
   claudeCodeDesktopHostAvailable,
+  DESKTOP_RUNTIME_EXIT_CHECK_MS,
   readClaudeCodeDesktopStatus,
   readThisComputerRuntime,
 } from "./claudeCodeDesktop";
@@ -61,10 +62,13 @@ async function readThisComputer(
  * Desktop that is starting this space on this computer, with the existing
  * Start action, or setting Claude Code (or the turn's own login, 11.19) up
  * here first; anywhere else, Instafy Desktop running the space on their Mac,
- * the only system whose Desktop runs these turns (D18). It reads the login the run's stamp names, as the line does. It
- * says nothing while a Claude plan's limit holds the turn, which the line
- * itself says, or while this computer runs the space and its Claude Code can
- * take the turn on that login, when the turn only waits for its lease.
+ * the only system whose Desktop runs these turns (D18). While the space is
+ * being started here, by the person or by Studio itself (D44), it says so
+ * until the space is up, with nothing to press. It reads the login the run's
+ * stamp names, as the line does. It says nothing while a Claude plan's limit
+ * holds the turn, which the line itself says, or while this computer runs the
+ * space and its Claude Code can take the turn on that login, when the turn
+ * only waits for its lease.
  */
 export function ClaudeCodeWaitingNote({
   projectId,
@@ -88,6 +92,9 @@ export function ClaudeCodeWaitingNote({
   // runtimes change when it does, and a start from here ends. A start adds a
   // runtime, and a stop, or an exit, only changes the status of one that stays.
   const runtimesKey = runtimes.map((entry) => `${entry.runtimeId}\u0001${entry.status}`).join("\u0000");
+  // Desktop started its runtime, and the space doesn't list it yet.
+  const comingUp =
+    thisComputer?.kind === "runs_here" && !runtimes.some((entry) => entry.runtimeId === thisComputer.runtimeId);
 
   useEffect(() => {
     const read = () => {
@@ -105,11 +112,17 @@ export function ClaudeCodeWaitingNote({
       };
     }
     window.addEventListener("focus", read);
+    // A runtime that exits before it comes up changes nothing in the space's
+    // list, so the note asks until it has.
+    const intervalId = comingUp ? window.setInterval(read, DESKTOP_RUNTIME_EXIT_CHECK_MS) : null;
     return () => {
       generationRef.current += 1;
       window.removeEventListener("focus", read);
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+      }
     };
-  }, [projectId, loginId, runtimesKey, starting]);
+  }, [projectId, loginId, runtimesKey, starting, comingUp]);
 
   if (!thisComputer || claudeCodePlanLimitResetsAt(runtimes, Date.now(), loginId, logins) !== null) {
     return null;
@@ -127,6 +140,9 @@ export function ClaudeCodeWaitingNote({
     case "login_not_here":
       return <div data-testid="claude-code-waiting-note">{line(COPY.loginNotHere)}</div>;
     case "start_here":
+      if (starting) {
+        return <div data-testid="claude-code-waiting-note">{line(COPY.startingHere)}</div>;
+      }
       return (
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1" data-testid="claude-code-waiting-note">
           {line(COPY.startHere)}
@@ -135,12 +151,10 @@ export function ClaudeCodeWaitingNote({
               variant="secondary"
               size="xs"
               radius="full"
-              isPending={starting}
-              isDisabled={starting}
               data-testid="claude-code-waiting-start"
               onPress={startOnThisComputer}
             >
-              {starting ? COPY.startingAction : COPY.startAction}
+              {COPY.startAction}
             </Button>
           ) : null}
         </div>
@@ -149,6 +163,9 @@ export function ClaudeCodeWaitingNote({
       // This computer runs the space: it takes the turn once its Claude Code
       // can, on the turn's login, so the note says only what keeps it from
       // that: the program, or that login here.
+      if (comingUp) {
+        return <div data-testid="claude-code-waiting-note">{line(COPY.startingHere)}</div>;
+      }
       const capability = runtimes.find((entry) => entry.runtimeId === thisComputer.runtimeId)?.claudeCode ?? null;
       if (!capability) {
         return null;
