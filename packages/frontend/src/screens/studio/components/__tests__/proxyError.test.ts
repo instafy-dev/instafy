@@ -351,6 +351,7 @@ describe("proxyError", () => {
       [502, "upstream_stream_error", "The upstream provider reported a stream failure.", "The connection to the AI dropped"],
       [502, "upstream_invalid_response", "The upstream provider returned an invalid response.", "The connection to the AI dropped"],
       [503, "upstream_http_error", "The upstream provider is unavailable.", "The connection to the AI dropped"],
+      [503, "upstream_transport_error", "The upstream request failed.", "The connection to the AI dropped"],
       [504, "upstream_timeout", "The upstream request timed out.", "The AI took too long to answer"],
     ] as const)("maps the %s %s envelope to transient wording", (status, code, message, headline) => {
       const summary = formatProxyUpstreamErrorSummary(safeProxyError(status, code, message));

@@ -605,11 +605,17 @@ terminal 402. A ChatGPT plan limit (`usage_limit_reached` or
 `usage_not_included` in an HTTP 429 body or a failed Responses stream) stays 429 but is terminal
 and carries no `Retry-After`, because no wait within a turn lifts it: `usage_limit_reached` means
 the plan's usage window is spent until it rolls over, hours or days later, and
-`usage_not_included` means the plan does not include that usage at all. Failed credential renewal
-and invalid request or redirect configuration return terminal 424. Unknown transport errors,
-including opaque TLS handshake failures, return retryable 502 because they may be temporary.
+`usage_not_included` means the plan does not include that usage at all. Invalid request or redirect
+configuration returns terminal 424. Unknown upstream transport errors, including opaque TLS
+handshake failures, return retryable 502 because they may be temporary.
 
-The 424 for a failed renewal says nothing of why, so the proxy logs why in one line, the first
+For a person's own ChatGPT connection, the controller can renew the login on the initial lease
+or after an upstream 401. A refused login returns terminal 424 (`upstream_credential_refresh_failed`).
+A temporary failure reaching the controller or renewing through the sign-in service returns
+retryable 503 (`upstream_transport_error`). The caller can retry with the same connection.
+Failed renewals of the proxy's own static login still return terminal 424.
+
+After an upstream 401 the proxy logs why a renewal failed in one line, the first
 time a login's renewal fails and then at most once a minute per login:
 
 ```text

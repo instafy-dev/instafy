@@ -59,9 +59,8 @@ pub struct CredentialResponse {
     pub renewal_authority: Option<String>,
 }
 
-/// The controller answered a credential request with an error status. Its message is the
-/// controller's whole answer, as before; the proxy's log names only the status
-/// ([`crate::login_renewal`]).
+/// Only a status and fixed hints can leave the lease client. A failed
+/// controller request may echo credential material in its response.
 #[derive(Debug)]
 pub(crate) struct ControllerRefusal {
     pub(crate) status: StatusCode,
@@ -179,12 +178,25 @@ impl ControllerClient {
 
         if !response.status().is_success() {
             let status = response.status();
-            let text = response.text().await.unwrap_or_default();
-            return Err(ControllerRefusal::new(
-                status,
-                format!("controller credentials returned {status}: {text}"),
-            )
-            .into());
+            let mut message = format!("controller credentials returned {status}");
+            if status == StatusCode::NOT_FOUND {
+                // Both hints are used by clients to distinguish a revoked
+                // personal connection from an unconfigured managed lane.
+                message.push_str(if credential_id == crate::proxy::MANAGED_AI_CREDENTIAL_ID {
+                    ": check managed AI and MANAGED_AI_OPENAI_API_KEY on the controller"
+                } else {
+                    ": credential not found. Reconnect a credential and retry."
+                });
+            } else if status == StatusCode::BAD_REQUEST {
+                const LEGACY_GOOGLE: &str = "This Gemini connection used Google login, which is no longer supported. Replace it with a Gemini API key.";
+                if let Ok(body) = response.json::<serde_json::Value>().await
+                    && body["message"] == LEGACY_GOOGLE
+                {
+                    message.push_str(": ");
+                    message.push_str(LEGACY_GOOGLE);
+                }
+            }
+            return Err(ControllerRefusal::new(status, message).into());
         }
 
         let payload = response.json::<CredentialResponse>().await?;
