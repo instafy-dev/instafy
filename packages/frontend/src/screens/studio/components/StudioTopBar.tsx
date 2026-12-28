@@ -79,6 +79,7 @@ export interface StudioTopBarProps {
     searchTriggerRef: RefObject<HTMLButtonElement | null>;
   };
   mobileNavigation?: {
+    openingChat?: boolean;
     history: StudioHistory;
     visitKey: string;
     onOpenPicker: () => void;
@@ -666,7 +667,7 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
             (activeWorkspaceTab?.kind === "panel" && activeWorkspaceTab.panel === "chat")
           )}
           onOpenPicker={onToggleSidebar ?? mobileNavigation.onOpenPicker}
-          title={mobilePageHeader?.title ?? mobileChatTitle}
+          title={mobilePageHeader?.title ?? (mobileNavigation.openingChat ? "" : mobileChatTitle)}
           conversationSwitcher={showConversationQuickTabs && !mobilePageHeader && !topbarLocationOverride && !controllerProjectMissing ? {
             onOpenChatNavigation,
             tabs: openChatTabs.map(tab => ({ ...tab, spaceName: "spaceName" in tab ? tab.spaceName : resolvedProjectName })),

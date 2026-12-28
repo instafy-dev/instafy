@@ -213,17 +213,29 @@ describe("StudioTopBar mobile navigation integration", () => {
     expect(query("mobile-header-actions")).toBeNull();
   });
 
-  it("names the space when no tab is open, and a chat that is still loading through the override", async () => {
+  it("reserves the title until a saved chat opens, even when its actual name is Chat", async () => {
+    const ready = mocks.tabs();
     props.contextHeaderAbove = true;
     mocks.tabs.mockReturnValue({ ...mocks.tabs(), activeTabId: null, tabs: [] });
     await render();
     expect(query("mobile-header-title")?.textContent).toBe("Alpha space");
     expect(query("mobile-header-location-icon")).toBeNull();
 
+    props.mobileNavigation!.openingChat = true;
     mocks.controls.mockReturnValue({ ...mocks.controls(), topbarLocationOverride: { title: "Chat", icon: <svg data-testid="chat-icon" /> } });
     await render();
-    expect(query("mobile-header-title")?.textContent).toBe("Chat");
+    expect(query("mobile-header-title")).toBeNull();
+    expect(query("mobile-header-placeholder")).not.toBeNull();
+    expect(query("mobile-chat-switcher-trigger")).toBeNull();
     expect(query("mobile-header-location-icon")?.contains(query("chat-icon"))).toBe(true);
+
+    props.mobileNavigation!.openingChat = false;
+    mocks.controls.mockReturnValue({ ...mocks.controls(), topbarLocationOverride: null });
+    mocks.tabs.mockReturnValue({ ...ready, tabs: [{ ...ready.tabs[0], title: "Chat" }] });
+    mocks.conversations.mockReturnValue({ conversations: [{ localId: "chat-a", title: "Chat" }] });
+    await render();
+    expect(query("mobile-header-placeholder")).toBeNull();
+    expect(query("mobile-header-title")?.textContent).toBe("Chat");
   });
 
   it.each([true, false])("omits the repeated space label beneath a context header while preserving navigation (touch=%s)", async touch => {
