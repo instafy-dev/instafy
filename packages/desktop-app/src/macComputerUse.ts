@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { app, dialog, type BrowserWindow, type MessageBoxOptions } from "electron";
+import { bindStudio, isStudioWindow, studioTarget } from "./macStudioBinding";
 import { showMacAccessSetup, type AccessCheck } from "./macComputerUseSetup";
 import {
   MAC_ACTIONS,
@@ -86,8 +87,10 @@ export function launchMacHelper(onExit: () => void) {
   };
 }
 
+export type MacHelper = ReturnType<typeof launchMacHelper>;
+
 type Session = {
-  helper: ReturnType<typeof launchMacHelper>;
+  helper: MacHelper;
   owner: BrowserWindow;
   abort: AbortController;
   grantTimer?: NodeJS.Timeout;
@@ -125,6 +128,7 @@ export class MacComputerUse {
     private readonly launch = launchMacHelper,
     private readonly ask = (owner: BrowserWindow, options: MessageBoxOptions) => dialog.showMessageBox(owner, options),
     private readonly setup = showMacAccessSetup,
+    private readonly studioOrigin?: () => string,
   ) {}
 
   get state() {
@@ -264,31 +268,48 @@ export class MacComputerUse {
     this.changed();
     try {
       const list = await session.helper.request({ op: "list" });
-      if (!list.ok || !("apps" in list) || !list.apps.length) {
+      if (!this.live(session)) return;
+      const origin = this.studioOrigin?.();
+      const offerStudio = origin && isStudioWindow(owner, origin);
+      const apps = list.ok && "apps" in list ? list.apps : [];
+      if (!apps.length && !offerStudio) {
         this.inform(session, "Open a supported Mac app first",
           "Open a window in TextEdit, Calculator, Preview, Stickies, Freeform or Dictionary, then try again.");
         return;
       }
       const choice = await this.decide(session, "app", () => this.prompt(session, "Which Mac app can your agents use?",
         "Choose an app within one minute. You’ll review its current window before sharing anything.",
-        ["Cancel", ...list.apps.map((app) => app.name)]));
-      const selected = list.apps[choice - 1];
-      if (!selected || !this.live(session)) return;
-      let bound = await session.helper.request({ op: "bind", pid: selected.pid });
-      while (!bound.ok && bound.code === "accessibility_required" && this.live(session)) {
-        const ready = await this.decide(session, "setup", () =>
-          this.setup(owner, session.abort.signal, (refresh) => this.checkAccess(session, refresh)));
-        if (!ready || !this.live(session)) return;
-        bound = await session.helper.request({ op: "bind", pid: selected.pid });
+        ["Cancel", ...apps.map((app) => app.name), ...(offerStudio ? ["Instafy"] : [])]));
+      if (choice < 1 || !this.live(session)) return;
+      let target: WindowInfo;
+      let detail: string;
+      if (offerStudio && choice === apps.length + 1 && origin) {
+        if (!isStudioWindow(owner, origin)) return;
+        const previous = session.helper;
+        session.helper = bindStudio(owner, origin, () => this.live(session) ? session.grantExpires ?? 0 : 0, stop);
+        previous.close();
+        target = studioTarget;
+        detail = "For 5 minutes, any agent you send a task to in this device’s browser can see and press selected buttons in this Studio window. These control the sidebar, view layout, Jump to latest and opening the composer menu. This access excludes chat text, drafts, Send, account settings and approval dialogs.";
+      } else {
+        const selected = apps[choice - 1];
+        if (!selected) return;
+        let bound = await session.helper.request({ op: "bind", pid: selected.pid });
+        while (!bound.ok && bound.code === "accessibility_required" && this.live(session)) {
+          const ready = await this.decide(session, "setup", () =>
+            this.setup(owner, session.abort.signal, (refresh) => this.checkAccess(session, refresh)));
+          if (!ready || !this.live(session)) return;
+          bound = await session.helper.request({ op: "bind", pid: selected.pid });
+        }
+        if (!bound.ok || !("window" in bound) || bound.app !== selected.name || sensitive(bound.window)) {
+          this.inform(session, "That window isn’t available",
+            "Choose an open, unminimized document without sensitive information or a dialog.");
+          return;
+        }
+        target = { app: bound.app, window: bound.window };
+        detail = "For 5 minutes, any agent you send a task to in this device’s browser can read text and controls in this window. Contents go to the AI and may appear in this space. Only share a window without private information.";
       }
-      if (!bound.ok || !("window" in bound) || bound.app !== selected.name || sensitive(bound.window)) {
-        this.inform(session, "That window isn’t available",
-          "Choose an open, unminimized document without sensitive information or a dialog.");
-        return;
-      }
-      const target = { app: bound.app, window: bound.window };
       const approved = await this.decide(session, "window", () => this.prompt(session, `Share this ${target.app} window with your agents?`,
-        `Window ${quote(target.window)}\n\nFor 5 minutes, any agent you send a task to in this device’s browser can read text and controls in this window. Contents go to the AI and may appear in this space. Only share a window without private information.\n\nThis replaces browser tools. You’ll approve each action. Stop from the browser toolbar or pause agent control. You have one minute to decide.`,
+        `Window ${quote(target.window)}\n\n${detail}\n\nThis replaces browser tools. You’ll approve each action. Stop from the browser toolbar or pause agent control. You have one minute to decide.`,
         ["Cancel", "Allow for 5 Minutes"]));
       if (approved !== 1 || !this.live(session)) return;
       session.target = target;

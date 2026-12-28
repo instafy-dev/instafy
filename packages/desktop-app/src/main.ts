@@ -2389,7 +2389,7 @@ function watchForMacReopen() {
 app.whenReady().then(() => {
   watchForMacReopen();
   personalBrowserHost = new PersonalBrowserHost({
-    createMacComputerUse: process.platform === "darwin" ? (changed) => new MacComputerUse(changed) : undefined,
+    createMacComputerUse: process.platform === "darwin" ? (changed) => new MacComputerUse(changed, undefined, undefined, undefined, getAllowedOrigin) : undefined,
     enabled: isPersonalBrowserFeatureEnabled(process.env.INSTAFY_DESKTOP_PERSONAL_BROWSER),
     onReleaseExpiry: expirePersonalBrowserRelease,
     onEmergencyPause: (projectId) => {

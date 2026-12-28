@@ -15,23 +15,41 @@ This package wraps the Instafy Studio web app in an Electron shell. The macOS bu
 
 ## Mac computer use
 
-Open a supported Mac window and select **Browser → This device**. If prompted,
+Select **Browser → This device**. If prompted,
 choose **Connect your AI** to add a connection or **Choose AI** to use an existing one.
 Confirm **Use for Octo**, then resume agent control. Your default AI stays the same.
-Once the agent is ready, choose **Instafy → Use a Mac App…**
-in the Mac menu bar or **Use a Mac app…** in Browser settings. Pick the app. If
-Accessibility is off, choose **Request Access** and enable Instafy under
-**System Settings → Privacy & Security → Accessibility**. The setup sheet checks
-again when you return, or you can cancel without sharing anything. Check the window
-title before allowing access. Send the task to the browser on this device. With a scratch document
-open, ask Octo to replace the text in the approved TextEdit window and read it back.
+When the agent is ready and tab sharing is off, choose **Instafy → Use a Mac App…**
+in the Mac menu bar or **Use a Mac app…** in Browser settings.
 
-For up to five minutes, any agent you send a task to in this device’s browser can
-read accessible text and controls in that window. You approve each action.
-**Stop Mac Access** in the Mac menu bar ends window access. **Pause** also
-disconnects the agent. See [supported apps and limits](../../docs/Personal-Browser.md#mac-computer-use).
+- Choose **Instafy** to share selected buttons in this **Studio** window. This
+  works with macOS Accessibility off. The isolated preload matches visible buttons
+  by their accessible labels and location in Studio. The agent can toggle the
+  sidebar, split view and expanded browser, jump to the latest message or open
+  the composer menu. The snapshot excludes chat text, drafts and embedded pages.
+  Send, account settings and approval prompts are unavailable.
+- For another supported app, open its window first. If Accessibility is off, choose
+  **Request Access** and enable Instafy under
+  **System Settings → Privacy & Security → Accessibility**.
+  The setup sheet checks again when you return. You can cancel
+  without sharing anything. Review the title carefully because this choice shares
+  accessible text and controls in that window.
+
+Choose **Allow for 5 Minutes** to replace browser tools for any agent you send
+a task to on this device’s browser connection. Try asking Octo to collapse the
+Instafy sidebar and report the new button label, or replace and read back text in
+a scratch TextEdit document. Choose **Allow Once** for each action. **Stop** or
+leaving the prompt unanswered for 30 seconds ends access. **Stop Mac Access** in
+the menu bar ends access at any time. **Pause** also disconnects the agent.
+See [supported apps, button labels and limits](../../docs/Personal-Browser.md#mac-computer-use).
 
 Building on macOS requires the Swift compiler from Xcode or Command Line Tools.
+
+Run `pnpm --filter @instafy/desktop-app smoke:mac:studio` on a Mac with a desktop
+session. It uses the real sandboxed preload, a local test page, an isolated profile
+and scripted approvals. It checks sidebar presses, excluded content, hidden and
+replaced buttons, denial, Stop and reload. It needs no account, model or
+Accessibility grant.
+
 Run `pnpm --filter @instafy/desktop-app smoke:mac:setup` to test the first-use
 sheet, denial, Settings failure, cancellation and recovery in real Electron with
 simulated permission responses. It needs no Accessibility grant and changes no settings.

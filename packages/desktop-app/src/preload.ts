@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
+import { listenForStudioControls } from "./macStudioControls";
 import type {
   LocalHardwareIoActionRunRequest,
   LocalHardwareIoActionRunResult,
@@ -6,6 +7,8 @@ import type {
   SerialPortListResult,
   SerialPortProbeResult,
 } from "@instafy/sdk/hardware-provider";
+
+if (process.platform === "darwin" && process.isMainFrame) listenForStudioControls(ipcRenderer);
 
 type DesktopNotificationPayload = {
   title: string;

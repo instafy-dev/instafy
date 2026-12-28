@@ -167,6 +167,20 @@ for (const mobile of [false, true]) {
       await expect(toolbar).toHaveCount(0);
       await choose(/^stand\.glb/);
       await expect(toolbar).toContainText("stand.glb");
+      // The pinned context follows the composer's upper-left corner.
+      const corner = await trigger.evaluate(button => {
+        const surface = button.closest(".chat-composer-surface")!;
+        const outer = surface.getBoundingClientRect();
+        const inner = button.getBoundingClientRect();
+        const style = getComputedStyle(button);
+        const radius = parseFloat(style.borderTopLeftRadius);
+        // The browser scales radii down when the two corners exceed the button height.
+        const scale = Math.min(1, inner.height / (radius + parseFloat(style.borderBottomLeftRadius)));
+        const inset = parseFloat(getComputedStyle(surface).borderTopLeftRadius) - radius * scale;
+        return { inset, left: inner.left - outer.left, top: inner.top - outer.top };
+      });
+      expect(corner.left).toBeCloseTo(corner.top);
+      expect(Math.abs(corner.left - corner.inset)).toBeLessThan(1);
       await choose(/Automatic/);
       await expect(trigger).toHaveAccessibleName(/Automatic .*stand.glb/);
       await expect(toolbar).toHaveCount(0);
