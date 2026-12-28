@@ -23,12 +23,22 @@ radio in Blender with a cream tuning dial.” Open the returned GLB in Studio. I
 ask “Make it 20% wider” or “Add a handle on top.” Open the new preview to continue from it.
 Tap just the dial and ask “Make this a rounded square” to edit the selected part. Clear the
 selection before requesting a whole-model change. The plugin keeps an editable Blender scene,
-preview and scene record for each version. It supports boxes, cylinders and turned solids
-such as shaped legs and lamp stems. You can edit part sizes, positions, rotations and colors,
-and round the edges of boxes and cylinders.
+preview and scene record for each version. Keep those three files together so you can
+continue editing on another machine.
 
-In a chat that accepts images, attach a photo and ask “Model this lamp for AR. Make it
-45 cm tall and estimate the rest.” Try “Make the shade straight-sided and teal” and then
+For a custom shape, try “Make a 48 cm desk lamp with a curved brass neck and a fluted
+red shade.” Then ask “Widen the shade to 24 cm and make it teal. Keep the rest as is.”
+The agent can now write a short Blender Python script for the geometry. For measured
+parts and edits to a selection, the existing commands still handle precise changes.
+The preview supports static meshes with solid materials.
+
+The `blend-scene bpy` command runs freshly written code with the agent’s access to the
+machine. Use only trusted code and scenes. Opening a preview or importing the skill
+does not run modeling code.
+
+In a chat that accepts images, attach one or more views of the same object and ask
+“Model this lamp for AR. Make it 45 cm tall and estimate the rest.”
+Try “Make the shade straight-sided and teal” and then
 “I measured the height at 48 cm. Keep the proportions.” The plugin resizes the latest
 version from one overall dimension and keeps its base on the ground. Open the new GLB
 and choose **View in AR** on a supported device. Hidden details and other dimensions
@@ -44,10 +54,10 @@ For a fitted bookshelf, give the opening width and clearance on each side. A 1,0
 with 10 mm on each side leaves 980 mm for the entire model. The agent should ask for missing
 height and depth limits before building. For a rough concept, you can let it suggest sizes.
 
-The pack includes the commands and recipes. On supported Linux x64 and ARM64 workers the first
+The pack includes the instructions and commands. On supported Linux x64 and ARM64 workers the first
 model can take a few minutes while the plugin prepares Blender. Later requests reuse verified
 packages when the same cache is available. If you run a local machine, see the
-[compatible Blender versions and setup options](https://github.com/instafy-dev/ar-skill-pack/blob/v0.6.0/README.md#editable-blender-models).
+[compatible Blender versions and setup options](https://github.com/instafy-dev/ar-skill-pack/blob/v0.8.0/README.md#editable-blender-models).
 
 ## Pinning
 
