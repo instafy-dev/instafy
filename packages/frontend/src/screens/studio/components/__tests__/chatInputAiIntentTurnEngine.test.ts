@@ -4,7 +4,12 @@ import { resolvePromptAgentSelection } from "../../../../conversations/assistant
 import type { FrontendTurnEngineContribution } from "../../../../features/frontendFeatureModule";
 import { registeredTurnEngines, registerTurnEngines } from "../../../../features/turnEngineRegistry";
 import { resolveChatComposerAffordances } from "../chatComposerAffordances";
-import { messageRunsOnTurnEngines, resolveChatInputRequiresAi, resolveToolSetupBlocker } from "../chatInputAiIntent";
+import {
+  firstAgentOffTurnEngines,
+  messageRunsOnTurnEngines,
+  resolveChatInputRequiresAi,
+  resolveToolSetupBlocker,
+} from "../chatInputAiIntent";
 import { resolveAiCredentialGateState } from "../credentialGateState";
 
 // An engine of the test's own: the rule reads the registry, so it holds for
@@ -28,6 +33,22 @@ const onOwnConnection: Agent = { provider: "openai", credentialId: "5b0c0e0a-3c5
 const applicationEngines = registeredTurnEngines();
 beforeAll(() => registerTurnEngines([ENGINE]));
 afterAll(() => registerTurnEngines(applicationEngines));
+
+describe("firstAgentOffTurnEngines", () => {
+  const agentByHandle = new Map<string, Agent>([["octo", onDefaultAi], ["claude", onEngine], ["reviewer", onOwnConnection]]);
+  const first = (...targetAgentHandles: string[]) => firstAgentOffTurnEngines({ targetAgentHandles, agentByHandle });
+
+  it("is the first of a message's agents that an engine chosen here can be the AI of", () => {
+    expect(first("octo")).toBe(onDefaultAi);
+    expect(first("claude", "reviewer", "octo")).toBe(onOwnConnection);
+  });
+
+  it("is nobody when they all run on one, when none is saved, and for a message that reaches no agent", () => {
+    expect(first("claude")).toBeNull();
+    expect(first("someone-elses")).toBeNull();
+    expect(first()).toBeNull();
+  });
+});
 
 describe("messageRunsOnTurnEngines", () => {
   const agentByHandle = new Map<string, Agent>([

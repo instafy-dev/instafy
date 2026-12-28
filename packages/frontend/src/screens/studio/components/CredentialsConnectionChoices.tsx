@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { EntityRow } from "../../../components/EntityRow";
 import { DeepSeekIcon, GeminiIcon, OpenAIIcon, ZaiIcon } from "../../../components/ProviderIcons";
 import type { CredentialsConnectModalStep } from "./CredentialsConnectModal";
@@ -32,9 +33,12 @@ export function CredentialsConnectionChoices({
   desktopCodexAuthJsonStatus,
   isDisabled,
   onChoose,
+  first,
   testIdPrefix = "credentials-connect-choice",
 }: ConnectionChoiceContext & {
   isDisabled: boolean;
+  /** Choices before the connections, each a list item. */
+  first?: ReactNode;
   onChoose: (step: CredentialsConnectModalStep) => void;
   testIdPrefix?: string;
 }) {
@@ -49,6 +53,7 @@ export function CredentialsConnectionChoices({
 
   return (
     <ul className="space-y-2" aria-label="Available AI connections">
+      {first}
       {choices.map(({ step, title, description, Icon }) => (
         <li key={step}>
           <EntityRow

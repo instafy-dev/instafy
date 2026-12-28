@@ -862,6 +862,12 @@ status line above **Start with a tool you already use** names what will answer (
 API key" or "Using Instafy AI · uses credits") followed by **Change AI**, which reopens the AI
 step for Instafy AI and opens the AI panel for a saved connection.
 
+**Connect AI** says what it offers. Where Instafy Desktop can set Claude Code up on this computer, its
+line begins "Use your Claude Code login on this computer", and the modal lists that choice first: one
+press turns it on, with Desktop's consent, for the agent that answers here
+([Your AI's row and wording](Local-Engine-Turns.md#54-your-ais-row-and-wording)). A Codex login that
+Desktop finds here is named the same way.
+
 A person whose agents run on their own Claude Code has no AI to connect, so the card skips that step
 and reads "Using Claude Code", with **Change AI** opening that agent's settings. It offers only
 **GitHub** there: Claude Code can't set up the other tools yet, which the connect sheet says when one

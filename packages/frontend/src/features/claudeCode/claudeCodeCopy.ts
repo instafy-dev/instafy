@@ -76,6 +76,21 @@ export const CLAUDE_CODE_COPY = {
       "The Claude Code login this turn runs on isn't set up on this computer. Set it up in Your AI to run it here.",
   },
 
+  /** Claude Code among the AIs the Add AI connection window offers (5.4). */
+  connect: {
+    title: "Claude Code on this computer",
+    subtitle: (agentName: string) =>
+      `${agentName} uses your own Claude Code sign-in here, under Anthropic's current terms.`,
+    use: "Use",
+    settingUp: "Setting up…",
+    notFound:
+      "Instafy Desktop didn't find Claude Code on this computer. Install it, then choose this again. If it's installed already, locate it in Your AI.",
+    /** After Desktop's reason for not using a copy it found, which names Find and Locate. */
+    inYourAi: "Find and Locate… are in Your AI, under Claude Code on this computer.",
+    /** Claude Code is on here, for logins the person no longer has. */
+    noLoginHere: "None of your Claude Code logins is set up on this computer. Set one up in Your AI.",
+  },
+
   /**
    * The Your AI row (5.3). Like the Instafy AI row it is not a connection, and
    * unlike it, it is never the default.
