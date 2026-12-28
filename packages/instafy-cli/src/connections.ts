@@ -1,4 +1,5 @@
 import { requestControllerApiJson } from "./api.js";
+import { messageSpeaker } from "./message-speaker.js";
 import { resolveSpaceId } from "./space-id.js";
 import { shownPath } from "./terminal-text.js";
 
@@ -9,18 +10,17 @@ type BriefingOptions = {
   json?: boolean;
 };
 
+type BriefingChat = {
+  conversationId: string;
+  title: string | null;
+  updatedAt: string;
+  lastRunStatus: string | null;
+  messages: { role: "user" | "assistant"; speaker?: unknown; content: string; createdAt: string }[];
+};
+
 type Briefing = {
-  spaces: {
-    projectId: string;
-    name: string;
-    chats: {
-      conversationId: string;
-      title: string | null;
-      updatedAt: string;
-      lastRunStatus: string | null;
-      messages: { role: "user" | "assistant"; content: string; createdAt: string }[];
-    }[];
-  }[];
+  spaces: { projectId: string; name: string; chats: BriefingChat[] }[];
+  localChats?: BriefingChat[];
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -38,11 +38,9 @@ export async function connectionsBriefing(options: BriefingOptions): Promise<voi
 
   // Only print the evidence fields, even if a future controller adds other metadata.
   const invalid = new Error("Invalid connected space briefing from controller.");
-  if (!Array.isArray(result?.spaces)) throw invalid;
-  const spaces = result.spaces.map(space => {
-    if (typeof space?.projectId !== "string" || !UUID.test(space.projectId) ||
-        typeof space.name !== "string" || !Array.isArray(space.chats)) throw invalid;
-    const chats = space.chats.map(chat => {
+  function readChats(chats: BriefingChat[]) {
+    if (!Array.isArray(chats)) throw invalid;
+    return chats.map(chat => {
       if (typeof chat?.conversationId !== "string" || !UUID.test(chat.conversationId) ||
           !(chat.title === null || typeof chat.title === "string") ||
           typeof chat.updatedAt !== "string" || !(chat.lastRunStatus === null || typeof chat.lastRunStatus === "string") ||
@@ -50,16 +48,28 @@ export async function connectionsBriefing(options: BriefingOptions): Promise<voi
       const messages = chat.messages.map(message => {
         if ((message?.role !== "user" && message?.role !== "assistant") ||
             typeof message.content !== "string" || typeof message.createdAt !== "string") throw invalid;
-        return { role: message.role, content: message.content, createdAt: message.createdAt };
+        return {
+          role: message.role,
+          speaker: messageSpeaker(message.role, message.speaker),
+          content: message.content,
+          createdAt: message.createdAt,
+        };
       });
       const { conversationId, title, updatedAt, lastRunStatus } = chat;
       return { conversationId, title, updatedAt, lastRunStatus, messages };
     });
-    return { projectId: space.projectId, name: space.name, chats };
+  }
+
+  if (!Array.isArray(result?.spaces)) throw invalid;
+  const spaces = result.spaces.map(space => {
+    if (typeof space?.projectId !== "string" || !UUID.test(space.projectId) ||
+        typeof space.name !== "string") throw invalid;
+    return { projectId: space.projectId, name: space.name, chats: readChats(space.chats) };
   });
 
   if (options.json) {
-    console.log(JSON.stringify({ spaces }));
+    const localChats = result.localChats === undefined ? undefined : readChats(result.localChats);
+    console.log(JSON.stringify({ spaces, localChats }));
     return;
   }
   if (!spaces.length) console.log("No connected spaces available to this session.");

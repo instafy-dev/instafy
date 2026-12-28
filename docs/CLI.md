@@ -108,11 +108,13 @@ instafy conversation show 123e4567-e89b-12d3-a456-426614174000 --transcript --js
 
 Use this when you want to reuse context from an earlier chat without manually hunting through the Studio UI.
 
-`show --transcript` reads original user/assistant text while excluding tool events, reasoning,
+`show --transcript` reads displayed user text and assistant replies while excluding tool events, reasoning,
 status updates and hidden presentation rows. JSON contains `conversation`, `messages` (newest
 first, each with `id`, `role`, `content`, `createdAt`), `hasMore` and `nextCursor`. Text output is
-chronological. Message content and inline source links are preserved; attachment/card metadata
-is omitted. The existing `show --json` output, including raw metadata, is unchanged.
+chronological. A user command with a display override shows the person's original words
+instead of the expanded agent instruction. Inline links are preserved. Attachment and card
+metadata is omitted. `show --json` without `--transcript` still returns the raw content and
+metadata. Both JSON views can include the [speaker label](#connected-space-briefings).
 
 In transcript mode `--limit` counts retained messages (default 80, maximum 200), scanning up to
 10 pages of 200 stored rows to get past dense runtime events. `hasMore: true` means the read is
@@ -311,6 +313,20 @@ up to eight connected spaces, four recent shared root chats per space and three 
 excerpts per chat. Private conversations stay out of the sample. Empty results say
 nothing about activity outside this window. A denied read or an older controller without
 this endpoint exits with an error.
+
+For a scheduled [space review](Space-Review.md), the controller can also return
+`localChats` alongside `spaces` in the JSON output. It samples recent shared chats
+in the source space using the same fields as `spaces[].chats`, even when `spaces`
+is empty. An empty `localChats` array means the sample had no chats. Older controllers
+and interactive requests omit the field. The text summary lists only connected spaces.
+
+In both `instafy connections briefing --json` and
+`instafy conversation show <conversationId> --transcript --json`, user messages can
+include a `speaker` field. `self` means the requesting user wrote the message.
+`other` means someone else wrote it, without identifying them. Two `other` messages
+can have different authors. Treat `unknown` or an absent field (including on older
+controllers) as unattributed. The label describes authorship only. It does not say
+who needs to act.
 
 ### Space reviews and recommendations
 

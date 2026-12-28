@@ -215,6 +215,8 @@ pub(crate) struct ConversationMessagePayload {
     pub(crate) prompt_id: Option<Uuid>,
     pub(crate) run_id: Option<Uuid>,
     pub(crate) role: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) speaker: Option<String>,
     pub(crate) content: String,
     pub(crate) metadata: JsonValue,
     pub(crate) created_at: String,
@@ -3372,6 +3374,26 @@ pub(crate) async fn list_conversation_runs(
     Ok(Json(runs))
 }
 
+/// Relative to the reader ($1), never the chat creator. Direct records carry
+/// their own author. Dispatch always writes prompt_metadata and can act in
+/// someone's name, so require bind_dispatch's matching human turn there.
+/// Keep the result off stored messages and shared events.
+pub(crate) const MESSAGE_SPEAKER_SQL: &str = "case when m.role = 'user' then case
+    when $1::uuid is null or m.created_by is null
+      or m.metadata ->> 'trigger' = 'device'
+      or m.metadata #>> '{input,kind}' = 'device'
+      or m.metadata #>> '{prompt_metadata,input,kind}' = 'device'
+      or m.metadata ?| array['automation','goalContinuation','goal_continuation',
+                             'browserHandBack','automaticRetry','browserCardTurn','researchAgentId']
+      or (m.metadata ? 'prompt_metadata' and (
+            m.metadata #> '{prompt_metadata,_controllerGoal,userTurn}' is distinct from 'true'::jsonb
+         or m.metadata #>> '{prompt_metadata,_controllerGoal,ownerUserId}' is distinct from m.created_by::text
+         or m.metadata -> 'prompt_metadata' ?| array['automation','goalContinuation','goal_continuation']))
+    then 'unknown'
+    when m.created_by = $1 then 'self'
+    else 'other'
+end end";
+
 pub(crate) async fn list_conversation_messages(
     axum::extract::State(state): axum::extract::State<AppState>,
     headers: HeaderMap,
@@ -3421,10 +3443,11 @@ pub(crate) async fn list_conversation_messages(
         ensure_conversation_access(&transaction, &conversation, &access_context).await?;
     }
 
+    let reader = crate::auth::require_user_session(&access_context).ok();
     let limit = params.limit.unwrap_or(50).clamp(1, 200);
     let fetch_limit = limit + 1;
 
-    let (rows, has_more) = if let Some(cursor_raw) = params.cursor.as_ref() {
+    let cursor = if let Some(cursor_raw) = params.cursor.as_ref() {
         let cursor_id = Uuid::from_str(cursor_raw.trim())
             .map_err(|_| bad_request("cursor must be a valid UUID"))?;
         let cursor_row = transaction
@@ -3438,69 +3461,37 @@ pub(crate) async fn list_conversation_messages(
             return Err(not_found("cursor message not found"));
         };
         let cursor_created_at: DateTime<Utc> = row.get("created_at");
-        let query = format!(
-            "select id,
-                            conversation_id,
-                            project_id,
-                            session_id,
-                            created_by,
-                            prompt_id,
-                            run_id,
-                            role,
-                            content,
-                            metadata,
-                            created_at
-                     from conversation_messages
-                     where conversation_id = $1
-                       and (created_at < $2 or (created_at = $2 and id < $3))
-                       and {NOT_HELD_BACK_SQL}
-                     order by created_at desc, id desc
-                     limit $4"
-        );
-        let rows = transaction
-            .query(
-                &query,
-                &[
-                    &conversation_id,
-                    &cursor_created_at,
-                    &cursor_id,
-                    &fetch_limit,
-                ],
-            )
-            .await
-            .map_err(|error| {
-                internal_error(format!("failed to list conversation messages: {error}"))
-            })?;
-        let has_more = rows.len() as i64 > limit;
-        (rows, has_more)
+        Some((cursor_created_at, cursor_id))
     } else {
-        let query = format!(
-            "select id,
-                            conversation_id,
-                            project_id,
-                            session_id,
-                            created_by,
-                            prompt_id,
-                            run_id,
-                            role,
-                            content,
-                            metadata,
-                            created_at
-                     from conversation_messages
-                     where conversation_id = $1
-                       and {NOT_HELD_BACK_SQL}
-                     order by created_at desc, id desc
-                     limit $2"
-        );
-        let rows = transaction
-            .query(&query, &[&conversation_id, &fetch_limit])
-            .await
-            .map_err(|error| {
-                internal_error(format!("failed to list conversation messages: {error}"))
-            })?;
-        let has_more = rows.len() as i64 > limit;
-        (rows, has_more)
+        None
     };
+
+    let before_cursor = if cursor.is_some() {
+        "and (created_at, id) < ($4, $5)"
+    } else {
+        ""
+    };
+    let query = format!(
+        "select id, conversation_id, project_id, session_id, created_by, prompt_id,
+                run_id, role, content, metadata, created_at, {MESSAGE_SPEAKER_SQL} as speaker
+         from conversation_messages m
+         where conversation_id = $2
+           {before_cursor}
+           and {NOT_HELD_BACK_SQL}
+         order by created_at desc, id desc
+         limit $3"
+    );
+    let rows = if let Some((at, id)) = cursor {
+        transaction
+            .query(&query, &[&reader, &conversation_id, &fetch_limit, &at, &id])
+            .await
+    } else {
+        transaction
+            .query(&query, &[&reader, &conversation_id, &fetch_limit])
+            .await
+    }
+    .map_err(|error| internal_error(format!("failed to list conversation messages: {error}")))?;
+    let has_more = rows.len() as i64 > limit;
 
     transaction.commit().await.map_err(|error| {
         internal_error(format!(
@@ -3508,28 +3499,22 @@ pub(crate) async fn list_conversation_messages(
         ))
     })?;
 
-    let mut message_rows: Vec<ConversationMessageRow> = rows
-        .into_iter()
-        .map(|row| map_conversation_message_row(&row))
+    let messages: Vec<_> = rows
+        .iter()
+        .take(limit as usize)
+        .map(|row| ConversationMessagePayload {
+            speaker: row.get("speaker"),
+            ..message_row_to_payload(&map_conversation_message_row(row))
+        })
         .collect();
-
-    if has_more {
-        message_rows.truncate(limit as usize);
-    }
-
     let next_cursor = if has_more {
-        message_rows.last().map(|message| message.id.to_string())
+        messages.last().map(|message| message.id.to_string())
     } else {
         None
     };
 
-    let payload_messages = message_rows
-        .into_iter()
-        .map(|row| message_row_to_payload(&row))
-        .collect();
-
     Ok(Json(ConversationMessagesPage {
-        messages: payload_messages,
+        messages,
         next_cursor,
         has_more,
     }))
@@ -4625,6 +4610,7 @@ pub(crate) fn message_row_to_payload(row: &ConversationMessageRow) -> Conversati
         prompt_id: row.prompt_id,
         run_id: row.run_id,
         role: row.role.clone(),
+        speaker: None,
         content: row.content.clone(),
         metadata: row.metadata.clone(),
         created_at: row.created_at.to_rfc3339(),

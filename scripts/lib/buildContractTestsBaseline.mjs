@@ -21,6 +21,7 @@ export const ADDED_BUILD_CONTRACT_TESTS = [
   "scripts/agent-choice-cases.test.mjs",
   "scripts/agent-choice-eval.test.mjs",
   "scripts/agent-team-eval.test.mjs",
+  "scripts/space-review-score.test.mjs",
   "scripts/fixtures/research-project/index.test.mjs",
   "scripts/generate-octo-hatchlings.test.mjs",
   "scripts/fake-rate-limit-upstream.test.mjs",
