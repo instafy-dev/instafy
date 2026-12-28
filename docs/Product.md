@@ -373,8 +373,8 @@ team has a persistent side marker as well as its background highlight.
 
 The team chip opens an anchored menu for Switch team, Team overview and Team settings.
 The space chip beside it changes the working space. The expanded sidebar keeps
-Files, Changes, Automations, Skills and More in one labeled row. More opens Extensions,
-Secrets, Your AI, Machines and Credits. The collapsed rail uses available height
+Files, Changes, Automations and More in one labeled row. More opens Extensions,
+Secrets, Skills, Your AI, Machines and Credits. The collapsed rail uses available height
 to place secondary tools above More. The desktop space picker shows only
 the selected team's spaces; Browse teams retains the full team-and-space directory.
 Home hides team tools. With multiple logins the expanded desktop sidebar keeps the

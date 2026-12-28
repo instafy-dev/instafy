@@ -44,6 +44,12 @@ describe("ChatPanel's Take over and Let Octo continue", () => {
 });
 
 describe("ChatPanel's chat Browser view", () => {
+  it("spaces the composer from a page that fills the desktop view, not from one beside the chat or on a phone", () => {
+    expect(chatPanel).toContain(
+      "belowWebPage={!showComposerNavigationButton && !splitSurfaces && !previewTabs && (browserVisible || Boolean(visiblePreviewId))}",
+    );
+  });
+
   it("shows the chat's tabs, and brings forward the tab its view keeps", () => {
     const view = section(chatPanel, "const chatView = useChatViewTabs({", "});");
     expect(view).toContain("chatTab: chatBrowserTab.tab,");

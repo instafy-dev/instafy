@@ -7999,6 +7999,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           activeId={activeSurfaceId} resourceId={resourceId} split={false} wide={false} ratio={surfaces.ratio}
           onSelect={selectChatView} onSplitChange={split => updateSurfaces(surfaceScope, state => ({ ...state, split }))}
         /> : null}
+        belowWebPage={!showComposerNavigationButton && !splitSurfaces && !previewTabs && (browserVisible || Boolean(visiblePreviewId))}
         overlayWidth={splitSurfaces ? `calc((1 - var(--conversation-resource-ratio, ${surfaces.ratio})) * 100%)` : undefined}
         aboveComposer={chatVisible && (hasNewMessages || replyInProgress || (aboveLatest && !filterId && !jobThread && hasResolvedRecentHistory) || (messageTargetActive && chatScrollHistoryVisit)) ? collapseDraft => (
           <ChatNewMessagesButton

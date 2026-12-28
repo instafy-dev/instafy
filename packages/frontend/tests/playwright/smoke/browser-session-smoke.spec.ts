@@ -144,7 +144,7 @@ test.describe("Browser session smoke", () => {
           }
           return {
             chromeFits: chromeBox.height <= 48,
-            composerFits: composerBox.height <= 64,
+            composerFits: composerBox.height <= 72,
             surfaceGap: Math.round(composerBox.y - (stageBox.y + stageBox.height)),
           };
         },

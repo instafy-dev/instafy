@@ -163,7 +163,7 @@ describe("StudioSidebar organization navigation", () => {
     expect(actions().textContent).toContain("Recent chats");
     const tools = container.querySelector('[data-testid="sidebar-work-tools"]')!;
     expect(Array.from(tools.querySelectorAll("button"), button => button.textContent))
-      .toEqual(["Files", "Changes", "Automations", "Skills", "More"]);
+      .toEqual(["Files", "Changes", "Automations", "More"]);
     await render({ ...props, mobileSheet: true, mobileSheetContent: props.recentChats });
     expect(container.querySelectorAll('[data-testid="sidebar-new-chat"]')).toHaveLength(1);
     const scrollport = container.querySelector('[data-testid="sidebar-chat-switcher"]')!;
@@ -182,7 +182,10 @@ describe("StudioSidebar organization navigation", () => {
     await render(props);
     const tools = container.querySelector('[data-testid="sidebar-work-tools"]')!;
     expect(Array.from(tools.querySelectorAll("button"), button => button.getAttribute("aria-label")))
-      .toEqual(["Files", "Changes", "Automations", "Skills", "More"]);
+      .toEqual(["Files", "Changes", "Automations", "More"]);
+    // The row ends the column on the composer's bottom edge, 8px from the window's, without a rule above it.
+    expect(tools.closest("nav")!.className).toContain("0.5rem");
+    expect(tools.parentElement!.className).not.toContain("border-t");
     expect(container.querySelectorAll('[data-testid="sidebar-nav-history"]')).toHaveLength(1);
     expect(container.querySelector('[data-testid="sidebar-chat-row"]')?.textContent).toContain("Recent chats");
     expect(container.querySelector('[data-testid="sidebar-recent-chats"]')?.textContent).toContain("Release notes");
@@ -190,11 +193,11 @@ describe("StudioSidebar organization navigation", () => {
     expect(onOpenConversationHistory).toHaveBeenCalledOnce();
     await click("sidebar-new-chat");
     expect(fixture.onStartNewConversation).toHaveBeenCalledOnce();
-    await click("sidebar-more-item-skills");
-    expect(onSelect).toHaveBeenLastCalledWith("skills");
     await click("sidebar-nav-more");
     expect(visibleSecondaryIds(document.querySelector('[data-testid="sidebar-more-menu"]')!))
-      .toEqual(["extensions", "secrets", "ai", "machines", "credits"]);
+      .toEqual(["extensions", "secrets", "skills", "ai", "machines", "credits"]);
+    await click("sidebar-more-item-skills");
+    expect(onSelect).toHaveBeenLastCalledWith("skills");
     await render({ ...props, collapsed: true });
     expect(container.querySelector('[data-testid="sidebar-recent-chats"]')).toBeNull();
     expect(container.querySelector('[data-testid="sidebar-work-tools"]')).toBeNull();

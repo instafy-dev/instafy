@@ -1141,6 +1141,13 @@ Content and toolbar boundaries have one owner:
 - Rows of controls belonging to one toolbar use spacing and alignment instead
   of an internal rule. Separate panes, repeated list rows, diff-file headers and
   diff hunks can retain meaningful dividers.
+- The controls at the foot of the organization rail and the expanded sidebar have
+  no rule above them: the team list and **Recent chats** fade out there instead.
+  On desktop the sidebar's space tools share the composer's bottom edge, 8px from
+  the bottom of the window.
+- A Browser or site preview that fills the desktop view ends 8px above the
+  composer. In dark mode the canvas color surrounds the composer there, so an
+  empty page ends without an edge.
 - Embedded diff previews are flat. Standalone previews can own a single frame;
   nested preview components must use their embedded presentation.
 - Inline content surfaces do not need elevation shadows. Reserve surface
