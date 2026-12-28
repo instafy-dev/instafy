@@ -4,6 +4,7 @@ import { useLocation } from "react-router-dom";
 import { desktopTitleBarFree } from "../lib/desktopShell";
 import { CHAT_COLUMN_CLASS_NAME } from "../screens/studio/components/ChatColumn";
 import { CHAT_INPUT_CONTROL_HEIGHT_CLASS } from "../screens/studio/components/chat-input/chatInputGrowth";
+import { sizeComposerOutline } from "../screens/studio/components/chat-input/composerOutline";
 import { readStoredSidebarCollapsed } from "../screens/studio/sidebarPreference";
 import { OctoMark } from "./OctoMark";
 import { OpeningStatus, useOpeningStatusDue } from "./OpeningStatus";
@@ -37,8 +38,8 @@ export function ChatEntryPlaceholder({ showComposer = true }: { showComposer?: b
       <div className="mt-5 h-2.5 w-3/5 rounded-full bg-slate-100 dark:bg-white/5" />
       <div className="mt-3 h-2.5 w-1/3 rounded-full bg-slate-100 dark:bg-white/5" />
       {showComposer && (
-        <div className="mt-5 rounded-full border border-slate-200 p-1.5 dark:border-white/10">
-          <div className={CHAT_INPUT_CONTROL_HEIGHT_CLASS} />
+        <div className="mt-5 rounded-3xl pointer-coarse:rounded-[1.75rem] border border-slate-200 p-1.5 dark:border-white/10">
+          <div ref={sizeComposerOutline} className={CHAT_INPUT_CONTROL_HEIGHT_CLASS} />
         </div>
       )}
     </div>

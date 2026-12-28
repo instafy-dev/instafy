@@ -69,6 +69,31 @@ for (const reopen of ["studio", "workspace"] as const) {
   });
 }
 
+for (const width of [402, 1240]) {
+  test(`reopening at ${width}px reserves only the last draft height`, async ({ page }) => {
+    const draft = width === 402 ? "Do we need an umbrella? Or a raincoat?" : "Where should we go tomorrow? ".repeat(10).trim();
+    const { errors } = await openFixture(page, { width, reopen: width === 402 ? "studio" : "workspace", draft });
+    const outline = page.locator(".studio-chat-placeholder > :last-child");
+    const composer = page.getByTestId("chat-composer-surface");
+    const empty = (await outline.boundingBox())!.height;
+    await openSavedChat(page).click();
+    await expect(editor(page)).toHaveText(draft);
+    if (width === 402) await expect(page.getByTestId("chat-composer-text-row")).toHaveAttribute("data-multiline", "true");
+    const tall = (await composer.boundingBox())!.height;
+    expect(tall).toBeGreaterThan(empty);
+    await page.reload();
+    await expect(outline).toBeVisible();
+    expect((await outline.boundingBox())!.height).toBe(tall);
+    await openSavedChat(page).click();
+    await editor(page).fill(width === 402 ? "Short" : "");
+    await expect.poll(async () => (await composer.boundingBox())!.height).toBe(empty);
+    await page.reload();
+    await expect(outline).toBeVisible();
+    expect((await outline.boundingBox())!.height).toBe(empty);
+    expect(errors).toEqual([]);
+  });
+}
+
 test("reopening a chat with a wrapping draft pins the last reply from the first frame", async ({ page }) => {
   const draft = "Which one is best for a clear night?";
   const { errors } = await openFixture(page, { width: 402, reopen: "workspace", draft });
