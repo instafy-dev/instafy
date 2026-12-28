@@ -122,6 +122,42 @@ describe("automation controller client", () => {
   const path = `${defaultRequestContext.baseUrl}/automations/${AUTOMATION_ID}/connections`;
   const target = { automationId: AUTOMATION_ID, connectionId: access.id };
 
+  it("creates a private event draft without sending a cadence and reads it back without hourly defaults", async () => {
+    const draft = automationPayload({
+      mode: "prompt", resultVisibility: "private", scheduleKind: "event", status: "paused",
+      byDay: [], byHour: null, byMinute: null, nextRunAt: null,
+    });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json(draft))
+      .mockResolvedValueOnce(Response.json([draft]));
+    vi.stubGlobal("fetch", fetchMock);
+    const created = await createProjectAutomationInController({
+      projectId: PROJECT_ID, name: "Bug scan", promptText: "Look for bugs.",
+      scheduleKind: "event", status: "paused",
+    });
+    expect(requestBody(fetchMock, 0)).toEqual({
+      name: "Bug scan", promptText: "Look for bugs.", mode: "prompt",
+      resultVisibility: "private", scheduleKind: "event", status: "paused",
+    });
+    expect(created).toMatchObject({
+      mode: "prompt", resultVisibility: "private", scheduleKind: "event", status: "paused",
+      nextRunAt: null, conversationId: null,
+    });
+    expect(await fetchProjectAutomationsFromController({ projectId: PROJECT_ID })).toEqual([created]);
+  });
+
+  it.each([{ status: "active" }, { resultVisibility: "team" }, { intervalHours: 24 }])(
+    "refuses to show an inconsistent event response as a paused draft (%j)",
+    async (overrides) => {
+      const row = automationPayload({
+        mode: "prompt", resultVisibility: "private", scheduleKind: "event", status: "paused",
+        byDay: [], byHour: null, byMinute: null, nextRunAt: null, ...overrides,
+      });
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json([row])));
+      await expect(fetchProjectAutomationsFromController({ projectId: PROJECT_ID })).rejects.toThrow("verify");
+    },
+  );
+
   it("reads only explicit Support intake states and sends just the status when resuming", async () => {
     const states = ["unconfigured", "disabled", "enabled", "retired"];
     const task = { mode: "prompt", resultVisibility: "private", nextRunAt: null };

@@ -31,6 +31,7 @@ import {
 import { useStatus } from "../../../status/useStatus";
 import { textTones } from "../../../styles/typography";
 import { useProjects } from "../../../projects/useProjects";
+import { useOptionalProjectAccess } from "../../../projects/ProjectAccessProvider";
 import { useAuth } from "../../../providers/AuthProvider";
 import { stopConversationJobs } from "../../../services/runtimeController/conversationStop";
 import { ControllerApiError } from "../../../services/runtimeController/core";
@@ -298,6 +299,8 @@ export function AutomationsPanel() {
 
 function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId: string | null; userId: string | null }) {
   const fieldId = useId();
+  const access = useOptionalProjectAccess();
+  const canDraftReports = userId && activeProjectId && access?.effectiveProjectRole === "owner" && access.canWriteProject;
   const { openConversationTab, requestUrlPush } = useWorkspaceTabs();
   const { createConversation, resolveConversationByController } = useConversations();
   const { showStatus } = useStatus();
@@ -377,8 +380,8 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
     return [...automations].sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
   }, [automations]);
 
-  const openCreate = () => {
-    const next = emptyDraft();
+  const openCreate = (kind: "weekly" | "event") => {
+    const next = { ...emptyDraft(), scheduleKind: kind, enabled: kind !== "event" };
     initialDraft.current = next;
     setDraft(next);
     setEditorOpen(true);
@@ -430,9 +433,16 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
 
   const editing = editorOpen && draft.id ? automations.find(({ id }) => id === draft.id) : null;
   const supportIntake = editing?.supportIntake;
+  const eventDraft = draft.scheduleKind === "event";
+  const eventBased = eventDraft || Boolean(supportIntake);
+
+  const isSavedEventDraft = (item: ControllerAutomation) =>
+    item.scheduleKind === "event" && item.mode === "prompt" && item.resultVisibility === "private" &&
+    item.userId === userId && item.projectId === activeProjectId && item.status === "paused" &&
+    !item.supportIntake && item.nextRunAt === null && item.conversationId === null;
 
   const persistDraft = async () => {
-    if (!activeProjectId) {
+    if (!activeProjectId || (eventDraft && !canDraftReports)) {
       return;
     }
     const name = draft.name.trim();
@@ -474,7 +484,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
       const runtimeProvider = draft.runtimeProvider.trim() || null;
       const status: ControllerAutomationStatus = draft.enabled ? "active" : "paused";
 
-      if (draft.id && supportIntake) {
+      if (draft.id && eventBased) {
         // Support checks the exact prompt, including any final newline.
         const rename = name !== before.name.trim();
         const editPrompt = draft.promptText !== before.promptText;
@@ -488,7 +498,8 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
           ...(editPrompt ? { promptText: draft.promptText } : {}),
         });
         if (updated?.id !== draft.id || (rename && updated.name !== name) ||
-          (editPrompt && updated.promptText !== draft.promptText)) {
+          (editPrompt && updated.promptText !== draft.promptText) ||
+          (eventDraft && !isSavedEventDraft(updated))) {
           await queryClient.invalidateQueries({ queryKey, exact: true });
           throw new Error("Couldn’t confirm the save. Check the automation before editing again.");
         }
@@ -509,6 +520,14 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
           silentWhenNothingToReport: draft.silentWhenNothingToReport,
           status: setsStatus ? status : undefined,
         });
+      } else if (eventDraft) {
+        const created = await controllerClient.automations.create({
+          projectId: activeProjectId, name, promptText, scheduleKind: "event", status: "paused",
+        });
+        if (!created?.id || !isSavedEventDraft(created) || created.name !== name || created.promptText !== promptText) {
+          await queryClient.invalidateQueries({ queryKey, exact: true });
+          throw new Error("Couldn’t confirm the draft. Check Automations before saving again.");
+        }
       } else {
         await controllerClient.automations.create({
           projectId: activeProjectId,
@@ -531,7 +550,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
       await queryClient.invalidateQueries({ queryKey, exact: true });
       if (!mountedRef.current) return;
       setEditorOpen(false);
-      showStatus("Automation saved.", "success", 2500);
+      showStatus(eventDraft ? "Private draft saved." : "Automation saved.", "success", 2500);
     } catch (error) {
       if (!mountedRef.current) return;
       const message = error instanceof Error ? error.message : String(error);
@@ -610,7 +629,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
     }
   };
 
-  const scheduledSettings = !supportIntake && (
+  const scheduledSettings = !eventBased && (
       <>
         <div className="grid gap-4 md:grid-cols-2">
           <SegmentedControl<ControllerAutomationScheduleKind>
@@ -757,21 +776,28 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
       </>
   );
 
-  const editorTitle = draft.id ? "Edit automation" : "Create automation";
+  const editorTitle = eventDraft ? "Incoming reports" : draft.id ? "Edit automation" : "Create automation";
+  const editorDescription = eventDraft ? "Private draft · Paused" : "Runs in a private thread.";
   const editorBody = (
     <StudioDialogBody scrollable={desktopEditor}>
       <SettingsFormLayout>
-        <div className="grid gap-3 md:grid-cols-2">
+        {eventDraft ? (
+          <Text variant="caption" tone="muted">
+            This draft has no timer and cannot receive reports or run AI. It needs a verified event source.
+            Repository access alone cannot deliver GitHub Issues.
+          </Text>
+        ) : null}
+        <div className={eventDraft ? undefined : "grid gap-3 md:grid-cols-2"}>
           <Field label="Name" htmlFor={`${fieldId}-name`}>
             <Input
               id={`${fieldId}-name`}
               value={draft.name}
               onChange={(e) => setDraft((prev) => ({ ...prev, name: e.target.value }))}
-              placeholder="Daily bug scan"
+              placeholder={eventDraft ? "Investigate new bug reports" : "Daily bug scan"}
               data-testid="automation-name-input"
             />
           </Field>
-          {editing && supportIntake ? (
+          {eventDraft ? null : editing && supportIntake ? (
             <div className="space-y-1">
               <Text variant="caption" tone="muted">Triggered by Support reports</Text>
               <Text>{SUPPORT_INTAKE_LABELS[supportIntake]} · {getAutomationScheduleLabel(editing)}</Text>
@@ -795,7 +821,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
             value={draft.promptText}
             onChange={(e) => setDraft((prev) => ({ ...prev, promptText: e.target.value }))}
             rows={8}
-            placeholder={supportIntake ? "What should Instafy do with an eligible report?" : "What should Instafy do on schedule?"}
+            placeholder={eventBased ? "What should Instafy do with an eligible report?" : "What should Instafy do on schedule?"}
             data-testid="automation-prompt-input"
           />
         </Field>
@@ -814,7 +840,8 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
   );
   const editorFooter = (
     <StudioDialogFooter padding="default">
-      <SettingsFormActions saveLabel="Save" saving={saving} disabled={!activeProjectId}
+      <SettingsFormActions saveLabel={eventDraft ? "Save draft" : "Save"} saving={saving}
+        disabled={!activeProjectId || (eventDraft && !canDraftReports)}
         onSave={persistDraft} onCancel={dismissEditor} saveTestId="automation-save-button" />
     </StudioDialogFooter>
   );
@@ -823,18 +850,26 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
     <SettingsShell
       testId="automations-panel"
       title="Automations"
-      subtitle={automations.some((item) => item.supportIntake) ? "Manage triggers and review runs." : "Run prompts on a schedule."}
+      subtitle="Manage triggers and review runs."
       actions={
-        <Button
-          variant="primary"
-          size="sm"
-          radius="xl"
-          onPress={openCreate}
-          isDisabled={!activeProjectId}
-          data-testid="automations-create-button"
-        >
-          New automation
-        </Button>
+        <>
+          {canDraftReports ? (
+            <Button variant="outline" size="sm" radius="xl" onPress={() => openCreate("event")}
+              data-testid="automations-create-event">
+              Incoming reports
+            </Button>
+          ) : null}
+          <Button
+            variant="primary"
+            size="sm"
+            radius="xl"
+            onPress={() => openCreate("weekly")}
+            isDisabled={!activeProjectId}
+            data-testid="automations-create-button"
+          >
+            New schedule
+          </Button>
+        </>
       }
     >
       <div className="space-y-3">
@@ -856,7 +891,9 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
               Schedule a prompt to run once or repeat automatically.
             </Text>
             <Text variant="caption" tone="muted">
-              Waiting for incoming reports? Your space needs an event source first. A schedule won’t subscribe to new reports.
+              {canDraftReports
+                ? "Choose Incoming reports to draft instructions. Reports need a verified event source."
+                : "Ask the space owner to set up an event source for incoming reports."}
             </Text>
           </div>
         ) : (
@@ -864,13 +901,14 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
           <div className="space-y-2">
             {sortedAutomations.map((automation) => {
               const intake = automation.supportIntake;
-              const TriggerIcon = intake ? ChatBubble : Clock;
+              const isDraft = automation.scheduleKind === "event";
+              const TriggerIcon = intake || isDraft ? ChatBubble : Clock;
               const nextRun = formatWhen(automation.nextRunAt);
               const lastRun = formatWhen(automation.lastRunAt);
               const oneTimeRun = !intake && automation.scheduleKind === "once" ? formatWhen(automation.runAt) : null;
               const canResume = intake ? intake !== "retired" : !isOneTimeScheduleOver(automation);
               const resumeHint = intake && intake !== "enabled" ? "Intake stays off" : oneTimeRun ? `Runs on ${oneTimeRun}` : undefined;
-              const mutedMetaParts = [
+              const mutedMetaParts = isDraft ? ["Waiting for a verified event source"] : [
                 intake ? "Triggered by Support reports" : formatSchedule(automation),
                 automationMachineRowLabel(automation),
                 automation.silentWhenNothingToReport ? "Findings only" : null,
@@ -903,7 +941,12 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
                           <Text className={DRAWER_LIST_ROW_META_CLASS} tone="muted">
                             {mutedMetaParts.join(" · ")}
                           </Text>
-                          {intake ? (
+                          {isDraft ? (
+                            <Button variant="outline" size="xs" className="mt-2" onPress={() => openEdit(automation)}
+                              data-testid={`automation-review-${automation.id}`}>
+                              Review setup
+                            </Button>
+                          ) : intake ? (
                             <Text variant="caption" tone="muted" className="mt-1" data-testid={`automation-support-intake-${automation.id}`}>
                               {SUPPORT_INTAKE_LABELS[intake]}
                             </Text>
@@ -915,7 +958,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
                           {lastRun ? (
                             <Text variant="caption" tone="muted">Last launch attempt: {lastRun}</Text>
                           ) : null}
-                          {isAutomationLaunching(automation) ? (
+                          {isDraft ? null : isAutomationLaunching(automation) ? (
                             <Text variant="caption" tone="muted" data-testid={`automation-launching-${automation.id}`}>Starting a run…</Text>
                           ) : automation.lastError ? (
                             <Text variant="caption" tone="danger" className="mt-1 line-clamp-2 break-words [overflow-wrap:anywhere]" data-testid={`automation-launch-error-${automation.id}`}>
@@ -960,7 +1003,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
                                 }
                               }}
                             >
-                              {!intake ? (
+                              {!intake && !isDraft ? (
                                 <StudioMenuItem id="run" data-testid={`automation-run-${automation.id}`}>
                                   <MenuItemContent
                                     start={<Play className="h-4 w-4" aria-hidden={true} />}
@@ -975,7 +1018,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
                                   Edit
                                 </MenuItemContent>
                               </StudioMenuItem>
-                              {automation.status === "paused" && !canResume ? null : (
+                              {isDraft || (automation.status === "paused" && !canResume) ? null : (
                                 <StudioMenuItem id="toggle">
                                   <MenuItemContent
                                     start={automation.status === "paused" ? <Play className="h-4 w-4" aria-hidden={true} /> : <Pause className="h-4 w-4" aria-hidden={true} />}
@@ -1039,7 +1082,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
           gutter="responsive"
           layout="editor"
         >
-          <StudioDialogHeader title={editorTitle} description="Runs in a private thread."
+          <StudioDialogHeader title={editorTitle} description={editorDescription}
             onClose={dismissEditor} closeButtonDisabled={saving} closeLabel="Close automation editor" />
           {editorBody}
           {editorFooter}
@@ -1049,7 +1092,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
           dialogAriaLabel="Automation editor" dismissLabel="Close automation editor" closeDisabled={saving}
           gutter="responsive"
           header={<div><Text as="h2" variant="subtitle" tone="primary" className="truncate">{editorTitle}</Text>
-            <Text variant="caption" tone="muted">Runs in a private thread.</Text></div>}
+            <Text variant="caption" tone="muted">{editorDescription}</Text></div>}
           footer={editorFooter}>
           {editorBody}
         </MobileFocusDialog>

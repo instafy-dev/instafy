@@ -344,6 +344,7 @@ export async function automationsList(options: AutomationsCommonOptions) {
 
   for (const record of records) {
     const schedule = (() => {
+      if (record.scheduleKind === "event") return "event draft";
       if (record.scheduleKind === "once") {
         const when = record.runAt ?? record.nextRunAt;
         return when ? `once at ${when}` : "once";

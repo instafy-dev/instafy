@@ -12,6 +12,7 @@ import { StudioDraftsProvider, useStudioDraftStore } from "../../../../workspace
 import { AutomationsPanel } from "../AutomationsPanel";
 
 const mocks = vi.hoisted(() => ({
+  role: "owner",
   proposal: vi.fn(), allowProposal: vi.fn(), revokeProposal: vi.fn(),
   connections: vi.fn(), revoke: vi.fn(), pendingOffer: vi.fn(), preview: vi.fn(), accept: vi.fn(),
   list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), stopJobs: vi.fn(), requirements: vi.fn(), agents: vi.fn(),
@@ -21,6 +22,9 @@ const mocks = vi.hoisted(() => ({
   runs: {} as Record<string, RunRecord>,
 }));
 vi.mock("../../../../providers/AuthProvider", () => ({ useAuth: () => ({ user: { id: mocks.userId } }) }));
+vi.mock("../../../../projects/ProjectAccessProvider", () => ({
+  useOptionalProjectAccess: () => ({ effectiveProjectRole: mocks.role, canWriteProject: true }),
+}));
 vi.mock("../../../../projects/useProjects", () => ({ useProjects: () => ({ activeProjectId: mocks.projectId }) }));
 vi.mock("../../../../runtime/RuntimeStateProvider", () => ({ useOptionalRuntimeState: () => ({ runs: mocks.runs }) }));
 vi.mock("../../../../status/useStatus", () => ({ useStatus: () => ({ showStatus: mocks.showStatus }) }));
@@ -99,6 +103,7 @@ describe("automation activity and thread navigation", () => {
     mocks.conversations = [{ localId: "conv-1", controllerId: "thread-a" }];
     mocks.projectId = "project-a";
     mocks.userId = "user-a";
+    mocks.role = "owner";
     mocks.proposal.mockReset().mockResolvedValue(null);
     mocks.allowProposal.mockReset();
     mocks.revokeProposal.mockReset();
@@ -182,6 +187,94 @@ describe("automation activity and thread navigation", () => {
     accountId: "12", appId: "13", installationId: "14", grantedAt: "2026-09-08T10:00:00Z",
   };
   const supportTask = { ...privateTask, supportIntake: "enabled", runAt: "2000-01-01T00:00:00Z" };
+
+  const eventTask = {
+    ...privateTask, scheduleKind: "event", runAt: null, lastRunAt: null, conversationId: null,
+  };
+
+  it("offers a private report draft separately from a schedule in an empty space", async () => {
+    mocks.list.mockResolvedValueOnce([]).mockResolvedValue([eventTask]);
+    mocks.create.mockResolvedValue(eventTask);
+    await render();
+    expect(byTestId("automations-create-button")?.textContent).toBe("New schedule");
+    await press("automations-create-event");
+    expect(document.body.textContent).toContain("verified event source");
+    expect(document.body.textContent).toContain("GitHub Issues");
+    expect(byTestId("automation-enabled-checkbox")).toBeNull();
+    expect(byTestId("automation-timezone-input")).toBeNull();
+    expect(byTestId("automation-runtime-provider-input")).toBeNull();
+    expect(document.querySelector('input[type="radio"]')).toBeNull();
+    expect(mocks.create).not.toHaveBeenCalled();
+    await type("automation-name-input", eventTask.name);
+    await type("automation-prompt-input", eventTask.promptText);
+    await press("automation-save-button");
+    expect(mocks.create).toHaveBeenCalledExactlyOnceWith({
+      projectId: mocks.projectId, name: eventTask.name, promptText: eventTask.promptText,
+      scheduleKind: "event", status: "paused",
+    });
+    await vi.waitFor(() => expect(byTestId("automation-review-automation-a")).not.toBeNull());
+    expect(mocks.connections).not.toHaveBeenCalled();
+    expect(mocks.fetchRuns).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.accept).not.toHaveBeenCalled();
+  });
+
+  it("does not offer a member a new report draft even with space write access", async () => {
+    mocks.role = "builder";
+    mocks.list.mockResolvedValue([]);
+    await render();
+    expect(byTestId("automations-create-event")).toBeNull();
+    expect(byTestId("automations-create-button")).not.toBeNull();
+  });
+
+  it("keeps an unconfirmed event draft save visible and never creates a schedule instead", async () => {
+    mocks.list.mockResolvedValue([]);
+    mocks.create.mockResolvedValue(automation);
+    await render();
+    await press("automations-create-event");
+    await type("automation-name-input", eventTask.name);
+    await type("automation-prompt-input", eventTask.promptText);
+    await press("automation-save-button");
+    expect(mocks.showStatus).toHaveBeenCalledWith(expect.stringContaining("confirm"), "error", 6000);
+    expect(byTestId("automation-save-button")).not.toBeNull();
+    expect(mocks.create).toHaveBeenCalledTimes(1);
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it("deletes a draft without asking to stop a run or promising to keep a thread", async () => {
+    mocks.list.mockResolvedValue([eventTask]);
+    await render();
+    await choose("Delete");
+    expect(document.body.textContent).toContain("Delete draft?");
+    expect(document.body.textContent).not.toContain("thread and results stay");
+    expect(byTestId("automation-delete-stop-run")).toBeNull();
+    await press("automation-delete-dialog-confirm");
+    expect(mocks.remove).toHaveBeenCalledExactlyOnceWith({ automationId: eventTask.id });
+    expect(mocks.stopJobs).not.toHaveBeenCalled();
+  });
+
+  it("lets a draft owner review access and edit only its instructions without a timer or run action", async () => {
+    mocks.list.mockResolvedValue([eventTask]);
+    mocks.update.mockResolvedValue({ ...eventTask, name: "Investigate", promptText: "Reproduce first." });
+    await render();
+    const row = byTestId("automation-row-automation-a")!;
+    expect(row.textContent).toContain("Paused draft");
+    expect(row.textContent).toContain("Waiting for a verified event source");
+    expect(row.textContent).not.toMatch(/schedule|every |next run|launch|machine|thread/i);
+    await press("automation-review-automation-a");
+    await vi.waitFor(() => expect(byTestId("automation-offer-open")).not.toBeNull());
+    expect(mocks.pendingOffer).not.toHaveBeenCalled();
+    expect(byTestId("automation-enabled-checkbox")).toBeNull();
+    expect(byTestId("automation-timezone-input")).toBeNull();
+    expect(document.querySelector('input[type="radio"]')).toBeNull();
+    await type("automation-name-input", "Investigate");
+    await type("automation-prompt-input", "Reproduce first.");
+    await press("automation-save-button");
+    expect(mocks.update).toHaveBeenCalledExactlyOnceWith({
+      automationId: eventTask.id, name: "Investigate", promptText: "Reproduce first.",
+    });
+    expect((await openMenu()).map((item) => item.textContent)).toEqual(["Edit", "Delete"]);
+  });
 
   it.each([
     ["paused", "Resume", "active"],

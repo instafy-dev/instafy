@@ -37,6 +37,7 @@ pub(crate) mod subscription;
 #[path = "support_automation.rs"]
 pub(crate) mod support;
 
+const EVENT_DRAFT: &str = "event";
 const MODE_PROMPT: &str = "prompt";
 const MODE_SPACE_REVIEW: &str = "space_review";
 const SPACE_REVIEW_PROMPT: &str = "Use the instafy-space-review skill to quietly review this space. Read bounded accessible source conversations and prior recommendations. Submit at most one genuinely useful, evidence-backed finding with a natural conversational message. Do not execute the suggested work or create conversations yourself. If nothing new is worth bringing up, submit nothing. Finish with exactly NO_RESPONSE; the controller delivers any submitted finding separately.";
@@ -136,9 +137,11 @@ struct UpdateAutomationBody {
 
 impl UpdateAutomationBody {
     fn has_settings_updates(&self) -> bool {
+        self.name.is_some() || self.prompt_text.is_some() || self.has_non_text_settings()
+    }
+
+    fn has_non_text_settings(&self) -> bool {
         self.mode.is_some()
-            || self.name.is_some()
-            || self.prompt_text.is_some()
             || self.metadata.is_some()
             || self.schedule_kind.is_some()
             || self.run_at.is_some()
@@ -316,9 +319,29 @@ fn conversation_visibility_for_result_visibility(result_visibility: &str) -> &'s
 fn normalize_schedule_kind(raw: &str) -> Result<String, (StatusCode, Json<ApiError>)> {
     let normalized = raw.trim().to_ascii_lowercase();
     match normalized.as_str() {
-        "hourly" | "weekly" | "once" => Ok(normalized),
-        _ => Err(bad_request("scheduleKind must be hourly, weekly, or once")),
+        "hourly" | "weekly" | "once" | EVENT_DRAFT => Ok(normalized),
+        _ => Err(bad_request(
+            "scheduleKind must be hourly, weekly, once, or event",
+        )),
     }
+}
+
+// An event draft has no source or run authority. Only the interactive space
+// owner can prepare it. Keep that identity stable until the write commits.
+async fn require_event_draft_owner(
+    tx: &tokio_postgres::Transaction<'_>,
+    context: &RequestContext,
+    project_id: Uuid,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    let owner = crate::auth::require_user_session(context)?;
+    tx.query_opt(
+        "select id from projects where id=$1 and owner_user_id=$2 for share",
+        &[&project_id, &owner],
+    )
+    .await
+    .map_err(|error| internal_error(format!("failed to check draft ownership: {error}")))?
+    .ok_or_else(|| crate::forbidden("Only the space owner can manage an event draft."))?;
+    Ok(())
 }
 
 /// An automation's prompt metadata, as create and update store it.
@@ -726,6 +749,7 @@ async fn claim_due_automations(state: &AppState) -> anyhow::Result<Vec<Automatio
                select id
                from automations
                where status = 'active'
+                 and schedule_kind <> 'event'
                  and not (metadata ? 'supportSubscription')
                  and not exists (select 1 from support_automation_routes r where r.automation_id=automations.id)
                  and next_run_at is not null
@@ -1763,6 +1787,8 @@ async fn list_project_automations(
              from automations
              where project_id = $1
                and (user_id = $2 or ($3 and result_visibility = 'team'))
+               and (schedule_kind <> 'event' or (user_id = $4::uuid and exists (
+                    select from projects p where p.id=automations.project_id and p.owner_user_id=$4)))
              order by created_at desc"
             ),
             &[
@@ -1852,7 +1878,9 @@ async fn get_automation(
                     updated_at,
                     case when user_id=$2::uuid then {OWNER_SUPPORT_INTAKE} end as support_intake
              from automations
-             where id = $1"
+             where id = $1
+               and (schedule_kind <> 'event' or (user_id = $2::uuid and exists (
+                    select from projects p where p.id=automations.project_id and p.owner_user_id=$2)))"
             ),
             &[
                 &automation_id,
@@ -1920,6 +1948,23 @@ async fn create_project_automation(
     }
 
     let schedule_kind = normalize_schedule_kind(&body.schedule_kind)?;
+    let event_draft = schedule_kind == EVENT_DRAFT;
+    if event_draft
+        && (is_review
+            || body.run_at.is_some()
+            || body.interval_hours.is_some()
+            || body.by_day.is_some()
+            || body.by_hour.is_some()
+            || body.by_minute.is_some()
+            || body.timezone.is_some()
+            || body.runtime_provider.is_some()
+            || body.silent_when_nothing_to_report
+            || body.metadata.as_ref().is_some_and(|m| m != &json!({})))
+    {
+        return Err(bad_request(
+            "Event drafts only accept a name and a prompt, without a schedule or settings.",
+        ));
+    }
     let timezone = normalize_timezone(body.timezone);
     if parse_tz(&timezone).is_none() {
         return Err(bad_request(
@@ -1934,6 +1979,15 @@ async fn create_project_automation(
         .filter(|value| !value.is_empty());
     let status = normalize_status(body.status);
     let result_visibility = normalize_result_visibility(body.result_visibility)?;
+    if event_draft
+        && (runtime_mode != "auto"
+            || status != "paused"
+            || result_visibility != RESULT_VISIBILITY_PRIVATE)
+    {
+        return Err(bad_request(
+            "Event drafts must be paused, private and use the space default.",
+        ));
+    }
     if is_review && result_visibility != RESULT_VISIBILITY_PRIVATE {
         return Err(bad_request("space_review results must remain private"));
     }
@@ -1942,6 +1996,7 @@ async fn create_project_automation(
     let now = Utc::now();
 
     let (interval_hours, by_day, by_hour, by_minute, run_at) = match schedule_kind.as_str() {
+        EVENT_DRAFT => (None, Vec::new(), None, None, None),
         "weekly" => {
             let by_day = normalize_weekly_days(body.by_day)?;
             if by_day.is_empty() {
@@ -1993,10 +2048,10 @@ async fn create_project_automation(
         body.prompt_text.unwrap_or_default()
     };
 
-    let next_run_at = if schedule_kind == "once" {
-        run_at.expect("once schedules require runAt")
-    } else {
-        compute_next_run_at(
+    let next_run_at = match schedule_kind.as_str() {
+        EVENT_DRAFT => None,
+        "once" => run_at,
+        _ => Some(compute_next_run_at(
             now,
             schedule_kind.as_str(),
             interval_hours,
@@ -2004,7 +2059,7 @@ async fn create_project_automation(
             by_hour,
             by_minute,
             timezone.as_str(),
-        )
+        )),
     };
 
     let mut connection = state
@@ -2037,6 +2092,9 @@ async fn create_project_automation(
 
     let project = crate::load_project_record(&transaction, &project_id).await?;
     crate::ensure_project_write_access(&transaction, &project, &access_context, None).await?;
+    if event_draft {
+        require_event_draft_owner(&transaction, &context, project_id).await?;
+    }
     // An agent's job never makes an automation of a Claude Code agent's, whose
     // prompt would be its words (crate::claude_code_lane::not_from_an_agents_job),
     // and one it makes is marked so that it never runs on Claude Code later,
@@ -2055,7 +2113,10 @@ async fn create_project_automation(
     }
 
     let automation_id = Uuid::new_v4();
-    let conversation_id = if is_review {
+    // A draft has no result thread to run, share, or post messages into.
+    let conversation_id = if event_draft {
+        None
+    } else if is_review {
         if let Some(active_job) = active_job.as_ref() {
             authorize_review_creation_job(&transaction, active_job).await?;
         }
@@ -2093,7 +2154,7 @@ async fn create_project_automation(
         };
         transaction.execute("update conversations set internal_purpose='space_review', thread_kind='automation', metadata=coalesce(metadata,'{}'::jsonb)||$2::jsonb where id=$1", &[&conversation_id,&PgJson(json!({"title":name,"visibility":"private","automationId":automation_id,"internalPurpose":"space_review"}))]).await
             .map_err(|e| internal_error(format!("failed to mark review anchor: {e}")))?;
-        conversation_id
+        Some(conversation_id)
     } else {
         let conversation_id = Uuid::new_v4();
         let conversation_visibility =
@@ -2142,7 +2203,7 @@ async fn create_project_automation(
                 internal_error(format!("failed to insert automation participant: {error}"))
             })?;
 
-        conversation_id
+        Some(conversation_id)
     };
 
     let metadata_param = PgJson(&metadata);
@@ -2246,7 +2307,7 @@ async fn create_project_automation(
         .await
         .map_err(|error| internal_error(format!("failed to insert automation: {error}")))?;
 
-    let internal_event = if is_review {
+    let internal_event = if let (true, Some(conversation_id)) = (is_review, conversation_id) {
         Some(
             crate::recommendations::conversation_event_payload(&transaction, &conversation_id)
                 .await?,
@@ -2265,7 +2326,7 @@ async fn create_project_automation(
             "conversation.updated",
             Some(project_id),
             None,
-            Some(conversation_id),
+            conversation_id,
             None,
             None,
             payload,
@@ -2435,6 +2496,16 @@ async fn update_automation(
     let project = crate::load_project_record(&transaction, &existing_record.project_id).await?;
     crate::ensure_project_write_access(&transaction, &project, &access_context, None).await?;
 
+    if existing_record.schedule_kind == EVENT_DRAFT {
+        require_event_draft_owner(&transaction, &context, existing_record.project_id).await?;
+        // Never let an older editor round-trip an unknown kind as hourly.
+        if body.status.is_some() || body.has_non_text_settings() {
+            return Err(bad_request(
+                "Only an event draft's name and prompt can change.",
+            ));
+        }
+    }
+
     if let Some(mode) = body.mode.as_deref() {
         if normalize_mode(Some(mode))? != existing_record.mode {
             return Err(bad_request("automation mode cannot be changed"));
@@ -2505,6 +2576,11 @@ async fn update_automation(
         Some(raw) => normalize_schedule_kind(raw)?,
         None => existing_record.schedule_kind.clone(),
     };
+    if schedule_kind == EVENT_DRAFT && existing_record.schedule_kind != EVENT_DRAFT {
+        return Err(bad_request(
+            "Create a new event draft instead of converting a schedule.",
+        ));
+    }
 
     let timezone = match body.timezone {
         Some(value) => {
@@ -2522,6 +2598,7 @@ async fn update_automation(
     let run_at_is_set = body.run_at.is_some();
 
     let (interval_hours, by_day, by_hour, by_minute, run_at) = match schedule_kind.as_str() {
+        EVENT_DRAFT => (None, Vec::new(), None, None, None),
         "weekly" => {
             let by_day = if body.by_day.is_some() {
                 normalize_weekly_days(body.by_day)?
@@ -2630,7 +2707,7 @@ async fn update_automation(
     let status_changed = status != existing_record.status;
 
     let now = Utc::now();
-    let next_run_at = if event_triggered {
+    let next_run_at = if schedule_kind == EVENT_DRAFT || event_triggered {
         None
     } else if status == "active"
         && (schedule_changed || status_changed || existing_record.next_run_at.is_none())
@@ -2803,7 +2880,7 @@ async fn delete_automation(
 
     let row = transaction
         .query_opt(
-            "select project_id, user_id, conversation_id from automations where id = $1 for update",
+            "select project_id, user_id, schedule_kind from automations where id = $1 for update",
             &[&automation_id],
         )
         .await
@@ -2830,6 +2907,9 @@ async fn delete_automation(
     let project = crate::load_project_record(&transaction, &project_id).await?;
     crate::ensure_project_write_access(&transaction, &project, &access_context, None).await?;
 
+    if row.get::<_, &str>("schedule_kind") == EVENT_DRAFT {
+        require_event_draft_owner(&transaction, &context, project_id).await?;
+    }
     if active_job.is_some() && support::is_bound(&transaction, automation_id).await? {
         return Err(crate::forbidden("support automations are owner-managed"));
     }
@@ -2936,6 +3016,12 @@ async fn run_automation_now(
 
     let project = crate::load_project_record(&transaction, &record.project_id).await?;
     crate::ensure_project_write_access(&transaction, &project, &access_context, None).await?;
+    if record.schedule_kind == EVENT_DRAFT {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(ApiError::new("Event drafts cannot run.")),
+        ));
+    }
     if record.metadata.get(subscription::PIN).is_some()
         || support::is_bound(&transaction, automation_id).await?
     {

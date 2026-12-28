@@ -25,6 +25,45 @@ setup is incomplete. Keep the automation paused. A timer is not an event
 subscription. Proposal consent and access to publish a PR are separate too.
 Check a new authorized test event against the run history before relying on delivery.
 
+## Prepare an incoming report automation
+
+As the space owner, choose **Incoming reports** in **Automations**, give the
+draft a name and describe how to investigate a new report. Save it, then use
+**Review setup** to edit the instructions or review a verified repository
+offer. If a paused automation already exists for this source, review it
+instead of creating another one.
+
+An event draft is private and has no timer, manual run, conversation or
+machine allocation. Saving it starts no AI work. It cannot receive reports
+yet. Attaching a repository does not enable issue delivery. Existing
+server-managed triggers continue to use their configured source. For work
+that should actually repeat on a clock, choose **New schedule**.
+
+The controller requires migration `20261228113800_paused_event_drafts.sql`.
+Upgrade the database and controller before enabling the Studio interface.
+Keep the controller at a version that enforces interactive ownership while
+drafts exist. Transferring a space leaves drafts private and unavailable to
+both the new owner and the former owner.
+
+An interactive space owner can use the normal automation creation endpoint
+with the following body.
+
+```json
+{
+  "name": "Investigate incoming reports",
+  "promptText": "Reproduce the problem and write a failing test before proposing a fix.",
+  "mode": "prompt",
+  "scheduleKind": "event",
+  "status": "paused",
+  "resultVisibility": "private"
+}
+```
+
+Only the name and prompt are editable. A scheduled automation cannot become
+an event draft or vice versa. Older clients may show a schedule for an
+unknown kind. Use an updated Studio to manage drafts. The database refuses
+a timer, manual claim or conversion even if an old client proposes one.
+
 ## Repository connections for private automations
 
 Apply `20261222191412_automation_connections.sql` for connections and

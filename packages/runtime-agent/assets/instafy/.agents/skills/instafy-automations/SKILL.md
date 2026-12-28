@@ -12,7 +12,7 @@ Never prune: yes
 
 ## Connect incoming events
 
-For “Connect this space to my bug reports so we can fix them automatically”, emit only `{"type":"request_automation_setup"}` once. It offers owner review of an existing paused private automation. Incoming events need separate setup. Never install, import, poll or ask for a token as a fallback.
+For “Connect this space to my bug reports so we can fix them automatically”, emit only `{"type":"request_automation_setup"}` once. In Automations, review the existing paused automation first. If none exists, the space owner can choose **Incoming reports** to save a private draft. A draft cannot run or receive events. Incoming events need separate setup. Never install, import, poll or ask for a token as a fallback.
 
 Summarize the source and trigger, who may submit versus who may start paid work, billing limits, destination space and repository. Ask only about missing choices. The owner must enroll the source. Reading repository metadata grants neither issue delivery nor permission to propose PRs. Publishing needs separate access. Name any missing capability. Only confirm delivery after matching an authorized event to a run.
 

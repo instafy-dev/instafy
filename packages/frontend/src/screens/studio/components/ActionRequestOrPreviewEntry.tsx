@@ -38,7 +38,7 @@ function AutomationSetupCard({ projectId }: { projectId: string | null }) {
   return (
     <ChatActionCard
       title="Review automation access"
-      description="Edit an existing paused private automation to review repository access. Incoming reports need a separate event source. No source connected yet? Ask your space owner to set one up before enabling runs."
+      description="Space owners can choose Incoming reports to save a private draft or edit a paused automation to review repository access. Reports need a separate event source."
       testId="automation-setup-card"
       actions={[{
         id: "open-automations",
