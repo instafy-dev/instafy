@@ -855,6 +855,9 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
             <Text variant="caption" tone="muted">
               Schedule a prompt to run once or repeat automatically.
             </Text>
+            <Text variant="caption" tone="muted">
+              Waiting for incoming reports? Your space needs an event source first. A schedule won’t subscribe to new reports.
+            </Text>
           </div>
         ) : (
           <AutomationRunHistoryProvider projectId={activeProjectId} userId={userId} automations={sortedAutomations}>

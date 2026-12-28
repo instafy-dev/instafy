@@ -7,6 +7,7 @@ use axum::routing::delete;
 pub(super) fn router() -> Router<AppState> {
     Router::new()
         .route("/automations/:automation_id/connections", get(list))
+        .route("/automations/:automation_id/connections/offers", get(offers))
         .route(
             "/automations/:automation_id/connections/offers/:offer_id",
             get(preview),
@@ -105,9 +106,20 @@ struct Binding {
     granted_at: DateTime<Utc>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Offer {
+    id: Uuid,
+    #[serde(flatten)]
+    installation: Installation,
+    verified_at: DateTime<Utc>,
+    expires_at: DateTime<Utc>,
+}
+
 #[derive(Clone, Copy)]
 enum Operation {
     List,
+    Offers,
     Revoke(Uuid),
     Preview(Uuid),
     Accept(Uuid),
@@ -145,15 +157,8 @@ enum ProposalPermission {
 enum Receipt {
     Connections(Vec<Binding>),
     Proposal(ProposalPermission),
-    Offer {
-        id: Uuid,
-        #[serde(flatten)]
-        installation: Installation,
-        #[serde(rename = "verifiedAt")]
-        verified_at: DateTime<Utc>,
-        #[serde(rename = "expiresAt")]
-        expires_at: DateTime<Utc>,
-    },
+    Offers(Vec<Offer>),
+    Offer(Offer),
     Accepted {
         id: Uuid,
         #[serde(rename = "grantedAt")]
@@ -174,6 +179,14 @@ async fn list(
     AxumPath(task): AxumPath<Uuid>,
 ) -> Response {
     manage(&state, &headers, task, Operation::List).await
+}
+
+async fn offers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(task): AxumPath<Uuid>,
+) -> Response {
+    manage(&state, &headers, task, Operation::Offers).await
 }
 
 async fn revoke(
@@ -300,21 +313,27 @@ async fn manage(
         support::require_private_thread(&tx, space, owner, thread).await?;
     }
 
-    let receipt = if let Operation::Preview(id) | Operation::Accept(id) = operation {
+    // Discovery must see every eligible candidate. Skipping a locked row
+    // could make a second, ambiguous offer appear to be the only one.
+    let lookup = match operation {
+        Operation::Offers => Some((None, "for share of o nowait")),
+        Operation::Preview(id) => Some((Some(id), "for share of o skip locked")),
+        Operation::Accept(id) => Some((Some(id), "for update of o skip locked")),
+        _ => None,
+    };
+    let receipt = if let Some((id, lock)) = lookup {
         if automation.get::<_, &str>("status") != "paused" {
             return Err(unavailable());
         }
-        let accepting = matches!(operation, Operation::Accept(_));
         // A newer grant (even one since revoked) supersedes every older offer.
         // Lock the immutable offer through consent and the final expiry check.
-        let lock = if accepting { "for update" } else { "for share" };
-        let row = tx
-            .query_opt(
+        let rows = tx
+            .query(
                 &format!(
-                    "select action,app_id::text,installation_id::text,account_id::text,
+                    "select id,action,app_id::text,installation_id::text,account_id::text,
                              repository_id::text,verified_at,expires_at
                         from automation_connection_offers o
-                       where id=$1 and automation_id=$2 and owner_id=$3 and project_id=$4
+                       where ($1::uuid is null or id=$1) and automation_id=$2 and owner_id=$3 and project_id=$4
                          and o.connection_id is null and o.revoked_at is null
                          and o.verified_at<=clock_timestamp() and o.expires_at>clock_timestamp()
                          and not exists (select from support_automation_routes r
@@ -322,14 +341,22 @@ async fn manage(
                          and not exists (select from automation_connections c
                               where c.automation_id=o.automation_id and c.action=o.action
                                 and (c.revoked_at is null or c.revoked_at>=o.verified_at))
-                       {lock} of o skip locked"
+                       limit 2 {lock}"
                 ),
                 &[&id, &task, &owner, &space],
             )
             .await
-            .map_err(storage)?
-            .ok_or_else(unavailable)?;
-        if accepting {
+            .map_err(|error| {
+                if error.code() == Some(&tokio_postgres::error::SqlState::LOCK_NOT_AVAILABLE) {
+                    unavailable()
+                } else {
+                    storage(error)
+                }
+            })?;
+        if rows.len() > 1 || (id.is_some() && rows.is_empty()) {
+            return Err(unavailable());
+        }
+        if let Operation::Accept(id) = operation {
             // Derive every field from the locked grant offer. A competing
             // enrollment, expiration or missing receipt rolls back the insert.
             let binding = tx.query_opt(
@@ -353,11 +380,16 @@ async fn manage(
                 granted_at: binding.get("granted_at"),
             }
         } else {
-            Receipt::Offer {
-                id,
-                installation: Installation::from_row(&row),
+            let mut offers = rows.iter().map(|row| Offer {
+                id: row.get("id"),
+                installation: Installation::from_row(row),
                 verified_at: row.get("verified_at"),
                 expires_at: row.get("expires_at"),
+            });
+            if id.is_some() {
+                Receipt::Offer(offers.next().ok_or_else(unavailable)?)
+            } else {
+                Receipt::Offers(offers.collect())
             }
         }
     } else if let Operation::Proposal(id, action) = operation {

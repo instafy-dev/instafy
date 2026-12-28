@@ -5335,6 +5335,23 @@ fn no_card_for_a_page_it_couldnt_read(
     .then_some(CodexFallbackSummaryKind::NoCardForAPageItCouldntRead)
 }
 
+fn browser_card_retry(
+    job: &LeaseJob,
+    reply: &JsonValue,
+    outcome: &CodexOutcome,
+    events: &[JsonValue],
+    changed_files: bool,
+    plain_text: bool,
+) -> Option<CodexFallbackSummaryKind> {
+    // Neither kind of retry may restore a browser action suppressed by setup.
+    if automation_setup_requested(reply) {
+        return None;
+    }
+    refused_browser_card(job, reply, outcome, changed_files).or_else(|| {
+        no_card_for_a_page_it_couldnt_read(job, outcome, events, changed_files, plain_text)
+    })
+}
+
 fn clean_decline_final_json(value: &JsonValue) -> bool {
     let Some(object) = value.as_object() else {
         return false;
@@ -10374,12 +10391,9 @@ impl JobProcessor {
         // more, unless it changed files of its own ([`refused_browser_card`],
         // [`no_card_for_a_page_it_couldnt_read`]).
         if codex_fallback_summary_kind.is_none() {
-            codex_fallback_summary_kind =
-                refused_browser_card(job, &output.final_json, &outcome, !own_files_empty);
-        }
-        if codex_fallback_summary_kind.is_none() {
-            codex_fallback_summary_kind = no_card_for_a_page_it_couldnt_read(
+            codex_fallback_summary_kind = browser_card_retry(
                 job,
+                &output.final_json,
                 &outcome,
                 &output.events,
                 !own_files_empty,
@@ -13315,9 +13329,9 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
                     if browser_turn {
                         ""
                     } else if browser_request_unsupported(job) {
-                        "- Use `actions` for required secrets, integrations, location, goal creation/status updates, or skill-authored multi-agent coordination.\n"
+                        "- Use `actions` for required secrets, integrations, location, event setup (`request_automation_setup`, no arguments), goal creation/status updates, or skill-authored multi-agent coordination.\n"
                     } else {
-                        "- Use `actions` for required secrets, integrations, location, opening Instafy's browser (`request_browser`), goal creation/status updates, or skill-authored multi-agent coordination.\n"
+                        "- Use `actions` for required secrets, integrations, location, event setup (`request_automation_setup`, no arguments), opening Instafy's browser (`request_browser`), goal creation/status updates, or skill-authored multi-agent coordination.\n"
                     },
                     if browser_turn {
                         ""
@@ -13327,9 +13341,9 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
                     if browser_turn {
                         ""
                     } else {
-                        "- A request to create/start a goal also starts goal execution. Do not only acknowledge goal creation or suggest starting later.\n\
-                - For a newly requested goal that can be fully satisfied in this turn, satisfy it in `summary` and emit one completed `goal_update`; do not leave simple finite goals active.\n\
-                - If a newly requested goal explicitly requires separate assistant turns, do the next useful step in `summary` and emit `goal_update` with status `active`; do not block just because this response is one final JSON object.\n\
+                        "- A request to create/start a goal also starts goal execution. Start now.\n\
+                - If you can finish now, do so in `summary` and emit one completed `goal_update`; do not leave simple finite goals active.\n\
+                - If it explicitly requires separate assistant turns, take the next step in `summary` and emit an active `goal_update` even in the final JSON.\n\
                 - For a newly requested goal, do not block only because evidence has not been gathered yet. If safe read-only tools or project context can materially advance the goal, use them before deciding status.\n\
                 - Block a newly requested goal only when required evidence, permissions, runtime access, or user input cannot be obtained with the available safe tools. Explain the concrete blocker in `summary` and emit one blocked `goal_update`.\n\
                 - If task success depends on current workspace/runtime state, use tools before answering and report concrete observations. For command execution, call the available runtime command tool (`exec_command` or `shell`); if neither is callable, return that concrete blocker in `summary`. Do not treat missing command tools as a blocker for file-only create/edit/delete requests when you can return inline `files[]` content.\n"
@@ -13529,7 +13543,8 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
                 "- Use `actions` for interactive UI help: secrets, integrations and location. Supported actions:\n"
             },
             "- { type: 'request_integration', provider: string, optional description: string, optional requiredScopes: string[], optional capabilities: string[], optional authMethods: string[], optional suggestedSecretNames: string[], optional suggestedSecrets: { name: string, optional description: string }[], optional agentHandles: string[] }\n\
-              - { type: 'request_location', optional precision: 'approximate' | 'precise', optional description: string }\n",
+              - { type: 'request_location', optional precision: 'approximate' | 'precise', optional description: string }\n\
+              - For connecting this space to incoming events such as new bug reports or GitHub issues, follow `instafy-automations` and emit { type: 'request_automation_setup' } once with no arguments as the only action. This offers owner review of a paused private automation. Incoming events need separate setup. Keep the trigger, eligible reporters, cost, destination and PR permissions separate. This takes precedence over integration setup. Never substitute credentials, installs, imports or scheduled polling. Confirm delivery only from a verified event.\n",
             if offers_browser_card {
                 "- { type: 'request_browser', task: string, optional browserLocation: 'auto' | 'device' | 'workspace', optional continueBuilding: boolean }\n"
             } else {
@@ -14020,6 +14035,7 @@ struct CodexSuggestedSecret {
 #[derive(Debug, Clone)]
 enum CodexAction {
     RequestBrowser(browser_request::BrowserRequest),
+    RequestAutomationSetup,
     RequestUserInput(user_input_request::WorkerInputRequest),
     MultiAgentPlan {
         plan: JsonValue,
@@ -14099,6 +14115,7 @@ fn outcome_defers_workspace_file_changes(outcome: &CodexOutcome) -> bool {
             CodexAction::MultiAgentPlan { .. }
                 | CodexAction::CoordinationRequired { .. }
                 | CodexAction::RequestBrowser(_)
+                | CodexAction::RequestAutomationSetup
                 | CodexAction::RequestChoice(_)
                 | CodexAction::RequestUserInput(_)
         )
@@ -14110,6 +14127,7 @@ fn outcome_defers_command_execution(outcome: &CodexOutcome) -> bool {
         matches!(
             action,
             CodexAction::RequestBrowser(_)
+                | CodexAction::RequestAutomationSetup
                 | CodexAction::RequestChoice(_)
                 | CodexAction::RequestUserInput(_)
         )
@@ -14713,7 +14731,9 @@ fn extract_codex_outcome(value: &JsonValue) -> Result<CodexOutcome> {
         summary = reply;
     }
     let mut actions = parse_codex_actions(value);
-    if let Some(request) = user_input_request::parse_action(value)? {
+    if !automation_setup_requested(value)
+        && let Some(request) = user_input_request::parse_action(value)?
+    {
         if summary.trim().is_empty() || summary == DEFAULT_CODEX_OUTCOME_SUMMARY {
             summary = "Your input is needed before this work can continue.".to_string();
         }
@@ -14799,13 +14819,67 @@ fn normalize_codex_outcome_summary_text(summary: &str) -> String {
         .unwrap_or_else(|| summary.to_string())
 }
 
+// Even a malformed setup request excludes other actions. Recognize the
+// parser's usual aliases here, but accept only the canonical spelling below.
+fn automation_setup_requested(value: &JsonValue) -> bool {
+    value
+        .get("actions")
+        .and_then(JsonValue::as_array)
+        .is_some_and(|actions| {
+            actions.iter().any(|action| {
+                action
+                    .get("type")
+                    .and_then(JsonValue::as_str)
+                    .is_some_and(|kind| {
+                        kind.trim()
+                            .replace('-', "_")
+                            .eq_ignore_ascii_case("request_automation_setup")
+                    })
+            })
+        })
+}
+
+// A sparse setup request has only its type. Strict replies must also include
+// every other field in the action grammar, each set to null.
+fn automation_setup_without_arguments(map: &JsonMap<String, JsonValue>) -> bool {
+    if map.get("type").and_then(JsonValue::as_str) != Some("request_automation_setup") {
+        return false;
+    }
+    if map.len() == 1 {
+        return true;
+    }
+    let schema = crate::codex::default_final_output_json_schema();
+    let Some(fields) = schema["properties"]["actions"]["items"]["required"].as_array() else {
+        return false;
+    };
+    map.len() == fields.len()
+        && fields.iter().all(|field| {
+            field
+                .as_str()
+                .is_some_and(|key| key == "type" || map.get(key).is_some_and(JsonValue::is_null))
+        })
+}
+
 fn parse_codex_actions(value: &JsonValue) -> Vec<CodexAction> {
     let Some(actions) = value.get("actions").and_then(JsonValue::as_array) else {
         return Vec::new();
     };
 
-    let mut out: Vec<CodexAction> = Vec::new();
+    // Owner review is the only possible result, including when a browser,
+    // plan or credential action appears before the setup request.
+    if automation_setup_requested(value) {
+        return if actions
+            .iter()
+            .filter_map(JsonValue::as_object)
+            .any(automation_setup_without_arguments)
+        {
+            vec![CodexAction::RequestAutomationSetup]
+        } else {
+            Vec::new()
+        };
+    }
 
+    let mut out: Vec<CodexAction> = Vec::new();
     for action in actions {
         let Some(map) = action.as_object() else {
             continue;
@@ -16436,6 +16510,14 @@ fn build_final_messages_from_actions(
             CodexAction::RequestUserInput(_) => {}
             // The reply carries its own question ([`choice_question::close_reply`]).
             CodexAction::RequestChoice(_) => {}
+            CodexAction::RequestAutomationSetup => out.push(JobMessage {
+                content: "Open Automations in this space to review an existing paused private automation. Incoming events need separate setup.".to_string(),
+                message_type: Some("action_request".to_string()),
+                metadata: Some(json!({
+                    "messageType": "action_request",
+                    "details": { "automationSetup": true },
+                })),
+            }),
             CodexAction::RequestBrowser(request) => {
                 if !emitted_browser_request {
                     out.push(request.message());
@@ -21351,6 +21433,7 @@ fn agent_routing_preflight_prompt(
         Set `requiresCommandExecution = true` when a correct final answer needs a separate fresh observation of current filesystem, Git, process, repo, runtime, server, or tool state. Prior-conversation retrieval belongs only in `requiresContextLookup`; the fact that its transport uses a CLI does not set this flag. Leave it false when supplied current evidence is enough. Both flags may be true when both kinds of evidence are needed.\n\
         Set `workspaceFileChangeRequirement` from the success condition, independently of write permission: `required` when success necessarily requires creating, editing, moving, deleting, committing, or syncing workspace files (a map, page or site the person asks for is files); `conditional` when inspection or validation decides whether changes are warranted, and a justified unchanged result can satisfy the request; `none` when no workspace mutation is requested. Conditional work still permits warranted edits under the existing write scope. Do not turn permission to improve or repair into a requirement to produce a patch. Preserve the requested observations and tests even when no change is warranted.\n\
         {browser_change_line}\
+        Connecting this space to incoming events alone is `direct` with `workspaceFileChangeRequirement: none`. A tracker URL identifies the source for owner review even when the goal is to fix future reports.\n\
         Set `deeperResearch = true` only when the latest request's own words ask to research in depth or to search further or more thoroughly; asking for a comparison, for reviews or for a page does not by itself. Otherwise false. It lets the turn run more web searches, and each one costs the person credits.\n\
         Always include `observationCommands`; use an empty array when no current-state observation is needed. When `requiresCommandExecution` is true, propose up to 3 concrete safe commands for that observation. These are proposals, not permission grants: the host executes only its existing allowlist, and the main agent must obtain any remaining observation under its normal tool permissions. Do not place conversation/context retrieval commands here. Do not set `requiresCommandExecution = true` merely because the main task includes workspace writes, patches, commits, pushes, or syncs. Do not put file-writing, patching, commit, push, or sync commands in `observationCommands`; classify `workspaceFileChangeRequirement` instead and let the main run make the requested changes under its existing permissions. Explicit non-file Instafy CLI actions such as `instafy automations create` or `instafy automations update` are allowed only when the user asked for that exact action. Propose independent read-only commands, not shell pipelines or command lists whose final status can hide a failed read. If no supported proposal fits, leave `observationCommands` empty and keep the observation requirement for the main agent.\n\
         {skill_snapshot}{browser_snapshot}\n"
@@ -33000,6 +33083,7 @@ pub(crate) mod tests {
         assert!(prompt.contains("continuing an existing provider thread"));
         assert!(prompt.contains("Response contract reminder"));
         assert!(prompt.contains("goal creation/status updates"));
+        assert!(prompt.contains("`request_automation_setup`, no arguments"));
         assert!(prompt.contains("also starts goal execution"));
         assert!(prompt.contains("do not leave simple finite goals active"));
         assert!(prompt.contains("explicitly requires separate assistant turns"));
@@ -35550,14 +35634,20 @@ pub(crate) mod tests {
         }]);
         let kind = |job: &LeaseJob, raw: &JsonValue, events: &[JsonValue], changed_files: bool| {
             let outcome = extract_codex_outcome(raw).expect("extract outcome");
-            refused_browser_card(job, raw, &outcome, changed_files).or_else(|| {
-                no_card_for_a_page_it_couldnt_read(job, &outcome, events, changed_files, false)
-            })
+            browser_card_retry(job, raw, &outcome, events, changed_files, false)
         };
         let no_card = answer(json!([]));
         let robots = [read("robots")];
         let missing = Some(CodexFallbackSummaryKind::NoCardForAPageItCouldntRead);
         assert_eq!(kind(&job, &no_card, &robots, false), missing);
+        for setup in [
+            json!({"type": "request_automation_setup"}),
+            json!({"type": "request_automation_setup", "url": page}),
+        ] {
+            assert_eq!(kind(&job, &answer(json!([setup])), &robots, false), None);
+            let mixed = answer(json!([setup, {"type": "request_browser", "task": "Open a page"}]));
+            assert_eq!(kind(&job, &mixed, &[], false), None);
+        }
         assert_eq!(kind(&job, &no_card, &[read("forbidden")], false), missing);
         // A turn with a card is untouched, and so is one that changed files or may not ask for
         // the browser.
@@ -46747,6 +46837,117 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn automation_setup_is_one_fixed_handoff_without_credential_requests() {
+        let actions = parse_codex_actions(&json!({"actions": [
+            {"type": "request_secret", "name": "EXAMPLE_TOKEN"},
+            {"type": "request_automation_setup"},
+            {"type": "request_integration", "provider": "github"},
+            {"type": "request_automation_setup"}
+        ]}));
+        assert!(matches!(
+            actions.as_slice(),
+            [CodexAction::RequestAutomationSetup]
+        ));
+        let mut summary = "Owner review needed.".to_string();
+        augment_summary_for_onboarding_actions(&mut summary, &actions);
+        assert_eq!(summary, "Owner review needed.");
+        let messages = build_final_messages_from_actions(&actions, None);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].message_type.as_deref(), Some("action_request"));
+        assert_eq!(
+            messages[0].metadata,
+            Some(json!({"messageType": "action_request", "details": {"automationSetup": true}}))
+        );
+        assert_eq!(
+            messages[0].content,
+            "Open Automations in this space to review an existing paused private automation. Incoming events need separate setup."
+        );
+        let outcome = CodexOutcome {
+            summary,
+            files: vec![],
+            read_files: vec![],
+            snippet: None,
+            actions,
+        };
+        assert!(outcome_defers_workspace_file_changes(&outcome));
+        assert!(outcome_defers_command_execution(&outcome));
+    }
+
+    #[test]
+    fn automation_setup_excludes_browser_plan_goal_and_worker_input_even_when_invalid() {
+        let browser =
+            json!({"type": "request_browser", "task": "Open https://example.test/issues"});
+        let plan = json!({"type": "multi_agent_plan", "mode": "read_only",
+            "agents": [{"handle": "reader", "prompt": "Review the issue."}]});
+        let goal = json!({"type": "goal_update", "status": "active", "objective": "Fix issues."});
+        let question = json!({"type": "request_user_input", "continuationNote": "Wait for input.",
+            "questions": [{"id": "project", "header": "Project", "question": "Which project?"}]});
+        for other in [&browser, &plan, &goal, &question] {
+            let alone = extract_codex_outcome(&json!({"actions": [other]})).unwrap();
+            assert_eq!(alone.actions.len(), 1, "{other}");
+        }
+        let valid = json!({"type": "request_automation_setup"});
+        let invalid = json!({"type": "request_automation_setup", "scope": "write"});
+        for (setup, expected) in [(valid.clone(), 1), (invalid.clone(), 0)] {
+            let raw = json!({"actions": [browser, plan, invalid, setup, question, goal]});
+            let outcome = extract_codex_outcome(&raw).expect("ignore mixed requests");
+            let messages = build_final_messages_from_outcome(&outcome, None);
+            assert_eq!(outcome.actions.len(), expected);
+            assert_eq!(messages.len(), expected);
+            if expected == 1 {
+                assert!(matches!(
+                    outcome.actions[0],
+                    CodexAction::RequestAutomationSetup
+                ));
+                assert_eq!(
+                    messages[0].metadata.as_ref().unwrap()["details"],
+                    json!({"automationSetup": true})
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn automation_setup_accepts_only_the_type_or_strict_schema_padding() {
+        let schema = crate::codex::default_final_output_json_schema();
+        let required = schema["properties"]["actions"]["items"]["required"]
+            .as_array()
+            .unwrap();
+        let sparse = json!({"type": "request_automation_setup"});
+        let mut strict = sparse.clone();
+        for field in required {
+            let key = field.as_str().unwrap();
+            if key != "type" {
+                strict[key] = JsonValue::Null;
+            }
+        }
+        let actions = parse_codex_actions(&json!({"actions": [strict]}));
+        assert!(matches!(
+            actions.as_slice(),
+            [CodexAction::RequestAutomationSetup]
+        ));
+        for action in [sparse, strict] {
+            for (key, value) in [
+                ("url", json!("https://example.test/")),
+                ("provider", json!("github")),
+                ("requiredScopes", json!(["write"])),
+                ("token", json!("placeholder")),
+                ("automationId", json!("other")),
+                ("args", json!({})),
+                ("description", json!("do this")),
+                ("unknown", JsonValue::Null),
+            ] {
+                let mut invalid = action.clone();
+                invalid[key] = value;
+                let actions = parse_codex_actions(&json!({"actions": [
+                    invalid, {"type": "request_secret", "name": "EXAMPLE_TOKEN"}
+                ]}));
+                assert!(actions.is_empty(), "unexpected action for {key}");
+            }
+        }
+    }
+
+    #[test]
     fn parse_codex_actions_supports_request_location() {
         let payload = json!({
             "actions": [
@@ -51351,6 +51552,36 @@ pub(crate) mod tests {
             )
             .expect("ordinary prompt");
         assert!(!ordinary.contains("## Context: instafy-integration-onboarding"));
+    }
+
+    #[test]
+    fn automation_setup_routes_incoming_reports_to_owner_review() {
+        let tmp = tempdir().expect("temp dir");
+        learn::ensure_project_memory_scaffold(tmp.path());
+        let request = "Can you connect this space to my bug reports at https://github.com/acme/widgets/issues so we can fix them automatically?";
+        let routing = build_agent_routing_preflight_prompt(tmp.path(), request, None, None);
+        assert!(routing.contains(
+            "incoming events alone is `direct` with `workspaceFileChangeRequirement: none`"
+        ));
+        let processor = test_job_processor(tmp.path());
+        let job = test_lease_job(Some("feature"), json!({}));
+        let (prompt, _, _) = processor
+            .build_prompt_with_text(
+                &Uuid::new_v4(),
+                &job,
+                tmp.path(),
+                request,
+                true,
+                None,
+                &[],
+                None,
+                None,
+            )
+            .expect("prompt");
+        assert!(prompt.contains("## Context: instafy-automations ("));
+        assert!(prompt.contains("The owner must enroll the source"));
+        assert!(prompt.contains("Never install, import, poll or ask for a token"));
+        assert!(prompt.contains("{ type: 'request_automation_setup' } once with no arguments"));
     }
 
     /// The router reads a skill through `read_skill_routing`, which sees

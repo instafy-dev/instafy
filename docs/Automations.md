@@ -5,6 +5,26 @@ user and project. The default `prompt` mode writes visible results to its automa
 The explicitly opted-in `space_review` mode starts a normal private Octo chat only when it finds a
 useful new topic; see [Space review](Space-Review.md).
 
+## Starting from chat
+
+In the destination space, ask for the event you want. For example,
+
+> Can you connect this space to the bug reports at https://github.com/example/shop/issues so we can fix them automatically?
+
+Choose **Open Automations** to review access in this space. The agent can help
+identify the event source, who can submit reports, who can trigger paid work,
+the spending limit and the repository for proposed changes. The card only
+navigates. It cannot install an app, choose a repository, create a schedule,
+grant access or start a run. On older clients, open **Automations** yourself.
+
+An issue tracker URL does not subscribe the space to events. For GitHub,
+the connection below verifies repository metadata only. It cannot read issues.
+Incoming reports need an event source that can authenticate and deliver them
+to an eligible automation. If your installation lacks that capability, the
+setup is incomplete. Keep the automation paused. A timer is not an event
+subscription. Proposal consent and access to publish a PR are separate too.
+Check a new authorized test event against the run history before relying on delivery.
+
 ## Repository connections for private automations
 
 Apply `20261222191412_automation_connections.sql` for connections and
@@ -22,7 +42,7 @@ does not initiate requests, provision an installation, open PRs or authorize
 model calls. A trusted server provisioner must independently verify the GitHub
 App, installation, account, selected repository and permissions. It records
 the verified IDs with the intended owner, space and automation in
-`automation_connection_offers` and gives the owner the opaque offer ID.
+`automation_connection_offers`. It can also give the owner the opaque offer ID.
 Use the actual verification time. An offer expires within 15 minutes.
 The controller provides no API for issuing offers. A provisioner can withdraw
 an unused offer by setting its `revoked_at`.
@@ -32,6 +52,10 @@ to the active space, ownership of both space and private prompt automation,
 and an owner-only thread for Support. Runtime tokens and service credentials
 cannot manage connections. Keep the automation paused during enrollment.
 
+- `GET /automations/{automationId}/connections/offers` returns an empty
+  array or a single eligible preview in an array. This lookup on a paused
+  automation makes no changes. It fails if the choice is ambiguous or a
+  concurrent change prevents a consistent lookup.
 - `GET /automations/{automationId}/connections/offers/{offerId}` previews
   the offer's `id`, `action`, `appId`, `installationId`, `accountId`,
   `repositoryId`, `verifiedAt` and `expiresAt`. Compare the target and
@@ -54,9 +78,11 @@ connections before sharing results with the team or deleting the automation.
 Pausing leaves the binding in place and blocks ordinary connection actions.
 
 In Studio, open **Automations**, then **Edit** on the paused private
-automation. If you have an offer ID and no current connection, choose
-**Review repository connection**. Enter only the offer ID, never a token.
-Choose **Preview connection** and check the GitHub repository, account,
+automation. If you have no current connection, choose **Review repository
+connection** to find a verified offer for this automation. If none appears
+or your controller predates discovery, you can enter the offer ID from your
+trusted setup and choose **Preview connection**. Never enter a token.
+Check the GitHub repository, account,
 installation and app IDs, verification time and expiry. **Allow metadata
 access** takes effect immediately and leaves the automation paused. It
 does not allow reading code or opening pull requests. Studio checks the

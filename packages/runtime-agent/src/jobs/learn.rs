@@ -349,6 +349,8 @@ const LEGACY_INTEGRATION_ONBOARDING_SHA256: &[&str] = &[
     "6152a8b553c990148d3dac4c7b14869fb9e8d582efa35105a865d091d2f08fff", // v6
     // From before a browser card's task named the address it opens.
     "b7bebd038b8745dda7e5972feea722b58a9bf4f37f2ee91ea0f925dd2ee5ed6f", // v7
+    // Before incoming events had a separate owner setup flow.
+    "65f4888cf08e0f0a1dafa225e8c47567ecbd103fcac784bbe591c1980cf67033", // v8
 ];
 const BYOC_AI_CREDENTIALS_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -417,6 +419,8 @@ const LEGACY_AUTOMATIONS_SHA256: &[&str] = &[
     "02e465c1e6838f2755edb128a79a9364a8098e715316099ff71df8c24bbfd5d1", // v5
     // Before the guide distinguished a schedule from permission to review connected chats.
     "88fd8efcaf05865f4ede08adb615fa5a35b58f81f9ba09f493cebe785c014e64", // v6
+    // Before incoming events had a separate owner setup flow.
+    "2668da7ef3b4c688bd5780f7f9af1a178aad59b9746daf43d0823eea963ab262", // v7
 ];
 const PERSISTENT_CONTEXTS_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),

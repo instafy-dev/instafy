@@ -2599,6 +2599,7 @@ async fn automation_connections_offer_requires_exact_owner_consent() -> anyhow::
                 &[&case.automation_id, &case.owner_id, &case.project_id, &expired]).await
         };
         let base = format!("/automations/{}/connections",case.automation_id);
+        let offers = format!("{base}/offers");
         let owner = &case.owner_token;
         let call = async |method: &str, path: &str, actor: &str| {
             automation_json_request(&case.app, method, path, actor, json!({})).await
@@ -2615,9 +2616,9 @@ async fn automation_connections_offer_requires_exact_owner_consent() -> anyhow::
         for id in [expired, withdrawn, Uuid::new_v4()] {
             refused(&format!("{base}/offers/{id}"), owner, StatusCode::NOT_FOUND).await?;
         }
+        assert_eq!(call("GET",&offers,owner).await?, (StatusCode::OK,json!([])));
 
         let id = issue(false).await?;
-        let older = issue(false).await?;
         let url = format!("{base}/offers/{id}");
         let accept = format!("{url}/accept");
         let other: Uuid = sql_one(&case.pool,
@@ -2625,7 +2626,10 @@ async fn automation_connections_offer_requires_exact_owner_consent() -> anyhow::
              values ($1,$2,'another task','hourly',1,'paused') returning id",
             &[&case.project_id,&case.owner_id]).await?;
         refused(&format!("/automations/{other}/connections/offers/{id}"),owner,StatusCode::NOT_FOUND).await?;
+        assert_eq!(call("GET",&format!("/automations/{other}/connections/offers"),owner).await?,
+            (StatusCode::OK,json!([])));
         for user in [&case.reporter_token, &case.operator_token] {
+            assert_eq!(call("GET",&offers,user).await?.0, StatusCode::NOT_FOUND);
             refused(&url,user,StatusCode::NOT_FOUND).await?;
         }
         let runtime = Uuid::new_v4().to_string();
@@ -2637,9 +2641,11 @@ async fn automation_connections_offer_requires_exact_owner_consent() -> anyhow::
             prefer_runtime: None, ttl_seconds: Some(300),
         }).map_err(|error| controller_error("scoped offer fixture", error))?;
         for user in ["service-role-token", scoped.token.as_str()] {
+            assert_eq!(call("GET",&offers,user).await?.0, StatusCode::UNAUTHORIZED);
             refused(&url,user,StatusCode::UNAUTHORIZED).await?;
         }
         case.set_status("active").await?;
+        assert_eq!(call("GET",&offers,owner).await?.0, StatusCode::NOT_FOUND);
         refused(&url,owner,StatusCode::NOT_FOUND).await?;
         case.set_status("paused").await?;
         let (status, preview) = call("GET",&url,owner).await?;
@@ -2651,6 +2657,19 @@ async fn automation_connections_offer_requires_exact_owner_consent() -> anyhow::
             "installationId":"12", "accountId":"13", "repositoryId":"9007199254740993",
             "verifiedAt":verified, "expiresAt":expires
         }));
+        assert_eq!(call("GET",&offers,owner).await?, (StatusCode::OK,json!([preview])));
+        // Discovery cannot choose between valid offers, even if a concurrent
+        // withdrawal has locked one. The owner can still name an exact ID.
+        let older = issue(false).await?;
+        assert_eq!(call("GET",&offers,owner).await?.0, StatusCode::NOT_FOUND);
+        {
+            let mut connection = case.pool.get().await?;
+            let withdrawal = connection.transaction().await?;
+            withdrawal.execute("update automation_connection_offers set revoked_at=now() where id=$1", &[&older]).await?;
+            assert_eq!(call("GET",&offers,owner).await?.0, StatusCode::NOT_FOUND);
+            withdrawal.rollback().await?;
+        }
+        assert_eq!(call("GET",&url,owner).await?, (StatusCode::OK,preview));
         for input in [json!({"repositoryId":"10"}), json!({"action":"github.pull_request.create"}), json!([]), Value::Null] {
             assert_eq!(automation_json_request(&case.app,"POST",&accept,owner,input).await?.0, StatusCode::BAD_REQUEST);
         }
@@ -2659,6 +2678,7 @@ async fn automation_connections_offer_requires_exact_owner_consent() -> anyhow::
         if first.0 != StatusCode::OK { std::mem::swap(&mut first,&mut other); }
         assert_eq!((first.0,other.0),(StatusCode::OK,StatusCode::NOT_FOUND));
         let bound: Uuid = serde_json::from_value(first.1["id"].clone())?;
+        assert_eq!(call("GET",&offers,owner).await?, (StatusCode::OK,json!([])));
         let granted = first.1["grantedAt"].as_str().context("missing grant time")?;
         assert_eq!(call("GET",&base,owner).await?.1, json!([{
             "id":bound, "action":"github.repository.metadata.read", "appId":"11",
@@ -2673,11 +2693,13 @@ async fn automation_connections_offer_requires_exact_owner_consent() -> anyhow::
         assert_eq!(call("DELETE",&format!("{base}/{bound}"),owner).await?.0, StatusCode::OK);
         refused(&url,owner,StatusCode::NOT_FOUND).await?;
         refused(&format!("{base}/offers/{older}"),owner,StatusCode::NOT_FOUND).await?;
+        assert_eq!(call("GET",&offers,owner).await?, (StatusCode::OK,json!([])));
         let outstanding = issue(false).await?;
         let outstanding_url = format!("{base}/offers/{outstanding}");
         assert_eq!(call("GET",&outstanding_url,owner).await?.0, StatusCode::OK);
         sql(&case.pool, "update support_automation_routes set retired_at=now() where id=$1", &[&case.route_id]).await?;
         refused(&outstanding_url,owner,StatusCode::NOT_FOUND).await?;
+        assert_eq!(call("GET",&offers,owner).await?, (StatusCode::OK,json!([])));
         assert!(issue(false).await.is_err());
         assert_eq!(call("GET",&base,owner).await?.1,json!([]));
         assert_eq!(case.jobs().await?,0);

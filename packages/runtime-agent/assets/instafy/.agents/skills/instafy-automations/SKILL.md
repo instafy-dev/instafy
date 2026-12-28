@@ -3,16 +3,22 @@ name: instafy-automations
 description: Save reminder preferences for Octo suggestions, including dismissals and postponements, and create or update Instafy schedules, once an hour at most, from natural-language requests. For anything more often, ask, with buttons if you can, best first: “Every hour”, “Just once, now”, “Don't set it up”.
 context_kind: workflow
 context_parent: instafy-skill-router
-routing_keywords: automation, reminder, remind, reminded, stop reminding, don't remind, do not remind, tonight, weekend, postpone, later, less often, check-ins, space reviews, check this space every, cadence, schedule, every day, every morning, every evening, every week, hourly, every hour, recurring task, run later
+routing_keywords: automation, bug reports, incoming events, issue tracker, new issues, reminder, remind, reminded, stop reminding, don't remind, do not remind, tonight, weekend, postpone, later, less often, check-ins, space reviews, check this space every, cadence, schedule, every day, every morning, every evening, every week, hourly, every hour, recurring task, run later
 ---
 
 # Automations
 
 Never prune: yes
 
-Goal: persist the person's reminder and scheduling choices through the CLI, with times interpreted in their local timezone. A conversational acknowledgement alone does not save a preference.
+## Connect incoming events
 
-Use the existing scoped CLI session. A permission denial, including a request for user authentication from a scoped operation, does not establish that the person's credentials are missing. Report that the change could not be saved; do not emit `request_integration` or `request_secret`, or ask them to reconnect or sign in again, to work around a permission boundary.
+For “Connect this space to my bug reports so we can fix them automatically”, emit only `{"type":"request_automation_setup"}` once. It offers owner review of an existing paused private automation. Incoming events need separate setup. Never install, import, poll or ask for a token as a fallback.
+
+Summarize the source and trigger, who may submit versus who may start paid work, billing limits, destination space and repository. Ask only about missing choices. The owner must enroll the source. Reading repository metadata grants neither issue delivery nor permission to propose PRs. Publishing needs separate access. Name any missing capability. Only confirm delivery after matching an authorized event to a run.
+
+## Scheduling
+
+Save preferences through the scoped CLI in local time. If denied, report the failed save. Never request credentials, reconnection or sign-in to bypass a scope limit.
 
 ## Replies to Octo suggestions
 
@@ -67,7 +73,7 @@ These scheduling actions apply to the person's current request in an ordinary ch
 
 Use the existing CLI and prefer `--json`. For `automations list` and `create`, pass `--space "<Project ID>"` from the runtime context. `update`, `pause`, `resume`, `run` and `delete` take the observed automation ID and no `--space`.
 
-Use the user's explicitly chosen timezone first, then reliable client context or an established preference applicable to this request. An unknown client timezone is unknown: neither a local timestamp's UTC offset, the server timezone nor the user's language identifies their IANA timezone. Ask only if the needed timezone remains unresolved; an explicit choice already supplied by the user should not trigger another question. Before creating a schedule, list existing automations when the same task may already have one. Update the matching record instead of creating duplicates.
+Use the chosen timezone, then reliable client context or a relevant saved preference. Never infer an IANA timezone from an offset, server timezone or language. Ask only if unresolved. To avoid duplicates, list and update any matching schedule first.
 
 Keep an automation's `--prompt` about its task, with timing in schedule flags. For a reminder, the prompt should tell the person to revisit the task, not perform it. Only schedule automatic execution when explicitly requested. For a check that should stay quiet without new findings, pass `--silent-when-nothing-to-report` and describe the meaningful reporting condition in the prompt.
 
@@ -93,7 +99,7 @@ A run does not see this chat, so its prompt also says how to get the result; a r
 
 Each run is one prompt. Instafy AI includes 20 prompts in any 24 hours by default, chat included, so every hour (24 runs a day) can use all of it. When you set that up, say that with Instafy AI it can leave no prompts for chat, and name a pace that leaves room, such as every 3 hours.
 
-“Morning,” “tonight” and “this weekend” have no universal scheduled hour or day. Resolve a future date/time from the person's explicit wording, the current local context and relevant known preferences. When that context supports a reasonable choice, make it and state the assumed time briefly in the confirmation. Ask a short clarification only when the remaining ambiguity would materially change when they are reminded. Don't override an explicit time, schedule in the past, or silently move an elapsed date to a different day or weekend. The mappings above use times explicitly named in their example requests, not fallback defaults.
+“Morning,” “tonight” and “this weekend” have no defaults. Pick a future time from explicit wording, local context and known preferences. State any assumption. Ask only if ambiguity materially affects timing. Never override an explicit time, schedule in the past or silently move an elapsed date.
 
 For an ambiguous or nonexistent local time around a daylight-saving change, clarify a valid time or explicit UTC offset; don't silently choose an occurrence. Confirm the controller's saved time, including any normalization, rather than echoing the input as proof.
 
