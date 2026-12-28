@@ -27,13 +27,15 @@ const mocks = vi.hoisted(() => ({
   activeProjectId: "project-1",
   projectList: [] as { id: string }[],
   conversationsProjectKey: "default",
+  remoteConversationHistoryResolved: true,
+  remoteConversationHistoryError: null as string | null,
   activeProjectName: "My space" as string | null,
   activeTeamName: "My team",
   activeTeamAvatarUrl: null as string | null,
   sidebarCollapsed: false,
   titleBarFree: false,
   profile: { fullName: "Alex Morgan", avatarUrl: null as string | null },
-  conversations: [{ localId: "conversation-1", title: "Draft chat" }] as { localId: string; title: string; draft?: string; controllerId?: string; parentConversationId?: string }[],
+  conversations: [{ localId: "conversation-1", title: "Draft chat" }] as { localId: string; title: string; draft?: string; controllerId?: string; remoteSummaryPending?: boolean; parentConversationId?: string }[],
   isLargeScreen: false,
   showChatActions: false,
   hasTabs: true,
@@ -87,7 +89,8 @@ vi.mock("../../../../workspace/WorkspaceTabsProvider", () => ({
   }),
 }));
 vi.mock("../../../../conversations/ConversationsProvider", () => ({
-  useConversations: () => ({ conversations: mocks.conversations, activeConversationId: "conversation-1", projectKey: mocks.conversationsProjectKey }),
+  useConversations: () => ({ conversations: mocks.conversations, activeConversationId: "conversation-1", projectKey: mocks.conversationsProjectKey,
+    remoteConversationHistoryResolved: mocks.remoteConversationHistoryResolved, remoteConversationHistoryError: mocks.remoteConversationHistoryError }),
 }));
 vi.mock("../StudioNewChatButton", () => ({
   StudioNewChatButton: ({ testId }: { testId?: string }) => <button data-testid={testId} aria-label="New chat" />,
@@ -122,6 +125,8 @@ describe("StudioTopBar navigation", () => {
     mocks.activeProjectId = "project-1";
     mocks.projectList = [];
     mocks.conversationsProjectKey = "default";
+    mocks.remoteConversationHistoryResolved = true;
+    mocks.remoteConversationHistoryError = null;
     mocks.activeProjectName = "My space";
     mocks.sidebarCollapsed = false;
     mocks.titleBarFree = false;
@@ -163,6 +168,36 @@ describe("StudioTopBar navigation", () => {
     await render();
     expect(container.querySelector('[aria-current="page"]')?.textContent).toBe("Draft chat");
     expect(container.querySelector('[data-testid="conversation-quick-tabs-new-chat"]')).not.toBeNull();
+  });
+
+  it("keeps a linked chat inert until its title arrives, even with no saved tabs to restore", async () => {
+    Object.assign(mocks, { isLargeScreen: true, conversationWorkspace: true, remoteConversationHistoryResolved: false });
+    mocks.tab.title = "New chat";
+    const chat = { localId: "conversation-1", title: "New chat", controllerId: "remote", remoteSummaryPending: true };
+    const render = async (title: string) => {
+      mocks.conversations = [{ ...chat, title }];
+      mocks.organizationChatTabs = {
+        tabs: [{ id: "a", conversationId: chat.localId, projectId: "project-1", orgKey: "org", title, spaceName: "My space", preview: true }],
+        activeId: "a", onSelect: vi.fn(), onClose: vi.fn(), onKeep: vi.fn(),
+      };
+      await act(async () => root.render(<StudioTopBar inlineDesktop newChatInSidebar />));
+    };
+    await render("New chat");
+    expect(container.querySelector('[data-testid="chat-tabs-placeholder"]')?.textContent).toBe("Chat");
+    expect(container.querySelector("button")).toBeNull();
+    await render("Trail guide");
+    expect(container.querySelector('[aria-current="page"]')?.textContent).toBe("Trail guide");
+    expect(container.querySelector('[aria-label="Keep Trail guide open"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="conversation-workspace-title"]')?.textContent).toBe("Trail guide");
+  });
+
+  it.each(["local", "resolved", "error"])("keeps untitled chat controls available (%s)", async state => {
+    Object.assign(mocks, { isLargeScreen: true, conversationWorkspace: true, remoteConversationHistoryResolved: state === "resolved",
+      remoteConversationHistoryError: state === "error" ? "Offline" : null });
+    Object.assign(mocks.tab, { title: "New chat", preview: true });
+    mocks.conversations = [{ localId: "conversation-1", title: "New chat", remoteSummaryPending: state !== "local" }];
+    await act(async () => root.render(<StudioTopBar inlineDesktop newChatInSidebar />));
+    expect(container.querySelector('[aria-label="Keep New chat open"]')).not.toBeNull();
   });
 
   it("shows open-chat shortcuts on desktop without mixing artifact tabs into them", async () => {

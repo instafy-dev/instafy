@@ -183,10 +183,10 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
     ? conversations.find(conversation => conversation.localId === activeWorkspaceTab.workspaceOwner?.conversationId) : null;
   const topbarLocationTitle = topbarLocationOverride?.title ?? workConversation?.title ?? activeWorkspaceTab?.title ?? resolvedProjectName;
   // The tab label can trail the restored conversation by one paint.
-  const mobileChatTitle = !topbarLocationOverride && activeConversation && isDefaultConversationTitle(topbarLocationTitle)
-    ? remoteConversationHistoryResolved === false && !remoteConversationHistoryError && isDefaultConversationTitle(activeConversation.title)
-      ? "" : activeConversation.title
-    : topbarLocationTitle;
+  const titleConversation = !topbarLocationOverride && isDefaultConversationTitle(topbarLocationTitle) ? activeConversation : null;
+  const chatTitle = titleConversation?.title ?? topbarLocationTitle;
+  const waitingForChatTitle = titleConversation && remoteConversationHistoryResolved === false &&
+    !remoteConversationHistoryError && isDefaultConversationTitle(chatTitle);
   // ChatPanel owns the live roster. Do not briefly show the previous chat's
   // members while it publishes the newly selected conversation's snapshot.
   const headerParticipants = participantsSnapshot.conversationId === (activeConversation?.controllerId ?? null)
@@ -358,9 +358,10 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
 
   const useDesktopTabChrome = isLargeScreen && !controllerProjectMissing && !conversationWorkspace;
   // A restored draft can be editable before the other saved tabs arrive.
-  // Keep the entry outline through both that gap and the initial empty workspace.
+  // A direct link can also have a tab before its chat summary arrives.
   const restoringChatTabs = conversationWorkspace && !isGlobalPage && !controllerProjectMissing && !remoteConversationHistoryError &&
-    (!activeWorkspaceTab ? Boolean(topbarLocationOverride) : activeWorkspaceTab.kind === "conversation" && !conversationTabsRestored);
+    (!activeWorkspaceTab ? Boolean(topbarLocationOverride) : activeWorkspaceTab.kind === "conversation" &&
+      (!conversationTabsRestored || (waitingForChatTitle && titleConversation.remoteSummaryPending)));
   const showConversationQuickTabs = conversationWorkspace && Boolean(activeConversation || workConversation || (!activeWorkspaceTab && organizationChatTabs?.tabs.length));
   // Only the integrated macOS layout: elsewhere the header keeps the inset
   // (a real notch on iOS) and the shell keeps owning the drag strip.
@@ -567,7 +568,7 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
           {parentConversationButton}
           <div className="min-w-0 flex-1">{showConversationQuickTabs ? (
             <>
-              <h1 className="sr-only" data-testid="conversation-workspace-title">{topbarLocationTitle}</h1>
+              <h1 className="sr-only" data-testid="conversation-workspace-title">{chatTitle}</h1>
               <ConversationQuickTabs tabs={openChatTabs}
                 activeId={activeChatTabId}
                 scopeName={resolvedProjectName}
@@ -676,7 +677,7 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
             (activeWorkspaceTab?.kind === "panel" && activeWorkspaceTab.panel === "chat")
           )}
           onOpenPicker={onToggleSidebar ?? mobileNavigation.onOpenPicker}
-          title={mobilePageHeader?.title ?? (mobileNavigation.openingChat ? "" : mobileChatTitle)}
+          title={mobilePageHeader?.title ?? (mobileNavigation.openingChat || waitingForChatTitle ? "" : chatTitle)}
           conversationSwitcher={showConversationQuickTabs && !mobilePageHeader && !topbarLocationOverride && !controllerProjectMissing ? {
             onOpenChatNavigation,
             tabs: openChatTabs.map(tab => ({ ...tab, spaceName: "spaceName" in tab ? tab.spaceName : resolvedProjectName })),
