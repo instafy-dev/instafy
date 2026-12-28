@@ -254,6 +254,23 @@ describe("useReplyDraftMessages", () => {
     }
   });
 
+  it("paces short list items across several screens even below the character limit", async () => {
+    vi.useFakeTimers();
+    try {
+      const current = () => rendered.at(-1)!.messages[0].content;
+      const text = "Trail stops\n" + "- A short walk to the lake\n".repeat(30);
+      await act(async () => root.render(<Transcript messages={[]} activeRunIds={activeRuns} />));
+      await act(async () => applyReplyDraftEvent(draftEvent({ text })));
+      expect(current().split("\n").length).toBeLessThanOrEqual(4);
+      await act(async () => vi.advanceTimersByTime(160));
+      expect(current().length).toBeLessThan(text.length);
+      await act(async () => vi.advanceTimersByTime(224));
+      expect(current()).toBe(text);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("paces large snapshots on word boundaries and catches up even when more arrive", async () => {
     vi.useFakeTimers();
     try {
