@@ -137,7 +137,8 @@ fn builtin_tool_counts_as_execution(name: &str, source: &ToolCallSource) -> bool
 
 fn mcp_tool_counts_as_execution(server: &str, tool: &str) -> bool {
     if BROWSER_MCP_SERVER_NAMES.contains(&server) {
-        return BROWSER_EXECUTION_TOOL_NAMES.contains(&tool);
+        return BROWSER_EXECUTION_TOOL_NAMES.contains(&tool)
+            || crate::personal_browser::is_mac_window_tool(server, tool);
     }
     true
 }
@@ -259,6 +260,16 @@ mod tests {
                     "{server}.{tool}"
                 );
             }
+        }
+        for tool in ["mac_snapshot", "mac_act"] {
+            assert_eq!(
+                mcp_tool_counts_as_execution("instafy_personal_browser", tool),
+                cfg!(target_os = "macos"),
+            );
+            assert!(!mcp_tool_counts_as_execution(
+                "instafy_shared_browser",
+                tool
+            ));
         }
         // Without a captured MCP context the namespace still identifies the server.
         assert!(tool_counts_as_execution(

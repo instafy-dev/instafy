@@ -168,6 +168,12 @@ const FILE_EDIT: BuiltinLabel = BuiltinLabel {
     live: "Editing files",
     done: counted("edited a file", "edited {n} files", "edited files"),
 };
+const MAC_WINDOW: BuiltinLabel = BuiltinLabel {
+    key: "tool/mac-window",
+    role: ActivityRole::Content,
+    live: "Using the approved Mac window",
+    done: single("used the approved Mac window"),
+};
 const BROWSER: BuiltinLabel = BuiltinLabel {
     key: "browser/use",
     role: ActivityRole::Content,
@@ -1693,6 +1699,14 @@ pub fn web_search_activity(searches: usize) -> Option<JsonValue> {
 pub fn file_change_activity(paths: usize) -> Option<JsonValue> {
     let count = u64::try_from(paths).ok().filter(|count| *count > 0);
     activity_json(vec![Found::builtin(&FILE_EDIT, count.or(Some(1)))])
+}
+
+/// Only the fixed tool identity appears in a native step's label.
+pub fn mac_window_activity(server: &str, tool: &str) -> Option<JsonValue> {
+    if !crate::personal_browser::is_mac_window_tool(server, tool) {
+        return None;
+    }
+    activity_json(vec![Found::builtin(&MAC_WINDOW, Some(1))])
 }
 
 /// A tool call: the browser's own tools say so; any other tool is "a tool".

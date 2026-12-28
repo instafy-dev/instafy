@@ -155,6 +155,8 @@ import {
   type LocationSharePrecision,
 } from "../../../location/requestCurrentLocation";
 import { type AgentDefaultAi, agentRunsOnInstafyAi, partnerMachineHint, resolveAgentTurnMachine } from "./agentMachine";
+import { personalBrowserAiTarget } from "./personalBrowserAi";
+import { usePersonalBrowserAiSetup } from "./usePersonalBrowserAiSetup";
 import type { AskableAgents } from "./agentToAsk";
 import { setPendingAgentProfileTarget, setPendingNewAgentProfile } from "./agentProfileDeepLink";
 import { ChatBubbleRow } from "./ChatBubbleRow";
@@ -4769,6 +4771,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const draftShowsAiGate = inputNeedsAiAccess && !deferAiGatesForAmbientParticipation;
   const {
     openConnectModal: openGettingStartedConnectModal,
+    openConnectModalForDevice,
     connectModalProps: gettingStartedConnectModalProps,
   } = useCredentialsConnectFlow({
     userPresent: Boolean(user),
@@ -4782,6 +4785,54 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     // Connecting from chat chooses personal AI unless a personal default is already set.
     newConnectionDefault: () => !credentialRequirements.hasDefaultCredential && !defaultAiCredential,
   });
+  const deviceAiFor = useCallback(
+    (handles: readonly string[]) =>
+      personalBrowserAiTarget(handles, agentByHandle, agentDefaultAi, credentialRequirements.requiresUserCredentials),
+    [agentByHandle, agentDefaultAi, credentialRequirements.requiresUserCredentials],
+  );
+  const deviceTarget = browserTransport === "personal" && browserSessionOpen
+    ? deviceAiFor(composerTargetAgentHandles) : null;
+  const { aiSetup, aiDialog } = usePersonalBrowserAiSetup({
+    target: deviceTarget,
+    credentials: activeAiCredentials,
+    inventory: credentialInventoryStatus,
+    pending: rosterLookup === "waiting" || credentialRequirements.requiresUserCredentials === null,
+    failed: rosterLookup === "failed" || Boolean(credentialRequirements.error),
+    onConnect: openConnectModalForDevice,
+    onRetry: () => {
+      refreshCredentialGate();
+      void refreshAvailableAgents();
+    },
+    onAssign: async (agentId, credentialId) => {
+      const result = await updateMyAgent(agentId, { credentialId });
+      if (!result.success) return false;
+      emitAiConfigChanged("agent_connection_changed");
+      showStatus("AI connected. Your default AI is unchanged.", "success", 3500);
+      return true;
+    },
+  });
+  const personalBrowserAi = useCallback((handles: readonly string[]) => {
+    const target = deviceAiFor(handles);
+    if (!target) return null;
+    if (target.kind === "personal") {
+      // Only a verified pin on every recipient can satisfy a missing account default.
+      const connected = handles.every(handle => {
+        const id = agentByHandle.get(handle)?.credentialId;
+        return id && activeAiCredentials.some(item => item.id === id);
+      });
+      return { connected };
+    }
+    if (deviceTarget?.handle === target.handle && aiSetup) return { block: aiSetup };
+    // A card or restored draft can address someone else. Never let a button
+    // for the current draft change that other agent's settings.
+    if (target.kind === "managed" || target.kind === "missing") {
+      return { block: {
+        message: `Choose a personal AI connection for ${target.name} to use this device.`,
+        action: { actionLabel: "Your AI", onAction: openAiManager },
+      } };
+    }
+    return null;
+  }, [deviceAiFor, agentByHandle, activeAiCredentials, deviceTarget?.handle, aiSetup, openAiManager]);
   const {
     beginGithubDeviceAuth,
     cancelGithubDeviceAuthSession,
@@ -5394,6 +5445,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     personalBrowserActive:
       browserTransport === "personal" &&
       browserComposerShown,
+    personalBrowserAi,
     personalBrowserAgentControlEnabled: personalBrowser.status?.agentControlEnabled ?? false,
     personalBrowserAgentError: personalBrowser.agentError,
     personalBrowserAgentPhase: personalBrowser.agentPhase,
@@ -5505,7 +5557,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // decision reads, together with sharedBrowserPresence above.
   // Turns in the browser on this device run on this device's runtime, which
   // Instafy AI does not reach.
-  const personalTurnsAllowed = credentialRequirements.hasDefaultCredential || !credentialRequirements.managedAi?.enabled;
+  // A browser card continues with the agent that asked, even if the draft
+  // currently mentions another agent.
+  const cardAi = deviceAiFor([typingAgentHandle]);
+  const personalTurnsAllowed = cardAi?.kind === "personal" ||
+    (cardAi?.kind === "unknown" && (agentDefaultAi.hasDefaultCredential || !agentDefaultAi.managedAi?.enabled));
   const browserRunActive = useMemo(() => {
     const now = Date.now();
     return Object.values(runs ?? {}).some((run) =>
@@ -5538,7 +5594,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     humanInputRequest: Boolean(personalBrowser.status?.humanInputRequest),
     pendingHandoff: personalBrowser.pendingHandoff !== null,
   });
-  const personalOwnAi = credentialRequirements.hasDefaultCredential === true;
+  const personalOwnAi = cardAi?.kind === "personal";
   const runtimeStatusKey = (runtimeStatuses ?? [])
     .map((entry) => `${entry.runtimeId}:${entry.status}:${entry.displayName ?? ""}:${entry.origin?.originId ?? ""}:${entry.sharedBrowserHost?.mode ?? ""}`)
     .join("|");
@@ -7600,6 +7656,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                 </div>
               ) : null}
               <PersonalBrowserSurface
+                aiSetup={aiSetup}
                 active={browserTransport === "personal" && browserVisible}
                 agentWorking={activeConversationRuns.some((run) =>
                   run.metadata?.browserTransport === "desktop-personal" &&
@@ -7833,6 +7890,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         onInviteAndSend={() => void handleInvitePromptInviteAndSend()}
       />
 
+      {aiDialog}
       <CredentialsConnectModal {...gettingStartedConnectModalProps} />
 
       <ChatComposerSurface

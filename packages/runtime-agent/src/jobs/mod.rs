@@ -10203,8 +10203,13 @@ impl JobProcessor {
         // when the message has its build after it anyway and the turn is not run
         // again: it is not tried again in the browser, posts nothing of its
         // answer, and ends with the note the controller hands the message back on.
+        // An approved Mac window uses the Personal transport but has no web page to hand
+        // back, retry as a browser task or ask for in a second pass.
+        let mac_window_attempted =
+            explicit_personal_browser_execution && attempted_mac_window_tool(&interim_messages);
         let hands_the_message_to_the_building_turn = ((shared_browser_opened_no_page
             || (explicit_personal_browser_execution
+                && !mac_window_attempted
                 && !has_successful_personal_browser_mcp_message(&interim_messages)))
             && browser_hand_back::hands_the_message_to_the_building_turn(job, &output.final_json))
             || (shared_browser_no_page_ends_the_turn(
@@ -10552,7 +10557,7 @@ impl JobProcessor {
         // A run-once turn is never retried: a retry, and the finalization pass after it, would
         // start again from the person's request and repeat what the turn did. One that ended
         // without its answer fails.
-        let run_once = codex_run_options.run_once();
+        let run_once = codex_run_options.run_once() || mac_window_attempted;
         // The one turn that would have run again for its files and doesn't: its answer stands,
         // with the runtime's line under it.
         let stands_for_another_chats_page = answers_for_another_chats_page
@@ -10694,11 +10699,16 @@ impl JobProcessor {
                     "{prompt}\n\nIMPORTANT PERSONAL BROWSER RETRY REQUIREMENT:\n\
                     - Your previous response did not execute the dedicated Personal Browser tools.\n\
                     {}\
-                    - Use `instafy_personal_browser.snapshot` now, then complete the requested action with fresh snapshot indices.\n\
+                    - {} `instafy_personal_browser.snapshot` now, then complete the requested action with fresh snapshot indices.\n\
                     - Do not use shell, Playwright, CDP, noVNC, or Shared Browser.\n\
                     - Stop if the user paused control, denied the site origin, or the capability was revoked.\n\n\
                     Retry the latest user request now.",
-                    browser_hand_back::build_request_retry_line(job)
+                    browser_hand_back::build_request_retry_line(job),
+                    if cfg!(target_os = "macos") {
+                        "For a web page, use"
+                    } else {
+                        "Use"
+                    }
                 )
             } else if shared_browser_execution_missing {
                 // The browser or the model's service failed the turn: its own request again,
@@ -11217,6 +11227,8 @@ impl JobProcessor {
             let retry_messages = retry_raw_messages;
             let retry_generic_mcp_tool_execution_missing =
                 expects_generic_mcp_tool_execution && !has_mcp_tool_call_message(&retry_messages);
+            let retry_mac_window_attempted =
+                explicit_personal_browser_execution && attempted_mac_window_tool(&retry_messages);
             let retry_personal_browser_execution_missing = explicit_personal_browser_execution
                 && !has_successful_personal_browser_mcp_message(&retry_messages);
             let retry_shared_browser_terminal_consent_failure = explicit_shared_browser_execution
@@ -11357,7 +11369,7 @@ impl JobProcessor {
             // that build the same way, as nothing runs it again.
             let retry_hands_the_message_to_the_building_turn =
                 ((retry_shared_browser_execution_missing
-                    || retry_personal_browser_execution_missing)
+                    || (retry_personal_browser_execution_missing && !retry_mac_window_attempted))
                     && browser_hand_back::hands_the_message_to_the_building_turn(
                         job,
                         &retry_output.final_json,
@@ -11993,6 +12005,7 @@ impl JobProcessor {
             // As after a first attempt with no retry: the browser turn's finding lines, and a word
             // for a build request nothing acts on.
             if (explicit_shared_browser_execution || explicit_personal_browser_execution)
+                && !retry_mac_window_attempted
                 && retry_shared_browser_terminal_consent_failure.is_none()
                 && !retry_hands_the_message_to_the_building_turn
             {
@@ -12125,6 +12138,7 @@ impl JobProcessor {
         // a second pass, its finding lines, from the wrap-up pass or the pages it opened when it
         // wrote none, and a word for a build request nothing acts on.
         if (explicit_shared_browser_execution || explicit_personal_browser_execution)
+            && !mac_window_attempted
             && first_shared_browser_terminal_consent_failure.is_none()
             && !hands_the_message_to_the_building_turn
         {
@@ -19292,12 +19306,25 @@ fn has_mcp_tool_call_message(messages: &[JobMessage]) -> bool {
 
 fn has_successful_personal_browser_mcp_message(messages: &[JobMessage]) -> bool {
     // `status` only proves the broker exists; it is not evidence that the model observed or acted
-    // on the page. Every accepted Personal turn must complete at least a snapshot or bounded page
-    // operation from the exact broker.
+    // on the page or the Mac window the owner approved.
     has_successful_bound_mcp_message(
         messages,
         "instafy_personal_browser",
         &["snapshot", "navigate", "click", "type", "press", "scroll"],
+    ) || has_successful_bound_mcp_message(
+        messages,
+        "instafy_personal_browser",
+        crate::personal_browser::MAC_WINDOW_TOOLS,
+    )
+}
+
+/// Never replay a native action or retry a refusal as a page task.
+fn attempted_mac_window_tool(messages: &[JobMessage]) -> bool {
+    has_ended_bound_mcp_message(
+        messages,
+        "instafy_personal_browser",
+        crate::personal_browser::MAC_WINDOW_TOOLS,
+        &["completed", "failed"],
     )
 }
 
@@ -25319,6 +25346,7 @@ fn extract_codex_messages(events: &[JsonValue]) -> Vec<JobMessage> {
                         if let Some(activity) = lane_tool.or_else(|| {
                             browser_step
                                 .and_then(activity_labels::browser_step_activity)
+                                .or_else(|| activity_labels::mac_window_activity(server, tool))
                                 .or_else(|| activity_labels::mcp_tool_activity(server))
                         }) {
                             metadata["activity"] = activity;
@@ -42658,6 +42686,32 @@ pub(crate) mod tests {
                     metadata: Some(metadata),
                 },
             ]));
+        }
+    }
+
+    #[test]
+    fn mac_window_steps_count_only_on_the_mac_personal_broker_and_are_never_replayed() {
+        for tool in ["mac_snapshot", "mac_act"] {
+            for server in ["instafy_personal_browser", "instafy_shared_browser"] {
+                for status in ["completed", "failed"] {
+                    let step = [JobMessage {
+                        content: String::new(),
+                        message_type: Some("mcp_tool_call".to_string()),
+                        metadata: Some(json!({ "server": server, "tool": tool, "status": status })),
+                    }];
+                    let personal =
+                        cfg!(target_os = "macos") && server == "instafy_personal_browser";
+                    assert_eq!(attempted_mac_window_tool(&step), personal);
+                    assert_eq!(
+                        activity_labels::mac_window_activity(server, tool).is_some(),
+                        personal,
+                    );
+                    assert_eq!(
+                        has_successful_personal_browser_mcp_message(&step),
+                        personal && status == "completed",
+                    );
+                }
+            }
         }
     }
 

@@ -144,6 +144,18 @@ Personal Browser is gated at several layers.
 
 ### Feature and control gates
 
+- **This device** checks the agent your message will reach, including an explicit
+  @mention. Built-in Instafy AI runs on hosted machines. If the agent needs
+  personal AI, choose **Connect your AI** in the browser bar. Adding a local
+  Codex login stores a copy on the Instafy server. You can also use a separate
+  browser sign-in. If you have a saved connection, go straight to **Choose AI**.
+- Review the connection and choose **Use for Octo** (or the named agent).
+  This choice applies to that agent across chats. Your account default stays
+  unchanged. You can cancel either step and keep browsing manually.
+  Connecting an AI never sends your draft or resumes control.
+- **Ready** requires a ready browser and agent control. An agent known to need
+  an AI connection gets setup instructions instead, even if the device runtime
+  is already online. A blocked send keeps your draft in the composer.
 - The desktop feature is enabled by default. `INSTAFY_DESKTOP_PERSONAL_BROWSER=0` (or `false`, `no`, or `off`) is an emergency installation-level kill switch.
 - Opening the browser does not authorize the agent. `agentControlEnabled` starts false, and the local runtime does not start until the user resumes control.
 - The user must explicitly choose **Resume** before agent work can start.
@@ -155,6 +167,67 @@ Personal Browser is gated at several layers.
   reclaim the same page/profile. This does not erase cookies or copy them into a
   conversation; it prevents a previous conversation's handoff from continuing in
   the new one.
+
+### Mac computer use
+
+On macOS, Desktop can lend the local agent one native window in **This device**.
+The first supported apps are TextEdit, Calculator, Preview, Stickies, Freeform and
+Dictionary.
+
+Open the window you want and select **Browser → This device**. If prompted,
+[connect your AI](#feature-and-control-gates), then choose **Resume**.
+Wait for agent control to start and stop tab sharing first.
+Choose **Instafy → Use a Mac App…** or open Browser settings and choose **Use a Mac app…**.
+You have one minute to select an app. Window review gets a separate full minute,
+even if you spend most of the first minute choosing. If Accessibility is already
+on, Instafy goes straight to window review.
+
+**First use and permission recovery**
+
+Mac computer use needs only Accessibility. Installing Instafy and using the browser
+don't trigger this setup. You can leave Screen Recording, System Audio, Camera and
+Microphone off for Mac computer use.
+
+1. If setup appears, choose **Request Access**. Follow the macOS prompt or click
+   **Open Settings** to go to **Privacy & Security → Accessibility**. Turn on
+   **Instafy**. If it’s missing, click **+** and select Instafy in Applications.
+2. Return to Instafy. It checks access automatically. **Test computer use** repeats
+   the check using only Instafy itself. The test reads no document and changes nothing.
+3. Check the app and window title before choosing **Allow for 5 Minutes**.
+   Send your Mac task to the browser on this device. In split view, target Browser.
+
+If you decline or leave access off, no window is shared. You can retry in the
+same dialog or choose **Cancel** and continue browsing. Setup expires after five
+minutes. If it expires, choose **Use a Mac App…** again. The macOS switch stays
+on until you turn it off in Settings. It never replaces approval for a window.
+
+Only share a window whose contents you are comfortable sending to the AI. Text and
+control descriptions can appear in the space. The helper filters secure fields and
+likely credentials, but cannot recognize every kind of private information. The grant
+applies to the current owner's local Personal Browser connection for up to five minutes.
+The native dialog shows each proposed action and any replacement text. **Allow Once**
+approves just that action. **Stop** ends the grant. If you don't answer within
+30 seconds or the five-minute grant expires first, Octo skips the pending action
+and window access ends. Instafy explains what expired and how to start again.
+Dismissing that message never grants access. Routine browsing never approves a Mac action.
+
+**Stop Octo** in the menu bar or **Stop** in the browser pane returns the connection
+to page tools for the next turn. Pausing agent control also revokes the connection.
+Changing owner or runtime, hiding the browser pane, starting a tab share, minimizing
+Studio, locking the screen or putting the Mac to sleep ends the grant.
+
+During the grant the broker offers only `mac_snapshot` and `mac_act`. It refuses the
+page routes. A Swift helper uses the macOS Accessibility API for a single running
+system app and holds the approved window and control references in memory. It captures
+no screen images and sends no global key or pointer events. A snapshot lists up to
+128 accessible controls. A control may support pressing, changing a numeric value,
+scrolling or replacing an entire editable field. Text longer than 512 UTF-16 units is
+withheld and cannot be replaced. The helper checks the window, document and control
+again before acting. Each action needs a fresh snapshot ID and index. No renderer
+method accepts app IDs, text, controls or commands for the helper. The renderer can
+only request the chooser or stop access.
+
+See the [Mac smoke test](../packages/desktop-app/README.md#mac-computer-use) for local verification.
 
 ### Origin approval
 
@@ -489,7 +562,7 @@ The desktop launcher strips ambient values for these names, then passes the acti
 - `INSTAFY_PERSONAL_BROWSER_PROJECT_ID`
 - `INSTAFY_RUNTIME_AGENT_BIN`
 
-Every job, including a Personal job, strips these values from the Codex shell environment. Runtime startup captures the capability in a trusted process-local store and removes it from the parent environment before worker threads start. A Personal turn uses a fresh, non-persisted Codex thread and registers one required `instafy_personal_browser` Streamable HTTP MCP server. The trusted runtime places the bearer only in that turn's ephemeral in-memory transport header, adds the project header, and exposes only the twelve allowlisted tools: the eight page tools, including manual-input handoff, and the four tab tools. Personal MCP configuration is never serialized through the thread-refresh operation. The shell tool is disabled for the turn; the token never enters command arguments, subprocess environments, rollout events, learned memory, or files, and current logging paths do not emit it.
+Every job, including a Personal job, strips these values from the Codex shell environment. Runtime startup captures the capability in a trusted process-local store and removes it from the parent environment before worker threads start. A Personal turn uses a fresh, non-persisted Codex thread and registers one required `instafy_personal_browser` Streamable HTTP MCP server. The trusted runtime places the bearer only in that turn's ephemeral in-memory transport header and adds the project header. The server offers eight page tools, including manual-input handoff, and four tab tools during browsing. A separate [Mac window grant](#mac-computer-use) replaces them with two native tools. Personal MCP configuration is never serialized through the thread-refresh operation. The shell tool is disabled for the turn. The token never enters command arguments, subprocess environments, rollout events, learned memory, or files, and current logging paths do not emit it.
 
 The model sees these dedicated tools, not Node, Playwright, a shell helper, or an exposed CDP port:
 
@@ -882,8 +955,9 @@ Packaged release verification should prove all of the following:
    `--version` self-invocation, and a secret-free
    `personal-browser capabilities` self-query from the packaged resources
    directory. That compiled contract must expose exactly one required
-   `instafy_personal_browser` MCP server, only the twelve browser tools, no
-   project MCP servers, and zero local execution environments.
+   `instafy_personal_browser` MCP server, no project MCP servers and zero local
+   execution environments. The allowlist has twelve browser tools plus, on macOS
+   only, the two Mac tools that require a separate native grant.
 2. A real packaged Personal Browser turn completes through
    `instafy_personal_browser` MCP tools without a command-execution event, while
    a poisoned runtime override proves the bundled runtime was selected.

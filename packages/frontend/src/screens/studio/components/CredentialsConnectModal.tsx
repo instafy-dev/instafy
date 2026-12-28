@@ -76,6 +76,8 @@ function ApiKeyHelpLink({ provider }: { provider: CredentialsConnectApiKeyProvid
 }
 
 export type CredentialsConnectModalProps = {
+  /** Local browser onboarding keeps the account default and asks which agent to use. */
+  forDevice?: boolean;
   canManageAiConnections: boolean;
   canUseDesktopConnect: boolean;
   desktopCodexAuthJsonStatus: InstafyDesktopCodexAuthJsonStatus | null;
@@ -135,6 +137,7 @@ export type CredentialsConnectModalProps = {
 };
 
 export function CredentialsConnectModal({
+  forDevice = false,
   canManageAiConnections,
   canUseDesktopConnect,
   desktopCodexAuthJsonStatus,
@@ -234,7 +237,10 @@ export function CredentialsConnectModal({
     ? "Sign in again"
     : replacingKey
       ? "Replace API key"
-      : "Add AI connection";
+      : forDevice ? "Connect your AI" : "Add AI connection";
+  const dialogDescription = forDevice
+    ? "Instafy saves the connection to your profile for local and hosted tasks. Next, choose which AI your agent uses. Your default stays the same."
+    : "Saved to your profile for hosted runs.";
   const offerDesktopConnect = canUseDesktopConnect && !signingInAgain;
   const allowAuthJsonImport = !signingInAgain && (canUseDesktopConnect || isLikelyDesktopDevice());
   const modalBusy =
@@ -705,7 +711,7 @@ export function CredentialsConnectModal({
         data-testid="credentials-connect-modal"
         header={<>
           <Text as="h2" variant="subtitle" tone="primary">{dialogTitle}</Text>
-          <Text variant="caption" tone="muted">Saved to your profile for hosted runs.</Text>
+          <Text variant="caption" tone="muted">{dialogDescription}</Text>
         </>}
       >
         {body}
@@ -731,7 +737,7 @@ export function CredentialsConnectModal({
     >
       <StudioDialogHeader
         title={dialogTitle}
-        description="Saved to your profile for hosted runs."
+        description={dialogDescription}
         leading={
           connectModalStep === "picker" ? null : (
             <IconButton

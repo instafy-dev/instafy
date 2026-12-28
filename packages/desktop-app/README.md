@@ -13,6 +13,40 @@ This package wraps the Instafy Studio web app in an Electron shell. The macOS bu
 - **Self-hosted runtime**: the “Connect your own machine” help dialog includes a start/stop button when running inside the desktop app.
   - The first time you start a runtime, the app may prompt you to select the `runtime-agent` binary (or set `INSTAFY_RUNTIME_AGENT_BIN`).
 
+## Mac computer use
+
+Open a supported Mac window and select **Browser → This device**. If prompted,
+choose **Connect your AI** to add a connection or **Choose AI** to use an existing one.
+Confirm **Use for Octo**, then resume agent control. Your default AI stays the same.
+Once the agent is ready, choose **Instafy → Use a Mac App…**
+in the Mac menu bar or **Use a Mac app…** in Browser settings. Pick the app. If
+Accessibility is off, choose **Request Access** and enable Instafy under
+**System Settings → Privacy & Security → Accessibility**. The setup sheet checks
+again when you return, or you can cancel without sharing anything. Check the window
+title before allowing access. Send the task to the browser on this device. With a scratch document
+open, ask Octo to replace the text in the approved TextEdit window and read it back.
+
+The agent can read accessible text and controls for up to five minutes. It asks for
+each action. **Stop Octo** in the Mac menu bar ends window access. **Pause** also
+disconnects the agent. See [supported apps and limits](../../docs/Personal-Browser.md#mac-computer-use).
+
+Building on macOS requires the Swift compiler from Xcode or Command Line Tools.
+Run `pnpm --filter @instafy/desktop-app smoke:mac:setup` to test the first-use
+sheet, denial, Settings failure, cancellation and recovery in real Electron with
+simulated permission responses. It needs no Accessibility grant and changes no settings.
+
+Run `pnpm --filter @instafy/desktop-app smoke:mac:computer-use` on a Mac with a
+desktop session and Accessibility access. The smoke uses an isolated profile, a new
+TextEdit instance, a temporary document and scripted decisions in the test process.
+It runs the helper’s read-only self-test, checks access before approval, edits and reads the document through Electron,
+rejects replay, and checks Stop and Pause. No account or model is required.
+
+For the same test through the embedded Codex runtime, build the code-mode host as
+described in [DEV_SETUP.md](../../DEV_SETUP.md). Run
+`cargo test --locked --manifest-path packages/runtime-agent/Cargo.toml --test proxy_retry_budget --no-run`.
+Set `INSTAFY_MAC_SMOKE_TEST_BIN` to the absolute path of the test executable Cargo
+prints when running the smoke. A local proxy fixture scripts the model's calls.
+
 ## Location permission
 
 Studio's window session has its own permission handler (`src/studioPermissions.ts`). Geolocation is allowed only

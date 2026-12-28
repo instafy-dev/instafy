@@ -35,6 +35,7 @@ import { Surface } from "../../../components/Surface";
 import { InlineNotice } from "../../../components/InlineNotice";
 import { LoadingStatus } from "../../../components/LoadingStatus";
 import { StatusDock } from "../../../status/StatusDock";
+import { useStatus } from "../../../status/useStatus";
 import { StudioMenuAction, StudioMenuSeparator } from "../../../components/aria/StudioMenu";
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import { useStudioModalNativeOcclusion } from "../../../components/aria/studioModalOcclusion";
@@ -54,6 +55,7 @@ import {
   type BrowserChromeState,
 } from "./BrowserChromeShell";
 import { personalBrowserOwnerTier, personalBrowserRoutineAvailable } from "./personalBrowserApprovalPolicy";
+import type { PersonalBrowserAiSetup } from "./usePersonalBrowserAiSetup";
 import type {
   BrowserTransport,
   usePersonalBrowserBridge,
@@ -256,6 +258,7 @@ function personalBrowserStatus(model: PersonalBrowserModel): {
 
 export function PersonalBrowserSurface({
   active,
+  aiSetup,
   compactChrome = false,
   agentWorking = false,
   model,
@@ -269,6 +272,7 @@ export function PersonalBrowserSurface({
   sharingControls,
 }: {
   active: boolean;
+  aiSetup?: PersonalBrowserAiSetup | null;
   compactChrome?: boolean;
   agentWorking?: boolean;
   model: PersonalBrowserModel;
@@ -319,6 +323,8 @@ export function PersonalBrowserSurface({
   const [fullscreen, setFullscreen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const searchEngineFieldId = useId();
+  const macUseHintId = useId();
+  const { showStatus } = useStatus();
   const expanded = active && fullscreen;
   const selectedApprovalMode = model.preferredApprovalMode;
   const [dismissedClearDataFeedbackKey, setDismissedClearDataFeedbackKey] =
@@ -482,12 +488,40 @@ export function PersonalBrowserSurface({
   const browserStatus = personalBrowserStatus(model);
   const personalHumanInputRequest = model.status?.humanInputRequest;
   const ownsNativeStatus = Boolean(ownerId) && model.status?.ownerId === ownerId;
+  const setMacComputerUse = active && ownsNativeStatus && typeof window !== "undefined"
+    ? window.instafyDesktop?.personalBrowserSetMacComputerUse : undefined;
+  const macUse = typeof setMacComputerUse === "function" ? model.status?.macComputerUse : undefined;
+  // The native runtime can be online even when this message's agent cannot
+  // use it. Keep manual browsing, Take over and Stop available during setup.
+  const setup = active && ready && ownsNativeStatus && !model.status?.tabControlActive ? aiSetup : null;
+  const macUseBlocked = model.status?.sharing || model.status?.tabControlActive
+    ? "Stop sharing this tab first."
+    : setup
+    ? setup.message
+    : !model.status?.agentControlEnabled
+    ? "Resume agent control to choose a Mac window."
+    : browserStatus.state !== "ready"
+    ? "Agent control must be ready first."
+    : agentWorking
+    ? "Wait for the current task to finish."
+    : null;
+  function changeMacComputerUse(enabled: boolean) {
+    if (!ownerId || !setMacComputerUse || (enabled && macUseBlocked)) return;
+    setSettingsOpen(false);
+    // The host emits every state change, including expiry. A late dialog reply
+    // must never restore a stopped session or a different owner's status.
+    void setMacComputerUse({ ownerId, enabled }).catch(() => {
+      showStatus(enabled
+        ? "Couldn’t start Mac computer use. Try again in Browser settings."
+        : "Couldn’t confirm that Mac computer use stopped. Pause agent control.", "error", 5000);
+    });
+  }
   const humanInputOptions = {
     identityKey: `${humanInputIdentityKey ?? ""}:${ownerId}`,
     request: ownsNativeStatus && personalHumanInputRequest && personalHumanInputRequest.origin === browserPageOrigin(model.status?.url) ? personalHumanInputRequest : null,
     canTakeOver: active && ownsNativeStatus && model.status?.agentControlEnabled === true && typeof model.status?.humanControlReady === "boolean",
     humanControlConfirmed: ownsNativeStatus && ready && model.status?.humanControlReady === true,
-    canContinue: active && ownsNativeStatus && Boolean(onContinueAfterHumanInput),
+    canContinue: active && ownsNativeStatus && !setup && Boolean(onContinueAfterHumanInput),
     takeoverRequestId: ownsNativeStatus ? model.status?.takeoverRequestId : undefined,
     onTakeOver: async () => {
       // Every take-over is a Pause: Octo does not reopen the browser by
@@ -515,8 +549,8 @@ export function PersonalBrowserSurface({
       model.status?.agentControlEnabled === true && !model.status?.tabControlActive,
     agentPageIds: personalPages.filter((page) => page.isActive).map((page) => page.id),
   });
-  const resumeFromStatus = ready && browserStatus.state === "paused" &&
-    !model.status?.agentControlEnabled && model.agentPhase !== "unavailable" && !humanInputState.active;
+  const canOfferResume = !setup && ready && !model.status?.agentControlEnabled && !humanInputState.active;
+  const resumeFromStatus = canOfferResume && browserStatus.state === "paused" && model.agentPhase !== "unavailable";
   const clearDataMessage =
     model.clearDataState === "clearing"
       ? "Clearing Personal Browser data…"
@@ -615,7 +649,7 @@ export function PersonalBrowserSurface({
             }
           />
         }
-        status={
+        status={setup && (browserStatus.state === "ready" || browserStatus.state === "paused") ? null :
           <BrowserStatusPill
             compact={compactChrome}
             detail={ready ? browserStatus.detail : undefined}
@@ -631,7 +665,7 @@ export function PersonalBrowserSurface({
         actions={
           <>
           {humanInputAvailable && !model.status?.tabControlActive ? <BrowserHumanInputStatus {...humanInputOptions} state={humanInputState} /> : null}
-          {ready && !model.status?.agentControlEnabled && model.agentPhase === "unavailable" && !humanInputState.active ? (
+          {canOfferResume && model.agentPhase === "unavailable" ? (
             <IconButton
               aria-label="Retry agent control"
               onPress={() => void model.retryAgentControl()}
@@ -641,7 +675,7 @@ export function PersonalBrowserSurface({
             >
               <Refresh className="h-3.5 w-3.5" aria-hidden="true" />
             </IconButton>
-          ) : !resumeFromStatus && ((model.status?.agentControlEnabled && (!humanInputAvailable || humanInputState.active)) || (ready && !model.status?.agentControlEnabled && !humanInputState.active)) ? (
+          ) : !resumeFromStatus && ((model.status?.agentControlEnabled && (!humanInputAvailable || humanInputState.active)) || canOfferResume) ? (
             <IconButton
               aria-label={model.status?.agentControlEnabled ? "Pause agent control" : "Resume agent control"}
               isDisabled={!model.status?.agentControlEnabled && (model.status?.humanControlReady === false || model.status?.tabControlActive)}
@@ -690,8 +724,23 @@ export function PersonalBrowserSurface({
             {locationOptions ? <>
               {compactChrome ? <StudioMenuSeparator /> : null}
               {locationOptions}
-              {routineApprovalAvailable || model.searchChoice ? <StudioMenuSeparator /> : null}
+              {routineApprovalAvailable || model.searchChoice || macUse === "off" ? <StudioMenuSeparator /> : null}
             </> : null}
+            {macUse === "off" ? (
+              <StudioMenuAction
+                aria-label="Use a Mac app"
+                aria-describedby={macUseHintId}
+                data-testid="personal-browser-mac-use"
+                isDisabled={Boolean(macUseBlocked)}
+                onPress={() => changeMacComputerUse(true)}
+              >
+                <MenuItemContent start={<Computer aria-hidden="true" />} description={
+                  <span id={macUseHintId}>{macUseBlocked ?? "Choose one window for Octo to read. You approve each change."}</span>
+                }>
+                  Use a Mac app…
+                </MenuItemContent>
+              </StudioMenuAction>
+            ) : null}
             {routineApprovalAvailable ? (
               <div className="space-y-1 px-2.5 py-1" data-browser-session-safe-zone="true">
                 <Checkbox
@@ -772,6 +821,45 @@ export function PersonalBrowserSurface({
         }
         testId="personal-browser-chrome"
       />
+      {setup ? (
+        <InlineNotice
+          appearance="bar"
+          role="status"
+          data-testid="personal-browser-ai-setup"
+          actions={setup.action ? (
+            <Button preset="inline" variant="outline" data-browser-session-safe-zone="true"
+              onPress={() => { setFullscreen(false); setup.action?.onAction(); }}>
+              {setup.action.actionLabel}
+            </Button>
+          ) : null}
+        >
+          {setup.message}
+        </InlineNotice>
+      ) : null}
+      {macUse === "active" || macUse === "choosing" ? (
+        <InlineNotice
+          appearance="bar"
+          role="status"
+          data-testid="personal-browser-mac-status"
+          actions={
+            <Button
+              preset="inline"
+              variant="outline"
+              aria-label="Stop Mac computer use"
+              data-browser-session-safe-zone="true"
+              data-testid="personal-browser-mac-stop"
+              onPress={() => changeMacComputerUse(false)}
+            >
+              Stop
+            </Button>
+          }
+        >
+          {macUse === "choosing"
+            ? "Finish setup and review the window in Instafy."
+            : setup ? "Mac window access is on. You can stop sharing at any time."
+            : "Mac computer use is on. Send your task to this browser. You approve each change."}
+        </InlineNotice>
+      ) : null}
       <PersonalBrowserTabRow
         tabs={ready && ownsNativeStatus ? model.status?.tabs ?? [] : []}
         locked={humanInputLocked}
@@ -780,6 +868,7 @@ export function PersonalBrowserSurface({
       />
       <BrowserReadingRow
         pages={agentReadingPages}
+        waitingForYou={Boolean(setup && !agentWorking)}
         canTakeOver={humanInputOptions.canTakeOver && (!humanInputState.active || humanInputState.busy === "takeover")}
         takingOver={humanInputState.busy === "takeover"}
         // The toolbar's take-over controls already say why a take-over failed.

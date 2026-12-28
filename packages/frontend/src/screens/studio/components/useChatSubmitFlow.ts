@@ -39,6 +39,7 @@ import {
 import { resolvePrivateConversationInvitePrompt } from "./chatPrivateConversationInvitePrompt";
 import { workspaceArtifactMetadata, type ArtifactAwareness, type ComposerArtifact } from "./composerArtifact";
 import { buildChatSubmitPlan, type ChatSubmitOverride } from "./chatSubmitPlanning";
+import type { PersonalBrowserAiSetup } from "./usePersonalBrowserAiSetup";
 import { partnerPrimary, type PartnerChoice } from "./useAutomaticPartner";
 import { runChatSubmitPreflight } from "./chatSubmitPreflight";
 import { pressedBrowserCardSites } from "./browserRequest";
@@ -250,6 +251,7 @@ export function useChatSubmitFlow({
   pendingTypingBroadcastRef,
   performSubmit,
   personalBrowserActive: personalBrowserShown,
+  personalBrowserAi,
   personalBrowserAgentControlEnabled,
   personalBrowserAgentError,
   personalBrowserAgentPhase,
@@ -377,6 +379,10 @@ export function useChatSubmitFlow({
   performSubmit: (payload: ChatSubmitDispatchPayload) => Promise<boolean>;
   /** The composer belongs to the Personal Browser shown beside it. */
   personalBrowserActive: boolean;
+  personalBrowserAi?: (handles: readonly string[]) => {
+    block?: PersonalBrowserAiSetup;
+    connected?: boolean;
+  } | null;
   personalBrowserAgentControlEnabled: boolean;
   personalBrowserAgentError: string | null;
   personalBrowserAgentPhase: PersonalBrowserAgentPhase;
@@ -819,6 +825,14 @@ export function useChatSubmitFlow({
     });
     const usePersonalBrowserRuntime = personalBrowserRouting.kind === "personal";
     const useSharedBrowserRuntime = sharedBrowserRouting.kind === "shared";
+    // Check the actual recipients after participation routing. The local
+    // runtime can be online even when the controller would reject this AI.
+    const deviceAi = personalBrowserRouting.kind !== "standard"
+      ? personalBrowserAi?.(effectiveTargetAgentHandles) : null;
+    if (deviceAi?.block) {
+      showStatus(deviceAi.block.message, "warning", 5500, deviceAi.block.action);
+      return false;
+    }
     if (personalBrowserRouting.kind === "blocked") {
       const agentBlockNotice = resolvePersonalBrowserAgentBlockNotice({
         agentControlEnabled: personalBrowserAgentControlEnabled,
@@ -1141,7 +1155,7 @@ export function useChatSubmitFlow({
       consumeBrowserComposerTarget,
       createConversationId: () => createConversation().localId,
       createOrgInvitation,
-      credentialsReady,
+      credentialsReady: credentialsReady || deviceAi?.connected === true,
       currentUserId,
       focusInput: automatic ? () => {} : focusInput,
       handleOutOfCredits: () => {
@@ -1363,6 +1377,7 @@ export function useChatSubmitFlow({
     pendingTypingBroadcastRef,
     performSubmit,
     personalBrowserShown,
+    personalBrowserAi,
     personalBrowserAgentControlEnabled,
     personalBrowserAgentError,
     personalBrowserAgentPhase,

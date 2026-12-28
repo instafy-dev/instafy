@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Mac computer use</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --muted: light-dark(#565760, #c0c1c9);
+      --line: light-dark(#dcdde1, #4a4b51);
+      --accent: light-dark(#005dbb, #70b9ff);
+    }
+    * { box-sizing: border-box }
+    body {
+      margin: 0; min-height: 100vh; display: flex; flex-direction: column;
+      padding: 24px; font: 14px/1.45 -apple-system, system-ui, sans-serif;
+      color: light-dark(#1e2025, #f8f8fa); background: light-dark(#f8f8fa, #232326);
+    }
+    h1 { font-size: 21px; letter-spacing: -.4px; line-height: 1.2; margin: 0 0 8px }
+    p { margin: 0; color: var(--muted) }
+    section {
+      margin: 17px 0 10px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px;
+      background: light-dark(white, #303034);
+    }
+    header, footer { display: flex; align-items: center; gap: 10px }
+    header { margin-bottom: 10px; font-size: 15px; justify-content: space-between }
+    #label { font-size: 13px; font-weight: 600; color: light-dark(#ab2b22, #ff988c) }
+    [data-status=ready] #label { color: light-dark(#147444, #73dc99) }
+    #label::before { content: ''; display: inline-block; margin-right: 6px; background: currentColor; width: 8px; height: 8px; border-radius: 50% }
+    #hint { font-size: 13px; min-height: 38px; margin: 2px 2px 14px }
+    footer { margin-top: auto; gap: 8px }
+    button {
+      font: 500 13px -apple-system, system-ui, sans-serif;
+      padding: 8px 13px; border: 1px solid var(--line); border-radius: 8px;
+      color: inherit; background: light-dark(white, #414145);
+    }
+    button:hover:enabled { filter: brightness(.94) }
+    button:active:enabled { filter: brightness(.87) }
+    button:disabled { opacity: .6 }
+    #cancel { margin-right: auto }
+    #settings { padding: 0; background: none; color: var(--accent); border: none; font-size: inherit; text-decoration: underline }
+    #primary { background: #0665cc; border-color: transparent; color: white; min-width: 130px }
+    #granted, [data-status=ready] #instructions, [data-status=ready] #test { display: none }
+    [data-status=ready] #granted { display: block }
+  </style>
+</head>
+<body>
+  <h1>Set up Mac computer use</h1>
+  <p>Accessibility lets Instafy read text and use controls on your Mac. Octo sees only the window you approve. You confirm each action. No screen recording, camera or audio is needed.</p>
+  <section aria-label="Required permission">
+    <header><strong>Accessibility</strong><span id="label" role="status">Access needed</span></header>
+    <p id="instructions">Go to <button id="settings">System Settings</button> → Privacy &amp; Security → Accessibility.
+      Turn on <strong id="app-name">Instafy</strong>. If it’s missing, click <strong>+</strong> and select the app.
+      Access stays on until you turn it off in Settings.</p>
+    <p id="granted">Instafy can now use Accessibility. You can turn it off at any time in System Settings → Privacy &amp; Security → Accessibility.</p>
+  </section>
+  <p id="hint" aria-live="polite"></p>
+  <footer>
+    <button id="cancel">Cancel</button>
+    <button id="test" title="Check Accessibility using only Instafy itself">Test computer use</button>
+    <button id="primary">Request Access</button>
+  </footer>
+</body>
+</html>

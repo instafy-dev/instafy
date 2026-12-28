@@ -270,6 +270,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
     const options = createOptions({
       activeProjectId: "project-1",
       credentialsReady: false,
+      personalBrowserAi: vi.fn(() => ({ connected: true })),
       fetchRuntimeStatus: vi.fn(async () => ({
         preferredRuntimeId: null,
         runtimes: [],
@@ -292,6 +293,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
     });
 
     expect(resolveParticipation).toHaveBeenCalledTimes(1);
+    expect(options.personalBrowserAi).not.toHaveBeenCalled();
     expect(options.showCredentialsGate).toHaveBeenCalledTimes(1);
     expect(options.clearComposerIfUnchanged).not.toHaveBeenCalled();
     expect(onNeedsAi).toHaveBeenCalledTimes(1);
@@ -910,7 +912,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
     );
   });
 
-  it("bypasses arbitration and preserves Personal Browser routing", async () => {
+  function readyPersonalBrowser(overrides: Partial<HookOptions> = {}) {
     const resolveParticipation = vi.fn(async ({ metadata, hasBrowserTask }) => ({
       mode: "unchanged" as const,
       metadata: {
@@ -925,7 +927,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
       runtimeDisplayName: "This Mac",
       preferRuntime: true,
     };
-    const options = createOptions({
+    return createOptions({
       activeProjectId: "project-1",
       credentialsReady: true,
       fetchRuntimeStatus: vi.fn(async () => ({
@@ -946,12 +948,69 @@ describe("useChatSubmitFlow group participation ordering", () => {
       isAssistantTyping: false,
       outOfCredits: false,
       personalBrowserActive: true,
+      personalBrowserAgentControlEnabled: true,
+      personalBrowserAgentPhase: "ready",
+      personalBrowserAgentSurfaceReady: true,
       personalBrowserRuntimeOverride: runtimeOverride,
       resolveGroupParticipationBeforeSubmit: resolveParticipation,
       runtimeReady: true,
       targetsOverlapActiveRuns: vi.fn(() => false),
       targetsWaitForBusyAgents: vi.fn(() => false),
+      ...overrides,
     });
+  }
+
+  it("keeps a managed recipient’s draft and offers an AI choice before contacting a ready device", async () => {
+    const block = {
+      message: "Choose a personal AI connection for Sky to use this device.",
+      action: { actionLabel: "Choose AI", onAction: vi.fn() },
+    };
+    const options = readyPersonalBrowser({
+      inputValue: "@sky press the blue button",
+      resolvePromptAgentTargets: () => ({
+        ...OCTO_SELECTION, explicitMentionedHandles: ["sky"], mentionedHandles: ["sky"],
+        targetHandles: ["sky"], usesDefaultAssistantOnly: false,
+      }),
+      personalBrowserAi: vi.fn(() => ({ block })),
+    });
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    await act(async () => { expect(await resultRef.current!.submitMessage()).toBe(false); });
+
+    expect(options.personalBrowserAi).toHaveBeenCalledWith(["sky"]);
+    expect(options.showStatus).toHaveBeenCalledWith(block.message, "warning", expect.any(Number), block.action);
+    expect(block.action.onAction).not.toHaveBeenCalled();
+    expect(options.clearComposerIfUnchanged).not.toHaveBeenCalled();
+    expect(options.clearComposerAfterQueue).not.toHaveBeenCalled();
+    expect(options.showCredentialsGate).not.toHaveBeenCalled();
+    expect(options.fetchRuntimeStatus).not.toHaveBeenCalled();
+    expect(options.requestRuntimeRecovery).not.toHaveBeenCalled();
+    expect(options.enqueueServerSendQueueItem).not.toHaveBeenCalled();
+    expect(options.enqueueChatSendQueueItem).not.toHaveBeenCalled();
+    expect(options.submitSendIntent).not.toHaveBeenCalled();
+    expect(options.onRecordMessage).not.toHaveBeenCalled();
+    expect(options.performSubmit).not.toHaveBeenCalled();
+  });
+
+  it("uses Octo’s pinned connection on this device without an account default", async () => {
+    const options = readyPersonalBrowser({
+      credentialsReady: false,
+      personalBrowserAi: vi.fn(() => ({ connected: true })),
+    });
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    await act(async () => { expect(await resultRef.current!.submitMessage()).toBe(true); });
+
+    expect(options.personalBrowserAi).toHaveBeenCalledWith(["octo"]);
+    expect(options.showCredentialsGate).not.toHaveBeenCalled();
+    expect(options.performSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      runtimeOverride: options.personalBrowserRuntimeOverride,
+      metadata: expect.objectContaining({ browserTransport: "desktop-personal" }),
+    }));
+  });
+
+  it("bypasses arbitration and preserves Personal Browser routing", async () => {
+    const options = readyPersonalBrowser();
     const resultRef: MutableRefObject<HookResult | null> = { current: null };
     await act(async () => {
       root.render(<Harness options={options} resultRef={resultRef} />);
@@ -961,12 +1020,12 @@ describe("useChatSubmitFlow group participation ordering", () => {
       await expect(resultRef.current?.submitMessage()).resolves.toBe(true);
     });
 
-    expect(resolveParticipation).toHaveBeenCalledWith(
+    expect(options.resolveGroupParticipationBeforeSubmit).toHaveBeenCalledWith(
       expect.objectContaining({ hasBrowserTask: true }),
     );
     expect(options.performSubmit).toHaveBeenCalledWith(
       expect.objectContaining({
-        runtimeOverride,
+        runtimeOverride: options.personalBrowserRuntimeOverride,
         metadata: expect.objectContaining({
           browserTransport: "desktop-personal",
           groupParticipationPreflight: { status: "bypassed" },
@@ -1007,6 +1066,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
       outOfCredits: false,
       resolveGroupParticipationBeforeSubmit: resolveParticipation,
       runtimeReady: true,
+      personalBrowserAi: vi.fn(() => ({ block: { message: "Choose a personal AI connection." } })),
       sharedBrowserActive: true,
       sharedBrowserRuntimeId: "shared-runtime",
       browserSessionOpen: true,
@@ -1027,6 +1087,7 @@ describe("useChatSubmitFlow group participation ordering", () => {
     expect(resolveParticipation).toHaveBeenCalledWith(
       expect.objectContaining({ hasBrowserTask: true }),
     );
+    expect(options.personalBrowserAi).not.toHaveBeenCalled();
     expect(options.performSubmit).toHaveBeenCalledWith(
       expect.objectContaining({
         runtimeOverride: expect.objectContaining({

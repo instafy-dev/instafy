@@ -196,9 +196,11 @@ function findSingleMacApp(root) {
 
 function verifyMacAppUnder(root) {
   const appPath = findSingleMacApp(root);
-  const helper = path.join(appPath, "Contents", "Helpers", "instafy-reopen");
-  if (!fs.lstatSync(helper).isFile()) throw new Error("Expected a regular macOS reopen helper.");
-  fs.accessSync(helper, fs.constants.X_OK);
+  for (const name of ["instafy-reopen", "instafy-computer-use"]) {
+    const helper = path.join(appPath, "Contents", "Helpers", name);
+    if (!fs.lstatSync(helper).isFile()) throw new Error(`Expected a regular macOS helper ${name}.`);
+    fs.accessSync(helper, fs.constants.X_OK);
+  }
   if (!requireSignedArtifacts) return;
   run("codesign", ["--verify", "--deep", "--strict", "--verbose=2", appPath]);
   run("xcrun", ["stapler", "validate", appPath]);

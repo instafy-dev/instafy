@@ -32,6 +32,7 @@ type PersonalBrowserStatus = {
   state: "closed" | "opening" | "ready" | "error";
   visible: boolean;
   agentControlEnabled: boolean;
+  macComputerUse?: "off" | "choosing" | "active";
   ownerId?: string;
   projectId?: string;
   url: string;
@@ -42,6 +43,7 @@ type PersonalBrowserStatus = {
 
 type PersonalBrowserBridge = {
   personalBrowserStatus: () => Promise<PersonalBrowserStatus>;
+  personalBrowserSetMacComputerUse?: (options: { ownerId: string; enabled: boolean }) => Promise<PersonalBrowserStatus>;
   personalBrowserOpen: (options: {
     projectId: string;
     controllerUrl: string;
@@ -325,6 +327,18 @@ test.describe("Electron Personal Browser", () => {
       return desktop.personalBrowserStatus();
     });
     expect(defaultStatus.enabled).toBe(true);
+    expect(defaultStatus.macComputerUse).toBe(process.platform === "darwin" ? "off" : undefined);
+    const macAccess = await page.evaluate(async () => {
+      const desktop = (window as Window & { instafyDesktop?: PersonalBrowserBridge }).instafyDesktop!;
+      if (!desktop.personalBrowserSetMacComputerUse) return "unsupported";
+      try {
+        await desktop.personalBrowserSetMacComputerUse({ ownerId: "no-owner", enabled: true });
+        return "unexpectedly granted";
+      } catch (error) {
+        return String(error);
+      }
+    });
+    expect(macAccess).toContain(process.platform === "darwin" ? "current Personal Browser owner" : "unsupported");
 
     await closeDesktop();
     page = await launchDesktop(false);

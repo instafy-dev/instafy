@@ -151,6 +151,18 @@ describe("CredentialsConnectModal", () => {
     expect(checkbox()).toBeNull();
   });
 
+  it("explains the device setup and keeps account setup copy outside this path", async () => {
+    const props = createProps({ connectModalStep: "codex" });
+    await act(async () => root.render(<CredentialsConnectModal {...props} forDevice />));
+    expect(document.body.textContent).toContain("Connect your AI");
+    expect(document.body.textContent).toContain("Your default stays the same");
+    expect(document.body.textContent).toContain("Instafy stores the imported Codex login on this server");
+    expect(document.body.textContent).not.toContain("Use ChatGPT as my default AI");
+    await act(async () => root.render(<CredentialsConnectModal {...props} />));
+    expect(document.body.textContent).toContain("Add AI connection");
+    expect(document.body.textContent).not.toContain("Your default stays the same");
+  });
+
   it("offers only the device sign-in while it signs a ChatGPT sign-in in again", async () => {
     // Desktop's import is available here, and a plain ChatGPT step offers it.
     const props = createProps({ connectModalStep: "codex", signInAgainOf: "Work plan" });
