@@ -23,7 +23,9 @@ including Home if you put it there. A space can have up to eight connections.
 
 Ask “What changed across my spaces, and what needs my attention next?”
 Octo can answer in the same conversation with links back to the source chats.
-Selecting a source rechecks the connection and opens the chat in its own space.
+Links in the current space show just the chat title. For another connected
+space, the link includes its name when available, such as **Design review › Mobile
+checkout**. Selecting a source rechecks the connection and opens the chat in its own space.
 Use Back to return to the briefing.
 
 A briefing covers up to four recent shared top-level chats per connected space.

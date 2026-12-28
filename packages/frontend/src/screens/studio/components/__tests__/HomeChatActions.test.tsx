@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, StrictMode } from "react";
 import { invalidateAccountNavigation } from "../../../../navigation/accountNavigation";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { connectionNamesKey } from "../ConnectedSpaceName";
 import { HomeChatActions } from "../HomeChatActions";
 
 const mocks = vi.hoisted(() => ({
@@ -41,10 +43,11 @@ const option = (value: string) => document.querySelector<HTMLElement>(`[role="op
 
 describe("Private Home chat and connected spaces", () => {
   let root: Root;
+  let client: QueryClient;
   const render = async (direct = false, onCancelSetup?: () => void) => {
     const entry = <HomeChatActions activeProjectId={host} onOpen={mocks.onOpen}
       shortcut={direct ? { cancel: onCancelSetup ?? vi.fn(), unavailable: mocks.unavailable } : undefined} />;
-    await act(async () => root.render(direct ? <StrictMode>{entry}</StrictMode> : entry));
+    await act(async () => root.render(<QueryClientProvider client={client}>{direct ? <StrictMode>{entry}</StrictMode> : entry}</QueryClientProvider>));
   };
   beforeEach(() => {
     vi.resetAllMocks();
@@ -62,11 +65,13 @@ describe("Private Home chat and connected spaces", () => {
       { ...project, projectId: crypto.randomUUID(), projectName: "Sandbox", projectType: "sandbox" },
       { ...project, projectId: crypto.randomUUID(), projectName: "Archive", status: "archived" },
     ] });
+    client = new QueryClient();
     root = createRoot(document.body.appendChild(document.createElement("div")));
   });
 
   afterEach(async () => {
     await act(async () => root.unmount());
+    client.clear();
     document.body.replaceChildren();
     vi.unstubAllGlobals();
   });
@@ -161,8 +166,12 @@ describe("Private Home chat and connected spaces", () => {
     reply({ connections: [connection] });
     await render();
     await click("home-manage-spaces");
+    client.setQueryData(connectionNamesKey(owner, host), { [target]: "Design" });
+    client.setQueryData(connectionNamesKey(other, host), { [target]: "Other account" });
     reply({ revoked: true });
     await click("space-disconnect");
+    expect(client.getQueryData(connectionNamesKey(owner, host))).toBeUndefined();
+    expect(client.getQueryData(connectionNamesKey(other, host))).toEqual({ [target]: "Other account" });
     expect(mocks.fetch).toHaveBeenLastCalledWith(`${hostConnections}/${connection.id}`, expect.objectContaining({ method: "DELETE" }));
     await click("space-target-select");
     await act(async () => option(target)!.click());

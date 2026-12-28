@@ -21,6 +21,7 @@ import {
 import { ChatBubble, GitBranch, Page, QuoteMessage, Xmark } from "iconoir-react";
 import { createPortal } from "react-dom";
 import { Dialog, Link } from "react-aria-components";
+import { ConnectedSpaceName } from "./ConnectedSpaceName";
 import { OwnMessageQuote, OwnMessageReferenceGroup } from "./ChatMessageReferences";
 import "./ChatReplyTable.css";
 import { formatSelectionReplyComposerText } from "./messageSelectionReply";
@@ -1564,7 +1565,20 @@ const MessageContentBody = memo(function MessageContentBody({
     key: string,
     spacingClassName = "mx-0.5",
   ) => {
-    const label =
+    const target = reference.connectedProjectId;
+    const render = (space: string | null) => renderReference(reference, key, spacingClassName, space);
+    return target && openConversationMessage && isUUID(projectId) && target !== projectId.toLowerCase()
+      ? <ConnectedSpaceName key={key} source={projectId} target={target}>{render}</ConnectedSpaceName>
+      : render(null);
+  };
+
+  const renderReference = (
+    reference: ConversationReferenceDescriptor,
+    key: string,
+    spacingClassName: string,
+    space: string | null,
+  ) => {
+    const chatLabel =
       reference.label?.trim() ||
       (reference.kind === "conversation"
         ? "Referenced conversation"
@@ -1580,6 +1594,15 @@ const MessageContentBody = memo(function MessageContentBody({
       reference.kind === "message" && reference.messageId
         ? `${reference.conversationId}/${reference.messageId}`
         : reference.conversationId;
+    const prefix = space ? space + " › " : "";
+    const chat = prefix && chatLabel.startsWith(prefix) ? chatLabel.slice(prefix.length) : chatLabel;
+    const label = prefix + chat;
+    // Cap the space independently so even a short chat title stays visible.
+    const breadcrumb = space ? <>
+      <span className={isOwnMessage ? "font-normal" : "max-w-[clamp(6rem,30cqi,10rem)] truncate font-normal"}>{space}</span>
+      <span aria-hidden="true" className="shrink-0 whitespace-pre font-normal">{" › "}</span>
+      <span className={isOwnMessage ? undefined : "min-w-0 truncate"}>{chat}</span>
+    </> : chat;
     const actionLabel = canNavigate
       ? `Open referenced ${referenceKindLabel}: ${label}`
       : `Referenced ${referenceKindLabel} is unavailable: ${label}`;
@@ -1595,7 +1618,7 @@ const MessageContentBody = memo(function MessageContentBody({
           className="chat-own-reference cursor-pointer rounded px-0.5 py-1 text-[13px] font-medium text-primary-700 hover:bg-primary-500/10 focus-visible:outline-2 focus-visible:outline-primary-600 dark:text-primary-200 dark:focus-visible:outline-primary-300">
           <ChatBubble className="me-1 inline size-3.5 shrink-0 align-[-2px]" aria-hidden="true"
             data-testid="chat-message-inline-reference-icon" />
-          <span title={title}>{label}</span>
+          <span title={title}>{breadcrumb}</span>
         </Link>
       );
     }
@@ -1626,7 +1649,7 @@ const MessageContentBody = memo(function MessageContentBody({
           aria-hidden="true"
           data-testid="chat-message-inline-reference-icon"
         />
-        <span className="block min-w-0 max-w-[18rem] truncate sm:max-w-[24rem]">{label}</span>
+        <span className={space ? "flex min-w-0 max-w-[18rem] sm:max-w-[24rem]" : "block min-w-0 max-w-[18rem] truncate sm:max-w-[24rem]"}>{breadcrumb}</span>
       </button>
     );
   };

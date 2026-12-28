@@ -14,6 +14,9 @@ export default createStyleReviewConfig({ name: "chat-references", port: 5420, st
   "/src/features/applicationFrontendFeatureComposition.ts": RUN_STOP_FIXTURE_STUBS["/src/features/applicationFrontendFeatureComposition.ts"],
   "/src/assistants/localBuiltInAssistantCatalog.ts": RUN_STOP_FIXTURE_STUBS["/src/assistants/localBuiltInAssistantCatalog.ts"],
   "/src/lib/supabaseClient.ts": RUN_STOP_FIXTURE_STUBS["/src/lib/supabaseClient.ts"],
+  // These local references must never read a login or workspace to display their labels.
+  "/src/providers/AuthProvider.tsx": RUN_STOP_FIXTURE_STUBS["/src/providers/AuthProvider.tsx"],
+  "/src/store.ts": RUN_STOP_FIXTURE_STUBS["/src/store.ts"],
   // Only the preview of a 3D model uses these two, and this page shows no model.
   "/src/runtime/useRuntime.tsx": RUN_STOP_FIXTURE_STUBS["/src/runtime/useRuntime.tsx"],
   "/src/workspace/useActiveWorkspaceVersioning.ts": `
