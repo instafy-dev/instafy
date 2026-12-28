@@ -1363,7 +1363,8 @@ function DraftTail({ text }: { text: string }) {
     const part = segments?.containing(cursor - 1);
     if (!part || text.length - part.index > 96) break;
     cursor = part.index;
-    if (!part.isWordLike) continue;
+    // WebKit reports standalone numbers as non-words, including a streaming list title.
+    if (!part.isWordLike && !/^\p{Nd}/u.test(part.segment)) continue;
     words.unshift(<span key={cursor}>{text.slice(cursor, start)}</span>);
     start = cursor;
   }
@@ -1434,6 +1435,8 @@ const MessageContentBody = memo(function MessageContentBody({
     if (!isReplyDraft) return blocks;
     const list = blocks.at(-2);
     const tail = blocks.at(-1);
+    // A split emphasis opener has no visible text to carry the shimmer yet.
+    if (tail?.kind === "paragraph" && /^\*{1,2}$/.test(tail.line)) blocks.pop();
     // A bare "2." briefly gets a paragraph's larger margin. Keep the shimmer
     // on the previous item until the next marker has text or the line ends.
     if (list?.kind === "list" && list.ordered && tail?.kind === "paragraph" && /\n\d+[.)]?[ \t]*$/.test(displayContent)) {

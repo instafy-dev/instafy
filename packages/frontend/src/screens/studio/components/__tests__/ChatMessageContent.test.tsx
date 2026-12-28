@@ -997,6 +997,27 @@ describe("ChatMessageContent", () => {
     expect(container.textContent).toContain("After");
   });
 
+  it("keeps the previous line shimmering until a bold heading has text", async () => {
+    for (const marker of ["*", "**"]) {
+      await act(async () => root.render(<MessageContent isReplyDraft content={`Afternoon sky.\n\n${marker}`} />));
+      expect(container.querySelectorAll("p")).toHaveLength(1);
+      expect(container.querySelector(".chat-reply-tail")?.textContent).toBe("Afternoon sky.");
+    }
+  });
+
+  it("keeps a live numbered title shimmering when WebKit treats digits as non-words", async () => {
+    const segments = new Intl.Segmenter(undefined, { granularity: "word" }).segment("9.");
+    const containing = segments.containing.bind(segments);
+    vi.spyOn(segments, "containing").mockImplementation(index => ({ ...containing(index)!, isWordLike: false }));
+    const segment = vi.spyOn(Intl.Segmenter.prototype, "segment").mockReturnValue(segments);
+    try {
+      await act(async () => root.render(<MessageContent isReplyDraft content="**9." />));
+      expect(container.querySelector("strong .chat-reply-tail")?.textContent).toBe("9.");
+    } finally {
+      segment.mockRestore();
+    }
+  });
+
   it("keeps a possible first marker visible with list spacing only while its line is open", async () => {
     const renderTail = async (tail: string, props: Partial<React.ComponentProps<typeof MessageContent>> = { isReplyDraft: true }) => {
       await act(async () => {
