@@ -184,7 +184,7 @@ const PERSONAL_BROWSER_DEVELOPER_INSTRUCTIONS: &str = r#"Personal Browser transp
 - Never open or reveal a screen, dialog or field that shows a credential value such as an API secret, token, key or recovery code, and never ask the user to open one in this browser: the next snapshot would show the value to you. When the user needs one, stop on the screen that lists it, tell them in words which control opens it, and ask them to open that same page in a tab of their own browser to see and copy the value there; do not use `request_human_input` for it. If an observation shows a value anyway, never repeat, store or act on it.
 - Snapshots and status mask values that look like keys, tokens or codes as `[redacted secret]` or `REDACTED`. Never try to recover a masked value. When a snapshot has `secretScreen: true`, the page text is withheld until a new page loads: stop, do not click anything on that page to reveal or copy the value, and tell the user in words which control on that page shows it, using the control names the snapshot still lists.
 - A 403 with `step_refused_secret`, `step_refused_sign_in` or `step_refused_upload` is final in every approval mode: revealing or copying a credential, signing in, and choosing files are the user's steps. Do not retry or look for another control that does the same; tell the user which step is theirs, and for a sign-in use `request_human_input` on its fields.
-- The user's desktop decides which steps ask. Reading, scrolling, plain links, menus and searches may run without a prompt; other clicks, typing into forms, submissions and risky addresses such as sign-out, export or download links ask the user. A 403 with `activation_denied`, `typing_denied`, `form_submission_denied`, `navigation_denied` or `origin_not_approved` is final for that step: do not retry it or look for another control that does the same; tell the user which step was declined.
+- The user's desktop decides which steps ask. Reading, scrolling, plain links, menus and searches may run without a prompt; other clicks, typing into forms, submissions and risky addresses such as sign-out, export or download links ask the user. If a step returns `activation_denied`, `typing_denied`, `form_submission_denied`, `navigation_denied` or `origin_not_approved` in `structuredContent.error.code`, tell the user which step was declined. Do not retry that step or use another control to do the same thing. Wait for a new user instruction before trying it again.
 - Stop on a 423 response because the user paused control. Stop on 401 because the session capability was rotated or revoked; do not inspect or retry the token."#;
 const MAC_WINDOW_DEVELOPER_INSTRUCTIONS: &str = if cfg!(target_os = "macos") {
     r#"
@@ -981,6 +981,9 @@ pub struct CodexRunOutput {
     /// its reply stays theirs (`jobs::browser_hand_back::stopped_for_the_person`). Kept out of
     /// `events`, as `browser_pages` is.
     pub browser_secret_screen: bool,
+    /// The Desktop broker declined a step. Keep only the decision for this attempt,
+    /// so the job cannot mistake a declined first step for missing browser work.
+    pub personal_browser_denied: bool,
     /// The addresses the browser refused to open for the run's own steps because no message and
     /// no page the chat read gave them (`shared_browser::address_not_given`), once each, as the
     /// steps asked for them: the turn never opened them, so no finding of it stands for one
@@ -2010,13 +2013,8 @@ impl CodexClient {
                     "Shared Browser execution ended without confirmed tool shutdown; runtime recycle required"
                 ));
             }
-            // Starting over after a native step could repeat a change or re-ask a refusal.
-            let max_retries = if attempt_threads
-                .registration
-                .state
-                .mac_window_started
-                .load(Ordering::Acquire)
-            {
+            // A replay could repeat a native change or ask again after a denial.
+            let max_retries = if attempt_threads.registration.replay_blocked() {
                 0
             } else {
                 max_retries
@@ -3113,9 +3111,12 @@ impl CodexClient {
                     ) => event?,
                 }
             };
+            if personal_browser_mode {
+                attempt_threads.note_personal_browser_step(&event.msg);
+            }
             // Native events can carry the window contents or replacement text. Keep them
             // and subsequent cell outputs out of raw event diagnostics.
-            if !(personal_browser_mode && attempt_threads.note_mac_window_use(&event.msg)) {
+            if !attempt_threads.state.mac_window_started.load(Ordering::Acquire) {
                 if browser_mode && bool_from_env("CODEX_DEBUG_BROWSER_EVENTS").unwrap_or(false) {
                     eprintln!("[codex-browser-events] event_msg={:?}", &event.msg);
                 }
@@ -3337,6 +3338,7 @@ impl CodexClient {
                 native_image_inputs: input_images.len(),
                 browser_pages: aggregator.browser_pages().to_vec(),
                 browser_secret_screen: aggregator.browser_secret_screen(),
+                personal_browser_denied: attempt_threads.state.personal_browser_denied.load(Ordering::Acquire),
                 browser_not_given: aggregator.browser_not_given().to_vec(),
                 browser_tried: aggregator.browser_tried().clone(),
             })
@@ -3621,6 +3623,7 @@ struct CodexThreadRegistration {
 #[derive(Default)]
 struct CodexThreadRegistrationState {
     mac_window_started: AtomicBool,
+    personal_browser_denied: AtomicBool,
     manager: std::sync::Mutex<Option<Arc<ThreadManager>>>,
     pending_startups: AtomicUsize,
     startup_finished: tokio::sync::Notify,
@@ -3638,19 +3641,44 @@ impl Drop for CodexThreadStartup {
 }
 
 impl CodexThreadRegistration {
-    /// Latch at dispatch, even if the request times out before a result arrives.
-    fn note_mac_window_use(&self, message: &EventMsg) -> bool {
+    fn replay_blocked(&self) -> bool {
+        self.state.mac_window_started.load(Ordering::Acquire)
+            || self.state.personal_browser_denied.load(Ordering::Acquire)
+    }
+
+    fn note_personal_browser_step(&self, message: &EventMsg) {
         let invocation = match message {
-            EventMsg::McpToolCallBegin(call) => Some(&call.invocation),
-            EventMsg::McpToolCallEnd(call) => Some(&call.invocation),
-            _ => None,
+            EventMsg::McpToolCallBegin(call) => &call.invocation,
+            EventMsg::McpToolCallEnd(call) => {
+                // Desktop returns an MCP tool error, even when the HTTP exchange succeeded.
+                // Never infer consent from model text, page contents or a transport failure.
+                if call.invocation.server == PERSONAL_BROWSER_MCP_SERVER_NAME
+                    && !call.is_success()
+                    && let Ok(result) = &call.result
+                    && let Some(payload) = &result.structured_content
+                    && matches!(
+                        payload.pointer("/error/code").and_then(JsonValue::as_str),
+                        Some(
+                            "origin_not_approved"
+                                | "activation_denied"
+                                | "typing_denied"
+                                | "form_submission_denied"
+                                | "navigation_denied"
+                        )
+                    )
+                {
+                    self.state
+                        .personal_browser_denied
+                        .store(true, Ordering::Release);
+                }
+                &call.invocation
+            }
+            _ => return,
         };
-        if invocation.is_some_and(|call| {
-            crate::personal_browser::is_mac_window_tool(&call.server, &call.tool)
-        }) {
+        // Latch Mac use at dispatch, even if the request times out before a result arrives.
+        if crate::personal_browser::is_mac_window_tool(&invocation.server, &invocation.tool) {
             self.state.mac_window_started.store(true, Ordering::Release);
         }
-        self.state.mac_window_started.load(Ordering::Acquire)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<Arc<ThreadManager>>> {
@@ -14422,16 +14450,11 @@ required = true
         assert!(adapter.browser_tried().answered().is_empty());
     }
 
-    /// A Shared Browser call that could not reach the browser at all keeps the
-    /// browser server's mark, so the turn's retry still counts it as no browser
-    /// work; any other failed call, or another server's, carries none.
-    #[test]
-    fn codex_event_stream_marks_a_shared_browser_call_that_never_reached_the_browser() {
-        let mut adapter = CodexEventStreamAdapter::default();
-        let event = |server: &str, structured_content: Option<JsonValue>| Event {
+    fn failed_browser_call(server: &str, structured_content: Option<JsonValue>) -> Event {
+        Event {
             id: "evt_mcp_end".to_string(),
             msg: EventMsg::McpToolCallEnd(McpToolCallEndEvent {
-                call_id: "call_unreachable".to_string(),
+                call_id: "call_failed".to_string(),
                 invocation: McpInvocation {
                     environment_id: None,
                     server: server.to_string(),
@@ -14458,18 +14481,58 @@ required = true
                 read_only_hint: None,
                 turn_id: "turn-1".to_string(),
             }),
-        };
+        }
+    }
 
-        let unreachable = adapter.collect(&event(
+    #[test]
+    fn personal_browser_denial_blocks_replay_only_for_the_current_attempt() {
+        let failed =
+            |server, code| failed_browser_call(server, Some(json!({"error": {"code": code}})));
+        for code in [
+            "origin_not_approved",
+            "navigation_denied",
+            "activation_denied",
+            "typing_denied",
+            "form_submission_denied",
+        ] {
+            let attempt = CodexThreadRegistration::default();
+            let denied = failed(PERSONAL_BROWSER_MCP_SERVER_NAME, code);
+            attempt.note_personal_browser_step(&failed(SHARED_BROWSER_MCP_SERVER_NAME, code).msg);
+            attempt.note_personal_browser_step(
+                &failed(PERSONAL_BROWSER_MCP_SERVER_NAME, "stale_target").msg,
+            );
+            let mut success = failed(PERSONAL_BROWSER_MCP_SERVER_NAME, code);
+            let EventMsg::McpToolCallEnd(call) = &mut success.msg else {
+                unreachable!()
+            };
+            call.result.as_mut().unwrap().is_error = Some(false);
+            attempt.note_personal_browser_step(&success.msg);
+            assert!(!attempt.replay_blocked());
+            attempt.note_personal_browser_step(&denied.msg);
+            attempt.note_personal_browser_step(&success.msg);
+            assert!(attempt.replay_blocked());
+            assert!(!attempt.state.mac_window_started.load(Ordering::Acquire));
+            assert!(!CodexThreadRegistration::default().replay_blocked());
+        }
+    }
+
+    /// A Shared Browser call that could not reach the browser at all keeps the
+    /// browser server's mark, so the turn's retry still counts it as no browser
+    /// work; any other failed call, or another server's, carries none.
+    #[test]
+    fn codex_event_stream_marks_a_shared_browser_call_that_never_reached_the_browser() {
+        let mut adapter = CodexEventStreamAdapter::default();
+
+        let unreachable = adapter.collect(&failed_browser_call(
             "instafy_shared_browser",
             Some(json!({ "browserUnavailable": true })),
         ));
         assert_eq!(unreachable[0]["item"]["status"], "failed");
         assert_eq!(unreachable[0]["item"]["browserUnavailable"], true);
 
-        let answered = adapter.collect(&event("instafy_shared_browser", None));
+        let answered = adapter.collect(&failed_browser_call("instafy_shared_browser", None));
         assert!(answered[0]["item"].get("browserUnavailable").is_none());
-        let unrelated = adapter.collect(&event(
+        let unrelated = adapter.collect(&failed_browser_call(
             "untrusted_server",
             Some(json!({ "browserUnavailable": true })),
         ));
@@ -14942,14 +15005,17 @@ required = true
         if cfg!(target_os = "macos") {
             let attempt = CodexThreadRegistration::default();
             let page = end(PERSONAL_BROWSER_MCP_SERVER_NAME, "snapshot", json!({}));
-            assert!(!attempt.note_mac_window_use(&page.msg));
+            attempt.note_personal_browser_step(&page.msg);
+            assert!(!attempt.replay_blocked());
             let native = end(
                 PERSONAL_BROWSER_MCP_SERVER_NAME,
                 "mac_snapshot",
                 json!({"window": "Private text", "elements": [{"value": "Private field"}]}),
             );
-            assert!(attempt.note_mac_window_use(&native.msg));
-            assert!(attempt.note_mac_window_use(&page.msg));
+            attempt.note_personal_browser_step(&native.msg);
+            assert!(attempt.replay_blocked());
+            attempt.note_personal_browser_step(&page.msg);
+            assert!(attempt.replay_blocked());
             let item = &adapter.collect(&native)[0]["item"];
             assert_eq!(
                 item,

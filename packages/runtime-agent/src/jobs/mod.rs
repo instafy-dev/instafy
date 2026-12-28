@@ -10220,14 +10220,13 @@ impl JobProcessor {
         // when the message has its build after it anyway and the turn is not run
         // again: it is not tried again in the browser, posts nothing of its
         // answer, and ends with the note the controller hands the message back on.
-        // An approved Mac window uses the Personal transport but has no web page to hand
-        // back, retry as a browser task or ask for in a second pass.
-        let mac_window_attempted =
-            explicit_personal_browser_execution && attempted_mac_window_tool(&interim_messages);
+        let personal = personal_browser_attempt(
+            explicit_personal_browser_execution,
+            &output,
+            &interim_messages,
+        );
         let hands_the_message_to_the_building_turn = ((shared_browser_opened_no_page
-            || (explicit_personal_browser_execution
-                && !mac_window_attempted
-                && !has_successful_personal_browser_mcp_message(&interim_messages)))
+            || (personal.missing && !personal.replay_blocked))
             && browser_hand_back::hands_the_message_to_the_building_turn(job, &output.final_json))
             || (shared_browser_no_page_ends_the_turn(
                 shared_browser_opened_no_page,
@@ -10462,9 +10461,8 @@ impl JobProcessor {
             && !outcome_defers_command_execution(&outcome);
         let generic_mcp_tool_execution_missing =
             expects_generic_mcp_tool_execution && !has_mcp_tool_call_message(&interim_messages);
-        let personal_browser_execution_missing = explicit_personal_browser_execution
-            && !has_successful_personal_browser_mcp_message(&interim_messages)
-            && !hands_the_message_to_the_building_turn;
+        let personal_browser_execution_missing =
+            personal.missing && !hands_the_message_to_the_building_turn;
         let shared_browser_execution_missing =
             !hands_the_message_to_the_building_turn && shared_browser_opened_no_page;
         // A Shared Browser turn that opened no page is not run again: told to open "the official
@@ -10571,7 +10569,7 @@ impl JobProcessor {
         // A run-once turn is never retried: a retry, and the finalization pass after it, would
         // start again from the person's request and repeat what the turn did. One that ended
         // without its answer fails.
-        let run_once = codex_run_options.run_once() || mac_window_attempted;
+        let run_once = codex_run_options.run_once() || personal.replay_blocked;
         // The one turn that would have run again for its files and doesn't: its answer stands,
         // with the runtime's line under it.
         let stands_for_another_chats_page = answers_for_another_chats_page
@@ -11233,10 +11231,11 @@ impl JobProcessor {
             let retry_messages = retry_raw_messages;
             let retry_generic_mcp_tool_execution_missing =
                 expects_generic_mcp_tool_execution && !has_mcp_tool_call_message(&retry_messages);
-            let retry_mac_window_attempted =
-                explicit_personal_browser_execution && attempted_mac_window_tool(&retry_messages);
-            let retry_personal_browser_execution_missing = explicit_personal_browser_execution
-                && !has_successful_personal_browser_mcp_message(&retry_messages);
+            let retry_personal = personal_browser_attempt(
+                explicit_personal_browser_execution,
+                &retry_output,
+                &retry_messages,
+            );
             let retry_shared_browser_terminal_consent_failure = explicit_shared_browser_execution
                 .then(|| shared_browser_terminal_consent_failure(&retry_messages))
                 .flatten();
@@ -11375,7 +11374,7 @@ impl JobProcessor {
             // that build the same way, as nothing runs it again.
             let retry_hands_the_message_to_the_building_turn =
                 ((retry_shared_browser_execution_missing
-                    || (retry_personal_browser_execution_missing && !retry_mac_window_attempted))
+                    || (retry_personal.missing && !retry_personal.replay_blocked))
                     && browser_hand_back::hands_the_message_to_the_building_turn(
                         job,
                         &retry_output.final_json,
@@ -11394,8 +11393,8 @@ impl JobProcessor {
             }
             let retry_shared_browser_execution_missing = retry_shared_browser_execution_missing
                 && !retry_hands_the_message_to_the_building_turn;
-            let retry_personal_browser_execution_missing = retry_personal_browser_execution_missing
-                && !retry_hands_the_message_to_the_building_turn;
+            let retry_personal_browser_execution_missing =
+                retry_personal.missing && !retry_hands_the_message_to_the_building_turn;
             // A reply that was held back stands, as the lines under it say so.
             let retry_reported_file_changes_missing = retry_made_but_left_alone.is_empty()
                 && !retry_was_held_back
@@ -11493,10 +11492,10 @@ impl JobProcessor {
                 }),
             );
 
-            // The retry may be the first attempt to reach the Mac. A finalization
-            // pass would start again with the same live Personal Browser tools.
+            // The retry may be the first attempt to reach the Mac or receive a denial.
+            // A finalization pass would start again with the same live tools.
             ensure_run_once_answer(
-                retry_mac_window_attempted,
+                retry_personal.replay_blocked,
                 retry_codex_fallback_summary_kind,
                 &mut retry_artifacts,
             )?;
@@ -12018,7 +12017,7 @@ impl JobProcessor {
             // As after a first attempt with no retry: the browser turn's finding lines, and a word
             // for a build request nothing acts on.
             if (explicit_shared_browser_execution || explicit_personal_browser_execution)
-                && !retry_mac_window_attempted
+                && !retry_personal.replay_blocked
                 && retry_shared_browser_terminal_consent_failure.is_none()
                 && !retry_hands_the_message_to_the_building_turn
             {
@@ -12151,7 +12150,7 @@ impl JobProcessor {
         // a second pass, its finding lines, from the wrap-up pass or the pages it opened when it
         // wrote none, and a word for a build request nothing acts on.
         if (explicit_shared_browser_execution || explicit_personal_browser_execution)
-            && !mac_window_attempted
+            && !personal.replay_blocked
             && first_shared_browser_terminal_consent_failure.is_none()
             && !hands_the_message_to_the_building_turn
         {
@@ -18564,6 +18563,7 @@ fn nothing_from_a_failed_retry(first_attempt: &CodexRunOutput) -> CodexRunOutput
         native_image_inputs: 0,
         browser_pages: Vec::new(),
         browser_secret_screen: false,
+        personal_browser_denied: false,
         browser_not_given: Vec::new(),
         browser_tried: Default::default(),
     }
@@ -19400,6 +19400,27 @@ fn has_mcp_tool_call_message(messages: &[JobMessage]) -> bool {
             .unwrap_or(false);
         is_mcp
     })
+}
+
+struct PersonalBrowserAttempt {
+    missing: bool,
+    replay_blocked: bool,
+}
+
+/// A denied step is a real answer, even when it was the very first tool call.
+/// Neither a refusal nor an attempt to use a Mac window may start another pass.
+fn personal_browser_attempt(
+    explicit: bool,
+    output: &CodexRunOutput,
+    messages: &[JobMessage],
+) -> PersonalBrowserAttempt {
+    PersonalBrowserAttempt {
+        missing: explicit
+            && !output.personal_browser_denied
+            && !has_successful_personal_browser_mcp_message(messages),
+        replay_blocked: explicit
+            && (output.personal_browser_denied || attempted_mac_window_tool(messages)),
+    }
 }
 
 fn has_successful_personal_browser_mcp_message(messages: &[JobMessage]) -> bool {
@@ -30613,6 +30634,7 @@ pub(crate) mod tests {
             native_image_inputs: 0,
             browser_pages: Vec::new(),
             browser_secret_screen: false,
+            personal_browser_denied: false,
             browser_not_given: Vec::new(),
             browser_tried: Default::default(),
         }
@@ -42796,6 +42818,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn personal_browser_denial_is_an_answer_on_either_attempt() {
+        let mut output = codex_run_output(json!({}));
+        for attempt in [1, 2] {
+            let messages = extract_codex_attempt_messages(
+                &[json!({"type": "item.completed", "item": {
+                    "type": "mcp_tool_call", "id": "open", "status": "failed",
+                    "server": "instafy_personal_browser", "tool": "navigate",
+                }})],
+                attempt,
+            );
+            assert!(!has_successful_personal_browser_mcp_message(&messages));
+            output.personal_browser_denied = false;
+            let failure = personal_browser_attempt(true, &output, &messages);
+            assert!(failure.missing && !failure.replay_blocked);
+
+            output.personal_browser_denied = true;
+            let denial = personal_browser_attempt(true, &output, &messages);
+            assert!(!denial.missing && denial.replay_blocked);
+            assert!(ensure_run_once_answer(denial.replay_blocked, None, &mut vec![]).is_ok());
+            assert!(
+                ensure_run_once_answer(
+                    denial.replay_blocked,
+                    Some(CodexFallbackSummaryKind::MissingFinalAssistantMessage),
+                    &mut vec![],
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn mac_window_steps_count_only_on_the_mac_personal_broker_and_are_never_replayed() {
         for tool in ["mac_snapshot", "mac_act"] {
             for server in ["instafy_personal_browser", "instafy_shared_browser"] {
@@ -44119,6 +44172,7 @@ pub(crate) mod tests {
             native_image_inputs: 0,
             browser_pages: Vec::new(),
             browser_secret_screen: false,
+            personal_browser_denied: false,
             browser_not_given: Vec::new(),
             browser_tried: Default::default(),
         };
