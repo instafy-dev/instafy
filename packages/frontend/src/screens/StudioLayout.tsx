@@ -1524,6 +1524,7 @@ function StudioLayoutInner() {
   // Keep the authorized list warm while the phone drawer is closed. Home
   // continues to use only the foreground login's inbox and notification data.
   const recentFeed = useRecentChats({
+    visibleConversationId: visibleConversationControllerId,
     userId: currentUserId, signedIn, accessToken: auth.session?.access_token ?? null,
     inboxItems: homeAttentionInboxItems, notifications: notificationCenter.page.items, enabled: canListChats,
   });
