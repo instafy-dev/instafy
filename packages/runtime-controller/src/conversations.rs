@@ -3447,7 +3447,7 @@ pub(crate) async fn list_conversation_messages(
     let limit = params.limit.unwrap_or(50).clamp(1, 200);
     let fetch_limit = limit + 1;
 
-    let (rows, has_more) = if let Some(cursor_raw) = params.cursor.as_ref() {
+    let cursor = if let Some(cursor_raw) = params.cursor.as_ref() {
         let cursor_id = Uuid::from_str(cursor_raw.trim())
             .map_err(|_| bad_request("cursor must be a valid UUID"))?;
         let cursor_row = transaction
@@ -3461,72 +3461,37 @@ pub(crate) async fn list_conversation_messages(
             return Err(not_found("cursor message not found"));
         };
         let cursor_created_at: DateTime<Utc> = row.get("created_at");
-        let query = format!(
-            "select id,
-                            conversation_id,
-                            project_id,
-                            session_id,
-                            created_by,
-                            prompt_id,
-                            run_id,
-                            role,
-                            content,
-                            metadata,
-                            created_at,
-                            {MESSAGE_SPEAKER_SQL} as speaker
-                     from conversation_messages m
-                     where conversation_id = $2
-                       and (created_at < $3 or (created_at = $3 and id < $4))
-                       and {NOT_HELD_BACK_SQL}
-                     order by created_at desc, id desc
-                     limit $5"
-        );
-        let rows = transaction
-            .query(
-                &query,
-                &[
-                    &reader,
-                    &conversation_id,
-                    &cursor_created_at,
-                    &cursor_id,
-                    &fetch_limit,
-                ],
-            )
-            .await
-            .map_err(|error| {
-                internal_error(format!("failed to list conversation messages: {error}"))
-            })?;
-        let has_more = rows.len() as i64 > limit;
-        (rows, has_more)
+        Some((cursor_created_at, cursor_id))
     } else {
-        let query = format!(
-            "select id,
-                            conversation_id,
-                            project_id,
-                            session_id,
-                            created_by,
-                            prompt_id,
-                            run_id,
-                            role,
-                            content,
-                            metadata,
-                            created_at,
-                            {MESSAGE_SPEAKER_SQL} as speaker
-                     from conversation_messages m
-                     where conversation_id = $2
-                       and {NOT_HELD_BACK_SQL}
-                     order by created_at desc, id desc
-                     limit $3"
-        );
-        let rows = transaction
+        None
+    };
+
+    let before_cursor = if cursor.is_some() {
+        "and (created_at, id) < ($4, $5)"
+    } else {
+        ""
+    };
+    let query = format!(
+        "select id, conversation_id, project_id, session_id, created_by, prompt_id,
+                run_id, role, content, metadata, created_at, {MESSAGE_SPEAKER_SQL} as speaker
+         from conversation_messages m
+         where conversation_id = $2
+           {before_cursor}
+           and {NOT_HELD_BACK_SQL}
+         order by created_at desc, id desc
+         limit $3"
+    );
+    let rows = if let Some((at, id)) = cursor {
+        transaction
+            .query(&query, &[&reader, &conversation_id, &fetch_limit, &at, &id])
+            .await
+    } else {
+        transaction
             .query(&query, &[&reader, &conversation_id, &fetch_limit])
             .await
-            .map_err(|error| {
-                internal_error(format!("failed to list conversation messages: {error}"))
-            })?;
-        let has_more = rows.len() as i64 > limit;
-        (rows, has_more)
-    };
+    }
+    .map_err(|error| internal_error(format!("failed to list conversation messages: {error}")))?;
+    let has_more = rows.len() as i64 > limit;
 
     transaction.commit().await.map_err(|error| {
         internal_error(format!(
