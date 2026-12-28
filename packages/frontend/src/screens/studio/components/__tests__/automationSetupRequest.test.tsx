@@ -50,6 +50,7 @@ describe("automation setup from a conversation", () => {
   it("only opens Automations in this space after the person asks", async () => {
     await render({ automationSetup: true });
     expect(button()?.textContent).toBe("Open Automations");
+    expect(container.textContent).toContain("Incoming reports");
     expect(container.textContent).toContain("separate event source");
     expect(tabs.openPanelTab).not.toHaveBeenCalled();
     await act(async () => { button()!.click(); });

@@ -7,7 +7,7 @@ import {
   runtimeControllerEnabled,
 } from "./core";
 
-export type ControllerAutomationScheduleKind = "hourly" | "weekly" | "once";
+export type ControllerAutomationScheduleKind = "hourly" | "weekly" | "once" | "event";
 export type ControllerAutomationRuntimeMode = "auto" | "hosted" | "existing";
 export type ControllerAutomationStatus = "active" | "paused";
 
@@ -94,12 +94,18 @@ function normalizeAutomationPayload(payload: unknown): ControllerAutomation | nu
       ? (record.metadata as Record<string, unknown>)
       : {};
 
-  const scheduleKind =
-    record.scheduleKind === "weekly"
-      ? "weekly"
-      : record.scheduleKind === "once"
-        ? ("once" as const)
-        : ("hourly" as const);
+  const scheduleKind = record.scheduleKind === "weekly" || record.scheduleKind === "once" ||
+    record.scheduleKind === "event" ? record.scheduleKind : "hourly";
+  // This version understands event drafts only. Never describe a live or
+  // scheduled automation as a private draft if the server contract changes.
+  if (scheduleKind === "event" && (
+    record.status !== "paused" || record.mode !== "prompt" || record.resultVisibility !== "private" ||
+    record.supportIntake != null || record.nextRunAt != null || record.conversationId != null ||
+    record.runAt != null || record.intervalHours != null || record.byHour != null || record.byMinute != null ||
+    !Array.isArray(record.byDay) || record.byDay.length !== 0
+  )) {
+    throw new Error("Couldn’t verify this report draft. Refresh Automations before continuing.");
+  }
   const runAt =
     typeof record.runAt === "string" && record.runAt.trim().length > 0 ? record.runAt : null;
   const intervalHours =
@@ -227,7 +233,15 @@ export async function createProjectAutomationInController(
     return null;
   }
 
-  const body: Record<string, unknown> = {
+  // An incoming event draft has no timer, thread or runtime settings.
+  const body: Record<string, unknown> = params.scheduleKind === "event" ? {
+    name: params.name,
+    promptText: params.promptText,
+    mode: "prompt",
+    scheduleKind: "event",
+    resultVisibility: "private",
+    status: "paused",
+  } : {
     name: params.name,
     promptText: params.promptText,
     scheduleKind: params.scheduleKind,

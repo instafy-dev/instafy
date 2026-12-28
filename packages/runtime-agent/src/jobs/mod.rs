@@ -16511,7 +16511,7 @@ fn build_final_messages_from_actions(
             // The reply carries its own question ([`choice_question::close_reply`]).
             CodexAction::RequestChoice(_) => {}
             CodexAction::RequestAutomationSetup => out.push(JobMessage {
-                content: "Open Automations in this space to review an existing paused private automation. Incoming events need separate setup.".to_string(),
+                content: "Open Automations to review an existing setup or save a private draft under Incoming reports. Event delivery needs separate setup.".to_string(),
                 message_type: Some("action_request".to_string()),
                 metadata: Some(json!({
                     "messageType": "action_request",
@@ -46859,7 +46859,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             messages[0].content,
-            "Open Automations in this space to review an existing paused private automation. Incoming events need separate setup."
+            "Open Automations to review an existing setup or save a private draft under Incoming reports. Event delivery needs separate setup."
         );
         let outcome = CodexOutcome {
             summary,
@@ -51579,6 +51579,7 @@ pub(crate) mod tests {
             .expect("prompt");
         assert!(prompt.contains("## Context: instafy-automations ("));
         assert!(prompt.contains("The owner must enroll the source"));
+        assert!(prompt.contains("A draft cannot run or receive events"));
         assert!(prompt.contains("Never install, import, poll or ask for a token"));
         assert!(prompt.contains("{ type: 'request_automation_setup' } once with no arguments"));
     }
