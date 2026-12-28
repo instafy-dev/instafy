@@ -736,6 +736,18 @@ async fn responses(
                 .to_string(),
             );
         }
+        "personal_browser_denial" if ordinal == 1 => {
+            return sse(
+                if offers_namespaced_tool(&body, PERSONAL_BROWSER_NAMESPACE, "snapshot") {
+                    json!({"type":"function_call", "call_id":"read-page",
+                    "namespace":PERSONAL_BROWSER_NAMESPACE, "name":"snapshot", "arguments":"{}"})
+                } else {
+                    json!({"type":"custom_tool_call", "call_id":"read-page", "name":"exec",
+                    "input":"text(await tools.mcp__instafy_personal_browser__snapshot({}))"})
+                },
+            );
+        }
+        "personal_browser_denial" => return answer(FINAL_TEXT),
         // The opt-in Electron fixture drives only its marker in a disposable TextEdit window.
         // Never print the window title, controls, text or capability to the model or the log.
         "personal_browser_mac_window" if ordinal == 1 => {
@@ -1151,6 +1163,11 @@ async fn personal_browser_mcp(
             }
             json!({ "tools": tools })
         }
+        Some("tools/call") if state.scenario == "personal_browser_denial" => json!({
+            "content": [{"type":"text", "text":"The user denied access."}],
+            "structuredContent": {"error": {"reason":"The user denied access.", "code":"origin_not_approved"}},
+            "isError": true
+        }),
         _ => {
             return Json(json!({ "jsonrpc": "2.0", "id": id,
                 "error": { "code": -32601, "message": "Method not found" } }))
@@ -1529,6 +1546,7 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
     let personal_browser_scenario = matches!(
         scenario,
         "personal_browser_tools"
+            | "personal_browser_denial"
             | "personal_browser_behind_proxy"
             | "personal_browser_proxied"
             | "personal_browser_native_search"
@@ -2185,6 +2203,11 @@ async fn mac_window_smoke() -> Result<()> {
 }
 
 scenario_test!(
+    personal_browser_denial_reaches_the_runtime_on_a_failed_first_call,
+    "personal_browser_denial",
+    2
+);
+scenario_test!(
     bounded_browser_turn_offers_only_its_browser_tools,
     "personal_browser_tools",
     1
@@ -2817,6 +2840,7 @@ async fn isolated_retry_child() -> Result<()> {
             | "personal_browser_tools"
             | "personal_browser_behind_proxy"
             | "personal_browser_mac_window"
+            | "personal_browser_denial"
             | "web_search_requested"
             | "native_search_authorized"
             | "native_search_custom_provider"
@@ -2830,6 +2854,10 @@ async fn isolated_retry_child() -> Result<()> {
     ) {
         let output = result?;
         assert_eq!(output.final_json["summary"], FINAL_TEXT);
+        assert_eq!(
+            output.personal_browser_denied,
+            scenario == "personal_browser_denial"
+        );
         // What the message's two searches cost, as the bridge reported it, for the third that
         // did not run nothing: the allowance holds it for the job's completion, which reports
         // it to the controller (`ai/web-search-usage`). The turn's own events carry none of it.

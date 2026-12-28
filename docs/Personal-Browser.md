@@ -349,6 +349,9 @@ does:
 
 Denials are final for that step: `activation_denied`, `typing_denied`,
 `form_submission_denied`, `navigation_denied` and `origin_not_approved`.
+If the first browser action is denied, the runtime keeps the agent's answer
+and skips automatic retries. This also applies if a later step is denied.
+A new user request can ask for approval again.
 
 **Form steps are judged by what the browser submits.** The page bridge runs the
 shared form rules (`@instafy/browser-action-policy/formSubmission`, the same
