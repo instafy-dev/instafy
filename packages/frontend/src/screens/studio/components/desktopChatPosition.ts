@@ -1,3 +1,4 @@
+import { Capacitor } from "@capacitor/core";
 import { isUuid } from "../../../conversations/conversationMessageUtils";
 import { isDesktopShell } from "../../../lib/desktopShell";
 import { conversationLayoutKey, loadPersistedWorkspaceTabs } from "../../../workspace/workspaceTabPersistence";
@@ -29,7 +30,7 @@ function savedPositions(): Array<Position & { key: string; timestamp: number }> 
 // The in-memory Back/Forward snapshots remain authoritative in a running
 // window. Persist only source message IDs and geometry for the visible row.
 export function desktopChatPosition(userId: string, projectId: string, localId: string, controllerId: string) {
-  if (!isDesktopShell()) return null;
+  if (!isDesktopShell() && !Capacitor.isNativePlatform()) return null;
   // Direct links can open under the controller ID before the tab list
   // resolves the same chat to its local ID on the next launch.
   const key = conversationLayoutKey(JSON.stringify([userId, projectId, controllerId]));
