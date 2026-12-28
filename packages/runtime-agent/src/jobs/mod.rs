@@ -606,6 +606,16 @@ fn stream_turn_event(
     if !ctx.active {
         return;
     }
+    // Keep text deltas for the draft and the failed-turn log. They add no progress
+    // step, so rescanning the entire run for each token only delays the next one.
+    if event["type"] == "item.updated"
+        && matches!(
+            event["item"]["type"].as_str(),
+            Some("agent_message" | "reasoning")
+        )
+    {
+        return;
+    }
     let messages = with_runtime_metadata_vec(steps_of(&ctx.events), runtime_id);
     for message in messages.iter().skip(ctx.streamed_count) {
         if ctx.sender.send(message.clone()).is_err() {
@@ -50430,6 +50440,38 @@ pub(crate) mod tests {
             metadata.get("status").and_then(JsonValue::as_str),
             Some("in_progress")
         );
+    }
+
+    #[test]
+    fn text_deltas_update_the_draft_and_run_log_without_rebuilding_steps() {
+        let (progress, mut messages) = test_progress();
+        let mut steps = StepStream::of(&progress);
+        let (sender, latest) = tokio::sync::watch::channel(ReplyDraft::default());
+        let mut draft = reply_draft::ReplyDraftStream::start(sender, true, false);
+        let events = [
+            json!({"type":"item.updated", "item":{"type":"reasoning","text":"Thinking"}}),
+            json!({"type":"item.updated", "item":{"type":"todo_list","items":[]}}),
+            json!({"type":"item.updated", "item":{"type":"agent_message","phase":"final_answer","id":"a","text":"Hello"}}),
+            json!({"type":"item.completed", "item":{"type":"agent_message","id":"a","text":"Hello"}}),
+        ];
+        for event in &events {
+            stream_turn_event(
+                event,
+                Some(&mut draft),
+                Some(&mut steps),
+                &|history| {
+                    assert!(
+                        event["type"] == "item.completed" || event["item"]["type"] == "todo_list"
+                    );
+                    extract_codex_messages(history)
+                },
+                &Uuid::nil(),
+                Uuid::nil(),
+            );
+        }
+        assert_eq!(latest.borrow().text, "Hello");
+        assert_eq!(steps.events, events);
+        assert_eq!(drain_types(&mut messages), ["todo_list", "status"]);
     }
 
     /// Codex streams a reasoning summary as deltas (`ReasoningContentDelta`) and then sends it
