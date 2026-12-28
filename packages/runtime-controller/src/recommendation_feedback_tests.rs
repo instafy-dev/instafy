@@ -727,11 +727,15 @@ async fn connected_review_requires_opt_in_and_revocation_cancels_the_reminder() 
         f.request(&job, "POST", &path, body.clone()).await?.0,
         StatusCode::NOT_FOUND
     );
-    assert_eq!(
-        f.request(&job, "GET", &format!("{connections}/briefing"), Value::Null)
-            .await?,
-        (StatusCode::OK, json!({"spaces":[]}))
-    );
+    let (status, before_consent) = f
+        .request(&job, "GET", &format!("{connections}/briefing"), Value::Null)
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(before_consent["spaces"], json!([]));
+    let local = before_consent["localChats"].as_array().unwrap();
+    assert_eq!(local.len(), 1);
+    assert_eq!(local[0]["conversationId"], f.public.to_string());
+    assert!(!before_consent.to_string().contains(&f.other.to_string()));
     let revoke = |item: &Value| format!("{connections}/{}", item["id"].as_str().unwrap());
     assert!(f
         .request(owner, "DELETE", &revoke(&first), Value::Null)

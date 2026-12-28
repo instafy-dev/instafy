@@ -291,6 +291,8 @@ async fn briefing_is_bounded_to_visible_shared_roots_and_displayed_text() -> any
         let item = &chats[0];
         assert_eq!(item["conversationId"],chat.to_string());
         assert_eq!(item["lastRunStatus"],"failed");
+        assert_eq!(item["messages"][0]["speaker"], "unknown");
+        assert!(item["messages"][1].get("speaker").is_none());
         let texts = item["messages"].as_array().unwrap().iter().map(|m|m["content"].as_str().unwrap()).collect::<Vec<_>>();
         assert_eq!(texts,["/goal launch", &"ø".repeat(500),"Waiting"]);
         let link = |id| format!("/{}/chats/{id}",f.target);
@@ -304,6 +306,111 @@ async fn briefing_is_bounded_to_visible_shared_roots_and_displayed_text() -> any
         assert_eq!(f.spaces(&f.token).await?[0]["chats"].as_array().unwrap().len(),4);
         Ok(())
     }).await
+}
+
+#[tokio::test]
+async fn local_and_connected_speakers_follow_the_reader_and_exclude_delegated_turns(
+) -> anyhow::Result<()> {
+    with_space("connection-speakers", false, |h| async move {
+        let f = Fixture::new(h).await?;
+        let h = &f.h;
+        let s = &h.space;
+        let member = h.token(s.member);
+        let path = format!("/conversations/{}/messages", s.log);
+
+        // A delegated send acts as the owner, even when device grants (and
+        // therefore the optional person/device trigger) are disabled.
+        h.send(s.owner, s.log, person()).await?;
+        let lease = h.lease(s.runtime).await?;
+        let token = lease["controller_token"].as_str().expect("leased turn");
+        h.send_as(
+            token,
+            s.log,
+            json!({
+                "input": {"kind":"person"},
+                "_controllerGoal": {"userTurn":true,"ownerUserId":s.owner}
+            }),
+        )
+        .await?;
+        let (status, record) = h
+            .call(
+                "POST",
+                format!("{path}/record"),
+                Some(&member),
+                Some(json!({
+                    "content":"A reply",
+                    "metadata":{"speaker":"self"}
+                })),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{record}");
+        assert!(record.get("speaker").is_none());
+
+        // The local page is newest first. Include the cursor branch.
+        for (reader, first, last) in [
+            (f.token.as_str(), "other", "self"),
+            (token, "other", "self"),
+            (member.as_str(), "self", "other"),
+        ] {
+            let (status, page) = h
+                .call("GET", format!("{path}?limit=2"), Some(reader), None)
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{page}");
+            assert_eq!(page["messages"][0]["speaker"], first);
+            let cursor = page["nextCursor"].as_str().expect("more messages");
+            let (status, rest) = h
+                .call("GET", format!("{path}?cursor={cursor}"), Some(reader), None)
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{rest}");
+            // Dispatch can interleave runtime selection events.
+            let mut authors = Vec::new();
+            for message in [&page, &rest]
+                .iter()
+                .flat_map(|p| p["messages"].as_array().unwrap())
+            {
+                if message["role"] == "user" {
+                    authors.push(message["speaker"].as_str().expect("user speaker"));
+                } else {
+                    assert!(message.get("speaker").is_none());
+                }
+            }
+            assert_eq!(authors, [first, "unknown", last]);
+        }
+
+        // Connect back to the same shared history. The briefing is oldest
+        // first and carries no author identifiers or prompt metadata.
+        let connections = format!("/projects/{}/connections", f.target);
+        let (status, grant) = h
+            .call(
+                "POST",
+                &connections,
+                Some(&f.token),
+                Some(json!({
+                    "targetProjectId":s.project_id
+                })),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{grant}");
+        let (status, briefing) = h
+            .call(
+                "GET",
+                format!("{connections}/briefing"),
+                Some(&f.token),
+                None,
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{briefing}");
+        let messages = &briefing["spaces"][0]["chats"][0]["messages"];
+        assert_eq!(messages[0]["speaker"], "self");
+        assert_eq!(messages[1]["speaker"], "unknown");
+        assert_eq!(messages[2]["speaker"], "other");
+        for message in messages.as_array().unwrap() {
+            assert!(message.get("createdBy").is_none());
+            assert!(message.get("metadata").is_none());
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
@@ -432,12 +539,26 @@ async fn leased_managed_review_reads_only_grants_with_explicit_review_consent() 
             StatusCode::OK,
         )
         .await?;
+        let remote = Uuid::new_v4();
+        sql(
+            &h.pool,
+            "insert into conversations(id,project_id,created_by,visibility) values($1,$2,$3,'public')",
+            &[&remote,&second,&s.owner],
+        ).await?;
         let leased = f.lease_review().await?;
         let token = leased["controller_token"].as_str().expect("review token");
-        assert_eq!(
-            f.spaces(token).await?,
-            json!([{"projectId":second,"name":"Reviewable","chats":[]}])
-        );
+        let body = f.call(token, "GET", "/briefing", None, StatusCode::OK).await?;
+        let spaces = body["spaces"].as_array().unwrap();
+        assert_eq!(spaces.len(), 1);
+        assert_eq!(spaces[0]["projectId"], second.to_string());
+        assert_eq!(spaces[0]["name"], "Reviewable");
+        assert_eq!(spaces[0]["chats"].as_array().unwrap().len(), 1);
+        assert_eq!(spaces[0]["chats"][0]["conversationId"], remote.to_string());
+        let local = body["localChats"].as_array().unwrap();
+        assert_eq!(local.len(),2);
+        for id in [s.log,s.other_chat] {
+            assert!(local.iter().any(|chat| chat["conversationId"] == id.to_string()));
+        }
         sql(
             &h.pool,
             "update agent_jobs set payload=payload #- '{metadata,spaceReview}' where project_id=$1",
@@ -587,6 +708,66 @@ async fn enabling_another_connection_after_delivery_does_not_repeat_the_run() ->
         )
         .await?;
         assert_eq!(count, 1);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn only_a_managed_review_gets_local_shared_roots_even_without_grants() -> anyhow::Result<()> {
+    with_space("review-local-evidence", false, |h| async move {
+        let f = Fixture::new(h).await?;
+        let s = &f.h.space;
+        sql(
+            &f.h.pool,
+            "update conversations set visibility='private' where id=$1",
+            &[&s.other_chat],
+        )
+        .await?;
+        sql(
+            &f.h.pool,
+            "insert into conversation_messages(id,project_id,conversation_id,role,content,created_by)
+             values(gen_random_uuid(),$1,$2,'user','First',$4),
+                   (gen_random_uuid(),$1,$3,'user','Private',$4)",
+            &[&s.project_id, &s.log, &s.other_chat, &s.member],
+        )
+        .await?;
+
+        let direct = f.call(&f.token, "GET", "/briefing", None, StatusCode::OK).await?;
+        assert_eq!(direct, json!({"spaces":[]}));
+        let lease = f.lease_review().await?;
+        let token = lease["controller_token"].as_str().expect("review token");
+        let body = f.call(token, "GET", "/briefing", None, StatusCode::OK).await?;
+        assert_eq!(body["spaces"], json!([]));
+        assert_eq!(body["localChats"].as_array().unwrap().len(), 1);
+        let chat = &body["localChats"][0];
+        assert_eq!(chat["conversationId"], s.log.to_string());
+        assert_eq!(chat["messages"][0]["content"], "First");
+        assert_eq!(chat["messages"][0]["speaker"], "other");
+        assert!(chat["messages"][0].get("createdBy").is_none());
+        let job = Uuid::parse_str(lease["id"].as_str().unwrap())?;
+        let receipt: Value = sql_one(
+            &f.h.pool,
+            "select jsonb_build_object('ids',b.connection_ids,'prompt',j.payload->>'prompt_text')
+             from agent_jobs j join space_review_briefings b on b.job_id=j.id
+             and b.lease_attempt=j.lease_attempts where j.id=$1",
+            &[&job],
+        )
+        .await?;
+        assert_eq!(receipt["ids"], json!([]));
+        let prompt = receipt["prompt"].as_str().unwrap();
+        assert!(prompt.contains("localChats"));
+        assert!(prompt.contains("instafy connections briefing --json"));
+        assert!(prompt.contains("instafy conversation list"));
+        assert!(prompt.contains("instafy recommendations list"));
+        sql(
+            &f.h.pool,
+            "update conversations set visibility='private' where id=$1",
+            &[&s.log],
+        )
+        .await?;
+        let empty = f.call(token, "GET", "/briefing", None, StatusCode::OK).await?;
+        assert_eq!(empty, json!({"spaces":[], "localChats":[]}));
         Ok(())
     })
     .await

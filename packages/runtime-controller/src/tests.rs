@@ -25607,6 +25607,7 @@ async fn conversation_message_routes_preserve_inline_reference_content() -> anyh
     let list_body = to_bytes(list_response.into_body(), usize::MAX).await?;
     let list_json: serde_json::Value = serde_json::from_slice(&list_body)?;
     assert_eq!(list_json["messages"][0]["content"], json!(content));
+    assert!(list_json["messages"][0].get("speaker").is_none());
     assert_eq!(
         list_json["messages"][0]["metadata"]["source"],
         json!("agent")
@@ -25643,6 +25644,7 @@ fn conversation_messages_page_serializes_control_character_content_as_valid_json
             prompt_id: None,
             run_id: None,
             role: "assistant".to_string(),
+            speaker: None,
             content: content.to_string(),
             metadata: json!({
                 "source": "agent",

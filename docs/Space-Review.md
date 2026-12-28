@@ -46,6 +46,21 @@ The same review compares local evidence and recent shared excerpts, skips
 resolved issues and can still deliver at most one finding per run. It uses
 the existing recommendation history, dismissal and reminder controls.
 
+A managed review asks for one [briefing](CLI.md#connected-space-briefings) even in an
+ordinary space. When the reviewer owns the space, the response includes `localChats`
+alongside the eligible connected spaces. Each sample covers at most four recent shared
+top-level chats and three short messages per chat. It excludes threads, archived chats,
+private chats and internal review records. An empty sample does not rule out other work.
+If the local field is absent, has no recent text or the briefing is unavailable, the agent
+can use the scoped conversation list and transcripts in the current space. This includes
+reviews scheduled by write members without access to the owner's connections.
+
+Reviews consider what changed, who can act and what waiting would cost. A speaker label
+is relative to the person receiving the review. It does not establish who owns an action.
+A useful opener names a concrete next step within the original request's limits.
+The controller adds the source links. Local briefing references use `conversationId`
+alone. Connected references include the target `projectId` too.
+
 When at least one connection is enabled for review, the agent must read
 `instafy connections briefing --json` before submitting a finding or finishing
 quietly. This applies even when the local space has no chats. An enabled
