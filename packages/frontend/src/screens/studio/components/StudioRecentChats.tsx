@@ -147,7 +147,8 @@ export function StudioRecentChats({ userId, feed, mobile, activeProjectId, visib
         const account = !chat || here ? null : chat.account.email || "Other account";
         const title = tab?.title || chat?.title || "New chat";
         const space = tab?.spaceName || chat?.projectName;
-        const unread = Boolean(chat?.unread || tab?.badge);
+        // The feed can lag the open chat by a read batch. Keep picker badges intact.
+        const unread = Boolean(tab?.badge || (chat?.unread && (mobile || !selected)));
         const running = tab?.running && !tab.attention;
         const detail = [title, space, account, unread && "Unread", tab?.attention && "Approval needed",
           tab?.dirty && "Unsent draft", running && "Reply in progress"].filter(Boolean).join(", ");
