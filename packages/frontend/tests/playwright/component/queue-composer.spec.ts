@@ -98,6 +98,10 @@ test("turning an iPhone upright ignores stale side insets even with the keyboard
   const { errors } = await openFixture(page, { width: 402, reopen: "studio", draft: "Do we need an umbrella?" });
   await openSavedChat(page).click();
   await editor(page).focus();
+  // Classic scrollbars take their gutter from the composer too.
+  const row = page.getByTestId("chat-composer-text-row");
+  const rowSize = () => row.evaluate(node => [node.clientWidth, node.clientHeight]);
+  const portrait = await rowSize();
   await page.setViewportSize({ width: 874, height: 194 });
   await page.evaluate(() => {
     const shell = document.getElementById("root")!;
@@ -108,11 +112,12 @@ test("turning an iPhone upright ignores stale side insets even with the keyboard
       shell.style.setProperty(`padding-${side}`, `var(--instafy-safe-area-inset-${side})`);
     }
   });
-  const row = page.getByTestId("chat-composer-text-row");
-  await expect(row).toHaveCSS("width", "612px");
+  const shell = page.locator("#root");
+  await expect(shell).toHaveCSS("padding-left", "62px");
+  await expect(shell).toHaveCSS("padding-right", "62px");
   // The keyboard may leave the new viewport wider than it is tall.
   await page.setViewportSize({ width: 402, height: 194 });
-  expect(await row.evaluate(node => [node.clientWidth, node.clientHeight])).toEqual([356, 44]);
+  expect(await rowSize()).toEqual(portrait);
   await expect(editor(page)).toBeFocused();
   expect(errors).toEqual([]);
 });
