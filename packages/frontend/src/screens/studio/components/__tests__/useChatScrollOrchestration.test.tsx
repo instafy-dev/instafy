@@ -310,14 +310,14 @@ describe("useChatScrollController", () => {
   });
 
   it.each([
-    ["plain", true], ["grouped", true], ["terminal first", true], ["late", false], ["short list", true], ["small", false], ["other tab", false],
-    ["before paint", true], ["after paint", false], ["read above", false], ["reduced motion", false], ["rewritten", false], ["failed", false],
+    ["plain", true], ["grouped", true], ["terminal first", true], ["late", false], ["short list", true], ["last step", true], ["small", false], ["other tab", false],
+    ["read above", false], ["reduced motion", false], ["rewritten", false], ["failed", false],
   ] as const)("reveals new height only when following a large matching draft (%s)", async (kind, reveal) => {
     const animate = vi.fn();
     const prefix = "Start of the answer. ";
     const saved = {
       ...createMessage("saved"),
-      content: (kind === "rewritten" ? "" : prefix) + "Next sentence. ".repeat(kind === "short list" ? 67 : 100),
+      content: (kind === "rewritten" ? "" : prefix) + "Next sentence. ".repeat(kind === "short list" || kind === "last step" ? 30 : 100),
       metadata: { jobId: "job", outcome: kind === "failed" ? "failed" : "succeeded" },
     };
     const draft = { ...saved, id: "reply-draft:job", content: prefix };
@@ -327,7 +327,8 @@ describe("useChatScrollController", () => {
         done || gap ? [] : [update ? { ...draft, content: prefix + "Next sentence." } : draft], done ? [saved] : [], ref, { current: kind !== "read above" });
       return <div ref={node => {
         ref.current = node;
-        if (node) Object.defineProperty(node, "scrollHeight", { configurable: true, value: done ? (kind === "small" ? 850 : 2000) : update ? 1780 : 800 });
+        const completed = kind === "small" ? 850 : kind === "last step" ? 1060 : 2000;
+        if (node) Object.defineProperty(node, "scrollHeight", { configurable: true, value: done ? completed : update ? 882 : 800 });
       }}>
         <div data-chat-message-ids={kind === "grouped" ? `another ${saved.id}` : undefined}>
           <div className="chat-thread-reply" data-chat-message-id={kind === "grouped" ? undefined : saved.id}
@@ -341,11 +342,12 @@ describe("useChatScrollController", () => {
       await act(async () => root.render(<Burst done={false} />));
       const node = container.firstElementChild as HTMLDivElement;
       const body = node.querySelector(".chat-thread-reply")!;
-      Object.defineProperty(node, "clientHeight", { value: 600 });
-      Object.defineProperty(body, "offsetHeight", { value: 1300 });
-      if (kind === "before paint" || kind === "after paint") {
-        // Only 220 px remain after the update, below half a screen if it actually painted.
-        if (kind === "before paint") vi.mocked(window.requestAnimationFrame).mockImplementation(() => 1);
+      const lastStep = kind === "last step";
+      Object.defineProperty(node, "clientHeight", { value: lastStep ? 420 : 600 });
+      Object.defineProperty(body, "offsetHeight", { value: lastStep ? 394 : 1300 });
+      if (lastStep) {
+        // WebKit can show another 82 px before the next animation frame. Never rewind it.
+        vi.mocked(window.requestAnimationFrame).mockImplementation(() => 1);
         await act(async () => root.render(<Burst done={false} update />));
         await act(async () => root.render(<Burst done={false} gap />));
       }
@@ -358,7 +360,7 @@ describe("useChatScrollController", () => {
       expect(body.textContent).toBe(saved.content);
       expect(animate).toHaveBeenCalledTimes(reveal ? 1 : 0);
       if (reveal) {
-        expect(animate.mock.calls[0][0].map((frame: Keyframe) => frame.maxHeight)).toEqual(["100px", "1300px"]);
+        expect(animate.mock.calls[0][0].map((frame: Keyframe) => frame.maxHeight)).toEqual(lastStep ? ["216px", "394px"] : ["100px", "1300px"]);
         expect(animate.mock.calls[0][1].duration).toBeLessThanOrEqual(350);
       }
     } finally {

@@ -16,18 +16,9 @@ export function useReplyBurst(
   useLayoutEffect(() => {
     const node = scroll.current;
     const last = prior.current;
-    if (!node || !scope || !following.current) {
-      prior.current = null;
-      return;
-    }
-    // A draft update and completion can commit before the next paint.
-    // Count the update as seen only if it gets a frame of its own.
-    if (drafts.length && last?.scope === scope && drafts.length === last.drafts.length &&
-        drafts.every((draft, i) => draft.id === last.drafts[i].id && draft.content.startsWith(last.drafts[i].content))) {
-      const frame = requestAnimationFrame(() => { prior.current = { scope, drafts, height: node.scrollHeight }; });
-      return () => cancelAnimationFrame(frame);
-    }
-    prior.current = drafts.length ? { scope, drafts, height: node.scrollHeight } : null;
+    prior.current = null;
+    if (!node || !scope || !following.current || (!last && !drafts.length)) return;
+    if (drafts.length) prior.current = { scope, drafts, height: node.scrollHeight };
     if (last?.scope !== scope || last.drafts === drafts || (last.expires && Date.now() >= last.expires)) return;
     let matched = false;
     for (const draft of last.drafts) {
@@ -42,7 +33,7 @@ export function useReplyBurst(
       if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
       // Even a short list can fill several screens above a phone keyboard.
       const growth = node.scrollHeight - last.height;
-      if (growth < node.clientHeight / 2) continue;
+      if (growth < node.clientHeight / 3) continue;
       const id = CSS.escape(saved.id);
       const reply = node.querySelector<HTMLElement>(
         `[data-chat-message-id="${id}"], [data-chat-message-ids~="${id}"] .chat-thread-reply`,
