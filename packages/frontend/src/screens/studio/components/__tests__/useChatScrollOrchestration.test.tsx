@@ -311,7 +311,7 @@ describe("useChatScrollController", () => {
 
   it.each([
     ["plain", true], ["grouped", true], ["terminal first", true], ["late", false], ["short list", true], ["small", false], ["other tab", false],
-    ["read above", false], ["reduced motion", false], ["rewritten", false], ["failed", false],
+    ["before paint", true], ["after paint", false], ["read above", false], ["reduced motion", false], ["rewritten", false], ["failed", false],
   ] as const)("reveals new height only when following a large matching draft (%s)", async (kind, reveal) => {
     const animate = vi.fn();
     const prefix = "Start of the answer. ";
@@ -321,13 +321,13 @@ describe("useChatScrollController", () => {
       metadata: { jobId: "job", outcome: kind === "failed" ? "failed" : "succeeded" },
     };
     const draft = { ...saved, id: "reply-draft:job", content: prefix };
-    function Burst({ done, gap = false }: { done: boolean; gap?: boolean }) {
+    function Burst({ done, gap = false, update = false }: { done: boolean; gap?: boolean; update?: boolean }) {
       const ref = useRef<HTMLDivElement>(null);
       useReplyBurst(done && kind === "other tab" ? "other" : "here",
-        done || gap ? [] : [draft], done ? [saved] : [], ref, { current: kind !== "read above" });
+        done || gap ? [] : [update ? { ...draft, content: prefix + "Next sentence." } : draft], done ? [saved] : [], ref, { current: kind !== "read above" });
       return <div ref={node => {
         ref.current = node;
-        if (node) Object.defineProperty(node, "scrollHeight", { configurable: true, value: done ? (kind === "small" ? 850 : 2000) : 800 });
+        if (node) Object.defineProperty(node, "scrollHeight", { configurable: true, value: done ? (kind === "small" ? 850 : 2000) : update ? 1780 : 800 });
       }}>
         <div data-chat-message-ids={kind === "grouped" ? `another ${saved.id}` : undefined}>
           <div className="chat-thread-reply" data-chat-message-id={kind === "grouped" ? undefined : saved.id}
@@ -343,6 +343,12 @@ describe("useChatScrollController", () => {
       const body = node.querySelector(".chat-thread-reply")!;
       Object.defineProperty(node, "clientHeight", { value: 600 });
       Object.defineProperty(body, "offsetHeight", { value: 1300 });
+      if (kind === "before paint" || kind === "after paint") {
+        // Only 220 px remain after the update, below half a screen if it actually painted.
+        if (kind === "before paint") vi.mocked(window.requestAnimationFrame).mockImplementation(() => 1);
+        await act(async () => root.render(<Burst done={false} update />));
+        await act(async () => root.render(<Burst done={false} gap />));
+      }
       if (kind === "terminal first" || kind === "late") {
         vi.spyOn(Date, "now").mockReturnValue(1000);
         await act(async () => root.render(<Burst done={false} gap />));

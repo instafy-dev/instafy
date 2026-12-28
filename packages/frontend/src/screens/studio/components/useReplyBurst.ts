@@ -16,9 +16,18 @@ export function useReplyBurst(
   useLayoutEffect(() => {
     const node = scroll.current;
     const last = prior.current;
-    prior.current = null;
-    if (!node || !scope || !following.current || (!last && !drafts.length)) return;
-    if (drafts.length) prior.current = { scope, drafts, height: node.scrollHeight };
+    if (!node || !scope || !following.current) {
+      prior.current = null;
+      return;
+    }
+    // A draft update and completion can commit before the next paint.
+    // Count the update as seen only if it gets a frame of its own.
+    if (drafts.length && last?.scope === scope && drafts.length === last.drafts.length &&
+        drafts.every((draft, i) => draft.id === last.drafts[i].id && draft.content.startsWith(last.drafts[i].content))) {
+      const frame = requestAnimationFrame(() => { prior.current = { scope, drafts, height: node.scrollHeight }; });
+      return () => cancelAnimationFrame(frame);
+    }
+    prior.current = drafts.length ? { scope, drafts, height: node.scrollHeight } : null;
     if (last?.scope !== scope || last.drafts === drafts || (last.expires && Date.now() >= last.expires)) return;
     let matched = false;
     for (const draft of last.drafts) {
