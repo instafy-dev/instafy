@@ -51672,9 +51672,9 @@ pub(crate) mod tests {
         assert!(prompt.contains(
             "## Context: instafy-integration-onboarding (.agents/skills/instafy-integration-onboarding/SKILL.md)"
         ));
-        assert!(
-            prompt.contains("emit one `request_browser` action after any `request_secret` cards")
-        );
+        assert!(prompt.contains(
+            "emit one `request_browser` action after the `request_secret` or `request_integration` cards"
+        ));
         assert!(
             prompt.contains("Tell the user to open that same page in a tab of their own browser")
         );
