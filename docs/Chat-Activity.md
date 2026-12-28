@@ -264,7 +264,13 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
   again.") and adds "Manage AI" when AI settings can fix it. A sign-in to make again is named for
   the turn's own person once they have more than one sign-in ("Work needs you to sign in again.",
   from the failure's `aiSignIn` stamp, while Your AI still lists that connection), so they renew
-  that one and not another. Nobody else reads the name. A Persistent turn that reached
+  that one and not another. Nobody else reads the name. For a saved ChatGPT connection,
+  **Check sign-in** tests the login used for this turn, including a backup. If it already
+  works, the sender can retry. If the check confirms the sign-in failed, **Sign in again**
+  opens in the chat. Signing in to the same account keeps its agents and settings.
+  An inconclusive check offers **Manage AI**. A removed or replaced sign-in no longer asks
+  the sender to sign in again. Checking or signing in never resends the message.
+  A Persistent turn that reached
   its cap names the 50 model requests and suggests a fresh message. An
   unclassified failure has a short fallback when the raw error is unsuitable for the chat. The
   raw text behind Details keeps them all (`runFailurePresentation.ts`), except the proxy's own

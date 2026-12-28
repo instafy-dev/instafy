@@ -3,9 +3,8 @@
 //! When the upstream refuses an access token with a 401 that names it expired, invalidated or
 //! revoked, the proxy renews it once: its own static ChatGPT login through the sign-in service,
 //! or a credential the controller leases (a person's own connection, or the managed credential,
-//! of any kind) through the controller. A renewal that fails is answered with the fixed 424
-//! `upstream_credential_refresh_failed`, which says nothing of why. So every renewal names its
-//! failure's kind here, apart from the error's text, and the proxy logs it at most once a minute
+//! of any kind) through the controller. The client gets a fixed message. Each renewal names
+//! its failure's kind here, apart from the error's text, and the proxy logs it at most once a minute
 //! per login ([`RenewalFailureLog`]). A line keeps only fixed words, the error codes Codex itself
 //! classifies, HTTP statuses and the login file's last renewal time: never a token, an account,
 //! a header, or anything else from the login, the lease or an answer, which may echo credential
@@ -46,6 +45,10 @@ pub(crate) struct Renewal {
 }
 
 impl Renewal {
+    pub(crate) fn is_leased(&self) -> bool {
+        matches!(self.login, RenewedLogin::Leased(_))
+    }
+
     /// A renewal of the proxy's own static login, after a 401 that refused its token as `after`.
     pub(crate) fn of_static_login(after: &'static str) -> Self {
         Self {

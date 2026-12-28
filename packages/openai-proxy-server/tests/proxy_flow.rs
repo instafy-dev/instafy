@@ -443,7 +443,7 @@ async fn controller_lease_stub(
     }
     (
         StatusCode::NOT_FOUND,
-        AxumJson(json!({ "message": "credential not found: it was revoked or removed" })),
+        AxumJson(json!({ "message": "credential not found: private echo" })),
     )
 }
 
@@ -1235,6 +1235,7 @@ async fn managed_lane_keeps_the_byoc_rejection_when_the_controller_has_no_manage
         body.contains("credential not found"),
         "unexpected body: {body}"
     );
+    assert!(!body.contains("private echo"));
 
     let leases = controller.leases.lock().expect("lease log").clone();
     let ids = leases.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>();

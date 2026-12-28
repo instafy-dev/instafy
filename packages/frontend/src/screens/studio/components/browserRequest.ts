@@ -27,6 +27,8 @@ export type BrowserRequest = {
    * by itself.
    */
   waitsForThePerson?: true;
+  /** A walkthrough offered beside the same job's credential form. */
+  credentialSetup?: true;
 };
 
 /**
@@ -111,7 +113,8 @@ export function browserRequestFromMessage(message: ChatMessage): BrowserRequest 
     location: value.location,
     ...(value.continueBuilding === true ? { continueBuilding: true } : {}),
     ...(value.routed === true ? { routed: true as const } : {}),
-    ...(value.waitsForThePerson === true ? { waitsForThePerson: true as const } : {}),
+    ...(value.credentialSetup === true ? { credentialSetup: true as const } : {}),
+    ...(value.credentialSetup === true || value.waitsForThePerson === true ? { waitsForThePerson: true as const } : {}),
   };
 }
 

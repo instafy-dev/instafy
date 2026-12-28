@@ -108,6 +108,53 @@ async fn a_renewed_login_is_kept_though_its_request_is_cut() -> anyhow::Result<(
     Ok(())
 }
 
+fn renewal_state() -> anyhow::Result<AppState> {
+    // The request to ChatGPT never touches the database; an unconnected pool
+    // suffices.
+    let manager = bb8_postgres::PostgresConnectionManager::new_from_stringlike(
+        "postgres://postgres:postgres@127.0.0.1:1/postgres",
+        crate::config::database_tls(),
+    )?;
+    let pool = bb8::Pool::builder().max_size(1).build_unchecked(manager);
+    Ok(build_test_state(pool, test_config()))
+}
+
+#[tokio::test]
+async fn a_login_refusal_and_an_outage_have_distinct_safe_answers() -> anyhow::Result<()> {
+    let state = renewal_state()?;
+    let login = json!({ "tokens": { "access_token": "old", "refresh_token": "first" } });
+    let reconnect = StatusCode::FAILED_DEPENDENCY;
+    let retry = StatusCode::SERVICE_UNAVAILABLE;
+    for (http, mut answer, expected) in [
+        (400, json!({"error":"invalid_grant"}), reconnect),
+        (401, json!({"code":"refresh_token_expired"}), reconnect),
+        (
+            403,
+            json!({"error":{"code":"refresh_token_reused"}}),
+            reconnect,
+        ),
+        (400, json!({"error":"temporarily_unavailable"}), retry),
+        (401, json!({"error":"server_error"}), retry),
+        (403, json!({"error":"gateway"}), retry),
+        (429, json!({"error":"invalid_grant"}), retry),
+        (502, json!({}), retry),
+        (200, json!({}), retry),
+    ] {
+        answer["error_description"] = json!("private echo");
+        let status = StatusCode::from_u16(http)?;
+        let _chatgpt = renew_at(post(move || async move { (status, Json(answer)) })).await?;
+        for forced in [false, true] {
+            let (status, Json(body)) =
+                maybe_refresh_codex_oauth_access_token(&state, &login, forced)
+                    .await
+                    .expect_err("no new access token");
+            assert_eq!(status, expected, "login HTTP {http}, forced={forced}");
+            assert!(!body.message.contains("private echo"));
+        }
+    }
+    Ok(())
+}
+
 /// ChatGPT starts this answer at once, adds a space every second and never
 /// finishes. The clock is paused: the wait passes instantly.
 #[tokio::test(start_paused = true)]
@@ -126,15 +173,7 @@ async fn a_renewal_whose_answer_never_ends_is_given_up_on() -> anyhow::Result<()
     let arrived = tokio::task::spawn_blocking(move || {
         arrived_rx.recv_timeout(Duration::from_secs(10)).is_ok()
     });
-    // The request to ChatGPT never touches the database; an unconnected pool
-    // suffices.
-    let manager = bb8_postgres::PostgresConnectionManager::new_from_stringlike(
-        "postgres://postgres:postgres@127.0.0.1:1/postgres",
-        crate::config::database_tls(),
-    )?;
-    let pool = bb8::Pool::builder().max_size(1).build_unchecked(manager);
-    let state = build_test_state(pool, test_config());
-
+    let state = renewal_state()?;
     let renewal = timeout(
         Duration::from_secs(120),
         request_codex_oauth_refresh(&state, "first"),
@@ -142,6 +181,6 @@ async fn a_renewal_whose_answer_never_ends_is_given_up_on() -> anyhow::Result<()
     .await
     .expect("the renewal outlived its limit");
     assert!(arrived.await?, "the renewal never reached ChatGPT");
-    assert!(renewal.is_err());
+    assert!(matches!(renewal, Err(CodexRenewalFailure::NoAnswer)));
     Ok(())
 }

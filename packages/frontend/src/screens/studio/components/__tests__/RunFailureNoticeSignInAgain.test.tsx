@@ -98,6 +98,7 @@ describe("a failure on a sign-in to make again", () => {
 
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.clearAllMocks();
     resetViewerConnectionsForTests();
     setViewerConnections("user-1", [connection(WORK, "Work ChatGPT"), connection(PERSONAL, "Personal")]);
     setClaudeCodeLoginsLoaderForTests(async () => ({ success: true, logins: [] }));
@@ -114,11 +115,14 @@ describe("a failure on a sign-in to make again", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  async function render(message: ChatMessage, owner: TurnEngineTurnOwner | null) {
+  const test = vi.fn();
+  const replace = vi.fn();
+  const requestRetry = vi.fn();
+  async function render(message: ChatMessage, owner: TurnEngineTurnOwner | null, scope = "chat") {
     const presentation = resolveRunFailurePresentation({ metadata: message.metadata, content: message.content, assumeFailed: true });
     await act(async () => {
       root.render(
-        <RunFailureRetryProvider value={context(owner)}>
+        <RunFailureRetryProvider value={{ ...context(owner), requestRetry, signInRecovery: { scope, test, replace } }}>
           <RunFailureMessageBody message={message} presentation={presentation!} />
         </RunFailureRetryProvider>,
       );
@@ -135,8 +139,7 @@ describe("a failure on a sign-in to make again", () => {
   ])("tells its owner which of their sign-ins to make again when it %s", async (_case, content) => {
     await render(failure({}, content), VIEWER);
     expect(sentence()).toBe("Work ChatGPT needs you to sign in again.");
-    // The actions and the raw text behind Details stay as they were.
-    expect(query("run-failure-manage-ai")).not.toBeNull();
+    expect(query("run-failure-check-sign-in")).not.toBeNull();
     expect(query("run-failure-retry")).not.toBeNull();
     await act(async () => (query("run-failure-details-toggle") as HTMLButtonElement).click());
     expect(query("run-failure-details")?.textContent).toContain("unexpected status");
@@ -149,6 +152,57 @@ describe("a failure on a sign-in to make again", () => {
     setViewerConnections("user-1", [connection(WORK, "Work ChatGPT")]);
     await render(failure(), VIEWER);
     expect(sentence()).toBe(GENERIC);
+    expect(query("run-failure-check-sign-in")).not.toBeNull();
+  });
+
+  const check = () => act(async () => (query("run-failure-check-sign-in") as HTMLButtonElement).click());
+
+  it("checks the exact failed sign-in, even a backup, before offering its in-chat replacement", async () => {
+    test.mockResolvedValueOnce({ success: true, ok: false, output: "Upstream credentials could not be refreshed." });
+    await render(failure({ aiSignIn: { credentialId: PERSONAL, backup: true } }), VIEWER);
+    expect(test).not.toHaveBeenCalled();
+    await check();
+    expect(test).toHaveBeenCalledExactlyOnceWith(PERSONAL);
+    expect(replace).toHaveBeenCalledExactlyOnceWith({ id: PERSONAL, label: "Personal" }, "codex");
+    expect(requestRetry).not.toHaveBeenCalled();
+  });
+
+  it("does not start a sign-in or resend for an inconclusive or already recovered connection", async () => {
+    test.mockResolvedValueOnce({ success: false, error: "private diagnostic" })
+      .mockResolvedValueOnce({ success: true, ok: true });
+    await render(failure(), VIEWER);
+    await check();
+    expect(container.textContent).not.toContain("private diagnostic");
+    expect(query("run-failure-manage-ai")).not.toBeNull();
+    await check();
+    expect(sentence()).toBe("Your AI connection is working again.");
+    expect(query("run-failure-retry")).not.toBeNull();
+    expect(replace).not.toHaveBeenCalled();
+    expect(requestRetry).not.toHaveBeenCalled();
+  });
+
+  it.each(["chat", "login"])("drops a late refusal after a change of %s", async change => {
+    let finish!: (value: unknown) => void;
+    test.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await render(failure(), VIEWER);
+    await check();
+    expect((query("run-failure-retry") as HTMLButtonElement).disabled).toBe(true);
+    if (change === "chat") {
+      await render(failure(), VIEWER, "another-chat");
+    } else {
+      await act(async () => setViewerConnections("user-1", [connection(PERSONAL, "Work ChatGPT")]));
+    }
+    await act(async () => finish({ success: false, error: REFRESH_424 }));
+    expect(replace).not.toHaveBeenCalled();
+    expect((query("run-failure-retry") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("does not offer a device sign-in for a key or for a user-authored row", async () => {
+    await render({ ...failure(), authorId: "user-1" }, VIEWER);
+    expect(query("run-failure-check-sign-in")).toBeNull();
+    await act(async () => setViewerConnections("user-1", [connection(WORK, "Work", { kind: "openai_api_key" })]));
+    await render(failure(), VIEWER);
+    expect(query("run-failure-check-sign-in")).toBeNull();
     expect(query("run-failure-manage-ai")).not.toBeNull();
   });
 
@@ -163,6 +217,7 @@ describe("a failure on a sign-in to make again", () => {
     for (const owner of [TEAMMATE, null]) {
       await render(failure(), owner);
       expect(sentence()).toBe(TEAMMATE_SENTENCE);
+      expect(query("run-failure-check-sign-in")).toBeNull();
       expect(container.textContent).not.toMatch(/Work ChatGPT|Personal|Manage AI|Details/);
     }
   });
@@ -174,12 +229,14 @@ describe("a failure on a sign-in to make again", () => {
   ])("keeps the plain sentence when the failure names %s", async (_case, metadata) => {
     setClaudeCodeLoginsLoaderForTests(async () => ({ success: true, logins: [STUDIO_LOGIN] }));
     await render(failure(metadata), VIEWER);
+    expect(query("run-failure-check-sign-in")).toBeNull();
+    expect(query("run-failure-manage-ai")).not.toBeNull();
     expect(sentence()).toBe(GENERIC);
   });
 
   // Sign in again replaces the row: the old one is retired and a new one takes
   // its name. The old failure must not send the person to the healthy row.
-  it("keeps the plain sentence once the sign-in was removed or replaced", async () => {
+  it("does not ask for a new sign-in once the original one was removed or replaced", async () => {
     const replaced = "8d0c4f5e-1a2b-4c3d-8e9f-0a1b2c3d4e03";
     setViewerConnections("user-1", [
       connection(WORK, "Work ChatGPT", { revokedAt: "2026-12-01T00:00:00Z" }),
@@ -187,7 +244,9 @@ describe("a failure on a sign-in to make again", () => {
       connection(PERSONAL, "Personal"),
     ]);
     await render(failure(), VIEWER);
-    expect(sentence()).toBe(GENERIC);
+    expect(sentence()).toBe("The AI sign-in used for this message has changed.");
+    expect(resolveCopyableMessageContent(failure(), { turnEngineOwnerOf: () => VIEWER })).toBe(sentence());
+    expect(query("run-failure-check-sign-in")).toBeNull();
   });
 
   it("keeps the plain sentence when the sign-in's name would not read plainly in a failure", async () => {
@@ -199,8 +258,10 @@ describe("a failure on a sign-in to make again", () => {
   it("names no sign-in on Instafy AI, or for a limit", async () => {
     await render(failure({ aiAccessMode: "managed" }), VIEWER);
     expect(sentence()).toBe("Instafy AI isn't answering right now.");
+    expect(query("run-failure-check-sign-in")).toBeNull();
     await render(failure({}, QUOTA_402), VIEWER);
     expect(sentence()).toBe("Your AI account has reached its limit.");
+    expect(query("run-failure-check-sign-in")).toBeNull();
   });
 
   it("carries the same sentence into a copy of the chat, for its owner alone", () => {

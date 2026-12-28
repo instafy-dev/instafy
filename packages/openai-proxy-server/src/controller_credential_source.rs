@@ -145,13 +145,14 @@ impl ControllerCredentialSource {
     }
 }
 
-/// A failed lease request keeps its whole cause in its message, as it always has, and a
-/// controller's refusal keeps its status for the proxy's log.
+/// Preserve the controller's status or the underlying transport error so the
+/// proxy can distinguish a refused login from a temporary outage.
 fn lease_failure(error: anyhow::Error) -> anyhow::Error {
-    let message = format!("controller credential lease failed: {error:#}");
     match error.downcast_ref::<ControllerRefusal>() {
-        Some(refusal) => refusal.reworded(message).into(),
-        None => anyhow!(message),
+        Some(refusal) => refusal
+            .reworded(format!("controller credential lease failed: {error:#}"))
+            .into(),
+        None => error.context("controller credential lease failed"),
     }
 }
 
@@ -275,10 +276,7 @@ fn map_controller_credential(response: CredentialResponse) -> Result<Credentials
         });
     }
 
-    Err(anyhow!(
-        "unsupported controller credential kind `{}`",
-        response.kind
-    ))
+    Err(anyhow!("unsupported controller credential kind"))
 }
 
 fn normalize_optional(value: Option<&str>) -> Option<String> {
@@ -472,10 +470,10 @@ mod tests {
         else {
             panic!("the controller refused the renewal");
         };
-        // The message keeps the controller's whole answer; the proxy's log reads only its status.
+        // Keep the status without the controller's response body.
         assert_eq!(
             refused.to_string(),
-            r#"controller credential lease failed: controller credentials returned 424 Failed Dependency: {"message":"renewal failed"}"#
+            "controller credential lease failed: controller credentials returned 424 Failed Dependency"
         );
         assert_eq!(
             refused

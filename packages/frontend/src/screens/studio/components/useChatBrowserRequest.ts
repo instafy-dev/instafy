@@ -9,6 +9,7 @@ import {
 } from "../../../conversations/runFailurePresentation";
 import { findPromptSentFromThisPageForRun } from "../../../conversations/sentPromptRegistry";
 import type { ChatMessage } from "../types";
+import { getMessageType } from "./chatMessageMetadata";
 import {
   BROWSER_AUTO_START_COPY,
   browserAutoStartAddressesSeen,
@@ -865,6 +866,16 @@ export function useChatBrowserRequest(options: Options) {
     // window does not hold it; every other check still does.
     const openHostId = openSharedBrowserHostId(current);
     if (!followUp && !openHostId && browserAutoStartedRecently(conversation)) {
+      leave(null);
+      return DECIDED;
+    }
+    // Older workers sent a separate browser card without the explicit
+    // wait flag. A matching credential form still requires a choice.
+    if (request.credentialSetup || current.messages.some(entry => {
+      if (entry.role !== "assistant" || browserRequestJobId(entry) !== jobId) return false;
+      const type = getMessageType(entry);
+      return type === "secret_request" || type === "integration_request";
+    })) {
       leave(null);
       return DECIDED;
     }

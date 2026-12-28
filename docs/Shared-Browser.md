@@ -1671,7 +1671,14 @@ isolation boundary: every viewer still sees the pixels, page scripts run in the
 same world the controller reads, and a value in an unknown format with no
 credential word nearby can slip through.
 
-Studio opens the Shared Browser by itself for Octo's `request_browser` card
+A browser walkthrough offered alongside a missing credential always waits for a choice,
+including when the browser is already open. **Yes, guide me** sends a fixed request to find
+the key settings at the displayed site. The same browser permissions apply as for any
+other pressed card. **I’ll provide it myself** keeps the browser closed if it was closed
+and moves focus to the masked field or Add secret. Reveal a key only in a separate
+private tab, outside the shared browser.
+
+For other tasks, Studio opens the Shared Browser by itself for Octo's `request_browser` card
 on the conversation's own machine in a space the controller covers, whether
 that browser runs yet or not, unless someone else has it open, controls it,
 runs in it or is starting it (see "How Studio opens it" below and
@@ -3708,9 +3715,9 @@ unless the policy is `"covered"`.
   a card attaches an open view that is off or did not open the same way; when
   it asks while the view is still reconnecting by itself, the request waits
   for that attempt and acts once it ends off or failed.
-- **Hands-free.** One rule the person can predict: on a space whose browser
-  runs on its own machine, Octo's `request_browser` card opens by itself,
-  whether that browser runs yet or not. A conversation that names no machine
+- **Hands-free.** Except for credential walkthroughs and other cards marked
+  `waitsForThePerson`, Octo's `request_browser` card can open by itself in a
+  space whose browser runs on its own machine, even before that browser starts. A conversation that names no machine
   (a new space's first one) runs on the space's machine: the one live host,
   when the space has exactly one. Studio opens Instafy's browser by
   itself on the conversation's own machine when that machine is up (a status

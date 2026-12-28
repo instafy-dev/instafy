@@ -209,6 +209,17 @@ describe("IntegrationRequestEntry", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
+  it.each([
+    { suggestedSecrets: [{ name: "TEAM_API_KEY" }, { name: "TEAM_PASSWORD" }] },
+    { suggested_secret_names: ["TEAM_PASSWORD"] },
+  ])("refuses a human login in a saved integration request with %o", async hints => {
+    await renderEntry(createImportRequestMessage(), createImportDetails(hints));
+    expect(container.querySelector('[data-testid="secret-request-refused"]')?.textContent).toContain("password");
+    expect(container.textContent).not.toContain("TEAM_PASSWORD");
+    expect(mocks.inlineSecretsOnSaved).toBeNull();
+    expect(mocks.listProjectIntegrations).not.toHaveBeenCalled();
+  });
+
   it("renders connected GitHub as project access and retries from the suggested reply", async () => {
     const message: ChatMessage = {
       id: "integration-request",

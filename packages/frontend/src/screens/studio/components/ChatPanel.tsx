@@ -3059,11 +3059,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     runs,
     goal: activeConversationEntry?.activeGoal ?? null,
   });
-  const runFailureRetryContextValue = useMemo(() => ({
-    ...failureRetryActions,
-    loginEditor: { agentsById: availableAgentById, open: openAgentProfileSettings },
-  }), [failureRetryActions, availableAgentById, openAgentProfileSettings]);
-
   const scheduleSubmitMessage = () => {
     if (typeof window !== "undefined" && typeof window.setTimeout === "function") {
       window.setTimeout(() => {
@@ -4382,9 +4377,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
   // A copy words a failed turn of someone's own AI as this viewer's row does.
   const copyReader = useMemo<ChatCopyReader>(() => ({
-    turnEngineOwnerOf: runFailureRetryContextValue.turnEngineOwnerOf,
+    turnEngineOwnerOf: failureRetryActions.turnEngineOwnerOf,
     runtimeStatuses,
-  }), [runFailureRetryContextValue.turnEngineOwnerOf, runtimeStatuses]);
+  }), [failureRetryActions.turnEngineOwnerOf, runtimeStatuses]);
 
   const handleCopySelectedMessage = useCallback(async () => {
     if (!selectedMessage) {
@@ -4794,6 +4789,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const {
     openConnectModal: openGettingStartedConnectModal,
     openConnectModalForDevice,
+    openConnectModalToReplace,
     connectModalProps: gettingStartedConnectModalProps,
   } = useCredentialsConnectFlow({
     userPresent: Boolean(user),
@@ -4807,6 +4803,15 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     // Connecting from chat chooses personal AI unless a personal default is already set.
     newConnectionDefault: () => !credentialRequirements.hasDefaultCredential && !defaultAiCredential,
   });
+  const { canManageAiConnections, connectModalOpen } = gettingStartedConnectModalProps;
+  const runFailureRetryContextValue = useMemo(() => ({
+    ...failureRetryActions,
+    loginEditor: { agentsById: availableAgentById, open: openAgentProfileSettings },
+    signInRecovery: surfaceScope && canManageAiConnections && !connectModalOpen
+      ? { scope: surfaceScope, test: controllerClient.credentials.test, replace: openConnectModalToReplace }
+      : undefined,
+  }), [failureRetryActions, availableAgentById, openAgentProfileSettings, surfaceScope,
+    canManageAiConnections, connectModalOpen, openConnectModalToReplace]);
   const { aiSetup, aiDialog } = usePersonalBrowserAiSetup({
     target: deviceTarget,
     credentials: activeAiCredentials,

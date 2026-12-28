@@ -33,10 +33,14 @@ import {
   replySignInLine,
   turnEngineReplySignIn,
   useViewerSignIns,
+  viewerConnection,
   viewerSignInsScopeFor,
 } from "../../../conversations/aiSignIns";
 import { useOptionalRuntimeState } from "../../../runtime/RuntimeStateProvider";
-import type { ControllerAgentProfile } from "../../../sdk/instafy";
+import type { ControllerAgentProfile, ControllerCredentialListItem } from "../../../sdk/instafy";
+import type { CredentialTestResult } from "../../../services/runtimeController/credentials";
+import { resolveCredentialLabel } from "../../../utils/credentialFormatting";
+import { isRefusedCredentialTest } from "./proxyError";
 import type { ChatMessage } from "../types";
 import { extractAgentIdentityFromMetadata } from "./chatAssistantIdentity";
 import { failedTurnBackup } from "../../../workspace/unsavedWorkSignals";
@@ -87,6 +91,12 @@ export type RunFailureRetryContextValue = {
    * failures whose cause is a missing credential (kind === "needs_ai").
    */
   onConnectAi?: () => void;
+  /** Check only the sign-in that ran the turn. Replacement always needs the owner's approval. */
+  signInRecovery?: {
+    scope: string;
+    test: (id: string) => Promise<CredentialTestResult>;
+    replace: (target: { id: string; label: string }, step: "codex") => void;
+  };
   /** The current viewer's profiles. Opening one edits nothing until they save. */
   loginEditor?: {
     agentsById: ReadonlyMap<string, Pick<ControllerAgentProfile, "handle" | "provider" | "credentialId">>;
@@ -153,6 +163,41 @@ function readAiAccessMode(message: ChatMessage): string {
   }
   const mode = (metadata as Record<string, unknown>)["aiAccessMode"];
   return typeof mode === "string" ? mode.trim().toLowerCase() : "";
+}
+
+// A failed refresh is historical. Check it on demand before asking the
+// sender to sign in, and ignore results after leaving this turn or account.
+function useSignInCheck(
+  messageId: string,
+  connection: ControllerCredentialListItem | null,
+  recovery: RunFailureRetryContextValue["signInRecovery"],
+) {
+  const [result, setResult] = useState<"checking" | "verified" | "failed" | null>(null);
+  const pending = useRef<Promise<CredentialTestResult | null> | null>(null);
+  useLayoutEffect(() => {
+    setResult(null);
+    return () => { pending.current = null; };
+  }, [messageId, connection?.id, recovery?.scope]);
+
+  if (!connection || !recovery) return null;
+  const check = async () => {
+    if (pending.current) return;
+    setResult("checking");
+    const request = recovery.test(connection.id).catch(() => null);
+    pending.current = request;
+    const probe = await request;
+    if (pending.current !== request) return;
+    pending.current = null;
+    if (probe?.success && probe.ok) {
+      setResult("verified");
+    } else if (isRefusedCredentialTest((probe?.success ? probe.output : probe?.error) ?? "")) {
+      setResult(null);
+      recovery.replace({ id: connection.id, label: resolveCredentialLabel(connection) }, "codex");
+    } else {
+      setResult("failed");
+    }
+  };
+  return { check, result };
 }
 
 /** The sign-in a reply's stamp names, for a reply that is no failure; null for none. */
@@ -452,6 +497,17 @@ export function RunFailureMessageBody({
   const offersManageAi =
     (usageLimit && readAiAccessMode(message) === "byoc") || presentation.manageAi === true;
   const onConnectAi = sender ? retryContext?.onConnectAi : undefined;
+  const signIn = signInAgainStamp && signIns && message.role === "assistant" && !message.authorId &&
+    message.metadata?.source === "agent" && hasFailedRunMetadata(message.metadata) && readAiAccessMode(message) === "byoc"
+    ? viewerConnection(signInAgainStamp, signIns) : null;
+  const check = useSignInCheck(
+    message.id,
+    signIn?.kind === "codex_auth_json" && !signIn.revokedAt && !superseded && !retryPending && !withdrawn ? signIn : null,
+    retryContext?.signInRecovery,
+  );
+  const statusText = check?.result === "verified" ? "Your AI connection is working again."
+    : check?.result === "failed" ? "Couldn’t check your AI connection. Try again in a moment."
+    : friendlyText;
   const cancelAutoRetry = retryContext?.cancelAutoRetry;
   // While Instafy tries the turn again by itself it is one quiet line, with no
   // failure sentence and no actions; a countdown keeps its Cancel. A pressed
@@ -616,7 +672,7 @@ export function RunFailureMessageBody({
         </div>
       ) : (
         <div className="min-w-0 space-y-1.5">
-          <p className="whitespace-pre-wrap break-words text-sm">{friendlyText}</p>
+          <p className="whitespace-pre-wrap break-words text-sm" aria-live={check ? "polite" : undefined}>{statusText}</p>
           {backup ? (
             <Suspense fallback={null}>
               <FailedTurnRecovery key={backup.rev} backup={backup} />
@@ -652,7 +708,19 @@ export function RunFailureMessageBody({
                 Connect AI
               </Button>
             ) : null}
-            {offersManageAi && onConnectAi ? (
+            {check ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                radius="xl"
+                data-testid="run-failure-check-sign-in"
+                isPending={check.result === "checking"}
+                onPress={check.check}
+              >
+                Check sign-in
+              </Button>
+            ) : null}
+            {offersManageAi && onConnectAi && (!check || check.result === "failed") ? (
               <Button
                 variant="secondary"
                 size="sm"
@@ -685,7 +753,7 @@ export function RunFailureMessageBody({
                 data-testid="run-failure-retry"
                 onPress={handleRetry}
                 isPending={retryPending}
-                isDisabled={otherRetryInFlight}
+                isDisabled={otherRetryInFlight || check?.result === "checking"}
               >
                 {handle ? `Retry @${handle}` : backup ? "Retry request" : "Try again"}
               </Button>

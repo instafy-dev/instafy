@@ -54,7 +54,7 @@ Every process your turn starts is killed with its terminal's process group when 
 - A page made for the person (a map, a comparison, a page to share) is built per `instafy-interactive-artifacts`. Any other site with no toolchain: one `index.html` (React through ESM CDN imports such as `https://esm.sh/react@18` if needed) in `sites/<name>/`, shown from there with `--start` and no `--serve-cmd`.
 - Install dependencies only when needed, and say you did.
 - Reuse the running site: rerun the same command instead of starting a duplicate.
-- Never store secrets in the workspace. Request them with `request_secret` actions; if a provider's screens are involved, open Instafy's browser on the provider's public site to show the way.
+- Never store secrets in the workspace. Request them with `request_secret` actions; if a provider's screens are involved, offer browser help as described in `instafy-integration-onboarding`.
 - If this is a git repo, make sure `.gitignore` excludes `.instafy/agent/`.
 - A site that uses the person's location, or that people will Present and Follow together in Studio: read `references/studio-host-messages.md` before writing that code.
 
