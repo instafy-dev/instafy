@@ -21433,7 +21433,6 @@ fn agent_routing_preflight_prompt(
         Set `requiresCommandExecution = true` when a correct final answer needs a separate fresh observation of current filesystem, Git, process, repo, runtime, server, or tool state. Prior-conversation retrieval belongs only in `requiresContextLookup`; the fact that its transport uses a CLI does not set this flag. Leave it false when supplied current evidence is enough. Both flags may be true when both kinds of evidence are needed.\n\
         Set `workspaceFileChangeRequirement` from the success condition, independently of write permission: `required` when success necessarily requires creating, editing, moving, deleting, committing, or syncing workspace files (a map, page or site the person asks for is files); `conditional` when inspection or validation decides whether changes are warranted, and a justified unchanged result can satisfy the request; `none` when no workspace mutation is requested. Conditional work still permits warranted edits under the existing write scope. Do not turn permission to improve or repair into a requirement to produce a patch. Preserve the requested observations and tests even when no change is warranted.\n\
         {browser_change_line}\
-        Connecting this space to incoming events alone is `direct` with `workspaceFileChangeRequirement: none`. A tracker URL identifies the source for owner review even when the goal is to fix future reports.\n\
         Set `deeperResearch = true` only when the latest request's own words ask to research in depth or to search further or more thoroughly; asking for a comparison, for reviews or for a page does not by itself. Otherwise false. It lets the turn run more web searches, and each one costs the person credits.\n\
         Always include `observationCommands`; use an empty array when no current-state observation is needed. When `requiresCommandExecution` is true, propose up to 3 concrete safe commands for that observation. These are proposals, not permission grants: the host executes only its existing allowlist, and the main agent must obtain any remaining observation under its normal tool permissions. Do not place conversation/context retrieval commands here. Do not set `requiresCommandExecution = true` merely because the main task includes workspace writes, patches, commits, pushes, or syncs. Do not put file-writing, patching, commit, push, or sync commands in `observationCommands`; classify `workspaceFileChangeRequirement` instead and let the main run make the requested changes under its existing permissions. Explicit non-file Instafy CLI actions such as `instafy automations create` or `instafy automations update` are allowed only when the user asked for that exact action. Propose independent read-only commands, not shell pipelines or command lists whose final status can hide a failed read. If no supported proposal fits, leave `observationCommands` empty and keep the observation requirement for the main agent.\n\
         {skill_snapshot}{browser_snapshot}\n"
@@ -51559,10 +51558,10 @@ pub(crate) mod tests {
         let tmp = tempdir().expect("temp dir");
         learn::ensure_project_memory_scaffold(tmp.path());
         let request = "Can you connect this space to my bug reports at https://github.com/acme/widgets/issues so we can fix them automatically?";
+        // Connection setup belongs to the interactive turn. Keep the shared
+        // routing instructions identical for all chats.
         let routing = build_agent_routing_preflight_prompt(tmp.path(), request, None, None);
-        assert!(routing.contains(
-            "incoming events alone is `direct` with `workspaceFileChangeRequirement: none`"
-        ));
+        assert!(!routing.contains("request_automation_setup"));
         let processor = test_job_processor(tmp.path());
         let job = test_lease_job(Some("feature"), json!({}));
         let (prompt, _, _) = processor
