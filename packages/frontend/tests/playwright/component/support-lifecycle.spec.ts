@@ -479,13 +479,16 @@ for (const viewport of [
     await page.getByTestId("support-reply-submit").click();
     await expect(page.getByTestId("support-report-detail-status")).toHaveText("Received");
     await expect(page.getByTestId("support-message-timeline")).toContainText("It still happens on a second project.");
-    await page.getByRole("button", { name: "Close support", exact: true }).click();
-
+    // A second resolution can arrive while a person is composing a reply.
+    const draft = page.getByTestId("support-reply");
+    await draft.fill("I’m still checking this.");
+    await expect(page.getByTestId("support-reply-submit")).toHaveText("Send message");
     controller.resolve();
     await announceNotificationFeedChange(page);
-    await expect(unread).toHaveText("1");
-    await openSupport(page);
     await expect(page.getByTestId("support-report-detail-status")).toHaveText("Resolved");
+    await expect(page.getByTestId("support-reply-submit")).toHaveText("Reply and reopen");
+    await expect(draft).toBeFocused();
+    await expect(draft).toHaveValue("I’m still checking this.");
     await expect.poll(() => controller.acknowledgements.length).toBe(3);
     await expect(unread).toHaveText("0");
     await page.getByRole("button", { name: "Close support", exact: true }).click();
