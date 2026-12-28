@@ -14,6 +14,7 @@
     "smoke:browser:explore": "pnpm build && electron scripts/browser-tab-explore-smoke.cjs",
     "smoke:mac:computer-use": "pnpm build && electron scripts/mac-computer-use-smoke.cjs",
     "smoke:mac:setup": "pnpm build && electron scripts/mac-computer-use-setup-smoke.cjs",
+    "smoke:mac:studio": "pnpm build && electron scripts/mac-studio-control-smoke.cjs",
     "smoke:studio:permissions": "pnpm build && electron scripts/studio-permissions-smoke.cjs",
     "smoke:studio:window-open": "pnpm build && electron scripts/window-open-smoke.cjs",
     "smoke:voice:host": "pnpm build && node scripts/voice-host-smoke.mjs",

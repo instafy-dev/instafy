@@ -170,23 +170,45 @@ Personal Browser is gated at several layers.
 
 ### Mac computer use
 
-On macOS, Desktop can lend the local agent one native window in **This device**.
-The first supported apps are TextEdit, Calculator, Preview, Stickies, Freeform and
-Dictionary.
-
-Open the window you want and select **Browser → This device**. If prompted,
+On macOS, Desktop can let an agent press selected buttons in **Instafy** or work
+in one open window of TextEdit, Calculator, Preview, Stickies, Freeform or Dictionary.
+Select **Browser → This device**. If prompted,
 [connect your AI](#feature-and-control-gates), then choose **Resume**.
 Wait for agent control to start and stop tab sharing first.
 Choose **Instafy → Use a Mac App…** or open Browser settings and choose **Use a Mac app…**.
-You have one minute to select an app. Window review gets a separate full minute,
-even if you spend most of the first minute choosing. If Accessibility is already
-on, Instafy goes straight to window review.
+You have one minute to select an app and a separate minute to review the window.
 
-**First use and permission recovery**
+**Control Instafy itself**
 
-Mac computer use needs only Accessibility. Installing Instafy and using the browser
-don't trigger this setup. You can leave Screen Recording, System Audio, Camera and
-Microphone off for Mac computer use.
+Choose **Instafy**, check that the window says **Studio**, then choose
+**Allow for 5 Minutes**. You can leave macOS Accessibility off. With the sidebar
+open, send “Collapse the sidebar in Instafy and tell me which sidebar button
+you see now” to Octo in **This device**. In split view, target **Browser**.
+Review **Collapse sidebar** and choose **Allow Once**. Octo can then see
+**Expand sidebar**. Reopening it needs another approval.
+
+Studio reports only visible, enabled buttons with the following accessible names.
+Which buttons appear depends on the current layout.
+
+- **Collapse sidebar** or **Expand sidebar**
+- **Show side by side** or **Show one view**
+- **Expand browser** or **Exit expanded browser**
+- **Jump to latest**, including the **New messages** and **Reply in progress** variants
+- **Open composer actions** (opens the menu only)
+
+The Studio snapshot excludes chat text, drafts, the actual window title, embedded
+pages and other windows. The agent cannot type, send messages, change account
+settings or approve requests through these controls. The isolated preload checks
+the same button and its label again after approval. If the button moved behind
+another control, changed state or was replaced, the agent needs a fresh snapshot.
+Reloading Studio or navigating away ends access.
+
+**First use and permission recovery for other Mac apps**
+
+Open the document or window before choosing the app. These apps require macOS
+Accessibility. If access is already on, Instafy goes straight to window review.
+Installing Instafy and using the browser don't trigger this setup. You can leave
+Screen Recording, System Audio, Camera and Microphone off for all Mac computer use.
 
 1. If setup appears, choose **Request Access**. Follow the macOS prompt or click
    **Open Settings** to go to **Privacy & Security → Accessibility**. Turn on
@@ -203,9 +225,12 @@ on until you turn it off in Settings. It never replaces approval for a window.
 
 Only share a window whose contents you are comfortable sending to the AI. Text and
 control descriptions can appear in the space. The helper filters secure fields and
-likely credentials, but cannot recognize every kind of private information. The grant
-applies to the current owner's local Personal Browser connection for up to five minutes.
-Any agent you send a task to on that connection can read the window while access is on.
+likely credentials, but cannot recognize every kind of private information.
+
+**Approvals and stopping access for either choice**
+
+For up to five minutes, any agent you send a task to on the current Personal Browser
+connection can see the approved Studio buttons or the selected app's window contents.
 The native dialog shows each proposed action and any replacement text. **Allow Once**
 approves just that action. **Stop** ends the grant. If you don't answer within
 30 seconds or the five-minute grant expires first, Instafy skips the pending action
@@ -218,17 +243,22 @@ Changing owner or runtime, hiding the browser pane, starting a tab share, minimi
 Studio, locking the screen or putting the Mac to sleep ends the grant.
 
 During the grant the broker offers only `mac_snapshot` and `mac_act`. It refuses the
-page routes. A Swift helper uses the macOS Accessibility API for a single running
+page routes. Each action needs a fresh snapshot ID and index. For Instafy, the
+approved Studio window's main frame supplies button identifiers. Desktop maps them
+to fixed `AXButton` labels and accepts only `press`.
+
+For other apps, a Swift helper uses the macOS Accessibility API for a single running
 system app and holds the approved window and control references in memory. It captures
 no screen images and sends no global key or pointer events. A snapshot lists up to
 128 accessible controls. A control may support pressing, changing a numeric value,
 scrolling or replacing an entire editable field. Text longer than 512 UTF-16 units is
 withheld and cannot be replaced. The helper checks the window, document and control
-again before acting. Each action needs a fresh snapshot ID and index. No renderer
-method accepts app IDs, text, controls or commands for the helper. The renderer can
-only request the chooser or stop access.
+again before acting. No renderer method accepts app IDs, text, controls or commands
+for the helper. The renderer can only request the chooser or stop access.
 
-See the [Mac smoke test](../packages/desktop-app/README.md#mac-computer-use) for local verification.
+Run `pnpm --filter @instafy/desktop-app smoke:mac:studio` on macOS to check Studio
+controls in an isolated Electron window. See the [Mac smoke tests](../packages/desktop-app/README.md#mac-computer-use)
+for setup and TextEdit checks.
 
 ### Origin approval
 
