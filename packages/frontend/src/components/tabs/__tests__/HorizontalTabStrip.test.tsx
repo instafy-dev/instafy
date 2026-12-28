@@ -62,8 +62,8 @@ describe("HorizontalTabStrip active visibility", () => {
       <HorizontalTabStrip
         activeItemId="preview"
         viewportClassName="test-viewport"
-        renderScrollControl={({ direction, scrollByDirection }) => (
-          <button data-scroll-control={direction} onClick={() => scrollByDirection(direction)}>Scroll</button>
+        renderScrollControl={({ direction, scrollByDirection, canScroll }) => (
+          <button data-scroll-control={direction} disabled={!canScroll} onClick={() => scrollByDirection(direction)}>Scroll</button>
         )}
       >
         <span data-tab-id="kept">Kept chat</span>
@@ -85,6 +85,25 @@ describe("HorizontalTabStrip active visibility", () => {
     await act(async () => observeResize?.());
     expect(container.querySelectorAll("[data-scroll-control]")).toHaveLength(2);
     expect(viewport().clientWidth).toBe(470);
+    expectActiveVisible();
+  });
+
+  it("reveals the padded edges and keeps an interior tab clear of the fade", async () => {
+    availableWidth = 550;
+    contentWidth = activeStart + activeWidth + 8;
+    await render();
+    const node = viewport();
+    expect(node.scrollLeft + node.clientWidth).toBe(contentWidth);
+    expect(container.querySelector<HTMLButtonElement>('[data-scroll-control="1"]')!.disabled).toBe(true);
+
+    activeStart = 8;
+    await act(async () => observeResize?.());
+    expect(node.scrollLeft).toBe(0);
+    expect(container.querySelector<HTMLButtonElement>('[data-scroll-control="-1"]')!.disabled).toBe(true);
+
+    activeStart = 600;
+    await act(async () => observeResize?.());
+    expect(node.scrollLeft + node.clientWidth - activeStart - activeWidth).toBeGreaterThanOrEqual(40);
     expectActiveVisible();
   });
 
