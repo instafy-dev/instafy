@@ -26,6 +26,7 @@ import {
   type FilesVersioning,
   type OwnRevisions,
 } from "./filesVersioning";
+import { isPagePath } from "./pagePreview";
 import { raiseWorkspaceFileStaleNotice } from "./workspaceFileStaleNoticeStore";
 import { SAVE_COPY } from "./versioningCopy";
 
@@ -1174,8 +1175,11 @@ export function useFilesPanelViewerState({
           await openTextFile(entry, { forceFetch: true, localBuffer, localIssue, preserveDraft: detail.preserveDraft !== false,
             request, onMissingFile: embedded ? onMissingFile : undefined });
           if (!request.isCurrent()) return;
-          if (wantsMarkdownPreview && isMarkdownWorkspacePath(normalizedPath)) {
+          if (wantsMarkdownPreview && (isMarkdownWorkspacePath(normalizedPath) || isPagePath(normalizedPath))) {
             setMarkdownView("preview");
+          } else if (isPagePath(normalizedPath) && (detail.markdownView === "edit" || detail.line || detail.range?.from)) {
+            // Lines of a page's code are only in its code.
+            setMarkdownView("edit");
           }
         } else {
           await openUnsupportedFile(entry, request);

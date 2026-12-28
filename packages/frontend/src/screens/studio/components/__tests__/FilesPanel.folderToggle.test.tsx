@@ -114,6 +114,27 @@ describe("Files panel folder rows", () => {
     expect(query("files-entry-docs-notes-md")).not.toBeNull();
   });
 
+  it("shows a web page as its code or as the page, and an app's page as code alone", async () => {
+    const text: Record<string, string> = {
+      "index.html": "<h1>Bakery</h1>",
+      "app.html": '<script type="module" src="/src/main.tsx"></script>',
+    };
+    mocks.list.mockResolvedValue([file("index.html"), file("app.html")]);
+    mocks.read.mockImplementation(async ({ path }: { path: string }) => ({ path, isText: true, contentText: text[path], size: 9 }));
+    await act(async () => root.render(<FilesPanel previewOwnerId={null} />));
+
+    await act(async () => query("files-entry-index-html")?.click());
+    expect(query("page-preview-frame")).toBeNull();
+    expect(query("files-viewer-mode")?.getAttribute("aria-label")).toBe("Preview page");
+    await act(async () => query("files-viewer-mode")?.click());
+    await vi.waitFor(() => expect(query("page-preview-frame")?.getAttribute("srcdoc")).toContain("<h1>Bakery</h1>"));
+    await act(async () => query("files-viewer-mode")?.click());
+    expect(query("page-preview-frame")).toBeNull();
+
+    await act(async () => query("files-entry-app-html")?.click());
+    expect(query("files-viewer-mode")).toBeNull();
+  });
+
   it("keeps dirty and new buffers when Files remounts without an active file", async () => {
     const draft: CodeFile = {
       id: "notes.md", path: "notes.md", label: "notes.md", directory: "", kind: "file",
