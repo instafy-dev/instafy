@@ -500,7 +500,7 @@ describe("HomePanel activity states", () => {
   });
 
   async function render(props: ComponentProps<typeof HomePanel> = {}, titleInNavigation = false) {
-    await act(async () => root.render(<BrowserRouter><PageTitleInNavigationContext.Provider value={titleInNavigation ? "Home" : null}>
+    await act(async () => root.render(<BrowserRouter><PageTitleInNavigationContext.Provider value={titleInNavigation ? "Activity" : null}>
       <HomePanel {...props} />
     </PageTitleInNavigationContext.Provider></BrowserRouter>));
   }
@@ -512,7 +512,7 @@ describe("HomePanel activity states", () => {
     expect(query("home-panel")?.querySelector("header")).toBeNull();
     expect(container.textContent).toContain("Recent activity");
     await render({}, false);
-    expect(query("home-panel")?.querySelector("header")?.textContent).toBe("Home");
+    expect(query("home-panel")?.querySelector("header")?.textContent).toBe("Activity");
 
     mocks.activity.activityItems.push(activityItem({ id: "other", project: { id: "other-space", name: "Design" }, org: { id: "team-design", name: "Design review" } }));
     await render({}, true);

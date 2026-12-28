@@ -21,22 +21,29 @@ import { SpaceConnections, type SpaceOption } from "./SpaceConnections";
 
 type Props = {
   activeProjectId: string | null;
+  shortcut?: { cancel: () => void; unavailable: () => void };
   onOpen: (projectId: string, conversationId: string) => void;
 };
 
 export function HomeChatActions(props: Props) {
   const { user, session, loading } = useAuth();
-  if (loading || !user || session?.user?.id !== user.id || !session.access_token ||
-    !isCurrentAccountSelected() || !isAccountSwitchingAllowed()) return null;
-
+  const available = user && session?.user?.id === user.id && session.access_token &&
+    isCurrentAccountSelected() && isAccountSwitchingAllowed();
+  const fallback = props.shortcut?.unavailable;
+  useEffect(() => {
+    if (!loading && !available) fallback?.();
+  }, [loading, available, fallback]);
+  if (loading || !available) return null;
   return <AccountActions key={user.id} userId={user.id} accessToken={session.access_token} {...props} />;
 }
 
-function AccountActions({ activeProjectId, onOpen, userId, accessToken }: Props & { userId: string; accessToken: string }) {
+function AccountActions({ activeProjectId, onOpen, shortcut, userId, accessToken }: Props & { userId: string; accessToken: string }) {
   const { showStatus } = useStatus();
   const [home, setHome] = useState<HomeChat | null>();
   const [dialog, setDialog] = useState<"setup" | "manage" | null>(null);
   const [opening, setOpening] = useState(false);
+  const actions = useRef({ onOpen, shortcut });
+  useLayoutEffect(() => { actions.current = { onOpen, shortcut }; });
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
@@ -44,24 +51,35 @@ function AccountActions({ activeProjectId, onOpen, userId, accessToken }: Props 
   }, []);
   const account = useMemo(() => homeAccount(userId, accessToken, () => mounted.current), [userId, accessToken]);
 
-  // A read never creates a chat. Older controllers leave Home's feed alone.
+  // The controller rechecks ownership, privacy and availability on every read.
+  // Never create a chat or visit Activity just to resume an existing conversation.
   useEffect(() => {
     let current = true;
-    void getHomeChat(account).then(result => { if (current) setHome(result); }).catch(() => {});
+    const latest = actions.current.shortcut ? beginAccountNavigation() : null;
+    const reader = { ...account, isCurrent: () => current && account.isCurrent() && (!latest || latest()) };
+    void getHomeChat(reader).then(result => {
+      if (!reader.isCurrent()) return;
+      if (latest && result) {
+        actions.current.onOpen(result.projectId, result.conversationId);
+        return;
+      }
+      setHome(result);
+      if (latest) setDialog("setup");
+    }).catch(() => {
+      if (reader.isCurrent()) actions.current.shortcut?.unavailable();
+    });
     return () => { current = false; };
   }, [account]);
-  if (home === undefined) return null;
 
+  if (home === undefined) return null;
   const open = async (projectId: string) => {
     if (opening) return;
     const latest = beginAccountNavigation();
     setOpening(true);
     try {
       const chat = await openHomeChat(account, projectId);
-      if (!account.isCurrent()) return;
-      setHome(chat);
-      setDialog(null);
-      if (latest()) onOpen(chat.projectId, chat.conversationId);
+      if (!account.isCurrent() || !latest()) return;
+      onOpen(chat.projectId, chat.conversationId);
     } catch {
       if (!account.isCurrent() || !latest()) return;
       showStatus("Couldn’t open Home chat. Please try again.", "error", 4000);
@@ -69,12 +87,22 @@ function AccountActions({ activeProjectId, onOpen, userId, accessToken }: Props 
       const current = await getHomeChat(account).catch(() => undefined);
       if (current !== undefined && account.isCurrent() && latest()) {
         setHome(current);
-        if (current) setDialog(null);
+        if (current) {
+          if (shortcut) shortcut.cancel();
+          else setDialog(null);
+        }
       }
     } finally {
       setOpening(false);
     }
   };
+
+  const spaceDialog = dialog && <SpaceDialog account={account} homeProjectId={home?.projectId} activeProjectId={activeProjectId}
+    onClose={() => {
+      if (shortcut) shortcut.cancel();
+      else setDialog(null);
+    }} onCreate={dialog === "setup" ? open : undefined} opening={opening} />;
+  if (shortcut) return spaceDialog;
 
   return <div className="flex shrink-0 items-center gap-1">
     <Button variant="secondary" preset="inline" data-testid="home-open-chat"
@@ -88,8 +116,7 @@ function AccountActions({ activeProjectId, onOpen, userId, accessToken }: Props 
       onPress={() => setDialog("manage")}>
       <Link className="h-4 w-4" aria-hidden />
     </IconButton>
-    {dialog && <SpaceDialog account={account} homeProjectId={home?.projectId} activeProjectId={activeProjectId}
-      onClose={() => setDialog(null)} onCreate={dialog === "setup" ? open : undefined} opening={opening} />}
+    {spaceDialog}
   </div>;
 }
 

@@ -28,7 +28,7 @@ import { useStudioHistory } from "../navigation/useStudioHistory";
 import { useHomeReturn } from "../navigation/useHomeReturn";
 import { useRequestedChatLookup } from "./useRequestedChatLookup";
 import { useRouteOwnedWorkspaceDrawer } from "./useRouteOwnedWorkspaceDrawer";
-import { ChatLines, Clock, Coins, Cpu, Cube, GitBranch, Globe, Group, Lock, Page, Puzzle, Search, SidebarCollapse, SidebarExpand, User, Xmark } from "iconoir-react";
+import { Bell, ChatLines, Clock, Coins, Cpu, Cube, GitBranch, Globe, Group, Lock, Page, Puzzle, Search, SidebarCollapse, SidebarExpand, User, Xmark } from "iconoir-react";
 import { fetchCreditPolicy } from "../credits/creditService";
 import { useRuntimeStopNotice } from "../runtime/hooks/useRuntimeStopNotice";
 import { isHostedRuntime, runtimeEntryIsReady } from "../runtime/utils/runtimeEntry";
@@ -112,6 +112,7 @@ import {
   SkillsPanel,
   SourceControlDrawer,
 } from "./studio/StudioLazyPanels";
+import { HomeChatActions } from "./studio/components/HomeChatActions";
 import { HomePanel } from "./studio/components/HomePanel";
 import { useStudioBugReportController } from "./studio/components/useStudioBugReportController";
 import { StudioDiagnostics } from "./studio/components/StudioDiagnostics";
@@ -193,6 +194,7 @@ const navItems: StudioNavItem[] = [
 ];
 
 const navMoreItems: StudioNavItem[] = [
+  { id: "home", label: "Activity", icon: Bell, accent: sidebarPrimaryAccentClass },
   { id: "extensions", label: "Extensions", icon: Globe, accent: sidebarPrimaryAccentClass },
   { id: "secrets", label: "Secrets", icon: Lock, accent: sidebarPrimaryAccentClass },
   { id: "skills", label: "Skills", icon: Puzzle, accent: sidebarPrimaryAccentClass },
@@ -511,22 +513,27 @@ function StudioLayoutInner() {
     return title && !isDefaultConversationTitle(title) ? title : null;
   }, []);
   const updateConversationSurfaces = conversationSurfaces.update;
-  const showNotificationChat = useCallback((params: URLSearchParams) => {
-    const conversationId = params.get("conversationControllerId");
-    if (!conversationId || params.get("projectId") !== activeProjectId || conversationsProjectKey !== activeProjectId) return;
+  const showChatTranscript = useCallback((projectId: string | null, conversationId: string | null) => {
+    if (!conversationId || projectId !== activeProjectId || conversationsProjectKey !== activeProjectId) return;
     const chat = chatNamesRef.current.find(item => item.controllerId === conversationId);
     if (!chat) return;
-    // The last view may be a file, browser or site. A notification opens the
-    // transcript, where the person can choose to join or share separately.
+    // Home and notifications open the transcript even if the last view
+    // of this chat was a file, browser or site.
     const scope = conversationSurfaceScope(currentUserId, activeProjectId, chat.localId);
     updateConversationSurfaces(scope, state => selectConversationView(state, "chat"));
+    return chat.localId;
   }, [activeProjectId, conversationsProjectKey, currentUserId, updateConversationSurfaces]);
   const navigateFromNotification = useCallback((url: string, resume?: "reply") => {
-    showNotificationChat(new URL(url, "https://instafy.invalid").searchParams);
+    const params = new URL(url, "https://instafy.invalid").searchParams;
+    showChatTranscript(params.get("projectId"), params.get("conversationControllerId"));
     navigate(url, resume ? { state: { instafyResumeChat: resume } } : undefined);
-  }, [navigate, showNotificationChat]);
+  }, [navigate, showChatTranscript]);
   const guardAccountChange = useStudioGuardedAccountChange();
-  useLayoutEffect(() => invalidateAccountNavigation, [location.key, currentUserId]);
+  const [homeRequest, setHomeRequest] = useState(0);
+  useLayoutEffect(() => {
+    setHomeRequest(0);
+    return invalidateAccountNavigation;
+  }, [location.key, currentUserId]);
   const clickActions = useRef({ navigateFromNotification, guardAccountChange });
   clickActions.current = { navigateFromNotification, guardAccountChange };
   useEffect(() => installNotificationAccountClick(
@@ -572,7 +579,7 @@ function StudioLayoutInner() {
         const params = new URL(resourceUrl, "https://instafy.invalid").searchParams;
         const reportId = params.get("supportReportId");
         if (reportId) openSupportReport(reportId);
-        else showNotificationChat(params);
+        else showChatTranscript(params.get("projectId"), params.get("conversationControllerId"));
       },
     }).then((result) => {
       if (result.status === "pending" || !result.resourceUrl || !isCurrent()) return;
@@ -583,7 +590,7 @@ function StudioLayoutInner() {
       // Keep IDs-only metadata in the URL for an authenticated reload retry.
     });
     return () => { active = false; };
-  }, [navigate, notificationDestination, openSupportReport, showNotificationChat, waitingForNotificationChat]);
+  }, [navigate, notificationDestination, openSupportReport, showChatTranscript, waitingForNotificationChat]);
   useEffect(() => {
     if (!currentUserId || notificationDestination) return;
     const params = new URLSearchParams(location.search);
@@ -1147,14 +1154,19 @@ function StudioLayoutInner() {
       ? { kind: "route", search: previousUrl.search }
       : { kind: "conversation", projectId });
   }, [navigateToDestination]);
+  // Keep the current chat in place while resolving Home. No intermediate
+  // dashboard, activity acknowledgement or extra Back entry.
   const handleOpenHome = useCallback(() => {
-    navigateToDestination({ kind: "panel", panel: "home", teamId: navigationScope.orgKey });
+    runStudioNavigation(() => setHomeRequest(request => request + 1));
+  }, [runStudioNavigation]);
+  const openActivity = useCallback((replace = false) => {
+    navigateToDestination({ kind: "panel", panel: "home", homeView: "activity", teamId: navigationScope.orgKey }, { replace });
   }, [navigateToDestination, navigationScope.orgKey]);
   const handleNavigationPanelSelect = useCallback((panel: StudioPanel) => {
-    if (panel === "home") handleOpenHome();
+    if (panel === "home") openActivity();
     else if (panel === "team") handleOpenTeam(navigationScope.orgKey);
     else runStudioNavigation(() => handlePanelSelect(panel));
-  }, [handleOpenHome, handleOpenTeam, handlePanelSelect, navigationScope.orgKey, runStudioNavigation]);
+  }, [handleOpenTeam, handlePanelSelect, openActivity, navigationScope.orgKey, runStudioNavigation]);
   const handleNavigateBack = useCallback(() => {
     consumeUrlNavigation();
     if (mobileHistory.canGoBack) mobileHistory.goBack();
@@ -1470,6 +1482,7 @@ function StudioLayoutInner() {
     !isLargeScreen && leftDrawer !== null && leftDrawer !== "workspaces" && !(leftDrawer === "files" && shouldShowFilesWorkspace);
   const routeParams = new URLSearchParams(location.search);
   const routedPanel = routeParams.get("panel") ?? "chat";
+  const homeLink = routedPanel === "home" && routeParams.get("view") !== "activity" && !routeParams.has("workspaceTab");
   const workspaceEmptyState = shouldShowFilesWorkspace ? null : resolveWorkspaceEmptyState({
     hasActiveTab: Boolean(activeWorkspaceTab),
     conversationTabsReady,
@@ -1538,7 +1551,7 @@ function StudioLayoutInner() {
 
   const visibleSettingsTab = directPanel ? resolveSettingsRoute(location.search, settingsTab).tab : settingsTab;
   const renderSpaceIndependentPanel = (panel: StudioPanel, organizationId: string | null) => panel === "home" ? (
-    <HomePanel canResumeConversation={canUseCurrentSpace && conversationsProjectKey === activeProjectId} inboxItems={homeAttentionInboxItems} refreshInbox={refreshHomeAttentionCount} notifications={notificationCenter} supportReports={bugReportController.supportUnreadReports} supportLoading={bugReportController.supportNotificationsLoading} supportError={bugReportController.supportNotificationsError} refreshSupport={() => bugReportController.refreshSupportNotifications()} onOpenSupport={bugReportController.onOpenBugReportInbox} />
+    routedPanel === "home" && !homeLink && <HomePanel canResumeConversation={canUseCurrentSpace && conversationsProjectKey === activeProjectId} inboxItems={homeAttentionInboxItems} refreshInbox={refreshHomeAttentionCount} notifications={notificationCenter} supportReports={bugReportController.supportUnreadReports} supportLoading={bugReportController.supportNotificationsLoading} supportError={bugReportController.supportNotificationsError} refreshSupport={() => bugReportController.refreshSupportNotifications()} onOpenSupport={bugReportController.onOpenBugReportInbox} />
   ) : panel === "team" ? (
     <TeamPanel organizationId={navigationScope.orgKey === "personal" ? null : navigationScope.orgKey} />
   ) : panel === "settings" ? (
@@ -1827,7 +1840,7 @@ function StudioLayoutInner() {
     : navigationScope.orgKey === "personal" ? "Personal settings" : "Team settings";
   const mobilePageTitle = topbarLocationOverride?.title ?? (compactMobileSettingsHeader ? mobileSettingsTitle : navigationScope.page === "workspace"
     ? activeWorkspaceTab?.title ?? "Space"
-    : navigationScope.page === "account" ? "Your settings" : contextHomeActive ? "Home" : activeTeamName);
+    : navigationScope.page === "account" ? "Your settings" : contextHomeActive ? "Activity" : activeTeamName);
   const mobileContextHeader = (overlay = false) => <StudioMobileContextHeader
     teamName={activeTeamName} teamAvatarUrl={activeTeamAvatarUrl} accentColor={selectedTeamMetadata?.accentColor} teamId={navigationScope.orgKey}
     projects={projectList} activeProjectId={activeProjectId} attentionCounts={homeAttentionByProject}
@@ -1865,7 +1878,7 @@ function StudioLayoutInner() {
 
   return (
     <StudioNavigationProvider value={runStudioNavigation}>
-    <PageTitleInNavigationContext.Provider value={accountOverview ? "Your settings" : homeOverview ? "Home" : isLargeScreen ? null : mobilePageTitle}>
+    <PageTitleInNavigationContext.Provider value={accountOverview ? "Your settings" : homeOverview ? "Activity" : isLargeScreen ? null : mobilePageTitle}>
     <StudioListNavigationProvider value={listNavigation}>
     <StudioSearchReturnProvider value={{ originToken: searchHistory.originToken, returnToResults: () => runStudioNavigation(searchHistory.returnToResults) }}>
     <ControllerNoticeActionsProvider value={controllerNoticeActionsValue}>
@@ -1931,6 +1944,17 @@ function StudioLayoutInner() {
             shakeToReportDetail: bugReportController.shakeToReportDetail,
           }}
         >
+          {homeRequest || homeLink ? <HomeChatActions key={`${location.key}:${homeRequest}`} activeProjectId={canUseCurrentSpace ? activeProjectId : null}
+            shortcut={{
+              cancel: () => homeLink ? openActivity(true) : setHomeRequest(0),
+              unavailable: () => { setHomeRequest(0); openActivity(homeLink); },
+            }}
+            onOpen={(projectId, conversationControllerId) => {
+              setHomeRequest(0);
+              const conversationId = showChatTranscript(projectId, conversationControllerId);
+              navigateToDestination({ kind: "conversation", projectId, conversationId, conversationControllerId }, { replace: homeLink });
+            }}
+          /> : null}
           {shouldRenderFilesExplorerPortal ? (
             <FilesPanel
               renderMode="portal"
@@ -2114,7 +2138,7 @@ function StudioLayoutInner() {
                   data-testid={conversationWorkspace ? "mobile-navigation-close" : "sidebar-drawer-toggle"} className="!min-h-12 !min-w-12 shrink-0">
                   <SidebarCollapse className="h-[18px] w-[18px]" aria-hidden="true" />
                 </IconButton> : <Button variant="ghost" size="sm" onPress={handleOpenHome}
-                  aria-label={homeAttentionCount ? `Home, all teams, ${unreadUpdatesDescription(homeAttentionCount)}` : "Home, all teams"}
+                  aria-label={homeAttentionCount ? `Open Home chat, ${unreadUpdatesDescription(homeAttentionCount)} across teams` : "Open Home chat"}
                   aria-current={contextHomeActive ? "page" : undefined} data-testid="mobile-navigation-home"
                   className="!min-h-12 shrink-0 !gap-1.5 !px-2 !text-[13px]">
                   <span className="relative" aria-hidden="true">

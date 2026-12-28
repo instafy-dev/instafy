@@ -1,5 +1,5 @@
 import { useEffect, type ReactNode, type Ref } from "react";
-import { HomeSimple, NavArrowLeft, Search, Settings, SidebarCollapse, SidebarExpand } from "iconoir-react";
+import { Bell, NavArrowLeft, Search, Settings, SidebarCollapse, SidebarExpand } from "iconoir-react";
 import { normalizeOrgAccent } from "../../../org/orgAccent";
 import "../../../components/OrgIdentity.css";
 import { Button, IconButton } from "../../../components/Button";
@@ -39,7 +39,7 @@ export function StudioDesktopHeader({ contextRef, drawerHeaderRef, drawerWidth =
   }, [onSearch]);
 
   return <header className="studio-context-header org-context-tint instafy-titlebar-drag"
-    data-org-accent={!globalOverview && orgContext && !searchOpen ? normalizeOrgAccent(accentColor) ?? "slate" : undefined} aria-label={accountOverview ? "Your settings" : homeOverview ? "Home" : "Working context"} data-home-overview={globalOverview} data-search-open={searchOpen}
+    data-org-accent={!globalOverview && orgContext && !searchOpen ? normalizeOrgAccent(accentColor) ?? "slate" : undefined} aria-label={accountOverview ? "Your settings" : homeOverview ? "Activity" : "Working context"} data-home-overview={globalOverview} data-search-open={searchOpen}
     data-navigation-collapsed={navigationCollapsed} data-navigation-hidden={navigationHidden}
     style={{ "--studio-drawer-width": `${drawerWidth}px` } as React.CSSProperties}>
     <div className="studio-desktop-context-column">
@@ -49,7 +49,7 @@ export function StudioDesktopHeader({ contextRef, drawerHeaderRef, drawerWidth =
         <NavArrowLeft className="h-5 w-5" aria-hidden="true" />
       </IconButton> : null}
       {globalOverview && !searchOpen ? <h1 className="flex min-w-0 items-center gap-2 px-3 text-sm font-semibold" data-testid={accountOverview ? "studio-account-title" : "studio-home-title"}>
-        {accountOverview ? <Settings className="h-5 w-5" aria-hidden="true" /> : <HomeSimple className="h-5 w-5" aria-hidden="true" />}{accountOverview ? "Your settings" : "Home"}
+        {accountOverview ? <Settings className="h-5 w-5" aria-hidden="true" /> : <Bell className="h-5 w-5" aria-hidden="true" />}{accountOverview ? "Your settings" : "Activity"}
       </h1> : null}
       <div ref={contextRef} className="studio-context-slot" hidden={globalOverview && !searchOpen} />
       <Button ref={searchTriggerRef} variant="ghost" size="sm" radius="lg"

@@ -99,7 +99,7 @@ describe("Single-row desktop search", () => {
 
   it("gives Home one global title and search, retaining keyboard search and focus restoration", async () => {
     await act(async () => root.render(<Harness homeOverview docked />));
-    expect(container.querySelector("h1")?.textContent).toBe("Home");
+    expect(container.querySelector("h1")?.textContent).toBe("Activity");
     expect(container.querySelector('[data-testid="workspace-tab"]')).toBeNull();
     expect(container.querySelector('[data-testid="studio-desktop-drawer-header"]')).toBeNull();
     expect(container.textContent).not.toContain("Choose space");

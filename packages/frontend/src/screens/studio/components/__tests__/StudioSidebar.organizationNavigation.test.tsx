@@ -1136,8 +1136,8 @@ describe("StudioSidebar organization navigation", () => {
     expect(header.firstElementChild).toBe(home);
     expect(home.nextElementSibling).toBe(team);
     expect(team?.nextElementSibling).toBe(close);
-    expect(home.getAttribute("aria-label")).toBe("Home, all teams");
-    expect(home.title).toBe("Home, all teams");
+    expect(home.getAttribute("aria-label")).toBe("Open Home chat");
+    expect(home.title).toBe("Open Home chat");
     expect(home.querySelector(".octo-mark")).not.toBeNull();
     expect(home.querySelector('[data-testid="sidebar-home-badge"]')?.textContent).toBe("3");
     expect(close?.getAttribute("aria-label")).toBe("Close navigation");
@@ -1213,7 +1213,7 @@ describe("StudioSidebar organization navigation", () => {
     const home = header.querySelector<HTMLButtonElement>('[data-testid="sidebar-home-button"]')!;
     expect(header.firstElementChild).toBe(home);
     expect(home.textContent).toContain("Home");
-    expect(home.getAttribute("aria-label")).toBe("Home — all teams");
+    expect(home.getAttribute("aria-label")).toBe("Open Home chat");
     expect(home.querySelector('[data-testid="sidebar-home-badge"]')?.textContent).toBe("3");
     expect(header.querySelector('[data-testid="sidebar-new-chat"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="sidebar-drawer-toggle"]')).toBeNull();

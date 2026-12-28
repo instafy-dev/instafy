@@ -91,7 +91,7 @@ export function StudioMobileContextHeader({
       style={{
         paddingTop: "calc(var(--instafy-safe-area-inset-top, env(safe-area-inset-top, 0px)) + 4px)",
       }}
-      aria-label={accountOverview ? "Your settings" : homeOverview ? "Home" : "Working context"}
+      aria-label={accountOverview ? "Your settings" : homeOverview ? "Activity" : "Working context"}
       data-testid="studio-mobile-context-header"
     >
       {globalOverview ? <>
@@ -100,7 +100,7 @@ export function StudioMobileContextHeader({
           className="!min-h-12 !min-w-11 shrink-0">
           <NavArrowLeft className="h-5 w-5" aria-hidden="true" />
         </IconButton> : null}
-        <h1 className="min-w-0 flex-1 truncate px-2 text-sm font-semibold" data-testid={accountOverview ? "studio-account-title" : "studio-home-title"}>{accountOverview ? "Your settings" : "Home"}</h1>
+        <h1 className="min-w-0 flex-1 truncate px-2 text-sm font-semibold" data-testid={accountOverview ? "studio-account-title" : "studio-home-title"}>{accountOverview ? "Your settings" : "Activity"}</h1>
         {!accountOverview ? <IconButton variant="ghost" radius="lg" onPress={onSwitchTeam}
           aria-label="Browse teams and spaces" title="Browse teams and spaces" data-testid="home-browse-navigation"
           className="!min-h-12 !min-w-11 shrink-0">
@@ -109,7 +109,7 @@ export function StudioMobileContextHeader({
       </> : <>
       <IconButton
         variant="ghost" radius="lg" onPress={onHome}
-        aria-label="Home, all teams" title="Home, all teams"
+        aria-label="Open Home chat" title="Open Home chat"
         aria-current={homeActive ? "page" : undefined}
         aria-describedby={unreadCount > 0 ? homeAttentionId : undefined}
         data-testid="topbar-home-button"

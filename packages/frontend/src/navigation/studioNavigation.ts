@@ -38,6 +38,7 @@ export type StudioDestination =
   | {
       kind: "panel";
       panel: StudioPanel;
+      homeView?: "activity";
       settingsTab?: SettingsTab;
       settingsCategory?: string | null;
       settingsItem?: string | null;
@@ -86,6 +87,7 @@ export function buildStudioDestinationSearch(search: string, destination: Studio
   } else {
     if (destination.panel === "chat") params.delete("panel");
     else params.set("panel", destination.panel);
+    if (destination.panel === "home" && destination.homeView) params.set("view", destination.homeView);
     if (destination.panel === "settings") {
       params.set("settingsTab", destination.settingsTab ?? "org");
       if (destination.settingsCategory) params.set("settingsCategory", destination.settingsCategory);

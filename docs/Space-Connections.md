@@ -1,23 +1,31 @@
 # Home chat and connected spaces
 
-Open **Home → Home chat** and choose an active space you own. On a narrow
-screen the button says **Chat**. That space supplies the agent, files, runtime
-and billing. Studio remembers one ordinary private chat for this account.
-Opening the Home dashboard alone creates nothing. If the chat is archived,
-hidden, deleted, shared with someone else or no longer yours, the next setup
-can create a new chat without reopening the old one.
+Choose **Home** on desktop or mobile to open the current account’s private
+conversation. On a phone you can also tap the chats icon beside the composer,
+then **Home**. Back returns to the previous conversation or page.
+
+On first use, choose an active space you own and confirm **Create Home chat**.
+That space supplies the agent, files, runtime and billing. Studio remembers one
+ordinary private chat per account. If it is archived, hidden, deleted, shared with
+someone else or no longer yours, Home offers setup again. Dismissing setup
+creates nothing. **New chat** in the sidebar still starts a regular space chat.
+
+Open **More → Activity** for unread updates, recent activity and team filters.
+Opening Home chat leaves other updates unread.
 
 ## Ask about recent changes
 
 Choose **Connect a space** during setup, or use **Manage connected spaces**
-beside Home chat later. Check which space will receive the information, select
+beside **Home chat** in **Activity** later. Check which space will receive the information, select
 another space you own and confirm **Connect space**. This saves the connection
 immediately. It applies to your one-on-one chats in the receiving space,
 including Home if you put it there. A space can have up to eight connections.
 
 Ask “What changed across my spaces, and what needs my attention next?”
 Octo can answer in the same conversation with links back to the source chats.
-Selecting a source rechecks the connection and opens the chat in its own space.
+Links in the current space show just the chat title. For another connected
+space, the link includes its name when available, such as **Design review › Mobile
+checkout**. Selecting a source rechecks the connection and opens the chat in its own space.
 Use Back to return to the briefing.
 
 A briefing covers up to four recent shared top-level chats per connected space.
@@ -63,7 +71,7 @@ runtime and credit requirements apply even if there is no finding. See
 
 Apply the public migrations through `20261228105938_space_review_briefings.sql`, then
 update the controller, Studio, CLI and runtime agent together. Older controllers
-leave the Home feed available without the new entry. No connection or review
+show Activity when you choose Home. No connection or review
 schedule is created by the upgrade.
 
 | Request | Purpose |

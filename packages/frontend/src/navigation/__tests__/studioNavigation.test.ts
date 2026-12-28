@@ -2,6 +2,14 @@ import { describe, expect, it } from "vitest";
 import { buildStudioDestinationSearch, chatListDestination } from "../studioNavigation";
 
 describe("Studio destination construction", () => {
+  it("keeps the optional Activity view distinct from Home and clears it on a chat visit", () => {
+    const activity = buildStudioDestinationSearch("?projectId=A", { kind: "panel", panel: "home", homeView: "activity" });
+    expect(activity).toBe("?projectId=A&panel=home&view=activity");
+    expect(buildStudioDestinationSearch(activity, { kind: "panel", panel: "home" })).toBe("?projectId=A&panel=home");
+    expect(buildStudioDestinationSearch(activity, { kind: "conversation", projectId: "B", conversationControllerId: "C" }))
+      .toBe("?projectId=B&conversationControllerId=C");
+  });
+
   it("chains an organization tab selection and drawer click from the committed destination", () => {
     const first = buildStudioDestinationSearch("?projectId=A&conversationId=old&workspaceTab=history", {
       kind: "conversation", projectId: "B", conversationId: "next", viewTabId: "owned",

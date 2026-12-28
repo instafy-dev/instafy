@@ -297,7 +297,7 @@ describe("StudioTopBar navigation", () => {
     expect(search).toHaveBeenCalledOnce();
     expect(searchTriggerRef.current?.getAttribute("aria-expanded")).toBe("false");
     await act(async () => searchTriggerRef.current!.click());
-    const home = [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Home, all teams");
+    const home = [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Open Home chat");
     expect(home).toBeDefined();
     await act(async () => home!.click());
     expect(mocks.openHome).toHaveBeenCalledOnce();
@@ -444,8 +444,8 @@ describe("StudioTopBar navigation", () => {
     const team = row?.querySelector<HTMLButtonElement>('[data-testid="topbar-team-selector"]');
     const profile = row?.querySelector<HTMLButtonElement>('[data-testid="topbar-profile-button"]');
     expect(home?.nextElementSibling).toBe(team);
-    expect(home?.getAttribute("aria-label")).toBe("Home, all teams");
-    expect(home?.title).toBe("Home, all teams");
+    expect(home?.getAttribute("aria-label")).toBe("Open Home chat");
+    expect(home?.title).toBe("Open Home chat");
     expect(home?.getAttribute("aria-current")).toBe(navigationPage === "home" ? "page" : null);
     expect(team?.querySelector('[data-testid="topbar-team-name"]')?.textContent).toBe("My team");
     expect(team?.querySelector('[data-testid="topbar-team-avatar"]')?.textContent).toBe("MT");

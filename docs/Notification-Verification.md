@@ -8,7 +8,7 @@ for the exact app build. Development and installed builds can have different
 permissions.
 
 1. Sign in as A. Choose **Add account** in the account menu and sign in as B.
-   Switch back to A and wait for Home to load.
+   Switch back to A and wait for Studio to load.
 2. Minimize the window. After it loses focus, create a new assistant reply in
    B's chat. Wait for a native notification. Verify that only B's ledger lists
    the event and that it is seen but still unread. Check that the alert contains
@@ -27,12 +27,14 @@ permissions.
 ## Recent chats on web and Desktop
 
 1. With one login, check that the expanded sidebar lists recent chats without
-   an account label. Home should use the full content width.
+   an account label. **More → Activity** should use the full content width.
 2. Add a second login with a separate space. Keep the first account open and
    send a test reply to the second account. Verify that a blue dot appears
    beside the other login's chat without opening the account menu.
-3. Open Home. The sidebar should still offer both accounts' chats. Home's
-   own unread list and read actions should cover just the current login.
+3. Open Home and complete setup if needed. Confirm that the private chat
+   belongs to the first login. The sidebar should still offer both accounts’
+   chats. Open **More → Activity** and check that its unread list and read
+   actions cover only the current login.
 4. Open the other login's chat from the sidebar. Verify the destination
    account, space and transcript, and check that the dot clears only after
    the message is visible. Return via the sidebar and verify the first
