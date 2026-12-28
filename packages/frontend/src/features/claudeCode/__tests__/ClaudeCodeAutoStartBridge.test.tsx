@@ -42,12 +42,11 @@ vi.mock("../../../runtime/desktopSpaceStart", async (importOriginal) => ({
 
 import {
   ClaudeCodeAutoStartBridge,
-  DESKTOP_RUNTIME_EXIT_CHECK_MS,
   MAX_STARTS_AFTER_EXIT,
   isWaitingClaudeCodeTurnOf,
   runtimeThatExitedByItself,
 } from "../ClaudeCodeAutoStartBridge";
-import { forgetClaudeCodeDesktopRefusalForTests } from "../claudeCodeDesktop";
+import { DESKTOP_RUNTIME_EXIT_CHECK_MS, forgetClaudeCodeDesktopRefusalForTests } from "../claudeCodeDesktop";
 
 const STAMP = { aiAccessMode: "claude-code", claudeCode: { version: 1 } };
 

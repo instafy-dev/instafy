@@ -67,7 +67,8 @@ export const CLAUDE_CODE_COPY = {
   waiting: {
     startHere: "Start this space on this computer to run it.",
     startAction: "Start",
-    startingAction: "Starting…",
+    /** From the start, the person's or Studio's own, until the space is up here. */
+    startingHere: "Starting this space on this computer…",
     /** Outside Instafy Desktop, and in one that can't run Claude Code: only a Mac's can (D18). */
     elsewhere: "It runs when Instafy Desktop on your Mac runs this space.",
     setUpHere: "Set up Claude Code on this computer in Your AI to run it here.",

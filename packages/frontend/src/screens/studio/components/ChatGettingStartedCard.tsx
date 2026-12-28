@@ -263,24 +263,29 @@ export function ChatGettingStartedCard({
           data-testid="onboarding-collapsed-row"
         >
           {/* The full row's first tools, in the same order, under the same
-              names and accessible names, in text form. */}
-          {cardTools.slice(0, COLLAPSED_ROW_TOOL_LIMIT).map((connector, index) => (
-            // flex on every item: a block item's line box sat the first button 2 px off the others.
-            <li key={connector.id} className="flex items-center gap-x-1">
-              {index === 0 ? null : (
-                <span aria-hidden="true" className="text-slate-400 dark:text-slate-500">·</span>
-              )}
-              <CollapsedActionButton
-                label={connector.name}
-                accessibleName={connectChipAccessibleName(
-                  connector,
-                  isConnectorInstalled(connector, installedSkillNames),
+              names and accessible names, in text form. The repo import alone
+              shows its whole name: with no other tool beside it and the card's
+              heading gone, "GitHub" didn't say what it does. */}
+          {cardTools.slice(0, COLLAPSED_ROW_TOOL_LIMIT).map((connector, index) => {
+            const accessibleName = connectChipAccessibleName(
+              connector,
+              isConnectorInstalled(connector, installedSkillNames),
+            );
+            return (
+              // flex on every item: a block item's line box sat the first button 2 px off the others.
+              <li key={connector.id} className="flex items-center gap-x-1">
+                {index === 0 ? null : (
+                  <span aria-hidden="true" className="text-slate-400 dark:text-slate-500">·</span>
                 )}
-                onPress={() => handleSelectTool(connector)}
-                testId={collapsedToolTestId(connector)}
-              />
-            </li>
-          ))}
+                <CollapsedActionButton
+                  label={showConnectTools ? connector.name : accessibleName}
+                  accessibleName={accessibleName}
+                  onPress={() => handleSelectTool(connector)}
+                  testId={collapsedToolTestId(connector)}
+                />
+              </li>
+            );
+          })}
           {showConnectTools ? (
             <li className="flex items-center gap-x-1">
               <span aria-hidden="true" className="text-slate-400 dark:text-slate-500">·</span>

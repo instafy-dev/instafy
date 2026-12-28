@@ -195,7 +195,7 @@ export interface FrontendTurnEngineWaitingNoteProps {
    * null where Studio cannot (outside Instafy Desktop).
    */
   startOnThisComputer: (() => void) | null;
-  /** That start is under way. */
+  /** The space is being started on this computer, by that action or by Studio itself. */
   starting: boolean;
   /** The controller this Studio talks to now, or null when it has none. */
   resolveControllerUrl: () => Promise<string | null>;

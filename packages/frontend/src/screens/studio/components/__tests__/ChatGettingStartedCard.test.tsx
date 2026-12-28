@@ -836,7 +836,9 @@ describe("ChatGettingStartedCard", () => {
     expect(buttons.at(-1)?.textContent).toBe("More tools");
   });
 
-  it("leaves the read-only collapsed row the repo import alone", async () => {
+  // A member who can't write here, and a chat whose agents run on Claude Code:
+  // "GitHub" alone over the composer didn't say what it does.
+  it("leaves the collapsed row without tool setups the repo import alone, under its whole name", async () => {
     await act(async () => {
       root.render(
         <ChatGettingStartedCard {...baseProps({ collapsed: true, showConnectTools: false })} />,
@@ -845,9 +847,10 @@ describe("ChatGettingStartedCard", () => {
 
     const row = container.querySelector<HTMLElement>('[data-testid="onboarding-collapsed-row"]');
     expect(Array.from(row!.querySelectorAll("button")).map((button) => button.textContent)).toEqual([
-      "GitHub",
+      "Import from GitHub",
     ]);
-    expect(row?.textContent).toBe("GitHub");
+    expect(row?.textContent).toBe("Import from GitHub");
+    expect(row?.querySelector("button")?.getAttribute("aria-label")).toBe("Import from GitHub");
   });
 
   it("keeps the GitHub mode full even when collapsed is requested", async () => {

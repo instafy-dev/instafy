@@ -131,8 +131,9 @@ describe("ChatPanel's turn-engine wiring", () => {
     );
     // It reads the login of the turn its line is about, not of the chat's newest turn.
     expect(note).toContain("runMetadata={waitingTurn?.run?.metadata ?? null}");
-    expect(note).toContain("const spaceStartOnThisComputer = useStartSpaceOnThisComputer();");
-    expect(note).toContain("startOnThisComputer={startWaitingTurnSpaceHere}");
+    expect(note).toContain("const spaceStartOnThisComputer = useStartSpaceOnThisComputer(activeProjectId);");
+    expect(note).toContain("startOnThisComputer={spaceStartOnThisComputer.start}");
+    expect(note).toContain("starting={spaceStartOnThisComputer.starting}");
     expect(note).toContain("runtimes={runtimeStatuses}");
     expect(chatPanel).toContain("typingStatusNote={typingStatusNote}");
   });

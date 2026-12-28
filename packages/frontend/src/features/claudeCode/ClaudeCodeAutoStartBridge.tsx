@@ -10,7 +10,11 @@ import { useOptionalRuntimeState } from "../../runtime/RuntimeStateProvider";
 import { controllerClient } from "../../sdk/instafy";
 import { useStatus } from "../../status/useStatus";
 import type { RunRecord } from "../../types";
-import { claudeCodeDesktopHostAvailable, readClaudeCodeDesktopStatus } from "./claudeCodeDesktop";
+import {
+  claudeCodeDesktopHostAvailable,
+  DESKTOP_RUNTIME_EXIT_CHECK_MS,
+  readClaudeCodeDesktopStatus,
+} from "./claudeCodeDesktop";
 import { isClaudeCodeControllerStamped } from "./claudeCodeTurnPresentation";
 
 /**
@@ -34,14 +38,6 @@ async function resolveControllerUrl(): Promise<string | null> {
   const requestContext = await controllerClient.core.resolveRequestContext(null);
   return requestContext.baseUrl.trim() || null;
 }
-
-/**
- * How often, while a turn waits, Studio asks Desktop whether its runtime of
- * the space exited by itself: Desktop says so only when it is asked. Desktop
- * answers on this computer, so Studio also asks while nobody looks at the
- * window, when a turn that waits has nobody else to start the space again.
- */
-export const DESKTOP_RUNTIME_EXIT_CHECK_MS = 5_000;
 
 /**
  * How many times one visit to a space starts it again after its runtime
