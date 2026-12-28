@@ -184,9 +184,9 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
   const topbarLocationTitle = topbarLocationOverride?.title ?? workConversation?.title ?? activeWorkspaceTab?.title ?? resolvedProjectName;
   // The tab label can trail the restored conversation by one paint.
   const titleConversation = !topbarLocationOverride && isDefaultConversationTitle(topbarLocationTitle) ? activeConversation : null;
-  const chatTitle = titleConversation?.title ?? topbarLocationTitle;
-  const waitingForChatTitle = titleConversation && remoteConversationHistoryResolved === false &&
-    !remoteConversationHistoryError && isDefaultConversationTitle(chatTitle);
+  const waitingForChatTitle = remoteConversationHistoryResolved === false && isDefaultConversationTitle(titleConversation?.title);
+  const pendingLink = waitingForChatTitle && titleConversation?.remoteSummaryPending;
+  const chatTitle = pendingLink ? "Chat" : titleConversation?.title ?? topbarLocationTitle;
   // ChatPanel owns the live roster. Do not briefly show the previous chat's
   // members while it publishes the newly selected conversation's snapshot.
   const headerParticipants = participantsSnapshot.conversationId === (activeConversation?.controllerId ?? null)
@@ -361,16 +361,20 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
   // A direct link can also have a tab before its chat summary arrives.
   const restoringChatTabs = conversationWorkspace && !isGlobalPage && !controllerProjectMissing && !remoteConversationHistoryError &&
     (!activeWorkspaceTab ? Boolean(topbarLocationOverride) : activeWorkspaceTab.kind === "conversation" &&
-      (!conversationTabsRestored || (waitingForChatTitle && titleConversation.remoteSummaryPending)));
+      (!conversationTabsRestored || pendingLink));
   const showConversationQuickTabs = conversationWorkspace && Boolean(activeConversation || workConversation || (!activeWorkspaceTab && organizationChatTabs?.tabs.length));
   // Only the integrated macOS layout: elsewhere the header keeps the inset
   // (a real notch on iOS) and the shell keeps owning the drag strip.
   const titleBarFree = useDesktopTabChrome && desktopTitleBarFree();
   const hasDesktopTabs = useDesktopTabChrome && workspaceTabs.length > 0;
   const resolvedTeamName = activeTeamName?.trim() || "Team & spaces";
-  const openChatTabs = organizationChatTabs?.tabs ?? workspaceTabs.filter(tab => tab.kind === "conversation");
+  const chatTabs = organizationChatTabs?.tabs ?? workspaceTabs.filter(tab => tab.kind === "conversation");
   const activeChatTabId = organizationChatTabs ? organizationChatTabs.activeId
-    : openChatTabs.find(tab => tab.conversationId === (activeConversation ?? workConversation)?.localId)?.id ?? null;
+    : chatTabs.find(tab => tab.conversationId === (activeConversation ?? workConversation)?.localId)?.id ?? null;
+  // An error restores the controls before the retry can supply the linked title.
+  const openChatTabs = pendingLink && remoteConversationHistoryError
+    ? chatTabs.map(tab => tab.id === activeChatTabId && isDefaultConversationTitle(tab.title) ? { ...tab, title: chatTitle } : tab)
+    : chatTabs;
   const selectOpenChat = (id: string) => {
     if (id === activeChatTabId) return;
     if (organizationChatTabs) {
@@ -677,7 +681,7 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
             (activeWorkspaceTab?.kind === "panel" && activeWorkspaceTab.panel === "chat")
           )}
           onOpenPicker={onToggleSidebar ?? mobileNavigation.onOpenPicker}
-          title={mobilePageHeader?.title ?? (mobileNavigation.openingChat || waitingForChatTitle ? "" : chatTitle)}
+          title={mobilePageHeader?.title ?? (mobileNavigation.openingChat || (waitingForChatTitle && !remoteConversationHistoryError) ? "" : chatTitle)}
           conversationSwitcher={showConversationQuickTabs && !mobilePageHeader && !topbarLocationOverride && !controllerProjectMissing ? {
             onOpenChatNavigation,
             tabs: openChatTabs.map(tab => ({ ...tab, spaceName: "spaceName" in tab ? tab.spaceName : resolvedProjectName })),

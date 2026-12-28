@@ -185,17 +185,21 @@ describe("StudioTopBar navigation", () => {
     await render("New chat");
     expect(container.querySelector('[data-testid="chat-tabs-placeholder"]')?.textContent).toBe("Chat");
     expect(container.querySelector("button")).toBeNull();
+    mocks.remoteConversationHistoryError = "Offline";
+    await render("New chat");
+    expect(container.querySelector('[aria-label="Keep Chat open"]')).not.toBeNull();
+    expect(container.textContent).not.toContain("New chat");
+    mocks.remoteConversationHistoryError = null;
     await render("Trail guide");
     expect(container.querySelector('[aria-current="page"]')?.textContent).toBe("Trail guide");
     expect(container.querySelector('[aria-label="Keep Trail guide open"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="conversation-workspace-title"]')?.textContent).toBe("Trail guide");
   });
 
-  it.each(["local", "resolved", "error"])("keeps untitled chat controls available (%s)", async state => {
-    Object.assign(mocks, { isLargeScreen: true, conversationWorkspace: true, remoteConversationHistoryResolved: state === "resolved",
-      remoteConversationHistoryError: state === "error" ? "Offline" : null });
+  it.each([false, true])("keeps untitled chat controls available (resolved %s)", async resolved => {
+    Object.assign(mocks, { isLargeScreen: true, conversationWorkspace: true, remoteConversationHistoryResolved: resolved });
     Object.assign(mocks.tab, { title: "New chat", preview: true });
-    mocks.conversations = [{ localId: "conversation-1", title: "New chat", remoteSummaryPending: state !== "local" }];
+    mocks.conversations = [{ localId: "conversation-1", title: "New chat", remoteSummaryPending: resolved }];
     await act(async () => root.render(<StudioTopBar inlineDesktop newChatInSidebar />));
     expect(container.querySelector('[aria-label="Keep New chat open"]')).not.toBeNull();
   });
