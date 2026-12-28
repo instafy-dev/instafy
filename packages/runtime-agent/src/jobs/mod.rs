@@ -10566,15 +10566,7 @@ impl JobProcessor {
                 first_shared_browser_terminal_consent_failure,
                 may_run_again,
             );
-        if run_once && codex_fallback_summary_kind.is_some() {
-            return Err(JobFailureWithArtifacts {
-                message: "The turn ended without an answer. It was not run again, because it may \
-                          already have acted."
-                    .into(),
-                artifacts,
-            }
-            .into());
-        }
+        ensure_run_once_answer(run_once, codex_fallback_summary_kind, &mut artifacts)?;
         if !run_once && shared_browser_turn_ends_without_a_page {
             artifacts.push(json!({
                 "kind": "browser/execution-missing",
@@ -11487,6 +11479,13 @@ impl JobProcessor {
                 }),
             );
 
+            // The retry may be the first attempt to reach the Mac. A finalization
+            // pass would start again with the same live Personal Browser tools.
+            ensure_run_once_answer(
+                retry_mac_window_attempted,
+                retry_codex_fallback_summary_kind,
+                &mut retry_artifacts,
+            )?;
             if retry_shared_browser_terminal_consent_failure.is_none()
                 && should_run_missing_final_finalization_pass(
                     retry_codex_fallback_summary_kind,
@@ -18578,6 +18577,23 @@ fn codex_retry_blocking_failure_message(
     }
 }
 
+fn ensure_run_once_answer(
+    run_once: bool,
+    fallback: Option<CodexFallbackSummaryKind>,
+    artifacts: &mut Vec<JsonValue>,
+) -> Result<()> {
+    if run_once && fallback.is_some() {
+        return Err(JobFailureWithArtifacts {
+            message: "The turn ended without an answer. It was not run again, because it may \
+                      already have acted."
+                .into(),
+            artifacts: std::mem::take(artifacts),
+        }
+        .into());
+    }
+    Ok(())
+}
+
 fn should_run_missing_final_finalization_pass(
     retry_fallback_kind: Option<CodexFallbackSummaryKind>,
     retry_command_execution_missing: bool,
@@ -18818,7 +18834,7 @@ fn has_successful_shared_browser_mcp_message(messages: &[JobMessage]) -> bool {
 /// that was down, before the same answer). A call that could not reach the browser at all was
 /// answered by nothing, so its turn is still retried.
 fn has_answered_shared_browser_step(messages: &[JobMessage]) -> bool {
-    has_ended_bound_mcp_message(
+    has_bound_mcp_message(
         messages,
         "instafy_shared_browser",
         &["navigate", "open_tab", "click", "type", "choose", "press"],
@@ -19318,13 +19334,14 @@ fn has_successful_personal_browser_mcp_message(messages: &[JobMessage]) -> bool 
     )
 }
 
-/// Never replay a native action or retry a refusal as a page task.
+/// A lost response does not prove that the window was left unchanged. Match
+/// CodexThreadRegistration's replay guard from the start of the first call.
 fn attempted_mac_window_tool(messages: &[JobMessage]) -> bool {
-    has_ended_bound_mcp_message(
+    has_bound_mcp_message(
         messages,
         "instafy_personal_browser",
         crate::personal_browser::MAC_WINDOW_TOOLS,
-        &["completed", "failed"],
+        &["in_progress", "completed", "failed"],
     )
 }
 
@@ -19333,13 +19350,13 @@ fn has_successful_bound_mcp_message(
     expected_server: &str,
     accepted_tools: &[&str],
 ) -> bool {
-    has_ended_bound_mcp_message(messages, expected_server, accepted_tools, &["completed"])
+    has_bound_mcp_message(messages, expected_server, accepted_tools, &["completed"])
 }
 
-/// Whether one of `accepted_tools` from `expected_server` ended with one of `statuses`. A call
+/// Whether one of `accepted_tools` from `expected_server` reported one of `statuses`. A call
 /// that could not reach its browser (`browserUnavailable`) ended without the browser's answer,
 /// so it counts for no status.
-fn has_ended_bound_mcp_message(
+fn has_bound_mcp_message(
     messages: &[JobMessage],
     expected_server: &str,
     accepted_tools: &[&str],
@@ -19360,7 +19377,7 @@ fn has_ended_bound_mcp_message(
             .get("server")
             .and_then(JsonValue::as_str)
             .is_some_and(|server| server.eq_ignore_ascii_case(expected_server));
-        let ended = metadata
+        let status_matches = metadata
             .get("status")
             .and_then(JsonValue::as_str)
             .is_some_and(|status| {
@@ -19380,7 +19397,7 @@ fn has_ended_bound_mcp_message(
             .get("browserUnavailable")
             .and_then(JsonValue::as_bool)
             == Some(true);
-        server_matches && tool_matches && ended && !unreachable
+        server_matches && tool_matches && status_matches && !unreachable
     })
 }
 
@@ -42693,7 +42710,7 @@ pub(crate) mod tests {
     fn mac_window_steps_count_only_on_the_mac_personal_broker_and_are_never_replayed() {
         for tool in ["mac_snapshot", "mac_act"] {
             for server in ["instafy_personal_browser", "instafy_shared_browser"] {
-                for status in ["completed", "failed"] {
+                for status in ["in_progress", "completed", "failed"] {
                     let step = [JobMessage {
                         content: String::new(),
                         message_type: Some("mcp_tool_call".to_string()),
@@ -44532,6 +44549,41 @@ pub(crate) mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_retry_that_reached_the_mac_never_starts_a_finalization_pass() {
+        // A retry can have all the required evidence but no final reply. A
+        // regular page snapshot still permits prose recovery in this case.
+        let before_finalization = |tool: &str| {
+            let retry = extract_codex_attempt_messages(
+                &[json!({
+                    "type": "item.completed",
+                    "item": {
+                        "type": "mcp_tool_call", "id": "second-attempt",
+                        "server": "instafy_personal_browser", "tool": tool, "status": "completed"
+                    }
+                })],
+                2,
+            );
+            assert!(has_successful_personal_browser_mcp_message(&retry));
+            let run_once = attempted_mac_window_tool(&retry);
+            assert!(ensure_run_once_answer(run_once, None, &mut vec![]).is_ok());
+            ensure_run_once_answer(
+                run_once,
+                Some(CodexFallbackSummaryKind::MissingFinalAssistantMessage),
+                &mut vec![json!({"attempt": 2})],
+            )
+        };
+        assert!(before_finalization("snapshot").is_ok());
+        for tool in crate::personal_browser::MAC_WINDOW_TOOLS {
+            let error = before_finalization(tool).unwrap_err();
+            assert!(error.to_string().contains("not run again"));
+            assert_eq!(
+                extract_job_failure_artifacts(&error).unwrap(),
+                [json!({"attempt": 2})]
+            );
+        }
     }
 
     #[test]

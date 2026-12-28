@@ -26,8 +26,9 @@ again when you return, or you can cancel without sharing anything. Check the win
 title before allowing access. Send the task to the browser on this device. With a scratch document
 open, ask Octo to replace the text in the approved TextEdit window and read it back.
 
-The agent can read accessible text and controls for up to five minutes. It asks for
-each action. **Stop Octo** in the Mac menu bar ends window access. **Pause** also
+For up to five minutes, any agent you send a task to in this device’s browser can
+read accessible text and controls in that window. You approve each action.
+**Stop Mac Access** in the Mac menu bar ends window access. **Pause** also
 disconnects the agent. See [supported apps and limits](../../docs/Personal-Browser.md#mac-computer-use).
 
 Building on macOS requires the Swift compiler from Xcode or Command Line Tools.

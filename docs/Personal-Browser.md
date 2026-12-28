@@ -205,13 +205,14 @@ Only share a window whose contents you are comfortable sending to the AI. Text a
 control descriptions can appear in the space. The helper filters secure fields and
 likely credentials, but cannot recognize every kind of private information. The grant
 applies to the current owner's local Personal Browser connection for up to five minutes.
+Any agent you send a task to on that connection can read the window while access is on.
 The native dialog shows each proposed action and any replacement text. **Allow Once**
 approves just that action. **Stop** ends the grant. If you don't answer within
-30 seconds or the five-minute grant expires first, Octo skips the pending action
+30 seconds or the five-minute grant expires first, Instafy skips the pending action
 and window access ends. Instafy explains what expired and how to start again.
 Dismissing that message never grants access. Routine browsing never approves a Mac action.
 
-**Stop Octo** in the menu bar or **Stop** in the browser pane returns the connection
+**Stop Mac Access** in the menu bar or **Stop** in the browser pane returns the connection
 to page tools for the next turn. Pausing agent control also revokes the connection.
 Changing owner or runtime, hiding the browser pane, starting a tab share, minimizing
 Studio, locking the screen or putting the Mac to sleep ends the grant.

@@ -162,6 +162,16 @@ describe("ChatPanel's turn-engine wiring", () => {
     );
   });
 
+  it("uses verified browser recipients for the draft, without changing the account gate for other sends", () => {
+    // personalBrowserAi.test.ts covers the controller's choice of connection.
+    // The browser may have one while the account still needs a default.
+    const composer = callArguments(chatPanel, "resolveChatComposerAffordances");
+    const readiness = composer.match(/credentialsReady:\s*(\w+),/)?.[1];
+    expect(readiness).toBeTruthy();
+    expect(callArguments(chatPanel, "useChatGettingStartedState")).toContain(`credentialsReady: ${readiness},`);
+    expect(callArguments(chatPanel, "useChatSubmitFlow")).not.toContain(`credentialsReady: ${readiness},`);
+  });
+
   // 5.3: a turn engine waits for its person's own computer
   // (useChatSubmitFlowTurnEngine.test.tsx).
   it("starts no hosted machine for a message whose agents all run on a turn engine", () => {

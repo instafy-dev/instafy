@@ -2317,7 +2317,7 @@ function syncMacComputerUseMenu(state: PersonalBrowserStatus["macComputerUse"]) 
   if (item) item.label = state === "off" ? "Use a Mac App…" : "Stop Mac Computer Use";
   if (state === "active" && !macStopItem) {
     macStopItem = new Tray(nativeImage.createEmpty());
-    macStopItem.setTitle("Stop Octo");
+    macStopItem.setTitle("Stop Mac Access");
     macStopItem.setToolTip("Stop Mac computer use in Instafy");
     macStopItem.on("click", () => personalBrowserHost?.stopMacComputerUse());
   } else if (state !== "active" && macStopItem) {

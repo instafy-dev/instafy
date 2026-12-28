@@ -102,8 +102,8 @@ const timeouts = {
   app: [60_000, "App selection timed out", "No app was selected within one minute. No window was shared."],
   setup: [300_000, "Accessibility setup timed out", "Setup closed after five minutes. No window was shared."],
   window: [60_000, "Window approval timed out", "No window was shared because the one-minute review period ended."],
-  action: [30_000, "Action approval timed out", "Octo did not run the action. Mac window access stopped after 30 seconds without approval."],
-  grant: [300_000, "Mac window access ended", "The five-minute session ended. Octo can no longer read or control the window."],
+  action: [30_000, "Action approval timed out", "The agent did not run the action. Mac window access stopped after 30 seconds without approval."],
+  grant: [300_000, "Mac window access ended", "The five-minute session ended. Your agents can no longer read or control the window."],
 } as const;
 type TimeoutKind = keyof typeof timeouts;
 
@@ -269,7 +269,7 @@ export class MacComputerUse {
           "Open a window in TextEdit, Calculator, Preview, Stickies, Freeform or Dictionary, then try again.");
         return;
       }
-      const choice = await this.decide(session, "app", () => this.prompt(session, "Which Mac app can Octo use?",
+      const choice = await this.decide(session, "app", () => this.prompt(session, "Which Mac app can your agents use?",
         "Choose an app within one minute. You’ll review its current window before sharing anything.",
         ["Cancel", ...list.apps.map((app) => app.name)]));
       const selected = list.apps[choice - 1];
@@ -287,8 +287,8 @@ export class MacComputerUse {
         return;
       }
       const target = { app: bound.app, window: bound.window };
-      const approved = await this.decide(session, "window", () => this.prompt(session, `Let Octo use ${target.app}?`,
-        `Window ${quote(target.window)}\n\nYou have one minute to decide. If you allow access, your agent can read text and controls in this window for 5 minutes. Contents go to the AI and may appear in this space. Only share a window without private information.\n\nThis replaces browser tools until you stop. You’ll approve each action. Stop from the browser toolbar or pause agent control.`,
+      const approved = await this.decide(session, "window", () => this.prompt(session, `Share this ${target.app} window with your agents?`,
+        `Window ${quote(target.window)}\n\nFor 5 minutes, any agent you send a task to in this device’s browser can read text and controls in this window. Contents go to the AI and may appear in this space. Only share a window without private information.\n\nThis replaces browser tools. You’ll approve each action. Stop from the browser toolbar or pause agent control. You have one minute to decide.`,
         ["Cancel", "Allow for 5 Minutes"]));
       if (approved !== 1 || !this.live(session)) return;
       session.target = target;

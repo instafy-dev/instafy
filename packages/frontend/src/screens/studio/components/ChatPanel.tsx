@@ -155,7 +155,9 @@ import {
   type LocationSharePrecision,
 } from "../../../location/requestCurrentLocation";
 import { type AgentDefaultAi, agentRunsOnInstafyAi, partnerMachineHint, resolveAgentTurnMachine } from "./agentMachine";
-import { personalBrowserAiTarget } from "./personalBrowserAi";
+import {
+  browserEngineNotice, personalBrowserAiConnected, personalBrowserAiTarget, restoredPersonalBrowserHandles,
+} from "./personalBrowserAi";
 import { usePersonalBrowserAiSetup } from "./usePersonalBrowserAiSetup";
 import type { AskableAgents } from "./agentToAsk";
 import { setPendingAgentProfileTarget, setPendingNewAgentProfile } from "./agentProfileDeepLink";
@@ -1111,9 +1113,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   });
   const [restoredMessageStash, setRestoredMessageStash] =
     useState<ControllerMessageStash | null>(null);
-  const restoredMetadata = useMemo(() => restoredMessageStash
-    ? normalizeChatMessageStashEnvelope(restoredMessageStash.composerEnvelope).metadata
+  const restoredComposerEnvelope = useMemo(() => restoredMessageStash
+    ? normalizeChatMessageStashEnvelope(restoredMessageStash.composerEnvelope)
     : null, [restoredMessageStash]);
+  const restoredMetadata = restoredComposerEnvelope?.metadata ?? null;
   const canPick = !editingQueuedItem && !surfaces.artifactVersion;
   const newChatReady = activeProjectId && conversationsProjectKey === activeProjectId && projectInitialized &&
     projectCapabilitiesResolved && !projectAccessPending && !projectAccessBlocked && !projectAccessUnavailable &&
@@ -4651,8 +4654,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     closeAiOnboarding,
     credentialGateDetail,
     credentialInventoryStatus,
-    credentialGateState,
-    credentialGateStateForBubble,
+    credentialGateState: accountGate,
+    credentialGateStateForBubble: accountGateForBubble,
     credentialRequirements,
     credentialsBusy,
     credentialsReady,
@@ -4685,6 +4688,29 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     }),
     [credentialRequirements.hasDefaultCredential, credentialRequirements.managedAi, defaultAiCredential],
   );
+  const deviceAiFor = useCallback(
+    (handles: readonly string[]) =>
+      personalBrowserAiTarget(handles, agentByHandle, agentDefaultAi, credentialRequirements.requiresUserCredentials),
+    [agentByHandle, agentDefaultAi, credentialRequirements.requiresUserCredentials],
+  );
+  const deviceHandles = restoredComposerEnvelope
+    ? restoredPersonalBrowserHandles(restoredComposerEnvelope, personalBrowser.runtimeOverride?.runtimeId, composerSelection.explicitMentionedHandles)
+    : composerTargetAgentHandles;
+  const deviceTarget = browserTransport === "personal" && browserSessionOpen && deviceHandles
+    ? deviceAiFor(deviceHandles) : null;
+  // The account can lack a default even when every recipient of this browser
+  // draft has a connection. Other views, answers and button presses keep
+  // their own gates. Submit checks the final recipients independently.
+  const browserDraft = browserComposerActive && !editingQueuedItem && !workerQuestionReply.active ? deviceTarget : null;
+  const connectedBrowserDraft = browserDraft?.kind === "personal" && deviceHandles !== null &&
+    personalBrowserAiConnected(deviceHandles, agentByHandle, activeAiCredentials);
+  const draftCredentialsReady = credentialsReady || connectedBrowserDraft;
+  // Keep the draft editable during device setup so the person can @mention
+  // someone else. The account-wide default picker would lock a new chat.
+  const deviceSetup = browserDraft?.kind === "managed" || browserDraft?.kind === "missing" || browserDraft?.kind === "engine";
+  const hideDraftGate = (connectedBrowserDraft || deviceSetup) && !answerNeedsAi && !pressNeedsAi;
+  const credentialGateState = hideDraftGate ? null : accountGate;
+  const credentialGateStateForBubble = hideDraftGate ? null : accountGateForBubble;
   const composingForAgents = Boolean(inputValue.trim() && (composerSelection.mentionedHandles.length || composerSelection.targetHandles.length > 1));
   const routeSignIns = useViewerSignIns(composingForAgents ? "all" : "off");
   // An image in a message for teammates that names no agent is for them: the
@@ -4785,13 +4811,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     // Connecting from chat chooses personal AI unless a personal default is already set.
     newConnectionDefault: () => !credentialRequirements.hasDefaultCredential && !defaultAiCredential,
   });
-  const deviceAiFor = useCallback(
-    (handles: readonly string[]) =>
-      personalBrowserAiTarget(handles, agentByHandle, agentDefaultAi, credentialRequirements.requiresUserCredentials),
-    [agentByHandle, agentDefaultAi, credentialRequirements.requiresUserCredentials],
-  );
-  const deviceTarget = browserTransport === "personal" && browserSessionOpen
-    ? deviceAiFor(composerTargetAgentHandles) : null;
   const { aiSetup, aiDialog } = usePersonalBrowserAiSetup({
     target: deviceTarget,
     credentials: activeAiCredentials,
@@ -4815,13 +4834,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     const target = deviceAiFor(handles);
     if (!target) return null;
     if (target.kind === "personal") {
-      // Only a verified pin on every recipient can satisfy a missing account default.
-      const connected = handles.every(handle => {
-        const id = agentByHandle.get(handle)?.credentialId;
-        return id && activeAiCredentials.some(item => item.id === id);
-      });
-      return { connected };
+      return { connected: personalBrowserAiConnected(handles, agentByHandle, activeAiCredentials) };
     }
+    if (target.kind === "engine") return { block: browserEngineNotice(target.name) };
     if (deviceTarget?.handle === target.handle && aiSetup) return { block: aiSetup };
     // A card or restored draft can address someone else. Never let a button
     // for the current draft change that other agent's settings.
@@ -4877,7 +4892,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     conversations,
     conversationsProjectKey,
     credentialGateState: presentedCredentialGateState,
-    credentialsReady,
+    credentialsReady: draftCredentialsReady,
     currentUserId,
     displayedMessageCount: displayedMessages.length,
     githubImportBusy,
@@ -5741,6 +5756,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     busy: isAssistantTyping,
     personalAvailable: personalBrowser.available,
     personalTurnsAllowed,
+    macComputerUse: personalBrowser.status?.macComputerUse,
     personalReady: personalBrowser.status?.state === "ready",
     // A card's turn finds a tab: the chat's own, or a blank one it gets as it
     // is sent (resolveForTurn), with the person in Chat too. A chat with no tab
@@ -5889,6 +5905,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     personalAvailable: personalBrowser.available,
     sharedUnavailable: sharedBrowserCapabilitiesUnsupported,
     personalTurnsAllowed,
+    macComputerUse: personalBrowser.status?.macComputerUse,
     cardStates: browserRequestState.cardStates,
     continuedKeys: browserRequestContinued,
     routedWaitingKeys: routedBrowserWaiting,
@@ -5903,6 +5920,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     browserTransport,
     personalBrowser.available,
     personalTurnsAllowed,
+    personalBrowser.status?.macComputerUse,
     sharedBrowserCapabilitiesUnsupported,
   ]);
   // The person closed, paused or stopped the browser here: Octo does not open
@@ -6855,7 +6873,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     showMobileGhostSuggestionAcceptButton,
   } = resolveChatComposerAffordances({
     composerGhostSuggestionRemainder: composerGhostSuggestion?.remainder ?? null,
-    credentialsReady,
+    credentialsReady: draftCredentialsReady,
     activeConversationControllerId: activeConversationEntry?.controllerId ?? null,
     imageAttachmentCount: imageAttachments.length,
     deferAiGatesForAmbientParticipation,

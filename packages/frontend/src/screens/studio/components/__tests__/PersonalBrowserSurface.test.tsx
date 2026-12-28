@@ -1524,8 +1524,9 @@ describe("PersonalBrowserSurface", () => {
     model.status = { ...model.status!, humanControlReady: false, approvalModes: ["ask", "routine"] };
     model.setAgentControlEnabled = vi.fn(async () => ({ ...model.status!, agentControlEnabled: false, humanControlReady: true }));
     const onContinue = vi.fn(async () => true);
-    const render = async () => act(async () => root.render(
-      <PersonalBrowserSurface active model={model} humanInputIdentityKey="conversation-a" onContinueAfterHumanInput={onContinue} />,
+    const render = async (needsAi = false) => act(async () => root.render(
+      <PersonalBrowserSurface active model={model} humanInputIdentityKey="conversation-a" onContinueAfterHumanInput={onContinue}
+        aiSetup={needsAi ? { message: "Connect an AI for Writer." } : null} />,
     ));
     await render();
     await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="browser-human-input-request"]')!.click());
@@ -1545,7 +1546,8 @@ describe("PersonalBrowserSurface", () => {
     expect(onContinue).not.toHaveBeenCalled();
 
     model.status = { ...model.status!, humanControlReady: true, tabControlActive: false };
-    await render();
+    // A draft mentioning a different, unconnected agent does not change this handoff.
+    await render(true);
     expect(container.textContent).toContain("Let Octo continue");
     await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="browser-human-input-continue"]')!.click());
     expect(onContinue).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Take a fresh snapshot"), "routine");

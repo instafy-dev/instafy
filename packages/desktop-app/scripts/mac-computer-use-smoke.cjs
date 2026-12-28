@@ -3,11 +3,12 @@
 // only for a newly opened, uniquely named disposable TextEdit document.
 const { app, BrowserWindow, systemPreferences } = require("electron");
 const assert = require("node:assert/strict");
-const { execFileSync, spawn } = require("node:child_process");
+const { spawn } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { createInterface } = require("node:readline");
 const { setTimeout: delay } = require("node:timers/promises");
 
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-mac-test-"));
@@ -16,13 +17,17 @@ app.on("window-all-closed", () => {});
 const filename = `Instafy ${randomUUID().slice(0, 8)}.txt`;
 const before = "Instafy Mac test before";
 const after = "Instafy Mac test after";
-let host, owner, textEdit, testProcess;
+let host, owner, launcher, launcherDone, testProcess;
+let finishing = false;
 
 async function finish(code) {
+  if (finishing) return;
+  finishing = true;
   clearTimeout(deadline);
   testProcess?.kill();
-  if (textEdit) {
-    try { process.kill(textEdit, "SIGTERM"); } catch { /* Already closed. */ }
+  if (launcher) {
+    launcher.stdin.end();
+    if (await launcherDone !== 0) code = 1;
   }
   await host?.stop();
   owner?.destroy();
@@ -45,31 +50,30 @@ async function run() {
     assert.deepEqual(await probe.request({ op: "test" }), { ok: true });
     assert.deepEqual(await probe.request({ op: "test", pid: process.pid }), { ok: false, code: "invalid_request" });
   } finally { probe.close(); }
-  async function running() {
-    const helper = launchMacHelper(() => {});
-    try {
-      return (await helper.request({ op: "list" })).apps;
-    } finally { helper.close(); }
-  }
-
-  const original = new Set((await running()).map((entry) => entry.pid));
   const file = path.join(profile, filename);
   fs.writeFileSync(file, before);
-  execFileSync("/usr/bin/open", ["-n", "-F", "-a", "TextEdit", file]);
-  let target;
-  for (let i = 0; i < 40 && !target; i++) {
+  // Only probe the instance created by this test, even if the person
+  // happens to open another app or TextEdit document at the same time.
+  launcher = spawn("/usr/bin/xcrun", ["swift", path.join(__dirname, "mac-computer-use-textedit.swift"), file],
+    { stdio: ["pipe", "pipe", "inherit"] });
+  launcherDone = new Promise((resolve) => {
+    launcher.once("close", resolve);
+    launcher.once("error", () => resolve(1));
+  });
+  const lines = createInterface({ input: launcher.stdout });
+  const textEdit = Number((await lines[Symbol.asyncIterator]().next()).value);
+  lines.close();
+  assert.ok(Number.isSafeInteger(textEdit) && textEdit > 1, "Could not launch a new TextEdit instance.");
+  let targetName;
+  for (let i = 0; i < 40 && !targetName; i++) {
     await delay(200);
-    for (const candidate of await running()) {
-      if (original.has(candidate.pid)) continue;
-      const check = launchMacHelper(() => {});
-      try {
-        const bound = await check.request({ op: "bind", pid: candidate.pid });
-        if (bound.ok && bound.window === filename) target = candidate;
-      } finally { check.close(); }
-    }
+    const check = launchMacHelper(() => {});
+    try {
+      const bound = await check.request({ op: "bind", pid: textEdit });
+      if (bound.ok && bound.window === filename) targetName = bound.app;
+    } finally { check.close(); }
   }
-  assert.ok(target, "Could not bind the new TextEdit window.");
-  textEdit = target.pid;
+  assert.ok(targetName, "Could not bind the new TextEdit window.");
   const projectId = randomUUID(), ownerId = randomUUID();
   let actions = 0;
   // Filter the chooser to the disposable PID, even if other TextEdit
@@ -87,7 +91,7 @@ async function run() {
   };
   async function approve(_window, prompt) {
     assert.equal(prompt.defaultId, 0);
-    if (prompt.buttons[1] === target.name) return { response: 1 };
+    if (prompt.buttons[1] === targetName) return { response: 1 };
     assert.ok(prompt.detail.includes(filename), "Refusing an unexpected window.");
     if (prompt.buttons[1] === "Allow for 5 Minutes") return { response: 1 };
     assert.equal(prompt.buttons[1], "Allow Once");

@@ -66,6 +66,8 @@ export type BrowserRequestHost = {
    * person's turns are known to use Instafy AI; absent counts as allowed.
    */
   personalTurnsAllowed?: boolean;
+  /** Mac window tools replace page tools for the entire connection. */
+  macComputerUse?: InstafyDesktopPersonalBrowserStatus["macComputerUse"];
   /** Cards Studio considered starting by itself, by {@link browserRequestKey}. */
   cardStates?: ReadonlyMap<string, BrowserRequestCardState>;
   /**
@@ -136,12 +138,20 @@ export function browserRequestTransport(
   return current;
 }
 
+export function macWindowBlockReason(mode: InstafyDesktopPersonalBrowserStatus["macComputerUse"]): string | null {
+  return mode === "active" || mode === "choosing"
+    ? "Stop Mac computer use before running a browser task."
+    : null;
+}
+
 /** Why pressing this card cannot open a browser here, or null when it can. */
 export function browserRequestUnavailableReason(request: BrowserRequest, host: BrowserRequestHost): string | null {
   const transport = browserRequestTransport(request, host.transport, host);
   if (transport === "personal") {
     if (!host.personalAvailable) return "This uses the browser on your device. Open this chat in the Instafy desktop app to continue.";
-    return host.personalTurnsAllowed === false ? "The browser on this device needs your own AI connection." : null;
+    return host.personalTurnsAllowed === false
+      ? "The browser on this device needs your own AI connection."
+      : macWindowBlockReason(host.macComputerUse);
   }
   return host.sharedUnavailable ? "Instafy's browser is not available in this workspace." : null;
 }

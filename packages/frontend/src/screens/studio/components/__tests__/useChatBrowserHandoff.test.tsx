@@ -81,6 +81,16 @@ describe("useChatBrowserHandoff", () => {
     await act(async () => root.render(<Harness value={value} resultRef={resultRef} />));
   }
 
+  it("refuses web continuations while the device is sharing a Mac window", async () => {
+    const value = options({ transport: "personal" });
+    value.personal.status = { ...value.personal.status!, macComputerUse: "active" };
+    await render(value);
+    await expect(resultRef.current!.startPersonal("Read the web page")).rejects.toThrow("Stop Mac computer use");
+    await expect(resultRef.current!.continuePersonalRun("Continue", "ask")).rejects.toThrow("Stop Mac computer use");
+    expect(value.personal.setAgentControlEnabled).not.toHaveBeenCalled();
+    expect(value.onSubmit).not.toHaveBeenCalled();
+  });
+
   it("cancels exactly the identified Shared job, without conversation-wide fallback", async () => {
     cancelAgentJob.mockResolvedValue({ ok: true, canceledJobIds: [JOB_ID], canceledRunIds: [] });
     await render(options());

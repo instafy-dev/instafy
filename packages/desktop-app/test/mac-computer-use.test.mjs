@@ -57,6 +57,9 @@ test("Mac control needs explicit native approval of the chosen window and every 
   await denied.start();
   assert.equal(denied.mac.state, "off");
   assert.equal(denied.prompts.length, 2);
+  assert.match(denied.prompts[1].message, /TextEdit window with your agents/);
+  assert.match(denied.prompts[1].detail, /any agent you send a task to in this device’s browser/);
+  assert.match(denied.prompts[1].detail, /Example\.txt.*5 minutes.*approve each action/s);
   await assert.rejects(denied.snapshot(), { code: "mac_session_ended" });
   const { mac, start, snapshot, act, calls, prompts } = fixture(t, (_, step) => step === 3 ? 0 : 1);
   await start();
@@ -427,4 +430,53 @@ test("A cancelled Mac call dismisses its pending approval without acting", async
   assert.equal(mac.state, "off");
   assert.ok(!calls.some((entry) => entry.op === "act"));
   assert.equal(owner.listenerCount("hide"), 0);
+});
+
+test("MCP cancellation revokes only the matching Mac call while its HTTP request stays open", async (t) => {
+  let opened;
+  const approval = new Promise((resolve) => { opened = resolve; });
+  const { mac, start, calls } = fixture(t, (options, step) => {
+    if (step !== 3) return 1;
+    opened(options.signal);
+    // Even if a queued approval wins the race with dismissal, it must not act.
+    return new Promise((resolve) => options.signal.addEventListener("abort", () => resolve(1)));
+  });
+  const server = new PersonalBrowserControlServer({
+    macSession: () => mac.identity,
+    stopMacSession: () => mac.stop(),
+    handle: (name, args) => mac.perform(name, args),
+  });
+  t.after(() => server.stop());
+  const { controlUrl, token, projectId } = await server.bindProject("test");
+  const post = (request) => fetch(controlUrl + "/mcp", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + token, "X-Instafy-Project-Id": projectId },
+    body: JSON.stringify({ jsonrpc: "2.0", ...request }),
+  });
+  const cancel = async (requestId) => {
+    const response = await post({ method: "notifications/cancelled", params: { requestId } });
+    assert.equal(response.status, 202);
+  };
+  await start();
+  const snapshot = await (await post({ id: 1, method: "tools/call", params: { name: "mac_snapshot" } })).json();
+  await cancel(1); // The completed snapshot no longer holds a cancellation slot.
+  assert.equal(mac.state, "active");
+  const pending = post({
+    id: "2", method: "tools/call", params: {
+      name: "mac_act",
+      arguments: { snapshotId: snapshot.result.structuredContent.snapshotId, index: 1, action: "set_value", text: "Test" },
+    },
+  });
+  const signal = await Promise.race([approval, pending.then(() => assert.fail("Approval did not open."))]);
+  await cancel(2); // Numeric and string request IDs are distinct.
+  assert.equal(signal.aborted, false);
+  await cancel("2");
+  assert.equal(signal.aborted, true);
+  const { result } = await (await pending).json();
+  assert.equal(result.isError, true);
+  assert.equal(mac.state, "off");
+  assert.ok(!calls.some(({ op }) => op === "act"));
+  await start();
+  await cancel("2");
+  assert.equal(mac.state, "active");
 });

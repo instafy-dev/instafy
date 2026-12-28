@@ -1009,6 +1009,62 @@ describe("useChatSubmitFlow group participation ordering", () => {
     }));
   });
 
+  it("uses the saved recipient's own AI when restoring a draft bound to this personal browser", async () => {
+    const options = readyPersonalBrowser({
+      credentialsReady: false,
+      personalBrowserAi: vi.fn(() => ({ connected: true })),
+    });
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    const draft = {
+      message: "press the blue button", editorState: null, targetAgentHandles: ["writer"],
+      runtimeOverride: options.personalBrowserRuntimeOverride,
+    };
+    await act(async () => { expect(await resultRef.current!.submitMessage(draft, { fromComposer: true })).toBe(true); });
+    expect(options.personalBrowserAi).toHaveBeenCalledWith(["writer"]);
+    expect(options.performSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      targetAgentHandles: ["writer"],
+      runtimeOverride: options.personalBrowserRuntimeOverride,
+      metadata: expect.objectContaining({ browserTransport: "desktop-personal" }),
+    }));
+    expect(options.showCredentialsGate).not.toHaveBeenCalled();
+  });
+
+  it("blocks a restored device draft edited to address an incompatible engine before any runtime work", async () => {
+    const message = "Local can’t use this browser.";
+    const options = readyPersonalBrowser({
+      resolvePromptAgentTargets: () => ({
+        ...OCTO_SELECTION, explicitMentionedHandles: ["local"], mentionedHandles: ["local"], targetHandles: ["local"],
+      }),
+      personalBrowserAi: vi.fn(() => ({ block: { message } })),
+    });
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    const draft = {
+      message: "@local press the blue button", editorState: null, targetAgentHandles: ["writer"],
+      runtimeOverride: options.personalBrowserRuntimeOverride,
+    };
+    await act(async () => { expect(await resultRef.current!.submitMessage(draft, { fromComposer: true })).toBe(false); });
+    expect(options.personalBrowserAi).toHaveBeenCalledWith(["local"]);
+    expect(options.showStatus).toHaveBeenCalledWith(message, "warning", expect.any(Number), undefined);
+    expect(options.fetchRuntimeStatus).not.toHaveBeenCalled();
+    expect(options.performSubmit).not.toHaveBeenCalled();
+  });
+
+  it("keeps the normal account gate on a restored chat draft even with a personal browser open", async () => {
+    const options = readyPersonalBrowser({
+      credentialsReady: false,
+      personalBrowserAi: vi.fn(() => ({ connected: true })),
+    });
+    const resultRef: MutableRefObject<HookResult | null> = { current: null };
+    await act(async () => root.render(<Harness options={options} resultRef={resultRef} />));
+    const draft = { message: "edit my README", editorState: null, targetAgentHandles: ["writer"] };
+    await act(async () => { expect(await resultRef.current!.submitMessage(draft, { fromComposer: true })).toBe(false); });
+    expect(options.personalBrowserAi).not.toHaveBeenCalled();
+    expect(options.showCredentialsGate).toHaveBeenCalledOnce();
+    expect(options.performSubmit).not.toHaveBeenCalled();
+  });
+
   it("bypasses arbitration and preserves Personal Browser routing", async () => {
     const options = readyPersonalBrowser();
     const resultRef: MutableRefObject<HookResult | null> = { current: null };

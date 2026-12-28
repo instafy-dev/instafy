@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { registeredTurnEngines, registerTurnEngines } from "../../../../features/turnEngineRegistry";
 import type { ControllerAgentProfile } from "../../../../sdk/instafy";
-import { personalBrowserAiTarget } from "../personalBrowserAi";
+import { personalBrowserAiConnected, personalBrowserAiTarget, restoredPersonalBrowserHandles } from "../personalBrowserAi";
 
 const originalEngines = registeredTurnEngines();
 beforeAll(() => registerTurnEngines([{
@@ -40,7 +40,7 @@ describe("personalBrowserAiTarget", () => {
 
   it("names the first managed recipient even with mixed targets and an exhausted allowance", () => {
     const usedUp = { hasDefaultCredential: false, managedAi: { enabled: true, available: false } };
-    expect(personalBrowserAiTarget(["missing", "local", "writer", "@Helper", "octo"], agents, usedUp)).toEqual({
+    expect(personalBrowserAiTarget(["missing", "writer", "@Helper", "octo"], agents, usedUp)).toEqual({
       handle: "helper", name: "Helper", agentId: "2", kind: "managed",
     });
   });
@@ -63,11 +63,50 @@ describe("personalBrowserAiTarget", () => {
     expect(personalBrowserAiTarget(["writer"], agents, account, true)?.kind).toBe("personal");
   });
 
-  it("distinguishes an engine-only message from one that reaches an agent on a connection", () => {
+  it("holds the whole browser turn when any target would run on an engine", () => {
     expect(personalBrowserAiTarget(["local"], agents, managed)?.kind).toBe("engine");
     expect(personalBrowserAiTarget(["local"], agents, ownDefault)?.kind).toBe("engine");
-    expect(personalBrowserAiTarget(["local", "writer"], agents, managed)?.kind).toBe("personal");
-    expect(personalBrowserAiTarget(["local", "missing"], agents, managed)?.kind).toBe("unknown");
+    for (const other of ["writer", "missing", "octo"]) {
+      expect(personalBrowserAiTarget([other, "local"], agents, managed)).toMatchObject({
+        handle: "local", kind: "engine",
+      });
+    }
+  });
+
+  it("uses the controller's connection backup for a limited engine when logins cannot take the turn", () => {
+    const local = agents.get("local")!;
+    const choice = { backup: { credentialId: "own" }, checkAt: new Date(Date.now() + 60_000).toISOString(), blocked: false };
+    const profile = {
+      ...local,
+      routeHint: {
+        reason: "limited" as const, text: { ...choice, backup: { claudeCodeLoginId: "other-login" } },
+        attachments: choice,
+      },
+    };
+    const roster = new Map([["local", profile]]);
+    expect(personalBrowserAiTarget(["local"], roster, managed)?.kind).toBe("personal");
+    expect(personalBrowserAiConnected(["local"], roster, [{ id: "own" }])).toBe(true);
+    profile.routeHint.attachments = { ...choice, checkAt: new Date(0).toISOString() };
+    expect(personalBrowserAiTarget(["local"], roster, managed)?.kind).toBe("engine");
+    expect(personalBrowserAiConnected(["local"], roster, [{ id: "own" }])).toBe(false);
+  });
+
+  it("requires a live connection on every recipient before bypassing the account gate", () => {
+    const connections = [{ id: "own" }];
+    expect(personalBrowserAiConnected(["@Writer"], agents, connections)).toBe(true);
+    expect(personalBrowserAiConnected(["writer"], agents, [])).toBe(false);
+    for (const others of [[], ["writer", "octo"], ["writer", "local"], ["writer", "unknown"]]) {
+      expect(personalBrowserAiConnected(others, agents, connections)).toBe(false);
+    }
+  });
+
+  it("checks a restored device draft's original recipient until it names someone else", () => {
+    const saved = { runtimeOverride: { runtimeId: "here", runtimeDisplayName: null, preferRuntime: false }, targetAgentHandles: ["writer"] };
+    expect(restoredPersonalBrowserHandles(saved, "here", [])).toEqual(["writer"]);
+    expect(restoredPersonalBrowserHandles(saved, "here", ["local"])).toEqual(["local"]);
+    expect(restoredPersonalBrowserHandles(saved, "elsewhere", [])).toBeNull();
+    expect(restoredPersonalBrowserHandles({ targetAgentHandles: ["writer"] }, "here", [])).toBeNull();
+    expect(restoredPersonalBrowserHandles({ ...saved, metadata: { artifactContext: {} } }, "here", [])).toBeNull();
   });
 
   it("returns no target for a message that reaches no agent", () => {

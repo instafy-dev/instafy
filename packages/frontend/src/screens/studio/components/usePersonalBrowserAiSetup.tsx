@@ -5,7 +5,7 @@ import { StudioDialogBody, StudioDialogFooter, StudioDialogHeader } from "../../
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import type { ControllerCredentialListItem } from "../../../sdk/instafy";
 import { CredentialMenuSelect } from "./CredentialMenuSelect";
-import type { PersonalBrowserAiTarget } from "./personalBrowserAi";
+import { browserEngineNotice, type PersonalBrowserAiTarget } from "./personalBrowserAi";
 
 export type PersonalBrowserAiSetup = {
   message: string;
@@ -48,7 +48,7 @@ export function usePersonalBrowserAiSetup({ target, credentials, inventory, pend
       action: { actionLabel: "Connect your AI", onAction: onConnect },
     };
   } else if (target?.kind === "engine") {
-    aiSetup = { message: `${target.name} can’t use this browser. Mention an agent with a personal AI connection.` };
+    aiSetup = browserEngineNotice(target.name);
   }
   const aiDialog = canChoose && choosingFor === agentId
     ? <ChooseDeviceAi key={agentId} agentId={agentId} name={target.name} credentials={credentials}

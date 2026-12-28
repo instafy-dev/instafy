@@ -401,6 +401,7 @@ export class PersonalBrowserControlServer {
   private readonly handleOperation: PersonalBrowserControlServerOptions["handle"];
   private readonly macSession: PersonalBrowserControlServerOptions["macSession"];
   private readonly stopMacSession: PersonalBrowserControlServerOptions["stopMacSession"];
+  private pendingMacCall?: { session: object; binding: ControlBinding; id: string | number };
   private readonly logger: NonNullable<PersonalBrowserControlServerOptions["logger"]>;
   private server: http.Server | null = null;
   private port: number | null = null;
@@ -527,13 +528,7 @@ export class PersonalBrowserControlServer {
         if (!this.bindingIsCurrent(authenticatedBinding)) {
           throw new PersonalBrowserControlError(401, "stale_token", "Control token has been rotated.");
         }
-        // A cancelled turn must not leave a native approval waiting for a click.
-        if (macSession && payload.method === "tools/call") {
-          response.once("close", () => {
-            if (!response.writableEnded && macSession === this.macSession?.()) this.stopMacSession?.();
-          });
-        }
-        const mcpResponse = await this.handleMcpRequest(authenticatedBinding, payload, macSession);
+        const mcpResponse = await this.handleMcpRequest(authenticatedBinding, payload, macSession, response);
         if (mcpResponse === null) {
           writeEmpty(response, 202);
         } else {
@@ -574,6 +569,7 @@ export class PersonalBrowserControlServer {
     authenticated: ControlBinding,
     request: McpRequest,
     macSession: object | undefined,
+    response: ServerResponse,
   ): Promise<Record<string, unknown> | null> {
     const id = request.id;
     const method = typeof request.method === "string" ? request.method : "";
@@ -582,6 +578,15 @@ export class PersonalBrowserControlServer {
     }
 
     if (method.startsWith("notifications/")) {
+      // MCP cancellation may arrive as a separate POST while the original
+      // request is still open. Only cancel that grant's pending call.
+      const pending = this.pendingMacCall;
+      if (method === "notifications/cancelled" && id === undefined &&
+          pending && pending.binding === authenticated && pending.session === macSession &&
+          macSession === this.macSession?.() && request.params && typeof request.params === "object" &&
+          "requestId" in request.params && request.params.requestId === pending.id) {
+        this.stopMacSession?.();
+      }
       return null;
     }
 
@@ -653,6 +658,23 @@ export class PersonalBrowserControlServer {
       return failedStep(id, message);
     }
 
+    let pending: typeof this.pendingMacCall;
+    const disconnected = () => {
+      if (pending && this.pendingMacCall === pending && pending.session === this.macSession?.()) {
+        this.stopMacSession?.();
+      }
+    };
+    if (macSession) {
+      if (typeof id !== "string" && (typeof id !== "number" || !Number.isSafeInteger(id))) {
+        return mcpError(id, -32600, "Mac calls require a request ID.");
+      }
+      if (this.pendingMacCall?.session === macSession) {
+        return failedStep(id, "Wait for the current Mac action to finish.", "mac_busy");
+      }
+      if (response.destroyed) return null;
+      pending = this.pendingMacCall = { session: macSession, binding: authenticated, id };
+      response.once("close", disconnected);
+    }
     try {
       const result = await this.dispatchAuthenticated(authenticated, tool.name, args);
       if ((tool.name === "mac_snapshot" || tool.name === "mac_act") && macSession !== this.macSession?.()) {
@@ -682,6 +704,11 @@ export class PersonalBrowserControlServer {
         });
       }
       return failedStep(id, message, code);
+    } finally {
+      if (pending) {
+        response.off("close", disconnected);
+        if (this.pendingMacCall === pending) this.pendingMacCall = undefined;
+      }
     }
   }
 

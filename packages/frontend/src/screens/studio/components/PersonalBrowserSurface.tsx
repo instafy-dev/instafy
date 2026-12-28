@@ -521,7 +521,8 @@ export function PersonalBrowserSurface({
     request: ownsNativeStatus && personalHumanInputRequest && personalHumanInputRequest.origin === browserPageOrigin(model.status?.url) ? personalHumanInputRequest : null,
     canTakeOver: active && ownsNativeStatus && model.status?.agentControlEnabled === true && typeof model.status?.humanControlReady === "boolean",
     humanControlConfirmed: ownsNativeStatus && ready && model.status?.humanControlReady === true,
-    canContinue: active && ownsNativeStatus && !setup && Boolean(onContinueAfterHumanInput),
+    // Continue returns to the agent that paused, independent of draft mentions.
+    canContinue: active && ownsNativeStatus && Boolean(onContinueAfterHumanInput),
     takeoverRequestId: ownsNativeStatus ? model.status?.takeoverRequestId : undefined,
     onTakeOver: async () => {
       // Every take-over is a Pause: Octo does not reopen the browser by
@@ -735,7 +736,7 @@ export function PersonalBrowserSurface({
                 onPress={() => changeMacComputerUse(true)}
               >
                 <MenuItemContent start={<Computer aria-hidden="true" />} description={
-                  <span id={macUseHintId}>{macUseBlocked ?? "Choose one window for Octo to read. You approve each change."}</span>
+                  <span id={macUseHintId}>{macUseBlocked ?? "Choose one window for your agents to read. You approve each change."}</span>
                 }>
                   Use a Mac app…
                 </MenuItemContent>

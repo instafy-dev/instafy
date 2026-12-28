@@ -39,6 +39,7 @@ import {
   browserRequestTransport,
   browserRequestUnavailableReason,
   isBrowserTurnPromptMetadata,
+  macWindowBlockReason,
   readBrowserRequestOf,
   type BrowserRequest,
   type BrowserRequestCardState,
@@ -156,6 +157,7 @@ type Options = {
   personalAvailable: boolean;
   /** False when the person's turns use Instafy AI, which dispatch refuses on this device. */
   personalTurnsAllowed?: boolean;
+  macComputerUse?: BrowserRequestHost["macComputerUse"];
   personalReady: boolean;
   sharedReady: boolean;
   /** The machine Instafy's browser is open on (or opening on). */
@@ -264,6 +266,7 @@ function hostOf(options: Options): BrowserRequestHost {
     personalAvailable: options.personalAvailable,
     sharedUnavailable: options.sharedUnavailable,
     personalTurnsAllowed: options.personalTurnsAllowed,
+    macComputerUse: options.macComputerUse,
   };
 }
 
@@ -529,6 +532,8 @@ export function useChatBrowserRequest(options: Options) {
       for (;;) {
         const current = latest.current;
         if (generation.current !== epoch || !current.canWrite) throw new Error(BROWSER_CHANGED_MESSAGE);
+        const blocked = transport === "personal" && macWindowBlockReason(current.macComputerUse);
+        if (blocked) throw new Error(blocked);
         // A turn that goes on in the browser open in this chat opens
         // nothing: it goes only while that browser stays open on its machine.
         if (continueRuntimeId && (!current.open || current.transport !== transport ||
@@ -963,6 +968,7 @@ export function useChatBrowserRequest(options: Options) {
     autoEnabled,
     autoRevision,
     newestCardIndex,
+    options.macComputerUse,
     options.busy,
     options.canWrite,
     options.identity,
