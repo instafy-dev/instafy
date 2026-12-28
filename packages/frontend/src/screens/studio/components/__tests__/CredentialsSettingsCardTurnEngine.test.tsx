@@ -114,7 +114,7 @@ describe("a turn engine's row in Your AI", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  it("sits among the connections, never in the connect modal, and is no connection to make the default", async () => {
+  it("sits among the connections, not in the connect modal it opens, and is no connection to make the default", async () => {
     await act(async () => {
       root.render(<CredentialsSettingsCard section="connections" />);
       await flush();
