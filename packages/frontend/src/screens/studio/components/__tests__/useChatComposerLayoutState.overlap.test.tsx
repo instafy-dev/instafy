@@ -23,7 +23,7 @@ let overlayTop = 1074;
 let translateY = 0;
 let inputFocused = false;
 
-function Harness({ mountScroller, stacked = false }: { mountScroller: boolean; stacked?: boolean }) {
+function Harness({ mountScroller, stacked = false, draft = "" }: { mountScroller: boolean; stacked?: boolean; draft?: string }) {
   const composerOverlayRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -42,7 +42,7 @@ function Harness({ mountScroller, stacked = false }: { mountScroller: boolean; s
     editingQueuedItemActive: false,
     hasMoreHistory: false,
     imageAttachmentCount: 0,
-    inputValue: "",
+    inputValue: draft,
     isChatInputFocused: () => inputFocused,
     isHistoryLoading: false,
     olderHistoryFailed: false,
@@ -158,6 +158,18 @@ describe("transcript padding under the composer", () => {
     // The first paint must already clear the composer, before any animation frame.
     // 1132 - 1074 = 58px of composer over the scroller, plus 12px of air.
     expect(reported).toBe("70px");
+  });
+
+  it("reserves a focused desktop draft before the first frame after a paste or wrap", async () => {
+    inputFocused = true;
+    await act(async () => root.render(<Harness mountScroller />));
+    expect(reported).toBe("70px");
+    overlayTop -= 40;
+    await act(async () => root.render(<Harness mountScroller draft={"One\nTwo\nThree"} />));
+    expect(reported).toBe("110px");
+    overlayTop -= 20;
+    await act(async () => root.render(<Harness mountScroller draft={"One\nTwo\nThree more words"} />));
+    expect(reported).toBe("130px");
   });
 
   it.each([false, true])("applies a late inset before paint unless editing (focused=%s)", async focused => {
