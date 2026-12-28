@@ -416,16 +416,78 @@ impl Drop for GitWrapper {
     }
 }
 
+/// What a git that died, or a server that did, could leave in the repository
+/// of the checkout `ws`: every lock, and every folder for a temporary index.
+#[cfg(unix)]
+pub(crate) fn index_leftovers(ws: &Path) -> Vec<String> {
+    let mut found: Vec<String> = std::fs::read_dir(ws.join(".instafy/.git"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".lock") || name.starts_with("instafy-index-"))
+        .collect();
+    found.sort();
+    found
+}
+
+/// Gives the file at `path` other times, and leaves its bytes: what a program
+/// does that writes a file anew as it was.
+#[cfg(unix)]
+pub(crate) fn touch(path: &Path) {
+    let then =
+        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::new(1_000_000_000, 123_456_789);
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(then).unwrap();
+}
+
+#[cfg(unix)]
+type Answer = Box<dyn FnMut() -> rustix::io::Result<()>>;
+
+#[cfg(unix)]
+thread_local! {
+    static FILE_SYSTEM: std::cell::RefCell<Option<Answer>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `answer` each time that this thread, to lock a checkout's index, is
+/// about to do what a file system may not support: a `flock`, and then a second
+/// name for a file. It is another process that comes in between or, where it
+/// fails, what the file system says. Until the guard is dropped.
+#[cfg(unix)]
+pub(crate) fn file_system(answer: impl FnMut() -> rustix::io::Result<()> + 'static) -> FileSystem {
+    FILE_SYSTEM.with(|hook| *hook.borrow_mut() = Some(Box::new(answer)));
+    FileSystem
+}
+
+#[cfg(unix)]
+pub(crate) struct FileSystem;
+
+#[cfg(unix)]
+impl Drop for FileSystem {
+    fn drop(&mut self) {
+        FILE_SYSTEM.with(|hook| *hook.borrow_mut() = None);
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn ask_file_system() -> rustix::io::Result<()> {
+    // Taken out while it runs: it may take the lock itself.
+    let Some(mut hook) = FILE_SYSTEM.with(std::cell::RefCell::take) else {
+        return Ok(());
+    };
+    let answer = hook();
+    FILE_SYSTEM.with(|at| *at.borrow_mut() = Some(hook));
+    answer
+}
+
 thread_local! {
     /// What runs on this thread before each copy that a save makes of a file
-    /// for git ([`change_while_copying`]).
+    /// for git, and before a file is taken back ([`change_while_copying`]).
     static WHILE_COPYING: std::cell::RefCell<Option<Box<dyn FnMut(&Path)>>> =
         const { std::cell::RefCell::new(None) };
 }
 
-/// Runs `change` with the copy's path before each copy that a save on this
-/// thread makes of a file for git, as a program that writes to the file
-/// meanwhile, until the guard is dropped.
+/// Runs `change` as a program that writes to a file meanwhile, until the guard
+/// is dropped: with the copy's path before each copy that a save on this thread
+/// makes of a file for git, and with the file's own before one is taken back.
 pub(crate) fn change_while_copying(change: impl FnMut(&Path) + 'static) -> ChangeWhileCopying {
     WHILE_COPYING.with(|hook| *hook.borrow_mut() = Some(Box::new(change)));
     ChangeWhileCopying
