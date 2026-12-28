@@ -335,6 +335,22 @@ describe("opening a space does not start its machine", () => {
     expect(setPreferredRuntime).toHaveBeenCalledWith(null);
   });
 
+  it("asks nothing about a computer that is off and that nobody picked: it had only connected", async () => {
+    const computerOff = (isPickedByPerson: boolean) => ({
+      ...hostedEntry("stopped"),
+      provider: "self-hosted",
+      isLocal: true,
+      isPrivateSelfHosted: true,
+      isPickedByPerson,
+    });
+    const props = { projectId: SPACE_A, statusesResolved: true, preferred: true };
+    await render({ ...props, statuses: [computerOff(false)] });
+    expect(showStatus).not.toHaveBeenCalled();
+    // Once the person picks it, they hear that it is off.
+    await render({ ...props, statuses: [computerOff(true)] });
+    expect(showStatus).toHaveBeenCalledTimes(1);
+  });
+
   it("says nothing of a selected hosted machine that is off, which the next message starts", async () => {
     await render({ projectId: SPACE_A, statuses: [hostedEntry("stopped")], statusesResolved: true, preferred: true });
     expect(showStatus).not.toHaveBeenCalled();

@@ -208,7 +208,10 @@ export function useHostedRuntimeProjectEffects({
       return;
     }
     // A hosted one that is off needs no answer: the next message starts it.
-    if (entry.health === "offline" && !isHostedRuntime(entry)) {
+    // Nor does a computer nobody picked, which had only connected: it has a
+    // new machine id with each start of the Desktop app, so the one it had is
+    // off every time the app was closed.
+    if (entry.health === "offline" && !isHostedRuntime(entry) && entry.isPickedByPerson !== false) {
       if (runtimeOfflineAlertRef.current !== preferredRuntimeId) {
         runtimeOfflineAlertRef.current = preferredRuntimeId;
         // Only someone who can change the space gets here (the policy passes

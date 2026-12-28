@@ -80,6 +80,12 @@ export interface ControllerRuntimeStatusEntry {
   isLocal: boolean;
   isPrivateSelfHosted?: boolean;
   isPreferred: boolean;
+  /**
+   * Whether a person picked it, rather than its computer having connected,
+   * which selects it with no word from anyone (docs/Runtime-Machines.md, "A
+   * picked machine that is off"). Absent from controllers older than the field.
+   */
+  isPickedByPerson?: boolean;
   health: "online" | "idle" | "offline";
   displayName?: string | null;
   origin?: EnsureRuntimeOrigin | null;
