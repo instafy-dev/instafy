@@ -447,8 +447,8 @@ cap on total browser memory, and histories are not persisted to disk by this cac
 Studio shows available messages even if the participant list is still arriving or the first
 page leaves empty space. It can fetch earlier messages in the background while keeping the
 visible reply in place. A slow fetch shows “Loading earlier messages…” above the conversation.
-When restoring a specific desktop reading position, Studio offers **Jump to latest** so the
-reader can skip the wait.
+After a restart, the desktop and mobile apps reopen a saved chat where you left off, including
+a preview tab. Choose **Jump to latest** to skip loading earlier messages.
 
 Rapid revisits reuse cached data immediately. While visible, the selected chat refreshes its
 newest page every 10 seconds. When a full page of messages has arrived, Studio reads one more
@@ -675,10 +675,13 @@ put in URLs or shared with other clients.
 Navigation history and reading positions stay local to each client, even when clients collaborate
 in the same chat or remote browser session.
 
-Scroll snapshots contain only IDs/geometry, remain in memory, and are bounded to 200 recent chat
-visits and 200 panel positions. They do not survive an app reload. Chat snapshots use message
-anchors and offsets; ordinary panels use scroll coordinates and wait up to ten seconds for delayed
-content to become tall enough. Missing/evicted chat anchors fall back to the oldest loaded message.
+Back and Forward keep up to 200 chat visits and 200 panel positions in memory until reload.
+Chats use message anchors and offsets. Ordinary panels use scroll coordinates and wait up to
+ten seconds for delayed content to become tall enough.
+
+The desktop and mobile apps also save up to 50 chat reading positions locally across restarts.
+These records contain an account-scoped chat key, message IDs, a timestamp and layout measurements.
+Message text stays out of these records. Returning to the bottom clears the saved position.
 
 On mobile, the sidebar and its Team & spaces/More drill-ins have history entries. Back dismisses
 one level; selecting a destination first closes that sidebar history branch and then opens the

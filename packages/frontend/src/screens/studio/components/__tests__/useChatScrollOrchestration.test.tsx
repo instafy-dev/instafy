@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { Capacitor } from "@capacitor/core";
 import { useLayoutEffect, useRef, type MutableRefObject } from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -809,14 +810,18 @@ describe("useChatScrollController", () => {
     expect(savedAnchor(conversationId)).toBe(position === "inside" ? "answer" : "question");
   });
 
-  describe("Desktop relaunch", () => {
+  describe("Installed app relaunch", () => {
     const id = "f48485ca-bec2-416e-9f35-4d5179773aef";
     const bottom = { id: "latest", top: 1000, height: 200 };
     const node = () => container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
 
-    async function quitReading(conversationId: string) {
-      vi.stubGlobal("instafyDesktop", {});
-      persistWorkspaceTabsState({ projects: { "test-project": { conversations: [conversationId], activeConversationId: conversationId } } });
+    async function quitReading(conversationId: string, platform = "desktop") {
+      if (platform === "desktop") vi.stubGlobal("instafyDesktop", {});
+      else vi.spyOn(Capacitor, "isNativePlatform").mockReturnValue(true);
+      persistWorkspaceTabsState({ projects: { "test-project": {
+        conversations: [conversationId], activeConversationId: conversationId,
+        previewConversationId: platform === "mobile" ? conversationId : undefined,
+      } } });
       await act(async () => root.render(<AnchorHarness conversationId={conversationId}
         rows={[{ id, top: 350, height: 300 }, bottom]} scrollHeight={1200} />));
       node().scrollTop = 426;
@@ -867,9 +872,9 @@ describe("useChatScrollController", () => {
       expect(node().scrollTop).toBe(result === "loaded" ? 276 : 76);
     });
 
-    it("restores a direct controller link when the retained tab hydrates under its local ID", async () => {
-      const controllerId = "desktop-direct";
-      await quitReading(controllerId);
+    it.each(["desktop", "mobile"])("restores a controller link when the %s tab hydrates under its local ID", async platform => {
+      const controllerId = `${platform}-direct`;
+      await quitReading(controllerId, platform);
       const localId = "conv-" + controllerId;
       await act(async () => root.render(<AnchorHarness conversationId={localId} controllerId={controllerId}
         historyVisit={visit(localId, "cold-direct")} rows={[{ id, top: 350, height: 300 }, bottom]}
