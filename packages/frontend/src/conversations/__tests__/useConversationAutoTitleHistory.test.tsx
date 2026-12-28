@@ -116,6 +116,20 @@ describe("useConversation auto-title seed", () => {
     );
   });
 
+  it("takes the first message that says more than hello as the opening one", async () => {
+    mocks.history.messages = [
+      message("m-1", "user", "Hello"),
+      message("m-2", "assistant", "Hi! What can I help you with?"),
+      message("m-3", "user", "Plan the spring launch"),
+    ];
+    await act(async () => root.render(<Harness />));
+    expect(mocks.maybeAutoTitle).toHaveBeenCalledWith(
+      "conversation-1",
+      "Plan the spring launch",
+      { content: "Plan the spring launch", authorId: "user-a" },
+    );
+  });
+
   it("leaves a chat rebuilt from one message alone until the chat list confirms it", async () => {
     mocks.activeConversation = { ...(mocks.activeConversation as object), remoteSummaryPending: true };
     mocks.history.messages = [

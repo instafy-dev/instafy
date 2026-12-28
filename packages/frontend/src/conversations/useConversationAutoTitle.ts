@@ -12,7 +12,8 @@ import type { ConversationState } from "./conversationState";
 const { requestTitle: requestProjectConversationTitle, updateMetadata: updateControllerConversationMetadata } =
   controllerClient.conversations;
 
-const attemptedAutoTitleKeys = new Set<string>();
+/** The looks this page took, by chat and its latest message, with the name each gave from the opening message. */
+const autoTitleAttempts = new Map<string, { promptTitle: string | null }>();
 
 interface UseConversationAutoTitleArgs {
   conversations: ConversationState[];
@@ -33,7 +34,7 @@ export function useConversationAutoTitle({
   setConversationTitle,
 }: UseConversationAutoTitleArgs) {
   const conversationsRef = useRef(conversations);
-  const attemptedAutoTitleRef = useRef(attemptedAutoTitleKeys);
+  const attemptsRef = useRef(autoTitleAttempts);
 
   useEffect(() => {
     conversationsRef.current = conversations;
@@ -80,12 +81,6 @@ export function useConversationAutoTitle({
         return;
       }
 
-      const attemptKey = `${conversationId}:${trimmedMessage}`;
-      if (attemptedAutoTitleRef.current.has(attemptKey)) {
-        return;
-      }
-      attemptedAutoTitleRef.current.add(attemptKey);
-
       const initialTitle = initialConversation.title;
       // Read before the requests below: a list refresh while they run can mark
       // a brand-new chat as holding remote messages.
@@ -100,10 +95,20 @@ export function useConversationAutoTitle({
       const promptTitle = isOwnOpeningMessage(initialOpeningMessage)
         ? getFallbackConversationTitle(initialOpeningMessage.content)
         : null;
+      // One look per message, and a second one once the chat's history says
+      // how it began: the controller holds that history from the second message
+      // on, and it loads after the first look.
+      const attemptKey = `${conversationId}:${trimmedMessage}`;
+      const firstLook = attemptsRef.current.get(attemptKey);
+      if (firstLook && (firstLook.promptTitle || !promptTitle)) {
+        return;
+      }
+      const attempt = firstLook ?? { promptTitle };
+      attempt.promptTitle = promptTitle;
+      attemptsRef.current.set(attemptKey, attempt);
       if (promptTitle) {
         setConversationTitle(conversationId, promptTitle);
       }
-      const shownTitle = promptTitle ?? initialTitle;
       const controllerId = await ensureControllerConversationId(projectId, initialConversation);
       if (!controllerId) {
         return;
@@ -116,10 +121,14 @@ export function useConversationAutoTitle({
             !conversation.parentConversationId &&
             !conversation.threadKind &&
             !conversation.remoteSummaryPending &&
-            (conversation.title === shownTitle || conversation.title === initialTitle),
+            (conversation.title === attempt.promptTitle || conversation.title === initialTitle),
         );
       if (promptTitle && isStillShown(findConversation(conversationId))) {
         void updateControllerConversationMetadata({ conversationId: controllerId, metadata: { title: promptTitle } });
+      }
+      // The first look has asked for the model's title.
+      if (firstLook) {
+        return;
       }
 
       // The controller titles only with the person's own credential; its
@@ -135,8 +144,8 @@ export function useConversationAutoTitle({
         return;
       }
 
-      let nextTitle = modelTitle && modelTitle !== shownTitle ? modelTitle : "";
-      if (!nextTitle && !promptTitle) {
+      let nextTitle = modelTitle && modelTitle !== (attempt.promptTitle ?? initialTitle) ? modelTitle : "";
+      if (!nextTitle && !attempt.promptTitle) {
         // A caller can run before its message lands in the list, so the latest
         // list may be the first to hold the opening message.
         const knownOpeningMessage = getOpeningUserMessage(latestConversation);

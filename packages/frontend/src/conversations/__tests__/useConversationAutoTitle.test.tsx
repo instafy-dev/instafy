@@ -165,6 +165,57 @@ describe("useConversationAutoTitle", () => {
     expect(updateMetadataMock).not.toHaveBeenCalled();
   });
 
+  // Local drive, Dec 28: with Claude Code alone there is no title request to
+  // fall back on, and a chat that began with "Hello" stayed "New chat" for good.
+  it("titles a chat that began with a greeting from the message after it", async () => {
+    const conversation = buildConversation(["Hello"]);
+    await renderAndSettle(conversation);
+    expect(setConversationTitle).not.toHaveBeenCalled();
+    await renderAndSettle({
+      ...conversation,
+      messages: [...conversation.messages, userMessage("Make a page about our opening hours", 1)],
+    });
+    expect(setConversationTitle).toHaveBeenCalledExactlyOnceWith(conversation.localId, "Make a page about our opening hours");
+    expect(updateMetadataMock).toHaveBeenCalledExactlyOnceWith({
+      conversationId: conversation.controllerId,
+      metadata: { title: "Make a page about our opening hours" },
+    });
+  });
+
+  // Once the chat list reports the first message as remote history, only the
+  // loaded history says how the chat began, and that comes after the first look.
+  it("titles a chat the controller holds once its history says how it began, and asks the model once", async () => {
+    const opening = { content: "Make a page about our opening hours", authorId: ME };
+    const conversation = buildConversation(["Hello", opening.content], true);
+    const maybeAutoTitle = await renderAndSettle(conversation);
+    expect(setConversationTitle).not.toHaveBeenCalled();
+    for (let look = 0; look < 2; look += 1) {
+      await act(async () => maybeAutoTitle(conversation.localId, opening.content, opening));
+    }
+    expect(setConversationTitle).toHaveBeenCalledExactlyOnceWith(conversation.localId, opening.content);
+    expect(updateMetadataMock).toHaveBeenCalledExactlyOnceWith({
+      conversationId: conversation.controllerId,
+      metadata: { title: opening.content },
+    });
+    expect(requestTitleMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets the model title asked for on the first look replace the name the history gave", async () => {
+    let answerTitle!: (value: unknown) => void;
+    requestTitleMock.mockImplementation(() => new Promise((resolve) => { answerTitle = resolve; }));
+    const opening = { content: "Make a page about our opening hours", authorId: ME };
+    const conversation = buildConversation(["Hello", opening.content], true);
+    const maybeAutoTitle = await renderAndSettle(conversation);
+    await act(async () => maybeAutoTitle(conversation.localId, opening.content, opening));
+    await render({ ...conversation, title: opening.content });
+    await act(async () => answerTitle({ success: true, title: "Opening hours page", error: null }));
+    await settle();
+    expect(setConversationTitle.mock.calls).toEqual([
+      [conversation.localId, opening.content],
+      [conversation.localId, "Opening hours page"],
+    ]);
+  });
+
   it("never titles a loaded chat from a reply when its opening message is not held here", async () => {
     // Opening a long chat seeds the latest reply from the merged history.
     const loaded = buildConversation([], true);
