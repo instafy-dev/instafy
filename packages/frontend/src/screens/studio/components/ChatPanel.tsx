@@ -52,6 +52,7 @@ import { buildSkillStartMessage } from "../../../conversations/skillCommands";
 import { type ChatInputHandle } from "./chat-input/ChatInput";
 import { formatConversationTranscript, resolveCopyableMessageContent, type ChatCopyReader } from "./chatTranscriptCopy";
 import {
+  firstAgentOffTurnEngines,
   messageRunsOnTurnEngines,
   resolveChatInputCanRunAmbientParticipationPreflight,
   resolveChatInputHasBrowserTask,
@@ -271,6 +272,7 @@ import { BrowserPauseRow } from "./BrowserPauseRow";
 import { useChatCredentialGate } from "./useChatCredentialGate";
 import { useAmbientCredentialGatePresentation } from "./useAmbientCredentialGatePresentation";
 import { CredentialsConnectModal } from "./CredentialsConnectModal";
+import { useConnectEngineChoices } from "./useConnectEngineChoices";
 import { fileViewFromChat } from "./pagePreview";
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import { AgentProfileCardContent } from "./AssistantAvatarPopover";
@@ -5000,6 +5002,17 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     agentsOnTurnEngine: plainMessageOnTurnEngine,
     agentsUnresolved: rosterLookup === "waiting",
   });
+  const connectEngineChoices = useConnectEngineChoices({
+    asksForAi: gettingStartedAiViewState === "choice" || Boolean(credentialGateState) ||
+      gettingStartedConnectModalProps.connectModalOpen,
+    agent: firstAgentOffTurnEngines({
+      targetAgentHandles: credentialGateState ? composerTargetAgentHandles : plainMessageHandles, agentByHandle,
+    }),
+    projectId: activeProjectId,
+    fetchRuntimeStatus,
+    resolveControllerUrl: resolveTurnEngineControllerUrl,
+    showStatus,
+  });
   const handleStartWithManagedAi = useCallback(() => {
     // Focus moves to the workspace step (the card handles it), not the composer,
     // which would open the mobile keyboard over the next decision.
@@ -5018,8 +5031,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // the user's own press once AI is connected; arming an auto-submit here
   // would fire a stale draft later, since closing the modal without connecting
   // leaves nothing to clear it. The composer is refocused when credentials
-  // become ready, because the gate bubble (the modal's focus-restore target)
-  // unmounts at that moment and focus would otherwise land on <body>.
+  // become ready, or its agents run on a turn engine chosen there, because the
+  // gate bubble (the modal's focus-restore target) unmounts at that moment and
+  // focus would otherwise land on <body>.
   const connectFromGateRef = useRef(false);
   const handleConnectAiFromGate = useCallback(() => {
     connectFromGateRef.current = true;
@@ -5028,13 +5042,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   useEffect(() => {
     connectFromGateRef.current = false;
   }, [activeConversationId]);
+  const gateSettled = credentialsReady || targetsRunOnTurnEngines(composerTargetAgentHandles);
   useEffect(() => {
-    if (!credentialsReady || !connectFromGateRef.current) {
+    if (!gateSettled || !connectFromGateRef.current) {
       return;
     }
     connectFromGateRef.current = false;
     focusInput({ force: true });
-  }, [credentialsReady, focusInput]);
+  }, [gateSettled, focusInput]);
   // "Change AI" on the card: the managed choice resets to the AI step; a saved
   // credential is changed in the AI panel, where the connections live. An
   // agent on a turn engine uses none of those: its own settings choose its AI.
@@ -7429,6 +7444,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                   desktopCodexLoginFound={
                     gettingStartedConnectModalProps.desktopCodexAuthJsonStatus?.exists === true
                   }
+                  offeredEngines={connectEngineChoices?.engines}
                   onStartWithManagedAi={handleStartWithManagedAi}
                   onConnectOwnAi={handleConnectOwnAi}
                   onChangeAiChoice={handleChangeAiChoice}
@@ -7911,7 +7927,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       />
 
       {aiDialog}
-      <CredentialsConnectModal {...gettingStartedConnectModalProps} />
+      <CredentialsConnectModal {...gettingStartedConnectModalProps} engineChoices={connectEngineChoices} />
 
       <ChatComposerSurface
         scrollbarInset={chatVisible ? chatScrollbarWidth : 0}

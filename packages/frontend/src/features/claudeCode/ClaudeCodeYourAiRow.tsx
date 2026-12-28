@@ -19,7 +19,6 @@ import {
 import {
   ClaudeCodeDesktopActionError,
   claudeCodeDesktopHostAvailable,
-  claudeCodeLoginSetUpHere,
   invokeClaudeCodeDesktopAction,
   readClaudeCodeDesktopStatus,
   readThisComputerRuntime,
@@ -29,11 +28,18 @@ import {
 } from "./claudeCodeDesktop";
 import { claudeCodeLoginLimitSentence } from "./claudeCodeLoginLimit";
 import {
-  claudeCodeLoginsSnapshot,
   loadClaudeCodeLogins,
   useClaudeCodeLoginsSnapshot,
   type ClaudeCodeLogin,
 } from "./claudeCodeLoginsStore";
+import {
+  ClaudeCodeLoginChangeError,
+  createAndSetUpLogin,
+  loginsClient,
+  setUpHere,
+  turnOnClaudeCodeHere,
+  type DesktopChangeOutcome,
+} from "./claudeCodeSetUp";
 import { effectiveClaudeCodeLoginId } from "./claudeCodeSignIns";
 import { claudeCodeRuntimeLogin } from "./claudeCodeTurnPresentation";
 
@@ -54,12 +60,8 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
  */
 export const CLAUDE_CODE_SETTLE_DELAYS_MS = [1_000, 2_000, 3_000, 4_000, 5_000, 7_000, 8_000] as const;
 
-// The controller client reads the session, which imports the application's
-// feature composition and so this module: the row loads it when the person
-// changes a login, never while the feature manifest is being evaluated.
-const loginsClient = () => import("../../services/runtimeController/claudeCodeLogins");
-// Starting a space reads the session through that same client: the row loads
-// it when the person presses Start.
+// Starting a space reads the session through the controller's client: the row
+// loads it when the person presses Start (see claudeCodeSetUp.ts).
 const spaceStart = () => import("../../runtime/desktopSpaceStart");
 
 /**
@@ -84,17 +86,6 @@ type RuntimeReading = {
   /** The person's logins, when they were listed with it; null when not, or when that failed. */
   logins: readonly ClaudeCodeLogin[] | null;
 };
-
-/** Desktop's answer to a change, with the words of a step after it that failed, such as a delete. */
-type DesktopChangeOutcome = { answer: ClaudeCodeDesktopStatus; error?: string | null };
-
-/** A change to the person's logins the controller refused, in a plain sentence. */
-class ClaudeCodeLoginChangeError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ClaudeCodeLoginChangeError";
-  }
-}
 
 /** The one small form the row shows at a time. */
 type LoginForm =
@@ -326,55 +317,6 @@ function candidateReadings(desktop: ClaudeCodeDesktopStatus): {
       ? desktop.shellSetting ?? null
       : null;
   return { path, sentence: claudeCodeDesktopProblemSentence(problem, shellSetting), usable: false, renewsInUse: false };
-}
-
-/**
- * Asks Desktop to set up a login on this computer, through its own consent
- * dialog: the first one here (`folder` null) in the folder the login shell
- * names, or the usual one, and another in the folder chosen.
- */
-function setUpHere(
-  login: ClaudeCodeLogin,
-  folder: ClaudeCodeDesktopFolderChoice | null,
-  controllerUrl: string | null,
-): Promise<ClaudeCodeDesktopStatus> {
-  const consent = { loginId: login.id, label: login.label };
-  return invokeClaudeCodeDesktopAction(
-    folder ? { action: "addLogin", login: consent, folder } : { action: "enable", login: consent },
-    controllerUrl,
-  );
-}
-
-/**
- * Creates a login, has Desktop set it up on this computer, and deletes it
- * again when Desktop didn't (the person cancelled its dialog, or Desktop
- * refused): a login no computer has set up would only be in the way.
- */
-async function createAndSetUpLogin(
-  label: string,
-  setUp: (login: ClaudeCodeLogin) => Promise<ClaudeCodeDesktopStatus>,
-): Promise<DesktopChangeOutcome> {
-  const client = await loginsClient();
-  const normalized = client.normalizeClaudeCodeLoginLabel(label);
-  if (!normalized) {
-    throw new ClaudeCodeLoginChangeError(LOGINS.errors.labelInvalid);
-  }
-  const created = await client.createClaudeCodeLogin(normalized);
-  if (!created.success) {
-    throw new ClaudeCodeLoginChangeError(claudeCodeLoginRefusalSentence(created.code));
-  }
-  const login = created.login;
-  let answer: ClaudeCodeDesktopStatus;
-  try {
-    answer = await setUp(login);
-  } catch (error) {
-    await client.deleteClaudeCodeLogin(login.id).catch(() => null);
-    throw error;
-  }
-  if (!claudeCodeLoginSetUpHere(answer, login.id)) {
-    await client.deleteClaudeCodeLogin(login.id).catch(() => null);
-  }
-  return { answer };
 }
 
 /**
@@ -665,29 +607,9 @@ export function ClaudeCodeYourAiRow({
     [runDesktopChange],
   );
 
-  /**
-   * Use Claude Code on this computer while it is off, for a copy Desktop can
-   * use: Desktop's dialog for the login the person has, as that login's own
-   * Set up on this computer asks for it (11.19). With several it is the one
-   * the row's Login choice shows. Only a person who has none gets one made
-   * first, named "Claude Code", and only by a list read now when the last one
-   * named none: a second login would leave their agents waiting for the one
-   * they have.
-   */
+  /** Use Claude Code on this computer while it is off; with several logins, for the one the row's Login choice shows. */
   const turnOn = useCallback(
-    () =>
-      runDesktopChange("enable", async (controllerUrl) => {
-        const known = claudeCodeLoginsSnapshot();
-        const listed = known?.length ? known : await loadClaudeCodeLogins();
-        if (!listed) {
-          throw new ClaudeCodeLoginChangeError(LOGINS.errors.listFailed);
-        }
-        const id = effectiveClaudeCodeLoginId(listed, loginToSetUp);
-        const theirs = listed.find((login) => login.id === id);
-        return theirs
-          ? { answer: await setUpHere(theirs, null, controllerUrl) }
-          : createAndSetUpLogin(LOGINS.defaultLabel, (login) => setUpHere(login, null, controllerUrl));
-      }),
+    () => runDesktopChange("enable", (controllerUrl) => turnOnClaudeCodeHere(controllerUrl, loginToSetUp)),
     [loginToSetUp, runDesktopChange],
   );
 

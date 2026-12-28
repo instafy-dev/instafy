@@ -13,6 +13,7 @@ import type { FetchRuntimeStatusResult } from "../../services/runtimeController/
 import { ClaudeCodeAgentAiLabel, ClaudeCodeAgentAiLogin } from "./ClaudeCodeAgentAiLogin";
 import { ClaudeCodeAgentAiNote } from "./ClaudeCodeAgentAiNote";
 import { ClaudeCodeAutoStart } from "./ClaudeCodeAutoStart";
+import { ClaudeCodeConnectChoice, isClaudeCodeOfferedHere } from "./ClaudeCodeConnectChoice";
 import { ClaudeCodeWaitingNote } from "./ClaudeCodeWaitingNote";
 import { ClaudeCodeYourAiRow } from "./ClaudeCodeYourAiRow";
 import { CLAUDE_CODE_COPY } from "./claudeCodeCopy";
@@ -69,6 +70,11 @@ export const CLAUDE_CODE_TURN_ENGINE: FrontendTurnEngineContribution = Object.fr
   // The person's logins, as an agent's backups and as what a turn ran on (11.20).
   signIns: CLAUDE_CODE_SIGN_INS,
   WaitingNote: ClaudeCodeWaitingNote,
+  connect: Object.freeze({
+    label: CLAUDE_CODE_COPY.agentAi.label,
+    isOffered: isClaudeCodeOfferedHere,
+    Choice: ClaudeCodeConnectChoice,
+  }),
   YourAiRow: ClaudeCodeYourAiRow,
 });
 
