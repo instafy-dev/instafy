@@ -70,6 +70,8 @@ pub(crate) struct RuntimeStatusQuery {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RuntimeStatusEntry {
     runtime_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    can_pin_private_automation: Option<bool>,
     status: String,
     provider: String,
     idle_ttl_seconds: i32,
@@ -805,16 +807,14 @@ pub(crate) async fn runtime_status(
     // Local-engine turns are shown only to a person's own session that the
     // switch covers: never to the service role or a scoped token
     // (docs/Local-Engine-Turns.md 2.10).
-    let claude_code_viewer = crate::auth::require_user_session(&auth_context)
-        .ok()
-        .filter(|viewer| state.config.claude_code_lane.allow(*viewer));
+    let session_user = crate::auth::require_user_session(&auth_context).ok();
     let response = load_runtime_status_response_for_viewer(
         &state,
         &transaction,
         &project_id,
         auth_context.user_id,
         auth_context.is_service_role,
-        claude_code_viewer,
+        session_user,
     )
     .await?;
 
@@ -1049,17 +1049,17 @@ async fn deleted_space_drain_state(
 
 /// The space's runtimes as `viewer_user_id` may see them: another person's
 /// private runtime only with `include_all_private_runtimes`.
-/// `claude_code_viewer` is the person whose own private runtimes show their
-/// `claudeCode`, set only for a person's own session that local-engine turns
-/// are on for; it also sets `claudeCodeLane`.
+/// Only an interactive session can see placement and local-engine capabilities.
 async fn load_runtime_status_response_for_viewer(
     state: &AppState,
     transaction: &tokio_postgres::Transaction<'_>,
     project_id: &Uuid,
     viewer_user_id: Option<Uuid>,
     include_all_private_runtimes: bool,
-    claude_code_viewer: Option<Uuid>,
+    session_user: Option<Uuid>,
 ) -> Result<RuntimeStatusResponse, (StatusCode, Json<ApiError>)> {
+    let claude_code_viewer =
+        session_user.filter(|viewer| state.config.claude_code_lane.allow(*viewer));
     let rows = transaction
         .query(
             &format!(
@@ -1256,7 +1256,15 @@ async fn load_runtime_status_response_for_viewer(
             })
             .and_then(|_| claude_code_status_from_capabilities(&capabilities));
 
+        let can_pin_private_automation = session_user.is_some_and(|viewer| {
+            is_private_self_hosted
+                && super::access::self_hosted_owner_user_id(&capabilities) == Some(viewer)
+                && capabilities.get("personalBrowser").is_none()
+                && capabilities.get("personal_browser").is_none()
+                && crate::dispatch::runtime_is_dispatch_ready(&status, last_seen_at, &capabilities)
+        });
         entries.push(RuntimeStatusEntry {
+            can_pin_private_automation: can_pin_private_automation.then_some(true),
             runtime_id: runtime_id.to_string(),
             status,
             provider,

@@ -6,6 +6,7 @@ import { MenuTrigger } from "react-aria-components";
 import { Button, IconButton } from "../../../components/Button";
 import { Field } from "../../../components/Field";
 import { Input } from "../../../components/Input";
+import { Select } from "../../../components/Select";
 import { SegmentedControl } from "../../../components/SegmentedControl";
 import { StudioDialogBody, StudioDialogFooter, StudioDialogHeader } from "../../../components/aria/StudioDialogLayout";
 import { SettingsFormActions } from "../../../components/SettingsFormActions";
@@ -33,7 +34,8 @@ import { textTones } from "../../../styles/typography";
 import { useProjects } from "../../../projects/useProjects";
 import { useAuth } from "../../../providers/AuthProvider";
 import { stopConversationJobs } from "../../../services/runtimeController/conversationStop";
-import { ControllerApiError } from "../../../services/runtimeController/core";
+import { ControllerApiError, normalizeUuidParam } from "../../../services/runtimeController/core";
+import { runtimeEntryIsDispatchable } from "../../../runtime/utils/runtimeEntry";
 import { useConversations } from "../../../conversations/ConversationsProvider";
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
 import { AutomationIntervalField, INTERVAL_HOURS_ERROR, isWholeHours } from "./AutomationIntervalField";
@@ -69,6 +71,7 @@ type AutomationDraft = {
   timezone: string;
   runtimeMode: ControllerAutomationRuntimeMode;
   runtimeProvider: string;
+  supportRuntimeId?: string;
   silentWhenNothingToReport: boolean;
   enabled: boolean;
 };
@@ -127,8 +130,11 @@ const MACHINE_LABELS: Record<
  * id, since a configured provider may take an instafy-cloud-* name.
  */
 function automationMachineRowLabel(
-  automation: Pick<ControllerAutomation, "runtimeMode" | "runtimeProvider">,
+  automation: Pick<ControllerAutomation, "runtimeMode" | "runtimeProvider" | "supportMachine">,
 ): string {
+  if (automation.supportMachine?.mode === "private") {
+    return `Private machine only · ${automation.supportMachine.runtimeId.slice(0, 8)}`;
+  }
   const labels = MACHINE_LABELS[automation.runtimeMode] ?? MACHINE_LABELS.auto;
   const provider = automation.runtimeProvider?.trim() ?? "";
   if (automation.runtimeMode === "existing" || !provider) {
@@ -233,6 +239,15 @@ function formatDateTimeLocalInTimeZone(date: Date, timeZone: string): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
+function supportRuntimeId(machine: ControllerAutomation["supportMachine"]) {
+  return machine?.mode === "private" ? machine.runtimeId : machine ? "" : undefined;
+}
+
+function supportMachine(runtimeId?: string): ControllerAutomation["supportMachine"] {
+  if (runtimeId === undefined) return undefined;
+  return runtimeId ? { mode: "private", runtimeId } : { mode: "default" };
+}
+
 function draftFromAutomation(automation: ControllerAutomation): AutomationDraft {
   const timezone = automation.timezone?.trim() || localTimezone();
   const runAtSource = automation.runAt ?? automation.nextRunAt ?? null;
@@ -253,6 +268,7 @@ function draftFromAutomation(automation: ControllerAutomation): AutomationDraft 
     timezone,
     runtimeMode: automation.runtimeMode,
     runtimeProvider: automation.runtimeProvider ?? "",
+    supportRuntimeId: supportRuntimeId(automation.supportMachine),
     silentWhenNothingToReport: automation.silentWhenNothingToReport,
     enabled: automation.status === "active",
   };
@@ -430,9 +446,35 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
 
   const editing = editorOpen && draft.id ? automations.find(({ id }) => id === draft.id) : null;
   const supportIntake = editing?.supportIntake;
+  // A refresh may have changed the pin, resumed the automation or withdrawn access.
+  // Never send this draft as a normal schedule edit after losing the Support fields.
+  const opened = initialDraft.current;
+  const machineEditStale = opened.supportRuntimeId !== undefined && (
+    !editing || !supportIntake || editing.userId !== userId || editing.projectId !== activeProjectId ||
+    supportRuntimeId(editing.supportMachine) !== opened.supportRuntimeId ||
+    (editing.status === "active") !== opened.enabled || automationsQuery.isError
+  );
+  const canChooseMachine = !machineEditStale && opened.supportRuntimeId !== undefined &&
+    editing?.status === "paused" && supportIntake !== "retired";
+  const machines = useQuery({
+    queryKey: ["automation-machines", userId, activeProjectId],
+    enabled: canChooseMachine,
+    queryFn: ({ signal }) => controllerClient.runtimes.fetchStatus({ projectId: activeProjectId!, signal }),
+    refetchOnWindowFocus: true,
+    staleTime: 0,
+    retry: false,
+  });
+  const choices = (machines.isSuccess ? machines.data?.runtimes ?? [] : []).filter((entry) =>
+    entry.canPinPrivateAutomation === true && entry.isPrivateSelfHosted === true &&
+    normalizeUuidParam(entry.runtimeId) && runtimeEntryIsDispatchable(entry));
+  const machineChanged = draft.supportRuntimeId !== opened.supportRuntimeId;
+  const promptChanged = draft.name !== opened.name || draft.promptText !== opened.promptText;
+  const unavailable = !!draft.supportRuntimeId && !choices.some((entry) => entry.runtimeId === draft.supportRuntimeId);
+  const cannotSave = !activeProjectId || machineEditStale ||
+    (machineChanged && (!canChooseMachine || unavailable || machines.isFetching || promptChanged));
 
   const persistDraft = async () => {
-    if (!activeProjectId) {
+    if (!activeProjectId || cannotSave || saving) {
       return;
     }
     const name = draft.name.trim();
@@ -474,7 +516,22 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
       const runtimeProvider = draft.runtimeProvider.trim() || null;
       const status: ControllerAutomationStatus = draft.enabled ? "active" : "paused";
 
-      if (draft.id && supportIntake) {
+      if (machineChanged && editing) {
+        const updated = await controllerClient.automations.update({
+          automationId: editing.id,
+          supportMachine: supportMachine(draft.supportRuntimeId),
+          expectedSupportMachine: supportMachine(before.supportRuntimeId),
+        }).catch(() => null);
+        if (updated?.id !== editing.id || updated.projectId !== activeProjectId || updated.userId !== userId ||
+          updated.status !== "paused" || supportRuntimeId(updated.supportMachine) !== draft.supportRuntimeId) {
+          await queryClient.invalidateQueries({ queryKey, exact: true });
+          throw new Error("Couldn’t confirm the machine. Check the automation before editing again.");
+        }
+        // Close before the confirmed pin changes, so our own save isn't presented as a stale edit.
+        if (mountedRef.current) setEditorOpen(false);
+        queryClient.setQueryData<ControllerAutomation[]>(queryKey, (list) =>
+          list?.map((row) => row.id === updated.id ? updated : row));
+      } else if (draft.id && supportIntake) {
         // Support checks the exact prompt, including any final newline.
         const rename = name !== before.name.trim();
         const editPrompt = draft.promptText !== before.promptText;
@@ -765,6 +822,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
           <Field label="Name" htmlFor={`${fieldId}-name`}>
             <Input
               id={`${fieldId}-name`}
+              disabled={machineChanged || machineEditStale}
               value={draft.name}
               onChange={(e) => setDraft((prev) => ({ ...prev, name: e.target.value }))}
               placeholder="Daily bug scan"
@@ -792,6 +850,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
         <Field label="Prompt" htmlFor={`${fieldId}-prompt`}>
           <Textarea
             id={`${fieldId}-prompt`}
+            disabled={machineChanged || machineEditStale}
             value={draft.promptText}
             onChange={(e) => setDraft((prev) => ({ ...prev, promptText: e.target.value }))}
             rows={8}
@@ -799,6 +858,33 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
             data-testid="automation-prompt-input"
           />
         </Field>
+        {machineEditStale ? (
+          <Text role="alert" tone="danger">Settings changed or became unavailable. Reopen this automation before saving.</Text>
+        ) : canChooseMachine ? (
+          <Field label="Machine" htmlFor={`${fieldId}-machine`}
+            hint={promptChanged ? "Save the name or prompt before changing the machine."
+              : draft.supportRuntimeId ? "Only this machine can run the automation. It can’t switch to a hosted machine."
+              : "Default can use a hosted machine. Choose a connected private machine to run only there."}>
+            <Select native id={`${fieldId}-machine`} data-testid="automation-support-machine"
+              disabled={saving || promptChanged || machines.isFetching}
+              value={draft.supportRuntimeId}
+              onChange={(event) => {
+                const supportRuntimeId = event.target.value;
+                setDraft((prev) => ({ ...prev, supportRuntimeId }));
+              }}>
+              <option value="">Default machine</option>
+              {unavailable ? (
+                <option disabled value={draft.supportRuntimeId}>Private machine · {draft.supportRuntimeId?.slice(0, 8)} (unavailable)</option>
+              ) : null}
+              {choices.map(({ runtimeId, displayName }) => (
+                <option key={runtimeId} value={runtimeId}>{displayName || "Private machine"} · {runtimeId.slice(0, 8)}</option>
+              ))}
+            </Select>
+            {machines.isFetching ? <LoadingStatus>Checking connected machines…</LoadingStatus>
+              : !machines.data || machines.isError ? <Text tone="danger">Couldn’t check your machines.</Text>
+              : choices.length === 0 ? <Text tone="muted">No eligible private machines are connected.</Text> : null}
+          </Field>
+        ) : null}
         {scheduledSettings}
         {editing?.mode === "prompt" && editing.resultVisibility === "private" &&
           userId && editing.userId === userId && editing.projectId === activeProjectId ? (
@@ -814,7 +900,8 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
   );
   const editorFooter = (
     <StudioDialogFooter padding="default">
-      <SettingsFormActions saveLabel="Save" saving={saving} disabled={!activeProjectId}
+      <SettingsFormActions saveLabel={machineChanged ? "Save machine" : "Save"} saving={saving}
+        disabled={cannotSave}
         onSave={persistDraft} onCancel={dismissEditor} saveTestId="automation-save-button" />
     </StudioDialogFooter>
   );

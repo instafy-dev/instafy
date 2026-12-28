@@ -141,6 +141,38 @@ describe("automation controller client", () => {
     expect(resumed?.supportIntake).toBe("enabled");
   });
 
+  it("uses only the owner's explicit Support machine and patches it independently", async () => {
+    const supportMachine = { mode: "private" as const, runtimeId: access.id };
+    const task = { mode: "prompt", resultVisibility: "private", supportIntake: "enabled",
+      runtimeMode: "existing", status: "paused", supportMachine };
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json([
+      automationPayload(task),
+      automationPayload({ ...task, supportMachine: { mode: "default" } }),
+      automationPayload({ ...task, supportMachine: undefined, metadata: { supportMachine } }),
+      automationPayload({ ...task, supportMachine: { mode: "private", runtimeId: "invalid" } }),
+      automationPayload({ ...task, supportIntake: undefined }),
+      automationPayload({ ...task, resultVisibility: "team" }),
+      automationPayload({ ...task, runtimeMode: "auto" }),
+      automationPayload({ ...task, runtimeProvider: "another" }),
+    ])).mockResolvedValueOnce(Response.json(automationPayload(task)));
+    vi.stubGlobal("fetch", fetchMock);
+    const list = await fetchProjectAutomationsFromController({ projectId: PROJECT_ID });
+    expect(list?.map((row) => row.supportMachine)).toEqual([
+      supportMachine, { mode: "default" }, undefined, undefined, undefined, undefined, undefined, undefined,
+    ]);
+    const expectedSupportMachine = { mode: "default" as const };
+    const change = { automationId: AUTOMATION_ID, supportMachine, expectedSupportMachine };
+    const result = await updateAutomationInController(change);
+    expect(fetchMock.mock.calls[1][1].method).toBe("PATCH");
+    expect(requestBody(fetchMock, 1)).toEqual({ supportMachine, expectedSupportMachine });
+    expect(result?.supportMachine).toEqual(supportMachine);
+    for (const invalid of [{ ...change, status: "active" as const },
+      { ...change, expectedSupportMachine: undefined }, { ...change, supportMachine: undefined }]) {
+      await expect(updateAutomationInController(invalid)).rejects.toThrow("separately");
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("preserves private prompt eligibility, then reads and revokes an exact binding using only the user session", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(Response.json([automationPayload({ mode: "prompt", resultVisibility: "private" })]))

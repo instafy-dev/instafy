@@ -378,6 +378,50 @@ pub(crate) async fn check_retry(
     Ok(())
 }
 
+async fn lock_placement(tx: &Transaction<'_>, project_id: Uuid) -> Result<(), Error> {
+    // Two sends from different chats must not both see the last machine
+    // idle before either job commits. A capacity read takes no such lock.
+    tx.query_one(
+        "select pg_advisory_xact_lock(hashtextextended($1, 0))",
+        &[&format!("agent-placement:{project_id}")],
+    )
+    .await
+    .map_err(|e| internal_error(format!("failed to serialize runtime placement: {e}")))?;
+    Ok(())
+}
+
+/// Revalidate the exact private machine while holding its row through commit.
+/// machines rejects stale heartbeats, browser registrations and foreign owners.
+pub(crate) async fn private_automation_machine(
+    state: &AppState,
+    tx: &Transaction<'_>,
+    project: Uuid,
+    owner: Uuid,
+    runtime: Uuid,
+) -> Result<RuntimeRecord, Error> {
+    lock_placement(tx, project).await?;
+    machines(state, tx, project, owner, None, false, Some(runtime))
+        .await?
+        .into_iter()
+        .find(|machine| {
+            machine.idle
+                && runtime_is_private_self_hosted(
+                    state,
+                    &machine.record.provider,
+                    &machine.record.capabilities,
+                )
+        })
+        .map(|machine| machine.record)
+        .ok_or_else(|| {
+            (
+                StatusCode::CONFLICT,
+                Json(ApiError::new(
+                    "The selected private machine must be connected and idle.",
+                )),
+            )
+        })
+}
+
 pub(crate) async fn select_runtime(
     state: &AppState,
     tx: &Transaction<'_>,
@@ -389,14 +433,7 @@ pub(crate) async fn select_runtime(
     placement: &Placement,
 ) -> Result<RuntimeRecord, Error> {
     placement.validate(parent_job.is_some())?;
-    // Two sends from different chats must not both see the last machine
-    // idle before either job commits. A capacity read takes no such lock.
-    tx.query_one(
-        "select pg_advisory_xact_lock(hashtextextended($1, 0))",
-        &[&format!("agent-placement:{project_id}")],
-    )
-    .await
-    .map_err(|e| internal_error(format!("failed to serialize runtime placement: {e}")))?;
+    lock_placement(tx, project_id).await?;
     let lookup = |selected| {
         machines(
             state,
