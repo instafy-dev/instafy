@@ -590,9 +590,10 @@ test.describe("Mobile sidebar drawer", () => {
 
     await expect(page.getByTestId("sidebar-nav-history")).toBeVisible();
     await expect(page.getByTestId("sidebar-recent-chats")).toBeAttached();
-    await expect(page.getByTestId("sidebar-work-tools").getByTestId("sidebar-more-item-skills")).toBeVisible();
+    await expect(page.getByTestId("sidebar-work-tools").getByTestId("sidebar-nav-automations")).toBeVisible();
     await expect(page.getByTestId("sidebar-nav-more")).toBeVisible();
     await page.getByTestId("sidebar-nav-more").click();
     await expect(page.getByTestId("sidebar-more-menu").getByTestId("sidebar-more-item-extensions")).toBeVisible();
+    await expect(page.getByTestId("sidebar-more-menu").getByTestId("sidebar-more-item-skills")).toBeVisible();
   });
 });

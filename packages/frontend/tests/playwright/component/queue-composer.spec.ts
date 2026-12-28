@@ -15,7 +15,7 @@ const settledBoxShadow = (locator: Locator) => locator.evaluate(async node => {
   return getComputedStyle(node).boxShadow;
 });
 
-async function openFixture(page: Page, options: { width: number; theme?: string; count?: number; draft?: string; readonly?: boolean; stash?: boolean; utilities?: boolean; attachments?: number; sending?: boolean; messages?: boolean; reopen?: "studio" | "workspace" }) {
+async function openFixture(page: Page, options: { width: number; theme?: string; count?: number; draft?: string; readonly?: boolean; stash?: boolean; utilities?: boolean; attachments?: number; sending?: boolean; messages?: boolean; webPage?: boolean; reopen?: "studio" | "workspace" }) {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   for (const [path, body] of Object.entries(RUN_STOP_FIXTURE_STUBS)) {
@@ -34,6 +34,7 @@ async function openFixture(page: Page, options: { width: number; theme?: string;
   if (options.sending) params.set("sending", "1");
   if (options.reopen) params.set("reopen", options.reopen);
   if (options.messages) params.set("messages", "1");
+  if (options.webPage) params.set("webpage", "1");
   await page.goto(`${fixture}&${params}`, { waitUntil: "domcontentloaded" });
   if (options.reopen) await expect(openSavedChat(page)).toBeVisible();
   else if (options.count === 0) await expect(editor(page)).toBeVisible();
@@ -90,6 +91,19 @@ for (const width of [402, 1240]) {
     await page.reload();
     await expect(outline).toBeVisible();
     expect((await outline.boundingBox())!.height).toBe(empty);
+    expect(errors).toEqual([]);
+  });
+}
+
+for (const theme of ["light", "dark"]) {
+  test(`the composer keeps the same space above it as below it under a web page in ${theme}`, async ({ page }) => {
+    const { errors } = await openFixture(page, { width: 1240, theme, count: 0, webPage: true });
+    const overlay = page.getByTestId("chat-composer-overlay");
+    const box = (await page.getByTestId("chat-composer-surface").boundingBox())!;
+    const around = (await overlay.boundingBox())!;
+    expect([box.y - around.y, 900 - (box.y + box.height)]).toEqual([8, 8]);
+    // An empty dark page has the canvas color, so its end shows no edge.
+    await expect(overlay).toHaveCSS("background-color", theme === "dark" ? "rgb(20, 20, 20)" : "rgba(0, 0, 0, 0)");
     expect(errors).toEqual([]);
   });
 }

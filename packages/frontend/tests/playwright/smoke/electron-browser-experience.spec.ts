@@ -350,7 +350,7 @@ test.describe("Electron browser experience", () => {
         page.getByTestId("chat-composer-overlay").boundingBox(),
       ]);
       expect(sharedGeometry[0]?.height ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(52);
-      expect(sharedGeometry[2]?.height ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(64);
+      expect(sharedGeometry[2]?.height ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(72);
       expect(
         Math.abs(
           (sharedGeometry[2]?.y ?? 0) -
