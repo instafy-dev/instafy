@@ -171,20 +171,35 @@ test("every Personal Browser step says what it was and which site it left the ta
   assert.ok(!JSON.stringify([snapshot.activity, tabs.activity, status.activity]).includes("Disposable page"));
 });
 
-test("Personal routine grant cannot survive native denial or a raced revocation", async () => {
-  const denied = fixture(async () => ({ response: 0 }));
+test("Cancel keeps Personal browsing paused and the next Resume can ask again", async () => {
+  const { host, dialogs } = fixture(async () => ({ response: dialogs.length === 1 ? 0 : 2 }));
+  assert.equal(await host.prepareAgentControl("routine"), null);
+  assert.equal(host.getStatus().agentControlEnabled, false);
+  assert.equal(host.getStatus().humanControlReady, true);
+  assert.equal(host.getControlCredentials("project-fixture"), null);
+  const resumed = host.enablePreparedAgentControl(await host.prepareAgentControl("routine"));
+  assert.equal(dialogs.length, 2);
+  assert.equal(resumed.agentControlEnabled, true);
+  assert.equal(resumed.approvalMode, "ask");
+});
+
+test("Personal routine grant cannot survive an unknown response or a raced revocation", async () => {
+  const denied = fixture(async () => ({ response: -1 }));
   await assert.rejects(denied.host.prepareAgentControl("routine"), /not approved/);
   assert.equal(denied.host.getStatus().approvalMode, "ask");
   assert.equal(denied.host.getControlCredentials("project-fixture"), null);
 
-  let resolve;
-  const raced = fixture(() => new Promise((done) => { resolve = done; }));
-  const pending = raced.host.prepareAgentControl("routine");
-  raced.host.pauseAgentControl();
-  resolve({ response: 1 });
-  await assert.rejects(pending, /session changed/);
-  assert.equal(raced.host.getStatus().approvalMode, "ask");
-  assert.equal(raced.host.getControlCredentials("project-fixture"), null);
+  // Even Cancel must not report a normal paused session for a stale owner.
+  for (const response of [0, 1, 2]) {
+    let resolve;
+    const raced = fixture(() => new Promise((done) => { resolve = done; }));
+    const pending = raced.host.prepareAgentControl("routine");
+    raced.host.pauseAgentControl();
+    resolve({ response });
+    await assert.rejects(pending, /session changed/);
+    assert.equal(raced.host.getStatus().approvalMode, "ask");
+    assert.equal(raced.host.getControlCredentials("project-fixture"), null);
+  }
 });
 
 test("Personal routine mode cannot be changed in place or approved for another owner", async () => {
@@ -906,7 +921,7 @@ test("Forget teammate activity in the start dialog brings back routine without s
 test("a cancelled start keeps the teammate mark even with Forget ticked", async () => {
   const { host, store } = teammateFixture(async () => ({ response: 0, checkboxChecked: true }));
   giveTeammateTabControl(host);
-  await assert.rejects(host.prepareAgentControl("routine"), /not approved/);
+  assert.equal(await host.prepareAgentControl("routine"), null);
   assert.notEqual(store.read("partition-fixture"), null);
 });
 

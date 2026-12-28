@@ -2904,6 +2904,7 @@ app.whenReady().then(() => {
           payload?.knownHosts,
           payload?.handoffId,
         );
+        if (preparedEpoch === null) return personalBrowserHost!.getStatus();
         try {
           await resumePersonalBrowserRuntime(projectId);
         } catch (error) {

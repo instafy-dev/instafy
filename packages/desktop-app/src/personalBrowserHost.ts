@@ -945,7 +945,7 @@ export class PersonalBrowserHost {
       return this.pauseAgentControl();
     }
     const preparedEpoch = await this.prepareAgentControl();
-    return this.enablePreparedAgentControl(preparedEpoch);
+    return preparedEpoch === null ? this.getStatus() : this.enablePreparedAgentControl(preparedEpoch);
   }
 
   async setMacComputerUse(ownerId: string, window: BrowserWindow, enabled: boolean) {
@@ -980,11 +980,12 @@ export class PersonalBrowserHost {
     return this.getStatus();
   }
 
+  /** A cancelled start has no epoch and must never start a runtime. */
   async prepareAgentControl(
     requestedApprovalMode?: unknown,
     requestedKnownHosts?: unknown,
     requestedHandoffId?: unknown,
-  ): Promise<number> {
+  ): Promise<number | null> {
     if (this.tabCapture.controlActive) throw new Error("Take back tab control before enabling the agent.");
     if (!this.agentControlEnabled && this.activeControlOperations > 0) {
       throw new Error("The previous Personal Browser operation is still stopping. Wait for control to return before resuming.");
@@ -1032,11 +1033,12 @@ export class PersonalBrowserHost {
       // Ask mode instead of failing it.
       const teammate = this.currentTeammateActivity();
       const result = await dialog.showMessageBox(owner, this.routineStartDialog(knownHosts, teammate));
-      if (result.response !== 1 && result.response !== 2) {
-        throw new Error("Routine browsing was not approved or the browser session changed.");
-      }
       if (!this.isOpenOwnerCurrent(epoch, projectId, partition, ownerId)) {
-        throw new Error("Routine browsing was not approved or the browser session changed.");
+        throw new Error("The browser session changed while asking for permission.");
+      }
+      if (result.response === 0) return null;
+      if (result.response !== 1 && result.response !== 2) {
+        throw new Error("Routine browsing was not approved.");
       }
       if (teammate && result.checkboxChecked === true) {
         this.forgetTeammateActivity(partition);
