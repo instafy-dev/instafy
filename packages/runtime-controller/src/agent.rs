@@ -52,6 +52,8 @@ mod planning_receipts;
 mod proxy_token;
 #[path = "agent/reply_draft.rs"]
 mod reply_draft;
+#[path = "agent/review.rs"]
+mod review;
 #[path = "agent/stopped_turn.rs"]
 mod stopped_turn;
 
@@ -2481,6 +2483,12 @@ fn mint_job_controller_token(
         vec![crate::automations::subscription::SCOPE.to_string()]
     } else {
         let mut scopes = job_controller_token_scopes(job);
+        if crate::space_connections::is_review(&job.payload) && job.lease_attempts > 1 {
+            scopes.push(crate::active_job_auth::review_lease_scope(
+                job.id,
+                job.lease_attempts,
+            ));
+        }
         scopes.push(crate::origins::JOB_GIT_TOKEN_MINT_SCOPE.to_string());
         scopes
     };
@@ -4036,15 +4044,6 @@ pub(crate) async fn agent_complete(
         "failed" => "failed",
         other => return Err(bad_request(format!("invalid outcome: {other}"))),
     };
-    let run_status = match outcome_lower.as_str() {
-        "succeeded" => "success",
-        "canceled" => "canceled",
-        "expired" => "canceled",
-        "failed" => "failed",
-        _ => unreachable!(),
-    };
-    let final_status_string = run_status.to_string();
-
     let mut connection = state
         .pool
         .get()
@@ -4080,8 +4079,6 @@ pub(crate) async fn agent_complete(
     // with a marker when it exceeds the size cap.
     let stored_artifacts = cap_artifacts_payload(&artifacts_value);
     let artifacts_json = PgJson(stored_artifacts.as_ref());
-    let summary_ref = summary.as_deref();
-    let error_ref = error_message.as_deref();
     let artifacts_count = artifacts_value.as_array().map(|arr| arr.len());
 
     // Only a team's planning job has a receipt, and a local-engine turn never
@@ -4128,8 +4125,8 @@ pub(crate) async fn agent_complete(
                 &project_id,
                 &job_status,
                 &outcome_lower,
-                &summary_ref,
-                &error_ref,
+                &summary.as_deref(),
+                &error_message.as_deref(),
                 &artifacts_json,
                 &runtime_uuid,
             ],
@@ -4209,6 +4206,41 @@ pub(crate) async fn agent_complete(
         leased_runtime_id,
         None,
     );
+
+    let coverage = if job_status == "completed" && crate::space_connections::is_review(&job_payload)
+    {
+        review::check(&transaction, &row, &job_payload, &artifacts_value).await?
+    } else {
+        review::Coverage::Covered
+    };
+    let (job_status, outcome_lower, summary, error_message) = match coverage {
+        review::Coverage::Covered => (job_status, outcome_lower, summary, error_message),
+        review::Coverage::Incomplete => (
+            "failed",
+            "failed".to_owned(),
+            Some(review::ERROR.to_owned()),
+            Some(review::ERROR.to_owned()),
+        ),
+        review::Coverage::Requeued => {
+            transaction.commit().await.map_err(|error| {
+                internal_error(format!("failed to commit the review retry: {error}"))
+            })?;
+            drop(connection);
+            crate::send_intents::publish_job_input_state_updates(&state, &job_input_state_updates);
+            crate::runtime::announce_requeued_job_run(&state, &job_uuid).await;
+            return Ok(Json(AgentCompleteResponseBody { ok: true }));
+        }
+    };
+    let summary_ref = summary.as_deref();
+    let error_ref = error_message.as_deref();
+    let run_status = match outcome_lower.as_str() {
+        "succeeded" => "success",
+        "canceled" => "canceled",
+        "expired" => "canceled",
+        "failed" => "failed",
+        _ => unreachable!(),
+    };
+    let final_status_string = run_status.to_string();
 
     // A turn that stopped on a short provider rate limit before it acted goes back to the queue
     // once instead of failing (`turn_rate_limit_retry`): nothing of a failure is written.
@@ -4664,7 +4696,10 @@ pub(crate) async fn agent_complete(
                 .await?;
                 token_usage_message = Some(message_row);
             }
-        } else if let Some(usage) = extract_turn_usage_from_artifacts(&artifacts_value) {
+        } else if let Some(usage) = review::total_usage(
+            &job_payload,
+            extract_turn_usage_from_artifacts(&artifacts_value),
+        ) {
             // Billed once the reply is visible (CompletionSettlement), unless
             // the turn costs nothing (above).
             if costs_nothing.is_none() {
@@ -5494,7 +5529,7 @@ async fn reconcile_completion_usage(
     Ok(completion_credit_org_id)
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct TurnUsage {
     input_tokens: u64,
     cached_input_tokens: u64,

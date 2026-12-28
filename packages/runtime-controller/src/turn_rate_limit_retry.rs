@@ -40,7 +40,6 @@
 use std::time::Duration;
 
 use serde_json::{json, Value as JsonValue};
-use tokio_postgres::types::Json as PgJson;
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -162,6 +161,7 @@ pub(crate) async fn maybe_requeue(
     let row = transaction
         .query_one(
             "select aj.status, aj.intent, aj.agent_role,
+                    floor(extract(epoch from now()) * 1000)::bigint as now_ms,
                     aj.grant_ids is not null as holds_grants,
                     aj.engine is not null as local_engine,
                     exists (
@@ -209,48 +209,18 @@ pub(crate) async fn maybe_requeue(
     let retry = json!({
         "waitMs": wait.as_millis() as u64,
         "holdMs": hold.as_millis() as u64,
+        "heldUntilMs": row.get::<_, i64>("now_ms") + hold.as_millis() as i64,
         "error": error,
         "attempts": attempts,
     });
-    let requeued = transaction
-        .execute(
-            "update agent_jobs
-             set status = 'queued',
-                 outcome = null,
-                 summary = null,
-                 error_message = null,
-                 completed_at = null,
-                 leased_by_runtime_id = null,
-                 lease_expires_at = null,
-                 leased_at = null,
-                 heartbeat_at = null,
-                 active_input_ready_runtime_id = null,
-                 active_input_ready_expires_at = null,
-                 active_input_ready_turn_id = null,
-                 payload = payload || jsonb_build_object(
-                     'requeuedAt', to_jsonb(now()),
-                     'requeuedReason', $2::text,
-                     $3::text, $4::jsonb || jsonb_build_object(
-                         'heldUntilMs',
-                         floor(extract(epoch from now()) * 1000)::bigint + ($4::jsonb ->> 'holdMs')::bigint
-                     )
-                 ),
-                 updated_at = now()
-             where id = $1 and status = 'failed'",
-            &[&job_id, &REQUEUE_REASON, &PAYLOAD_KEY, &PgJson(&retry)],
-        )
-        .await?;
-    if requeued != 1 {
-        return Ok(None);
-    }
-    crate::runtime::mark_interrupted_runs(transaction, &project_id, &[job_id], REQUEUE_REASON)
-        .await
-        .map_err(|(status, axum::Json(error))| {
-            anyhow::anyhow!(
-                "failed to mark the run requeued ({status}): {}",
-                error.message
-            )
-        })?;
+    crate::runtime::requeue_failed_job(
+        transaction,
+        project_id,
+        job_id,
+        REQUEUE_REASON,
+        &json!({(PAYLOAD_KEY): retry}),
+    )
+    .await?;
     info!(
         %project_id,
         %job_id,

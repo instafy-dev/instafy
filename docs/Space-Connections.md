@@ -61,7 +61,7 @@ runtime and credit requirements apply even if there is no finding. See
 
 ## Controller and compatibility
 
-Apply the public migrations through `20261227121002_home_chats.sql`, then
+Apply the public migrations through `20261228105938_space_review_briefings.sql`, then
 update the controller, Studio, CLI and runtime agent together. Older controllers
 leave the Home feed available without the new entry. No connection or review
 schedule is created by the upgrade.

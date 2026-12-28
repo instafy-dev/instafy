@@ -25,6 +25,45 @@ use crate::{internal_error, ApiError, AppState};
 
 use super::sweeps::REQUEUED_JOB_EXPIRY_SECONDS;
 
+/// Reuse the locked job and its run. A retry never advances its automation
+/// or creates another turn. Callers supply only controller-owned fields.
+pub(crate) async fn requeue_failed_job(
+    transaction: &Transaction<'_>,
+    project_id: Uuid,
+    job_id: Uuid,
+    reason: &str,
+    changes: &JsonValue,
+) -> anyhow::Result<()> {
+    let requeued = transaction
+        .execute(
+            "update agent_jobs
+             set status = 'queued',
+                 outcome = null,
+                 summary = null,
+                 error_message = null,
+                 completed_at = null,
+                 leased_by_runtime_id = null,
+                 lease_expires_at = null,
+                 leased_at = null,
+                 heartbeat_at = null,
+                 active_input_ready_runtime_id = null,
+                 active_input_ready_expires_at = null,
+                 active_input_ready_turn_id = null,
+                 payload = payload || $3::jsonb || jsonb_build_object(
+                     'requeuedAt', to_jsonb(now()), 'requeuedReason', $2::text),
+                 updated_at = now()
+             where id = $1 and status = 'failed'",
+            &[&job_id, &reason, &changes],
+        )
+        .await?;
+    anyhow::ensure!(requeued == 1, "failed job was not available for retry");
+    mark_interrupted_runs(transaction, &project_id, &[job_id], reason)
+        .await
+        .map_err(|(status, Json(error))| {
+            anyhow::anyhow!("failed to requeue the run ({status}): {}", error.message)
+        })
+}
+
 /// The longest stop reason a run records as given.
 const MAX_REASON_TOKEN_LEN: usize = 64;
 /// The most interrupted runs one stop announces.
