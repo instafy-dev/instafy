@@ -316,7 +316,7 @@ async fn automation_cadence_one_shot_changes_reject_past_and_ambiguous_times_wit
     let path = format!("/automations/{}", initial.id);
     let create_path = format!("/projects/{}/automations", f.project);
     let (_, token) = f.job().await?;
-    let unchanged = serde_json::to_value(record_to_payload(f.record(initial.id).await?))?;
+    let unchanged = serde_json::to_value(record_to_payload(f.record(initial.id).await?, None))?;
     for run_at in [
         "2000-01-10T20:00:00",
         "2099-03-29T02:30:00", // Europe/Vienna spring gap.
@@ -333,7 +333,7 @@ async fn automation_cadence_one_shot_changes_reject_past_and_ambiguous_times_wit
                 .await?;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{run_at}: {result}");
             assert_eq!(
-                serde_json::to_value(record_to_payload(f.record(initial.id).await?))?,
+                serde_json::to_value(record_to_payload(f.record(initial.id).await?, None))?,
                 unchanged,
                 "a rejected date must preserve the schedule and its pending run"
             );

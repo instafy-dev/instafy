@@ -1,7 +1,7 @@
 import { useStudioEditorDismissal } from "../../../navigation/useStudioEditorDismissal";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Clock, EditPencil, MoreHoriz, Pause, Play, Trash } from "iconoir-react";
+import { ChatBubble, Clock, EditPencil, MoreHoriz, Pause, Play, Trash } from "iconoir-react";
 import { MenuTrigger } from "react-aria-components";
 import { Button, IconButton } from "../../../components/Button";
 import { Field } from "../../../components/Field";
@@ -157,6 +157,13 @@ function localTimezone(): string {
   }
   return "UTC";
 }
+
+const SUPPORT_INTAKE_LABELS = {
+  unconfigured: "Intake not configured",
+  disabled: "Intake disabled",
+  enabled: "Intake enabled",
+  retired: "Intake retired",
+} satisfies Record<NonNullable<ControllerAutomation["supportIntake"]>, string>;
 
 function formatSchedule(automation: ControllerAutomation): string {
   if (automation.scheduleKind === "once") {
@@ -421,6 +428,9 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
     openConversationTab(thread.localId, { fallbackConversation: thread });
   };
 
+  const editing = editorOpen && draft.id ? automations.find(({ id }) => id === draft.id) : null;
+  const supportIntake = editing?.supportIntake;
+
   const persistDraft = async () => {
     if (!activeProjectId) {
       return;
@@ -435,11 +445,11 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
       showStatus("Prompt is required.", "error", 3500);
       return;
     }
-    if (draft.scheduleKind === "hourly" && !isWholeHours(draft.intervalHours)) {
+    if (!supportIntake && draft.scheduleKind === "hourly" && !isWholeHours(draft.intervalHours)) {
       showStatus(INTERVAL_HOURS_ERROR, "error", 5000);
       return;
     }
-    if (draft.scheduleKind === "weekly" && draft.byDay.length === 0) {
+    if (!supportIntake && draft.scheduleKind === "weekly" && draft.byDay.length === 0) {
       showStatus("Choose at least one day.", "error", 5000);
       return;
     }
@@ -448,7 +458,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
     // The controller takes only a time to come, so sending the old one of a finished run refused
     // every other edit of it.
     const before = initialDraft.current;
-    const setsRunAt = draft.scheduleKind === "once" && (
+    const setsRunAt = !supportIntake && draft.scheduleKind === "once" && (
       !draft.id || before.scheduleKind !== "once" || draft.runAtLocal !== before.runAtLocal ||
       draft.timezone !== before.timezone || (draft.enabled && !before.enabled)
     );
@@ -464,7 +474,25 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
       const runtimeProvider = draft.runtimeProvider.trim() || null;
       const status: ControllerAutomationStatus = draft.enabled ? "active" : "paused";
 
-      if (draft.id) {
+      if (draft.id && supportIntake) {
+        // Support checks the exact prompt, including any final newline.
+        const rename = name !== before.name.trim();
+        const editPrompt = draft.promptText !== before.promptText;
+        if (!rename && !editPrompt) {
+          setEditorOpen(false);
+          return;
+        }
+        const updated = await controllerClient.automations.update({
+          automationId: draft.id,
+          ...(rename ? { name } : {}),
+          ...(editPrompt ? { promptText: draft.promptText } : {}),
+        });
+        if (updated?.id !== draft.id || (rename && updated.name !== name) ||
+          (editPrompt && updated.promptText !== draft.promptText)) {
+          await queryClient.invalidateQueries({ queryKey, exact: true });
+          throw new Error("Couldn’t confirm the save. Check the automation before editing again.");
+        }
+      } else if (draft.id) {
         await controllerClient.automations.update({
           automationId: draft.id,
           name,
@@ -528,18 +556,22 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
 
   const handleTogglePause = async (automation: ControllerAutomation) => {
     const nextStatus: ControllerAutomationStatus = automation.status === "paused" ? "active" : "paused";
-    if (nextStatus === "active" && isOneTimeScheduleOver(automation)) {
+    if (nextStatus === "active" && !automation.supportIntake && isOneTimeScheduleOver(automation)) {
       // Its time passed while this menu was on the screen.
       showStatus("Its time has passed. Run it now, or edit it to choose a new time.", "error", 5000);
       return;
     }
     try {
-      await controllerClient.automations.update({
+      const updated = await controllerClient.automations.update({
         automationId: automation.id,
         status: nextStatus,
       });
       await queryClient.invalidateQueries({ queryKey, exact: true });
       if (!mountedRef.current) return;
+      if (automation.supportIntake && (updated?.id !== automation.id || updated.status !== nextStatus)) {
+        showStatus("Couldn’t confirm the change. Check the automation status.", "error", 6000);
+        return;
+      }
       showStatus(nextStatus === "paused" ? "Automation paused." : "Automation resumed.", "success", 2500);
     } catch (error) {
       if (!mountedRef.current) return;
@@ -578,43 +610,8 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
     }
   };
 
-  const editing = editorOpen && draft.id ? automations.find(({ id }) => id === draft.id) : null;
-  const editorTitle = draft.id ? "Edit automation" : "Create automation";
-  const editorBody = (
-    <StudioDialogBody scrollable={desktopEditor}>
-      <SettingsFormLayout>
-        <div className="grid gap-3 md:grid-cols-2">
-          <Field label="Name" htmlFor={`${fieldId}-name`}>
-            <Input
-              id={`${fieldId}-name`}
-              value={draft.name}
-              onChange={(e) => setDraft((prev) => ({ ...prev, name: e.target.value }))}
-              placeholder="Daily bug scan"
-              data-testid="automation-name-input"
-            />
-          </Field>
-          <Field label="Timezone" htmlFor={`${fieldId}-timezone`}>
-            <Input
-              id={`${fieldId}-timezone`}
-              value={draft.timezone}
-              onChange={(e) => setDraft((prev) => ({ ...prev, timezone: e.target.value }))}
-              placeholder="America/New_York"
-              data-testid="automation-timezone-input"
-            />
-          </Field>
-        </div>
-
-        <Field label="Prompt" htmlFor={`${fieldId}-prompt`}>
-          <Textarea
-            id={`${fieldId}-prompt`}
-            value={draft.promptText}
-            onChange={(e) => setDraft((prev) => ({ ...prev, promptText: e.target.value }))}
-            rows={8}
-            placeholder="What should Instafy do on schedule?"
-            data-testid="automation-prompt-input"
-          />
-        </Field>
-
+  const scheduledSettings = !supportIntake && (
+      <>
         <div className="grid gap-4 md:grid-cols-2">
           <SegmentedControl<ControllerAutomationScheduleKind>
             label="Schedule"
@@ -757,13 +754,59 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
           isDisabled={saving}
           data-testid="automation-silent-when-nothing-to-report-toggle"
         />
+      </>
+  );
+
+  const editorTitle = draft.id ? "Edit automation" : "Create automation";
+  const editorBody = (
+    <StudioDialogBody scrollable={desktopEditor}>
+      <SettingsFormLayout>
+        <div className="grid gap-3 md:grid-cols-2">
+          <Field label="Name" htmlFor={`${fieldId}-name`}>
+            <Input
+              id={`${fieldId}-name`}
+              value={draft.name}
+              onChange={(e) => setDraft((prev) => ({ ...prev, name: e.target.value }))}
+              placeholder="Daily bug scan"
+              data-testid="automation-name-input"
+            />
+          </Field>
+          {editing && supportIntake ? (
+            <div className="space-y-1">
+              <Text variant="caption" tone="muted">Triggered by Support reports</Text>
+              <Text>{SUPPORT_INTAKE_LABELS[supportIntake]} · {getAutomationScheduleLabel(editing)}</Text>
+            </div>
+          ) : (
+            <Field label="Timezone" htmlFor={`${fieldId}-timezone`}>
+              <Input
+                id={`${fieldId}-timezone`}
+                value={draft.timezone}
+                onChange={(e) => setDraft((prev) => ({ ...prev, timezone: e.target.value }))}
+                placeholder="America/New_York"
+                data-testid="automation-timezone-input"
+              />
+            </Field>
+          )}
+        </div>
+
+        <Field label="Prompt" htmlFor={`${fieldId}-prompt`}>
+          <Textarea
+            id={`${fieldId}-prompt`}
+            value={draft.promptText}
+            onChange={(e) => setDraft((prev) => ({ ...prev, promptText: e.target.value }))}
+            rows={8}
+            placeholder={supportIntake ? "What should Instafy do with an eligible report?" : "What should Instafy do on schedule?"}
+            data-testid="automation-prompt-input"
+          />
+        </Field>
+        {scheduledSettings}
         {editing?.mode === "prompt" && editing.resultVisibility === "private" &&
           userId && editing.userId === userId && editing.projectId === activeProjectId ? (
           <AutomationConnections
             key={editing.id}
             automation={editing}
             disabled={saving}
-            setup={editing.status === "paused" && !draft.enabled}
+            setup={editing.status === "paused" && !draft.enabled && supportIntake !== "retired"}
           />
         ) : null}
       </SettingsFormLayout>
@@ -780,7 +823,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
     <SettingsShell
       testId="automations-panel"
       title="Automations"
-      subtitle="Run prompts on a schedule."
+      subtitle={automations.some((item) => item.supportIntake) ? "Manage triggers and review runs." : "Run prompts on a schedule."}
       actions={
         <Button
           variant="primary"
@@ -817,12 +860,15 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
           <AutomationRunHistoryProvider projectId={activeProjectId} userId={userId} automations={sortedAutomations}>
           <div className="space-y-2">
             {sortedAutomations.map((automation) => {
+              const intake = automation.supportIntake;
+              const TriggerIcon = intake ? ChatBubble : Clock;
               const nextRun = formatWhen(automation.nextRunAt);
               const lastRun = formatWhen(automation.lastRunAt);
-              const oneTimeRun = automation.scheduleKind === "once" ? formatWhen(automation.runAt) : null;
-              const schedule = formatSchedule(automation);
+              const oneTimeRun = !intake && automation.scheduleKind === "once" ? formatWhen(automation.runAt) : null;
+              const canResume = intake ? intake !== "retired" : !isOneTimeScheduleOver(automation);
+              const resumeHint = intake && intake !== "enabled" ? "Intake stays off" : oneTimeRun ? `Runs on ${oneTimeRun}` : undefined;
               const mutedMetaParts = [
-                schedule,
+                intake ? "Triggered by Support reports" : formatSchedule(automation),
                 automationMachineRowLabel(automation),
                 automation.silentWhenNothingToReport ? "Findings only" : null,
               ].filter(Boolean);
@@ -840,7 +886,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
                 >
                   <div className="flex items-start gap-3">
                     <div className="mt-0.5 flex h-9 w-9 flex-none items-center justify-center rounded-xl bg-slate-100 text-slate-600 dark:bg-slate-900/60 dark:text-slate-300">
-                      <Clock className="h-5 w-5" aria-hidden={true} />
+                      <TriggerIcon className="h-5 w-5" aria-hidden={true} />
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-start justify-between gap-2">
@@ -854,9 +900,15 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
                           <Text className={DRAWER_LIST_ROW_META_CLASS} tone="muted">
                             {mutedMetaParts.join(" · ")}
                           </Text>
-                          <Text variant="caption" tone="muted" className="mt-1" data-testid={`automation-next-run-${automation.id}`}>
-                            Next run: {automation.status === "paused" ? "None scheduled" : nextRun ?? "Not scheduled"}
-                          </Text>
+                          {intake ? (
+                            <Text variant="caption" tone="muted" className="mt-1" data-testid={`automation-support-intake-${automation.id}`}>
+                              {SUPPORT_INTAKE_LABELS[intake]}
+                            </Text>
+                          ) : (
+                            <Text variant="caption" tone="muted" className="mt-1" data-testid={`automation-next-run-${automation.id}`}>
+                              Next run: {automation.status === "paused" ? "None scheduled" : nextRun ?? "Not scheduled"}
+                            </Text>
+                          )}
                           {lastRun ? (
                             <Text variant="caption" tone="muted">Last launch attempt: {lastRun}</Text>
                           ) : null}
@@ -905,24 +957,26 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
                                 }
                               }}
                             >
-                              <StudioMenuItem id="run" data-testid={`automation-run-${automation.id}`}>
-                                <MenuItemContent
-                                  start={<Play className="h-4 w-4" aria-hidden={true} />}
-                                  description={isOneTimeRunAhead(automation) ? `Instead of ${nextRun}` : undefined}
-                                >
-                                  Run now
-                                </MenuItemContent>
-                              </StudioMenuItem>
+                              {!intake ? (
+                                <StudioMenuItem id="run" data-testid={`automation-run-${automation.id}`}>
+                                  <MenuItemContent
+                                    start={<Play className="h-4 w-4" aria-hidden={true} />}
+                                    description={isOneTimeRunAhead(automation) ? `Instead of ${nextRun}` : undefined}
+                                  >
+                                    Run now
+                                  </MenuItemContent>
+                                </StudioMenuItem>
+                              ) : null}
                               <StudioMenuItem id="edit">
                                 <MenuItemContent start={<EditPencil className="h-4 w-4" aria-hidden={true} />}>
                                   Edit
                                 </MenuItemContent>
                               </StudioMenuItem>
-                              {automation.status === "paused" && isOneTimeScheduleOver(automation) ? null : (
+                              {automation.status === "paused" && !canResume ? null : (
                                 <StudioMenuItem id="toggle">
                                   <MenuItemContent
                                     start={automation.status === "paused" ? <Play className="h-4 w-4" aria-hidden={true} /> : <Pause className="h-4 w-4" aria-hidden={true} />}
-                                    description={automation.status === "paused" && oneTimeRun ? `Runs on ${oneTimeRun}` : undefined}
+                                    description={automation.status === "paused" ? resumeHint : undefined}
                                   >
                                     {automation.status === "paused" ? "Resume" : "Pause"}
                                   </MenuItemContent>

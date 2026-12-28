@@ -121,6 +121,26 @@ describe("automation controller client", () => {
   const path = `${defaultRequestContext.baseUrl}/automations/${AUTOMATION_ID}/connections`;
   const target = { automationId: AUTOMATION_ID, connectionId: access.id };
 
+  it("reads only explicit Support intake states and sends just the status when resuming", async () => {
+    const states = ["unconfigured", "disabled", "enabled", "retired"];
+    const task = { mode: "prompt", resultVisibility: "private", nextRunAt: null };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json([
+        ...states.map((supportIntake) => automationPayload({ ...task, supportIntake })),
+        automationPayload({ ...task, metadata: { supportIntake: "enabled" } }),
+        automationPayload({ ...task, supportIntake: "unknown" }),
+      ]))
+      .mockResolvedValueOnce(Response.json(automationPayload({ ...task, supportIntake: "enabled" })));
+    vi.stubGlobal("fetch", fetchMock);
+    const list = await fetchProjectAutomationsFromController({ projectId: PROJECT_ID });
+    expect(list?.map((row) => row.supportIntake)).toEqual([...states, undefined, undefined]);
+
+    const resumed = await updateAutomationInController({ automationId: AUTOMATION_ID, status: "active" });
+    expect(fetchMock.mock.calls[1][1].method).toBe("PATCH");
+    expect(requestBody(fetchMock, 1)).toEqual({ status: "active" });
+    expect(resumed?.supportIntake).toBe("enabled");
+  });
+
   it("preserves private prompt eligibility, then reads and revokes an exact binding using only the user session", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(Response.json([automationPayload({ mode: "prompt", resultVisibility: "private" })]))

@@ -1655,6 +1655,72 @@ async fn refusing_the_run_binding_rolls_back_the_job_and_retains_the_event() -> 
 }
 
 #[tokio::test]
+async fn owner_can_distinguish_support_intake_from_pausing() -> anyhow::Result<()> {
+    with_fixture("support-intake", async |case| {
+        let path = format!("/automations/{}", case.automation_id);
+        let list = format!("/projects/{}/automations", case.project_id);
+        let get = async |url: &str, token: &str| {
+            automation_json_request(&case.app, "GET", url, token, Value::Null).await
+        };
+        let (status, items) = get(&list, &case.owner_token).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(items[0]["supportIntake"], "enabled");
+        let (status, items) = get(&list, &case.operator_token).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(items, json!([]));
+        assert_ne!(get(&path, &case.operator_token).await?.0, StatusCode::OK);
+
+        let credential = case.pin_for_shared_steps().await?;
+        let (status, paused) = automation_json_request(
+            &case.app,
+            "PATCH",
+            &path,
+            &case.owner_token,
+            json!({"status":"paused"}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(paused["supportIntake"], "enabled");
+        assert_eq!(paused["status"], "paused");
+        assert!(paused["nextRunAt"].is_null());
+        for (change, expected) in [
+            (
+                "update support_automation_routes set enabled=false where id=$1",
+                "disabled",
+            ),
+            (
+                "update support_automation_routes set retired_at=now() where id=$1",
+                "retired",
+            ),
+            (
+                "delete from support_automation_routes where id=$1",
+                "unconfigured",
+            ),
+        ] {
+            sql(&case.pool, change, &[&case.route_id]).await?;
+            let (status, current) = get(&path, &case.owner_token).await?;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(current["supportIntake"], expected);
+            assert_eq!(current["status"], "paused");
+            assert!(current["metadata"].get("supportSubscription").is_none());
+            for private_id in [credential, case.reporter_id, case.route_id] {
+                assert!(!current.to_string().contains(&private_id.to_string()));
+            }
+        }
+        sql(
+            &case.pool,
+            "update automations set metadata=metadata-'supportSubscription' where id=$1",
+            &[&case.automation_id],
+        )
+        .await?;
+        let (_, normal) = get(&path, &case.owner_token).await?;
+        assert!(normal.get("supportIntake").is_none());
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn support_route_refuses_manual_runs_sharing_and_new_participants() -> anyhow::Result<()> {
     with_fixture("support-private", async |case| {
         case.prepare_dispatch().await?;
@@ -2162,6 +2228,19 @@ async fn exercise_job_claim(cli: Option<String>, all_sources: bool) -> anyhow::R
             }
             assert_eq!(assignment().await?, assigned);
         }
+
+        // A job acting as the owner still has no interactive intake controls.
+        let (status, visible) = automation_json_request(
+            &case.app,
+            "GET",
+            &format!("/automations/{}", case.automation_id),
+            &token,
+            Value::Null,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert!(visible.get("supportIntake").is_none());
+        assert!(visible["metadata"].get("supportSubscription").is_none());
 
         // Even the assigned job cannot pause, delete or otherwise manage its trigger.
         for method in ["PATCH", "DELETE"] {
@@ -3564,6 +3643,56 @@ async fn completed_assignment_save_resolves_the_writer_only_after_validating_the
 }
 
 #[tokio::test]
+async fn desktop_refresh_finishes_before_the_only_support_save() -> anyhow::Result<()> {
+    with_fixture("support-desktop-refresh", async |case| {
+        let input = finish_support_assignment(case, false).await?;
+        let request = save_lookup(&input);
+        let lease: Uuid = serde_json::from_value(input["binding"]["leaseId"].clone())?;
+        let event: Uuid = serde_json::from_value(input["eventId"].clone())?;
+        let expected = save_pair(case, &request).await?.context("missing save")?;
+        assert_eq!(expected.0, lease);
+
+        // Desktop can sync parked changes with a write grant before the worker
+        // claims its event. This lease has the same job, runtime, run and origin.
+        let refresh: Uuid = sql_one(&case.pool,
+            "insert into workspace_leases(project_id,user_id,runtime_id,status,acquired_at,expires_at,released_at,metadata)
+             select w.project_id,w.user_id,w.runtime_id,w.status,j.leased_at,w.expires_at,e.claimed_at-interval '1 microsecond',w.metadata
+               from workspace_leases w, support_automation_events e join agent_jobs j on j.id=e.job_id
+              where w.id=$1 and e.id=$2 and j.leased_at<e.claimed_at returning id",
+            &[&lease,&event]).await?;
+        sql(&case.pool,
+            "insert into origin_access_grants(jti,project_id,origin_id,user_id,lease_id,scopes,token_type,issued_at,expires_at)
+             select gen_random_uuid(),project_id,$2,user_id,id,array['fs.write'],'http',acquired_at,expires_at
+               from workspace_leases where id=$1",&[&refresh,&expected.1]).await?;
+        assert_eq!(save_pair(case, &request).await?, Some(expected));
+        assert!(single_current(case, &single_submission(&input)).await?);
+
+        // A lease still live at claim is ambiguous, including at the boundary.
+        sql(&case.pool,
+            "update workspace_leases set released_at=(select claimed_at from support_automation_events where id=$2)
+             where id=$1",&[&refresh,&event]).await?;
+        assert_eq!(save_pair(case, &request).await?, None);
+        assert!(!single_current(case, &single_submission(&input)).await?);
+        sql(&case.pool,
+            "update workspace_leases set released_at=(select claimed_at + interval '1 microsecond' from support_automation_events where id=$2)
+             where id=$1",&[&refresh,&event]).await?;
+        assert_eq!(save_pair(case, &request).await?, None);
+        assert!(!single_current(case, &single_submission(&input)).await?);
+
+        // Neither the resolver nor the direct verifier can accept an early
+        // lease as the proposal, even if it matches the supplied artifact.
+        sql(&case.pool,"delete from origin_access_grants where lease_id=$1",&[&refresh]).await?;
+        sql(&case.pool,
+            "update workspace_leases set acquired_at=(select j.leased_at from agent_jobs j
+             join support_automation_events e on e.job_id=j.id where e.id=$2) where id=$1",
+            &[&lease,&event]).await?;
+        assert_eq!(save_pair(case, &request).await?, None);
+        assert!(!single_current(case, &single_submission(&input)).await?);
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
 async fn completed_assignment_save_requires_one_released_writer_even_if_the_artifact_names_one(
 ) -> anyhow::Result<()> {
     with_fixture("support-save-ambiguity", async |case| {
@@ -3584,6 +3713,9 @@ async fn completed_assignment_save_requires_one_released_writer_even_if_the_arti
         assert!(save_pair(case,&request).await?.is_some());
         sql(&case.pool,grant,&[&lease,&other]).await?;
         assert_eq!(save_pair(case,&request).await?, None);
+        assert!(!single_current(case, &single_submission(&input)).await?);
+        let selection = serde_json::from_value(single_submission(&input))?;
+        assert!(!pause_single_submission(&case.pool, &selection).await);
         sql(&case.pool,"update workspace_leases set acquired_at=acquired_at-interval '1 day' where id=$1",&[&other]).await?;
         assert!(save_pair(case,&request).await?.is_some());
         sql(&case.pool,"update origin_access_grants set scopes=array['fs.read'] where lease_id=$1",&[&lease]).await?;

@@ -133,6 +133,28 @@ pub(crate) async fn resolve_save(
     verified_save(pool, input).await.ok()
 }
 
+// Shared by discovery and the locked proof. Desktop can release a write
+// lease while refreshing the workspace before the worker claims its event.
+// Count every distinct writer that could still write at claim time or later.
+// Two candidates are enough to reject ambiguity, including a locked writer.
+const SAVE_WRITERS: &str = "
+    select distinct candidate.id, grant_row.origin_id
+      from workspace_leases candidate
+      join origin_access_grants grant_row on grant_row.lease_id=candidate.id
+        and grant_row.project_id=j.project_id and grant_row.user_id=candidate.user_id
+     where candidate.project_id=j.project_id and candidate.runtime_id=j.leased_by_runtime_id
+       and candidate.user_id=a.user_id and candidate.status='released'
+       and candidate.acquired_at>=j.leased_at and candidate.released_at>=e.claimed_at
+       and candidate.released_at between candidate.acquired_at and j.completed_at
+       and candidate.released_at<=candidate.expires_at
+       and candidate.metadata->>'source'='runtime-agent'
+       and candidate.metadata->>'runtimeId'=candidate.runtime_id::text
+       and candidate.metadata->>'jobId'=j.id::text and candidate.metadata->>'runId'=j.run_id::text
+       and grant_row.token_type='http' and 'fs.write'=any(grant_row.scopes) and grant_row.jti is not null
+       and not (coalesce(grant_row.metadata,'{}'::jsonb) ? 'personalWrite')
+       and grant_row.issued_at<=candidate.released_at and grant_row.expires_at>candidate.acquired_at
+     limit 2";
+
 async fn verified_save(
     pool: &PgPool,
     input: SingleSubmission<Dispatch>,
@@ -143,26 +165,18 @@ async fn verified_save(
     tx.batch_execute("set transaction isolation level serializable")
         .await?;
     let b = input.binding;
-    // Discover the writer from controller-issued grants, never the job's
-    // artifact. query_one refuses ambiguous pairs, even if a candidate is
-    // locked or only one would agree with the artifact. A renewed grant for
-    // the same pair does not make it ambiguous.
+    // The artifact never selects its writer. query_one refuses missing or
+    // ambiguous pairs. Renewals for the same pair count only once.
     let row = tx.query_one(
-        "select distinct w.id, g.origin_id, a.status
+        &format!("select writer.id, writer.origin_id, a.status
            from agent_jobs j
-           join workspace_leases w on w.project_id=j.project_id and w.runtime_id=j.leased_by_runtime_id
-           join origin_access_grants g on g.lease_id=w.id and g.project_id=j.project_id and g.user_id=w.user_id
-           join automations a on a.user_id=w.user_id and a.project_id=j.project_id and a.conversation_id=j.conversation_id
-          where j.id=$1 and j.run_id=$2 and j.project_id=$3 and j.conversation_id=$4
-            and w.user_id=$5 and a.id=$6
-            and w.status='released' and w.acquired_at>=j.leased_at
-            and w.released_at between w.acquired_at and j.completed_at and w.released_at<=w.expires_at
-            and w.metadata->>'source'='runtime-agent' and w.metadata->>'runtimeId'=w.runtime_id::text
-            and w.metadata->>'jobId'=j.id::text and w.metadata->>'runId'=j.run_id::text
-            and g.token_type='http' and 'fs.write'=any(g.scopes) and g.jti is not null
-            and not (coalesce(g.metadata,'{}'::jsonb) ? 'personalWrite')
-            and g.issued_at<=w.released_at and g.expires_at>w.acquired_at limit 2",
-        &[&b.job_id,&b.run_id,&b.project_id,&b.conversation_id,&input.owner_id,&input.automation_id],
+           join support_automation_events e on e.job_id=j.id and e.run_id=j.run_id
+                and e.route_id=$7 and e.report_id=$8 and e.kind='submitted' and e.claim_action='investigate'
+           join automations a on a.user_id=$5 and a.project_id=j.project_id and a.conversation_id=j.conversation_id
+           cross join lateral ({SAVE_WRITERS}) writer
+          where j.id=$1 and j.run_id=$2 and j.project_id=$3 and j.conversation_id=$4 and a.id=$6"),
+        &[&b.job_id,&b.run_id,&b.project_id,&b.conversation_id,&input.owner_id,&input.automation_id,
+          &input.route_id,&input.report_id],
     ).await?;
     let lease_id = row.try_get("id")?;
     let origin_id = row.try_get("origin_id")?;
@@ -412,6 +426,7 @@ async fn locked_assignment(
     if parents.is_some() {
         let sql = format!(
             include_str!("support_assignment.sql"),
+            writers = SAVE_WRITERS,
             pin = super::subscription::PIN_MATCH,
             enrollment = super::subscription::ENROLLMENT
         );

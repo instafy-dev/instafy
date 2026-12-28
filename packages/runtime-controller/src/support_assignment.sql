@@ -69,6 +69,12 @@ where e.id=$1 and b.id=$2 and r.id=$3 and r.reporter_id=$4 and r.owner_id=$5 and
   and not exists (select from agent_jobs x where x.run_id=j.run_id and x.id<>j.id)
   -- A retry can reuse the same runtime and job. Reject a save from an earlier attempt.
   and j.lease_attempts>0 and w.acquired_at>=j.leased_at
+  -- A lease spanning the claim counts as a possible writer but can never
+  -- be the save. Reject competing writers even for a supplied binding.
+  and w.acquired_at>=e.claimed_at
+  and ($21 is not null or not exists (
+      select from lateral ({writers}) other_writer
+       where (other_writer.id, other_writer.origin_id) is distinct from (w.id, o.id)))
   and w.status='released' and w.released_at between w.acquired_at and j.completed_at
   and w.released_at<=w.expires_at
   and w.metadata->>'source'='runtime-agent'
