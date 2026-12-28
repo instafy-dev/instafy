@@ -416,6 +416,27 @@ describe("Studio viewport and software-keyboard state", () => {
     await keyboardWillShow(336); await resize(464, 464);
   };
 
+  it.each([true, false])("clears the landscape keyboard before a delayed resize (announced %s)", async announced => {
+    capacitor.platform = "ios";
+    await render(); await focus();
+    if (announced) await keyboardWillShow(336);
+    await resize(464, 464);
+    act(() => {
+      window.dispatchEvent(new Event("keyboardDidHide"));
+      // WebKit can paint landscape before React gets another turn.
+      expect(state).toEqual({ viewportHeightPx: 200, keyboardOpen: true });
+    });
+    await keyboardWillHide();
+    vi.stubGlobal("innerWidth", 800);
+    viewport.width = 800;
+    vi.stubGlobal("screen", { orientation: { type: "landscape-primary", angle: 90 } });
+    // The show events can beat the resize. Do not expose the full height.
+    await keyboardWillShow(200);
+    window.dispatchEvent(new Event("keyboardDidShow"));
+    await resize(400, 400);
+    expect(state).toMatchObject({ viewportHeightPx: 200, keyboardOpen: true });
+  });
+
   it("keeps the focused composer in view across both halves of an iPhone turn", async () => {
     await openIosKeyboard();
     const turn = async (width: number, height: number) => {
@@ -445,6 +466,16 @@ describe("Studio viewport and software-keyboard state", () => {
     window.dispatchEvent(new Event("keyboardDidShow"));
     await resize(464, 464);
     expect(state).toEqual({ viewportHeightPx: 464, keyboardOpen: true });
+
+    // WebKit can revert to the old width just for the keyboard announcement.
+    await turn(800, 400);
+    vi.stubGlobal("screen", { orientation: { type: "landscape-primary", angle: 90 } });
+    vi.stubGlobal("innerWidth", 400);
+    await keyboardWillShow(200);
+    window.dispatchEvent(new Event("keyboardDidShow"));
+    vi.stubGlobal("innerWidth", 800);
+    await resize(400, 400);
+    expect(state).toMatchObject({ viewportHeightPx: 200, keyboardOpen: true });
   });
 
   it.each(["timeout", "hardware keyboard"])("drops the rotation estimate on %s", async reason => {
