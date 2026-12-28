@@ -1595,6 +1595,37 @@ describe("useChatScrollController", () => {
     expect(controller!.isHistoryReadingReady()).toBe(true);
   });
 
+  it("does not accumulate rounded scroll offsets on repeated rotations", async () => {
+    vi.useFakeTimers();
+    try {
+      const rows = [{ id: "reading", top: 500, height: 112 }];
+      await act(async () => root.render(<AnchorHarness conversationId="fraction" scrollHeight={1300} rows={rows} />));
+      const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+      let top = 559;
+      Object.defineProperties(node, {
+        clientWidth: { configurable: true, value: 402 },
+        scrollTop: { configurable: true, get: () => top, set: (y: number) => { top = Math.floor(y); } },
+      });
+      const turn = async (width: number, height: number) => {
+        Object.defineProperty(node, "clientWidth", { configurable: true, value: width });
+        rows[0].height = height;
+        await act(async () => resizeCallback?.([], {} as ResizeObserver));
+        node.dispatchEvent(new Event("scroll"));
+        await act(async () => vi.advanceTimersByTime(2000));
+      };
+      node.dispatchEvent(new Event("scroll"));
+      for (let i = 0; i < 3; i++) {
+        await turn(874, 90);
+        await turn(402, 112);
+        expect(top).toBe(559);
+      }
+      node.scrollTop = 528;
+      node.dispatchEvent(new Event("scroll"));
+      await turn(874, 90);
+      expect(top).toBe(522);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("waits for a visible layout before restoring an exact visit", async () => {
     const conversationId = "history-hidden";
     const rows = [{ id: "hidden-first", top: 0, height: 400 }, { id: "hidden-last", top: 400, height: 800 }];
