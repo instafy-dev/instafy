@@ -1,5 +1,4 @@
 import { useLayoutEffect, useRef, type RefObject } from "react";
-import { LARGE_REPLY_BURST_CHARS } from "../../../conversations/replyDrafts";
 import type { ChatMessage } from "../types";
 import { extractAgentJobId } from "./chatMessagePresentation";
 
@@ -26,14 +25,15 @@ export function useReplyBurst(
       if (drafts.some(next => next.id === draft.id)) continue;
       const job = extractAgentJobId(draft);
       const saved = job && messages.find(message => message.role === "assistant" &&
-        message.content.length - draft.content.length >= LARGE_REPLY_BURST_CHARS && extractAgentJobId(message) === job &&
+        message.content.length > draft.content.length && extractAgentJobId(message) === job &&
         message.metadata?.outcome === "succeeded" &&
         message.content.startsWith(draft.content));
       if (!saved) continue;
       matched = true;
       if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+      // Even a short list can fill several screens above a phone keyboard.
       const growth = node.scrollHeight - last.height;
-      if (growth < node.clientHeight / 2) continue;
+      if (growth < node.clientHeight / 3) continue;
       const id = CSS.escape(saved.id);
       const reply = node.querySelector<HTMLElement>(
         `[data-chat-message-id="${id}"], [data-chat-message-ids~="${id}"] .chat-thread-reply`,
