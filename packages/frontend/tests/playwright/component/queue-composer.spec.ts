@@ -95,12 +95,14 @@ for (const width of [402, 1240]) {
 }
 
 test("turning an iPhone upright ignores stale side insets even with the keyboard open", async ({ page }) => {
-  const { errors } = await openFixture(page, { width: 402, reopen: "studio", draft: "Do we need an umbrella?" });
+  // Keep the draft on one line even with Linux fonts and classic scrollbars.
+  const { errors } = await openFixture(page, { width: 402, reopen: "studio", draft: "Will it rain?" });
   await openSavedChat(page).click();
   await editor(page).focus();
-  // Classic scrollbars take their gutter from the composer too.
+  await page.setViewportSize({ width: 402, height: 194 });
   const row = page.getByTestId("chat-composer-text-row");
   const rowSize = () => row.evaluate(node => [node.clientWidth, node.clientHeight]);
+  await expect(row).toHaveCSS("height", "44px");
   const portrait = await rowSize();
   await page.setViewportSize({ width: 874, height: 194 });
   await page.evaluate(() => {
