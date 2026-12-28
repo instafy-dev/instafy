@@ -4024,3 +4024,204 @@ async fn verify_failed_link(case: &SupportAutomation) -> anyhow::Result<()> {
 mod destination;
 #[path = "support_proposal_tests.rs"]
 mod proposal;
+
+async fn support_computer(case: &SupportAutomation, owner: Uuid) -> anyhow::Result<Uuid> {
+    let runtime = Uuid::new_v4();
+    let mut capabilities = json!({"agent":true,"origin":true});
+    crate::runtime::set_self_hosted_access_attestation(
+        capabilities.as_object_mut().unwrap(),
+        owner,
+    );
+    sql(
+        &case.pool,
+        "insert into runtimes (id, project_id, provider, status, task_ref, idle_ttl_seconds,
+         last_seen_at, capabilities) values ($1,$2,'self-hosted','ready',$3,600,now(),$4)",
+        &[
+            &runtime,
+            &case.project_id,
+            &runtime.to_string(),
+            &capabilities,
+        ],
+    )
+    .await?;
+    Ok(runtime)
+}
+
+#[tokio::test]
+async fn support_machine_requires_a_paused_owner_and_a_live_private_computer() -> anyhow::Result<()>
+{
+    with_fixture("support-machine", check_support_machine_choice).await
+}
+
+async fn check_support_machine_choice(case: &SupportAutomation) -> anyhow::Result<()> {
+    let path = format!("/automations/{}", case.automation_id);
+    let patch = |body| automation_json_request(&case.app, "PATCH", &path, &case.owner_token, body);
+    let id = support_computer(case, case.owner_id).await?;
+    let other = support_computer(case, case.operator_id).await?;
+    let bind = |id| {
+        json!({
+            "expectedSupportMachine": {"mode":"default"},
+            "supportMachine": {"mode":"private","runtimeId":id}
+        })
+    };
+    let status_app = crate::runtime::router().with_state(case.state.clone());
+    let status_url = format!("/projects/{}/runtime/status", case.project_id);
+    let visible_machines = || {
+        automation_json_request(
+            &status_app,
+            "GET",
+            &status_url,
+            &case.owner_token,
+            json!({}),
+        )
+    };
+    let (status, list) = visible_machines().await?;
+    assert_eq!(status, StatusCode::OK);
+    let candidates = |list: &Value| {
+        list["runtimes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["canPinPrivateAutomation"] == true)
+            .map(|r| r["runtimeId"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(candidates(&list), [json!(id)]);
+    case.set_status("paused").await?;
+    assert_ne!(patch(bind(id)).await?.0, StatusCode::OK);
+    case.pin_for_shared_steps().await?;
+    assert_ne!(patch(bind(other)).await?.0, StatusCode::OK);
+    assert_ne!(
+        patch(json!({"metadata":{"supportMachine":bind(id)}}))
+            .await?
+            .0,
+        StatusCode::OK
+    );
+    let mut mixed = bind(id);
+    mixed["status"] = json!("active");
+    assert_ne!(patch(mixed).await?.0, StatusCode::OK);
+    sql(&case.pool, r#"update runtimes set capabilities=capabilities||'{"personalBrowser":{}}'::jsonb where id=$1"#, &[&id]).await?;
+    assert!(candidates(&visible_machines().await?.1).is_empty());
+    assert_ne!(patch(bind(id)).await?.0, StatusCode::OK);
+    sql(
+        &case.pool,
+        "update runtimes set capabilities=capabilities-'personalBrowser' where id=$1",
+        &[&id],
+    )
+    .await?;
+    let (status, chosen) = patch(bind(id)).await?;
+    assert_eq!(status, StatusCode::OK, "{chosen}");
+    assert_eq!(chosen["supportMachine"], bind(id)["supportMachine"]);
+    let (_, edited) = patch(json!({"metadata":{"color":"red"}})).await?;
+    assert_eq!(edited["supportMachine"], chosen["supportMachine"]);
+    assert!(edited["metadata"].get("supportMachine").is_none());
+    assert_ne!(
+        patch(json!({"runtimeMode":"hosted"})).await?.0,
+        StatusCode::OK
+    );
+    let clear = json!({"supportMachine":{"mode":"default"},"expectedSupportMachine":chosen["supportMachine"]});
+    let mut stale = clear.clone();
+    stale["expectedSupportMachine"]["runtimeId"] = json!(other);
+    assert_eq!(patch(stale).await?.0, StatusCode::CONFLICT);
+    assert_ne!(
+        patch(json!({"supportMachine":{"mode":"default"}})).await?.0,
+        StatusCode::OK
+    );
+    case.set_status("active").await?;
+    assert_ne!(patch(clear.clone()).await?.0, StatusCode::OK);
+    case.set_status("paused").await?;
+    assert_eq!(
+        patch(clear.clone()).await?.1["supportMachine"],
+        clear["supportMachine"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn support_machine_waits_offline_and_never_queues_on_a_replacement() -> anyhow::Result<()> {
+    with_fixture("support-wait", check_support_machine_dispatch).await
+}
+
+async fn check_support_machine_dispatch(case: &SupportAutomation) -> anyhow::Result<()> {
+    case.set_status("paused").await?;
+    let selected = case.pin_for_shared_steps().await?;
+    let id = support_computer(case, case.owner_id).await?;
+    let other = support_computer(case, case.owner_id).await?;
+    let (status, configured) = automation_json_request(
+        &case.app,
+        "PATCH",
+        &format!("/automations/{}", case.automation_id),
+        &case.owner_token,
+        json!({
+            "expectedSupportMachine": {"mode":"default"},
+            "supportMachine": {"mode":"private", "runtimeId":id}
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(configured["supportMachine"]["runtimeId"], json!(id));
+    sql(
+        &case.pool,
+        "update runtimes set last_seen_at=now()-interval '1 hour' where id=$1",
+        &[&id],
+    )
+    .await?;
+    case.report_with_shared_steps().await?;
+    case.set_status("active").await?;
+    case.tick().await?;
+    assert_eq!(case.jobs().await?, 0);
+    sql(
+        &case.pool,
+        "update runtimes set last_seen_at=now() where id=$1",
+        &[&id],
+    )
+    .await?;
+    sql(
+        &case.pool,
+        "update automations set locked_until=null where id=$1",
+        &[&case.automation_id],
+    )
+    .await?;
+    tokio::try_join!(case.tick(), case.tick())?;
+    assert_eq!(case.jobs().await?, 1);
+    let pinned: bool = sql_one(
+        &case.pool,
+        "select j.target_runtime_id=$1 and j.payload->>'required_runtime_id'=$1::uuid::text
+               and j.credential_id=$2 and j.payload->'support_subscription_only'='true'::jsonb
+               and r.metadata->>'managedAiUsed'='false'
+             from agent_jobs j join runs r on r.id=j.run_id where j.conversation_id=$3",
+        &[&id, &selected, &case.conversation_id],
+    )
+    .await?;
+    assert!(pinned);
+
+    // A stopped computer can lose the soft target. Even when idle, its
+    // replacement must not receive the report through the normal lease API.
+    sql(
+        &case.pool,
+        "update runtimes set status='stopped' where id=$1",
+        &[&id],
+    )
+    .await?;
+    sql(
+        &case.pool,
+        "update agent_jobs set target_runtime_id=null where conversation_id=$1",
+        &[&case.conversation_id],
+    )
+    .await?;
+    let token =
+        crate::auth::issue_agent_token(&case.state.config, &case.project_id, &other, None, None)
+            .map_err(|e| controller_error("replacement runtime", e))?
+            .token;
+    let (status, lease) = automation_json_request(
+        &case.app,
+        "POST",
+        "/agent/lease",
+        &token,
+        json!({"max":1,"supports_workspace_token":true}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(lease["jobs"], json!([]));
+    Ok(())
+}

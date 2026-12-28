@@ -79,6 +79,8 @@ export interface ControllerRuntimeStatusEntry {
   taskRef?: string | null;
   isLocal: boolean;
   isPrivateSelfHosted?: boolean;
+  /** Only the signed-in owner can pin an eligible private automation to this machine. */
+  canPinPrivateAutomation?: boolean;
   isPreferred: boolean;
   health: "online" | "idle" | "offline";
   displayName?: string | null;

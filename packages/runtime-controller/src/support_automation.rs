@@ -93,8 +93,39 @@ pub(crate) async fn enqueue(
         .map_err(|_| internal_error("failed to queue private support event"))
 }
 
+pub(super) const MACHINE: &str = "supportMachine";
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "mode", rename_all = "camelCase", deny_unknown_fields)]
+pub(super) enum Machine {
+    Default,
+    Private {
+        #[serde(rename = "runtimeId")]
+        runtime_id: Uuid,
+    },
+}
+
+pub(super) fn machine_setting(record: &AutomationRecord) -> Option<Machine> {
+    if record.mode != MODE_PROMPT
+        || record.result_visibility != RESULT_VISIBILITY_PRIVATE
+        || record.runtime_mode != "existing"
+        || record.runtime_provider.is_some()
+        || record.metadata.get(subscription::PIN).is_none()
+    {
+        return None;
+    }
+    match record.metadata.get(MACHINE) {
+        None => Some(Machine::Default),
+        Some(value) => match serde_json::from_value(value.clone()).ok()? {
+            choice @ Machine::Private { .. } => Some(choice),
+            Machine::Default => None,
+        },
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Claim {
+    pub(crate) private_runtime: Option<Uuid>,
     automation_id: Uuid,
     event_id: Uuid,
     pub(crate) subscription: Option<Uuid>,
@@ -157,10 +188,20 @@ pub(super) async fn claim(
     ).await?;
     Ok(rows
         .iter()
-        .map(|row| {
+        .filter_map(|row| {
             let mut record = row_to_record(row);
+            // Never interpret a damaged or incompatible binding as Default.
+            let private_runtime = if record.metadata.get(MACHINE).is_some() {
+                let Some(Machine::Private { runtime_id }) = machine_setting(&record) else {
+                    return None;
+                };
+                Some(runtime_id)
+            } else {
+                None
+            };
             let event_id: Uuid = row.get("event_id");
             record.support_claim = Some(Claim {
+                private_runtime,
                 automation_id: record.id,
                 event_id,
                 subscription: row.get("subscription_id"),
@@ -178,7 +219,7 @@ pub(super) async fn claim(
             }
             record.metadata = metadata;
             record.silent_when_nothing_to_report = false;
-            record
+            Some(record)
         })
         .collect())
 }
@@ -245,6 +286,10 @@ impl Claim {
                 and (r.all_source_projects or r.source_project_id is not distinct from b.project_id)
              where a.id=$1 and a.project_id=$3 and a.user_id=$4 and a.conversation_id=$5
                and a.locked_until=$6 and a.locked_until>clock_timestamp() and a.updated_at=$7
+               and (case when $10::uuid is null then not (a.metadata ? 'supportMachine')
+                     else a.runtime_mode='existing' and a.runtime_provider is null
+                       and a.metadata->'supportMachine'=jsonb_build_object('mode','private','runtimeId',$10::uuid)
+                     end)
                and (case when $9::uuid is null then not (a.metadata ? 'supportSubscription')
                          else login.id is not null and {} end)
                and a.status='active' and a.mode='prompt' and a.result_visibility='private'
@@ -253,7 +298,7 @@ impl Claim {
                    and status in ('queued','leased') and run_id is distinct from $8)
              for update of a skip locked for no key update of r for update of b", subscription::PIN_MATCH),
             &[&self.automation_id, &self.event_id, &project, &owner, &conversation,
-              &self.locked_until, &self.revision, &run, &self.subscription],
+              &self.locked_until, &self.revision, &run, &self.subscription, &self.private_runtime],
         ).await.map_err(|_| internal_error("failed to check support dispatch"))?;
         if valid.is_none()
             || transaction

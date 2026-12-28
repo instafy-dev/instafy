@@ -344,6 +344,37 @@ automation without the restriction follows the owner's usual AI selection.
    the job used the selected subscription and that no managed AI usage was
    recorded. Pause the automation again before changing its connection.
 
+### Run Support on one private machine
+
+Sign in as the private owner and connect the computer to the space through
+Instafy Desktop. In **Automations**, pause the Support automation, open
+**Edit**, choose the computer under **Machine** and select **Save machine**.
+Verify the private machine on the automation before resuming. Save changes
+to the name or prompt separately. Keep the computer signed in and awake.
+
+This choice is available for private, subscription-bound Support automations
+using the default space machine (`runtimeMode: "existing"` with no provider).
+The **Default machine** setting permits hosted execution. Choosing a private
+machine requires an eligible, idle computer registered to this owner. A
+browser session alone cannot run the job. The computer can access files
+available to its OS user. Use an isolated login without release credentials.
+
+A report waits if the selected machine is unavailable before dispatch.
+The scheduler rechecks the owner, registration and heartbeat when it tries
+again. Once a job exists it cannot move to another machine, even if the
+chosen machine disconnects. Check the original job before taking further
+action. If the computer registers with a new ID, pause and select it again.
+Changing the choice does not move jobs or start a run.
+
+To change machines, send a standalone owner `PATCH /automations/:id`.
+Pass the last observed choice as `expectedSupportMachine` and the desired
+choice as `supportMachine`. Each uses `{"mode":"private","runtimeId":"<uuid>"}`
+or `{"mode":"default"}`. Reopen the editor if the previous choice has changed.
+Confirm the returned choice.
+An absent field means the option is unavailable. Before activating, upgrade
+all controllers and schedulers. Pause and drain the automation before any
+rollback since earlier versions do not enforce this machine selection.
+
 ### Check Astra Ultra access
 
 To check the subscription before enabling intake, the owner can explicitly

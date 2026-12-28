@@ -15,6 +15,7 @@ export interface ControllerAutomation {
   mode?: "prompt" | "space_review";
   resultVisibility?: "private" | "team";
   supportIntake?: "unconfigured" | "disabled" | "enabled" | "retired";
+  supportMachine?: { mode: "default" } | { mode: "private"; runtimeId: string };
   id: string;
   projectId: string;
   userId: string;
@@ -61,6 +62,8 @@ export interface CreateControllerAutomationParams {
 }
 
 export interface UpdateControllerAutomationParams {
+  supportMachine?: ControllerAutomation["supportMachine"];
+  expectedSupportMachine?: ControllerAutomation["supportMachine"];
   automationId: string;
   name?: string | null;
   promptText?: string | null;
@@ -77,6 +80,16 @@ export interface UpdateControllerAutomationParams {
   silentWhenNothingToReport?: boolean | null;
   status?: ControllerAutomationStatus | null;
   accessToken?: string | null;
+}
+
+function readSupportMachine(value: unknown): ControllerAutomation["supportMachine"] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const { mode, runtimeId } = value as Record<string, unknown>;
+  if (mode === "default" && runtimeId === undefined) return { mode };
+  if (mode === "private" && typeof runtimeId === "string" && normalizeUuidParam(runtimeId)) {
+    return { mode, runtimeId };
+  }
+  return undefined;
 }
 
 function normalizeAutomationPayload(payload: unknown): ControllerAutomation | null {
@@ -129,14 +142,18 @@ function normalizeAutomationPayload(payload: unknown): ControllerAutomation | nu
   const toMaybeString = (value: unknown): string | null =>
     typeof value === "string" && value.trim().length > 0 ? value : null;
 
+  const supportIntake = record.mode === "prompt" && record.resultVisibility === "private" &&
+    (record.supportIntake === "unconfigured" || record.supportIntake === "disabled" ||
+      record.supportIntake === "enabled" || record.supportIntake === "retired")
+    ? record.supportIntake : undefined;
+
   return {
     mode: record.mode === "prompt" || record.mode === "space_review" ? record.mode : undefined,
     resultVisibility: record.resultVisibility === "private" || record.resultVisibility === "team"
       ? record.resultVisibility : undefined,
-    supportIntake: record.mode === "prompt" && record.resultVisibility === "private" &&
-      (record.supportIntake === "unconfigured" || record.supportIntake === "disabled" ||
-        record.supportIntake === "enabled" || record.supportIntake === "retired")
-      ? record.supportIntake : undefined,
+    supportIntake,
+    supportMachine: supportIntake && runtimeMode === "existing" && !runtimeProvider
+      ? readSupportMachine(record.supportMachine) : undefined,
     id,
     projectId,
     userId,
@@ -308,6 +325,13 @@ export async function updateAutomationInController(
     params.silentWhenNothingToReport ?? undefined,
   );
   writeIfDefined("status", params.status ?? undefined);
+  if (params.supportMachine !== undefined || params.expectedSupportMachine !== undefined) {
+    const machine = readSupportMachine(params.supportMachine);
+    const expected = readSupportMachine(params.expectedSupportMachine);
+    if (!machine || !expected || Object.keys(body).length) throw new Error("Save the machine choice separately.");
+    body.supportMachine = machine;
+    body.expectedSupportMachine = expected;
+  }
 
   const response = await fetch(`${requestContext.baseUrl}/automations/${automationId}`, {
     method: "PATCH",

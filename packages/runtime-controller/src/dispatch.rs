@@ -2904,7 +2904,38 @@ pub(crate) async fn process_dispatch_prompt_timed(
     // Select under the dispatch transaction, after resolving the actual
     // account, engine and grants. An agent's configured pin is a constraint.
     // Never call ensure_runtime_record or start a provider for a placed turn.
-    let strict_runtime_record = if let Some(placement) = request.placement.as_ref() {
+    let support_machine = request
+        .support_claim
+        .and_then(|claim| claim.private_runtime);
+    let strict_runtime_record = if let Some(id) = support_machine {
+        let [target] = agent_targets.as_slice() else {
+            return Err(bad_request("Private Support requires one agent."));
+        };
+        if target.claude_code
+            || target.runtime_id.is_some_and(|pin| pin != id)
+            || subscription.is_none()
+            || target.credential_id != subscription
+            || request.placement.is_some()
+            || strict_browser_runtime_record.is_some()
+        {
+            return Err(bad_request(
+                "The agent cannot run on the selected private machine.",
+            ));
+        }
+        let owner = context
+            .user_id
+            .ok_or_else(|| unauthorized("Private Support requires its owner."))?;
+        Some(
+            runtime::agent_capacity::private_automation_machine(
+                state,
+                &transaction,
+                project.id,
+                owner,
+                id,
+            )
+            .await?,
+        )
+    } else if let Some(placement) = request.placement.as_ref() {
         let [target] = agent_targets.as_slice() else {
             return Err(bad_request("Choose one agent for this runtime request."));
         };
@@ -3499,7 +3530,9 @@ pub(crate) async fn process_dispatch_prompt_timed(
             .and_then(|record| record.display_name.clone())
     });
 
-    if let Some(runtime_value) = runtime_id.filter(|_| request.placement.is_none()) {
+    if let Some(runtime_value) =
+        runtime_id.filter(|_| request.placement.is_none() && support_machine.is_none())
+    {
         let updated_at_value = runtime_updated_at.unwrap_or_else(Utc::now);
         runtime_updated_at = Some(updated_at_value);
         merge_runtime_preference(
@@ -4202,7 +4235,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
         // person's own computers in this space with Claude Code ready, and
         // neither the agent's own per-project runtime nor spread metadata can
         // move it (docs/Local-Engine-Turns.md 11.7).
-        let target_runtime_id = if request.placement.is_some() {
+        let target_runtime_id = if request.placement.is_some() || support_machine.is_some() {
             strict_runtime_id
         } else if target.claude_code {
             None
@@ -4245,7 +4278,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
             run_id,
             &prompt_id,
             queued_runtime_id,
-            split.is_some() && !target.claude_code,
+            support_machine.is_some() || (split.is_some() && !target.claude_code),
             target.credential_id,
             &target.claude_code_login_ids,
             provider_conversation_state.as_ref(),
@@ -4558,7 +4591,7 @@ pub(crate) async fn process_dispatch_prompt_timed(
     let mut runtime_alert_reason: Option<&'static str> = None;
     let mut runtime_alert_detail: Option<String> = None;
 
-    if request.placement.is_some() {
+    if request.placement.is_some() || support_machine.is_some() {
         // The idle sweep settles a lost placement with a single retry message.
         // Do not announce a reconnect or offer a different machine here.
     } else if all_claude_code {

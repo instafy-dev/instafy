@@ -14,7 +14,7 @@ import { AutomationsPanel } from "../AutomationsPanel";
 const mocks = vi.hoisted(() => ({
   proposal: vi.fn(), allowProposal: vi.fn(), revokeProposal: vi.fn(),
   connections: vi.fn(), revoke: vi.fn(), preview: vi.fn(), accept: vi.fn(),
-  list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), stopJobs: vi.fn(), requirements: vi.fn(), agents: vi.fn(),
+  machines: vi.fn(), list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), stopJobs: vi.fn(), requirements: vi.fn(), agents: vi.fn(),
   openConversationTab: vi.fn(), requestUrlPush: vi.fn(), createConversation: vi.fn(),
   conversations: [] as Array<{ localId: string; controllerId: string | null; lifecycleStatus?: string }>,
   fetchRuns: vi.fn(), showStatus: vi.fn(), projectId: "project-a", userId: "user-a",
@@ -36,6 +36,7 @@ vi.mock("../../../../sdk/instafy", () => ({
       getProposalPermission: mocks.proposal, grantProposalPermission: mocks.allowProposal, revokeProposalPermission: mocks.revokeProposal,
       listForProject: mocks.list, create: mocks.create, update: mocks.update, delete: mocks.remove,
     },
+    runtimes: { fetchStatus: mocks.machines },
     runs: { fetch: mocks.fetchRuns },
     agents: { list: mocks.agents },
   },
@@ -95,6 +96,7 @@ describe("automation activity and thread navigation", () => {
     vi.stubGlobal("CSS", { escape: (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, "\\$&") });
     vi.clearAllMocks();
     mocks.runs = {};
+    mocks.machines.mockReset().mockResolvedValue({ runtimes: [] });
     mocks.conversations = [{ localId: "conv-1", controllerId: "thread-a" }];
     mocks.projectId = "project-a";
     mocks.userId = "user-a";
@@ -180,6 +182,105 @@ describe("automation activity and thread navigation", () => {
     accountId: "12", appId: "13", installationId: "14", grantedAt: "2026-09-08T10:00:00Z",
   };
   const supportTask = { ...privateTask, supportIntake: "enabled", runAt: "2000-01-01T00:00:00Z" };
+  const runtimeId = "18b99ba0-a003-40fb-b9a0-a6605c8346dc";
+  const machineTask = { ...supportTask, runtimeMode: "existing", supportMachine: { mode: "default" } };
+  const pinned = { ...machineTask, supportMachine: { mode: "private", runtimeId } };
+  const mac = { runtimeId, displayName: "My Mac", status: "ready", health: "online",
+    canPinPrivateAutomation: true, isPrivateSelfHosted: true };
+  const machine = () => byTestId<HTMLSelectElement>("automation-support-machine");
+  const pickMachine = (value: string) => act(async () => {
+    machine()!.value = value;
+    machine()!.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+
+  it("offers only eligible machines and saves a private pin without resuming or editing the prompt", async () => {
+    mocks.list.mockResolvedValueOnce([machineTask]).mockResolvedValue([pinned]);
+    mocks.machines.mockResolvedValue({ runtimes: [
+      mac, { ...mac, displayName: "Browser", runtimeId: runtimeId.replace("18b9", "28b9"), canPinPrivateAutomation: undefined },
+      { ...mac, displayName: "Hosted", runtimeId: runtimeId.replace("18b9", "38b9"), isPrivateSelfHosted: false },
+      { ...mac, displayName: "Offline", runtimeId: runtimeId.replace("18b9", "48b9"), health: "offline" },
+    ] });
+    mocks.update.mockResolvedValue(pinned);
+    await render();
+    expect(mocks.machines).not.toHaveBeenCalled();
+    await choose("Edit");
+    await vi.waitFor(() => expect(machine()?.options.length).toBe(2));
+    expect(machine()?.textContent).toContain("My Mac");
+    await pickMachine(runtimeId);
+    expect(byTestId<HTMLInputElement>("automation-name-input")?.disabled).toBe(true);
+    await press("automation-save-button");
+    expect(mocks.update).toHaveBeenCalledExactlyOnceWith({ automationId: automation.id,
+      supportMachine: pinned.supportMachine, expectedSupportMachine: machineTask.supportMachine });
+    await vi.waitFor(() => expect(byTestId("automation-row-automation-a")?.textContent).toContain("Private machine only"));
+  });
+
+  it("keeps a disconnected machine selected until the owner explicitly returns to default", async () => {
+    mocks.list.mockResolvedValue([pinned]);
+    mocks.update.mockResolvedValue(machineTask);
+    await render();
+    await choose("Edit");
+    await vi.waitFor(() => expect(machine()?.value).toBe(runtimeId));
+    expect(machine()?.selectedOptions[0].disabled).toBe(true);
+    expect(mocks.update).not.toHaveBeenCalled();
+    await pickMachine("");
+    await press("automation-save-button");
+    expect(mocks.update).toHaveBeenCalledExactlyOnceWith({ automationId: automation.id,
+      supportMachine: machineTask.supportMachine, expectedSupportMachine: pinned.supportMachine });
+  });
+
+  it("rejects an unconfirmed machine replacement, keeping the editor open", async () => {
+    mocks.list.mockResolvedValue([pinned]);
+    const replacement = "1b7ee51e-7403-4f2c-aae8-967682246614";
+    mocks.machines.mockResolvedValue({ runtimes: [{ ...mac, runtimeId: replacement }] });
+    mocks.update.mockResolvedValue(pinned);
+    await render();
+    await choose("Edit");
+    await vi.waitFor(() => expect(machine()?.options.length).toBe(3));
+    await pickMachine(replacement);
+    await press("automation-save-button");
+    expect(mocks.update).toHaveBeenCalledExactlyOnceWith({ automationId: automation.id,
+      supportMachine: { mode: "private", runtimeId: replacement }, expectedSupportMachine: pinned.supportMachine });
+    expect(mocks.showStatus).toHaveBeenCalledWith(expect.stringContaining("confirm"), "error", 6000);
+    expect(machine()).not.toBeNull();
+  });
+
+  it("does not overwrite a machine changed elsewhere while the editor is open", async () => {
+    mocks.list.mockResolvedValue([machineTask]);
+    mocks.machines.mockResolvedValue({ runtimes: [mac] });
+    await render();
+    await choose("Edit");
+    await vi.waitFor(() => expect(machine()?.options.length).toBe(2));
+    await pickMachine(runtimeId);
+    mocks.list.mockResolvedValue([pinned]);
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ["project-automations"] }); });
+    await vi.waitFor(() => expect(byTestId<HTMLButtonElement>("automation-save-button")?.disabled).toBe(true));
+    await press("automation-save-button");
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it("checks the list again after losing a machine response without retrying the write", async () => {
+    mocks.list.mockResolvedValue([pinned]);
+    mocks.update.mockRejectedValue(new Error("private diagnostic"));
+    await render();
+    await choose("Edit");
+    await vi.waitFor(() => expect(machine()?.disabled).toBe(false));
+    await pickMachine("");
+    await press("automation-save-button");
+    expect(mocks.update).toHaveBeenCalledTimes(1);
+    expect(mocks.list).toHaveBeenCalledTimes(2);
+    expect(mocks.showStatus).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("confirm"), "error", 6000);
+  });
+
+  it.each([{ ...pinned, status: "active" }, supportTask, privateTask, { ...pinned, userId: "someone-else" },
+    { ...pinned, projectId: "another-space" }])(
+    "does not load machine choices for ineligible edits %#", async (task) => {
+      mocks.list.mockResolvedValue([task]);
+      await render();
+      await choose("Edit");
+      expect(machine()).toBeNull();
+      expect(mocks.machines).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     ["paused", "Resume", "active"],

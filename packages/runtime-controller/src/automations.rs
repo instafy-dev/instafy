@@ -101,6 +101,10 @@ struct CreateAutomationBody {
 #[serde(rename_all = "camelCase")]
 struct UpdateAutomationBody {
     #[serde(default)]
+    expected_support_machine: Option<support::Machine>,
+    #[serde(default)]
+    support_machine: Option<support::Machine>,
+    #[serde(default)]
     mode: Option<String>,
     #[serde(default)]
     name: Option<String>,
@@ -136,7 +140,9 @@ struct UpdateAutomationBody {
 
 impl UpdateAutomationBody {
     fn has_settings_updates(&self) -> bool {
-        self.mode.is_some()
+        self.expected_support_machine.is_some()
+            || self.support_machine.is_some()
+            || self.mode.is_some()
             || self.name.is_some()
             || self.prompt_text.is_some()
             || self.metadata.is_some()
@@ -155,6 +161,8 @@ impl UpdateAutomationBody {
 
     fn is_schedule_or_status_only(&self) -> bool {
         !self.is_empty()
+            && self.expected_support_machine.is_none()
+            && self.support_machine.is_none()
             && self.mode.is_none()
             && self.name.is_none()
             && self.prompt_text.is_none()
@@ -205,6 +213,8 @@ fn can_view_automation(
 struct AutomationPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     support_intake: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    support_machine: Option<support::Machine>,
     mode: String,
     id: String,
     project_id: String,
@@ -333,6 +343,11 @@ const MADE_BY_AN_AGENTS_JOB_KEY: &str = "madeByAnAgentsJob";
 fn normalize_metadata(raw: Option<JsonValue>) -> Result<JsonValue, (StatusCode, Json<ApiError>)> {
     match raw {
         Some(JsonValue::Object(mut map)) => {
+            if map.contains_key(support::MACHINE) {
+                return Err(bad_request(
+                    "Change the Support machine in the paused automation.",
+                ));
+            }
             if map.contains_key(subscription::PIN) {
                 return Err(bad_request(
                     "Support subscription settings are operator-managed",
@@ -571,11 +586,16 @@ fn record_to_payload(
     mut record: AutomationRecord,
     support_intake: Option<String>,
 ) -> AutomationPayload {
+    let support_machine = support_intake
+        .as_ref()
+        .and_then(|_| support::machine_setting(&record));
     if let Some(map) = record.metadata.as_object_mut() {
         map.remove(subscription::PIN);
+        map.remove(support::MACHINE);
     }
     AutomationPayload {
         support_intake,
+        support_machine,
         mode: record.mode,
         id: record.id.to_string(),
         project_id: record.project_id.to_string(),
@@ -2315,7 +2335,7 @@ async fn update_automation(
     State(state): State<AppState>,
     headers: HeaderMap,
     AxumPath(automation_id_raw): AxumPath<String>,
-    Json(body): Json<UpdateAutomationBody>,
+    Json(mut body): Json<UpdateAutomationBody>,
 ) -> Result<Json<AutomationPayload>, (StatusCode, Json<ApiError>)> {
     let context = authenticate_request(&state.config, &headers).await?;
     let automation_id = Uuid::from_str(automation_id_raw.trim())
@@ -2430,6 +2450,58 @@ async fn update_automation(
     let project = crate::load_project_record(&transaction, &existing_record.project_id).await?;
     crate::ensure_project_write_access(&transaction, &project, &access_context, None).await?;
 
+    let machine = body.support_machine.take();
+    let expected = body.expected_support_machine.take();
+    if machine.is_some() != expected.is_some() {
+        return Err(bad_request(
+            "Confirm the previous and new Support machines together.",
+        ));
+    }
+    if let Some(choice) = machine {
+        if !body.is_empty()
+            || existing_record.status != "paused"
+            || project.owner_user_id != Some(existing_record.user_id)
+            || crate::auth::require_user_session(&context)? != existing_record.user_id
+            || support::machine_setting(&existing_record).is_none()
+        {
+            return Err(crate::forbidden(
+                "Change the machine separately while this private Support automation is paused.",
+            ));
+        }
+        // The row is locked, so an older editor cannot undo a newer choice.
+        if support::machine_setting(&existing_record) != expected {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(ApiError::new(
+                    "The Support machine changed. Reopen this automation.",
+                )),
+            ));
+        }
+        let busy: bool = transaction
+            .query_one(
+                "select exists(select from agent_jobs where conversation_id=$1
+                    and status in ('queued','leased'))",
+                &[&existing_record.conversation_id],
+            )
+            .await
+            .map_err(|_| internal_error("failed to check active private jobs"))?
+            .get(0);
+        if busy {
+            return Err(bad_request(
+                "Wait for the current job to finish before changing the machine.",
+            ));
+        }
+        if let support::Machine::Private { runtime_id } = choice {
+            crate::runtime::agent_capacity::private_automation_machine(
+                &state,
+                &transaction,
+                project.id,
+                existing_record.user_id,
+                runtime_id,
+            )
+            .await?;
+        }
+    }
     if let Some(mode) = body.mode.as_deref() {
         if normalize_mode(Some(mode))? != existing_record.mode {
             return Err(bad_request("automation mode cannot be changed"));
@@ -2486,6 +2558,19 @@ async fn update_automation(
     // Saving a form replaces the user's metadata, never the operator's pin.
     if let Some(pin) = existing_record.metadata.get(subscription::PIN) {
         metadata[subscription::PIN] = pin.clone();
+    }
+    match machine {
+        Some(support::Machine::Default) => {
+            if let Some(map) = metadata.as_object_mut() {
+                map.remove(support::MACHINE);
+            }
+        }
+        Some(choice) => metadata[support::MACHINE] = json!(choice),
+        None => {
+            if let Some(choice) = existing_record.metadata.get(support::MACHINE) {
+                metadata[support::MACHINE] = choice.clone();
+            }
+        }
     }
     // Its owner saving it themselves makes an agent's words theirs: the mark
     // that keeps an automation an agent's job made off Claude Code goes, on
@@ -2583,6 +2668,13 @@ async fn update_automation(
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .or(existing_record.runtime_provider.clone());
+    if metadata.get(support::MACHINE).is_some()
+        && (runtime_mode != "existing" || runtime_provider.is_some())
+    {
+        return Err(bad_request(
+            "Clear the private machine before changing runtime settings.",
+        ));
+    }
 
     let silent_when_nothing_to_report = body
         .silent_when_nothing_to_report
