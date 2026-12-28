@@ -35,6 +35,7 @@ import type { ChatMessage } from "../types";
 import { readBrowserHandBackOf } from "./browserHandBack";
 import { extractAgentIdentityFromMetadata, extractRunIdFromMetadata } from "./chatAssistantIdentity";
 import { readBrowserRequestOf } from "./browserRequest";
+import { installedSkillRetry } from "./skillSetupProgress";
 import { isLetOctoContinuePrompt } from "./useBrowserHumanInput";
 import type { ChatSubmitOverride } from "./chatSubmitPlanning";
 import type { RunFailureRetryContextValue } from "./RunFailureNotice";
@@ -276,6 +277,13 @@ export function useRunFailureRetryActions({
       guidance: "Choose a helper again if you want a second opinion.",
       draft: text,
     } : null;
+    if (!automatic && !input && !shared && !browserContinuation) {
+      const setup = installedSkillRetry(messages, failure, text);
+      if (setup) {
+        if ("guidance" in setup) return { prompt, text, handle, input: setup, review: undefined };
+        text = setup.command;
+      }
+    }
     return { prompt, text, handle: automatic ? undefined : handle, input, review: retryReview };
   }, [currentUserId, goal, linkedPrompt, mentionableAgentHandles, messages, resolvePromptAgentTargets, turnEngineOwnerOf]);
   const canRetryPrompt = useCallback((message: ChatMessage) => retryPlan(message)?.input === null, [retryPlan]);

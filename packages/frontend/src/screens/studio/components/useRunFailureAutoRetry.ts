@@ -20,6 +20,7 @@ import {
 import type { ChatMessage } from "../types";
 import { failedTurnBackup } from "../../../workspace/unsavedWorkSignals";
 import { isRecord } from "../../../utils/isRecord";
+import { installedSkillRetry } from "./skillSetupProgress";
 
 const TERMINAL_OUTCOMES = new Set([
   "succeeded",
@@ -294,7 +295,8 @@ export function useRunFailureAutoRetry({
         isBusy ||
         autoRetryInFlightRef.current ||
         hasUserMessageAfter(messages, scheduled.failure.id) ||
-        messages.some((m) => m.id === scheduled.failure.id && failedTurnBackup(m.metadata)) ||
+        messages.some((m) => m.id === scheduled.failure.id &&
+          (failedTurnBackup(m.metadata) || installedSkillRetry(messages, m, scheduled.promptText))) ||
         (isRetrySuperseded?.(scheduled.failure) ?? false)
       ) {
         // Another run started, someone wrote since the failure, or the
@@ -395,6 +397,9 @@ export function useRunFailureAutoRetry({
       return;
     }
     const promptText = promptMessage.content;
+    // Setup alone changes the command. Only an exact resend qualifies as
+    // an automatic retry, so leave this one to the sender.
+    if (installedSkillRetry(messages, candidate, promptText)) return;
     const originKey = runFailureOriginKey(promptText);
     const originCount = originRetryCountsRef.current.get(originKey) ?? 0;
     if (originCount >= MAX_AUTO_RETRIES_PER_ORIGIN) {
