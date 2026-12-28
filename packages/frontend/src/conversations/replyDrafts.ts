@@ -264,7 +264,7 @@ export function placeReplyDrafts(messages: ChatMessage[], drafts: readonly ChatM
 
 // Ordinary batches finish within the agent’s 200 ms cadence. Only give
 // multi-screen bursts extra time, with a fixed deadline for each snapshot.
-export const LARGE_REPLY_BURST_CHARS = 1024;
+const LARGE_REPLY_BURST_CHARS = 1024;
 const DRAFT_STEP_MS = 32;
 type DraftBurst = { length: number; deadline: number };
 type DisplayedDraft = ReplyDraft & { due?: DraftBurst; latest?: DraftBurst };

@@ -310,14 +310,14 @@ describe("useChatScrollController", () => {
   });
 
   it.each([
-    ["plain", true], ["grouped", true], ["terminal first", true], ["late", false], ["small", false], ["other tab", false],
+    ["plain", true], ["grouped", true], ["terminal first", true], ["late", false], ["short list", true], ["small", false], ["other tab", false],
     ["read above", false], ["reduced motion", false], ["rewritten", false], ["failed", false],
   ] as const)("reveals new height only when following a large matching draft (%s)", async (kind, reveal) => {
     const animate = vi.fn();
     const prefix = "Start of the answer. ";
     const saved = {
       ...createMessage("saved"),
-      content: (kind === "rewritten" ? "" : prefix) + "Next sentence. ".repeat(kind === "small" ? 1 : 100),
+      content: (kind === "rewritten" ? "" : prefix) + "Next sentence. ".repeat(kind === "short list" ? 67 : 100),
       metadata: { jobId: "job", outcome: kind === "failed" ? "failed" : "succeeded" },
     };
     const draft = { ...saved, id: "reply-draft:job", content: prefix };
@@ -327,7 +327,7 @@ describe("useChatScrollController", () => {
         done || gap ? [] : [draft], done ? [saved] : [], ref, { current: kind !== "read above" });
       return <div ref={node => {
         ref.current = node;
-        if (node) Object.defineProperty(node, "scrollHeight", { configurable: true, value: done ? 2000 : 800 });
+        if (node) Object.defineProperty(node, "scrollHeight", { configurable: true, value: done ? (kind === "small" ? 850 : 2000) : 800 });
       }}>
         <div data-chat-message-ids={kind === "grouped" ? `another ${saved.id}` : undefined}>
           <div className="chat-thread-reply" data-chat-message-id={kind === "grouped" ? undefined : saved.id}
