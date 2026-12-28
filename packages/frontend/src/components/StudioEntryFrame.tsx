@@ -1,7 +1,7 @@
 import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from "react";
 import { ChatLines } from "iconoir-react";
 import { useLocation } from "react-router-dom";
-import { desktopTitleBarFree } from "../lib/desktopShell";
+import { desktopTitleBarFree, isDesktopShell } from "../lib/desktopShell";
 import { CHAT_COLUMN_CLASS_NAME } from "../screens/studio/components/ChatColumn";
 import { CHAT_INPUT_CONTROL_HEIGHT_CLASS } from "../screens/studio/components/chat-input/chatInputGrowth";
 import { sizeComposerOutline } from "../screens/studio/components/chat-input/composerOutline";
@@ -81,6 +81,14 @@ export function StudioEntryFrame({ findingSpaces = false }: { findingSpaces?: bo
   return setStage ? null : <EntrySurface stage={stage} />;
 }
 
+export function StudioEntryLabel({ title }: { title: string }) {
+  return (
+    <span data-desktop-chat={(title === "Chat" && isDesktopShell()) || undefined} className="studio-entry-label flex items-center gap-2 text-slate-700 dark:text-slate-200">
+      {title === "Chat" && <ChatLines className="h-4 w-4" aria-hidden="true" />}{title}
+    </span>
+  );
+}
+
 function EntrySurface({ stage }: { stage: EntryStage }) {
   const { search } = useLocation();
   const params = new URLSearchParams(search);
@@ -98,7 +106,7 @@ function EntrySurface({ stage }: { stage: EntryStage }) {
       </div>
       <div className="flex min-w-0 flex-1 flex-col">
         <div className={titleBarFree ? "studio-entry-title instafy-titlebar-drag" : "studio-entry-title"}>
-          <span>{title === "Chat" && <ChatLines className="h-4 w-4" aria-hidden="true" />}{title}</span>
+          <StudioEntryLabel title={title} />
         </div>
         <div className="studio-entry-body">
           {showStatus && <div className="flex justify-center p-4">
