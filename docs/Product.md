@@ -193,7 +193,7 @@ one. Pressed on another screen, such as Machines, it opens the chat at once, and
 screen. A teammate's empty chat, or a tool's thread, is never taken over. A private
 chat starts from the composer's Invite menu, where **New private chat** lists the space's teammates.
 New chat stays available for the active accessible space when another tab, including personal
-Settings, is selected. It is unavailable on Home or when no space in the selected team is active.
+Settings, is selected. It is unavailable in Activity or when no space in the selected team is active.
 Existing saved collapse preferences are preserved.
 
 The space breadcrumb opens all accessible spaces in the selected team, including
@@ -227,7 +227,7 @@ navigation header, with secondary file actions in its More menu. Collapsed navig
 the pane so the team and space pickers remain usable. Phone layouts retain their
 full-screen lists and navigation.
 
-Narrow layouts use a single working header for the current chat or page. Global Home has
+Narrow layouts use a single working header for the current chat or page. Activity has
 its own header with Search and team browsing. The navigation drawer contains team/space
 pickers, Home, New chat and workspace tools. Opening it does not change the page behind it,
 and its close control stays aligned with the header's open control. Home has its
@@ -237,7 +237,7 @@ windows the whole drawer scrolls together. The ellipsis opens More. Directories 
 drill-ins with Back, without stacking navigation drawers. Team overview/settings do not
 replace a space's remembered work.
 
-On narrow layouts the working header owns the page title. Home and management pages omit
+On narrow layouts the working header owns the page title. Activity and management pages omit
 the repeated title in their content; sections, team filters, scope labels and page actions
 remain visible. Files and Changes retain their action toolbar without another copy of the
 title. Desktop panels and standalone panels keep their own headings. The mobile header
@@ -247,7 +247,7 @@ Navigation uses a solid warm off-white surface in light mode and the dark rail
 surface in dark mode. On desktop, the selected team's icon connects to its inner
 navigation with a curved neutral bridge. The outer organization rail is slightly
 recessed and the inner controls use the lighter rail surface; organization color stays
-in the identity icons and organization label. Global Home and Search omit this connection.
+in the identity icons and organization label. Activity and Search omit this connection.
 The desktop context header and inner rail share a flat surface without a divider
 between them. A quiet border follows the working area's left edge, turns through
 the inside curve, and continues beneath the header.
@@ -288,9 +288,9 @@ names nothing. A newer chat never stands in for the first one, and a space whose
 are cut to 60 characters at a word. A name a person chose is never replaced, and a rename made on
 another device is read before writing.
 
-Every untitled chat is called **New chat**, in the chat list, its tab, Home and on every device:
+Every untitled chat is called **New chat**, in the chat list, its tab, Activity and on every device:
 never a number taken from its place in the list, which changed whenever the list did. (Older chats
-stored as "Conversation 3" keep that name until they are titled.) Home's rows use a chat's real
+stored as "Conversation 3" keep that name until they are titled.) Activity rows use a chat's real
 name, and a run that belongs to no chat is named after its space. The header's way back from a
 settings or utility page is the one exception: for an untitled chat it reads **Back to chat**, so it
 is not mistaken for the **New chat** command, and for a titled chat it shows the title, with "Back
@@ -341,7 +341,7 @@ also closes search. Selecting a result opens its normal Studio destination.
 
 Search starts within the working space. Empty Backspace broadens it to the team, then all
 teams; chip removal buttons and the Scope selector provide the same controls. These changes
-do not switch the working space. Home starts across teams. Personal settings opened with an
+do not switch the working space. Activity starts across teams. Personal settings opened with an
 active space retain its navigation and default search context; without a space, they start
 across teams. Clicking a team/space chip's
 picker still performs normal navigation. Desktop dismissal clears the query and restores the
@@ -367,35 +367,35 @@ The global rail keeps Home fixed above a scrollable team list, with New team,
 Browse teams and the account controls below it. Browse teams shows the signed-in
 account's accessible teams and spaces; it is not a public team directory.
 Invitation links continue to use the existing invitation acceptance flow.
-Home uses the static Instafy mark with an account-wide Home label and tooltip,
+Home uses the static Instafy mark with an **Open Home chat** label and tooltip,
 in dark ink on light surfaces and white on dark surfaces. The selected Home or
 team has a persistent side marker as well as its background highlight.
 
 The team chip opens an anchored menu for Switch team, Team overview and Team settings.
 The space chip beside it changes the working space. The expanded sidebar keeps
-Files, Changes, Automations and More in one labeled row. More opens Extensions,
+Files, Changes, Automations and More in one labeled row. More opens Activity, Extensions,
 Secrets, Skills, Your AI, Machines and Credits. The collapsed rail uses available height
 to place secondary tools above More. The desktop space picker shows only
 the selected team's spaces; Browse teams retains the full team-and-space directory.
-Home hides team tools. With multiple logins the expanded desktop sidebar keeps the
-shared recent list available alongside the active account's Home feed. With one login
-Home uses the full width. Personal settings opened alongside a space keep
+Activity hides team tools. With multiple logins the expanded desktop sidebar keeps the
+shared recent list available alongside the active account's Activity feed. With one login
+Activity uses the full width. Personal settings opened alongside a space keep
 the sidebar and its saved expanded/compact state, while profile changes remain account-wide.
 Personal settings without an active space use only the global rail.
 
 An empty team's overview and settings can be selected independently of the
 current project. They do not display the previous team's space tools or activity.
 An unavailable team does not silently fall back to a different team. Personal
-spaces have their own overview. Team/Home context is represented by `teamId` in
+spaces have their own overview. Team and Activity context is represented by `teamId` in
 the URL, while workspace tools remain scoped to the active project's team.
-Returning from Home restores the team's last visited work in the current window;
+Returning from Activity restores the team's last visited work in the current window;
 browser Back retains its normal chronological history.
 
 **Team** connects the selected team's people, accessible spaces and recent work. Agent profiles
 appear only when observed in activity visible to the signed-in account. This is a recent activity
 view, not an inventory or health check of every worker. Private conversations keep their existing
 access rules. A completed turn does not certify that its task was fixed or released. Opening Team
-does not advance the Home activity visit marker.
+does not advance the Activity visit marker.
 
 **Team settings → Team profile** exposes the name and picture together. Owners and admins can
 edit them; other roles can see why editing is unavailable. Team selection is independent of the
@@ -478,11 +478,16 @@ the saved message ID and the offset within the turn. Desktop stores no reply tex
 
 ## Conversation views
 
-Home has a global header with its title and Search, without the
+**Home** opens the current account’s [private Home chat](Space-Connections.md).
+The first visit asks which owned space should host it. Subsequent visits open
+the existing transcript in the regular workspace. Back returns directly to the
+previous page. Opening the chat does not visit the activity feed.
+
+**More → Activity** has a global header with its title and Search, without the
 last space's breadcrumb. When reached from elsewhere in the signed-in session, a back arrow
-returns to that exact page and history visit, including after changing Home filters. A direct
-Home launch has no return arrow. Mobile keeps the account menu and a separate grid button for
-browsing teams and spaces in the same row. Team filters live in Home and still determine
+returns to that exact page and history visit, including after changing Activity filters. A direct
+Activity launch has no return arrow. Mobile keeps the account menu and a separate grid button for
+browsing teams and spaces in the same row. Team filters live in Activity and still determine
 search scope, starting at All teams. Continue working offers the current accessible chat with
 its team and space, restores its conversation views, and follows the selected team filter.
 
@@ -607,7 +612,7 @@ existing session identities. Agent jobs retain their original conversation and r
 ## Navigation and reading positions
 
 Studio uses the browser/React Router history in every shell. Back and Forward retrace visits;
-**Open parent conversation** opens the parent as a new visit, and **Home** always opens Home.
+**Open parent conversation** opens the parent as a new visit, and **Home** opens your private Home chat.
 Desktop shells expose explicit Back/Forward controls because they do not have a browser toolbar.
 Touch layouts below the desktop breakpoint keep three bottom destinations (Home, Chats and
 Spaces) only on those overview screens, in both mobile web and native apps. Chats opens the
@@ -638,7 +643,7 @@ Up and Down arrows expand and shrink the list. Team and space drill-ins retain a
 bottom Close control while the main toolbar is hidden.
 The header keeps the title and shared navigation drawer control;
 chronological Back, Forward and return to search results remain in its More menu. Other compact
-conversation-workspace areas also keep history in More. Home, team and account pages retain their
+conversation-workspace areas also keep history in More. Activity, team and account pages retain their
 global Home/team/profile controls. Secondary actions, including settings access and new chat,
 remain in the working header menu. Global touch pages offer Back and Forward in a compact
 history menu beside the profile action. Opening either menu leaves the forward route intact;
@@ -703,7 +708,7 @@ still use their own one-level Back behavior.
 **Recent chats** shows the eight latest conversations across signed-in accounts,
 plus older unread conversations. The order uses chat activity and local visits.
 Each row shows the chat and space, with an email only for another login. A blue dot
-means unread. The full history and Home stay scoped to the current account.
+means unread. Full history, Home and Activity stay scoped to the current account.
 While a mobile picker is open, updates change dots in place and new rows appear at
 the end. Reopening uses the latest order. A failed request offers Retry and leaves
 other accounts' rows available.
@@ -736,9 +741,9 @@ threads. Select a tab and drag it to its new position; keyboard users can press 
 it up, use Left/Right to move it, and press Space to drop it or Escape to cancel. Chat title
 and unread updates preserve the order of tabs across different kinds of content.
 
-## Home activity
+## Activity
 
-Home separates **Unread** conversations from **Recent activity**, using flat rows on the
+**More → Activity** separates **Unread** conversations from **Recent activity**, using flat rows on the
 shared panel surface. Failed runs retain a warning icon and a concise failure label while
 remaining markable as read. A run someone stopped reads **Stopped**, with no check mark: the
 controller records the stop (`run.stopped`), so the chat's row never shows an earlier run's
@@ -746,10 +751,10 @@ controller records the stop (`run.stopped`), so the chat's row never shows an ea
 so does the end of a run that had nothing to tell (`run.quiet`), which has no row of its own. A failed
 run is read with its chat: its notification names the row's status but never keeps the chat under
 **Unread** once the chat itself is read, and a failed run in no chat is not listed. Nor is a read
-update about a chat Home cannot name, unless it shares that chat's row. A row from a
+update about a chat Activity cannot name, unless it shares that chat's row. A row from a
 space other than the open one names its space.
 
-Home lists each chat once. An unread chat is under **Unread** only, so **Continue working** does
+Activity lists each chat once. An unread chat is under **Unread** only, so **Continue working** does
 not repeat it, and comes first there when Continue working gave way to it; **Recent chats** leaves
 out both; and **Recent activity** leaves out every chat listed above it, stepping aside rather than
 reading "Quiet so far" when that leaves it empty. A chat listed above that is running says so on its

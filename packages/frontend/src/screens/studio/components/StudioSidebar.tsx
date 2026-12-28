@@ -175,6 +175,7 @@ export function StudioSidebar({
     sidebarOpen,
     onStartNewProject,
     onStartNewConversation,
+    onOpenHome,
     showChatActions = false,
     navigationPage = "workspace",
     onOpenProjectSettings,
@@ -1022,6 +1023,12 @@ export function StudioSidebar({
     setMoreMobileViewOpen(false);
   }, []);
 
+  const openHome = () => {
+    resetWorkspaceSwitcher();
+    closeMoreMenu();
+    runDestination(onOpenHome ?? (() => onSelect("home")));
+  };
+
   const openMoreMenu = useCallback(() => {
     resetWorkspaceSwitcher();
     if (isLargeScreen) {
@@ -1299,7 +1306,7 @@ export function StudioSidebar({
         pendingOrgKey={mergedProjectsError ? null : pendingOrgSwitchKey}
         homeActive={activePanel === "home"} homeAttentionCount={homeAttentionCount}
         orgAttentionCounts={homeAttentionByOrg} titleBarFree={titleBarFree}
-        onHome={() => { resetWorkspaceSwitcher(); closeMoreMenu(); runDestination(() => onSelect("home")); }}
+        onHome={openHome}
         onSelectOrganization={handleWorkspaceOrgChange}
         onOpenOrganizationOverview={onOpenTeam ? openTeamOverview : undefined}
         onOpenOrganizationSettings={onOpenOrgSettings ? openTeamSettings : undefined}
@@ -1372,14 +1379,10 @@ export function StudioSidebar({
           inert={mobileDrillInOpen || undefined} aria-hidden={mobileDrillInOpen || undefined}
           data-testid="sidebar-team-header">
           {externalHeader && navigationToggleExternal ? <Button variant="ghost" size="sm" radius="lg"
-            onPress={() => {
-              resetWorkspaceSwitcher();
-              closeMoreMenu();
-              runDestination(() => onSelect("home"));
-            }}
+            onPress={openHome}
             data-testid="sidebar-home-button"
             aria-current={activePanel === "home" ? "page" : undefined}
-            aria-label="Home — all teams" title="Home — all teams"
+            aria-label="Open Home chat" title="Open Home chat"
             className={`!min-h-12 shrink-0 gap-2 px-3 aria-[current=page]:bg-primary-50 dark:aria-[current=page]:bg-primary-500/10 ${mobileTools ? "w-full !justify-start" : ""}`}>
             <span aria-hidden="true"><OctoMark className="h-6 w-6 text-brand-ink dark:text-brand-paper" /></span>
             <span>Home</span>
@@ -1387,14 +1390,10 @@ export function StudioSidebar({
           </Button> : null}
           {externalHeader ? recentLayout ? null : newChatAction ?? <span className="min-w-0 flex-1" aria-hidden="true" /> : <>
           <IconButton variant="ghost" size="sm" radius="lg"
-            onPress={() => {
-              resetWorkspaceSwitcher();
-              closeMoreMenu();
-              runDestination(() => onSelect("home"));
-            }}
+            onPress={openHome}
             data-testid="sidebar-home-button"
             aria-current={activePanel === "home" ? "page" : undefined}
-            aria-label="Home, all teams" title="Home, all teams"
+            aria-label="Open Home chat" title="Open Home chat"
             className="relative !min-h-12 !min-w-12 shrink-0 aria-[current=page]:bg-primary-50 dark:aria-[current=page]:bg-primary-500/10">
             <span aria-hidden="true"><OctoMark className="h-6 w-6 text-brand-ink dark:text-brand-paper" /></span>
             <AttentionBadge count={homeAttentionCount} testId="sidebar-home-badge" aria-hidden

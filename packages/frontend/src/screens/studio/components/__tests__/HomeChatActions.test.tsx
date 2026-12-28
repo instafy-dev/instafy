@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, StrictMode } from "react";
+import { invalidateAccountNavigation } from "../../../../navigation/accountNavigation";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HomeChatActions } from "../HomeChatActions";
 
 const mocks = vi.hoisted(() => ({
   userId: "", selected: true, controllerAllowed: true,
-  listResult: vi.fn(), onOpen: vi.fn(), showStatus: vi.fn(), fetch: vi.fn(),
+  listResult: vi.fn(), onOpen: vi.fn(), unavailable: vi.fn(), showStatus: vi.fn(), fetch: vi.fn(),
 }));
 vi.mock("../../../../providers/AuthProvider", () => ({
   useAuth: () => ({ user: { id: mocks.userId }, session: { user: { id: mocks.userId }, access_token: "account-token" } }),
@@ -40,8 +41,10 @@ const option = (value: string) => document.querySelector<HTMLElement>(`[role="op
 
 describe("Private Home chat and connected spaces", () => {
   let root: Root;
-  const render = async () => {
-    await act(async () => root.render(<HomeChatActions activeProjectId={host} onOpen={mocks.onOpen} />));
+  const render = async (direct = false, onCancelSetup?: () => void) => {
+    const entry = <HomeChatActions activeProjectId={host} onOpen={mocks.onOpen}
+      shortcut={direct ? { cancel: onCancelSetup ?? vi.fn(), unavailable: mocks.unavailable } : undefined} />;
+    await act(async () => root.render(direct ? <StrictMode>{entry}</StrictMode> : entry));
   };
   beforeEach(() => {
     vi.resetAllMocks();
@@ -66,6 +69,59 @@ describe("Private Home chat and connected spaces", () => {
     await act(async () => root.unmount());
     document.body.replaceChildren();
     vi.unstubAllGlobals();
+  });
+
+  it("opens the account's verified Home in one read without mounting Activity", async () => {
+    reply({ home });
+    await render(true);
+    expect(mocks.fetch).toHaveBeenCalledExactlyOnceWith(`${controller}/me/home`, expect.objectContaining({ method: "GET" }));
+    expect(mocks.onOpen).toHaveBeenCalledExactlyOnceWith(host, conversationId);
+    expect(mocks.listResult).not.toHaveBeenCalled();
+    expect(mocks.unavailable).not.toHaveBeenCalled();
+  });
+
+  it("offers setup immediately for a missing shortcut and lets the user leave without creating anything", async () => {
+    const cancel = vi.fn();
+    reply({ home: null });
+    reply({ connections: [] });
+    await render(true, cancel);
+    expect(byId("home-create-chat")).toBeTruthy();
+    expect(mocks.unavailable).not.toHaveBeenCalled();
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Close dialog"]')!.click());
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(mocks.fetch.mock.calls.every(([, options]) => options.method === "GET")).toBe(true);
+    expect(mocks.onOpen).not.toHaveBeenCalled();
+  });
+
+  it("does not silently switch spaces if another tab sets up Home first", async () => {
+    const cancel = vi.fn();
+    reply({ home: null });
+    reply({ connections: [] });
+    await render(true, cancel);
+    mocks.fetch.mockResolvedValueOnce(new Response(null, { status: 409 }));
+    reply({ home: { ...home, projectId: target } });
+    await click("home-create-chat");
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(mocks.showStatus).toHaveBeenCalledOnce();
+    expect(mocks.onOpen).not.toHaveBeenCalled();
+  });
+
+  it("does not redirect a newer navigation when the saved chat arrives late", async () => {
+    let finish!: (value: Response) => void;
+    mocks.fetch.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+    await render(true);
+    invalidateAccountNavigation();
+    await act(async () => finish(Response.json({ home })));
+    expect(mocks.onOpen).not.toHaveBeenCalled();
+    expect(byId("home-create-chat")).toBeNull();
+  });
+
+  it("leaves Activity available on an older controller without creating a chat", async () => {
+    mocks.fetch.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    await render(true);
+    expect(mocks.unavailable).toHaveBeenCalledOnce();
+    expect(byId("home-open-chat")).toBeNull();
+    expect(mocks.onOpen).not.toHaveBeenCalled();
   });
 
   it("only creates Home on request, with a separate explicit permission for scheduled reviews", async () => {

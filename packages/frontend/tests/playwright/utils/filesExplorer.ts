@@ -7,7 +7,7 @@ export async function openFileExplorerMenu(page: Page) {
   if (await desktopMore.isVisible()) {
     await desktopMore.click();
   } else {
-    await page.getByTestId("mobile-header-more").filter({ visible: true }).click();
+    await page.getByTestId("files-explorer-tree").getByTestId("mobile-header-more").click();
     await page.getByRole("button", { name: "File actions", exact: true }).click();
   }
   await expect(menu).toBeVisible();
@@ -31,7 +31,7 @@ export async function closeFileExplorer(page: Page) {
   if (await close.isVisible()) {
     await close.click();
   } else {
-    await page.getByTestId("mobile-header-more").filter({ visible: true }).click();
+    await page.getByTestId("files-explorer-tree").getByTestId("mobile-header-more").click();
     await page.getByTestId("mobile-header-back").filter({ visible: true }).click();
   }
 }

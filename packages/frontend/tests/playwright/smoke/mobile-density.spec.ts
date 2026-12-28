@@ -2,7 +2,7 @@ import { fileExplorerSearch } from "../utils/filesExplorer.js";
 import { expect, test, type Locator } from "@playwright/test";
 
 import { prepareStudio, resetRuntimeUserState } from "../utils/harness.js";
-import { openTeamDirectory } from "../utils/sidebar.js";
+import { openSidebarSecondaryItem, openTeamDirectory } from "../utils/sidebar.js";
 
 test.use({
   viewport: { width: 360, height: 649 },
@@ -34,7 +34,7 @@ test.describe("Narrow-phone Studio density", () => {
     const headerMore = page.getByTestId("mobile-header-more");
     const studioHeader = headerPicker.locator("xpath=ancestor::header[1]");
     await expectHeightBetween(studioHeader, 56, 58);
-    await expectHeightBetween(page.locator('[data-testid="mobile-header-back"], [data-testid="mobile-header-open-chats"]'), 48, 48);
+    await expectHeightBetween(page.getByTestId("mobile-chat-switcher-trigger"), 48, 48);
     await expectHeightBetween(headerPicker, 48, 48);
     await expectHeightBetween(headerMore, 48, 48);
     await expect(page.getByTestId("topbar-sidebar-toggle")).toHaveCount(0);
@@ -53,7 +53,7 @@ test.describe("Narrow-phone Studio density", () => {
     await expectHeightBetween(surface, 56, 60);
     await expect(input).toHaveCSS("font-size", "16px");
     await expect(page.getByTestId("chat-home-button-mobile")).toHaveCount(0);
-    await expect(page.getByTestId("chat-composer-navigation-button")).toHaveCount(0);
+    await expectHeightBetween(page.getByTestId("chat-composer-navigation-button"), 44, 44);
     await expectHeightBetween(page.getByTestId("composer-action-menu-trigger"), 44, 44);
     await expectHeightBetween(voice, 44, 44);
     await expect(send).toHaveCount(0);
@@ -122,22 +122,20 @@ test.describe("Narrow-phone Studio density", () => {
     for (const id of ["home", "chat", "projects"]) {
       await expectHeightBetween(page.getByTestId(`mobile-bottom-dock-${id}`), 48, 48);
     }
-    await page.getByTestId("mobile-bottom-dock-home").click();
+    await page.goBack();
+    await headerPicker.click();
+    await openSidebarSecondaryItem(page, "home");
     await expect(page.getByTestId("home-panel")).toBeVisible();
 
-    const globalHeader = page.getByTestId("topbar-global-navigation");
+    const globalHeader = page.getByTestId("studio-mobile-context-header");
     await expect(globalHeader).toBeVisible();
-    await expect(page.getByTestId("topbar-home-button")).toHaveAttribute("aria-current", "page");
-    for (const id of ["topbar-home-button", "topbar-team-selector", "topbar-profile-button"]) {
+    await expect(page.getByTestId("studio-home-title")).toHaveText("Activity");
+    for (const id of ["home-return-navigation", "home-browse-navigation", "topbar-profile-button"]) {
       await expectHeightBetween(page.getByTestId(id), 48, 48);
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
     const projectId = new URL(page.url()).searchParams.get("projectId");
     expect(projectId).toBeTruthy();
-    await page.getByTestId("topbar-team-selector").click();
-    await expect(page.getByTestId("mobile-sidebar-overlay")).toBeVisible();
-    await expect(page.getByTestId("sidebar-team-menu-trigger")).toBeVisible();
-    await expect(page.getByTestId("sidebar-project-switcher-back")).toHaveCount(0);
     await openTeamDirectory(page);
     await page.getByTestId(`sidebar-project-current-${projectId}`).click();
     await expect(page.getByTestId("mobile-sidebar-overlay")).toHaveCount(0);
@@ -148,7 +146,7 @@ test.describe("Narrow-phone Studio density", () => {
     await expect(page.getByTestId("mobile-sidebar-overlay")).toHaveCount(0);
     await expect(page.getByTestId("mobile-left-drawer-overlay")).toBeVisible();
     await expect(dock).toHaveCount(0);
-    const filesTree = page.getByTestId("files-explorer-tree");
+    const filesTree = page.getByTestId("files-explorer-scroll").locator("..");
     const searchRow = page.getByTestId("files-explorer-search-row");
     const searchInput = await fileExplorerSearch(page);
 
@@ -201,7 +199,7 @@ test.describe("Narrow-phone Studio density", () => {
     });
 
     const composer = page.getByTestId("chat-composer-overlay");
-    const backOrChats = page.locator('[data-testid="mobile-header-back"], [data-testid="mobile-header-open-chats"]');
+    const backOrChats = page.getByTestId("mobile-chat-switcher-trigger");
     const more = page.getByTestId("mobile-header-more");
     const voice = page.getByTestId("chat-voice-input-button");
     const [composerBox, backBox, moreBox, voiceBox] = await Promise.all([
