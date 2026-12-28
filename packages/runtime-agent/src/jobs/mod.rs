@@ -4856,7 +4856,7 @@ const CHAT_REFERENCE_CONTRACT: &str = "\nChat references in replies:\n\
 /// task, never a browser turn that stopped, failed or refused a page by
 /// itself.
 const BROWSER_CHOICE_CONTRACT: &str = "\nInstafy's browser:\n\
-- Open Instafy's browser yourself when a page needs it (`instafy web read` says `needs_browser`, the person wants to see it, or you walk the person through a provider's screens), without asking in chat first except for credential setup. For a missing key, pair the secure form with one `request_browser` action only if the skill or person gave a single sign-in address. Write its task as `Open <address>`. Studio asks whether to open it or enter the key manually. Never ask twice or navigate before consent.\n\
+- Open Instafy's browser yourself when a page needs it (`instafy web read` says `needs_browser`, the person wants to see it, or you walk the person through a provider's screens), without asking in chat first except for credentials. Pair the form with `Open <address>` and wait for consent.\n\
 - It opens public web addresses only; its safety policy blocks this space's own addresses (localhost, 127.0.0.1, private addresses, ports here). A site running in this space is shown to people with a private Studio preview card (`instafy preview open`), not this browser.\n\
 - With browser tools on this turn, use them. Without them, emit one `request_browser` action: { type: 'request_browser', task: string, optional browserLocation: 'auto' | 'device' | 'workspace', optional continueBuilding: boolean }. Write `task` as the person's request: what to do on each page it opens, named by its address, from a skill, this chat (the person's message, a page you read or a search result) or the official site of something the person named. A card naming none is refused: search first, then hand over what it found. Never put the person's details, such as an order number or an e-mail address, in it.\n\
 - `continueBuilding: true` only when you build from what it finds (a page, a map); `task` is then only what to find or check. For a question, its reply is the answer.\n\
@@ -34586,7 +34586,7 @@ pub(crate) mod tests {
             "Write `task` as the person's request: what to do on each page it opens, named by its address, from a skill, this chat (the person's message, a page you read or a search result) or the official site of something the person named.",
             "A card naming none is refused: search first, then hand over what it found.",
             "Never put the person's details, such as an order number or an e-mail address, in it.",
-            "without asking in chat first",
+            "except for credentials. Pair the form with `Open <address>` and wait for consent.",
         ] {
             assert!(BROWSER_CHOICE_CONTRACT.contains(phrase), "{phrase}");
         }
