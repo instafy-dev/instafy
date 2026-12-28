@@ -29,11 +29,11 @@ export function ComposerArtifactPicker({ choices, selected, awareness, onChoose,
   const current = [label, selected?.detail,
     selected && otherCount > 0 && `${otherCount} other ${otherCount === 1 ? "view" : "views"}`].filter(Boolean).join(" · ");
   const description = [automatic && "Automatic", selected && names[selected.target.kind], current].filter(Boolean).join(" · ");
-  return <div className="flex min-w-0 max-w-full items-center gap-0.5" data-testid="composer-artifact">
+  return <div className="chat-composer-context flex min-w-0 max-w-full items-center gap-0.5" data-testid="composer-artifact">
     <MenuTrigger>
       <Button preset={compact ? "toolbar" : "inline"} variant={automatic || !selected ? "ghost" : "secondary"}
         aria-label={enabled ? `Change context, ${description}` : description}
-        className={compact ? "chat-composer-action" : "min-w-0 max-w-full"} title={description}>
+        className={compact ? "chat-composer-action" : "chat-composer-context-trigger min-w-0 max-w-full"} title={description}>
         <Icon aria-hidden="true" className={compact ? "size-5 shrink-0" : "size-4 shrink-0"} />
         <span className={compact ? "hidden max-w-32 truncate pe-1 text-xs @min-[34rem]/chat-composer:block" : "min-w-0 truncate"}>
           {selected && "path" in selected.target ? <FileViewLabel label={label} siblings={fileLabels} /> : label}
