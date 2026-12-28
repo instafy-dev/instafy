@@ -97,6 +97,17 @@ describe("recent chats across logins", () => {
     expect(mocks.activity).toHaveBeenCalledTimes(2);
   });
 
+  it("ignores stale unread state only for the conversation on screen in this login", async () => {
+    const notifications = [reply(shared, 400)];
+    await render({ visibleConversationId: shared, notifications });
+    expect(output.chats.map(chat => [chat.title, chat.unread])).toEqual([
+      ["First login", false], ["Other login", true], ["Older", false],
+    ]);
+    await render({ visibleConversationId: second, notifications });
+    expect(output.chats[0].unread).toBe(true);
+    expect(mocks.activity).toHaveBeenCalledTimes(2);
+  });
+
   it("uses active inbox and reply state immediately without refetching known destinations on read", async () => {
     accounts = [active];
     await render({ inboxItems: [inbox(shared, 200)], notifications: [reply(second, 250)] });
