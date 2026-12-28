@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   isLargeScreen: false,
   showChatActions: false,
   hasTabs: true,
+  conversationTabsRestored: true,
   conversationWorkspace: false,
   controllerProjectMissing: false,
   projectAccessBlocked: false,
@@ -48,6 +49,7 @@ vi.mock("../../workspaceControls", () => ({
     onToggleSidebar: mocks.toggleSidebar,
     onBrowseChats: mocks.browseChats,
     organizationChatTabs: mocks.organizationChatTabs,
+    topbarLocationOverride: !mocks.hasTabs && !mocks.conversationTabsRestored ? { title: "Chat" } : null,
     sidebarOpen: false,
     sidebarCollapsed: mocks.sidebarCollapsed,
     onStartNewConversation: mocks.startNewConversation,
@@ -74,6 +76,7 @@ vi.mock("../../../../runtime/useRuntime", () => ({ useRuntime: () => ({ runtime:
 vi.mock("../../../../workspace/WorkspaceTabsProvider", () => ({
   useWorkspaceTabs: () => ({
     conversationWorkspace: mocks.conversationWorkspace,
+    conversationTabsRestored: mocks.conversationTabsRestored,
     tabs: mocks.hasTabs ? [mocks.tab, ...mocks.extraTabs] : [],
     activeTabId: mocks.hasTabs ? mocks.tab.id : null,
     focusTab: mocks.focusTab,
@@ -111,6 +114,7 @@ describe("StudioTopBar navigation", () => {
     mocks.isLargeScreen = false;
     mocks.showChatActions = false;
     mocks.hasTabs = true;
+    mocks.conversationTabsRestored = true;
     mocks.conversationWorkspace = false;
     mocks.controllerProjectMissing = false;
     mocks.projectAccessBlocked = false;
@@ -140,6 +144,25 @@ describe("StudioTopBar navigation", () => {
     setParticipantsDrawerOpen(false);
     vi.clearAllMocks();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  it("keeps an inert tab outline until both the selected draft and saved tabs are ready", async () => {
+    Object.assign(mocks, { isLargeScreen: true, conversationWorkspace: true, showChatActions: true,
+      conversationTabsRestored: false, hasTabs: false });
+    mocks.organizationChatTabs = { tabs: [], activeId: null, onSelect: vi.fn(), onClose: vi.fn(), onKeep: vi.fn() };
+    const render = () => act(async () => root.render(<StudioTopBar inlineDesktop newChatInSidebar />));
+    for (const hasTabs of [false, true]) {
+      mocks.hasTabs = hasTabs;
+      await render();
+      expect(container.querySelector('[data-testid="chat-tabs-placeholder"]')?.textContent).toBe("Chat");
+      expect(container.querySelector("button")).toBeNull();
+      expect(container.textContent).not.toContain("Draft chat");
+    }
+    mocks.conversationTabsRestored = true;
+    mocks.organizationChatTabs = undefined;
+    await render();
+    expect(container.querySelector('[aria-current="page"]')?.textContent).toBe("Draft chat");
+    expect(container.querySelector('[data-testid="conversation-quick-tabs-new-chat"]')).not.toBeNull();
   });
 
   it("shows open-chat shortcuts on desktop without mixing artifact tabs into them", async () => {

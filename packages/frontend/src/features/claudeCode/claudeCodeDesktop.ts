@@ -385,6 +385,14 @@ export function forgetClaudeCodeRuntimesHereForTests(): void {
   runtimeHereRead = null;
 }
 
+/**
+ * How often, while a turn waits, Studio asks Desktop whether its runtime of
+ * the space exited by itself: Desktop says so only when it is asked. Desktop
+ * answers on this computer, so Studio also asks while nobody looks at the
+ * window, when a turn that waits has nobody else to start the space again.
+ */
+export const DESKTOP_RUNTIME_EXIT_CHECK_MS = 5_000;
+
 /** The space Desktop runs a runtime for on this computer, and that runtime, or null. */
 export async function readThisComputerRuntime(): Promise<{ projectId: string; runtimeId: string } | null> {
   const bridge = desktopBridge();

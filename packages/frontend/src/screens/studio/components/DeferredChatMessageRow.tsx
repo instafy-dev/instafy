@@ -1,3 +1,4 @@
+import { Capacitor } from "@capacitor/core";
 import {
   createContext,
   useCallback,
@@ -209,12 +210,27 @@ export function DeferredChatMessageRow({ message, layoutKey, eager, eligible, ta
   // An offscreen row renders once to measure a new layout. Record which layout
   // was observed so the next "still offscreen" notification can defer it again.
   const [offscreenLayout, setOffscreenLayout] = useState(() => !eager && validMeasurement ? layoutKey : null);
-  const deferred = Boolean(context?.enabled && eligible && !eager && offscreenLayout === layoutKey && validMeasurement);
+  const reserveHeight = Boolean(context?.enabled && eligible && !eager && offscreenLayout === layoutKey && validMeasurement);
+  // On iOS, removing rich content in the same commit that sets its height
+  // can subtract the entire row from scrollTop. Size it before detaching it.
+  const pendingLayout = reserveHeight && Capacitor.getPlatform() === "ios" ? layoutKey : null;
+  const [reserved, setReserved] = useState(pendingLayout);
+  const deferred = reserveHeight && reserved === pendingLayout;
+  useLayoutEffect(() => {
+    if (reserved === pendingLayout) return;
+    if (pendingLayout === null) {
+      setReserved(null);
+      return;
+    }
+    const frame = requestAnimationFrame(() => setReserved(pendingLayout));
+    return () => cancelAnimationFrame(frame);
+  }, [pendingLayout, reserved]);
+
   const measure = useCallback(() => {
     const node = nodeRef.current;
     if (!node) return;
     const rect = node.getBoundingClientRect();
-    if (node.dataset.chatRowDeferred === "true") {
+    if (node.dataset.chatRowDeferred) {
       const previous = measurements.get(message);
       if (previous?.width !== rect.width || previous.viewportWidth !== window.innerWidth) setOffscreenLayout(null);
       return;
@@ -239,8 +255,8 @@ export function DeferredChatMessageRow({ message, layoutKey, eager, eligible, ta
       data-testid="chat-message-row"
       data-chat-scroll-message-id={message.id}
       data-chat-message-target={highlighted ? "true" : undefined}
-      data-chat-row-deferred={deferred ? "true" : undefined}
-      style={deferred ? { height: validMeasurement?.height } : undefined}
+      data-chat-row-deferred={deferred ? "true" : reserveHeight ? "pending" : undefined}
+      style={reserveHeight ? { height: validMeasurement?.height } : undefined}
       tabIndex={targeted ? -1 : undefined}
       role={targeted || deferred ? "article" : undefined}
       aria-label={targeted ? "Search result" : deferred ? `${message.role === "user" ? "User" : "Assistant"}: ${message.content}` : undefined}

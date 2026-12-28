@@ -95,13 +95,28 @@ export function messageRunsOnTurnEngines({
   );
 }
 
-type AgentAiByHandle = ReadonlyMap<
-  string,
-  { provider?: string | null; credentialId?: string | null; displayName?: string | null }
->;
+type AgentAi = { provider?: string | null; credentialId?: string | null; displayName?: string | null };
+type AgentAiByHandle = ReadonlyMap<string, AgentAi>;
 
-function turnEngineAiOf(agent: { provider?: string | null; credentialId?: string | null } | undefined) {
+function turnEngineAiOf(agent: AgentAi | undefined) {
   return agent && !agent.credentialId ? turnEngineAgentAiOf(agent.provider) : null;
+}
+
+/** The first of these agents that runs on no turn engine: the one an engine chosen where the chat asks for an AI is for. */
+export function firstAgentOffTurnEngines<Agent extends AgentAi>({
+  targetAgentHandles,
+  agentByHandle,
+}: {
+  targetAgentHandles: readonly string[];
+  agentByHandle: ReadonlyMap<string, Agent>;
+}): Agent | null {
+  for (const handle of targetAgentHandles) {
+    const agent = agentByHandle.get(handle);
+    if (agent && !turnEngineAiOf(agent)) {
+      return agent;
+    }
+  }
+  return null;
 }
 
 /** The agent that keeps a chat from setting up a tool, with its name and its AI in the words a person reads. */

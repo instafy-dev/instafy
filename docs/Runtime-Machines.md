@@ -617,7 +617,13 @@ there.
   machine `requested` with no launch. Each message still names the picked machine.
 - Each machine in the status answer says whether it is up or starting (`isUpOrStarting`), by the rule
   the lease poll goes by (`runtime_is_up_or_starting`). The lease poll also counts a start that a
-  message is still asking for; the status answer does not.
+  message is still asking for; the status answer does not. A person's own computer that is only
+  `requested` counts as neither: only that person starts it, and with each start of the Desktop app it
+  has a new machine id, so the page goes by the new one.
+- The status answer says of the selected machine whether a person picked it (`isPickedByPerson`). A
+  computer that connects is selected without that. When the computer a person picked is off, the Studio
+  asks whether to use the best available machine instead. It asks nothing about one that had only
+  connected.
 - A pick, like a start being asked for, is held in the memory of the controller that took it. It
   ends when that controller restarts, and the clean-up of any other one takes the picked machine off
   the list too.

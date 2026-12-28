@@ -309,7 +309,9 @@ messages that mention a password, PIN, login, secret, token or key, or hold a kn
 a long run of letters and digits, stay **New chat**. When the person has a default AI credential
 of their own, the controller's model title then replaces that name once, unless someone renamed
 the chat meanwhile. Names come only from the opening message, never a later reply, so a chat whose
-earlier messages are not loaded stays **New chat** until they are. A chat this tab opens by its
+earlier messages are not loaded stays **New chat** until they are. A message that only greets or is a
+single word ("Hello", "Hey, can you help?", "Test") is not the opening one: the first that says more
+is, whoever wrote it, so a chat that began with "Hello" is named after what was asked next. A chat this tab opens by its
 address, learns of from a single incoming message, or rebuilds from a saved draft, is not titled
 until the chat list has confirmed its title.
 
@@ -862,6 +864,12 @@ status line above **Start with a tool you already use** names what will answer (
 API key" or "Using Instafy AI · uses credits") followed by **Change AI**, which reopens the AI
 step for Instafy AI and opens the AI panel for a saved connection.
 
+**Connect AI** says what it offers. Where Instafy Desktop can set Claude Code up on this computer, its
+line begins "Use your Claude Code login on this computer", and the modal lists that choice first: one
+press turns it on, with Desktop's consent, for the agent that answers here
+([Your AI's row and wording](Local-Engine-Turns.md#54-your-ais-row-and-wording)). A Codex login that
+Desktop finds here is named the same way.
+
 A person whose agents run on their own Claude Code has no AI to connect, so the card skips that step
 and reads "Using Claude Code", with **Change AI** opening that agent's settings. It offers only
 **GitHub** there: Claude Code can't set up the other tools yet, which the connect sheet says when one
@@ -897,6 +905,7 @@ the closing line points at it, the send button enables on the first character, a
 the card to one row, **Notion**, **GitHub** and **More tools**, which unfolds when the draft is
 cleared; history and dismissal hide it as before. The collapsed row is the full row's first tools
 in text form, under the same names and in the same order, so typing only drops tools from the end.
+Where the repo import is the only tool, the row shows its whole name, **Import from GitHub**.
 
 A member without write access keeps the heading, the closing line and the **GitHub** chip,
 whose press opens the import form and sends nothing. The skill chips and **More tools** are

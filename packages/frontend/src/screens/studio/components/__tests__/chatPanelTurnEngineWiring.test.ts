@@ -121,6 +121,26 @@ describe("ChatPanel's turn-engine wiring", () => {
     expect(rows).toMatch(/\[[^\]]*\bwaitingTurnSignIns\b[^\]]*\],/);
   });
 
+  // 5.4: Claude Code is one of the AIs to choose where the chat asks for one
+  // (useConnectEngineChoices.test.tsx): on the getting-started card and in the
+  // window that the card and the composer's gate open.
+  it("offers a turn engine on the card and in its window, for the agent the message goes to", () => {
+    const choices = callArguments(chatPanel, "const connectEngineChoices = useConnectEngineChoices");
+    // The gate holds the message in the composer, which may name another agent.
+    expect(choices).toContain(
+      "targetAgentHandles: credentialGateState ? composerTargetAgentHandles : plainMessageHandles, agentByHandle,",
+    );
+    expect(choices).toContain("gettingStartedConnectModalProps.connectModalOpen,");
+    expect(chatPanel).toContain("offeredEngines={connectEngineChoices?.engines}");
+    expect(chatPanel).toContain(
+      "<CredentialsConnectModal {...gettingStartedConnectModalProps} engineChoices={connectEngineChoices} />",
+    );
+    // Chosen from the gate, the composer has the focus again, as after a connection.
+    expect(chatPanel).toContain(
+      "const gateSettled = credentialsReady || targetsRunOnTurnEngines(composerTargetAgentHandles);",
+    );
+  });
+
   // 11.14: under a waiting turn of the viewer's own, what makes it run, as
   // its engine words it, with the same Start as the connect dialog's.
   it("puts the engine's note under the typing row of the viewer's own waiting turn, with the space's Start", () => {
@@ -131,8 +151,9 @@ describe("ChatPanel's turn-engine wiring", () => {
     );
     // It reads the login of the turn its line is about, not of the chat's newest turn.
     expect(note).toContain("runMetadata={waitingTurn?.run?.metadata ?? null}");
-    expect(note).toContain("const spaceStartOnThisComputer = useStartSpaceOnThisComputer();");
-    expect(note).toContain("startOnThisComputer={startWaitingTurnSpaceHere}");
+    expect(note).toContain("const spaceStartOnThisComputer = useStartSpaceOnThisComputer(activeProjectId);");
+    expect(note).toContain("startOnThisComputer={spaceStartOnThisComputer.start}");
+    expect(note).toContain("starting={spaceStartOnThisComputer.starting}");
     expect(note).toContain("runtimes={runtimeStatuses}");
     expect(chatPanel).toContain("typingStatusNote={typingStatusNote}");
   });

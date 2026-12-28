@@ -78,6 +78,13 @@ describe("Studio recent chats", () => {
     expect(fixture.switchAccount).not.toHaveBeenCalled();
   });
 
+  it("hides stale unread state only for the visible desktop chat", async () => {
+    fixture.chats = [{ ...here, unread: true }, other, { ...here, projectId: "another", unread: true }];
+    await render();
+    expect(rows().map(row => row.dataset.unread)).toEqual(["false", "true", "true"]);
+    expect(rows()[0].getAttribute("aria-label")).not.toContain("Unread");
+  });
+
   it("rechecks the destination, guards unfinished work and leaves marking read to the chat", async () => {
     await render();
     await click(1);

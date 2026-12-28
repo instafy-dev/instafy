@@ -12,7 +12,8 @@ const storage = () => isDesktopShell() || Capacitor.isNativePlatform() ? localSt
 export function rememberComposerRow({ width, height }: DOMRectReadOnly) {
   if (!width || !height) return;
   try {
-    if (height <= CHAT_INPUT_CONTROL_HEIGHT_COARSE_POINTER_PX) storage().removeItem(key);
+    // A one-line landscape draft can still wrap on the next portrait launch.
+    if (height <= CHAT_INPUT_CONTROL_HEIGHT_COARSE_POINTER_PX && Capacitor.getPlatform() !== "ios") storage().removeItem(key);
     else storage().setItem(key, JSON.stringify([Math.round(width), height]));
   } catch { /* Storage is optional. */ }
 }
@@ -21,9 +22,13 @@ export function sizeComposerOutline(row: HTMLDivElement | null) {
   if (!row) return;
   try {
     const [width, height] = JSON.parse(storage().getItem(key) ?? "[]");
-    // The same text can wrap differently after a resize or rotation.
-    if (Number.isFinite(height) && height > 0 &&
-        height <= resolveChatInputMaxHeightPx({ compactViewport: false, coarsePointer: true }) &&
-        width === row.clientWidth) row.style.height = `${height}px`;
+    if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0 ||
+        height > resolveChatInputMaxHeightPx({ compactViewport: false, coarsePointer: true })) return;
+    if (width === row.clientWidth) row.style.height = `${height}px`;
+    else if (Capacitor.getPlatform() === "ios") {
+      // The lines above the outline would also move when the draft rewraps.
+      const placeholder = row.closest<HTMLElement>(".studio-chat-placeholder");
+      if (placeholder) placeholder.style.visibility = "hidden";
+    }
   } catch { /* Keep the single-line outline. */ }
 }

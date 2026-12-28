@@ -168,6 +168,23 @@ describe("DeferredChatMessageRow", () => {
     });
   }
 
+  it("reserves each departing row before detaching its content on iOS", async () => {
+    const { Capacitor } = await import("@capacitor/core");
+    vi.spyOn(Capacitor, "getPlatform").mockReturnValue("ios");
+    await render();
+    await intersection(false);
+    const [leaving, returning] = rows();
+    expect(leaving.style.height).toBe("120px");
+    expect(leaving.querySelector("[data-body]")).not.toBeNull();
+
+    await intersection(true, [returning]);
+    await animationFrame();
+    expect(leaving.dataset.chatRowDeferred).toBe("true");
+    expect(leaving.style.height).toBe("120px");
+    expect(returning.querySelector("[data-body]")).not.toBeNull();
+    expect(returning.style.height).toBe("");
+  });
+
   it("paints the destination of a scroll jump before the intersection callback", async () => {
     await render();
     await intersection(false);
@@ -284,6 +301,21 @@ describe("DeferredChatMessageRow", () => {
     await act(async () => root.render(null));
     await render();
     expect(rows().map((row) => row.style.height)).toEqual(["220px", "220px", "220px"]);
+  });
+
+  it("discards a reserved iOS row height if the phone turns before it detaches", async () => {
+    const { Capacitor } = await import("@capacitor/core");
+    vi.spyOn(Capacitor, "getPlatform").mockReturnValue("ios");
+    await render();
+    await intersection(false);
+    rowWidth = 400;
+    rowHeight = 220;
+    await resize();
+    await animationFrame();
+    expect(rows()[0].style.height).toBe("");
+    await resize();
+    await animationFrame();
+    expect(rows()[0].style.height).toBe("220px");
   });
 
   it("remeasures after viewport width changes even when the centered chat column keeps its width", async () => {

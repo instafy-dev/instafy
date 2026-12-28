@@ -100,8 +100,32 @@ describe("ChatGettingStartedCard", () => {
     );
     expect(connectButton?.textContent).toContain("Connect AI");
     expect(connectButton?.textContent).toContain(
-      "Use the Codex login on this computer, sign in with ChatGPT, or use a key from another AI company.",
+      "Use your Codex login on this computer, sign in with ChatGPT, or use a key from another AI company.",
     );
+  });
+
+  it("names Claude Code first where it can be chosen, with or without a Codex login here", async () => {
+    // The window behind Connect AI has it (CredentialsConnectModal), so a new
+    // person with a Claude plan reads here that they can start with it.
+    const line = async (overrides: Partial<GettingStartedCardProps>) => {
+      await act(async () => {
+        root.render(
+          <ChatGettingStartedCard
+            {...baseProps({ aiViewState: "choice", personalAiConnectionState: "missing", ...overrides })}
+          />,
+        );
+      });
+      return container.querySelector('[data-testid="onboarding-connect-own-ai"]')?.textContent;
+    };
+    const offeredEngines = [{ label: "Claude Code" }];
+    expect(await line({ offeredEngines })).toContain(
+      "Use your Claude Code login on this computer, sign in with ChatGPT, or use a key from another AI company.",
+    );
+    expect(await line({ offeredEngines, desktopCodexLoginFound: true })).toContain(
+      "Use your Claude Code or Codex login on this computer, sign in with ChatGPT, or use a key from another AI company.",
+    );
+    expect(await line({})).toContain("Sign in with ChatGPT, or use a key from another AI company.");
+    expect(await line({})).not.toContain("on this computer");
   });
 
   it("offers included and personal AI paths with the live allowance", async () => {
@@ -836,7 +860,9 @@ describe("ChatGettingStartedCard", () => {
     expect(buttons.at(-1)?.textContent).toBe("More tools");
   });
 
-  it("leaves the read-only collapsed row the repo import alone", async () => {
+  // A member who can't write here, and a chat whose agents run on Claude Code:
+  // "GitHub" alone over the composer didn't say what it does.
+  it("leaves the collapsed row without tool setups the repo import alone, under its whole name", async () => {
     await act(async () => {
       root.render(
         <ChatGettingStartedCard {...baseProps({ collapsed: true, showConnectTools: false })} />,
@@ -845,9 +871,10 @@ describe("ChatGettingStartedCard", () => {
 
     const row = container.querySelector<HTMLElement>('[data-testid="onboarding-collapsed-row"]');
     expect(Array.from(row!.querySelectorAll("button")).map((button) => button.textContent)).toEqual([
-      "GitHub",
+      "Import from GitHub",
     ]);
-    expect(row?.textContent).toBe("GitHub");
+    expect(row?.textContent).toBe("Import from GitHub");
+    expect(row?.querySelector("button")?.getAttribute("aria-label")).toBe("Import from GitHub");
   });
 
   it("keeps the GitHub mode full even when collapsed is requested", async () => {

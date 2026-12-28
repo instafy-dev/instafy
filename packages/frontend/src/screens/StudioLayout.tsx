@@ -1705,6 +1705,7 @@ function StudioLayoutInner() {
     />
   ) : null;
   const mobileTopbarNavigation = !isLargeScreen ? {
+    openingChat: topbarLocation === "chat",
     // Opening navigation adds history entries within the same page visit.
     // Keep its trigger mounted so the modal can restore keyboard focus on close.
     visitKey: getStudioVisitKey(location),

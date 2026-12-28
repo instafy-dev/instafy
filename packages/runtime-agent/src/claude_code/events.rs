@@ -263,6 +263,12 @@ fn boundary_after(after: &str) -> Boundary {
     }
 }
 
+/// What the address of a file on this computer has before its path.
+const FILE_ADDRESS: &str = "file://";
+
+/// `text` with the folder `prefix` replaced as `kind` says wherever it starts a path. The address
+/// of a file there (`file:///home/person/Instafy/space/a.html`) becomes its path alone (`a.html`),
+/// which Studio opens: `file://a.html` names no file, on this computer or any other.
 fn replace_path_prefix(text: &str, prefix: &str, kind: PathPrefix) -> String {
     if prefix.is_empty() || !text.contains(prefix) {
         return text.to_string();
@@ -273,7 +279,11 @@ fn replace_path_prefix(text: &str, prefix: &str, kind: PathPrefix) -> String {
         replaced.push_str(&rest[..found]);
         let after = &rest[found + prefix.len()..];
         let mut next = after;
-        match (boundary_after(after), kind) {
+        let boundary = boundary_after(after);
+        if !matches!(boundary, Boundary::Continues) && replaced.ends_with(FILE_ADDRESS) {
+            replaced.truncate(replaced.len() - FILE_ADDRESS.len());
+        }
+        match (boundary, kind) {
             (Boundary::Continues, _) => replaced.push_str(prefix),
             (_, PathPrefix::Home) => replaced.push('~'),
             (Boundary::Ends | Boundary::Delimiter, PathPrefix::Folder) => replaced.push('.'),
@@ -463,7 +473,7 @@ impl Redactor {
 
     /// A draft's text so far, redacted. An end that could still grow into the folder's or the
     /// home folder's path, or into Claude Code's name for either, is held back until it has, so
-    /// the draft never shows a part of one.
+    /// the draft never shows a part of one. So is the start of a file's address before it.
     pub fn draft(&self, text: &str) -> String {
         let held = self.held_back(text);
         self.text(&text[..text.len() - held])
@@ -491,7 +501,16 @@ impl Redactor {
                 }
             }
         }
-        held
+        let shown = &text[..text.len() - held];
+        let address = if held > 0 {
+            &[FILE_ADDRESS][..]
+        } else {
+            &["file:", "file:/", FILE_ADDRESS, "file:///"][..]
+        };
+        held + address
+            .iter()
+            .find(|start| shown.ends_with(**start))
+            .map_or(0, |start| start.len())
     }
 
     /// A step's path (3.7): relative to the folder, or [`OUTSIDE_THIS_SPACE`].
@@ -3158,6 +3177,25 @@ mod tests {
             ("/home/person/Instafy/space.bak", "~/Instafy/space.bak"),
             ("read /home/person/.npmrc", "read ~/.npmrc"),
             ("home is /home/person", "home is ~"),
+            // The address of a file here names one only with its whole path.
+            (
+                "[the page](file:///home/person/Instafy/space/site/a.html)",
+                "[the page](site/a.html)",
+            ),
+            (
+                "file:///home/person/Instafy/space/a.html and file:///home/person/b.html",
+                "a.html and ~/b.html",
+            ),
+            ("file:///home/person/Instafy/space", "."),
+            (
+                "file:///home/person/Instafy/space-2/a.html",
+                "~/Instafy/space-2/a.html",
+            ),
+            (
+                "file:///home/personal/a.html",
+                "file:///home/personal/a.html",
+            ),
+            ("file:///etc/hosts", "file:///etc/hosts"),
             ("/home/personal/x", "/home/personal/x"),
             ("/home/other/x", "/home/other/x"),
             (
@@ -3350,6 +3388,13 @@ mod tests {
             ("Edited /home/person/Instafy/space/", "Edited "),
             ("Edited /home/person/Instafy/space/sr", "Edited sr"),
             ("Edited /home/person/Desk", "Edited ~/Desk"),
+            ("Open file:", "Open "),
+            ("Open file://", "Open "),
+            ("Open file:///", "Open "),
+            ("Open file:///home/person/Instafy/sp", "Open "),
+            ("Open file:///home/person/Instafy/space/a.ht", "Open a.ht"),
+            ("Open file:///etc/pas", "Open file:///etc/pas"),
+            ("In this file:\n", "In this file:\n"),
             ("A path /", "A path /"),
             ("The tests", "The tests"),
             ("key sk-ant-a", "key [redacted]"),

@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import { controllerClient } from "../sdk/instafy";
 import { useStatus } from "../status/useStatus";
 
@@ -30,6 +30,21 @@ export function canStartSpaceOnThisComputer(): boolean {
 // One start at a time: a second press, or Studio's own start, while one is
 // under way for the same space waits for that one instead of starting again.
 let startInFlight: { projectId: string; promise: Promise<DesktopSpaceStartOutcome> } | null = null;
+const startListeners = new Set<() => void>();
+
+function setStartInFlight(next: typeof startInFlight): void {
+  startInFlight = next;
+  for (const listener of startListeners) {
+    listener();
+  }
+}
+
+function subscribeToStarts(listener: () => void): () => void {
+  startListeners.add(listener);
+  return () => {
+    startListeners.delete(listener);
+  };
+}
 
 async function runStart(projectId: string): Promise<DesktopSpaceStartOutcome> {
   const desktop = typeof window === "undefined" ? undefined : window.instafyDesktop;
@@ -66,10 +81,10 @@ export function startSpaceOnThisComputer(projectId: string): Promise<DesktopSpac
   }
   const promise = runStart(projectId).finally(() => {
     if (startInFlight?.promise === promise) {
-      startInFlight = null;
+      setStartInFlight(null);
     }
   });
-  startInFlight = { projectId, promise };
+  setStartInFlight({ projectId, promise });
   return promise;
 }
 
@@ -92,30 +107,30 @@ export function describeDesktopSpaceStartOutcome(outcome: DesktopSpaceStartOutco
 }
 
 /**
- * Starting a space on this computer from a control, with the outcome as a
- * status: `available` outside Desktop is false, and `starting` is true while
- * this control's start is under way. `start` resolves to whether it started.
+ * Starting the open space on this computer from a control, with the outcome
+ * as a status. `available` is false outside Desktop, where `start` is null.
+ * `starting` is true while any start of the space is under way: this
+ * control's, another's, or Studio's own for a turn that waits.
  */
-export function useStartSpaceOnThisComputer(): {
+export function useStartSpaceOnThisComputer(projectId: string | null): {
   available: boolean;
   starting: boolean;
-  start: (projectId: string) => Promise<boolean>;
+  start: (() => void) | null;
 } {
   const { showStatus } = useStatus();
-  const [starting, setStarting] = useState(false);
-  const start = useCallback(
-    async (projectId: string) => {
-      setStarting(true);
-      try {
-        const outcome = await startSpaceOnThisComputer(projectId);
+  const starting = useSyncExternalStore(
+    subscribeToStarts,
+    () => projectId !== null && startInFlight?.projectId === projectId,
+    () => false,
+  );
+  const start = useCallback(() => {
+    if (projectId) {
+      void startSpaceOnThisComputer(projectId).then((outcome) => {
         const status = describeDesktopSpaceStartOutcome(outcome);
         showStatus(status.message, status.intent, status.durationMs);
-        return outcome.kind === "started";
-      } finally {
-        setStarting(false);
-      }
-    },
-    [showStatus],
-  );
-  return { available: canStartSpaceOnThisComputer(), starting, start };
+      });
+    }
+  }, [projectId, showStatus]);
+  const available = canStartSpaceOnThisComputer();
+  return { available, starting, start: available && projectId ? start : null };
 }
