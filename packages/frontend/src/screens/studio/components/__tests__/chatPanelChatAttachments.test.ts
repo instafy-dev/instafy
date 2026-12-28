@@ -86,7 +86,10 @@ describe("ChatPanel chat attachments", () => {
   });
 
   it("shows and sends a restored revision or place independently of the current context picker", () => {
-    expect(chatPanel).toContain("normalizeChatMessageStashEnvelope(restoredMessageStash.composerEnvelope).metadata");
+    // Browser routing and the attachment preview share one normalized draft.
+    expect(chatPanel).toMatch(/const restoredComposerEnvelope = useMemo\(\(\) => restoredMessageStash\s*\? normalizeChatMessageStashEnvelope\(restoredMessageStash\.composerEnvelope\)/);
+    expect(chatPanel).toContain("const restoredMetadata = restoredComposerEnvelope?.metadata ?? null;");
+    expect(chatPanel).toMatch(/draftArtifactContext\(\s*restoredMetadata,/);
     expect(chatPanel).toContain("metadata: restoredContext.metadata,");
     expect(chatPanel).toContain("!editingQueuedItem && restoredContext.metadata?.artifactContext");
     expect(chatPanel).toMatch(/isArtifactVersion\(restoredArtifact\) \? artifactVersionLabel\(restoredArtifact\)\s*: !editingQueuedItem && restoredContext.label/);

@@ -39,6 +39,8 @@ import {
 import { resolvePrivateConversationInvitePrompt } from "./chatPrivateConversationInvitePrompt";
 import { workspaceArtifactMetadata, type ArtifactAwareness, type ComposerArtifact } from "./composerArtifact";
 import { buildChatSubmitPlan, type ChatSubmitOverride } from "./chatSubmitPlanning";
+import { restoredPersonalBrowserHandles } from "./personalBrowserAi";
+import type { PersonalBrowserAiSetup } from "./usePersonalBrowserAiSetup";
 import { partnerPrimary, type PartnerChoice } from "./useAutomaticPartner";
 import { runChatSubmitPreflight } from "./chatSubmitPreflight";
 import { pressedBrowserCardSites } from "./browserRequest";
@@ -250,6 +252,7 @@ export function useChatSubmitFlow({
   pendingTypingBroadcastRef,
   performSubmit,
   personalBrowserActive: personalBrowserShown,
+  personalBrowserAi,
   personalBrowserAgentControlEnabled,
   personalBrowserAgentError,
   personalBrowserAgentPhase,
@@ -377,6 +380,10 @@ export function useChatSubmitFlow({
   performSubmit: (payload: ChatSubmitDispatchPayload) => Promise<boolean>;
   /** The composer belongs to the Personal Browser shown beside it. */
   personalBrowserActive: boolean;
+  personalBrowserAi?: (handles: readonly string[]) => {
+    block?: PersonalBrowserAiSetup;
+    connected?: boolean;
+  } | null;
   personalBrowserAgentControlEnabled: boolean;
   personalBrowserAgentError: string | null;
   personalBrowserAgentPhase: PersonalBrowserAgentPhase;
@@ -544,7 +551,7 @@ export function useChatSubmitFlow({
     // next message, and go with a send from the composer alone.
     const composerImages = !override || options?.fromComposer === true ? imageFiles : [];
     const {
-      agentSelection,
+      agentSelection: plannedSelection,
       browserLaunchMode,
       browserPageTarget,
       dispatchedMessage,
@@ -570,6 +577,10 @@ export function useChatSubmitFlow({
       preferredBrowserPage,
       resolvePromptAgentTargets,
     });
+    const restoredPersonal = personalBrowserActive && fromComposer && override && !automatic
+      ? restoredPersonalBrowserHandles(override, personalBrowserRuntimeOverride?.runtimeId, plannedSelection.explicitMentionedHandles)
+      : null;
+    const agentSelection = restoredPersonal ? { ...plannedSelection, targetHandles: restoredPersonal } : plannedSelection;
     if (!messageToSend) {
       if (imageFiles.length > 0) {
         showStatus("Add a message to send with your image attachments.", "error", 4000);
@@ -802,7 +813,7 @@ export function useChatSubmitFlow({
       ? override.runtimeOverride
       : null;
     const personalBrowserRouting = resolvePersonalBrowserSubmitRouting({
-      active: !queuedRuntimeOverride && !automatic && personalBrowserActive,
+      active: (!queuedRuntimeOverride || Boolean(restoredPersonal)) && !automatic && personalBrowserActive,
       messageRequiresAi: effectiveMessageRequiresAi,
       runtimeOverride: personalBrowserRuntimeOverride,
       terminalRequest,
@@ -819,6 +830,14 @@ export function useChatSubmitFlow({
     });
     const usePersonalBrowserRuntime = personalBrowserRouting.kind === "personal";
     const useSharedBrowserRuntime = sharedBrowserRouting.kind === "shared";
+    // Check the actual recipients after participation routing. The local
+    // runtime can be online even when the controller would reject this AI.
+    const deviceAi = personalBrowserRouting.kind !== "standard"
+      ? personalBrowserAi?.(effectiveTargetAgentHandles) : null;
+    if (deviceAi?.block) {
+      showStatus(deviceAi.block.message, "warning", 5500, deviceAi.block.action);
+      return false;
+    }
     if (personalBrowserRouting.kind === "blocked") {
       const agentBlockNotice = resolvePersonalBrowserAgentBlockNotice({
         agentControlEnabled: personalBrowserAgentControlEnabled,
@@ -1141,7 +1160,7 @@ export function useChatSubmitFlow({
       consumeBrowserComposerTarget,
       createConversationId: () => createConversation().localId,
       createOrgInvitation,
-      credentialsReady,
+      credentialsReady: credentialsReady || deviceAi?.connected === true,
       currentUserId,
       focusInput: automatic ? () => {} : focusInput,
       handleOutOfCredits: () => {
@@ -1363,6 +1382,7 @@ export function useChatSubmitFlow({
     pendingTypingBroadcastRef,
     performSubmit,
     personalBrowserShown,
+    personalBrowserAi,
     personalBrowserAgentControlEnabled,
     personalBrowserAgentError,
     personalBrowserAgentPhase,

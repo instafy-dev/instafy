@@ -15,6 +15,8 @@ import {
   PersonalBrowserSurface,
 } from "../PersonalBrowserSurface";
 import type { usePersonalBrowserBridge } from "../usePersonalBrowserBridge";
+import { usePersonalBrowserAiSetup } from "../usePersonalBrowserAiSetup";
+import { personalBrowserAiTarget } from "../personalBrowserAi";
 import { Status } from "../../../../status/Status";
 import { StatusProvider, type StatusContextValue } from "../../../../status/StatusProvider";
 import { useStatus } from "../../../../status/useStatus";
@@ -693,6 +695,147 @@ describe("PersonalBrowserSurface", () => {
     // The workspace browser takes over: this surface hides, and its menu with it.
     await act(async () => root.render(surface(false)));
     expect(document.querySelector('[role="dialog"][aria-label="Browser settings"]')).toBeNull();
+  });
+
+  it("asks for personal AI before Resume, then requires explicit assignment and an independent Resume", async () => {
+    const model = createModel();
+    model.status = { ...model.status!, agentControlEnabled: false };
+    const onConnect = vi.fn();
+    const onAssign = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const onRetry = vi.fn();
+    const credential = {
+      id: "local", kind: "codex_auth_json" as const, label: "Codex on this computer", metadata: {},
+      revokedAt: null, isDefault: false, lastUsedAt: null, createdAt: "", updatedAt: "",
+    };
+    function Setup({ saved, pinned, error }: { saved?: boolean; pinned?: boolean; error?: boolean }) {
+      const target = personalBrowserAiTarget(["octo"], new Map([["octo", {
+        id: "octo-id", handle: "octo", displayName: "Octo", provider: "assistant", credentialId: pinned ? "local" : null,
+      }]]), { hasDefaultCredential: false, managedAi: { enabled: true } });
+      const { aiSetup, aiDialog } = usePersonalBrowserAiSetup({
+        target, credentials: saved ? [credential] : [], inventory: error ? "error" : saved ? "needs_default" : "missing",
+        onConnect, onAssign, onRetry,
+      });
+      return <><PersonalBrowserSurface active model={model} aiSetup={aiSetup} />{aiDialog}</>;
+    }
+    const setup = () => container.querySelector<HTMLButtonElement>('[data-testid="personal-browser-ai-setup"] button');
+    const press = async (label: string) => {
+      const button = Array.from(document.querySelectorAll("button")).find(el => el.textContent === label);
+      expect(button).toBeDefined();
+      await act(async () => button!.click());
+    };
+    await act(async () => root.render(<Setup error />));
+    await press("Retry");
+    expect(onRetry).toHaveBeenCalledOnce();
+    await act(async () => root.render(<Setup />));
+    expect(model.setAgentControlEnabled).not.toHaveBeenCalled();
+    expect(container.querySelector('[aria-label="Resume agent control"]')).toBeNull();
+    expect(container.textContent).toContain("Octo needs a personal AI connection");
+    expect(container.querySelector<HTMLInputElement>('[aria-label="Address"]')?.disabled).toBe(false);
+    await press("Connect your AI");
+    expect(onConnect).toHaveBeenCalledOnce();
+    await act(async () => root.render(<Setup saved />));
+    await press("Choose AI");
+    expect(document.body.textContent).toContain("Your default AI stays the same");
+    await press("Cancel");
+    expect(onAssign).not.toHaveBeenCalled();
+    await press("Choose AI");
+    await press("Use for Octo");
+    expect(document.body.textContent).toContain("Couldn’t update Octo");
+    await press("Use for Octo");
+    expect(onAssign).toHaveBeenLastCalledWith("octo-id", "local");
+    await act(async () => root.render(<Setup saved pinned />));
+    expect(setup()).toBeNull();
+    expect(container.querySelector('[aria-label="Resume agent control"]')).not.toBeNull();
+    expect(model.setAgentControlEnabled).not.toHaveBeenCalled();
+  });
+
+  it("never promises Ready for an unconnected agent on a running device and keeps Stop available", async () => {
+    const model = createModel();
+    const change = vi.fn(async () => model.status!);
+    window.instafyDesktop = { notify: vi.fn(), personalBrowserSetMacComputerUse: change };
+    model.status = { ...model.status!, macComputerUse: "off" };
+    const setup = { message: "Connect an AI for Octo.", action: { actionLabel: "Connect your AI", onAction: vi.fn() } };
+    const render = (connected = false) => root.render(<PersonalBrowserSurface active model={model} aiSetup={connected ? null : setup} />);
+    await act(async () => render());
+    expect(container.textContent).not.toContain("Ready");
+    expect(container.textContent).not.toContain("is reading");
+    expect(container.textContent).toContain("Waiting for you");
+    expect(container.querySelector('[aria-label="Pause agent control"]')).not.toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Browser settings"]')!.click());
+    expect(document.querySelector<HTMLButtonElement>('[data-testid="personal-browser-mac-use"]')?.disabled).toBe(true);
+    expect(change).not.toHaveBeenCalled();
+    model.status.macComputerUse = "active";
+    await act(async () => render());
+    expect(container.textContent).not.toContain("Send your task");
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="personal-browser-mac-stop"]')!.click());
+    expect(change).toHaveBeenCalledExactlyOnceWith({ ownerId: model.ownerId, enabled: false });
+    await act(async () => render(true));
+    expect(container.querySelector('[data-testid="personal-browser-agent-status"]')?.textContent).toBe("Ready");
+  });
+
+  it("lets only the current owner choose a Mac window and stop access outside settings", async () => {
+    const model = createModel();
+    const change = vi.fn(async () => model.status!);
+    const setBounds = vi.fn(async (bounds: InstafyDesktopPersonalBrowserBounds) => ({ ...model.status!, visible: bounds.visible ?? true }));
+    window.instafyDesktop = { notify: vi.fn(), personalBrowserSetMacComputerUse: change, personalBrowserSetBounds: setBounds };
+    const render = (agentWorking = false) => root.render(<PersonalBrowserSurface active agentWorking={agentWorking} model={model} />);
+    const start = () => document.querySelector<HTMLButtonElement>('[data-testid="personal-browser-mac-use"]');
+    const stop = () => document.querySelector<HTMLButtonElement>('[data-testid="personal-browser-mac-stop"]');
+    const open = () => document.querySelector<HTMLButtonElement>('[aria-label="Browser settings"]')!.click();
+
+    await act(async () => render());
+    await act(async () => open());
+    expect(start()).toBeNull();
+    model.status = { ...model.status!, macComputerUse: "off", ownerId: "another-owner" };
+    await act(async () => render());
+    expect(start()).toBeNull();
+    model.status.ownerId = model.ownerId!;
+    await act(async () => render());
+    expect(change).not.toHaveBeenCalled();
+    await act(async () => start()!.click());
+    expect(change).toHaveBeenCalledExactlyOnceWith({ ownerId: model.ownerId, enabled: true });
+    expect(document.querySelector('[role="dialog"][aria-label="Browser settings"]')).toBeNull();
+    expect(stop()).toBeNull();
+
+    model.status.macComputerUse = "choosing";
+    await act(async () => render());
+    expect(container.textContent).toContain("Finish setup and review the window in Instafy.");
+    expect(stop()?.disabled).toBe(false);
+    model.status.macComputerUse = "active";
+    await act(async () => render(true));
+    // Hiding the native pane revokes Mac access. Opening settings and
+    // starting a task must keep it visible even while the menu covers it.
+    expect(setBounds.mock.calls.every(([bounds]) => bounds.visible)).toBe(true);
+    expect(setBounds.mock.calls.at(-1)?.[0]).toMatchObject({ agentWorking: true, occluded: false });
+    expect(container.textContent).toContain("Send your task to this browser");
+    await act(async () => stop()!.click());
+    expect(change).toHaveBeenLastCalledWith({ ownerId: model.ownerId, enabled: false });
+    expect(model.setAgentControlEnabled).not.toHaveBeenCalled();
+    model.status.macComputerUse = "off";
+    await act(async () => render());
+    expect(stop()).toBeNull();
+  });
+
+  it("keeps Mac control unavailable while paused or sharing and hides it on older Desktops", async () => {
+    const model = createModel();
+    model.status = { ...model.status!, macComputerUse: "off", agentControlEnabled: false };
+    const change = vi.fn(async () => model.status!);
+    window.instafyDesktop = { notify: vi.fn() };
+    const render = () => root.render(<PersonalBrowserSurface active model={model} />);
+    const start = () => document.querySelector<HTMLButtonElement>('[data-testid="personal-browser-mac-use"]');
+    await act(async () => render());
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Browser settings"]')!.click());
+    expect(start()).toBeNull();
+    window.instafyDesktop.personalBrowserSetMacComputerUse = change;
+    await act(async () => render());
+    expect(start()?.disabled).toBe(true);
+    expect(start()?.textContent).toContain("Resume agent control");
+    model.status = { ...model.status, agentControlEnabled: true, sharing: true };
+    await act(async () => render());
+    expect(start()?.disabled).toBe(true);
+    expect(start()?.textContent).toContain("Stop sharing");
+    await act(async () => start()!.click());
+    expect(change).not.toHaveBeenCalled();
   });
 
   it("keeps Personal disabled when the desktop bridge is unavailable", async () => {
@@ -1381,8 +1524,9 @@ describe("PersonalBrowserSurface", () => {
     model.status = { ...model.status!, humanControlReady: false, approvalModes: ["ask", "routine"] };
     model.setAgentControlEnabled = vi.fn(async () => ({ ...model.status!, agentControlEnabled: false, humanControlReady: true }));
     const onContinue = vi.fn(async () => true);
-    const render = async () => act(async () => root.render(
-      <PersonalBrowserSurface active model={model} humanInputIdentityKey="conversation-a" onContinueAfterHumanInput={onContinue} />,
+    const render = async (needsAi = false) => act(async () => root.render(
+      <PersonalBrowserSurface active model={model} humanInputIdentityKey="conversation-a" onContinueAfterHumanInput={onContinue}
+        aiSetup={needsAi ? { message: "Connect an AI for Writer." } : null} />,
     ));
     await render();
     await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="browser-human-input-request"]')!.click());
@@ -1402,7 +1546,8 @@ describe("PersonalBrowserSurface", () => {
     expect(onContinue).not.toHaveBeenCalled();
 
     model.status = { ...model.status!, humanControlReady: true, tabControlActive: false };
-    await render();
+    // A draft mentioning a different, unconnected agent does not change this handoff.
+    await render(true);
     expect(container.textContent).toContain("Let Octo continue");
     await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="browser-human-input-continue"]')!.click());
     expect(onContinue).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Take a fresh snapshot"), "routine");

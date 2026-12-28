@@ -5,7 +5,7 @@ import type { RunRecord } from "../../../types";
 import { continuedSharedBrowserRunId, sharedBrowserTakeoverJob } from "./browserHandoffRouting";
 import type { BrowserSessionPage, BrowserSessionPageTarget } from "./browserSessionPages";
 import { buildSharedBrowserSubmitMetadata, withPersonalBrowserRuntimeExpectations } from "./sharedBrowserSubmitRouting";
-import { BROWSER_AUTO_STARTED_METADATA_KEY, BROWSER_CONTINUES_RUN_METADATA_KEY } from "./browserRequest";
+import { BROWSER_AUTO_STARTED_METADATA_KEY, BROWSER_CONTINUES_RUN_METADATA_KEY, macWindowBlockReason } from "./browserRequest";
 import { LET_OCTO_CONTINUE } from "./useBrowserHumanInput";
 import {
   personalBrowserKnownHosts,
@@ -117,6 +117,10 @@ export function useChatBrowserHandoff(options: Options) {
   const assertCurrent = useCallback((captured: Options, epoch: number) => {
     if (!mounted.current || generation.current !== epoch || !latest.current.canWrite || !latest.current.open || !captured.userId || !captured.projectId || !captured.conversationId || identity(latest.current) !== identity(captured) || pageUrl(latest.current) !== pageUrl(captured)) {
       throw new Error("The browser or conversation changed. Return to the intended page before continuing.");
+    }
+    if (captured.transport === "personal") {
+      const blocked = macWindowBlockReason(latest.current.personal.status?.macComputerUse);
+      if (blocked) throw new Error(blocked);
     }
   }, []);
   // A turn sent for the chat's own tab does not depend on the page on screen,
