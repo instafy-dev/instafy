@@ -9,11 +9,13 @@ import { CHAT_INPUT_CONTROL_HEIGHT_COARSE_POINTER_PX, resolveChatInputMaxHeightP
 const key = `instafy.composer-size.v1:${currentAccountSlot}`;
 const storage = () => isDesktopShell() || Capacitor.isNativePlatform() ? localStorage : sessionStorage;
 
+const waitForWrap = () => isDesktopShell() || Capacitor.getPlatform() === "ios";
+
 export function rememberComposerRow({ width, height }: DOMRectReadOnly) {
   if (!width || !height) return;
   try {
-    // A one-line landscape draft can still wrap on the next portrait launch.
-    if (height <= CHAT_INPUT_CONTROL_HEIGHT_COARSE_POINTER_PX && Capacitor.getPlatform() !== "ios") storage().removeItem(key);
+    // A one-line draft can wrap when the app reopens at a narrower width.
+    if (height <= CHAT_INPUT_CONTROL_HEIGHT_COARSE_POINTER_PX && !waitForWrap()) storage().removeItem(key);
     else storage().setItem(key, JSON.stringify([Math.round(width), height]));
   } catch { /* Storage is optional. */ }
 }
@@ -25,7 +27,7 @@ export function sizeComposerOutline(row: HTMLDivElement | null) {
     if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0 ||
         height > resolveChatInputMaxHeightPx({ compactViewport: false, coarsePointer: true })) return;
     if (width === row.clientWidth) row.style.height = `${height}px`;
-    else if (Capacitor.getPlatform() === "ios") {
+    else if (waitForWrap()) {
       // The lines above the outline would also move when the draft rewraps.
       const placeholder = row.closest<HTMLElement>(".studio-chat-placeholder");
       if (placeholder) placeholder.style.visibility = "hidden";

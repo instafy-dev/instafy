@@ -22,9 +22,10 @@ it("keeps a late composer resize in the account that is leaving", async () => {
   }
 });
 
-it("waits for the real iPhone composer when a saved draft may wrap differently", async () => {
+it.each(["ios", "desktop"])("waits for the real %s composer when a saved draft may wrap differently", async platform => {
   const { Capacitor } = await import("@capacitor/core");
-  vi.spyOn(Capacitor, "getPlatform").mockReturnValue("ios");
+  if (platform === "desktop") vi.stubGlobal("instafyDesktop", {});
+  else vi.spyOn(Capacitor, "getPlatform").mockReturnValue("ios");
   try {
     const { rememberComposerRow, sizeComposerOutline } = await import("../composerOutline");
     for (const [saved, height, opening] of [[612, 84, 356], [356, 152, 612], [612, 44, 356]]) {
@@ -40,6 +41,7 @@ it("waits for the real iPhone composer when a saved draft may wrap differently",
     }
   } finally {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     sessionStorage.clear();
     localStorage.clear();
   }
