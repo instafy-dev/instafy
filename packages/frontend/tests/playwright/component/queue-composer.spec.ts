@@ -94,6 +94,29 @@ for (const width of [402, 1240]) {
   });
 }
 
+test("turning an iPhone upright ignores stale side insets even with the keyboard open", async ({ page }) => {
+  const { errors } = await openFixture(page, { width: 402, reopen: "studio", draft: "Do we need an umbrella?" });
+  await openSavedChat(page).click();
+  await editor(page).focus();
+  await page.setViewportSize({ width: 874, height: 194 });
+  await page.evaluate(() => {
+    const shell = document.getElementById("root")!;
+    shell.className = "studio-context-layout";
+    shell.dataset.nativeIos = "true";
+    for (const side of ["left", "right"]) {
+      document.documentElement.style.setProperty(`--instafy-safe-area-inset-${side}`, "62px");
+      shell.style.setProperty(`padding-${side}`, `var(--instafy-safe-area-inset-${side})`);
+    }
+  });
+  const row = page.getByTestId("chat-composer-text-row");
+  await expect(row).toHaveCSS("width", "612px");
+  // The keyboard may leave the new viewport wider than it is tall.
+  await page.setViewportSize({ width: 402, height: 194 });
+  expect(await row.evaluate(node => [node.clientWidth, node.clientHeight])).toEqual([356, 44]);
+  await expect(editor(page)).toBeFocused();
+  expect(errors).toEqual([]);
+});
+
 test("reopening a chat with a wrapping draft pins the last reply from the first frame", async ({ page }) => {
   const draft = "Which one is best for a clear night?";
   const { errors } = await openFixture(page, { width: 402, reopen: "workspace", draft });

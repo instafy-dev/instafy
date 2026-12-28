@@ -15,6 +15,7 @@ import { UserMessageBubble } from "../../../src/screens/studio/components/ChatMe
 import { ChatImageLightboxOverlay } from "../../../src/screens/studio/components/ChatPanelOverlays";
 import reviewImageUrl from "../../../public/og-image.png?inline";
 import "../../../src/styles/tailwind.css";
+import "../../../src/screens/studio/StudioContextLayout.css";
 
 const query = new URLSearchParams(location.search);
 document.documentElement.classList.toggle("dark", query.get("theme") === "dark");

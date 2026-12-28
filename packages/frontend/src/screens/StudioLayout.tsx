@@ -1,3 +1,4 @@
+import { Capacitor } from "@capacitor/core";
 import { organizationChatId, useOrganizationChatTabs } from "../workspace/useOrganizationChatTabs";
 import { ConversationWorkspaceViews } from "../workspace/ConversationWorkspaceViews";
 import { chatListDestination, type StudioDestination } from "../navigation/studioNavigation";
@@ -1870,6 +1871,7 @@ function StudioLayoutInner() {
       <div
         className="studio-context-layout relative flex h-screen min-h-screen overflow-hidden bg-slate-50 dark:bg-[var(--color-studio-dark-canvas)]"
         data-rotating={rotating}
+        data-native-ios={Capacitor.getPlatform() === "ios" || undefined}
         data-preview-keyboard={previewKeyboardOpen ? (shortPreview ? "short" : "open") : undefined}
         data-preview-field-only={previewFieldOnly || undefined}
         data-conversation-workspace={conversationWorkspace}
