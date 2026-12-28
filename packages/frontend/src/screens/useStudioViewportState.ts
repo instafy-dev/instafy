@@ -1,5 +1,6 @@
 import { Capacitor } from "@capacitor/core";
 import { useLayoutEffect, useState } from "react";
+import { flushSync } from "react-dom";
 import { isNativeKeyboardViewportOpen } from "../utils/keyboardViewport";
 import { resolveStudioViewportHeightPx, shouldResetStudioDocumentScroll } from "./studioViewport";
 
@@ -167,12 +168,16 @@ export function useStudioViewportState({
       let rotating = followsAnnouncedKeyboard && !keyboard &&
         window.screen.orientation?.type.startsWith("landscape") && innerHeight > innerWidth;
       let open = keyboardOpen;
-      if (turnFromWidth !== null && innerWidth !== turnFromWidth && hasFocusedTextEditor()) {
-        rotating = true;
+      // While WebKit still reports portrait, fit the keyboard immediately.
+      // Rewrapping long history can block even the first transition frame.
+      const widthChanged = innerWidth !== turnFromWidth;
+      if (turnFromWidth !== null && hasFocusedTextEditor() &&
+          (widthChanged || window.screen.orientation?.type.startsWith("portrait"))) {
+        rotating = widthChanged;
         // iOS can report just 13px or the full screen before it reannounces
         // the keyboard. Use the last open size or share the screen on first turn.
         if (!keyboard) {
-          height = keyboardViewports.get(innerWidth) ?? turnFromWidth / 2;
+          height = (widthChanged ? keyboardViewports.get(innerWidth) : undefined) ?? turnFromWidth / 2;
           open = true;
         }
       }
@@ -220,12 +225,14 @@ export function useStudioViewportState({
     };
     const onKeyboardSettled = (event: Event) => {
       // Capacitor queues will-hide. During rotation did-hide arrives first.
-      if (event.type === "keyboardDidHide" && !hidePending && keyboard &&
-          "keyboardHeight" in keyboard && window.innerHeight < keyboard.fullHeight - 1) {
+      // A previous turn can leave only measured geometry for the open keyboard.
+      if (event.type === "keyboardDidHide" && !hidePending && keyboardOpen &&
+          window.innerHeight < (closedHeights.get(viewportKey()) ?? 0) - 1) {
         keyboardViewports.set(window.innerWidth, window.innerHeight);
         turnFromWidth = window.innerWidth;
-        announce(null);
-      } else {
+        flushSync(() => announce(null));
+      } else if (event.type === "keyboardDidHide" || (keyboard && window.innerWidth !== turnFromWidth)) {
+        // Keep the estimate until an opening at the new width or the timeout.
         turnFromWidth = null;
       }
       hidePending = false;
