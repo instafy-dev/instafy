@@ -3063,19 +3063,15 @@ control also keeps a 44px minimum touch target on coarse-pointer devices.
 
 ### Manual input handoff
 
-While another participant controls the view (human or AI), a faint glow flows
-slowly around the outer 20 pixels of the page. Soft, overlapping pools of light
-drift at different speeds, with a brief bloom when the controller changes.
-The existing toolbar identifies
-the controller. Your own control and independent browsing have no glow. The
-center stays clear on light and dark pages independently of the Studio theme.
+While someone else controls the view, the toolbar identifies the controller
+and a thin, steady violet line marks the top of the page.
+The line disappears when you take control or browse independently.
 The cue is presentation only; it does not grant input or block local viewer pan
 and zoom. Human control still uses the existing request/grant/release actions.
 For AI control, clicking the page or toolbar control icon opens a **Take over** dialog.
 Canceling leaves control unchanged; confirming starts the existing handoff.
-**Let Octo continue** then appears in a row under the toolbar. Reduced-motion
-preferences use a static edge glow. Agent-requested handoff
-uses `request_human_input` with one to eight indices from a fresh snapshot: a
+**Let Octo continue** then appears in a row under the toolbar.
+Agent-requested handoff uses `request_human_input` with one to eight indices from a fresh snapshot: a
 step only the person may do (a sign-in or one-time code, the final button that
 pays or books, a cookie choice, a part of a page Octo can't reach),
 its fields and its buttons. It checks only what it highlights: each field must

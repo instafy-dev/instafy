@@ -329,6 +329,22 @@ describe("PersonalBrowserSurface", () => {
     expect(model.setAgentControlEnabled).not.toHaveBeenCalled();
   });
 
+  it("updates native bounds when Take over removes the reading row before the next animation frame", async () => {
+    const model = createModel();
+    const bridge = deferredBoundsBridge();
+    window.requestAnimationFrame = vi.fn(() => 1);
+    const rect = HTMLElement.prototype.getBoundingClientRect();
+    HTMLElement.prototype.getBoundingClientRect = () => document.querySelector('[data-testid="browser-reading-row"]')
+      ? { ...rect, top: 60, y: 60, height: 260 }
+      : rect;
+    await act(async () => root.render(<PersonalBrowserSurface active model={model} />));
+    expect(bridge.latest().bounds).toMatchObject({ visible: true, occluded: false, y: 60, height: 260 });
+
+    model.status = { ...model.status!, agentControlEnabled: false, humanControlReady: true };
+    await act(async () => root.render(<PersonalBrowserSurface active model={model} />));
+    expect(bridge.latest().bounds).toMatchObject({ visible: true, occluded: false, y: 20, height: 300 });
+  });
+
   it("retains the menu preview until deferred native restoration completes", async () => {
     const model = createModel();
     const bridge = deferredBoundsBridge();

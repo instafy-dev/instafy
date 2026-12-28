@@ -9,7 +9,7 @@
 // - the Shared Browser opens only from Ada's press on Octo's "Continue in
 //   browser" card, starts ("Starting Shared Browser"), asks her to approve
 //   the preview's site before Octo may read it (the prompt asks in Octo's
-//   words, and she presses Allow site), then shows Octo's work: the edge glow while it controls the page, its cursor at
+//   words, and she presses Allow site), then shows Octo's work: the control line while it controls the page, its cursor at
 //   each click (lingering 4 s), and the ticker's captions in the runtime's own
 //   words ("Go to …", the page title, Scroll, Click "…");
 // - Kim's named pointer is on the same page, never on the control Octo
@@ -55,7 +55,7 @@ export interface BrowserStage {
   approval: "none" | "site";
   /** Ada's press on the approval's Allow button is going down. */
   allowPressed: boolean;
-  /** Octo controls the page (the edge glow). */
+  /** Octo controls the page (the control line). */
   glow: boolean;
   /** The address field: null shows the placeholder. */
   address: string | null;

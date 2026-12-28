@@ -24,6 +24,7 @@ for (const { width, dark } of [{ width: 390, dark: false }, { width: 390, dark: 
       import { useBrowserHumanInput } from "/src/screens/studio/components/useBrowserHumanInput.ts";
       import { resolveAgentReadingPages } from "/src/screens/studio/components/browserAgentTabs.ts";
       import { PersonalBrowserSurface } from "/src/screens/studio/components/PersonalBrowserSurface.tsx";
+      import { ResizablePanels } from "/src/components/ResizablePanels.tsx";
       const React = ReactNS.default ?? ReactNS;
       const {createRoot} = ReactDomClientNS.default ?? ReactDomClientNS;
       const h = React.createElement;
@@ -50,6 +51,8 @@ for (const { width, dark } of [{ width: 390, dark: false }, { width: 390, dark: 
             takingOver:state.busy==="takeover",onTakeOver:()=>void state.takeOver()}) : null);
       }
       function Personal() {
+        const [mode,setMode] = React.useState("main");
+        const [ratio,setRatio] = React.useState(0.58);
         const [status,setStatus] = React.useState({supported:true,enabled:true,state:"ready",visible:true,
           url:"https://www.library.example/hours",title:"Opening hours",canGoBack:false,canGoForward:false,
           agentControlEnabled:true,humanControlReady:false,approvalMode:"routine",approvalModes:["ask","routine"],
@@ -64,10 +67,18 @@ for (const { width, dark } of [{ width: 390, dark: false }, { width: 390, dark: 
           setAgentControlEnabled:async(enabled)=>{window.__revocations.push("personal:"+enabled);
             const next={...status,agentControlEnabled:enabled,humanControlReady:!enabled};setStatus(next);return next;},
           status};
-        return h("section",{"data-testid":"personal-fixture","aria-label":"Personal browser",style:{height:320,display:"flex",flexDirection:"column"}},
-          h(PersonalBrowserSurface,{active:true,agentWorking:true,model,compactChrome:${width < 600}}));
+        const side = h("section",{"data-testid":"personal-fixture","aria-label":"Personal browser",style:{height:"100%",display:"flex",flexDirection:"column"}},
+          h(PersonalBrowserSurface,{active:mode!=="main",agentWorking:true,model,compactChrome:${width < 600}}));
+        const select = next => {window.__bounds=[];setMode(next);};
+        const main = h("div",null,
+          h("button",{onClick:()=>select("side")},"Show Personal Browser"),
+          h("button",{onClick:()=>select("split")},"Show split"),
+          h("button",{onClick:()=>select("main")},"Show Chat"));
+        return h("div",{style:{height:320}},h(ResizablePanels,{mode,main,side,
+          ratio,minRatio:0.35,maxRatio:0.7,onRatioPreview:noop,onRatioChange:setRatio}));
       }
-      window.instafyDesktop = {notify:async()=>undefined,personalBrowserSetBounds:async()=>null};
+      window.__bounds = [];
+      window.instafyDesktop = {notify:async()=>undefined,personalBrowserSetBounds:async bounds=>{window.__bounds.push(bounds);return {};}};
       createRoot(document.getElementById("root")).render(h("main",null,h(Shared),h(Personal)));
     ` }));
     await page.route(`**${fixturePath}`, (route) => route.fulfill({ contentType: "text/html", body: `<!doctype html><html class="${dark ? "dark" : ""}"><head><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -75,8 +86,26 @@ for (const { width, dark } of [{ width: 390, dark: false }, { width: 390, dark: 
       <style>body{margin:0;background:${dark ? "#11141c" : "#fff"};color:${dark ? "#e6e8f2" : "#23283b"}}</style></head><body><div id="root"></div><script type="module" src="${fixturePath}/main.js"></script></body></html>` }));
     await page.goto(fixturePath);
 
-    // A cold dev server optimizes the fixture's imports on first load.
-    await expect(page.getByTestId("personal-fixture")).toBeVisible({ timeout: 30_000 });
+    // The first native measurement after leaving Chat must match the final pane even when
+    // Electron suspends the next resize or animation frame in the background.
+    const viewport = page.getByTestId("personal-browser-viewport");
+    const showBrowser = async (name: string, expectedWidth: number) => {
+      await page.getByRole("button", { name }).click();
+      await expect(viewport).toBeVisible();
+      const box = (await viewport.boundingBox())!;
+      expect(Math.abs(box.width - expectedWidth)).toBeLessThan(1);
+      const first = await page.evaluate(() => (window as unknown as { __bounds: unknown[] }).__bounds[0]);
+      expect(first).toMatchObject({ visible: true, occluded: false, x: Math.round(box.x), width: Math.round(box.width) });
+      return box;
+    };
+    if (width >= 1024) {
+      const split = await showBrowser("Show split", (width - 1) * 0.58);
+      await page.getByRole("separator").press("ArrowLeft");
+      await expect.poll(() => viewport.evaluate(el => el.clientWidth)).toBeGreaterThan(Math.round(split.width));
+      await page.getByRole("button", { name: "Show Chat" }).click();
+      await expect(viewport).toBeHidden();
+    }
+    await showBrowser("Show Personal Browser", width);
     const before = testInfo.outputPath(`agent-tabs-before-${dark ? "dark" : "light"}-${width}.png`);
     await page.screenshot({ path: before });
     await testInfo.attach("Agent tabs while Octo reads", { path: before, contentType: "image/png" });
@@ -89,6 +118,10 @@ for (const { width, dark } of [{ width: 390, dark: false }, { width: 390, dark: 
     await expect(sharedRow).toContainText("Octo is reading");
     await expect(sharedRow.getByTestId("browser-reading-page")).toHaveCount(2);
     await expect(sharedRow.getByTestId("browser-reading-page").first()).toContainText("city.example");
+    // A long title should yield space to the site name, even on a phone.
+    const host = sharedRow.getByText("city.example", { exact: true });
+    await expect(host).toBeInViewport({ ratio: 1 });
+    expect(await host.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     // The row stays one line inside the viewport, however long a title is.
     const rowBox = await sharedRow.boundingBox();
     expect(rowBox!.height).toBeLessThanOrEqual(60);
@@ -106,6 +139,9 @@ for (const { width, dark } of [{ width: 390, dark: false }, { width: 390, dark: 
     const personal = page.getByTestId("personal-fixture");
     const personalRow = personal.getByTestId("browser-reading-row");
     await expect(personalRow.getByTestId("browser-reading-page")).toHaveText(["library.example· Opening hours"]);
+    const title = personalRow.getByText("· Opening hours", { exact: true });
+    await expect(title).toHaveCSS("position", width < 600 ? "absolute" : "static");
+    if (width >= 600) await expect(title).toBeInViewport({ ratio: 1 });
     await personalRow.getByRole("button", { name: "Take over" }).click();
     await expect(personal.getByTestId("browser-reading-row")).toHaveCount(0);
     expect(await page.evaluate(() => (window as unknown as { __revocations: string[] }).__revocations)).toEqual(["shared", "personal:false"]);
