@@ -21,12 +21,14 @@ use serde::Serialize;
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
+#[cfg(unix)]
+use crate::checkout_index::{IndexRun, Start};
 use crate::config::ServerConfig;
 use crate::error::OriginError;
 use crate::paths::is_reserved_path;
 use crate::untrusted_git::list_untrusted_worktree_status;
 use crate::workspace_fs::{WorkspaceDir, WorkspaceEntryKind};
-use crate::workspace_git::copy_index;
+use crate::workspace_git::{again, copy_index, WorkspaceGit, OVERTAKEN};
 
 // Git writes (e.g. remote config updates) are prone to transient lockfiles when multiple
 // HTTP requests hit the same workspace concurrently. Serialize git operations per workspace
@@ -184,6 +186,17 @@ pub(crate) fn server_git_command() -> Command {
             "-c",
             "push.recurseSubmodules=no",
         ]);
+    // On Unix no git of the server's takes a lock on an index only to refresh
+    // it (`checkout_index.rs`): `status` asks the variable, and `diff` only
+    // the setting. The gits that they and `checkout` start in a repository
+    // nested in the workspace, which is somebody else's, get both. With the
+    // setting a `diff` of the folder with `--name-only` or `--raw` also lists
+    // files that were only touched, and `--exit-code` can count them: a caller
+    // that needs one of those refreshes the index first.
+    #[cfg(unix)]
+    command
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args(["-c", "diff.autoRefreshIndex=false"]);
     // Without a transfer-speed floor a stalled fetch, push or ls-remote waits
     // forever while the caller holds the workspace locks. Only the HTTP
     // transport reads these settings, so local commands are unaffected. Git
@@ -259,6 +272,46 @@ pub(crate) fn pin_command_cwd(command: &mut Command, directory: &WorkspaceDir) -
     // sandbox.
     command.current_dir(directory.ambient_path());
     Ok(())
+}
+
+/// Prepares `command`, a git that is to run `args` on the own index of the
+/// checkout at `root` (`checkout_index.rs`).
+#[cfg(unix)]
+pub(crate) fn start_on_index(
+    root: &Path,
+    args: &[&str],
+    command: &mut Command,
+) -> std::io::Result<Start> {
+    let start = IndexRun::start(root, args)?;
+    if let Start::Run(run) = &start {
+        on_index(run, command);
+    }
+    Ok(start)
+}
+
+/// Gives `command`, a git that writes the index, the copy that `run` has for
+/// it, and has it keep the server's lock on the index open.
+#[cfg(unix)]
+pub(crate) fn on_index(run: &IndexRun, command: &mut Command) {
+    let Some((copy, owner)) = run.copy() else {
+        return;
+    };
+    // The maintenance that git starts by itself after a commit or a merge
+    // would run on, with a copy that is gone as its index.
+    command
+        .env("GIT_INDEX_FILE", copy)
+        .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"]);
+    // Close-on-exec in this process, so that no other child gets it.
+    let owner = std::os::fd::AsRawFd::as_raw_fd(&owner);
+    // SAFETY: one async-signal-safe `fcntl` in the child, before it runs git,
+    // on a descriptor that `run` keeps open here until then.
+    unsafe {
+        command.pre_exec(move || {
+            let owner = std::os::fd::BorrowedFd::borrow_raw(owner);
+            rustix::io::fcntl_setfd(owner, rustix::io::FdFlags::empty())?;
+            Ok(())
+        });
+    }
 }
 
 pub(crate) fn instafy_git_dir(workspace_root: &Path) -> PathBuf {
@@ -929,6 +982,22 @@ fn workspace_dir_empty(workspace_root: &Path) -> Result<bool> {
 }
 
 fn run_git(workspace_root: &Path, args: &[&str], bearer_token: Option<&str>) -> Result<Output> {
+    let (output, again) = run_git_once(workspace_root, args, bearer_token)?;
+    if !again {
+        return Ok(output);
+    }
+    // What killed git, as a file cut short while git read it, is often over by
+    // now.
+    Ok(run_git_once(workspace_root, args, bearer_token)?.0)
+}
+
+/// Runs git once in the checkout. With its output, whether to ask it once more:
+/// it was killed before it changed the checkout's index (`checkout_index.rs`).
+fn run_git_once(
+    workspace_root: &Path,
+    args: &[&str],
+    bearer_token: Option<&str>,
+) -> Result<(Output, bool)> {
     validate_instafy_git_layout(workspace_root)?;
     refresh_instafy_git_worktree_config(workspace_root)?;
     let workspace = WorkspaceDir::open(workspace_root)
@@ -953,10 +1022,24 @@ fn run_git(workspace_root: &Path, args: &[&str], bearer_token: Option<&str>) -> 
                 format!("Authorization: Bearer {token}"),
             );
     }
-    command
+    #[cfg(unix)]
+    let index = match start_on_index(workspace_root, args, &mut command)
+        .with_context(|| format!("failed to prepare the index for git command {:?}", args))?
+    {
+        Start::Run(index) => index,
+        Start::Busy(output) => return Ok((output, false)),
+    };
+    let output = command
         .args(args)
         .output()
-        .with_context(|| format!("failed to run git command {:?}", args))
+        .with_context(|| format!("failed to run git command {:?}", args))?;
+    #[cfg(unix)]
+    let again = index
+        .settle(output.status)
+        .with_context(|| format!("failed to put in place the index of git command {:?}", args))?;
+    #[cfg(not(unix))]
+    let again = false;
+    Ok((output, again))
 }
 
 fn run_git_ok(workspace_root: &Path, args: &[&str], bearer_token: Option<&str>) -> Result<Output> {
@@ -1300,6 +1383,29 @@ pub(crate) fn add_each(
     let removed: Vec<String> = indexed(git, Some(index), &missing)?.into_iter().collect();
     run(*git, &remove, &removed)?;
     Ok(left)
+}
+
+/// The files `paths` of `tree` as a checkout writes them, in a folder of their
+/// own: with the ends of lines and the encoding that the attributes of `tree`
+/// name, as that folder has no others.
+#[cfg(unix)]
+pub(crate) fn written_files(
+    git: &crate::workspace_git::WorkspaceGit<'_>,
+    tree: &str,
+    paths: &[String],
+) -> anyhow::Result<tempfile::TempDir> {
+    let scratch = crate::workspace_git::temp_index_dir(git)?;
+    let files = crate::workspace_git::temp_copies_dir(git)?;
+    let (index, list) = (
+        scratch.path().join("index"),
+        crate::workspace_git::nul_list(paths),
+    );
+    let opts = by_name(Some(&index), Some(&list));
+    git.ok_opts(&["read-tree", tree], &opts)?;
+    // Of two names that the disk takes for one, the last one stays there too.
+    let write = ["checkout-index", "--force", "-q", "-z", "--stdin"];
+    git.with_work_tree(files.path()).ok_opts(&write, &opts)?;
+    Ok(files)
 }
 
 /// What [`add_each`] could not take as the folder holds it.
@@ -1828,23 +1934,22 @@ fn ref_exists(workspace_root: &Path, name: &str) -> Result<bool, OriginError> {
 fn make_branch(config: &ServerConfig, bearer_token: Option<&str>) -> Result<(), OriginError> {
     let root = config.workspace_root.as_path();
     let branch = config.git_branch.as_str();
-    let remote_branch = format!("{}/{branch}", config.git_remote_name);
-    // The protected config drops branch settings before the next Git command.
-    // Avoid writing an upstream only to remove it again.
-    let mut make = vec!["checkout", "--no-track", "-b", branch];
-    if ref_exists(root, &format!("refs/remotes/{remote_branch}"))? {
-        make.push(&remote_branch);
-    }
-    run_git_ok(root, &make, bearer_token)
-        .or_else(|error| {
-            // Another server on this folder may have made it by now, or may be
-            // making it. It keeps its commits, which `-B` would drop. `switch`
-            // takes only a branch: `checkout` takes a tag of that name too,
-            // which leaves the folder on no branch.
-            run_git_ok(root, &["switch", branch], bearer_token).map_err(|_| error)
-        })
-        .map_err(|error| OriginError::internal(error.to_string()))?;
-    Ok(())
+    let remote_branch = format!("refs/remotes/{}/{branch}", config.git_remote_name);
+    let git = WorkspaceGit::new(root, None);
+    let made = if ref_exists(root, &remote_branch)? {
+        match git.commit_id(&remote_branch) {
+            Ok(Some(tip)) => git.first_checkout(branch, &tip),
+            Ok(None) => Err(anyhow::anyhow!("{remote_branch} names no commit")),
+            Err(error) => Err(error),
+        }
+    } else {
+        let make = ["checkout", "--no-track", "-b", branch];
+        run_git_ok(root, &make, bearer_token).map(drop)
+    };
+    // Another server on this folder may have made it by now, or may be making
+    // it. It keeps its commits, which `-B` would drop.
+    made.or_else(|error| git.go_to(branch).map_err(|_| error))
+        .map_err(|error| OriginError::internal(error.to_string()))
 }
 
 fn ensure_git_checkout_with_fetch(
@@ -1893,54 +1998,36 @@ fn ensure_git_checkout_with_fetch(
 
         fetch_existing().map_err(|error| OriginError::internal(error.to_string()))?;
 
+        // The first look ends what a server that died has left, as a branch unmade.
+        // While there still is a move at the last one, a git is at work, and would
+        // write over what is saved from now on, or files cannot be put back.
+        let git = WorkspaceGit::new(workspace_root, None);
+        again(|| git.ensure_not_moving())
+            .map_err(|error| OriginError::internal(error.to_string()))?;
         // Ensure the branch is checked out (or created from the remote tracking ref).
         if ref_exists(workspace_root, &format!("refs/heads/{}", config.git_branch))? {
-            run_git_ok(
-                workspace_root,
-                &["checkout", &config.git_branch],
-                bearer_token,
-            )
+            // `checkout` takes the lock on the index where nothing is to do,
+            // too, and each listing would refuse the agent's git for so long.
+            // But it ends a merge or a cherry-pick that somebody has left.
+            let left =
+                WorkspaceDir::open(workspace_root).is_ok_and(|ws| operation_in_progress(&ws));
+            match git.on_branch(&config.git_branch) {
+                Ok(true) if !left => Ok(()),
+                there => there.and_then(|_| git.go_to(&config.git_branch)),
+            }
             .map_err(|error| OriginError::internal(error.to_string()))?;
 
-            let remote_branch = format!("{}/{}", config.git_remote_name, config.git_branch);
-            let remote_branch_ref = format!("refs/remotes/{}", remote_branch);
-            let (head, remote_tip) = checkout_tips(workspace_root, &remote_branch_ref)?;
-
-            if remote_tip.is_some()
-                // Equal tips need no merge checks or merge, which would rewrite ORIG_HEAD.
-                && remote_tip != head
-                && !has_tracked_worktree_changes(workspace_root, bearer_token)
-                    .map_err(|error| OriginError::internal(error.to_string()))?
-                && crate::publish::move_would_lose_files(
-                    &crate::workspace_git::WorkspaceGit::new(workspace_root, None),
-                    "HEAD",
-                    &remote_branch_ref,
-                )
-                .map_err(|error| OriginError::internal(error.to_string()))?
-                .is_none()
-            {
-                // Keep read/list calls in sync with remote updates (for example, external pushes).
-                // We only fast-forward when tracked workspace files are clean, and when that
-                // deletes no ignored file that took another path's place.
-                // Skip the unused diffstat, which can reread every changed blob.
-                let ff_merge = run_git(
-                    workspace_root,
-                    &["merge", "--ff-only", "--no-stat", &remote_branch],
-                    bearer_token,
-                )
-                .map_err(|error| OriginError::internal(error.to_string()))?;
-                if !ff_merge.status.success() {
-                    let stderr = String::from_utf8_lossy(&ff_merge.stderr).to_ascii_lowercase();
-                    // Ignore non-FF/diverged states here; write/sync paths handle conflicts explicitly.
-                    let ignorable = stderr.contains("not possible to fast-forward")
-                        || stderr.contains("refusing to merge unrelated histories")
-                        || stderr.contains("would be overwritten by merge");
-                    if !ignorable {
-                        return Err(OriginError::internal(format!(
-                            "git fast-forward merge failed: {}",
-                            String::from_utf8_lossy(&ff_merge.stderr).trim()
-                        )));
-                    }
+            let remote_branch_ref = format!(
+                "refs/remotes/{}/{}",
+                config.git_remote_name, config.git_branch
+            );
+            // The branch is there, so a missing head is a question that Git did
+            // not answer, and nothing moves. Equal tips need no checks and no
+            // move, which would rewrite ORIG_HEAD.
+            if let (Some(head), Some(tip)) = checkout_tips(workspace_root, &remote_branch_ref)? {
+                if head != tip {
+                    fast_forward(workspace_root, &head, &tip)
+                        .map_err(|error| OriginError::internal(error.to_string()))?;
                 }
             }
         } else {
@@ -2142,6 +2229,48 @@ fn checkout_author_matches(config: &ServerConfig) -> bool {
     entries.clone().eq([&name, &email]) || entries.eq([&email, &name])
 }
 
+/// Whether somebody has begun a rebase, a merge, a cherry-pick or a revert in the checkout.
+pub(crate) fn operation_in_progress(workspace: &WorkspaceDir) -> bool {
+    [
+        ".instafy/.git/rebase-apply",
+        ".instafy/.git/rebase-merge",
+        ".instafy/.git/MERGE_HEAD",
+        ".instafy/.git/CHERRY_PICK_HEAD",
+        ".instafy/.git/REVERT_HEAD",
+    ]
+    .iter()
+    .any(|path| workspace.entry_kind(path).is_ok())
+}
+
+/// Keeps read/list calls in sync with remote updates (for example, external pushes): moves the
+/// branch, at `head`, forward to the remote's `tip`. Only when it has no commits of its own, when
+/// tracked workspace files are clean, and when that deletes no ignored file that took another
+/// path's place. Write/sync paths handle all the rest explicitly.
+fn fast_forward(workspace_root: &Path, head: &str, tip: &str) -> Result<()> {
+    let git = WorkspaceGit::new(workspace_root, None);
+    if !git.is_ancestor(head, tip)?
+        || has_tracked_worktree_changes(workspace_root, None)?
+        || crate::publish::move_would_lose_files(&git, head, tip)?.is_some()
+    {
+        return Ok(());
+    }
+    let Err(error) = git.move_branch(Some(head), tip, false) else {
+        return Ok(());
+    };
+    // An edit that came meanwhile, or a commit.
+    let why = format!("{error:#}");
+    let refusals = [
+        "would be overwritten by merge",
+        "not uptodate. cannot merge",
+        OVERTAKEN,
+    ];
+    let lower = why.to_ascii_lowercase();
+    if refusals.iter().any(|words| lower.contains(words)) {
+        return Ok(());
+    }
+    anyhow::bail!("git fast-forward failed: {why}")
+}
+
 fn ensure_instafy_info_exclude(workspace_root: &Path) -> Result<()> {
     let workspace = WorkspaceDir::open(workspace_root)
         .with_context(|| format!("failed to open workspace {:?}", workspace_root))?;
@@ -2290,6 +2419,12 @@ pub fn commit_apply_locally(
     // from only its own paths; afterward the original index is restored and
     // just those touched entries are advanced to the new HEAD. This preserves
     // unrelated staged content byte-for-byte, including partial staging.
+    // What the git of a server that died did goes in place before that, and
+    // there is no commit while a move of the checkout is not done: the snapshot,
+    // put back afterward, would undo either.
+    WorkspaceGit::new(workspace_root, None)
+        .ensure_not_moving()
+        .map_err(|error| OriginError::internal(error.to_string()))?;
     let base_head = optional_head_rev(workspace_root)?;
     let mut index_snapshot = GitIndexSnapshot::capture(workspace_root)?;
     let operation = (|| -> Result<Option<String>, OriginError> {
@@ -4261,6 +4396,47 @@ mod tests {
         Ok(())
     }
 
+    /// A git that is killed while it writes the index leaves no lock behind,
+    /// and the command runs once more, and no more than that. A lock that
+    /// another process holds stays, and git is not started.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_whose_git_was_killed_runs_once_more() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let workspace_dir = committed_workspace(sandbox.path())?;
+        let asked = sandbox.path().join("asked");
+        for kills in [1, 9] {
+            let _killed = crate::test_support::GitWrapper::install(
+                sandbox.path(),
+                &format!(
+                    "case \" $* \" in *\" checkout main \"*)
+                       echo \"$GIT_INDEX_FILE\" >> '{0}'
+                       [ $(wc -l < '{0}') -gt {kills} ] ||
+                         {{ : > \"$GIT_INDEX_FILE.lock\"; kill -s KILL $$; }};; esac",
+                    asked.display(),
+                ),
+            );
+            let answer = run_git_ok(&workspace_dir, &["checkout", "main"], None);
+            assert_eq!(answer.is_ok(), kills == 1);
+            let given = fs::read_to_string(&asked)?;
+            assert_eq!(given.lines().count(), 2, "{given}");
+            assert!(given
+                .lines()
+                .all(|index| index.ends_with("/index.lock/index")));
+            let left = crate::test_support::index_leftovers(&workspace_dir);
+            assert!(left.is_empty(), "{left:?}");
+            fs::remove_file(&asked)?;
+
+            let lock = workspace_dir.join(".instafy/.git/index.lock");
+            fs::write(&lock, "another git's")?;
+            assert!(run_git_ok(&workspace_dir, &["checkout", "main"], None).is_err());
+            assert!(!asked.exists(), "git ran on an index in use");
+            assert_eq!(fs::read(&lock)?, b"another git's");
+            fs::remove_file(&lock)?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn list_dirty_files_repairs_stale_worktree_and_ignores_instafy_git_metadata(
     ) -> anyhow::Result<()> {
@@ -5742,32 +5918,40 @@ mod tests {
     #[test]
     fn fresh_checkout_does_not_write_discarded_upstream_config() -> anyhow::Result<()> {
         let sandbox = tempdir()?;
-        // Inspect the checkout itself. The next Git command would already
+        // Inspect each command itself. The next Git command would already
         // have removed any branch configuration from the protected config.
         // Only note a change: a checkout that fails is tried once more.
         let _wrapper = crate::test_support::GitWrapper::install(
             sandbox.path(),
             r#"case " $* " in
-                *' checkout '*)
-                    before=$(cat .instafy/.git/config) || exit 1
+                *' init '* | *' remote '* | *' config '*) ;;
+                *)
+                    before=$(cat .instafy/.git/config 2>/dev/null)
                     git "$@" || exit $?
-                    after=$(cat .instafy/.git/config) || exit 1
+                    after=$(cat .instafy/.git/config 2>/dev/null)
                     test "$before" = "$after" || touch .instafy/.git/config.rewritten
                     exit 0 ;;
             esac"#,
         );
         let (workspace, config) = checked_out_workspace(sandbox.path())?;
+        // Then as one that somebody left without the branch, on another.
+        for elsewhere in [false, true] {
+            if elsewhere {
+                run_git_ok(&workspace, &["branch", "-m", "main", "other"], None)?;
+                ensure_git_checkout(&config, None)?;
+            }
+            assert_eq!(fs::read_to_string(workspace.join("README.md"))?, "hello\n");
+            assert_eq!(
+                super::git_stdout(&workspace, &["symbolic-ref", "HEAD"], None)?,
+                "refs/heads/main"
+            );
+            assert_eq!(
+                optional_head_rev(&workspace)?.unwrap(),
+                super::git_stdout(&workspace, &["rev-parse", "refs/remotes/origin/main"], None)?
+            );
+            assert!(super::checkout_author_matches(&config));
+        }
         assert!(!workspace.join(".instafy/.git/config.rewritten").exists());
-        assert_eq!(fs::read_to_string(workspace.join("README.md"))?, "hello\n");
-        assert_eq!(
-            super::git_stdout(&workspace, &["symbolic-ref", "HEAD"], None)?,
-            "refs/heads/main"
-        );
-        assert_eq!(
-            optional_head_rev(&workspace)?.unwrap(),
-            super::git_stdout(&workspace, &["rev-parse", "refs/remotes/origin/main"], None)?
-        );
-        assert!(super::checkout_author_matches(&config));
         Ok(())
     }
 
@@ -5838,45 +6022,107 @@ mod tests {
         Ok(())
     }
 
+    /// A refresh that brings nothing leaves the index to the agent's git, which
+    /// may be at work. What somebody began and left on the branch still ends.
+    #[test]
+    fn a_refresh_that_brings_nothing_takes_no_lock() -> anyhow::Result<()> {
+        let sandbox = tempdir()?;
+        let (workspace, config) = checked_out_workspace(sandbox.path())?;
+        let lock = workspace.join(".instafy/.git/index.lock");
+        fs::write(&lock, "another git's")?;
+        ensure_git_checkout(&config, None)?;
+        fs::remove_file(&lock)?;
+        let begun = workspace.join(".instafy/.git/MERGE_HEAD");
+        fs::write(&begun, optional_head_rev(&workspace)?.unwrap())?;
+        ensure_git_checkout(&config, None)?;
+        assert!(!begun.exists());
+        Ok(())
+    }
+
+    /// What somebody does to the folder while the checkout is about to follow
+    /// the remote is kept, and the checkout stays where it is; so it does when
+    /// something is staged, or when somebody has a lock on the branch. Anything
+    /// else that keeps it from following is an error.
     #[cfg(unix)]
     #[test]
-    fn checkout_fast_forward_omits_diffstat_but_propagates_merge_errors() -> anyhow::Result<()> {
+    fn checkout_fast_forward_keeps_new_edits_but_propagates_errors() -> anyhow::Result<()> {
         let sandbox = tempdir()?;
         let root = sandbox.path();
         let (workspace, config) = checked_out_workspace(root)?;
         let seed = root.join("seed");
         fs::write(seed.join("README.md"), "changed\n")?;
+        fs::write(seed.join("NEW.md"), "new\n")?;
+        run_git(&seed, &["add", "NEW.md"])?;
         run_git(&seed, &["commit", "-am", "move remote"])?;
         run_git(&seed, &["push", "origin", "main"])?;
+        let before = optional_head_rev(&workspace)?;
 
-        {
+        let branch_lock = ": > .instafy/.git/refs/heads/main.lock";
+        let stage = ": > own.md; git --git-dir .instafy/.git --work-tree . add own.md";
+        for (command, meanwhile, refusal, left) in [
+            (
+                "read-tree -m",
+                "echo 'test refusal' >&2; exit 128",
+                Some("test refusal"),
+                ["hello\n", ""],
+            ),
+            (
+                "read-tree -m",
+                "echo typed > README.md",
+                None,
+                ["typed\n", ""],
+            ),
+            (
+                "read-tree -m",
+                "rm README.md; echo typed > NEW.md",
+                None,
+                ["", "typed\n"],
+            ),
+            ("read-tree -m", branch_lock, None, ["hello\n", ""]),
+            ("fetch", branch_lock, None, ["hello\n", ""]),
+            ("fetch", stage, None, ["hello\n", ""]),
+        ] {
             let _wrapper = crate::test_support::GitWrapper::install(
                 root,
-                r#"case " $* " in
-                    *' merge --ff-only '*) echo 'test refusal' >&2; exit 128 ;;
-                esac"#,
+                &format!(r#"case " $* " in *' {command} '*) {meanwhile} ;; esac"#),
             );
-            let error = ensure_git_checkout(&config, None).unwrap_err();
-            assert!(error.to_string().contains("test refusal"));
-            assert_eq!(fs::read_to_string(workspace.join("README.md"))?, "hello\n");
+            let made = || {
+                fs::metadata(workspace.join("README.md"))
+                    .unwrap()
+                    .created()
+                    .ok()
+            };
+            let made_before = made();
+            let answer = ensure_git_checkout(&config, None).map_err(|error| error.to_string());
+            assert!(command != "fetch" || made() == made_before, "{meanwhile}");
+            match refusal {
+                Some(text) => assert!(answer.unwrap_err().contains(text), "{meanwhile}"),
+                None => answer.unwrap(),
+            }
+            assert_eq!(optional_head_rev(&workspace)?, before, "{meanwhile}");
+            let read = |name| fs::read_to_string(workspace.join(name)).unwrap_or_default();
+            assert_eq!(["README.md", "NEW.md"].map(read), left, "{meanwhile}");
+            let _ = fs::remove_file(workspace.join(".instafy/.git/refs/heads/main.lock"));
+            let _ = fs::remove_file(workspace.join("NEW.md"));
+            run_git(&workspace, &["--git-dir", ".instafy/.git", "reset", "-q"])?;
+            fs::write(workspace.join("README.md"), "hello\n")?;
         }
 
-        let log = root.join("merge.log");
+        // What somebody stages just before the files change stays staged, and a
+        // lock that a killed git left on `ORIG_HEAD` is in no way.
+        fs::write(workspace.join(".instafy/.git/ORIG_HEAD.lock"), "")?;
         let _wrapper = crate::test_support::GitWrapper::install(
             root,
-            &format!(
-                r#"case " $* " in
-                    *' merge --ff-only '*) exec git "$@" > '{}' ;;
-                esac"#,
-                log.display()
-            ),
+            &format!(r#"case " $* " in *' diff-tree '*) {stage} ;; esac"#),
         );
         ensure_git_checkout(&config, None)?;
         assert_eq!(
             fs::read_to_string(workspace.join("README.md"))?,
             "changed\n"
         );
-        assert!(!fs::read_to_string(log)?.contains("README.md"));
+        assert_eq!(fs::read_to_string(workspace.join("NEW.md"))?, "new\n");
+        let status = ["status", "-s", "--", ":!.instafy"];
+        assert_eq!(super::git_stdout(&workspace, &status, None)?, "A  own.md");
         Ok(())
     }
 
@@ -6087,7 +6333,7 @@ mod tests {
         let remote_head = git_stdout(&updater_dir, &["rev-parse", "HEAD"])?;
         assert_eq!(workspace_head, remote_head);
 
-        // A no-op merge would overwrite the recovery point from the fast-forward.
+        // A move with nothing to do would overwrite the recovery point of the last one.
         let previous = super::git_stdout(&workspace_dir, &["rev-parse", "ORIG_HEAD"], None)?;
         assert_ne!(previous, workspace_head);
         ensure_git_checkout(&config, None)?;
@@ -6514,31 +6760,81 @@ mod tests {
     }
 
     /// Two servers can start on one folder. The branch that the other one made,
-    /// and committed to, stays as it is.
+    /// and committed to, stays as it is, also when that one gets there first.
     #[cfg(unix)]
     #[test]
     fn a_branch_that_another_server_makes_meanwhile_keeps_its_commits() -> anyhow::Result<()> {
-        let sandbox = tempdir()?;
-        let root = sandbox.path();
-        let (workspace, config, commit) = workspace_with_an_unpushed_commit(root, true)?;
-        run_git_ok(&workspace, &["checkout", "--detach", "origin/main"], None)?;
-        run_git_ok(&workspace, &["branch", "-D", "main"], None)?;
-        let wrapper = crate::test_support::GitWrapper::install(
-            root,
-            &format!(
-                r#"case " $* " in
-                    *' checkout --no-track '*) git --git-dir .instafy/.git branch main {commit} ;;
-                esac"#
-            ),
-        );
-        let answer = ensure_git_checkout(&config, None);
-        drop(wrapper);
-        assert_eq!(optional_head_rev(&workspace)?, Some(commit), "{answer:?}");
-        answer?;
-        assert_eq!(
-            fs::read_to_string(workspace.join("README.md"))?,
-            "only here\n"
-        );
+        for goes_there in [
+            "",
+            "git --git-dir .instafy/.git --work-tree . checkout -q main",
+        ] {
+            let sandbox = tempdir()?;
+            let root = sandbox.path();
+            let (workspace, config, commit) = workspace_with_an_unpushed_commit(root, true)?;
+            run_git_ok(&workspace, &["checkout", "--detach", "origin/main"], None)?;
+            run_git_ok(&workspace, &["branch", "-D", "main"], None)?;
+            let wrapper = crate::test_support::GitWrapper::install(
+                root,
+                &format!(
+                    r#"case " $* " in *' branch --no-track '*)
+                        git --git-dir .instafy/.git branch main {commit}; {goes_there} ;;
+                    esac"#
+                ),
+            );
+            let answer = ensure_git_checkout(&config, None);
+            drop(wrapper);
+            assert_eq!(optional_head_rev(&workspace)?, Some(commit), "{answer:?}");
+            answer?;
+            assert_eq!(
+                fs::read_to_string(workspace.join("README.md"))?,
+                "only here\n"
+            );
+            let on = super::git_stdout(&workspace, &["symbolic-ref", "HEAD"], None)?;
+            assert_eq!(on, "refs/heads/main");
+        }
+        Ok(())
+    }
+
+    /// So it does when the folder is on that branch already, as after a `git
+    /// init`: the files and the index then follow the branch as it is.
+    #[cfg(unix)]
+    #[test]
+    fn a_branch_made_under_a_first_checkout_keeps_its_commits() -> anyhow::Result<()> {
+        for command in ["read-tree -m", "update-ref -m"] {
+            for theirs in ["a commit of their own", "the remote's"] {
+                let case = format!("{theirs}, before {command}");
+                let sandbox = tempdir()?;
+                let root = sandbox.path();
+                let (workspace, config, commit) = workspace_with_an_unpushed_commit(root, false)?;
+                run_git_ok(&workspace, &["update-ref", "-d", "HEAD"], None)?;
+                fs::remove_file(workspace.join(".instafy/.git/index"))?;
+                let (made, readme) = match theirs {
+                    "the remote's" => ("refs/remotes/origin/main", "hello\n"),
+                    _ => (commit.as_str(), "only here\n"),
+                };
+                let wrapper = crate::test_support::GitWrapper::install(
+                    root,
+                    &format!(
+                        r#"case " $* " in
+                            *' {command} '*) git --git-dir .instafy/.git branch main {made} 2>/dev/null ;;
+                        esac"#
+                    ),
+                );
+                let answer = ensure_git_checkout(&config, None);
+                drop(wrapper);
+                answer.map_err(|error| anyhow::anyhow!("{case}: {error}"))?;
+                let head = super::git_stdout(&workspace, &["rev-parse", made], None)?;
+                assert_eq!(optional_head_rev(&workspace)?, Some(head), "{case}");
+                assert_eq!(
+                    fs::read_to_string(workspace.join("README.md"))?,
+                    readme,
+                    "{case}"
+                );
+                let status = ["status", "-s", "--", ":!.instafy"];
+                let status = super::git_stdout(&workspace, &status, None)?;
+                assert_eq!(status, "", "{case}");
+            }
+        }
         Ok(())
     }
 

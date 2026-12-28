@@ -27,10 +27,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 
+#[cfg(unix)]
+use crate::checkout_index::{IndexRun, Start};
 use crate::git::{
     instafy_git_dir, is_network_git_command, pin_command_cwd, refresh_instafy_git_worktree_config,
     server_git_command, validate_instafy_git_layout,
 };
+#[cfg(unix)]
+use crate::git::{on_index, start_on_index};
 use crate::workspace_fs::{WorkspaceDir, WorkspaceEntryKind};
 
 /// Environment a caller may not inherit into a workspace git process: each
@@ -73,12 +77,34 @@ pub(crate) struct RunOpts<'b> {
     pub stdin: Option<&'b [u8]>,
     /// Treat every pathspec as a literal path.
     pub literal_pathspecs: bool,
-    /// Run once: no wait-and-retry when a lock is held. For best-effort
-    /// housekeeping that must never hold up its caller.
+    /// Run once: no wait-and-retry when a lock is held, or when git was killed.
+    /// For best-effort housekeeping that must never hold up its caller.
     pub single_attempt: bool,
     /// Stop the command at this time, local ones too, as a network
     /// deadline stops a fetch ([`WorkspaceGit::with_network_deadline`]).
     pub deadline: Option<Instant>,
+    /// Run on the checkout's index under this lock, which the caller holds.
+    #[cfg(unix)]
+    pub index: Option<&'b IndexRun>,
+}
+
+/// Why [`WorkspaceGit::move_branch`] moved nothing though git could have: the
+/// branch is no longer where it was, or somebody has a lock on it.
+pub(crate) const OVERTAKEN: &str = "another program is at work on the checkout's branch";
+
+/// What the full name of each branch begins with.
+const HEADS: &str = "refs/heads/";
+
+/// Asks up to five times, for about 0.75 seconds in all, while the answer is an
+/// error, as [`WorkspaceGit::run_opts`] does when the index is in use.
+pub(crate) fn again<T>(ask: impl Fn() -> Result<T>) -> Result<T> {
+    for attempt in 0..4 {
+        if let Ok(answer) = ask() {
+            return Ok(answer);
+        }
+        std::thread::sleep(Duration::from_millis(50u64 << attempt));
+    }
+    ask()
 }
 
 /// An identity for a commit's author or committer.
@@ -236,7 +262,12 @@ impl<'a> WorkspaceGit<'a> {
         let network = is_network_git_command(args);
         let mut attempts = 0usize;
         loop {
-            let output = self.spawn(args, opts, network)?;
+            let (mut output, again) = self.spawn(args, opts, network)?;
+            if again && !opts.single_attempt {
+                // What killed git, as a file cut short while git read it, is
+                // often over by now.
+                output = self.spawn(args, opts, network)?.0;
+            }
             if output.status.success() || network || opts.single_attempt || attempts >= 4 {
                 return Ok(output);
             }
@@ -255,7 +286,9 @@ impl<'a> WorkspaceGit<'a> {
         }
     }
 
-    fn spawn(&self, args: &[&str], opts: &RunOpts<'_>, network: bool) -> Result<Output> {
+    /// Runs git once. With its output, whether to ask it once more: it was
+    /// killed before it changed the checkout's index (`checkout_index.rs`).
+    fn spawn(&self, args: &[&str], opts: &RunOpts<'_>, network: bool) -> Result<(Output, bool)> {
         let deadline = match (self.network_deadline.filter(|_| network), opts.deadline) {
             (Some(network), Some(own)) => Some(network.min(own)),
             (network, own) => network.or(own),
@@ -380,6 +413,22 @@ impl<'a> WorkspaceGit<'a> {
         for (key, value) in &opts.env {
             command.env(key, value);
         }
+        #[cfg(unix)]
+        if let Some(index) = opts.index {
+            on_index(index, &mut command);
+        }
+        #[cfg(unix)]
+        let index = match self.layout {
+            Layout::Checkout { root } if opts.index_file.is_none() && opts.index.is_none() => {
+                match start_on_index(root, args, &mut command).with_context(|| {
+                    format!("failed to prepare the index for git {}", describe(args))
+                })? {
+                    Start::Run(index) => index,
+                    Start::Busy(output) => return Ok((output, false)),
+                }
+            }
+            _ => IndexRun::default(),
+        };
         command.args(args);
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         command.stdin(if opts.stdin.is_some() {
@@ -436,7 +485,13 @@ impl<'a> WorkspaceGit<'a> {
         if let Some(writer) = writer {
             let _ = writer.join();
         }
-        Ok(output)
+        #[cfg(unix)]
+        let again = index.settle(output.status).with_context(|| {
+            format!("failed to put in place the index of git {}", describe(args))
+        })?;
+        #[cfg(not(unix))]
+        let again = false;
+        Ok((output, again))
     }
 
     /// Run git, require success, and return stdout.
@@ -481,7 +536,8 @@ impl<'a> WorkspaceGit<'a> {
         }
     }
 
-    /// Resolve `rev` to a full commit id, or `None` when it does not exist.
+    /// Resolve `rev` to a full commit id, or `None` when it does not exist. That
+    /// git was killed is no answer.
     pub(crate) fn commit_id(&self, rev: &str) -> Result<Option<String>> {
         let spec = format!("{rev}^{{commit}}");
         let output = self.run(&[
@@ -496,6 +552,8 @@ impl<'a> WorkspaceGit<'a> {
             if !id.is_empty() {
                 return Ok(Some(id));
             }
+        } else if output.status.code().is_none() {
+            bail!("{}", failure(&["rev-parse", &spec], &output));
         }
         Ok(None)
     }
@@ -541,6 +599,9 @@ impl<'a> WorkspaceGit<'a> {
         old: Option<&str>,
         reason: &str,
     ) -> Result<()> {
+        if reference == "HEAD" {
+            self.ensure_not_moving()?;
+        }
         let zero = zero_oid(new);
         let old = old.unwrap_or(zero.as_str());
         self.ok(&["update-ref", "-m", reason, reference, new, old])
@@ -548,6 +609,231 @@ impl<'a> WorkspaceGit<'a> {
 
     pub(crate) fn delete_ref(&self, reference: &str, old: &str) -> Result<()> {
         self.ok(&["update-ref", "-d", reference, old])
+    }
+
+    /// An error when a move of the checkout ([`Self::move_branch`]) has begun and
+    /// is not done, by this server or another. What the caller read of the files
+    /// is not somebody's edits then: the move may still be taken back.
+    pub(crate) fn ensure_not_moving(&self) -> Result<()> {
+        #[cfg(unix)]
+        if !crate::checkout_index::recover_checkout(self.root()) {
+            bail!("the checkout was on its way to another commit; ask again");
+        }
+        Ok(())
+    }
+
+    /// Moves the checkout, its files, its index and its branch, from the commit
+    /// `from` (`None`: it has none yet) to the commit `to`: all of it or, with
+    /// an error, nothing. An edit that is in the way is never written over, but
+    /// an ignored file is, as by git's own commands.
+    ///
+    /// With `keep` this is what `reset --keep` does: what was staged is an edit
+    /// like any other after it, a cherry-pick has ended, and a merge that somebody
+    /// has begun is in the way. That command itself moves the branch before the
+    /// server can put its index in place (see `checkout_index.rs`). When the
+    /// server died there and somebody removed its lock, the agent's next commit
+    /// would take back everything that came with the move.
+    pub(crate) fn move_branch(&self, from: Option<&str>, to: &str, keep: bool) -> Result<()> {
+        if let Some(from) = from.filter(|_| !self.git_dir().join("index").exists()) {
+            // Somebody deleted the index. Without one git takes each file in
+            // the folder for an untracked one that is in the way.
+            self.ok(&["read-tree", from])?;
+        }
+        let base = match from {
+            Some(from) => from.to_string(),
+            None => self.empty_tree()?,
+        };
+        let args = ["read-tree", "-m", "-u", base.as_str(), to];
+        self.move_checkout(&args, from, to, keep, None)
+    }
+
+    /// Goes to `branch`, which is there, from another one or from none: git's
+    /// own `checkout`, which also ends a merge or a cherry-pick that somebody has
+    /// left. It is all or nothing too when it is killed.
+    pub(crate) fn go_to(&self, branch: &str) -> Result<()> {
+        // `checkout` takes a tag of that name too, which leaves the folder on no
+        // branch.
+        let there = self.commit_id(&format!("{HEADS}{branch}"))?;
+        let to = there.with_context(|| format!("there is no branch {branch}"))?;
+        let args = ["checkout", branch];
+        self.move_checkout(&args, None, &to, false, Some(branch))
+    }
+
+    fn move_checkout(
+        &self,
+        args: &[&str],
+        from: Option<&str>,
+        to: &str,
+        keep: bool,
+        onto: Option<&str>,
+    ) -> Result<()> {
+        // A git that was killed while it moved the branch has left a lock on it.
+        // The files stay where the branch has to stay. Each commit of the agent's
+        // has that lock too, for an instant.
+        let locked = |name: &str| self.git_dir().join(format!("{name}.lock")).exists();
+        let free = || match locked("HEAD") || onto.is_none() && locked(&self.head_branch()?) {
+            true => bail!(OVERTAKEN),
+            false => Ok(()),
+        };
+        again(free)?;
+        let mut failed = self.move_once(args, from, to, keep, onto)?;
+        if matches!(&failed, Some(output) if output.status.code().is_none()) {
+            // Killed, as where [`Self::run_opts`] asks once more.
+            failed = self.move_once(args, from, to, keep, onto)?;
+        }
+        match failed {
+            Some(output) => bail!("{}", failure(args, &output)),
+            None => Ok(()),
+        }
+    }
+
+    /// One try of [`Self::move_checkout`], with what git said when it failed. The
+    /// git in `args` changes the files and the index, and goes to the branch
+    /// `onto` itself.
+    fn move_once(
+        &self,
+        args: &[&str],
+        from: Option<&str>,
+        to: &str,
+        keep: bool,
+        onto: Option<&str>,
+    ) -> Result<Option<Output>> {
+        if from.is_some() {
+            // A file with other times and the same bytes is no edit. When this
+            // fails, the next command says what is wrong. Not before the first
+            // checkout: git 2.34 would write an index with nothing in it, and
+            // then takes every file of the branch for deleted.
+            let _ = self.run(&["update-index", "-q", "--refresh"]);
+        }
+        #[cfg(unix)]
+        let index = self.lock_index()?;
+        // The agent may have committed since the caller looked, or begun a merge.
+        // From here on its git is refused.
+        let head = self.commit_id("HEAD")?;
+        let merging = || std::fs::symlink_metadata(self.git_dir().join("MERGE_HEAD")).is_ok();
+        let stays = if onto.is_none() && head.as_deref() != from {
+            Some(OVERTAKEN)
+        } else {
+            (keep && merging()).then_some("a merge is in progress in the checkout")
+        };
+        if let Some(stays) = stays {
+            #[cfg(unix)]
+            index.end(Default::default())?;
+            bail!(stays);
+        }
+        #[cfg(unix)]
+        let locked = index.moves(head.as_deref(), to, onto)?;
+        let opts = RunOpts {
+            #[cfg(unix)]
+            index: Some(&index),
+            ..RunOpts::default()
+        };
+        let output = self.run_opts(args, &opts)?;
+        let done = output.status.success();
+        if done && keep {
+            // If this fails, what was staged stays staged.
+            let _ = self.run_opts(&["read-tree", "--reset", to], &opts);
+        }
+        let follows = || Ok::<_, anyhow::Error>(onto.is_some() || self.move_head(from, to)?);
+        #[cfg(unix)]
+        let moved = match locked {
+            true => index.end(output.status)?,
+            false => done && follows()?,
+        };
+        #[cfg(not(unix))]
+        let moved = done && follows()?;
+        if done && !moved {
+            bail!(OVERTAKEN);
+        }
+        let marks = ["CHERRY_PICK_HEAD", "REVERT_HEAD", "MERGE_MSG", "SQUASH_MSG"];
+        let left = |mark: &str| self.git_dir().join(mark).exists();
+        if moved && keep && marks.into_iter().any(left) {
+            // Whatever somebody has picked is an edit now. This ends the pick as
+            // `reset --keep` does. While one of the first two marks is there, no
+            // listing brings what others have saved.
+            let _ = self.run(&["reset", "-q", "--soft"]);
+        }
+        Ok((!moved).then_some(output))
+    }
+
+    /// Takes the lock on the checkout's index for several commands. While
+    /// another git holds it this waits as [`Self::run_opts`] does.
+    #[cfg(unix)]
+    fn lock_index(&self) -> Result<IndexRun> {
+        again(|| match IndexRun::start(self.root(), &["read-tree"])? {
+            Start::Run(index) => Ok(index),
+            Start::Busy(output) => bail!("{}", failure(&["read-tree"], &output)),
+        })
+    }
+
+    /// Moves the branch that is checked out from `from` to `to`. False when it is
+    /// not there then.
+    pub(crate) fn move_head(&self, from: Option<&str>, to: &str) -> Result<bool> {
+        let zero = zero_oid(to);
+        let args = [
+            "update-ref",
+            "-m",
+            "instafy: move the checkout",
+            "HEAD",
+            to,
+            from.unwrap_or(&zero),
+        ];
+        let output = self.run(&args)?;
+        if output.status.success() {
+            if let Some(from) = from {
+                // As `merge` and `reset` do. If this fails, the move is done all
+                // the same.
+                let once = RunOpts {
+                    single_attempt: true,
+                    ..RunOpts::default()
+                };
+                let _ = self.run_opts(&["update-ref", "ORIG_HEAD", from], &once);
+            }
+            return Ok(true);
+        }
+        let head = self.commit_id("HEAD")?;
+        if head.as_deref() == from {
+            let error = failure(&args, &output);
+            tracing::warn!(%error, "could not move the branch of a checkout");
+        }
+        Ok(head.as_deref() == Some(to))
+    }
+
+    /// The name of the ref that is checked out, with or without a commit. Empty
+    /// when the checkout is on no branch.
+    fn head_branch(&self) -> Result<String> {
+        let args = ["symbolic-ref", "-q", "HEAD"];
+        let head = self.run(&args)?;
+        if !matches!(head.status.code(), Some(0 | 1)) {
+            bail!("{}", failure(&args, &head));
+        }
+        Ok(String::from_utf8_lossy(&head.stdout).trim_end().to_string())
+    }
+
+    /// Whether `branch` is checked out, with or without a commit.
+    pub(crate) fn on_branch(&self, branch: &str) -> Result<bool> {
+        Ok(self.head_branch()?.strip_prefix(HEADS) == Some(branch))
+    }
+
+    /// Whether the checkout has gone to `branch`, from the commit `from` to the
+    /// commit `to`. It may be on a branch by now that somebody has made there.
+    #[cfg(unix)]
+    pub(crate) fn has_gone(&self, branch: &str, from: Option<&str>, to: &str) -> Result<bool> {
+        Ok(self.on_branch(branch)?
+            || from != Some(to) && self.commit_id("HEAD")?.as_deref() == Some(to))
+    }
+
+    /// Checks out the commit `to` as the first one of `branch`, also when the
+    /// checkout was left elsewhere. A branch that is there by then keeps its
+    /// commits.
+    pub(crate) fn first_checkout(&self, branch: &str, to: &str) -> Result<()> {
+        if self.on_branch(branch)? {
+            return self.move_branch(None, to, false);
+        }
+        // The protected config drops branch settings before the next Git
+        // command. Avoid writing an upstream only to remove it again.
+        self.ok(&["branch", "--no-track", branch, to])?;
+        self.go_to(branch)
     }
 
     /// `(name, id)` for every ref under `prefix`.
