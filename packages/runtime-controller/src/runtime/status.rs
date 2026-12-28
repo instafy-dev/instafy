@@ -120,6 +120,10 @@ pub(crate) struct RuntimeStatusEntry {
     is_private_self_hosted: bool,
     #[serde(default)]
     is_preferred: bool,
+    /// Whether a person picked it, for the space or for themselves, rather
+    /// than its computer having connected, which selects it with no word from
+    /// anyone ([`RuntimePreferenceEntry::chosen_by_a_person`]).
+    is_picked_by_person: bool,
     #[serde(default)]
     health: String,
     #[serde(skip_serializing_if = "Option::is_none", rename = "displayName")]
@@ -1181,6 +1185,9 @@ async fn load_runtime_status_response_for_viewer(
         .as_ref()
         .and_then(|entry| entry.runtime_id)
         .map(|id| id.to_string());
+    let picked_by_person = preference
+        .as_ref()
+        .is_some_and(RuntimePreferenceEntry::chosen_by_a_person);
 
     let policy_covers_project = state.config.hosted_browser_host.allows_project(project_id);
     let mut entries: Vec<RuntimeStatusEntry> = Vec::with_capacity(rows.len());
@@ -1256,6 +1263,10 @@ async fn load_runtime_status_response_for_viewer(
             })
             .and_then(|_| claude_code_status_from_capabilities(&capabilities));
 
+        let is_preferred = preferred_runtime_id
+            .as_ref()
+            .is_some_and(|value| value == &runtime_id.to_string());
+
         entries.push(RuntimeStatusEntry {
             runtime_id: runtime_id.to_string(),
             status,
@@ -1274,10 +1285,8 @@ async fn load_runtime_status_response_for_viewer(
             task_ref: row.get("task_ref"),
             is_local,
             is_private_self_hosted,
-            is_preferred: preferred_runtime_id
-                .as_ref()
-                .map(|value| value == &runtime_id.to_string())
-                .unwrap_or(false),
+            is_preferred,
+            is_picked_by_person: is_preferred && picked_by_person,
             health,
             display_name: row.get::<_, Option<String>>("display_name"),
             origin,

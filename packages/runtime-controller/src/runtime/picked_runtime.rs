@@ -44,6 +44,12 @@ pub(crate) fn runtime_starts_on_request(
 /// release of one that never came up holds nothing: that start had failed, or
 /// was stopped before it was through.
 ///
+/// A person's own computer that is only `requested` is neither: a message or
+/// Reconnect asked for it, and only its person starts it (see
+/// [`runtime_runs_its_agents`]). A computer has a new runtime with each start of
+/// the Desktop app, so its old one stays that way for good, and the apps waited
+/// for that one beside the new one that was up.
+///
 /// The machine list tells the apps the same (`isUpOrStarting`), so that they go
 /// by the runtime that gets the space's work, but leaves out a start that a
 /// message is still asking for. That one may be refused, and the apps are told
@@ -53,10 +59,11 @@ pub(super) fn runtime_is_up_or_starting(r: &str, rl: &str, being_started: &str) 
         "coalesce(
            ({r}.id = any({being_started})
               and not coalesce({rl}.status = 'cleanup_pending' and {rl}.launched_at is null, false))
-           or ({live}),
+           or (({live}) and not ({r}.status = 'requested' and {private})),
            false
          )",
         live = runtime_is_live(r, rl),
+        private = runtime_is_private(r),
     )
 }
 
