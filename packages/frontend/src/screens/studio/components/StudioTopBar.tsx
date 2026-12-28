@@ -20,6 +20,7 @@ import { StudioHistoryControls, studioHistoryControlsAvailable } from "../../../
 import { Button, IconButton } from "../../../components/Button";
 import { Badge } from "../../../components/Badge";
 import { Text } from "../../../components/Text";
+import { StudioEntryLabel } from "../../../components/StudioEntryFrame";
 import { OctoMark } from "../../../components/OctoMark";
 import { StudioDialogPopover } from "../../../components/aria/StudioPopover";
 import { useProfile } from "../../../profile/ProfileProvider";
@@ -118,7 +119,7 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
   const [desktopSpeechTunnelStatus, setDesktopSpeechTunnelStatus] = useState<DesktopSpeechTunnelBridgeStatus | null>(null);
   const [desktopVoiceStatusLoading, setDesktopVoiceStatusLoading] = useState(false);
 
-  const { conversationWorkspace, tabs: workspaceTabs, activeTabId, focusTab, closeTab, keepTabOpen, requestUrlPush, openConversationTab } = useWorkspaceTabs();
+  const { conversationWorkspace, conversationTabsRestored, tabs: workspaceTabs, activeTabId, focusTab, closeTab, keepTabOpen, requestUrlPush, openConversationTab } = useWorkspaceTabs();
   const { conversations, activeConversationId, remoteConversationHistoryResolved,
     remoteConversationHistoryError, projectKey: conversationsProjectKey } = useConversations();
   const participantsSnapshot = useChatParticipantsSnapshot();
@@ -355,6 +356,10 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
   );
 
   const useDesktopTabChrome = isLargeScreen && !controllerProjectMissing && !conversationWorkspace;
+  // A restored draft can be editable before the other saved tabs arrive.
+  // Keep the entry outline through both that gap and the initial empty workspace.
+  const restoringChatTabs = conversationWorkspace && !isGlobalPage && !controllerProjectMissing && !remoteConversationHistoryError &&
+    (!activeWorkspaceTab ? Boolean(topbarLocationOverride) : activeWorkspaceTab.kind === "conversation" && !conversationTabsRestored);
   const showConversationQuickTabs = conversationWorkspace && Boolean(activeConversation || workConversation || (!activeWorkspaceTab && organizationChatTabs?.tabs.length));
   // Only the integrated macOS layout: elsewhere the header keeps the inset
   // (a real notch on iOS) and the shell keeps owning the drag strip.
@@ -551,6 +556,10 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
             ) : null
           }
         />
+      ) : isLargeScreen && restoringChatTabs ? (
+        <div className="flex h-12 items-end pl-7" aria-hidden="true" data-testid="chat-tabs-placeholder">
+          <StudioEntryLabel title="Chat" />
+        </div>
       ) : isLargeScreen ? (
         <div className={`flex items-center gap-2 px-4 sm:px-5 ${inlineDesktop ? "h-12" : "py-2"}`}>
           <StudioHistoryControls />
