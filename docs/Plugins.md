@@ -283,6 +283,11 @@ update keeps the previous copy even if setup added `node_modules`, `__pycache__`
 Connect checks the space’s files when the machine reports the import checkpoint or finishes the import.
 Setup can still be running. Reopening Connect also checks the files again, even if the notification was missed.
 
+With **Connect** or **Add and start**, if the import fails, **Retry** tries the import again.
+If the machine reports adding one plugin and setup then fails, Studio waits for you to press **Retry**.
+It runs `/skills start <name>` on the installed copy, keeping your edits. For a pack with several plugins,
+check the names in **Skills** and run `/skills start <name>` for each one you want to set up.
+
 **Installed** says only which files are there. Verify access with the plugin's own setup before reporting
 success. An unreadable folder gets a retry. Manage disabled or incomplete ones from **Skills**, and keep copies
 of edits before removing a folder.
