@@ -546,6 +546,12 @@ export function useChatComposerLayoutState({
     [],
   );
 
+  // Reserve wrapped desktop text in the edit commit. A focused editor
+  // defers ResizeObserver updates, which would cover the last reply for a frame.
+  useLayoutEffect(() => {
+    if (!touchLikeInput) syncComposerOverlap();
+  }, [inputValue, syncComposerOverlap, touchLikeInput]);
+
   // A browser session moves the composer without resizing it, which a
   // ResizeObserver does not see.
   useEffect(() => {
