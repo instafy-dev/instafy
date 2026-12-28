@@ -61,18 +61,13 @@ export function HorizontalTabStrip({
   const rightControlRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const revealedActiveItemRef = useRef<HTMLElement | null>(null);
-  const [hasOverflow, setHasOverflow] = useState(false);
-  const [canScrollLeft, setCanScrollLeft] = useState(false);
-  const [canScrollRight, setCanScrollRight] = useState(false);
+  const [scrollState, setScrollState] = useState({ hasOverflow: false, canScrollLeft: false, canScrollRight: false });
+  const lastMeasured = useRef(scrollState);
+  const { hasOverflow, canScrollLeft, canScrollRight } = scrollState;
 
   const syncScrollState = useCallback(() => {
     const node = viewportRef.current;
-    if (!node) {
-      setHasOverflow(false);
-      setCanScrollLeft(false);
-      setCanScrollRight(false);
-      return;
-    }
+    if (!node) return;
     const maxScrollLeft = Math.max(0, node.scrollWidth - node.clientWidth);
     // Controls consume space themselves. Decide whether content needs them
     // using the space available without those controls; otherwise arrows can
@@ -81,14 +76,15 @@ export function HorizontalTabStrip({
     const controlsWidth = [leftControlRef.current, rightControlRef.current]
       .reduce((total, control) => total + (control ? control.getBoundingClientRect().width + gap : 0), 0);
     const overflow = maxScrollLeft > controlsWidth + 1;
-    setHasOverflow(overflow);
-    if (!overflow) {
-      setCanScrollLeft(false);
-      setCanScrollRight(false);
-      return;
-    }
-    setCanScrollLeft(node.scrollLeft > 1);
-    setCanScrollRight(node.scrollLeft < maxScrollLeft - 1);
+    const left = overflow && node.scrollLeft > 1;
+    const right = overflow && node.scrollLeft < maxScrollLeft - 1;
+    // A burst of draft edits can rerender the tabs before the last measurement
+    // commits. Requeuing even unchanged flags can hit React's update limit.
+    const previous = lastMeasured.current;
+    if (previous.hasOverflow === overflow && previous.canScrollLeft === left && previous.canScrollRight === right) return;
+    const next = { hasOverflow: overflow, canScrollLeft: left, canScrollRight: right };
+    lastMeasured.current = next;
+    setScrollState(next);
   }, []);
 
   const findActiveItem = useCallback(() => {
@@ -200,6 +196,7 @@ export function HorizontalTabStrip({
   }, [revealActiveItem, syncScrollState]);
 
   useEffect(() => {
+    // With Chat pinned, a tab change can affect scrollWidth without resizing either observed box.
     syncScrollState();
     // Restored tabs may arrive after their active ID, including a layout whose
     // overall width did not change. Ordinary child rerenders retain manual scroll.

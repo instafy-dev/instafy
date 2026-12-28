@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act } from "react";
+import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HorizontalTabStrip } from "../HorizontalTabStrip";
@@ -106,6 +107,46 @@ describe("HorizontalTabStrip active visibility", () => {
     await render();
     expectActiveVisible();
   });
+
+  it("allows a burst of draft edits while the tabs have a pending size change", async () => {
+    const view = (draft: string) => <>
+      <HorizontalTabStrip activeItemId="preview" viewportClassName="test-viewport">
+        <span data-tab-id="kept">Kept chat</span>
+        <span data-tab-id="preview">Preview</span>
+      </HorizontalTabStrip>
+      <input aria-label="Message" value={draft} readOnly />
+    </>;
+    await act(async () => root.render(view("")));
+    const message = "Use only this Personal Browser tab to review the page and summarize what you see.";
+    availableWidth = 550;
+    await act(async () => {
+      observeResize?.();
+      // Each keystroke commits before the browser can deliver another resize.
+      for (let i = 1; i <= message.length; i++) {
+        flushSync(() => root.render(view(message.slice(0, i))));
+      }
+    });
+    expect(container.querySelector("input")?.value).toBe(message);
+    expectActiveVisible();
+  });
+
+  it.each([true, false])(
+    "updates arrows when only scrollWidth changes (ResizeObserver available: %s)",
+    async (hasObserver) => {
+      if (!hasObserver) vi.stubGlobal("ResizeObserver", undefined);
+      await render();
+      const arrows = () => container.querySelectorAll("[data-scroll-control]");
+      expect(arrows()).toHaveLength(0);
+      // With Chat pinned, titles can overflow without resizing the flex box
+      // or changing the active tab. No resize notification is delivered.
+      contentWidth = 1900;
+      await render({ label: "Longer title" });
+      expect(arrows()).toHaveLength(2);
+      contentWidth = 1200;
+      await render();
+      expect(arrows()).toHaveLength(0);
+    },
+  );
 
   it.each(["(pointer: coarse)", "(prefers-reduced-motion: reduce)"])(
     "moves the strip immediately for %s",
