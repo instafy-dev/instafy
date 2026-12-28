@@ -45,7 +45,7 @@ function readTranscriptTopInset(node: HTMLDivElement): number {
 
 type MessageScrollAnchor = { messageId: string; offset: number; replyOffset?: number; readFraction?: number; draftId?: string; replyId?: string };
 
-function readVisibleMessageAnchor(node: HTMLDivElement, beforePrepend = false): MessageScrollAnchor | null {
+function readVisibleMessageAnchor(node: HTMLDivElement, beforePrepend = false, previous?: MessageScrollAnchor | null): MessageScrollAnchor | null {
   const rows = node.querySelectorAll<HTMLElement>(CHAT_SCROLL_MESSAGE_SELECTOR);
   const viewport = node.getBoundingClientRect();
   const readableTop = viewport.top + readTranscriptTopInset(node);
@@ -66,6 +66,10 @@ function readVisibleMessageAnchor(node: HTMLDivElement, beforePrepend = false): 
   // stays the same, but both the row identity and header height change.
   const reply = beforePrepend ? row.querySelector("[data-chat-reply-body]") : null;
   const tailId = rows[rows.length - 1]?.dataset.chatScrollMessageId;
+  // WebKit can truncate a rewrapped position to whole pixels. Keep the
+  // original fraction while the same row is within that rounding error.
+  const read = Math.max(0, readableTop - rect.top);
+  const fraction = previous?.messageId === messageId ? previous?.readFraction : undefined;
   return messageId && rect.top < viewport.bottom
     ? {
         messageId,
@@ -78,7 +82,8 @@ function readVisibleMessageAnchor(node: HTMLDivElement, beforePrepend = false): 
           : tailId?.startsWith(REPLY_DRAFT_ID_PREFIX) ? tailId : undefined,
         offset: rect.top - viewport.top,
         replyOffset: reply ? reply.getBoundingClientRect().top - viewport.top : undefined,
-        readFraction: rect.height > 0 ? Math.max(0, readableTop - rect.top) / rect.height : 0,
+        readFraction: fraction && Math.abs(read - fraction * rect.height) < 1
+          ? fraction : rect.height > 0 ? read / rect.height : 0,
       }
     : null;
 }
@@ -391,7 +396,7 @@ export function useChatScrollController({
         height: draft.getBoundingClientRect().height,
         characters: draft.querySelector("[data-chat-reply-body]")?.textContent?.length ?? 0,
       } : undefined,
-      anchor: followsBottom ? null : readVisibleMessageAnchor(node, historyPaginationRef.current.pending),
+      anchor: followsBottom ? null : readVisibleMessageAnchor(node, historyPaginationRef.current.pending, prior?.anchor),
       revealedMessageId: activeMessageTargetRef.current,
       arrivals: arrivalHistoryRef.current,
     });
