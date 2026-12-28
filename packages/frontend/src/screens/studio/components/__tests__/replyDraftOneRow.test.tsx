@@ -321,6 +321,7 @@ describe("a turn's reply while the model writes it", () => {
       octoRows: 1, faces: { desktop: 1, phone: 1 }, draftInTurn: "Livraria Lello’s official site lists", draftRows: 1, busy: true,
       replyInTurn: false,
     });
+    expect(container.querySelector("[data-chat-draft-job-id]")?.getAttribute("data-chat-draft-job-id")).toBe(JOB);
     const tail = container.querySelector(".chat-reply-tail");
     expect(tail?.textContent).toBe("Lello’s official site lists");
     const lastWord = tail?.lastElementChild;

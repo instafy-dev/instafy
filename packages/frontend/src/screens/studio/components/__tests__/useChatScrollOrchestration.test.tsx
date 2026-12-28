@@ -129,7 +129,7 @@ function ScrollHarness({
   );
 }
 
-type AnchorRow = { id: string; top: number; height: number; replyInset?: number; text?: string[];
+type AnchorRow = { id: string; top: number; height: number; replyInset?: number; text?: string[]; draftJobId?: string;
   /** The messages a turn's row shows, which have no row of their own. */ shows?: string };
 
 function AnchorHarness({
@@ -223,7 +223,7 @@ function AnchorHarness({
               return { top, bottom: top + row.height, height: row.height } as DOMRect;
             };
           }}>
-            <div data-chat-message-ids={row.shows}>
+            <div data-chat-message-ids={row.shows} data-chat-draft-job-id={row.draftJobId}>
               {row.replyInset !== undefined && <div data-chat-reply-body ref={body => {
                 if (!body) return;
                 body.getBoundingClientRect = () => ({
@@ -1389,22 +1389,30 @@ describe("useChatScrollController", () => {
   });
 
   it.each([
-    ["reply", "job", "saved"], ["reply", "job", "turn"], [true, "job", "saved"], ["reply", "other", "saved"],
-  ] as const)("resumes a followed draft only from its reply notice (%s, %s, %s)", async (resume, jobId, row) => {
+    ["reply", "job", "saved"], ["reply", "job", "turn"], [true, "job", "saved"], [true, "job", "turn"],
+    ["reply", "other", "saved"], [true, "other", "saved"], [false, "job", "saved"],
+  ] as const)("resumes the same finished draft from a notice or tab (%s, %s, %s)", async (resume, jobId, row) => {
     const id = "notice-" + resume + jobId + row;
-    const reading = resume === "reply" && jobId === "job";
+    const reading = resume && jobId === "job";
     await act(async () => root.render(<AnchorHarness conversationId={id} live scrollHeight={900}
       rows={[{ id: "reply-draft:job", top: 400, height: 500 }]} />));
     expect(savedAnchor(id)).toBeNull();
     await act(async () => root.render(null));
     const historyVisit = { ...visit(id, "return"), resume };
-    await act(async () => root.render(<AnchorHarness conversationId={id} historyVisit={historyVisit}
+    await act(async () => root.render(<AnchorHarness conversationId={id} historyVisit={resume === true ? null : historyVisit}
       loading rows={[]} scrollHeight={200} />));
-    await act(async () => root.render(<AnchorHarness conversationId={id} historyVisit={historyVisit}
-      historyMessages={[{ ...createMessage("saved"), metadata: { jobId } }]}
+    const saved = (pending = false) => <AnchorHarness conversationId={id} historyVisit={pending ? null : historyVisit}
+      pendingTab={pending ? visit(id) : undefined}
+      historyMessages={[{ ...createMessage("saved"), metadata: { jobId, outcome: "succeeded" } }]}
       rows={[row === "turn" ? { id: row, top: 40, height: 1560, shows: "saved", replyInset: 160 }
-        : { id: row, top: 200, height: 1400 }]} scrollHeight={1600} />));
+        : { id: row, top: 200, height: 1400 }]} scrollHeight={1600} />;
     const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    if (resume === true) {
+      // The selected tab can paint before the Router publishes its push.
+      await act(async () => root.render(saved(true)));
+      expect(node.scrollTop).toBeCloseTo(reading ? 700 - node.clientHeight / 3 : 1400);
+    }
+    await act(async () => root.render(saved()));
     expect(node.dataset.aboveLatest).toBe(String(reading));
     if (reading) {
       // The first unseen line (200 + 500) should be inside the viewport.
@@ -1413,10 +1421,27 @@ describe("useChatScrollController", () => {
     } else expect(node.scrollTop).toBe(1400);
   });
 
+  it("keeps following when the tab reopens before the reply finishes", async () => {
+    const id = "return-live";
+    await act(async () => root.render(<AnchorHarness conversationId={id} live scrollHeight={900}
+      rows={[{ id: "reply-draft:job", top: 400, height: 500 }]} />));
+    await act(async () => root.render(null));
+    const historyVisit = { ...visit(id, "return"), resume: true };
+    await act(async () => root.render(<AnchorHarness conversationId={id} live historyVisit={historyVisit}
+      historyMessages={[{ ...createMessage("step"), metadata: { jobId: "job", outcome: "in_progress" } }]}
+      rows={[{ id: "step", top: 0, height: 400 }, { id: "reply-draft:job", top: 400, height: 800 }]} scrollHeight={1200} />));
+    const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    expect(node.scrollTop).toBe(1000);
+    await act(async () => root.render(<AnchorHarness conversationId={id} historyVisit={historyVisit}
+      historyMessages={[{ ...createMessage("saved"), metadata: { jobId: "job", outcome: "succeeded" } }]}
+      rows={[{ id: "saved", top: 200, height: 1400 }]} scrollHeight={1600} />));
+    expect(node.scrollTop).toBe(1400);
+  });
+
   it.each([250, 850])("resumes at the last streamed text after it rewraps to %i px", async end => {
     const id = "rewrap-" + end;
     await act(async () => root.render(<AnchorHarness conversationId={id} live scrollHeight={900}
-      rows={[{ id: "reply-draft:job", top: 400, height: 500, replyInset: 0, text: ["first", "sec"] }]} />));
+      rows={[{ id: "agent-job-thread:job", draftJobId: "job", top: 400, height: 500, replyInset: 0, text: ["first", "sec"] }]} />));
     await act(async () => root.render(null));
 
     // The completed reply has different text nodes and a different line count.

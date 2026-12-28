@@ -42,7 +42,7 @@ import {
 } from "../../../conversations/runFailurePresentation";
 import { readAiSignInStamp } from "../../../conversations/aiSignIns";
 import { extractMessageDetails, getMessageType } from "./chatMessageMetadata";
-import { agentJobThreadAcknowledgementIds, shouldRenderLocalCapabilityStatusAsTimeline } from "./chatMessagePresentation";
+import { agentJobThreadAcknowledgementIds, extractAgentJobId, shouldRenderLocalCapabilityStatusAsTimeline } from "./chatMessagePresentation";
 import {
   RunFailureMessageBody,
   SaveReportDetails,
@@ -1094,7 +1094,8 @@ export function AgentJobThreadPreviewLayout({
         {showReplyDraft ? (
           // The reply as the model writes it, where the reply lands: the
           // turn's progress from now on, in this one row.
-          <div className={`relative ${showActivityLine ? "pt-1" : "pt-2"} pb-0`} data-testid="chat-reply-draft">
+          <div className={`relative ${showActivityLine ? "pt-1" : "pt-2"} pb-0`}
+            data-testid="chat-reply-draft" data-chat-draft-job-id={extractAgentJobId(message)}>
             {renderThreadPreviewNotch()}
             <div className="min-w-0" aria-busy="true">
               <MessageContent isReplyDraft content={replyDraft} projectId={projectId ?? null} />
