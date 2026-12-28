@@ -309,7 +309,9 @@ messages that mention a password, PIN, login, secret, token or key, or hold a kn
 a long run of letters and digits, stay **New chat**. When the person has a default AI credential
 of their own, the controller's model title then replaces that name once, unless someone renamed
 the chat meanwhile. Names come only from the opening message, never a later reply, so a chat whose
-earlier messages are not loaded stays **New chat** until they are. A chat this tab opens by its
+earlier messages are not loaded stays **New chat** until they are. A message that only greets or is a
+single word ("Hello", "Hey, can you help?", "Test") is not the opening one: the first that says more
+is, whoever wrote it, so a chat that began with "Hello" is named after what was asked next. A chat this tab opens by its
 address, learns of from a single incoming message, or rebuilds from a saved draft, is not titled
 until the chat list has confirmed its title.
 
