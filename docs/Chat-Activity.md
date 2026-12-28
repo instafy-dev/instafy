@@ -127,6 +127,9 @@ Open an inline chat link to see that conversation. On a narrow chat, a count suc
 **+2** reveals the remaining links in a group. Use **View changes** next to code, or **More change actions → View technical changes**
 on a saved artifact, to inspect a diff without starting a review.
 
+A turn that made or changed a web page offers **View page**, which shows the page itself. A link to a page in a reply
+opens it the same way ([Previews](Previews.md#a-pages-own-file)).
+
 ## During and after a turn
 
 A turn in chat shows Octo's reply and one plain-language line that says what the turn did:

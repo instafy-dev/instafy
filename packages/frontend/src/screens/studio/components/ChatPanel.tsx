@@ -271,6 +271,7 @@ import { BrowserPauseRow } from "./BrowserPauseRow";
 import { useChatCredentialGate } from "./useChatCredentialGate";
 import { useAmbientCredentialGatePresentation } from "./useAmbientCredentialGatePresentation";
 import { CredentialsConnectModal } from "./CredentialsConnectModal";
+import { fileViewFromChat } from "./pagePreview";
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import { AgentProfileCardContent } from "./AssistantAvatarPopover";
 import {
@@ -884,10 +885,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const browserVisible = hasBrowserView && resourceId === "browser" && (splitSurfaces || activeSurfaceId === "browser");
   const chatVisible = splitSurfaces || activeSurfaceId === "chat" || !hasResources;
   const [fileOpenRequest, setFileOpenRequest] = useState<{ scope: string | null; request: OpenWorkspaceFileEventDetail } | null>(null);
-  const openSurfaceFile = useCallback((detail: OpenWorkspaceFileEventDetail, focus?: "chat") => {
-    if (detail.projectId && detail.projectId !== activeProjectId) return;
-    const path = detail.path.trim();
+  const openSurfaceFile = useCallback((requested: OpenWorkspaceFileEventDetail, focus?: "chat") => {
+    if (requested.projectId && requested.projectId !== activeProjectId) return;
+    const path = requested.path.trim();
     if (!path) return;
+    const detail = { ...requested, markdownView: fileViewFromChat(requested) };
     updateSurfaces(surfaceScope, state => {
       const next = openConversationFile(state, {
         id: `file:${path}`, path,

@@ -182,6 +182,29 @@ describe("ChatFileChangeList", () => {
     expect(versioningCalls.at(-1)).toEqual({ projectId: "desk-project", origin: desk });
   });
 
+  it("shows the page a turn made, as the page", async () => {
+    const render = async (paths: string[], changeType: "created" | "changed" | "deleted" = "created") => {
+      const files = paths.map((path) => ({ ...fileChange(path), changeType }));
+      await act(async () => {
+        root.render(createElement(ChatFileChangeList, { files, projectId: null, key: paths.join() + changeType }));
+      });
+      return container.querySelector<HTMLButtonElement>('[data-testid="chat-file-change-view-page"]');
+    };
+
+    const button = await render(["css/a.css", "index.html"]);
+    expect(button?.textContent).toBe("View page");
+    const opened = vi.fn();
+    window.addEventListener("instafy:open-workspace-file", opened);
+    await act(async () => { button?.click(); });
+    window.removeEventListener("instafy:open-workspace-file", opened);
+    expect((opened.mock.calls[0]?.[0] as CustomEvent).detail).toMatchObject({ path: "index.html", markdownView: "preview" });
+
+    // Nothing to look at: no page, one that is gone, or one that needs its app running.
+    expect(await render(["notes.md"])).toBeNull();
+    expect(await render(["index.html"], "deleted")).toBeNull();
+    expect(await render(["index.html", "src/App.tsx"])).toBeNull();
+  });
+
   it("toggles a per-file detail card from its chip", async () => {
     const files = [fileChange("src/one.ts"), fileChange("src/two.ts"), fileChange("src/three.ts")].map(
       (entry) => ({ ...entry, changeType: "created" as const }),

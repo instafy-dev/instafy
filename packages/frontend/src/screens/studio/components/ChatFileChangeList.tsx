@@ -1,7 +1,8 @@
 import { openInCodePanel } from "./openInCodePanel";
+import { fileViewFromChat, pageToView } from "./pagePreview";
 import { useConversationFileOpener } from "../../../workspace/ConversationFileContext";
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Eye, NavArrowRight, OpenNewWindow, Page, Undo, WarningTriangle } from "iconoir-react";
+import { AppWindow, Eye, NavArrowRight, OpenNewWindow, Page, Undo, WarningTriangle } from "iconoir-react";
 import { modelFormat } from "../../../ar/modelFile";
 import { Button, IconButton } from "../../../components/Button";
 import { StudioDialogBody } from "../../../components/aria/StudioDialogLayout";
@@ -913,6 +914,11 @@ export function ChatFileChangeList({
   }, [pendingPaths, statsByPath]);
 
   const openConversationFile = useConversationFileOpener();
+  // The page this turn made or changed, for the person to look at. A site with
+  // a card of its own is seen there.
+  const viewablePage = siteSummary || review
+    ? null
+    : pageToView(pendingEntries.filter(({ file }) => file.changeType !== "deleted").map(({ workspacePath }) => workspacePath));
   const handleNavigate = useCallback(
     (path: string, range?: ChatMessageFileLineRange | null) => {
       if (typeof window === "undefined") {
@@ -941,7 +947,7 @@ export function ChatFileChangeList({
         openConversationFile(detail);
         return;
       }
-      openInCodePanel(detail, openPanelTab, requestUrlPush);
+      openInCodePanel({ ...detail, markdownView: fileViewFromChat(detail) }, openPanelTab, requestUrlPush);
     },
     [openConversationFile, openPanelTab, projectId, requestUrlPush],
   );
@@ -1915,6 +1921,17 @@ export function ChatFileChangeList({
 
         {pendingCount > 0 ? (
           <div className={`flex max-w-full flex-wrap items-center gap-1.5 ${review ? "max-sm:gap-0.5 max-sm:[&>button]:px-1" : ""}`}>
+            {viewablePage ? (
+              <button
+                type="button"
+                className={actionChipClass}
+                onClick={() => handleNavigate(viewablePage)}
+                data-testid="chat-file-change-view-page"
+              >
+                <AppWindow className="h-3 w-3 shrink-0 opacity-70" aria-hidden="true" />
+                <span>View page</span>
+              </button>
+            ) : null}
             {review ? <CompareVersions key={review.key + recoveryVersion} review={review} cardRef={cardRef} className={actionChipClass}
               technical={handleReview} openCurrent={() => handleNavigate(review.scope.group.primaryPath)} /> : <button
               type="button"

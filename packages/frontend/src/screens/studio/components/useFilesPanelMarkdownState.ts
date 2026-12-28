@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import { parseMarkdownOutline, type MarkdownOutlineItem } from "../../../components/markdownOutline";
 import { controllerClient, type ControllerWorkspaceEntry } from "../../../sdk/instafy";
 import type { CodeFile } from "../../../types";
+import { isPagePath } from "./pagePreview";
 
 type UseFilesPanelMarkdownStateOptions = {
   activeFile: CodeFile | null;
@@ -162,7 +163,7 @@ export function useFilesPanelMarkdownState({
       setMarkdownView("edit");
       return;
     }
-    if (!isMarkdownWorkspacePath(activeFile.path)) {
+    if (!isMarkdownWorkspacePath(activeFile.path) && !isPagePath(activeFile.path)) {
       setMarkdownView("edit");
     }
   }, [activeFile?.path, isMarkdownWorkspacePath]);
