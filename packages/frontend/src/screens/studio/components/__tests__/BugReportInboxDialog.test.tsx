@@ -359,6 +359,50 @@ describe("BugReportInboxDialog", () => {
     expect(document.body.textContent).not.toContain("Support replied");
   });
 
+  it("leaves new replies unread when the open report fails to refresh", async () => {
+    await act(async () => root.render(<BugReportInboxDialog isOpen onOpenChange={vi.fn()} />));
+    expect(mocks.acknowledgeActivity).toHaveBeenCalledOnce();
+    mocks.acknowledgeActivity.mockClear();
+    const previous = await mocks.getReport.mock.results[0].value;
+    const updated = "2026-09-05T12:00:00Z";
+    mocks.getReport.mockRejectedValueOnce(new Error("Refresh failed"))
+      .mockResolvedValue({ ...previous, supportLastMessageAt: updated, hasUnreadSupportActivity: true });
+    mocks.listMessages.mockResolvedValue({
+      messages: [{ id: "new-reply", authorType: "support", body: "New answer", createdAt: updated }],
+      hasMore: false, nextCursor: null,
+    });
+
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Refresh support reports"]')!.click());
+    expect(document.body.textContent).toContain("Refresh failed");
+    expect(document.body.textContent).not.toContain("New answer");
+    expect(mocks.acknowledgeActivity).not.toHaveBeenCalled();
+    const retry = Array.from(document.querySelectorAll("button")).find(button => button.textContent === "Try again")!;
+    await act(async () => retry.click());
+    expect(document.body.textContent).toContain("New answer");
+    expect(mocks.acknowledgeActivity).toHaveBeenCalledWith(REPORT_ID, updated, expect.objectContaining({
+      messageIds: ["new-reply"],
+    }));
+  });
+
+  it("ignores an older page that finishes after a refresh of the same report", async () => {
+    const pending = createDeferred<{ messages: never[]; hasMore: false; nextCursor: null }>();
+    const cursor = { createdAt: "2026-09-05T10:30:00Z", id: "old" };
+    const next = { createdAt: "2026-09-05T10:31:00Z", id: "new" };
+    mocks.listMessages
+      .mockResolvedValueOnce({ messages: [], hasMore: true, nextCursor: cursor })
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ messages: [], hasMore: true, nextCursor: next });
+    const loadOlder = () => Array.from(document.querySelectorAll("button"))
+      .find(button => button.textContent?.trim() === "Load older messages");
+    await act(async () => root.render(<BugReportInboxDialog isOpen onOpenChange={vi.fn()} />));
+    await act(async () => loadOlder()!.click());
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Refresh support reports"]')!.click());
+    await act(async () => pending.resolve({ messages: [], hasMore: false, nextCursor: null }));
+    expect(loadOlder()).toBeDefined();
+    await act(async () => loadOlder()!.click());
+    expect(mocks.listMessages).toHaveBeenLastCalledWith(REPORT_ID, { limit: 100, before: next });
+  });
+
   it("loads detail before the timeline and acknowledges only once the visible user can see both", async () => {
     let visibilityState: DocumentVisibilityState = "visible";
     vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibilityState);

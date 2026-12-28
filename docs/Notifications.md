@@ -39,6 +39,12 @@ produce `support.resolved`. The sole recipient is the report owner. Internal
 notes, triage statuses, customer followups, and system ledger entries do not
 produce customer support notifications.
 
+When a new reply or resolution appears in the signed-in account’s unread
+Support list, Studio refreshes the matching open conversation. Your unsent
+reply keeps its text and focus. Sending waits until the refresh finishes.
+If Support resolved the report, the button changes to **Reply and reopen**.
+Other reports and repeated notifications leave the draft alone.
+
 For each new durable resolution, the source transaction also reserves the legacy
 support-resolution alert claim. Cached clients and old claim endpoints therefore
 cannot show a second toast for it. This reservation neither reads the report nor

@@ -20,6 +20,7 @@ import { writeClipboardText } from "../../../runtime/runtimeMenuShared";
 import { useStatus } from "../../../status/useStatus";
 import { isUUID } from "../../../utils/uuid";
 import { NOTIFICATION_RECEIVED_EVENT } from "../../../notifications/notificationPresentation";
+import type { HomeSupportReport } from "../homeSupportReports";
 import { SupportAutomationProgress } from "./SupportAutomationProgress";
 
 const {
@@ -49,6 +50,7 @@ interface BugReportInboxDialogProps {
   onOpenChange: (open: boolean) => void;
   onReportIssue?: () => void;
   onOpenDiagnostics?: () => void;
+  unreadReports?: readonly HomeSupportReport[];
   onSupportActivityAcknowledged?: () => void;
 }
 
@@ -133,6 +135,7 @@ export function BugReportInboxDialog({
   onOpenChange,
   onReportIssue,
   onOpenDiagnostics,
+  unreadReports,
   onSupportActivityAcknowledged,
 }: BugReportInboxDialogProps) {
   const { showStatus } = useStatus();
@@ -168,6 +171,7 @@ export function BugReportInboxDialog({
   const inFlightReplyRef = useRef<SupportReplyAttempt | null>(null);
   const retryRequestIdsRef = useRef(new Map<string, string>());
   const reportsRequestGenerationRef = useRef(0);
+  const timelineGenerationRef = useRef(0);
   const acknowledgementAttemptsRef = useRef(new Map<string, symbol>());
   const mountedRef = useRef(true);
 
@@ -303,7 +307,9 @@ export function BugReportInboxDialog({
     }
     let cancelled = false;
     const reportId = selectedReportId;
-    setSelectedReport(null);
+    // Keep the composer mounted during a same-thread refresh so a Support
+    // update cannot take focus from someone typing a reply.
+    setSelectedReport(current => current?.id === reportId ? current : null);
     setMessages([]);
     setDetailError(null);
     setMessagesError(null);
@@ -323,8 +329,12 @@ export function BugReportInboxDialog({
         if (!cancelled) setSelectedReport(detail);
       } catch (error) {
         if (!cancelled) {
+          setSelectedReport(null);
           setDetailError(error instanceof Error ? error.message : "Unable to load this report.");
+          setLoadingMessages(false);
         }
+        // Never load or acknowledge messages behind the report error.
+        return;
       } finally {
         if (!cancelled) setLoadingDetail(false);
       }
@@ -349,6 +359,9 @@ export function BugReportInboxDialog({
 
     return () => {
       cancelled = true;
+      // Pages requested with the previous timeline cursor are now stale,
+      // including when a refresh reopens the same report.
+      timelineGenerationRef.current += 1;
     };
   }, [detailRefreshEpoch, isOpen, selectedReportId]);
 
@@ -458,6 +471,8 @@ export function BugReportInboxDialog({
       return;
     }
     const reportId = selectedReportId;
+    const generation = timelineGenerationRef.current;
+    const isCurrent = () => generation === timelineGenerationRef.current && selectedReportIdRef.current === reportId;
     const cursor = messagesNextCursor;
     setLoadingOlderMessages(true);
     setMessagesPageError(null);
@@ -466,20 +481,20 @@ export function BugReportInboxDialog({
         limit: 100,
         before: cursor,
       });
-      if (selectedReportIdRef.current !== reportId) {
+      if (!isCurrent()) {
         return;
       }
       setMessages((current) => mergeById(page.messages, current));
       setMessagesHasMore(page.hasMore);
       setMessagesNextCursor(page.nextCursor);
     } catch (error) {
-      if (selectedReportIdRef.current === reportId) {
+      if (isCurrent()) {
         setMessagesPageError(
           error instanceof Error ? error.message : "Unable to load older messages.",
         );
       }
     } finally {
-      if (selectedReportIdRef.current === reportId) {
+      if (isCurrent()) {
         setLoadingOlderMessages(false);
       }
     }
@@ -494,7 +509,7 @@ export function BugReportInboxDialog({
     async (event?: FormEvent<HTMLFormElement>) => {
       event?.preventDefault();
       const normalizedReply = reply.trim();
-      if (!selectedReportId || !normalizedReply || inFlightReplyRef.current) {
+      if (!selectedReportId || !normalizedReply || loadingMessages || inFlightReplyRef.current) {
         return;
       }
       const submissionUserId = currentUserId;
@@ -572,13 +587,32 @@ export function BugReportInboxDialog({
         }
       }
     },
-    [currentUserId, isUserSessionCurrent, loadReports, reply, selectedReportId, showStatus],
+    [currentUserId, isUserSessionCurrent, loadReports, loadingMessages, reply, selectedReportId, showStatus],
   );
 
   const handleRefresh = useCallback(() => {
     void loadReports();
     setDetailRefreshEpoch((current) => current + 1);
   }, [loadReports]);
+
+  // Acknowledging a reply refreshes the account's unread list too. Reload
+  // once per change to this thread, and acknowledge only the rendered data.
+  const unread = unreadReports?.find(report => report.id === selectedReportId);
+  const lastRefresh = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isOpen || !unread) {
+      lastRefresh.current = null;
+      return;
+    }
+    if (selectedReport?.id !== unread.id || !isUserSessionCurrent(currentUserId)) return;
+    const key = JSON.stringify([unread.id, unread.supportLastMessageAt, unread.resolvedAt]);
+    if (lastRefresh.current === key) return;
+    lastRefresh.current = key;
+    if (selectedReport.supportLastMessageAt !== unread.supportLastMessageAt ||
+        selectedReport.resolvedAt !== unread.resolvedAt) {
+      handleRefresh();
+    }
+  }, [currentUserId, handleRefresh, isOpen, isUserSessionCurrent, selectedReport, unread]);
 
   const receipt = selectedReport && selectedReport.id === selectedReportId &&
     currentUserId && isUserSessionCurrent(currentUserId) ? supportReceipt(selectedReport) : null;
