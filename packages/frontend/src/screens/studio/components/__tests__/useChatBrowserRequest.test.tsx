@@ -1029,16 +1029,18 @@ describe("Studio starting a request_browser card by itself", () => {
     expect(lastState?.cardStates.get("job:job-1")).toEqual({ kind: "button", reason: BROWSER_AUTO_START_COPY.unseenAddress });
   });
 
-  // A page the turn's own reader couldn't read ends in its link and one card
-  // that waits: opened by itself for an address the person wrote, the browser
-  // read with no press a page robots.txt refused Octo's reader.
-  it("leaves a card for a page Octo's reader couldn't read to the person, also for an address they wrote", async () => {
+  it.each([
+    { guard: { waitsForThePerson: true }, paired: false },
+    { guard: { credentialSetup: true }, paired: false },
+    { guard: {}, paired: true }, // An older worker sent the form and browser separately.
+  ])("requires a press even for a known address with %o", async ({ guard, paired }) => {
     await render();
     await advance(5_000);
     const prompt = sendPrompt();
     const waiting: ChatMessage = { ...card(), metadata: { messageType: "action_request", jobId: "job-1",
-      details: { browserRequest: { task: TASK, location: "auto", waitsForThePerson: true } } } };
-    value.messages = [...value.messages, prompt, waiting];
+      details: { browserRequest: { task: TASK, location: "auto", ...guard } } } };
+    const form: ChatMessage = { ...card(), id: "secret", messageType: "secret_request", metadata: { jobId: "job-1" } };
+    value.messages = [...value.messages, prompt, ...(paired ? [form] : []), waiting];
     await render();
     await advance(10);
     await settleReading();

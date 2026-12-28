@@ -10,7 +10,9 @@ import {
   BrowserRequestHostContext,
   browserRequestDestinations,
   browserRequestFromMessage,
+  browserRequestJobId,
   browserRequestKey,
+  browserRequestTransport,
   browserRequestUnavailableReason,
 } from "./browserRequest";
 import { ChatActionCard, type ChatActionCardAction } from "./ChatActionCard";
@@ -268,6 +270,7 @@ export function ActionRequestEntry({
   const browserHandedOver = Boolean(browserKey && browserRequest?.routed && browserHost?.routedHandedOverKeys?.has(browserKey));
   const browserSuperseded = Boolean(browserKey && browserHost?.newestCardKey && browserHost.newestCardKey !== browserKey);
   const browserReason = browserCardState?.kind === "button" && !browserUnavailable ? browserCardState.reason : null;
+  const [manualKey, setManualKey] = useState<string | null>(null);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
   const [inputValue, setInputValue] = useState("");
   const [selectOpen, setSelectOpen] = useState(false);
@@ -383,6 +386,54 @@ export function ActionRequestEntry({
           },
         ]}
       />
+    );
+  }
+
+  // Keep the worker's existing browser handoff and all its approval checks.
+  // Choosing manual entry only moves focus, without sending a chat reply.
+  if (browserRequest?.credentialSetup && browserKey) {
+    const open = parsed.actions.find(action => action.eventName === "instafy:request-browser" && !action.href);
+    if (!open || manualKey === browserKey || browserDestinations.length !== 1) return null;
+    const shared = browserRequestTransport(browserRequest, browserHost?.transport ?? "shared", browserHost) === "shared";
+    const manual = () => {
+      const job = browserRequestJobId(message);
+      if (!job) return;
+      // A setup may ask for public settings alongside its key. Only
+      // focus a masked input or the provider's existing Add secret control.
+      for (const card of document.querySelectorAll<HTMLElement>("[data-credential-job]")) {
+        if (card.dataset.credentialJob !== job) continue;
+        const target = card.querySelector<HTMLElement>("[data-credential-target]:not(:disabled)");
+        if (target) {
+          target.focus();
+          setManualKey(browserKey);
+          return;
+        }
+      }
+      showStatus("Use this space’s Secrets to manage access.", "info", 3000);
+    };
+    return (
+      <ChatActionCard
+        testId="browser-request-card"
+        title={<>Want help connecting to <span className="break-all" data-testid="browser-request-destination">{browserDestinations[0]}</span>?</>}
+        description={shared
+          ? "I’ll guide you to settings in the shared browser. Others can watch. Sign in yourself and reveal keys only in your own private tab."
+          : "I’ll guide you to settings in Instafy’s browser. Sign in yourself and reveal keys only in your own private tab."}
+        actions={[
+          {
+            id: open.id, label: "Yes, guide me", variant: "primary", onPress: () => void handlePress(open),
+            isDisabled: !!busyActionId || !!browserUnavailable, isLoading: !!busyActionId,
+            loadingLabel: open.busyLabel, testId: "browser-request-continue",
+          },
+          {
+            id: "manual", label: "I’ll provide it myself", onPress: manual,
+            isDisabled: !!busyActionId, testId: "browser-request-manual",
+          },
+        ]}
+      >
+        {browserUnavailable || browserReason ? (
+          <Text as="div" variant="caption" tone="muted">{browserUnavailable || browserReason}</Text>
+        ) : null}
+      </ChatActionCard>
     );
   }
 

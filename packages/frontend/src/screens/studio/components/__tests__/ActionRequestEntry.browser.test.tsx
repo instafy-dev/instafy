@@ -67,6 +67,53 @@ describe("a request_browser card", () => {
 
   const web: BrowserRequestHost = { transport: "shared", personalAvailable: false, sharedUnavailable: false };
 
+  it.each(["input", "button"])("keeps manual entry local to the same job’s secure %s", async (tag) => {
+    const offer = { task: "Open https://accounts.example/keys and stop on the list.", location: "auto",
+      waitsForThePerson: true, credentialSetup: true };
+    const open = vi.fn();
+    window.addEventListener("instafy:request-browser", open);
+    const input = document.createElement(tag);
+    input.dataset.credentialTarget = "";
+    const form = document.createElement("div");
+    form.dataset.credentialJob = "job-1";
+    form.append(document.createElement("input"), input);
+    document.body.append(form);
+    try {
+      const shown = await render(offer, web);
+      expect(shown.destination).toContain("accounts.example");
+      expect(shown.card?.textContent).toContain("Others can watch");
+      expect(shown.button?.textContent).toContain("Yes, guide me");
+      await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="browser-request-manual"]')!.click());
+      expect(document.activeElement).toBe(input);
+      expect(open).not.toHaveBeenCalled();
+      expect(container.querySelector('[data-testid="browser-request-continue"]')).toBeNull();
+      // A regular browser task never inherits this decision.
+      const ordinary = await render({ task: offer.task, location: "auto" }, web);
+      expect(ordinary.button?.textContent).toBe("Open browser and continue");
+    } finally {
+      window.removeEventListener("instafy:request-browser", open);
+      form.remove();
+    }
+  });
+
+  it("uses the normal browser handoff only on Yes and names the destination first", async () => {
+    const offer = { task: "Open provider.example/settings and pause before revealing a value.",
+      location: "auto", credentialSetup: true };
+    const open = vi.fn();
+    window.addEventListener("instafy:request-browser", open);
+    try {
+      const shown = await render(offer, web);
+      expect(shown.destination).toContain("provider.example");
+      expect(open).not.toHaveBeenCalled();
+      await act(async () => shown.button!.click());
+      expect(open).toHaveBeenCalledOnce();
+      expect(open.mock.calls[0]?.[0].detail.messageId).toBe("card");
+      expect((await render({ ...offer, task: "Find the settings" }, web)).button).toBeNull();
+    } finally {
+      window.removeEventListener("instafy:request-browser", open);
+    }
+  });
+
   // The host comes from the task's text, not from the page the browser
   // reached, so the card names it as where the task is headed, never as a
   // page that opened.

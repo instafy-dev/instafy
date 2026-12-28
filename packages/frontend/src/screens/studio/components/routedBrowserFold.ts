@@ -155,6 +155,12 @@ function settledBrowserCardIds(
   const settled = new Set<string>();
   const newest = cards.at(-1);
   if (!newest) return settled;
+  // A manual save continues setup as a regular reply. Do not ask again
+  // on reopening a chat that has already moved past the offer.
+  if (browserRequestFromMessage(newest)?.credentialSetup &&
+      messages.slice(messages.lastIndexOf(newest) + 1).some(row => row.role === "user" && !isUnsentBrowserRequestNotice(row))) {
+    settled.add(newest.id);
+  }
   const newestKey = browserRequestKey(newest);
   const continued = browserRequestContinuedKeys(messages);
   for (const card of cards) {

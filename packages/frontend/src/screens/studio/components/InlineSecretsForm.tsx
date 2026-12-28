@@ -391,6 +391,7 @@ export function InlineSecretsForm({
                   value={draft.value}
                   onChange={(event) => setDraftValue(secret.name, event.target.value)}
                   placeholder={secret.valueHint ? `${secret.valueHint}…` : "Paste it here"}
+                  data-credential-target={draft.visible || saved ? undefined : ""}
                   aria-label={`${secret.valueLabel ?? secret.name} value`}
                   type="text"
                   size="sm"

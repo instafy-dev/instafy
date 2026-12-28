@@ -467,6 +467,16 @@ function turnOf(messages: ChatMessage[], jobId: string): string[] | null {
 describe("a browser card a building turn posted", () => {
   afterEach(() => forgetPromptsSentFromThisPageForTests());
 
+  it("retires the setup offer after a manual reply even when reopening the chat", () => {
+    const offer = message({ ...routedCard(false), metadata: {
+      jobId: ROUTED_JOB, details: { browserRequest: { task: WORDS, location: "auto", credentialSetup: true } },
+    } });
+    const saved = message({ id: "saved", role: "user", content: "I added the key.", timestamp: 3 });
+    expect(resolveRoutedBrowserFold([ask, offer]).settledCardIds.size).toBe(0);
+    expect(resolveRoutedBrowserFold([ask, offer, saved]).settledCardIds.has("card")).toBe(true);
+    expect(resolveRoutedBrowserFold([ask, routedCard(false), saved]).settledCardIds.size).toBe(0);
+  });
+
   it("stays in its turn while it needs the person's press, and leaves once the press opened the browser", () => {
     expect(turnOf(mapTurn, MAP_JOB)).toEqual(["map-step", "map-card", "map-reply"]);
     expect(resolveRoutedBrowserFold(mapTurn).settledCardIds.size).toBe(0);

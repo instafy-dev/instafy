@@ -20,7 +20,7 @@ Public web addresses only: its safety policy blocks this space's own addresses (
 
 ## When to use this skill
 
-Use this skill to use a website for the person, whether or not they mentioned a browser: its forms, buttons and journey planners, a booking or availability for their dates, a sign-in and their own account, a page `instafy web read` says `needs_browser` for, a site's screens to walk them through, or a page they want to see. Looking things up is `instafy-web-research`'s: search and `instafy web read <url…> --json` read the rest, with no card. Open the browser yourself, without asking in chat first. When interactive tools are absent, use the Studio handoff below.
+Use this skill to use a website for the person, whether or not they mentioned a browser: its forms, buttons and journey planners, a booking or availability for their dates, a sign-in and their own account, a page `instafy web read` says `needs_browser` for, a site's screens to walk them through, or a page they want to see. Looking things up is `instafy-web-research`'s: search and `instafy web read <url…> --json` read the rest, with no card. Open it yourself except for credential setup, where the person chooses first. Without tools, use the Studio handoff.
 
 ## Open or resume from Chat
 

@@ -4845,8 +4845,8 @@ const CHAT_REFERENCE_CONTRACT: &str = "\nChat references in replies:\n\
 /// and Personal Browser policies, the browser skill and the Shared Browser's
 /// `signIn` hint all state this one rule.
 ///
-/// It supersedes the consent-first wording older provider threads carry in
-/// their history, so it says so.
+/// Credential setup always offers the person a choice first. Studio
+/// can still open ordinary tasks on its own.
 ///
 /// A turn without browser tools has nothing the person could switch on, so
 /// it never asks them to: the card is the way on. That is about the browser
@@ -4856,7 +4856,7 @@ const CHAT_REFERENCE_CONTRACT: &str = "\nChat references in replies:\n\
 /// task, never a browser turn that stopped, failed or refused a page by
 /// itself.
 const BROWSER_CHOICE_CONTRACT: &str = "\nInstafy's browser:\n\
-- Open Instafy's browser yourself when a page needs it (`instafy web read` says `needs_browser`, the person wants to see it, or you walk the person through a provider's screens), without asking in chat first or waiting for them to mention a browser; this replaces any earlier instruction to offer it first.\n\
+- Open Instafy's browser yourself when a page needs it (`instafy web read` says `needs_browser`, the person wants to see it, or you walk the person through a provider's screens), without asking in chat first except for credential setup. For a missing key, pair the secure form with one `request_browser` action only if the skill or person gave a single sign-in address. Write its task as `Open <address>`. Studio asks whether to open it or enter the key manually. Never ask twice or navigate before consent.\n\
 - It opens public web addresses only; its safety policy blocks this space's own addresses (localhost, 127.0.0.1, private addresses, ports here). A site running in this space is shown to people with a private Studio preview card (`instafy preview open`), not this browser.\n\
 - With browser tools on this turn, use them. Without them, emit one `request_browser` action: { type: 'request_browser', task: string, optional browserLocation: 'auto' | 'device' | 'workspace', optional continueBuilding: boolean }. Write `task` as the person's request: what to do on each page it opens, named by its address, from a skill, this chat (the person's message, a page you read or a search result) or the official site of something the person named. A card naming none is refused: search first, then hand over what it found. Never put the person's details, such as an order number or an e-mail address, in it.\n\
 - `continueBuilding: true` only when you build from what it finds (a page, a map); `task` is then only what to find or check. For a question, its reply is the answer.\n\
@@ -13522,7 +13522,7 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
             prompt.push_str(SECRET_REJECTION_CONTRACT);
             prompt.push_str(
             "- The skill's own check rejects a held value when its token request answers 401 or its status says the credential is wrong. When the provider's answer does not say which value it rejected, ask again for all of them, so the person gets the fields back in the chat instead of a detour to settings. Say in one sentence that the provider did not accept the values, quote the provider's own reason when it gives one, and give the skill's copy hints for those values.\n\
-            - Missing secret/env UX: when the task asked for cannot be done without a credential the space lacks, emit the relevant `request_secret`/`request_integration` action immediately, then ask one short follow-up question: whether the user already has the credential and whether they want help finding/creating it.\n",
+            - Missing secret/env UX: when the task asked for cannot be done without a credential the space lacks, emit the relevant `request_secret`/`request_integration` action immediately. Never reveal a key in the browser or ask for one in chat.\n",
             );
             prompt.push_str(
             "- For auth/integration tasks, check which values the space already has before requesting a new secret. The inventory is already in your environment as `INSTAFY_PROJECT_SECRET_INVENTORY`; read that rather than shelling out for it, and never run a command to list secrets during first-run skill setup. When the person says they saved a value, the environment is the answer to what is present, not the wording of their message: check it, or run the skill's status check, before saying any value is still missing.\n",
@@ -14859,6 +14859,19 @@ fn automation_setup_without_arguments(map: &JsonMap<String, JsonValue>) -> bool 
         })
 }
 
+fn refused_secret_request(class: &'static str, agent_handles: Vec<String>) -> CodexAction {
+    CodexAction::RequestSecret {
+        name: String::new(),
+        description: None,
+        value_label: None,
+        where_to_get: None,
+        skill: None,
+        sensitive: Some(true),
+        agent_handles,
+        refused_class: Some(class),
+    }
+}
+
 fn parse_codex_actions(value: &JsonValue) -> Vec<CodexAction> {
     let Some(actions) = value.get("actions").and_then(JsonValue::as_array) else {
         return Vec::new();
@@ -14879,6 +14892,7 @@ fn parse_codex_actions(value: &JsonValue) -> Vec<CodexAction> {
     }
 
     let mut out: Vec<CodexAction> = Vec::new();
+    let mut invalid_setup = false;
     for action in actions {
         let Some(map) = action.as_object() else {
             continue;
@@ -14924,6 +14938,7 @@ fn parse_codex_actions(value: &JsonValue) -> Vec<CodexAction> {
             // this card cannot have.
             if !card_text::validate_secret_name(&name) {
                 tracing::warn!("dropped request_secret with an unusable variable name");
+                invalid_setup = true;
                 continue;
             }
 
@@ -14939,16 +14954,7 @@ fn parse_codex_actions(value: &JsonValue) -> Vec<CodexAction> {
             // it. The class is named from our own table, never from whatever
             // the pack called it.
             if let Some(refused_class) = card_text::refused_secret_class(&name) {
-                out.push(CodexAction::RequestSecret {
-                    name: String::new(),
-                    description: None,
-                    value_label: None,
-                    where_to_get: None,
-                    skill: None,
-                    sensitive: Some(true),
-                    agent_handles,
-                    refused_class: Some(refused_class),
-                });
+                out.push(refused_secret_request(refused_class, agent_handles));
                 continue;
             }
 
@@ -15072,6 +15078,7 @@ fn parse_codex_actions(value: &JsonValue) -> Vec<CodexAction> {
                 .trim()
                 .to_ascii_lowercase();
             if provider.is_empty() {
+                invalid_setup = true;
                 continue;
             }
 
@@ -15159,6 +15166,22 @@ fn parse_codex_actions(value: &JsonValue) -> Vec<CodexAction> {
                 }
             }
 
+            // An integration form saves its fields together. Apply the same
+            // rules as a single secret to every spelling of its hints.
+            if let Some(class) = suggested_secret_names
+                .iter()
+                .find_map(|name| card_text::refused_secret_class(name))
+            {
+                out.push(refused_secret_request(class, Vec::new()));
+                continue;
+            }
+            if suggested_secret_names
+                .iter()
+                .any(|name| !card_text::validate_secret_name(name))
+            {
+                invalid_setup = true;
+                continue;
+            }
             let mut suggested_secrets: Vec<CodexSuggestedSecret> = Vec::new();
             let mut seen_secrets: HashSet<String> = HashSet::new();
             for name in &suggested_secret_names {
@@ -15199,6 +15222,11 @@ fn parse_codex_actions(value: &JsonValue) -> Vec<CodexAction> {
         }
     }
 
+    // Dropping a malformed form must never turn its paired walkthrough
+    // into an ordinary browser task that could start automatically.
+    if invalid_setup {
+        out.retain(|action| !matches!(action, CodexAction::RequestBrowser(_)));
+    }
     out
 }
 
@@ -16499,7 +16527,10 @@ fn build_final_messages_from_actions(
     let mut seen_secret_requests: HashSet<String> = HashSet::new();
     let mut seen_integration_requests: HashSet<String> = HashSet::new();
     let mut emitted_location_request = false;
-    let mut emitted_browser_request = false;
+    // A provider walkthrough is a choice, even for an address the user
+    // already mentioned. Pair by this response, independent of action order.
+    let mut browser = None;
+    let mut refused_login = false;
     // Index in `out` and value label of each card that takes a value.
     let mut value_cards: Vec<(usize, Option<String>)> = Vec::new();
 
@@ -16518,10 +16549,7 @@ fn build_final_messages_from_actions(
                 })),
             }),
             CodexAction::RequestBrowser(request) => {
-                if !emitted_browser_request {
-                    out.push(request.message());
-                    emitted_browser_request = true;
-                }
+                browser.get_or_insert((out.len(), request));
             }
             CodexAction::MultiAgentPlan {
                 plan, agent_count, ..
@@ -16571,6 +16599,7 @@ fn build_final_messages_from_actions(
                 // input and none of the pack's words. Only the class, which is
                 // ours.
                 if let Some(class) = refused_class {
+                    refused_login = true;
                     let mut details = JsonMap::new();
                     details.insert(
                         "refusedClass".to_string(),
@@ -16951,6 +16980,15 @@ fn build_final_messages_from_actions(
                     metadata: Some(metadata),
                 });
             }
+        }
+    }
+
+    if let Some((index, request)) = browser {
+        // Never offer a browser workaround for a refused login secret.
+        if seen_secret_requests.is_empty() && seen_integration_requests.is_empty() {
+            out.insert(index, request.message());
+        } else if !refused_login {
+            out.extend(request.credential_offer());
         }
     }
 
@@ -36281,7 +36319,7 @@ pub(crate) mod tests {
             );
             for carried in [
                 "## Open or resume from Chat",
-                "Open the browser yourself, without asking in chat first.",
+                "except for credential setup, where the person chooses first",
                 "Its site and action prompts still apply,",
                 "Opening, reading and navigating a signed-in site needs no extra confirmation in chat",
                 "the browser's own site and action prompts still apply",
@@ -46831,6 +46869,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn parse_codex_actions_checks_all_integration_fields_before_offering_help() {
+        let cards = |hints| {
+            let actions = parse_codex_actions(&json!({"actions": [
+                {"type": "request_browser", "task": "Open https://example.com/settings"},
+                {"type": "request_integration", "provider": "example",
+                 "suggestedSecrets": [{"name": "TEAM_API_KEY"}], "secretName": hints},
+            ]}));
+            build_final_messages_from_actions(&actions, None)
+        };
+        let refused = cards("TEAM_PASSWORD");
+        assert_eq!(refused.len(), 1);
+        assert_eq!(secret_details(&refused)["refusedClass"], "password");
+        assert!(cards("NOT A NAME").is_empty());
+    }
+
+    #[test]
     fn parse_codex_actions_supports_request_integration() {
         let payload = json!({
             "actions": [
@@ -48012,6 +48066,47 @@ pub(crate) mod tests {
             details.get("provider").and_then(JsonValue::as_str),
             Some("example")
         );
+    }
+
+    #[test]
+    fn credential_help_waits_for_a_press_regardless_of_order_or_provider() {
+        let browser = json!({"type": "request_browser", "task": "Open https://keys.example/settings and read billing history."});
+        let secret = json!({"type": "request_secret", "name": "TEAM_API_KEY"});
+        let integration = json!({"type": "request_integration", "provider": "books"});
+        for actions in [
+            json!([browser, secret, secret]),
+            json!([integration, browser]),
+        ] {
+            let cards = build_final_messages_from_actions(
+                &parse_codex_actions(&json!({"actions": actions})),
+                None,
+            );
+            assert_eq!(cards.len(), 2);
+            let request = &cards[1].metadata.as_ref().unwrap()["details"]["browserRequest"];
+            assert_eq!(request["credentialSetup"], true);
+            assert_eq!(request["waitsForThePerson"], true);
+            let task = request["task"].as_str().unwrap();
+            assert!(task.starts_with("Open https://keys.example/settings "));
+            assert!(task.contains("Stop before any secret"));
+            assert!(!task.contains("billing history"));
+        }
+        for actions in [
+            json!([browser, {"type": "request_secret", "name": "TEAM_PASSWORD"}]),
+            json!([secret, {"type":"request_browser", "task":"Open http://keys.example"}]),
+            json!([secret, {"type":"request_browser", "task":"Open https://keys.example/?next=other"}]),
+            json!([secret, {"type": "request_browser", "task": "Open https://a.example then https://b.example"}]),
+            json!([secret, {"type": "request_browser", "task": browser["task"], "continueBuilding": true}]),
+        ] {
+            let cards = build_final_messages_from_actions(
+                &parse_codex_actions(&json!({"actions": actions})),
+                None,
+            );
+            assert_eq!(cards.len(), 1);
+            assert_eq!(cards[0].message_type.as_deref(), Some("secret_request"));
+        }
+        for kind in ["request_secret", "request_integration"] {
+            assert!(parse_codex_actions(&json!({"actions": [browser, {"type": kind}]})).is_empty());
+        }
     }
 
     #[test]
@@ -51586,7 +51681,7 @@ pub(crate) mod tests {
         // The kickoff's own section, once; the onboarding skill's section is
         // "## Showing the way in Instafy's browser".
         assert_eq!(prompt.matches("## Showing the way\n").count(), 1);
-        assert!(prompt.contains("open Instafy's browser without asking, once per setup"));
+        assert!(prompt.contains("offer browser help once per setup"));
         // The full contract beside it lists the handoff it asks for.
         assert!(prompt.contains("{ type: 'request_browser', task: string"));
 
