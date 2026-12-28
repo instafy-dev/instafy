@@ -88,7 +88,11 @@ export function MobileStudioNavigationHeader({
           <MobileConversationSwitcher {...conversationSwitcher} title={title} contextCaption={contextCaption} spaceName={spaceName} />
         ) : (
           <div className="min-w-0 flex-1">
-            <h1 className="block truncate text-sm font-semibold" data-testid="mobile-header-title">{title}</h1>
+            {title ? <h1 className="block truncate text-sm font-semibold" data-testid="mobile-header-title">{title}</h1> : (
+              <div aria-hidden="true" className="flex h-5 items-center" data-testid="mobile-header-placeholder">
+                <span className="h-2.5 w-24 rounded-full bg-slate-200 dark:bg-white/10" />
+              </div>
+            )}
             {contextCaption}
           </div>
         )}
