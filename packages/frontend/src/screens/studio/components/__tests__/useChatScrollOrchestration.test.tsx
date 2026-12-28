@@ -830,7 +830,7 @@ describe("useChatScrollController", () => {
       localStorage.clear();
     });
 
-    it.each(["loaded", "failed"])("restores a grouped answer spanning two pages (earlier step %s)", async result => {
+    it.each(["loaded", "failed", "stalled"])("restores a grouped answer spanning two pages (earlier step %s)", async result => {
       vi.stubGlobal("instafyDesktop", {});
       const chat = `desktop-grouped-${result}`;
       persistWorkspaceTabsState({ projects: { "test-project": { conversations: [chat], activeConversationId: chat } } });
@@ -852,12 +852,16 @@ describe("useChatScrollController", () => {
 
       const older = vi.fn();
       if (result === "failed") older.mockRejectedValue(new Error("offline"));
-      const render = (loaded: boolean) => act(async () => root.render(
+      const render = (loaded: boolean, fetching = false) => act(async () => root.render(
         <AnchorHarness conversationId={chat} historyVisit={visit(chat, "cold-grouped")} scrollHeight={1200}
           rows={[loaded ? { ...turn, id: "agent-job-thread:retry", shows: id, top: 200 } : { id, top: 0, height: 590 }, bottom]}
-          historyMessages={loaded ? messages : messages.slice(1)} hasMoreHistory loadOlderMessages={older} />,
+          historyMessages={loaded ? messages : messages.slice(1)} isHistoryLoading={fetching} hasMoreHistory loadOlderMessages={older} />,
       ));
       await render(false);
+      if (result === "stalled") {
+        await render(false, true);
+        await render(false);
+      }
       if (result === "loaded") {
         expect(node().dataset.restoring).toBe("true");
         await render(true);
@@ -962,6 +966,49 @@ describe("useChatScrollController", () => {
       expect(older).toHaveBeenCalledOnce();
     });
 
+    it("keeps restoring past 15 pages and eight seconds while the cursor advances", async () => {
+      const chat = "desktop-deep";
+      await quitReading(chat);
+      vi.useFakeTimers();
+      try {
+        const older = vi.fn();
+        const render = (rowId: string) => act(async () => root.render(
+          <AnchorHarness conversationId={chat} historyVisit={visit(chat, "deep")} hasMoreHistory
+            rows={[{ id: rowId, top: 100, height: 300 }, bottom]} scrollHeight={1200} loadOlderMessages={older} />,
+        ));
+        for (let page = 0; page < 17; page++) {
+          await render(`page-${page}`);
+          await act(async () => vi.advanceTimersByTime(600));
+          expect(node().dataset.restoring).toBe("true");
+        }
+        expect(older).toHaveBeenCalledTimes(17);
+        expect(older).toHaveBeenCalledWith(expect.any(Function), "restore");
+        await render(id);
+        expect(node().scrollTop).toBe(176);
+      } finally { vi.useRealTimers(); }
+    });
+
+    it.each([false, true])("keeps a stalled reading position on a tab round trip (resume %s)", async resume => {
+      const chat = "desktop-timeout-roundtrip-" + resume;
+      await quitReading(chat);
+      vi.useFakeTimers();
+      try {
+        const older = vi.fn();
+        const render = (conversationId: string, back = false) => act(async () => root.render(
+          <AnchorHarness conversationId={conversationId} historyVisit={back && resume ? { ...visit(conversationId, "return"), resume } : visit(conversationId, "cold-roundtrip")} rows={[bottom]}
+            scrollHeight={1200} hasMoreHistory loadOlderMessages={older} />,
+        ));
+        await render(chat);
+        await act(async () => vi.advanceTimersByTime(8001));
+        await act(async () => window.dispatchEvent(new Event("pagehide")));
+        expect(localStorage.getItem("instafy.workspace.chat-positions.v1")).toContain(id);
+        await render("second-tab");
+        await render(chat, true);
+        await act(async () => window.dispatchEvent(new Event("pagehide")));
+        expect(localStorage.getItem("instafy.workspace.chat-positions.v1")).toContain(id);
+      } finally { vi.useRealTimers(); }
+    });
+
     it("does not refetch a stalled page or jump back to a late result", async () => {
       const chat = "desktop-timeout";
       await quitReading(chat);
@@ -976,6 +1023,8 @@ describe("useChatScrollController", () => {
         await render([bottom]);
         expect(older).toHaveBeenCalledTimes(1);
         await act(async () => vi.advanceTimersByTime(8001));
+        await act(async () => window.dispatchEvent(new Event("pagehide")));
+        expect(localStorage.getItem("instafy.workspace.chat-positions.v1")).toContain(id);
         expect(node().dataset.restoring).toBe("false");
         expect(node().scrollTop).toBe(1000);
         await render([{ id, top: 100, height: 300 }, bottom]);

@@ -132,7 +132,7 @@ type UseChatScrollControllerOptions = {
   hasMoreHistory: boolean;
   isHistoryLoading: boolean;
   isInitialHistoryLoading?: boolean;
-  loadOlderMessages: (beforePrepend: BeforePrepend) => void | Promise<unknown>;
+  loadOlderMessages: (beforePrepend: BeforePrepend, reason?: "restore") => void | Promise<unknown>;
   messages: ChatMessage[];
 };
 
@@ -162,6 +162,7 @@ type ConversationScrollSnapshot = {
   scrollTop: number;
   clientWidth: number;
   wasAtBottom: boolean;
+  restoreFailed?: boolean;
   followedDraft?: { jobId: string; height: number; characters: number };
   anchor: MessageScrollAnchor | null;
   revealedMessageId: string | null;
@@ -263,9 +264,10 @@ export function useChatScrollController({
   const recovery = useRef<{ position: typeof position; requested: Set<string>; fetching: boolean } | null>(null);
   useEffect(() => {
     if (!restoringPosition) return;
+    // Time out a stalled cursor, not a long sequence of successful reads.
     const timeout = window.setTimeout(() => setAbandoned(desktop), 8_000);
     return () => window.clearTimeout(timeout);
-  }, [desktop, restoringPosition]);
+  }, [desktop, oldest?.id, restoringPosition]);
   useEffect(() => {
     if (!restoringPosition || pending || !oldest) return;
     if (!recovery.current || recovery.current.position !== position) {
@@ -274,12 +276,12 @@ export function useChatScrollController({
     const { requested, fetching } = recovery.current;
     recovery.current.fetching = isHistoryLoading;
     if (isHistoryLoading || (!fetching && requested.has(oldest.id))) return;
-    if (requested.has(oldest.id) || requested.size >= HISTORY_AUTO_FILL_SAFETY_CAP_PAGES) {
+    if (requested.has(oldest.id)) {
       setAbandoned(desktop);
       return;
     }
     requested.add(oldest.id);
-    void Promise.resolve(loadOlderMessages(() => null)).catch(() => setAbandoned(desktop));
+    void Promise.resolve(loadOlderMessages(() => null, "restore")).catch(() => setAbandoned(desktop));
   }, [desktop, isHistoryLoading, loadOlderMessages, oldest, pending, position, restoringPosition]);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -323,6 +325,7 @@ export function useChatScrollController({
   const pendingMessageTargetRef = useRef<string | null>(null);
   const restoredSnapshotKeyRef = useRef<string | null>(null);
   const restoringInitialHistoryRef = useRef(false);
+  const restoreFailedRef = useRef(false);
   const historyScrollAnchorRef = useRef<{
     node: HTMLDivElement | null;
     baseScrollTop: number;
@@ -371,6 +374,7 @@ export function useChatScrollController({
         (node.scrollTop > 0 && node.scrollTop === lastComposerScrollTopRef.current));
     const followsBottom = !activeMessageTargetRef.current
       && (distanceFromBottom <= AUTO_SCROLL_BOTTOM_THRESHOLD_PX || stillPinned);
+    if (!followsBottom) restoreFailedRef.current = false;
     setAboveLatest(!followsBottom && !activeMessageTargetRef.current);
     // Only measure the draft on departure, never on every token or scroll.
     const draft = leaving && followsBottom
@@ -381,6 +385,7 @@ export function useChatScrollController({
       scrollTop: node.scrollTop,
       clientWidth: node.clientWidth,
       wasAtBottom: followsBottom,
+      restoreFailed: restoreFailedRef.current,
       followedDraft: draft && jobId ? {
         jobId,
         height: draft.getBoundingClientRect().height,
@@ -739,6 +744,8 @@ export function useChatScrollController({
     }
     restoringInitialHistoryRef.current = false;
     if (historyPaginationRef.current.pending) return;
+    // A stalled restore can expose the bottom without the reader choosing it.
+    restoreFailedRef.current = snapshot ? !!snapshot.restoreFailed : !!position && desktop === abandoned;
     if (!snapshot || snapshot.wasAtBottom) {
       cancelScrollAnimation();
       if (activeMessageTargetRef.current) {
@@ -764,7 +771,7 @@ export function useChatScrollController({
     }
     if (anchorSnapshotKey === scrollSnapshotKey) snapshot.clientWidth = node.clientWidth;
     saveCurrentConversationScrollSnapshot();
-  }, [scrollSnapshotKey, anchorSnapshotKey, position, restoringPosition, historyVisit?.messageId, historyVisit?.resume, applyHistoryScrollAnchor, cancelScrollAnimation, clearHistoryScrollAnchor, isInitialHistoryLoading, layoutRevision, measureHistoryWindowUnderfill, messages, saveCurrentConversationScrollSnapshot, scrollToBottom, startHistoryScrollAnchor]);
+  }, [scrollSnapshotKey, anchorSnapshotKey, position, desktop, abandoned, restoringPosition, historyVisit?.messageId, historyVisit?.resume, applyHistoryScrollAnchor, cancelScrollAnimation, clearHistoryScrollAnchor, isInitialHistoryLoading, layoutRevision, measureHistoryWindowUnderfill, messages, saveCurrentConversationScrollSnapshot, scrollToBottom, startHistoryScrollAnchor]);
 
   useEffect(() => () => { if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current); }, []);
 
@@ -894,7 +901,7 @@ export function useChatScrollController({
     }
     const persist = () => {
       const snapshot = conversationScrollSnapshots.get(scrollSnapshotKey);
-      if (snapshot) desktop?.save(snapshot, latestMessages.current);
+      if (snapshot && !snapshot.restoreFailed) desktop?.save(snapshot, latestMessages.current);
     };
     const intervalId = window.setInterval(() => {
       saveCurrentConversationScrollSnapshot();
