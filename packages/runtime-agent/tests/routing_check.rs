@@ -574,7 +574,7 @@ fn expected_answer(case: &Case) -> Value {
         "reason": "The stand-in model answers the expected route.",
         "selectedSkills": [],
         "confidence": 100,
-        "requiresContextLookup": false,
+        "requiresContextLookup": case.expect.requires_context_lookup.unwrap_or(false),
         "requiresCommandExecution": false,
         "workspaceFileChangeRequirement": requirement,
         "deeperResearch": case.expect.deeper_research,

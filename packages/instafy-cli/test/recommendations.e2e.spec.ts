@@ -70,6 +70,7 @@ async function runCli(cwd: string, args: string[], extraEnv: NodeJS.ProcessEnv =
 
 describe("connected space briefings", () => {
   const targetId = randomUUID();
+  const readAt = expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
   const chat = {
     conversationId, title: null, updatedAt: "2026-12-10T12:04:00Z", lastRunStatus: null,
     messages: [{ role: "user", content: "Waiting for a decision.", createdAt: "2026-12-10T12:03:00Z" }],
@@ -82,6 +83,125 @@ describe("connected space briefings", () => {
       CONTROLLER_ACCESS_TOKEN: "scoped-job-token", CONTROLLER_BASE_URL: url,
     };
   }
+
+  it("lists connected chats in one request, projecting only safe fields and retaining page boundaries", async () => {
+    const message = { ...chat.messages[0], speaker: "self", truncated: true };
+    const shared = { ...chat, messages: [message], messagesTruncated: true };
+    const mock = await controller({
+      spaces: [{
+        ...space, nextCursor: "more_chats-2", grantId: randomUUID(),
+        chats: [{ ...shared, metadata: { internal: true }, messages: [{ ...message, createdBy: randomUUID() }] }],
+      }],
+      localChats: [{ ...shared, projectId: spaceId }],
+      localNextCursor: "local-2",
+    });
+    const result = await runCli(workspace(), ["conversation", "list", "--connected", "--json"], runtime(mock.url));
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      readAt, spaces: [{ ...space, chats: [shared], nextCursor: "more_chats-2" }],
+      localChats: [shared], localNextCursor: "local-2",
+    });
+    expect(mock.requests).toEqual([{
+      method: "GET", url: `/projects/${spaceId}/connections/conversations`, auth: "Bearer scoped-job-token", body: null,
+    }]);
+  });
+
+  it("preserves every chat and cursor when long previews would hide the middle of the list", async () => {
+    const message = { ...chat.messages[0], content: "🌊".repeat(500) };
+    const roots = () => Array.from({ length: 8 }, () => ({
+      ...chat, conversationId: randomUUID(), messages: [message, message, message],
+    }));
+    const spaces = Array.from({ length: 3 }, () => ({
+      ...space, projectId: randomUUID(), nextCursor: "continue", chats: roots(),
+    }));
+    const localChats = roots();
+    const mock = await controller({ spaces, localChats, localNextCursor: "local" });
+    const result = await runCli(workspace(), ["conversation", "list", "--connected", "--json"], runtime(mock.url));
+    expect(result.code, result.stderr).toBe(0);
+    const preview = { ...message, content: "🌊".repeat(128), truncated: true };
+    const compact = (item: typeof chat) => ({ ...item, messages: [preview], messagesTruncated: true });
+    expect(JSON.parse(result.stdout)).toEqual({
+      readAt, spaces: spaces.map(s => ({ ...s, chats: s.chats.map(compact) })),
+      localChats: localChats.map(compact), localNextCursor: "local",
+    });
+    const one = await controller({ spaces: [spaces[1]] });
+    const page = await runCli(workspace(), ["conversation", "list", "--from-space", spaces[1].projectId, "--json"], runtime(one.url));
+    expect(JSON.parse(page.stdout)).toEqual({ readAt, spaces: [spaces[1]] });
+  });
+
+  it.each([false, true])("pages the selected space without switching the runtime source (local=%s)", async local => {
+    const target = local ? spaceId : targetId;
+    const body = local ? { spaces: [], localChats: [chat] } : { spaces: [space] };
+    const mock = await controller(body);
+    const result = await runCli(workspace(), [
+      "conversation", "list", "--from-space", target, "--cursor", "more-2", "--limit", "3", "--json",
+    ], runtime(mock.url));
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ readAt, ...body });
+    expect(mock.requests).toHaveLength(1);
+    const url = new URL(mock.requests[0].url, mock.url);
+    expect(url.pathname).toBe(`/projects/${spaceId}/connections/conversations`);
+    expect(Object.fromEntries(url.searchParams)).toEqual({ targetProjectId: target, cursor: "more-2", limit: "3" });
+  });
+
+  it("reads only the requested connected chat and follows an opaque message cursor", async () => {
+    const page = { ...chat, messagesTruncated: true, nextCursor: "older-3" };
+    const mock = await controller({ ...page, metadata: { private: true } });
+    const result = await runCli(workspace(), [
+      "conversation", "show", conversationId, "--from-space", targetId, "--cursor", "older-2", "--limit", "12", "--json",
+    ], runtime(mock.url));
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ readAt, ...page });
+    expect(mock.requests).toEqual([{
+      method: "GET", auth: "Bearer scoped-job-token", body: null,
+      url: `/projects/${spaceId}/connections/${targetId}/chats/${conversationId}/messages?cursor=older-2&limit=12`,
+    }]);
+  });
+
+  it("escapes untrusted controls in the human-readable connected message view", async () => {
+    const mock = await controller({
+      ...chat, title: "Sign off", messages: [{ ...chat.messages[0], content: "Hi\u001b[31m", truncated: true }],
+    });
+    const result = await runCli(workspace(), ["conversation", "show", conversationId, "--from-space", targetId], runtime(mock.url));
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toContain("Hi\\u001b[31m…");
+    expect(result.stdout).not.toContain(conversationId);
+  });
+
+  it.each([
+    ["list", "--connected", "--include-threads"],
+    ["list", "--connected", "--limit", "2.5"],
+    ["list", "--connected", "--limit", "26"],
+    ["list", "--cursor", "missing-space"],
+    ["list", "--from-space", "../elsewhere"],
+    ["list", "--from-space", targetId, "--cursor", "a&b"],
+    ["show", "--from-space", targetId],
+    ["show", "Pilot schedule", "--from-space", targetId],
+    ["show", conversationId, "--from-space", ""],
+    ["show", conversationId, "--from-space", targetId, "--transcript"],
+    ["show", conversationId, "--from-space", targetId, "--include-threads"],
+    ["show", conversationId, "--from-space", targetId, "--limit", "0"],
+  ])("rejects ambiguous or invalid connected arguments before sending (%#)", async (...args) => {
+    const mock = await controller({});
+    const result = await runCli(workspace(), ["conversation", ...args, "--json"], runtime(mock.url));
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(mock.requests).toHaveLength(0);
+  });
+
+  it.each([
+    { args: ["list", "--connected"], body: { spaces: [{ ...space, nextCursor: { hidden: true } }] } },
+    { args: ["list", "--from-space", targetId], body: { spaces: [{ ...space, projectId: randomUUID() }] } },
+    { args: ["show", conversationId, "--from-space", targetId], body: { ...chat, conversationId: randomUUID() } },
+    { args: ["show", conversationId, "--from-space", targetId], body: { ...chat, messagesTruncated: "no" } },
+    { args: ["show", conversationId, "--from-space", targetId], body: { message: "No access" }, status: 403 },
+  ])("never falls back to local history for a mismatched or unavailable page (%#)", async ({ args, body, status }) => {
+    const mock = await controller(body, status);
+    const result = await runCli(workspace(), ["conversation", ...args, "--json"], runtime(mock.url));
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(mock.requests).toHaveLength(1);
+  });
 
   it("uses only the runtime's source space and emits only the briefing fields", async () => {
     const mock = await controller({

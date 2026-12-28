@@ -31,6 +31,8 @@ Run Instafy spaces locally and connect them back to Instafy Studio — from any 
   - Works for existing members and pending invites.
   - `builder` means read & write.
   - Fallbacks: `--space <id>` or `--team-id <uuid>` when the folder is not linked yet
+- `instafy conversation list --connected --json` — list shared chats from connected spaces, with three recent excerpts per chat. Pass `--from-space <projectId> --cursor <nextCursor>` for older chats in that space.
+- `instafy conversation show <conversationId> --from-space <projectId> --json` — read recent shared messages without switching spaces. Use the chat’s `nextCursor` with `--cursor` for older messages. Excerpts are limited to 500 characters each.
 - `instafy conversation search "<keywords>"` — search recent titles/previews and recent messages in at most 12 conversations. Use `grep` for persisted message content beyond those recent pages.
 - `instafy conversation grep "<text>" --json` — search authorized persisted user/assistant messages in the linked space, with snippets and exact message IDs.
 - `instafy conversation context <conversationId> <messageId> --json` — read a bounded window around an exact message, including old messages outside the latest history page.

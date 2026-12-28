@@ -203,8 +203,9 @@ The report shows credits charged next to the credits the tokens should have cost
 
 ## Routing check
 
-The routing preflight decides how a message enters the runtime: one building turn (`direct`), Instafy's browser
-(`browser`), or the browser and then a build (`browser_then_build`). One reworded sentence in a skill can move a
+The routing preflight can send a message to the parent (`direct`), a lookup in Instafy chats
+(`cross_chat_lookup`), Instafy's browser (`browser`) or the browser and then a build
+(`browser_then_build`). One reworded sentence in a skill can move a
 route while every wording test still passes. The routing check shows that before the change merges.
 
 Run it after a change to anything a turn reads and before merging: a skill or `AGENTS.md` under
@@ -218,7 +219,10 @@ routing input is built by the job's own code, in a new space's folder that holds
 runs with the routing preflight's own run options and settings, on Instafy AI's model, and its answer is read by the
 job's own parser, as the job then acts on it. The cases are in
 `packages/runtime-agent/tests/fixtures/routing-check-cases.json`. Each has a message, the chat it was sent in (the
-history entries the runtime receives), the expected route and why. A case can also list the
+history entries the runtime receives), the expected route and why. An optional `requiresContextLookup`
+in `expect` checks whether the runtime requires evidence of a read. For example, asking about a past
+report can use the chat, while checking for changes since that report requires a fresh lookup.
+A case can also list the
 `workspaceFileChangeRequirement` values it accepts, what the routing preflight says the turn after it must change:
 after a Stop and an Undo, "keep going" must not require a change. Whether that turn then leaves the undone change
 alone, only a real turn shows. A case with `"integratedSearch": true` is sent where Octo can search the web for the

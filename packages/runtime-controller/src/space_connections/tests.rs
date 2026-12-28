@@ -62,10 +62,12 @@ impl Fixture {
         .await
     }
 
+    async fn read(&self, token: &str, suffix: &str) -> anyhow::Result<Value> {
+        self.call(token, "GET", suffix, None, StatusCode::OK).await
+    }
+
     async fn spaces(&self, token: &str) -> anyhow::Result<Value> {
-        let body = self
-            .call(token, "GET", "/briefing", None, StatusCode::OK)
-            .await?;
+        let body = self.read(token, "/briefing").await?;
         Ok(body["spaces"].clone())
     }
 
@@ -295,15 +297,95 @@ async fn briefing_is_bounded_to_visible_shared_roots_and_displayed_text() -> any
         assert!(item["messages"][1].get("speaker").is_none());
         let texts = item["messages"].as_array().unwrap().iter().map(|m|m["content"].as_str().unwrap()).collect::<Vec<_>>();
         assert_eq!(texts,["/goal launch", &"ø".repeat(500),"Waiting"]);
+        assert!(item.get("messagesTruncated").is_none());
+        assert!(item["messages"][1].get("truncated").is_none());
         let link = |id| format!("/{}/chats/{id}",f.target);
+        let detail = |id| format!("{}/messages?limit=3", link(id));
+        let page = f.read(&f.token, &detail(chat)).await?;
+        assert_eq!(page["messagesTruncated"], true);
+        assert_eq!(page["messages"][1]["truncated"], true);
+        assert_eq!(page["messages"][1]["content"], "ø".repeat(500));
+        assert!(!page.to_string().contains("excluded"));
+        f.call(&f.token, "GET", &detail(private), None, StatusCode::NOT_FOUND).await?;
         let checked = f.call(&f.token,"GET",&link(chat),None,StatusCode::OK).await?;
         assert_eq!(checked,json!({"projectId":f.target,"conversationId":chat}));
         f.call(&f.token,"GET",&link(private),None,StatusCode::NOT_FOUND).await?;
         sql(pool,"update conversations set metadata=jsonb_build_object($2::text,'hidden') where id=$1",&[&chat,&lifecycle]).await?;
         f.call(&f.token,"GET",&link(chat),None,StatusCode::NOT_FOUND).await?;
+        f.call(&f.token, "GET", &detail(chat), None, StatusCode::NOT_FOUND).await?;
         assert_eq!(f.spaces(&f.token).await?[0]["chats"],json!([]));
         sql(pool,"insert into conversations(id,project_id,created_by) select gen_random_uuid(),$1,$2 from generate_series(1,10)",&[&f.target, &owner]).await?;
         assert_eq!(f.spaces(&f.token).await?[0]["chats"].as_array().unwrap().len(),4);
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+async fn connected_pages_include_older_chats_and_keep_ties_and_cursors_scoped() -> anyhow::Result<()>
+{
+    with_space("connection-pages", false, |h| async move {
+        let f = Fixture::new(h).await?;
+        let pool = &f.h.pool;
+        let grant = f.connect(false).await?;
+        // Equal timestamps force keyset pagination to use the ID on both reads.
+        let mut ids: Vec<_> = (0..13).map(|_| Uuid::new_v4()).collect();
+        ids.sort();
+        sql(pool,
+            "insert into conversations(id,project_id,created_by,visibility,created_at)
+             select id,$1,$2,'public',now() from unnest($3::uuid[]) as item(id)",
+            &[&f.target, &f.h.space.owner, &ids]).await?;
+        let fifth = ids[8];
+        sql(pool,
+            "insert into conversation_messages(id,project_id,conversation_id,role,content,created_at)
+             select id,$1,$2,'user',n::text,now()
+             from unnest($3::uuid[]) with ordinality as item(id,n)",
+            &[&f.target, &fifth, &ids]).await?;
+
+        let first = f.read(&f.token, "/conversations").await?;
+        let space = &first["spaces"][0];
+        let chats = space["chats"].as_array().unwrap();
+        assert_eq!(chats.len(), 8);
+        assert_eq!(chats[4]["conversationId"], fifth.to_string());
+        assert_eq!(chats[4]["messagesTruncated"], true);
+        assert_eq!(chats[4]["messages"][0]["content"], "11");
+        assert_eq!(chats[0]["messagesTruncated"], false);
+        let cursor = space["nextCursor"].as_str().unwrap();
+        let scoped = format!("/conversations?targetProjectId={}&cursor={cursor}", f.target);
+        let older = f.read(&f.token, &scoped).await?;
+        let more = &older["spaces"][0];
+        assert!(more.get("nextCursor").is_none());
+        let all: Vec<_> = chats.iter().chain(more["chats"].as_array().unwrap())
+            .map(|chat| chat["conversationId"].as_str().unwrap()).collect();
+        assert_eq!(all, ids.iter().rev().map(Uuid::to_string).collect::<Vec<_>>());
+
+        let path = format!("/{}/chats/{fifth}/messages", f.target);
+        let page = f.read(&f.token, &path).await?;
+        assert_eq!(page["messages"].as_array().unwrap().len(), 12);
+        assert_eq!(page["messages"][0]["content"], "2");
+        assert_eq!(page["messages"][11]["content"], "13");
+        assert_eq!(page["messagesTruncated"], true);
+        let next = page["nextCursor"].as_str().unwrap();
+        let rest = f.read(&f.token, &format!("{path}?cursor={next}")).await?;
+        assert_eq!(rest["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(rest["messages"][0]["content"], "1");
+        assert_eq!(rest["messagesTruncated"], false);
+        assert!(rest.get("nextCursor").is_none());
+        for invalid in [
+            format!("/conversations?cursor={cursor}"),
+            format!("/conversations?targetProjectId={}&cursor={cursor}", Uuid::new_v4()),
+            format!("{path}?cursor={cursor}"),
+            format!("/{}/chats/{}/messages?cursor={next}", f.target, ids[0]),
+            format!("{path}?cursor={}", "x".repeat(257)),
+            format!("{path}?limit=0"),
+            "/conversations?limit=26".into(),
+        ] {
+            f.call(&f.token, "GET", &invalid, None, StatusCode::BAD_REQUEST).await?;
+        }
+        let delete = format!("/{}", grant["id"].as_str().unwrap());
+        f.call(&f.token, "DELETE", &delete, None, StatusCode::OK).await?;
+        for route in [scoped, format!("{path}?cursor={next}")] {
+            f.call(&f.token, "GET", &route, None, StatusCode::NOT_FOUND).await?;
+        }
         Ok(())
     }).await
 }
@@ -440,6 +522,10 @@ async fn leased_home_turn_reads_only_while_private_and_cannot_manage_grants() ->
             f.spaces(token).await?,
             json!([{"projectId":f.target,"name":"Launch","chats":[]}])
         );
+        let list = f.read(token, "/conversations").await?;
+        assert!(list.get("localChats").is_none());
+        assert_eq!(list["spaces"][0]["projectId"],f.target.to_string());
+        f.call(token, "GET", &format!("/conversations?targetProjectId={}",s.project_id), None, StatusCode::NOT_FOUND).await?;
         let delete = format!("/{}", grant["id"].as_str().unwrap());
         f.call(token, "DELETE", &delete, None, StatusCode::UNAUTHORIZED)
             .await?;
@@ -470,6 +556,7 @@ async fn leased_home_turn_reads_only_while_private_and_cannot_manage_grants() ->
         .await?;
         f.call(token, "GET", "/briefing", None, StatusCode::FORBIDDEN)
             .await?;
+        f.call(token, "GET", "/conversations", None, StatusCode::FORBIDDEN).await?;
         sql(
             &h.pool,
             "delete from conversation_participants where conversation_id=$1 and user_id=$2",
@@ -547,7 +634,28 @@ async fn leased_managed_review_reads_only_grants_with_explicit_review_consent() 
         ).await?;
         let leased = f.lease_review().await?;
         let token = leased["controller_token"].as_str().expect("review token");
-        let body = f.call(token, "GET", "/briefing", None, StatusCode::OK).await?;
+        let local_path = format!("/conversations?targetProjectId={}&limit=1", s.project_id);
+        let local = f.read(token, &local_path).await?;
+        assert_eq!(local["spaces"], json!([]));
+        assert_eq!(local["localChats"].as_array().unwrap().len(), 1);
+        let next = local["localNextCursor"].as_str().unwrap();
+        let older = f.read(token, &format!("{local_path}&cursor={next}")).await?;
+        assert_ne!(older["localChats"][0]["conversationId"], local["localChats"][0]["conversationId"]);
+        assert!(older.get("localNextCursor").is_none());
+        let denied = format!("/conversations?targetProjectId={}", f.target);
+        f.call(token, "GET", &denied, None, StatusCode::NOT_FOUND).await?;
+        let path = format!("/{second}/chats/{remote}/messages");
+        let detail = f.read(token, &path).await?;
+        assert_eq!(detail["conversationId"], remote.to_string());
+        let target = format!("/conversations?targetProjectId={second}");
+        let single = f.read(token, &target).await?;
+        assert!(single.get("localChats").is_none());
+        assert_eq!(single["spaces"][0]["projectId"], second.to_string());
+        // A successful single-space list and individual message read cannot
+        // stand in for the required pass over all consented connections.
+        let (status, _) = f.deliver(&leased).await?;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let body = f.read(token, "/conversations").await?;
         let spaces = body["spaces"].as_array().unwrap();
         assert_eq!(spaces.len(), 1);
         assert_eq!(spaces[0]["projectId"], second.to_string());
@@ -559,6 +667,11 @@ async fn leased_managed_review_reads_only_grants_with_explicit_review_consent() 
         for id in [s.log,s.other_chat] {
             assert!(local.iter().any(|chat| chat["conversationId"] == id.to_string()));
         }
+        let checked: bool = sql_one(&h.pool,
+            "select exists(select from space_review_briefings
+             where job_id=$1 and cardinality(connection_ids)=1)",
+            &[&Uuid::parse_str(leased["id"].as_str().unwrap())?]).await?;
+        assert!(checked);
         sql(
             &h.pool,
             "update agent_jobs set payload=payload #- '{metadata,spaceReview}' where project_id=$1",
@@ -690,6 +803,52 @@ async fn a_briefing_does_not_cover_a_replacement_grant_or_a_later_lease() -> any
 }
 
 #[tokio::test]
+async fn review_delivery_waits_for_the_job_before_locking_its_chat() -> anyhow::Result<()> {
+    with_space("review-progress", false, |h| async move {
+        let f = Fixture::new(h).await?;
+        let lease = f.lease_review().await?;
+        let job = Uuid::parse_str(lease["id"].as_str().unwrap())?;
+        let chat = Uuid::parse_str(lease["conversation_id"].as_str().unwrap())?;
+
+        // agent_message holds the job through the progress message insert,
+        // whose foreign key must still be able to reference the chat.
+        let mut connection = f.h.pool.get().await?;
+        let progress = connection.transaction().await?;
+        let pid: i32 = progress
+            .query_one(
+                "select pg_backend_pid() from agent_jobs where id=$1 for update",
+                &[&job],
+            )
+            .await?
+            .get(0);
+        let check_progress = async {
+            eventually("review delivery waiting on the job", || async {
+                let waiting: bool = sql_one(
+                    &f.h.pool,
+                    "select exists(select 1 from pg_stat_activity where $1=any(pg_blocking_pids(pid)))",
+                    &[&pid],
+                )
+                .await?;
+                Ok(waiting.then_some(()))
+            })
+            .await?;
+            progress
+                .query_one(
+                    "select id from conversations where id=$1 for key share nowait",
+                    &[&chat],
+                )
+                .await?;
+            progress.rollback().await?;
+            anyhow::Ok(())
+        };
+        let ((status, body), ()) = tokio::try_join!(f.deliver(&lease), check_progress)?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn enabling_another_connection_after_delivery_does_not_repeat_the_run() -> anyhow::Result<()>
 {
     with_space("review-delivered", false, |h| async move {
@@ -757,8 +916,7 @@ async fn only_a_managed_review_gets_local_shared_roots_even_without_grants() -> 
         assert_eq!(receipt["ids"], json!([]));
         let prompt = receipt["prompt"].as_str().unwrap();
         assert!(prompt.contains("localChats"));
-        assert!(prompt.contains("instafy connections briefing --json"));
-        assert!(prompt.contains("instafy conversation list"));
+        assert!(prompt.contains("instafy conversation list --connected --json"));
         assert!(prompt.contains("instafy recommendations list"));
         sql(
             &f.h.pool,

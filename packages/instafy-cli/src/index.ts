@@ -2739,12 +2739,24 @@ conversationCreateCommand.action(async (opts) => {
   }
 });
 
+function conversationLimit(opts: { limit?: string; connected?: boolean; fromSpace?: string }): number | undefined {
+  if (opts.limit === undefined) return undefined;
+  if (opts.connected || opts.fromSpace !== undefined) {
+    if (!/^\d+$/.test(opts.limit)) throw new Error("--limit must be an integer for connected reads.");
+  }
+  return Number.parseInt(opts.limit);
+}
+
 const conversationListCommand = conversationCommand
   .command("list")
   .description("List recent conversations for a space")
+  .allowExcessArguments(false)
+  .option("--connected", "List shared chats in connected spaces")
+  .option("--from-space <id>", "Read one connected space by UUID")
+  .option("--cursor <cursor>", "Continue older chats in the same --from-space")
   .option("--space <id>", "Space UUID (defaults to SPACE_ID or .instafy/space.json)")
   .option("--include-threads", "Include child threads in addition to root conversations")
-  .option("--limit <n>", "Max conversations to return (1-200, default: 50)", Number.parseInt)
+  .option("--limit <n>", "Max chats per space (local 1-200, default 50, connected 1-25, default 8)")
   .option("--json", "Output JSON");
 addServerUrlOptions(conversationListCommand);
 addAccessTokenOptions(conversationListCommand, "Instafy access token");
@@ -2753,7 +2765,10 @@ conversationListCommand.action(async (opts) => {
     await listConversations({
       project: opts.space,
       includeThreads: opts.includeThreads,
-      limit: opts.limit,
+      connected: opts.connected,
+      fromSpace: opts.fromSpace,
+      cursor: opts.cursor,
+      limit: conversationLimit(opts),
       controllerUrl: opts.serverUrl,
       accessToken: opts.accessToken,
       json: opts.json,
@@ -2847,10 +2862,11 @@ const conversationShowCommand = conversationCommand
   .description("Show messages from a conversation by id or title/search text")
   .argument("[conversation...]", "Conversation id or title/search text (defaults to INSTAFY_CONVERSATION_ID)")
   .option("--space <id>", "Space UUID (defaults to SPACE_ID or .instafy/space.json)")
+  .option("--from-space <id>", "Read shared excerpts by conversation UUID from a connected space")
   .option("--include-threads", "Include child threads in addition to root conversations")
-  .option("--limit <n>", "Max messages to return (1-200, default: 80)", Number.parseInt)
+  .option("--limit <n>", "Max messages (local 1-200, default 80, connected 1-25, default 12)")
   .option("--transcript", "Read user/assistant text without runtime events or metadata (scans up to 2,000 rows)")
-  .option("--cursor <messageId>", "Continue older transcript rows from nextCursor (requires --transcript)")
+  .option("--cursor <cursor>", "Continue older messages with --transcript or --from-space")
   .option("--json", "Output JSON");
 addServerUrlOptions(conversationShowCommand);
 addAccessTokenOptions(conversationShowCommand, "Instafy access token");
@@ -2862,7 +2878,8 @@ conversationShowCommand.action(async (targetParts, opts) => {
         Array.isArray(targetParts) && targetParts.length > 0 ? targetParts.join(" ") : undefined,
       project: opts.space,
       includeThreads: opts.includeThreads,
-      limit: opts.limit,
+      fromSpace: opts.fromSpace,
+      limit: conversationLimit(opts),
       transcript: opts.transcript,
       cursor: opts.cursor,
       controllerUrl: opts.serverUrl,

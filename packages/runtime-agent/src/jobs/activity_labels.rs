@@ -778,7 +778,7 @@ impl<'a> Matcher<'a> {
             ("preview", Some("close")) => &PREVIEW_CLOSE,
             ("bind", Some("init" | "serve")) => &BIND,
             ("tunnel", Some("start")) => &TUNNEL,
-            ("conversation", Some("search" | "grep" | "show"))
+            ("conversation", Some("list" | "search" | "grep" | "show"))
             | ("connections", Some("briefing")) => &CONVERSATION_SEARCH,
             ("secrets", _) | ("agents", Some("context")) => &SAVED_SETTINGS,
             _ => return None,
@@ -2526,6 +2526,10 @@ mod tests {
             ("instafy tunnel start --port 3000", "instafy/tunnel"),
             (
                 "instafy conversation search lisbon",
+                "instafy/conversation-search",
+            ),
+            (
+                "instafy conversation list --connected --json",
                 "instafy/conversation-search",
             ),
             (

@@ -28,11 +28,19 @@ space, the link includes its name when available, such as **Design review › Mo
 checkout**. Selecting a source rechecks the connection and opens the chat in its own space.
 Use Back to return to the briefing.
 
-A briefing covers up to four recent shared top-level chats per connected space.
-It includes titles, activity times, latest run status when available and up to
-three recent user or assistant excerpts per chat, each at most 500 characters.
-An excerpt can include sensitive text. The model sees a partial view and may
-miss an update. Open the source before acting on a high-impact decision.
+Home and scheduled reviews use the same `instafy-space-review` skill to
+weigh requests against later replies, handoffs and deadlines. An interactive
+update stays in the current chat. Asking what needs attention does not start
+a schedule or send a notification.
+
+The [conversation CLI](CLI.md#connected-space-briefings) starts with up to
+eight recent shared top-level chats per connected space. Each includes its
+title, activity time, latest run status when available and up to three recent
+user or assistant messages. The agent can page through older chats and
+read more messages from a relevant conversation under the same permissions.
+Each excerpt is limited to 500 characters and can contain sensitive text.
+A short summary can still miss work. Check the linked chat before making a
+high-impact decision.
 
 ## Request a check-in
 
@@ -81,10 +89,15 @@ schedule is created by the upgrade.
 | `GET /projects/:source/connections` | List the owner's active grants. |
 | `POST /projects/:source/connections` | Connect `targetProjectId` with optional `includeReviews`. |
 | `DELETE /projects/:source/connections/:id` | Revoke this exact grant. |
-| `GET /projects/:source/connections/briefing` | Read the bounded [CLI briefing](CLI.md#connected-space-briefings). |
+| `GET /projects/:source/connections/conversations` | List shared activity. Pass `targetProjectId` for one space and its optional `cursor` for older chats. |
+| `GET /projects/:source/connections/:target/chats/:chat/messages` | Read a shared chat, with an optional `cursor` for older messages. |
+| `GET /projects/:source/connections/briefing` | Compatibility view of four recent chats per connection. |
 | `GET /projects/:source/connections/:target/chats/:chat` | Revalidate a source link. |
 
-Only the briefing accepts scoped job tokens. The controller checks the active
+Scoped job tokens can use only the shared reads (list, messages and the
+compatibility view). Lists default to eight chats per space and message
+pages to twelve messages. Both accept `limit` from 1 to 25. Each cursor
+continues one space or chat and confers no permissions. The controller checks the active
 lease, source, owner, private audience and controller-recorded dispatch. A
 managed review sees only connections with review permission. A normal prompt
 automation, child job or autonomous continuation cannot use a person's

@@ -1322,11 +1322,14 @@ mod tests {
             routing_evidence_progress(None, &[command(lookup, "completed", Some(0))])
                 .context_retrieval
         );
-        // Briefings and `conversation show` both support scoped reads without a target.
-        // Option values are not targets, so they neither block nor fake the lookup.
+        // Local and connected reads earn context evidence only. A CLI too old
+        // to accept the options exits nonzero and earns nothing.
         for text in [
             "instafy connections briefing",
             "instafy connections briefing --json",
+            "instafy conversation list --connected --json",
+            "instafy conversation list --from-space 123e4567-e89b-12d3-a456-426614174000 --cursor older --json",
+            "instafy conversation show 123e4567-e89b-12d3-a456-426614174001 --from-space 123e4567-e89b-12d3-a456-426614174000 --json",
             "instafy conversation show --json",
             "instafy conversation show --include-threads --json",
             "instafy conversation show",
@@ -1337,12 +1340,14 @@ mod tests {
             "instafy conversation show --server-url http://127.0.0.1:8788 --json",
             "instafy conversation show --space 123e4567-e89b-12d3-a456-426614174000 record --json",
         ] {
-            assert!(
-                routing_evidence_progress(None, &[command(text, "completed", Some(0))])
-                    .context_retrieval,
+            assert_eq!(
+                routing_evidence_progress(None, &[command(text, "completed", Some(0))]),
+                RoutingEvidenceProgress {
+                    context_retrieval: true,
+                    command_observation: false,
+                },
                 "{text}"
             );
-            // A CLI too old to fill in the id exits nonzero and earns nothing.
             assert!(
                 !routing_evidence_progress(None, &[command(text, "completed", Some(1))])
                     .context_retrieval,
@@ -1358,6 +1363,8 @@ mod tests {
             "instafy connections briefing --json -h",
             "instafy connections list",
             "echo instafy connections briefing --json",
+            "instafy conversation list --connected --help",
+            "echo instafy conversation list --connected --json",
             "instafy conversation search --help",
             "instafy conversation search --json",
             "instafy conversation show --help",

@@ -1,5 +1,5 @@
-//! A page read, a skill read or the AI's own web search reaches the model whole, whatever cap the
-//! model set for it.
+//! Page, connected chat and skill reads and web searches get the largest output cap the
+//! turn allows, even if the model requests a smaller one.
 //!
 //! Codex keeps the start and the end of a command's output and cuts its middle ("…N tokens
 //! truncated…"). An `exec_command` call's output is cut at the smaller of the cap the call sets
@@ -15,7 +15,7 @@
 //!
 //! So the runtime raises those numbers on the model's response, before Codex runs the call (Codex's
 //! `ModelResponseInterceptor`, the hook `required_execution` uses too). A command that runs
-//! `instafy web read` or prints a skill's file or an `AGENTS.md` ([`names_a_read`]), whatever else
+//! `instafy web read`, reads connected chats or prints a skill or `AGENTS.md` ([`names_a_read`]), whatever else
 //! it prints, gets a cap no lower than the most Codex carries of one output, and Codex's longest
 //! yield time, so a read that ends within 30 seconds comes back whole in its own call:
 //! - an `exec_command` call gets the turn's own policy;
@@ -84,7 +84,7 @@ const UNCUT_COMMAND_TOKENS: u64 = 262_144;
 /// The deepest a cell's template literals may nest before its calls are left as written.
 const MAX_TEMPLATE_NESTING: usize = 32;
 
-/// A command, or a code cell, that reads a page, a skill or an `AGENTS.md`: `instafy web read`; a
+/// A command or cell that reads a page, connected conversation, skill or `AGENTS.md`. This includes a
 /// file named `SKILL.md` or `AGENTS.md`; or a Markdown file in a skill's folder (`skills/<name>/…`)
 /// or a skill pack's (`$INSTAFY_SKILL_PACKS_DIR/…`, `skill-packs/…`, or the folder a pack's
 /// `--pack-dir` prints), as a pack's references are. Read from the text alone, so a shell script
@@ -92,12 +92,12 @@ const MAX_TEMPLATE_NESTING: usize = 32;
 /// as a file listing's pattern does, counts too: a raised cap costs it no more than what it prints.
 static READS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)\binstafy\s+web\s+read\b|(?:^|[\s/'"`=(:])(?:skill|agents)\.md\b|(?:\bskills|\bskill-packs|\bINSTAFY_SKILL_PACKS_DIR|--pack-dir\))[}"'\\]*/[^\s'"`;|&<>()]*\.md\b"#,
+        r#"(?i)\binstafy\s+(?:web\s+read\b|conversation\s+(?:list|show)\b[^;|&\n]*?--(?:connected|from-space)\b)|(?:^|[\s/'"`=(:])(?:skill|agents)\.md\b|(?:\bskills|\bskill-packs|\bINSTAFY_SKILL_PACKS_DIR|--pack-dir\))[}"'\\]*/[^\s'"`;|&<>()]*\.md\b"#,
     )
     .expect("the read pattern compiles")
 });
 
-/// Whether a command's script, or a code cell's source, reads a page, a skill or an `AGENTS.md`.
+/// Whether a command or code cell names a read that needs the full output budget.
 pub(crate) fn names_a_read(text: &str) -> bool {
     READS.is_match(text)
 }
@@ -799,6 +799,9 @@ mod tests {
     #[test]
     fn a_command_that_prints_a_page_a_skill_or_agents_md_reads() {
         for read in [
+            "instafy conversation list --connected --json",
+            "instafy conversation list --from-space abc --cursor older --json",
+            "instafy conversation show abc --from-space def --json",
             "instafy web read https://example.org/status --json --find 'closure, from'",
             "instafy web read https://a.example/ https://b.example/guide https://c.example/review --json",
             "PATH=/nonexistent instafy web read 'https://example.org/a' 2>/dev/null || printf fallback",
@@ -831,6 +834,9 @@ mod tests {
             "cat README.md docs/guide.md",
             "instafy web search 'opening hours' --json",
             "instafy web budget --json",
+            "instafy conversation list --json",
+            "instafy conversation list --json && echo --connected",
+            "instafy conversation create --from-space abc",
             "rg -n 'reads' src",
             "uw --help",
             "cat MYSKILL.md",

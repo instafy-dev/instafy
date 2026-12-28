@@ -46,29 +46,45 @@ The same review compares local evidence and recent shared excerpts, skips
 resolved issues and can still deliver at most one finding per run. It uses
 the existing recommendation history, dismissal and reminder controls.
 
-A managed review asks for one [briefing](CLI.md#connected-space-briefings) even in an
-ordinary space. When the reviewer owns the space, the response includes `localChats`
-alongside the eligible connected spaces. Each sample covers at most four recent shared
-top-level chats and three short messages per chat. It excludes threads, archived chats,
-private chats and internal review records. An empty sample does not rule out other work.
-If the local field is absent, has no recent text or the briefing is unavailable, the agent
-can use the scoped conversation list and transcripts in the current space. This includes
-reviews scheduled by write members without access to the owner's connections.
+Home and managed reviews share the connected read workflow in
+`instafy-space-review`. They use the existing
+[conversation commands](CLI.md#connected-space-briefings) with the current
+session. The controller already selects this workflow for managed reviews.
+The runtime requires a successful conversation lookup and skips the model
+routing step, avoiding a second request for unrelated workspace evidence.
+Ordinary chats and custom automations keep their usual routing.
+
+A review starts with prior recommendations and then lists all
+review-enabled connections, even in an ordinary space. For an owner the same
+response includes `localChats`. Each space initially returns up to eight
+shared top-level chats with up to three recent excerpts per chat. The agent
+can continue a busy space using its cursor and inspect older messages when
+the latest replies leave a decision unclear. These reads exclude private
+chats, threads, archived chats and internal records. A partial page or clipped
+message cannot establish that all work is complete.
+
+When the local field is absent, has no recent text or the connected read is
+unavailable, the agent can use scoped local lists and transcripts. This
+includes reviews scheduled by write members without access to the owner's
+connections.
 
 Reviews consider what changed, who can act and what waiting would cost. A speaker label
 is relative to the person receiving the review. It does not establish who owns an action.
 A useful opener names a concrete next step within the original request's limits.
-The controller adds the source links. Local briefing references use `conversationId`
+The controller adds the source links. Local references use `conversationId`
 alone. Connected references include the target `projectId` too.
 
-When at least one connection is enabled for review, the agent must read
-`instafy connections briefing --json` before submitting a finding or finishing
+When at least one connection is enabled for review, the agent must run
+`instafy conversation list --connected --json` before submitting a finding or finishing
 quietly. This applies even when the local space has no chats. An enabled
 space with no shared chats still counts as checked. An interactive Home
 read or a previous attempt's read cannot satisfy this check.
 
-The controller records the grants returned to that attempt after a successful
-read. The receipt contains no chat content. If a review reports success
+The controller records the grants returned by a successful all-space list
+on that attempt. The older `instafy connections briefing --json` remains
+compatible. A targeted list or chat read alone cannot establish coverage.
+The receipt confirms which grants were checked, not that every message
+was read. The receipt contains no chat content. If a review reports success
 without checking all eligible spaces, the controller retries the same job
 once. The retry keeps the original run and schedule. A second miss leaves
 a failed run in Automations and sends no alert. Reviews that already delivered
