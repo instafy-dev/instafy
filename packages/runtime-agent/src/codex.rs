@@ -11066,6 +11066,7 @@ mod tests {
             http_headers_helper: None,
             http_headers_helper_env_vars: None,
         };
+        let personal_policy = append_personal_browser_developer_instructions(String::new(), true);
         for (server, config, policy) in [
             (
                 SHARED_BROWSER_MCP_SERVER_NAME,
@@ -11080,7 +11081,7 @@ mod tests {
             (
                 PERSONAL_BROWSER_MCP_SERVER_NAME,
                 personal_browser_mcp_server_config(transport()),
-                PERSONAL_BROWSER_DEVELOPER_INSTRUCTIONS,
+                personal_policy.as_str(),
             ),
         ] {
             let line = policy
@@ -11101,7 +11102,18 @@ mod tests {
                 "{line}"
             );
             for tool in config.enabled_tools.expect("allowlist") {
-                assert!(line.contains(&format!("`{tool}`")), "{server}: {tool}");
+                // The native tools replace the page tools for an approved Mac window.
+                // Their names belong in that mode's own instructions.
+                let names = if crate::personal_browser::is_mac_window_tool(server, &tool) {
+                    assert!(!line.contains(&format!("`{tool}`")));
+                    policy
+                        .lines()
+                        .find(|line| line.contains("When this server offers only"))
+                        .expect("the line naming the Mac window tools")
+                } else {
+                    line
+                };
+                assert!(names.contains(&format!("`{tool}`")), "{server}: {tool}");
             }
         }
     }
