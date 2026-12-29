@@ -53,7 +53,6 @@ function Harness({ mountScroller, stacked = false, draft = "" }: { mountScroller
     lastScrollHeightRef: num,
     pinnedScrollTopRef: pinned,
     queuedSummaryItemCount: 0,
-    recordScrollPosition: () => {},
     requestOlderMessages: () => {},
     rootRef,
     scrollContainerRef,
@@ -173,6 +172,7 @@ describe("transcript padding under the composer", () => {
   });
 
   it.each([false, true])("applies a late inset before paint unless editing (focused=%s)", async focused => {
+    vi.stubGlobal("innerHeight", FRAME_BOTTOM);
     inputFocused = focused;
     const resizeOverlay: Array<() => void> = [];
     vi.stubGlobal("ResizeObserver", class {
@@ -208,6 +208,16 @@ describe("transcript padding under the composer", () => {
     });
     await flushFrames();
     expect(scroller.style.paddingBottom).toBe("78px");
+
+    // On rotation the draft rewraps while the transcript is still portrait-sized.
+    vi.stubGlobal("innerHeight", 348);
+    overlayTop -= 20;
+    act(() => {
+      for (const notify of resizeOverlay) notify();
+      expect(scroller.style.paddingBottom).toBe("78px");
+    });
+    await flushFrames();
+    expect(scroller.style.paddingBottom).toBe("98px");
   });
 
   it("ignores the old portrait frame during rotation but still clears a visual-only keyboard", async () => {

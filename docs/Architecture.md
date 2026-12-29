@@ -215,16 +215,25 @@ unknown. If the starting instant or duration is missing, ask for it or quote the
 
 | Reference | Result |
 | --- | --- |
-| `[[time:2026-03-29T00:45:00Z|0|Europe/Paris]]` | Convert the instant to 01:45 in Paris (+01:00). |
-| `[[time:2026-03-29T00:45:00Z|30|Europe/Paris]]` | Add 30 elapsed minutes to get 03:15 (+02:00) across the clock change. |
-| `[[time:2026-03-29T00:45:00Z|30|UTC|start=10]]` | Subtract ten minutes of work from the cutoff to get a latest start of 01:05 UTC. |
-| `[[time:2026-03-29T00:45:00Z|30|UTC|left]]` | Show the cutoff and time remaining or elapsed as of one controller clock reading for the reply. |
+| `[[time:2026-03-29T00:45:00Z\|0\|Europe/Paris]]` | Convert the instant to 01:45 in Paris (+01:00). |
+| `[[time:2026-03-29T00:45:00Z\|30\|Europe/Paris]]` | Add 30 elapsed minutes to get 03:15 (+02:00) across the clock change. |
+| `[[time:2026-03-29T00:45:00Z\|30\|UTC\|start=10]]` | Subtract ten minutes of work from the cutoff to get a latest start of 01:05 UTC. |
+| `[[time:2026-03-29T00:45:00Z\|30\|UTC\|window=10]]` | Show both limits together as “start by 2026-03-29 01:05 UTC, finish by 01:15”. |
+| `[[time:2026-03-29T00:45:00Z\|30\|UTC\|left]]` | Show the cutoff and time remaining or elapsed as of one controller clock reading for the reply. |
+
+Use the paired `window` form only when the lease also advertises
+`timeWindowReferences: true` and the work takes a known positive number of whole minutes.
+The controller calculates both times from the same cutoff and supplies both labels.
+When the date or UTC offset changes, it prints both dates and zones in full.
+Earlier controllers with `timeReferences` still accept the individual times.
 
 Drafts pause before a reference. The controller resolves references in visible agent text
 before persistence, previews and notifications. A malformed reference becomes
 `(time unavailable)` in a finishing reply. A recommendation can use references in its
 opening message only. Invalid input there returns a validation error before delivery,
-so the agent can correct it. The resulting text is a snapshot. It schedules nothing.
+so the agent can correct it. Unfilled template variables such as `{{deadline}}`
+are rejected in recommendation titles and opener prose. Keep literal examples
+inside code spans or fenced blocks in the opener. The resulting text is a snapshot. It schedules nothing.
 
 Rendering checks arithmetic and timezone offsets at delivery. Before making a decision,
 the agent can use [`instafy time compare`](../packages/instafy-cli/README.md) to compare
@@ -236,6 +245,9 @@ agent responsibilities. Free-form prose does not go through this calculation.
 
 When a lease advertises `connectedChatReferences`, a reply can cite a connected
 chat with `[[conversation:<conversationId>]]`. The controller supplies the title.
+Paged connected reads can return `[[conversation:~<base64url>]]` to copy into
+a reply. The target encodes all 16 UUID bytes without padding. A compact target
+takes no label or project. It undergoes the same access checks as a full UUID.
 Existing `[[conversation:<conversationId>|<title>]]` references still work.
 The runtime pauses draft previews before the reference. Before publication, the
 controller resolves up to 64 references in a batch. It checks local IDs against

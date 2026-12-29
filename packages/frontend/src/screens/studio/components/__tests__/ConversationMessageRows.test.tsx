@@ -13,6 +13,7 @@ import {
 } from "../../../../conversations/sentPromptRegistry";
 import * as runtimeMenu from "../../../../runtime/runtimeMenuShared";
 import type { ChatMessage } from "../../types";
+import { placeReplyDrafts } from "../../../../conversations/replyDrafts";
 import { ConversationMessageRows } from "../ConversationMessageRows";
 import { RunFailureRetryProvider } from "../RunFailureNotice";
 import { ControllerNoticeActionsProvider } from "../ControllerNoticeActions";
@@ -193,6 +194,36 @@ describe("ConversationMessageRows", () => {
       );
     });
   }
+
+  it("reuses unchanged transcript rows during composer updates and shows edited text", async () => {
+    const renderAssistantAvatar = vi.fn(() => <span />);
+    const props = {
+      currentUserId: "owner", chatClientSessionId: "session", projectId: "project", runtimeId: null,
+      conversationLocalId: "local", conversationControllerId: "chat", firstPlanMessageId: null,
+      humanLabelByUserId: new Map(), runAgentIdentityByRunId: new Map(), runAgentHandleByRunId: new Map(),
+      renderAssistantAvatar, assistantAvatarPlaceholder: <span />, onRequestActions: vi.fn(),
+      onRequestActionsAtPoint: vi.fn(), onMessageContextMenu: vi.fn(),
+    };
+    const messages = [createMessage({ content: "First answer" })];
+    const owner = () => null;
+    const render = (draft: string, rows = messages, turnEngineOwnerOf = owner) => act(async () => root.render(
+      <RunFailureRetryProvider value={{ requestRetry: vi.fn(), pendingRetryKey: null, autoRetryingKey: null, turnEngineOwnerOf }}>
+        <ConversationMessageRows {...props} messages={rows} />
+        <output>{draft}</output>
+      </RunFailureRetryProvider>,
+    ));
+    await render("");
+    expect(renderAssistantAvatar).toHaveBeenCalled();
+    renderAssistantAvatar.mockClear();
+    await render("While writing");
+    expect(renderAssistantAvatar).not.toHaveBeenCalled();
+    // A changed owner resolver must still update Undo on existing rows.
+    await render("While writing", messages, () => null);
+    expect(renderAssistantAvatar).toHaveBeenCalled();
+    await render("While writing", [{ ...messages[0], content: "Updated answer" }]);
+    expect(container.textContent).toContain("Updated answer");
+    expect(container.textContent).not.toContain("First answer");
+  });
 
   it("shows a rejected Steer until applied, even when older events arrive last", async () => {
     const steer = (state: string) => createMessage({
@@ -2993,6 +3024,48 @@ describe("ConversationMessageRows", () => {
         ?.getAttribute("data-chat-message-ids")).toContain("later-reply");
       expect(chat.text).not.toContain("Not opened");
     });
+  });
+
+  it("updates standalone and in-turn drafts without rebuilding unchanged history, then replaces them on save", async () => {
+    const renderAssistantAvatar = vi.fn(() => <span />);
+    const props = {
+      currentUserId: "owner", chatClientSessionId: "session", projectId: "project", runtimeId: null,
+      conversationLocalId: "local", conversationControllerId: "chat", firstPlanMessageId: null,
+      humanLabelByUserId: new Map(), runAgentIdentityByRunId: new Map(), runAgentHandleByRunId: new Map(),
+      renderAssistantAvatar, assistantAvatarPlaceholder: <span />, onRequestActions: vi.fn(),
+      onRequestActionsAtPoint: vi.fn(), onMessageContextMenu: vi.fn(),
+    };
+    const first = createMessage({ id: "earlier", content: "Earlier answer" });
+    const turn = createMessage({ id: "turn", messageType: "agent_job_thread", timestamp: 1,
+      metadata: { messageType: "agent_job_thread", jobId: "job-1", threadMessages: [
+        createMessage({ id: "step", timestamp: 1, content: "Opening the page", messageType: "mcp_tool_call",
+          metadata: { messageType: "mcp_tool_call", kind: "update", jobId: "job-1", source: "agent", outcome: "in_progress" } }),
+      ] } });
+    const history = [first, turn];
+    const draft = (id: string, content: string) => createMessage({
+      id: "reply-draft:" + id, content, timestamp: 2,
+      metadata: { source: "agent", replyDraft: true, jobId: id, runId: "run-" + id },
+    });
+    const show = (source: ChatMessage[], drafts: ChatMessage[]) =>
+      act(async () => root.render(<ConversationMessageRows {...props} messages={placeReplyDrafts(source, drafts)}
+        draftSource={drafts.length ? source : null} allConversationMessages={source} />));
+    await show(history, [draft("job-1", "First partial"), draft("job-2", "Second partial")]);
+    expect(container.textContent).toContain("First partial");
+    expect(container.textContent).toContain("Second partial");
+    expect(renderAssistantAvatar).toHaveBeenCalled();
+    renderAssistantAvatar.mockClear();
+    await show(history, [draft("job-1", "First **revised**"), draft("job-2", "Second revised")]);
+    expect(renderAssistantAvatar).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("First revised");
+    expect(container.textContent).toContain("Second revised");
+    expect(container.textContent).not.toContain("partial");
+    await show([{ ...first, content: "Edited history" }, turn], [draft("job-2", "One left")]);
+    expect(container.textContent).toContain("Edited history");
+    expect(container.textContent).toContain("One left");
+    expect(container.textContent).not.toContain("revised");
+    await show([first, createMessage({ id: "saved", content: "Durable answer" })], []);
+    expect(container.textContent).toContain("Durable answer");
+    expect(container.querySelector('[data-testid="chat-reply-draft"]')).toBeNull();
   });
 
   it("renders a growing reply as provisional prose without stored-message actions", async () => {

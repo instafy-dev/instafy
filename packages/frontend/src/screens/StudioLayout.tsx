@@ -1953,7 +1953,6 @@ function StudioLayoutInner() {
             onSimulateShakeToReport: bugReportController.onSimulateShakeToReport,
             onTestShakeToReport: bugReportController.onTestShakeToReport,
             shakeToReportStatus: bugReportController.shakeToReportStatus,
-            shakeToReportDetail: bugReportController.shakeToReportDetail,
           }}
         >
           {homeRequest || homeLink ? <HomeChatActions key={`${location.key}:${homeRequest}`} activeProjectId={canUseCurrentSpace ? activeProjectId : null}

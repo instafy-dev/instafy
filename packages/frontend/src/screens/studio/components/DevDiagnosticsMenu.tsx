@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, type ReactNode } from "react";
 import { Copy } from "iconoir-react";
 import { AppVersionLabel } from "../../../components/AppVersionLabel";
 import { Button, IconButton } from "../../../components/Button";
@@ -25,8 +25,7 @@ export interface DevDiagnosticsMenuProps {
   onToggleShakeToReport?: (enabled: boolean) => void;
   onSimulateShakeToReport?: () => void;
   onTestShakeToReport?: () => void;
-  shakeToReportStatus?: string;
-  shakeToReportDetail?: string | null;
+  shakeToReportStatus?: ReactNode;
   runtimeOptions: RuntimeMenuOption[];
   onCopyTunnel: (mode: TunnelCopyMode, runtimeId: string | null) => void;
 }
@@ -44,7 +43,6 @@ export function DevDiagnosticsMenu({
   onSimulateShakeToReport,
   onTestShakeToReport,
   shakeToReportStatus,
-  shakeToReportDetail,
   runtimeOptions,
   onCopyTunnel,
 }: DevDiagnosticsMenuProps) {
@@ -201,14 +199,7 @@ export function DevDiagnosticsMenu({
                     <Text as="p" variant="bodyStrong" tone="primary">
                       Shake to report
                     </Text>
-                    <Text as="p" variant="caption" tone="muted">
-                      {shakeToReportStatus ?? "Off"}
-                    </Text>
-                    {shakeToReportDetail ? (
-                      <Text as="p" variant="caption" tone="muted" className="mt-1">
-                        {shakeToReportDetail}
-                      </Text>
-                    ) : null}
+                    {shakeToReportStatus ?? <Text as="p" variant="caption" tone="muted">Off</Text>}
                   </div>
                   <Toggle
                     aria-label="Shake to report"

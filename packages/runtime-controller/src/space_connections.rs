@@ -393,6 +393,31 @@ fn denied() -> Error {
     forbidden("Connected spaces require an owner-only private chat or review")
 }
 
+// A Home shortcut can outlive a change of ownership or audience. In that case
+// omit the hint without preventing a regular turn from running.
+pub(crate) async fn interactive_owner_turn(
+    tx: &Transaction<'_>,
+    job: Uuid,
+    project: Uuid,
+    runtime: Uuid,
+) -> Result<bool, Error> {
+    let turn = match connected_turn(tx, job, project, runtime, false).await {
+        Ok(turn) => turn,
+        Err((StatusCode::FORBIDDEN, _)) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    // The lease holds the job lock. Deletion locks the project before the
+    // job, so only observe ownership here. Reads still lock both projects.
+    let active = tx
+        .query_opt(
+            &format!("select 1 from projects p where p.id = $2 and {OWNED}"),
+            &[&turn.owner, &project],
+        )
+        .await
+        .map_err(storage)?;
+    Ok(!turn.review && active.is_some())
+}
+
 // Scoped CLI reads also have to match the subject and lease established
 // by active_job_auth. Message publication uses a runtime token instead.
 async fn job_is_review(tx: &Transaction<'_>, job: &ActiveJobAuthorization) -> Result<bool, Error> {
@@ -519,7 +544,11 @@ pub(crate) async fn require_review(
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ConversationList {
-    // Omit on interactive reads. An empty array means the review did check this space.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    viewer_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    read_at: Option<DateTime<Utc>>,
+    // Only reviews and paged Home reads include this space's shared chats.
     #[serde(skip_serializing_if = "Option::is_none")]
     local_chats: Option<Vec<Chat>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -541,6 +570,10 @@ struct Space {
 #[serde(rename_all = "camelCase")]
 struct Chat {
     conversation_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    citation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    read_at: Option<DateTime<Utc>>,
     title: Option<String>,
     updated_at: DateTime<Utc>,
     last_run_status: Option<String>,
@@ -712,9 +745,23 @@ async fn read_page(
             next_cursor: None,
         })
         .collect();
-    // Give scheduled reviews the same bounded view of local shared roots in
-    // this transaction. Never count the source as a grant or a remote target.
-    if review {
+    // job_is_review already checked the live private turn and its audience.
+    // Recheck the shortcut on each Home page, including a single-chat read.
+    // The lease hint and a cursor are not proof that this is still Home.
+    let home = match job.as_ref() {
+        Some(job) if !review && !page.legacy && page.target.is_none_or(|id| id == source) => tx
+            .query_opt(
+                "select 1 from home_chats where user_id=$1 and conversation_id=$2 for share",
+                &[&owner, &job.conversation_id],
+            )
+            .await
+            .map_err(storage)?
+            .is_some(),
+        _ => false,
+    };
+    // Use the same bounded shared-root query without counting the source
+    // as a connection or including it in review coverage.
+    if review || home {
         spaces.push(Space {
             project_id: source,
             name: source_name,
@@ -733,6 +780,20 @@ async fn read_page(
         Some(local) => (Some(local.chats), local.next_cursor),
         None => (None, None),
     };
+    // A profile name helps interpret named assignments, never grants access
+    // and is only a hint. Do not fall back to the account email.
+    let viewer_name = if job.is_some() && page.target.is_none() && !page.legacy {
+        tx.query_opt(
+            "select nullif(left(btrim(full_name),80),'') from profiles
+             where user_id=$1 and position('@' in full_name)=0",
+            &[&owner],
+        )
+        .await
+        .map_err(storage)?
+        .and_then(|row| row.get(0))
+    } else {
+        None
+    };
     // A targeted read can investigate an earlier lead but cannot establish
     // that the review checked every enabled connection on this lease.
     if let Some(job) = job.filter(|_| review && page.target.is_none()) {
@@ -748,6 +809,8 @@ async fn read_page(
     }
     tx.commit().await.map_err(storage)?;
     Ok(Json(ConversationList {
+        viewer_name,
+        read_at: (!page.legacy).then(Utc::now),
         local_chats,
         local_next_cursor,
         spaces,
@@ -915,13 +978,20 @@ async fn read_chats(
     ).await.map_err(storage)?;
     for row in rows {
         let chats = &mut spaces[row.get::<_, i64>("ord") as usize - 1].chats;
-        let conversation_id = row.get("id");
+        let conversation_id: Uuid = row.get("id");
         if chats
             .last()
             .is_none_or(|chat| chat.conversation_id != conversation_id)
         {
             chats.push(Chat {
                 conversation_id,
+                citation: (!page.legacy).then(|| {
+                    format!(
+                        "[[conversation:~{}]]",
+                        URL_SAFE_NO_PAD.encode(conversation_id.as_bytes())
+                    )
+                }),
+                read_at: page.chat.map(|_| Utc::now()),
                 title: row.get("title"),
                 updated_at: row.get("at"),
                 last_run_status: row.get("status"),

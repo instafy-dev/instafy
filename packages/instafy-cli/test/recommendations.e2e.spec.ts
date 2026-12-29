@@ -77,6 +77,10 @@ describe("connected space briefings", () => {
   };
   const space = { projectId: targetId, name: "Planning", chats: [chat] };
 
+  const cited = (item: typeof chat) => ({
+    ...item, citation: `[[conversation:${item.conversationId}]]`,
+  });
+
   function runtime(url: string) {
     return {
       SPACE_ID: spaceId, RUNTIME_ID: randomUUID(), INSTAFY_CONVERSATION_ID: randomUUID(),
@@ -90,7 +94,7 @@ describe("connected space briefings", () => {
     const mock = await controller({
       spaces: [{
         ...space, nextCursor: "more_chats-2", grantId: randomUUID(),
-        chats: [{ ...shared, metadata: { internal: true }, messages: [{ ...message, createdBy: randomUUID() }] }],
+        chats: [{ ...shared, citation: "[[conversation:untrusted]]", metadata: { internal: true }, messages: [{ ...message, createdBy: randomUUID() }] }],
       }],
       localChats: [{ ...shared, projectId: spaceId }],
       localNextCursor: "local-2",
@@ -98,12 +102,26 @@ describe("connected space briefings", () => {
     const result = await runCli(workspace(), ["conversation", "list", "--connected", "--json"], runtime(mock.url));
     expect(result.code, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({
-      readAt, spaces: [{ ...space, chats: [shared], nextCursor: "more_chats-2" }],
-      localChats: [shared], localNextCursor: "local-2",
+      readAt, spaces: [{ ...space, chats: [cited(shared)], nextCursor: "more_chats-2" }],
+      localChats: [cited(shared)], localNextCursor: "local-2",
     });
     expect(mock.requests).toEqual([{
       method: "GET", url: `/projects/${spaceId}/connections/conversations`, auth: "Bearer scoped-job-token", body: null,
     }]);
+  });
+
+  it("uses the controller clock, viewer hint and only citations that encode the matching chat", async () => {
+    const readAt = "2026-02-05T05:30:07.142Z";
+    const citation = `[[conversation:~${Buffer.from(chat.conversationId.replace(/-/g, ""), "hex").toString("base64url")}]]`;
+    const other = { ...chat, conversationId: randomUUID() };
+    const mock = await controller({
+      readAt, viewerName: "Riley", viewerEmail: "private@example.invalid",
+      spaces: [{ ...space, chats: [{ ...chat, citation }, { ...other, citation }] }],
+    });
+    const result = await runCli(workspace(), ["conversation", "list", "--connected", "--json"], runtime(mock.url));
+    expect(JSON.parse(result.stdout)).toEqual({
+      readAt, viewerName: "Riley", spaces: [{ ...space, chats: [{ ...chat, citation }, cited(other)] }],
+    });
   });
 
   it("preserves every chat and cursor when long previews would hide the middle of the list", async () => {
@@ -119,14 +137,14 @@ describe("connected space briefings", () => {
     const result = await runCli(workspace(), ["conversation", "list", "--connected", "--json"], runtime(mock.url));
     expect(result.code, result.stderr).toBe(0);
     const preview = { ...message, content: "🌊".repeat(128), truncated: true };
-    const compact = (item: typeof chat) => ({ ...item, messages: [preview], messagesTruncated: true });
+    const compact = (item: typeof chat) => ({ ...cited(item), messages: [preview], messagesTruncated: true });
     expect(JSON.parse(result.stdout)).toEqual({
       readAt, spaces: spaces.map(s => ({ ...s, chats: s.chats.map(compact) })),
       localChats: localChats.map(compact), localNextCursor: "local",
     });
     const one = await controller({ spaces: [spaces[1]] });
     const page = await runCli(workspace(), ["conversation", "list", "--from-space", spaces[1].projectId, "--json"], runtime(one.url));
-    expect(JSON.parse(page.stdout)).toEqual({ readAt, spaces: [spaces[1]] });
+    expect(JSON.parse(page.stdout)).toEqual({ readAt, spaces: [{ ...spaces[1], chats: spaces[1].chats.map(cited) }] });
   });
 
   it.each([false, true])("pages the selected space without switching the runtime source (local=%s)", async local => {
@@ -137,7 +155,9 @@ describe("connected space briefings", () => {
       "conversation", "list", "--from-space", target, "--cursor", "more-2", "--limit", "3", "--json",
     ], runtime(mock.url));
     expect(result.code, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({ readAt, ...body });
+    expect(JSON.parse(result.stdout)).toEqual(local
+      ? { readAt, spaces: [], localChats: [cited(chat)] }
+      : { readAt, spaces: [{ ...space, chats: [cited(chat)] }] });
     expect(mock.requests).toHaveLength(1);
     const url = new URL(mock.requests[0].url, mock.url);
     expect(url.pathname).toBe(`/projects/${spaceId}/connections/conversations`);
@@ -151,7 +171,7 @@ describe("connected space briefings", () => {
       "conversation", "show", conversationId, "--from-space", targetId, "--cursor", "older-2", "--limit", "12", "--json",
     ], runtime(mock.url));
     expect(result.code, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({ readAt, ...page });
+    expect(JSON.parse(result.stdout)).toEqual({ readAt, ...cited(page) });
     expect(mock.requests).toEqual([{
       method: "GET", auth: "Bearer scoped-job-token", body: null,
       url: `/projects/${spaceId}/connections/${targetId}/chats/${conversationId}/messages?cursor=older-2&limit=12`,

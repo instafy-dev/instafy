@@ -1372,6 +1372,7 @@ pub(crate) async fn agent_lease(
                 // the runtime's plain-text time guidance in place.
                 if let Some(payload) = job.payload.as_object_mut() {
                     payload.insert("timeReferences".into(), JsonValue::Bool(true));
+                    payload.insert("timeWindowReferences".into(), JsonValue::Bool(true));
                     payload.insert("connectedChatReferences".into(), JsonValue::Bool(true));
                 }
                 let is_read_only_job = job_has_read_only_write_scope(&job);
@@ -6361,7 +6362,10 @@ pub(crate) async fn lease_next_agent_job(
                and aj.status = 'queued'
                and ", placement_allows_lease!("$2"), "
                and not ", crate::sign_in_room::job_connection_is_gone!("aj"), "
-             returning aj.*"),
+             returning aj.*, exists (
+                 select from home_chats h where h.conversation_id = aj.conversation_id
+                   and h.user_id::text = aj.payload->>'user_id'
+             ) as selected_home"),
             typed![
                 project_id,
                 &runtime_uuid,
@@ -6407,6 +6411,23 @@ pub(crate) async fn lease_next_agent_job(
     // payload, and the payload of a turn that waited for none, stay as
     // dispatch built them.
     crate::message_turns::resume_after_waiting(transaction, project_id, &row, &mut payload).await?;
+    // Home is a routing hint for this lease, never an access grant or a
+    // caller-supplied property. Recheck the shortcut's audience on each lease.
+    if let Some(fields) = payload.as_object_mut() {
+        fields.remove("homeChat");
+        if let Some(runtime) = runtime_id.filter(|_| row.get("selected_home")) {
+            if crate::space_connections::interactive_owner_turn(
+                transaction,
+                row.get("id"),
+                *project_id,
+                *runtime,
+            )
+            .await?
+            {
+                fields.insert("homeChat".into(), JsonValue::Bool(true));
+            }
+        }
+    }
     // A granted turn's grants, and when its person asked (job_trigger.rs).
     let grant_ids: Vec<Uuid> = row
         .try_get::<_, Option<Vec<Uuid>>>("grant_ids")

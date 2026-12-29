@@ -38,11 +38,9 @@ class ControlledResizeObserver {
   observe(target: Element) { this.targets.add(target); }
   unobserve(target: Element) { this.targets.delete(target); }
   disconnect() { this.targets.clear(); }
-  emit(target: Element) {
+  emit(target: Element, contentRect: DOMRect) {
     if (!this.targets.has(target)) return;
-    this.callback([{
-      target, contentRect: target.getBoundingClientRect(),
-    } as ResizeObserverEntry], this as unknown as ResizeObserver);
+    this.callback([{ target, contentRect } as ResizeObserverEntry], this as unknown as ResizeObserver);
   }
 }
 
@@ -110,7 +108,7 @@ describe("DeferredChatMessageRow", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  async function render(options: { eligible?: boolean; eager?: boolean; layoutKey?: string; messageCount?: number } = {}) {
+  async function render(options: { eligible?: boolean; eager?: boolean; targeted?: boolean; layoutKey?: string; messageCount?: number } = {}) {
     await act(async () => root.render(
       <div data-testid="chat-message-scroll">
         <DeferredChatRows messageCount={options.messageCount ?? 400}>
@@ -119,6 +117,7 @@ describe("DeferredChatMessageRow", () => {
             message={message}
             layoutKey={options.layoutKey ?? "assistant-layout"}
             eager={options.eager ?? false}
+            targeted={options.targeted}
             eligible={options.eligible ?? true}
           >
             <article data-body={message.id}>
@@ -155,7 +154,8 @@ describe("DeferredChatMessageRow", () => {
   async function resize() {
     await act(async () => {
       for (const observer of ControlledResizeObserver.instances) {
-        for (const target of rows()) observer.emit(target);
+        // The browser supplies contentRect without a JS bounds read.
+        for (const target of rows()) observer.emit(target, rect(rowWidth, rowHeight));
       }
     });
   }
@@ -189,6 +189,7 @@ describe("DeferredChatMessageRow", () => {
     await render();
     await intersection(false);
     const scroller = container.querySelector<HTMLElement>('[data-testid="chat-message-scroll"]')!;
+    rows()[0].getBoundingClientRect = () => rect(rowWidth, rowHeight, -500);
     const destination = rows()[1];
     destination.getBoundingClientRect = () => rect(rowWidth, rowHeight, 280);
 
@@ -240,6 +241,34 @@ describe("DeferredChatMessageRow", () => {
     expect(rows()).toHaveLength(3);
   });
 
+  it("keeps a bounded set of recently passed bodies on a swipe and reuses them on reversal", async () => {
+    messages = Array.from({ length: 16 }, (_, index) => ({ ...messages[0], id: `row-${index}` }));
+    await render();
+    await intersection(false);
+    const shells = rows();
+    const scroller = container.querySelector<HTMLElement>('[data-testid="chat-message-scroll"]')!;
+    const pass = async (node: HTMLElement) => {
+      await intersection(true, [node]);
+      scroller.scrollTop += 120;
+      scroller.dispatchEvent(new Event("scroll"));
+      await intersection(false, [node]);
+    };
+    for (const node of shells.slice(0, 12)) await pass(node);
+    const button = shells[0].querySelector("button");
+    expect(button).not.toBeNull();
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(12);
+    await intersection(true, [shells[0]]);
+    expect(shells[0].querySelector("button")).toBe(button);
+    await pass(shells[12]);
+    await pass(shells[13]);
+    expect(shells[1].dataset.chatRowDeferred).toBe("true");
+    expect(shells[0].querySelector("button")).toBe(button);
+    shells[2].querySelector("button")!.focus();
+    await pass(shells[14]);
+    expect(shells[2].contains(document.activeElement)).toBe(true);
+    expect(shells[15].dataset.chatRowDeferred).toBe("true");
+  });
+
   it("uses measurements on warm remount at the same layout width", async () => {
     await render();
     await act(async () => root.render(null));
@@ -275,6 +304,25 @@ describe("DeferredChatMessageRow", () => {
     expect(geometryEvents.filter((event) => event.startsWith("measure:"))).toHaveLength(messages.length);
   });
 
+  it("reuses each resize measurement for the visibility check", async () => {
+    await render();
+    geometryEvents.length = 0;
+    await resize();
+    expect(geometryEvents).toEqual(messages.map(message => `measure:${message.id}`));
+  });
+
+  it("measures only changed shells on parent renders with a resize observer", async () => {
+    await render();
+    geometryEvents.length = 0;
+    await render();
+    expect(geometryEvents).toEqual([]);
+
+    messages[1] = { ...messages[1], content: "Updated" };
+    await render();
+    expect(geometryEvents).toEqual(["measure:message-1"]);
+    expect(animationFrames.size).toBe(0);
+  });
+
   it("renders the eager newest-message window immediately even with cached geometry", async () => {
     await render();
     await act(async () => root.render(null));
@@ -282,6 +330,11 @@ describe("DeferredChatMessageRow", () => {
 
     expect(container.querySelectorAll("[data-body]")).toHaveLength(3);
     expect(rows().every((row) => !row.hasAttribute("data-chat-row-deferred"))).toBe(true);
+    await intersection(false);
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(0);
+    await render({ eager: true, targeted: true });
+    await intersection(false);
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(3);
   });
 
   it("reveals and remeasures a warm transcript when the chat column width changes", async () => {

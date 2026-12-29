@@ -33,6 +33,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(InstafySpeechHttpBridgePlugin.class);
         useNightStartupStatusBar();
         super.onCreate(savedInstanceState);
+        if (getBridge() != null) {
+            InstafyWebViewClient.install(getBridge());
+        }
         paintWebViewWithLaunchCanvas();
         boolean isDebuggable =
             (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;

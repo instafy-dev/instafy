@@ -10,7 +10,7 @@
 - Focused smoke subset: `pnpm test:e2e:smoke`
 - Controller-focused subset: `pnpm test:e2e:controller`
 - Benchmarks only: `pnpm test:e2e:bench`
-- Large-chat navigation/cache benchmark: `pnpm --filter @instafy/frontend test:e2e:conversation-perf`
+- Large-chat scrolling, navigation and cache benchmark: `pnpm --filter @instafy/frontend test:e2e:conversation-perf`
 - Headed: `pnpm test:e2e:headed`
 - Target a failing spec: `pnpm -C packages/frontend test:e2e -- tests/playwright/app.spec.ts -g "renders landing hero content"`
 - Gateway mode: `PLAYWRIGHT_GATEWAY_MODE=legacy|stateless` names the hosted gateway the local stack
@@ -35,13 +35,21 @@ The default `pnpm test:e2e` loop is intentionally product-focused:
 
 The separate [conversation performance lane](../packages/frontend/tests/playwright/conversation-perf/README.md)
 builds the production history/transcript components against synthetic HTTP. It needs no live
-account, controller, database or compute. It measures repeated warm switches, cancellation and
-failure recovery, cache eviction and post-GC Chromium heap across a navigation soak. Its fixture
+account, controller, database or compute. It counts row measurements at rest and during scrolling.
+It also measures repeated warm switches, cancellation and failure recovery, cache eviction and
+post-GC Chromium heap across a navigation soak. Its fixture
 org/space/tab controls exercise conversation scopes; full Studio navigation and access checks
 remain the responsibility of the application suites. Install Playwright Chromium first, or set
 `PLAYWRIGHT_BROWSER_UI_CHANNEL=chrome` to select an installed Chrome explicitly. Measurements are
 written under `packages/frontend/test-results/conversation-perf/`; serialized cache payload and
 actual V8 heap are reported separately.
+
+To check streaming behavior, run the focused frontend tests with
+`pnpm --filter @instafy/frontend exec vitest run ConversationMessageRows.test replyDrafts.test replyDraftOneRow.test useConversationNotificationRead.test`.
+They verify that drafts update in place as text arrives, saved messages replace them, and
+changing a reply body does not require a full transcript scan for read receipts. The browser
+lane separately checks that jumping through deferred rows restores the message body and shape.
+Neither suite measures whole-client CPU.
 
 ## Mobile connected-flow review
 

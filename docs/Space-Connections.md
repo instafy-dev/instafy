@@ -22,20 +22,30 @@ immediately. It applies to your one-on-one chats in the receiving space,
 including Home if you put it there. A space can have up to eight connections.
 
 Ask “What changed across my spaces, and what needs my attention next?”
+In Home, a broad catch-up such as “What needs my attention?” covers shared
+chats in the space you chose for Home and any spaces you connected.
+Name a specific space or chat to narrow the request.
 Octo can answer in the same conversation with links back to the source chats.
 Links in the current space show just the chat title. For another connected
 space, the link includes its name when available, such as **Design review › Mobile
 checkout**. Selecting a source rechecks the connection and opens the chat in its own space.
 Use Back to return to the briefing.
 
+In an assistant paragraph or list item, three or more adjacent connected chat links
+appear as the first chat and a **+N** button. Expand the group to see the
+remaining chats in order. Links separated by prose stay visible. Each link
+uses the same access check when you open it.
+
 Home and scheduled reviews use the same `instafy-space-review` skill to
-weigh requests against later replies, handoffs and deadlines. An interactive
-update stays in the current chat. Asking what needs attention does not start
+weigh requests against later replies, handoffs and deadlines. Home uses the
+same agent, model and reasoning selection as an ordinary chat. A scheduled
+review runs with the owner's saved Octo settings. Managed AI follows the
+controller's model policy. An interactive update stays in the current chat. Asking what needs attention does not start
 a schedule or send a notification.
 
 The [conversation CLI](CLI.md#connected-space-briefings) starts with up to
-eight recent shared top-level chats per connected space. Each includes its
-title, activity time, latest run status when available and up to three recent
+eight recent shared top-level chats per space. Each includes its title,
+activity time, latest run status when available and up to three recent
 user or assistant messages. The agent can page through older chats and
 read more messages from a relevant conversation under the same permissions.
 Each excerpt is limited to 500 characters and can contain sensitive text.
@@ -81,6 +91,12 @@ Apply the public migrations through `20261228105938_space_review_briefings.sql`,
 update the controller, Studio, CLI and runtime agent together. Older controllers
 show Activity when you choose Home. No connection or review
 schedule is created by the upgrade.
+
+For an interactive turn in the owner's current private Home chat the controller
+sets `homeChat: true` on the lease. This guides how the agent interprets the
+scope of a general update request. It grants no access. The controller ignores
+caller-supplied hints and checks access again when reading or opening a source.
+Without this hint, ask about connected spaces explicitly.
 
 | Request | Purpose |
 | --- | --- |

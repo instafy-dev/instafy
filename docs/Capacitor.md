@@ -48,10 +48,29 @@ this launch and are not added to bug reports.
 already running. **Update unavailable** explains a compatibility or rollout decision. A failed
 check can be retried. **Restart to update** appears once a new bundle is staged.
 
+## The app's own page
+
+Only the app's own page uses the phone apps' native side: the web view's main frame at an address the
+app serves Studio from (`capacitor://localhost` on iOS, `https://localhost` on Android, or a development
+build's server). Capacitor answers plugin calls only from there (8.7 and later), and so do the iOS
+shell's own handlers (voice input, the audio session, the screen) and its camera and microphone answer.
+A page Studio shows in a frame, such as a site preview, a page preview or a provider's panel, gets
+nothing from the native side, and the app's own pages are never shown in a frame. What a frame opens
+reaches the system only as a web address, mail, a call or a message, never as another app's link or one
+of Instafy's own; on Android mail, a call or a message only after a tap. As in a browser, an app that
+claims a web address may open it. Every frame Studio shows is sandboxed without `allow-top-navigation`,
+so none can move the app's own page.
+
+The rules are in `ios/App/App/InstafyOwnPage.swift` (tests: `AppUITests/InstafyOwnPageTests.swift`) and
+`android/app/src/main/java/dev/instafy/studio/InstafyFramePolicy.java` (tests:
+`InstafyFramePolicyTest.java`, `./gradlew :app:testDebugUnitTest`).
+`src/native/__tests__/nativeOwnPage.test.ts` keeps them wired in and Studio's frames sandboxed. They
+reach people with new builds of the phone apps; an update of the web bundle can't change them.
+
 ## Foreground navigation on iOS
 
 The iOS shell can keep the screen on for [active navigation in a site preview](Previews.md#location).
-Only the bundled Studio main frame can request or release the hold. Studio sends the native handler
+Only [the app's own page](#the-apps-own-page) can request or release the hold. Studio sends the native handler
 only `hold` or `release`. It renews a hold every 20 seconds while needed. If the web process stops
 responding, the native timeout releases the hold after 60 seconds. Inactive apps release immediately.
 This feature requires a native build that includes the handler. It does not enable background location.
@@ -256,8 +275,9 @@ resolution, **Reply and reopen** keeps the history together.
 **Shake to report** is opt-in under Studio's **Diagnostics** menu. When enabled,
 shake the phone back and forth. Instafy recognizes the iPhone system shake gesture
 or three distinct motion peaks within 800 ms, at least 100 ms apart. Each peak
-must follow a return toward rest. The older iPhone bridge's raw accelerometer
-signal can fire on a single bump, so it no longer opens the dialog on its own.
+must follow a return toward rest. The iOS shell forwards UIKit shake gestures.
+Only the opt-in detector samples motion. Older iOS builds can still send raw
+accelerometer events, which the app ignores.
 The app ignores background motion and gives both gesture paths a shared
 eight-second cooldown, including after the dialog closes.
 

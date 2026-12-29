@@ -167,6 +167,7 @@ export function useChatVoiceComposerController({
 
   const { value: chatHostAudioDiagnostics } = useHostAudioDiagnostics({
     enabled: voiceInputSupported,
+    idle: voiceInputState === "idle" && !continuousConversationActive && !continuousAwaitingAssistantReply,
     refreshIntervalMs: 15_000,
   });
   const { value: chatHostAudioSession } = useHostAudioSessionState({

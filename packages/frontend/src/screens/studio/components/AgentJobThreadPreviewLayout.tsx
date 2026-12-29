@@ -1,3 +1,4 @@
+import { ReplyRowText } from "./useReplyRowLayout";
 import { useEffect, useId, useLayoutEffect, useMemo, useState } from "react";
 import type { CSSProperties, ComponentType, MouseEvent, MutableRefObject } from "react";
 import {
@@ -1098,7 +1099,9 @@ export function AgentJobThreadPreviewLayout({
             data-testid="chat-reply-draft" data-chat-draft-job-id={extractAgentJobId(message)}>
             {renderThreadPreviewNotch()}
             <div className="min-w-0" aria-busy="true">
-              <MessageContent isReplyDraft content={replyDraft} projectId={projectId ?? null} />
+              <ReplyRowText.Consumer>
+                {(text) => <MessageContent isReplyDraft content={text?.get(message.id) ?? replyDraft} projectId={projectId ?? null} />}
+              </ReplyRowText.Consumer>
             </div>
           </div>
         ) : null}

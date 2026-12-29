@@ -25,6 +25,27 @@ describe("ChatTranscriptViewport", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
+  it("uses the current scroll callback for the transcript only and detaches on unmount", async () => {
+    const scrollContainerRef = createRef<HTMLDivElement>();
+    const render = (onScroll: () => void) => act(async () => root.render(
+      <ChatTranscriptViewport ariaLabel="Conversation" scrollContainerRef={scrollContainerRef} onScroll={onScroll}>
+        <div>Nested scroller</div>
+      </ChatTranscriptViewport>,
+    ));
+    const first = vi.fn();
+    const next = vi.fn();
+    await render(first);
+    const node = scrollContainerRef.current!;
+    node.firstElementChild!.dispatchEvent(new Event("scroll"));
+    node.dispatchEvent(new Event("scroll"));
+    await render(next);
+    node.dispatchEvent(new Event("scroll"));
+    await act(async () => root.render(null));
+    node.dispatchEvent(new Event("scroll"));
+    expect(first).toHaveBeenCalledOnce();
+    expect(next).toHaveBeenCalledOnce();
+  });
+
   it("settles a saved solo layout before showing text, without a second wait on refresh", () => {
     const scrollContainerRef = createRef<HTMLDivElement>();
     type Layout = "solo" | "participants" | "unresolved";

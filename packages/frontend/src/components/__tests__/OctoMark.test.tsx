@@ -2,9 +2,9 @@
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import octoMarkGeometry from "../../assets/octo-mark.geometry.json";
-import { OctoMark } from "../OctoMark";
+import { OctoMark, OctoScrollMotionScope } from "../OctoMark";
 import { OCTO_MOTION_PHASES } from "../octoMarkMotionGeometry";
 
 describe("OctoMark", () => {
@@ -38,6 +38,29 @@ describe("OctoMark", () => {
     expect(container.querySelectorAll('[data-octo-part="body"]')).toHaveLength(1);
     expect(container.querySelectorAll('[data-octo-part="tentacle"]')).toHaveLength(4);
     expect(container.querySelectorAll('[data-octo-part="node"]')).toHaveLength(4);
+  });
+
+  it("requests scroll frames only while a reactive mark is subscribed", async () => {
+    const frames = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 1);
+    const sourceRef = { current: container };
+    const render = (reactive: boolean) => act(async () => root.render(
+      <OctoScrollMotionScope sourceRef={sourceRef}>
+        <OctoMark scrollReactive={reactive} />
+      </OctoScrollMotionScope>,
+    ));
+    try {
+      await render(false);
+      container.scrollTop = 100;
+      container.dispatchEvent(new Event("scroll"));
+      expect(frames).not.toHaveBeenCalled();
+      await render(true);
+      container.scrollTop = 120;
+      container.dispatchEvent(new Event("scroll"));
+      expect(frames).toHaveBeenCalledOnce();
+      await render(false);
+      act(() => frames.mock.calls[0][0](performance.now()));
+      expect(frames).toHaveBeenCalledOnce();
+    } finally { frames.mockRestore(); }
   });
 
   it("opts into thinking motion without changing the underlying paths", async () => {

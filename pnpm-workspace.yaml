@@ -27,13 +27,12 @@ overrides:
   # node-tar: 18 advisories of December 2026 are fixed only in tar 8, whose
   # streams work differently, so each parent is listed with how it uses tar.
   # Install and packaging tools only.
-  # - @capacitor/cli and app-builder-lib call `extract({ file, cwd })`, which
-  #   tar 8 kept. Drop these two at @capacitor/cli 8.7.1 and electron-builder 27.
+  # - app-builder-lib calls `extract({ file, cwd })`, which tar 8 kept. Drop it
+  #   at electron-builder 27. (@capacitor/cli asks for tar 8 itself since 8.7.1.)
   # - node-gyp 12 pipes a stream into tar; 13.2 is written for tar 8. Drop it once
   #   @electron/rebuild asks for node-gyp 13 itself (4.2.1 does not).
   # - supabase pipes a stream into tar in its install script, and is patched
   #   to use the system's tar instead (see the top).
-  '@capacitor/cli>tar': '^8.1.10'
   'app-builder-lib>tar': '^8.1.10'
   '@electron/rebuild>node-gyp': '^13.2.0'
   'supabase>tar': '-'
@@ -80,12 +79,6 @@ overrides:
   # Alert hygiene only: monaco-editor vendors its own copy of DOMPurify and never
   # imports this one. Studio ships that copy, which changes only with monaco-editor.
   'monaco-editor>dompurify': '^3.5.0'
-  # uuid buffer bounds check in v3/v5/v6 (#302) — xcode 3.0.1 pins uuid 7 and is
-  # the only thing in the tree that pulls uuid at all (via @capacitor/cli). It
-  # calls uuid.v4() and nothing else, so the advisory never applied; the bump is
-  # a free way to close the alert rather than dismiss it. Proven drop-in against
-  # the real ios/App/App.xcodeproj: same id shape, same writeSync output.
-  'xcode>uuid': '^11.1.1'
   # shell-quote command injection in quote() (GHSA-pqg4-j6r4-53mv, critical) —
   # launch-editor via @changesets/cli; dev-only, and launch-editor only calls
   # parse(). Drop the entry once launch-editor requires >= 1.11.0 itself.

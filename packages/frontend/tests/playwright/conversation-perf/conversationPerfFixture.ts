@@ -10,7 +10,7 @@ export type PerfWindow = Window & { __CONVERSATION_PERF__: {
   snapshot: () => CacheSnapshot; navigation: NavigationSample[]; clearNavigation: () => void;
 } };
 
-export async function installConversationFixture(page: Page) {
+export async function installConversationFixture(page: Page, path = "/") {
   const controller = {
     totalMessages: 1_250,
     payloadChars: 650,
@@ -83,7 +83,7 @@ export async function installConversationFixture(page: Page) {
       hasMore: offset + length < controller.totalMessages,
     } });
   });
-  await page.goto("/");
+  await page.goto(path);
   await expect(page.getByTestId("scope"), controller.errors.join("; ")).toHaveAttribute("data-count", "50");
   expect(controller.errors).toEqual([]);
   return controller;

@@ -2,6 +2,7 @@
 //! markup, not code samples or fields inside a source title.
 use crate::ApiError;
 use axum::{http::StatusCode, Json};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, Datelike, TimeDelta, Timelike, Utc};
 use chrono_tz::Tz;
 use std::collections::HashMap;
@@ -9,7 +10,7 @@ use tokio_postgres::Transaction;
 use uuid::Uuid;
 
 pub(crate) const TIME_PREFIX: &str = "[[time:";
-const INVALID: &str = "Expected [[time:timestamp|minutes|zone]] with an RFC3339 timestamp, nonnegative whole minutes, an IANA zone and optional |left or |start=minutes";
+const INVALID: &str = "Expected [[time:timestamp|minutes|zone]] with an RFC3339 timestamp, nonnegative whole minutes, an IANA zone and optional |left, |start=minutes or |window=positive_minutes";
 const UNAVAILABLE: &str = "(time unavailable)";
 
 fn minutes(raw: &str) -> Result<TimeDelta, &'static str> {
@@ -21,21 +22,50 @@ fn minutes(raw: &str) -> Result<TimeDelta, &'static str> {
 
 fn display(at: DateTime<Utc>, zone: Tz) -> Result<String, &'static str> {
     let local = at.with_timezone(&zone);
+    let format = if local.second() == 0 {
+        "%H:%M"
+    } else {
+        "%H:%M:%S"
+    };
+    display_local(local, format)
+}
+
+fn display_local(local: DateTime<Tz>, format: &str) -> Result<String, &'static str> {
     if !(1..=9999).contains(&local.year()) {
         return Err(INVALID);
     }
-    let format = if local.second() == 0 {
-        "%Y-%m-%d %H:%M"
-    } else {
-        "%Y-%m-%d %H:%M:%S"
-    };
+    let date = local.date_naive();
     let clock = local.format(format);
+    let zone = local.timezone();
     if zone == chrono_tz::UTC {
-        Ok(format!("{clock} UTC"))
+        Ok(format!("{date} {clock} UTC"))
     } else {
         // The offset disambiguates the repeated hour at the end of DST.
-        Ok(format!("{clock} {zone} ({})", local.format("%:z")))
+        Ok(format!("{date} {clock} {zone} ({})", local.format("%:z")))
     }
+}
+
+fn same_day_and_offset(start: DateTime<Tz>, end: DateTime<Tz>) -> bool {
+    start.date_naive() == end.date_naive() && start.offset() == end.offset()
+}
+
+fn window(start: DateTime<Utc>, end: DateTime<Utc>, zone: Tz) -> Result<String, &'static str> {
+    let start = start.with_timezone(&zone);
+    let end = end.with_timezone(&zone);
+    let clock = |at: DateTime<Tz>| {
+        if at.second() == 0 && at.nanosecond() == 0 {
+            "%H:%M"
+        } else {
+            "%H:%M:%S%.f"
+        }
+    };
+    let latest = display_local(start, clock(start))?;
+    let finish = if same_day_and_offset(start, end) {
+        end.format(clock(end)).to_string()
+    } else {
+        display_local(end, clock(end))?
+    };
+    Ok(format!("start by {latest}, finish by {finish}"))
 }
 
 fn resolve(fields: &str, now: DateTime<Utc>) -> Result<String, &'static str> {
@@ -55,9 +85,7 @@ fn resolve(fields: &str, now: DateTime<Utc>) -> Result<String, &'static str> {
             // Shorten it only if the day and UTC offset are both unchanged.
             let start_local = now.with_timezone(&zone);
             let end_local = end.with_timezone(&zone);
-            let cutoff = if start_local.date_naive() == end_local.date_naive()
-                && start_local.offset() == end_local.offset()
-            {
+            let cutoff = if same_day_and_offset(start_local, end_local) {
                 end_local.format("%H:%M:%S").to_string()
             } else {
                 display(end, zone)?
@@ -76,8 +104,13 @@ fn resolve(fields: &str, now: DateTime<Utc>) -> Result<String, &'static str> {
             Ok(format!("{remaining} left {context}"))
         }
         (Some(mode), None) => {
-            let lead = minutes(mode.strip_prefix("start=").ok_or(INVALID)?)?;
-            display(end.checked_sub_signed(lead).ok_or(INVALID)?, zone)
+            let (kind, work) = mode.split_once('=').ok_or(INVALID)?;
+            let start = end.checked_sub_signed(minutes(work)?).ok_or(INVALID)?;
+            match kind {
+                "start" => display(start, zone),
+                "window" if start < end => window(start, end, zone),
+                _ => Err(INVALID),
+            }
         }
         _ => Err(INVALID),
     }
@@ -191,6 +224,15 @@ pub(crate) fn has_chat_reference(text: &str) -> bool {
         .any(|(i, _)| starts_chat_reference(&text[i..]))
 }
 
+// Recommendation prose is delivered verbatim. It has no template expansion.
+// Keep literal examples inside the code spans skipped by parse().
+pub(crate) fn has_placeholder(text: &str) -> bool {
+    static VARIABLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\{\{\s*[\p{L}_][\w.-]*\s*\}\}").expect("template variable")
+    });
+    text.contains("{{") && VARIABLE.is_match(text)
+}
+
 fn starts_chat_reference(text: &str) -> bool {
     ["conversation", "thread", "message"]
         .iter()
@@ -229,10 +271,17 @@ fn parse(text: &str, now: DateTime<Utc>, proposal: bool) -> Result<Prepared<'_>,
             continue;
         }
         let mut rest = line;
-        while let Some(i) = rest.find(['[', '`']) {
-            let before = &rest[..i];
+        while !rest.is_empty() {
+            let i = rest.find(['[', '`']).unwrap_or(rest.len());
+            let (before, tail) = rest.split_at(i);
+            if proposal && has_placeholder(before) {
+                return Err("Replace unfinished placeholders with supported facts. For times copy the exact [[time:...]] reference from time compare. Put literal examples in code spans.");
+            }
             out.push_str(before);
-            rest = &rest[i..];
+            rest = tail;
+            if rest.is_empty() {
+                break;
+            }
             if rest.starts_with('`') {
                 // A lone or escaped backtick must not hide a later expression.
                 let n = rest.bytes().take_while(|&b| b == b'`').count();
@@ -273,8 +322,20 @@ fn parse(text: &str, now: DateTime<Utc>, proposal: bool) -> Result<Prepared<'_>,
                     Some((space, id)) => (Some(space.trim()), id),
                     None => (None, target),
                 };
-                match Uuid::parse_str(chat.trim()) {
-                    Ok(chat) if sources.len() < MAX_SOURCES => sources.push(Chat {
+                // Compact citations encode all 128 bits. No prefix matching,
+                // title lookup, or fallback to another space.
+                let id = match chat.trim().strip_prefix('~') {
+                    Some(raw) if project.is_none() && !body.contains('|') && raw.len() == 22 => {
+                        URL_SAFE_NO_PAD
+                            .decode(raw)
+                            .ok()
+                            .and_then(|bytes| Uuid::from_slice(&bytes).ok())
+                    }
+                    Some(_) => None,
+                    None => Uuid::parse_str(chat.trim()).ok(),
+                };
+                match id {
+                    Some(chat) if sources.len() < MAX_SOURCES => sources.push(Chat {
                         at: out.len(),
                         chat,
                         project,
@@ -307,7 +368,6 @@ fn parse(text: &str, now: DateTime<Utc>, proposal: bool) -> Result<Prepared<'_>,
             }
             rest = &body[fields.len() + 2..];
         }
-        out.push_str(rest);
     }
     if proposal && fence.is_some() {
         return Err("Close the code block before the source links");
@@ -344,6 +404,28 @@ mod tests {
         assert_eq!(
             opener("[[time:2026-12-29T09:37:31.527Z|0|Europe/Vienna]]", now()).unwrap(),
             "2026-12-29 10:37:31 Europe/Vienna (+01:00)"
+        );
+    }
+
+    #[test]
+    fn one_window_labels_both_times_for_replies_and_openers() {
+        let text = "Send the draft ([[time:2026-03-10T08:50:00Z|40|Europe/Paris|window=15]]).";
+        let expected =
+            "Send the draft (start by 2026-03-10 10:15 Europe/Paris (+01:00), finish by 10:30).";
+        assert_eq!(reply(text.into(), now()), expected);
+        assert_eq!(opener(text, now()).unwrap(), expected);
+        assert_eq!(
+            opener("[[time:2027-01-01T00:05:12Z|0|UTC|window=10]]", now()).unwrap(),
+            "start by 2026-12-31 23:55:12 UTC, finish by 2027-01-01 00:05:12 UTC"
+        );
+    }
+
+    #[test]
+    fn a_window_disambiguates_repeated_hours_and_preserves_fractional_seconds() {
+        let text = "[[time:2028-11-05T05:30:12.123Z|60|America/New_York|window=60]]";
+        assert_eq!(
+            opener(text, now()).unwrap(),
+            "start by 2028-11-05 01:30:12.123 America/New_York (-04:00), finish by 2028-11-05 01:30:12.123 America/New_York (-05:00)"
         );
     }
 
@@ -395,6 +477,13 @@ mod tests {
             "2026-10-25T00:15:00Z|1|Bad/Zone",
             "2026-10-25T00:15:00Z|999999999999|UTC",
             "2026-10-25T00:15:00Z|1|UTC|start=x",
+            "2026-10-25T00:15:00Z|1|UTC|window=0",
+            "2026-10-25T00:15:00Z|1|UTC|window=-1",
+            "2026-10-25T00:15:00Z|1|UTC|window=1.5",
+            "2026-10-25T00:15:00Z|1|UTC|window=4294967296",
+            "2026-10-25T00:15:00Z|1|UTC|window=1|left",
+            "0001-01-01T00:00:00Z|0|UTC|window=1",
+            "9999-12-31T23:59:00Z|1|UTC|window=1",
             "2026-10-25T00:15:00Z|1|UTC|left|left",
             "9999-12-31T23:59:00Z|30|UTC",
         ] {
@@ -475,6 +564,36 @@ mod tests {
                 .unwrap()
                 .finish(Uuid::nil(), &visible),
             format!("(source unavailable)[[conversation:{grant}/{other}|There]]")
+        );
+    }
+
+    #[test]
+    fn compact_citations_require_exact_complete_and_visible_chat_ids() {
+        let chat = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let raw = URL_SAFE_NO_PAD.encode(chat.as_bytes());
+        let visible = HashMap::from([(chat, (other, "There".to_owned()))]);
+        let compact = format!("[[conversation:~{raw}]]");
+        let prepared = parse(&compact, now(), false).unwrap();
+        assert_eq!(
+            prepared.finish(Uuid::nil(), &visible),
+            format!("[[conversation:{other}/{chat}|There]]")
+        );
+        assert!(opener(&compact, now()).is_err());
+        assert_eq!(reply(compact, now()), NO_SOURCE);
+        for bad in [
+            raw[..21].to_string(),
+            format!("{raw}="),
+            format!("{raw}|There"),
+        ] {
+            assert_eq!(reply(format!("[[conversation:~{bad}]]"), now()), NO_SOURCE);
+        }
+        let qualified = format!("[[conversation:{other}/~{raw}]]");
+        assert_eq!(
+            parse(&qualified, now(), false)
+                .unwrap()
+                .finish(Uuid::nil(), &visible),
+            NO_SOURCE
         );
     }
 

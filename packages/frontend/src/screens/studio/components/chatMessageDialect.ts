@@ -571,6 +571,22 @@ export function tokenizeChatLine(
   return tokens;
 }
 
+/** Only combine adjacent connected sources. Prose and sentence boundaries end the run. */
+export function connectedSourceRun(tokens: ChatLineTokenChunk[], start: number) {
+  const references: ConversationReferenceDescriptor[] = [];
+  let end = start;
+  for (let i = start; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token?.type !== "conversation-reference" || !token.value.connectedProjectId) break;
+    references.push(token.value);
+    end = i;
+    const separator = tokens[i + 1];
+    if (separator?.type === "text" && /^\s*[,·]?\s*$/u.test(separator.value)) i++;
+  }
+  // Keep a pair one click away. Folding it would still require two controls.
+  return references.length > 2 ? { references, end } : null;
+}
+
 export function parseTeamFlowLine(line: string, ownMessage = false): TeamFlowLineDescriptor | null {
   const prefixMatch = line.match(TEAM_FLOW_LINE_PREFIX_REGEX);
   // Only fold a bare list when nothing would be dropped from the sentence.

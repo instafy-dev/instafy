@@ -22,7 +22,7 @@ import { ChatBubble, GitBranch, Page, QuoteMessage, Xmark } from "iconoir-react"
 import { createPortal } from "react-dom";
 import { Dialog, Link } from "react-aria-components";
 import { ConnectedSpaceName } from "./ConnectedSpaceName";
-import { OwnMessageQuote, OwnMessageReferenceGroup } from "./ChatMessageReferences";
+import { ChatReferenceGroup, OwnMessageQuote } from "./ChatMessageReferences";
 import "./ChatReplyTable.css";
 import { formatSelectionReplyComposerText } from "./messageSelectionReply";
 import { requestAgentProfile } from "./agentProfileOpen";
@@ -48,6 +48,7 @@ import { addFloatingSurfaceViewportChangeListener, readStudioSafeAreaInsets } fr
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
 import { getAssistantMentionClass, resolveAssistantMentionToken } from "./assistantMentionUI";
 import {
+  connectedSourceRun,
   parseMessageContentBlocks,
   parseTeamFlowLine,
   tokenizeChatLine,
@@ -772,10 +773,9 @@ function WorkspaceFileReferenceChip({
   const previewRef = useRef<HTMLDivElement | null>(null);
   const previewBodyRef = useRef<HTMLDivElement | null>(null);
   const previewId = useId();
-  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number; dispose: () => void } | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
   const hideTimerRef = useRef<number | null>(null);
-  const touchTimerRef = useRef<number | null>(null);
   const suppressNextClickRef = useRef(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewPinned, setPreviewPinned] = useState(false);
@@ -822,6 +822,17 @@ function WorkspaceFileReferenceChip({
     }
   }, []);
 
+  const clearTouch = useCallback(() => {
+    touchStartRef.current?.dispose();
+    touchStartRef.current = null;
+  }, []);
+
+  const cancelTouchPreview = useCallback(() => {
+    clearTouch();
+    suppressNextClickRef.current = true;
+    setPreviewOpen(false);
+  }, [clearTouch]);
+
   useEffect(() => {
     previewStateRef.current = previewState;
   }, [previewState]);
@@ -864,7 +875,8 @@ function WorkspaceFileReferenceChip({
     setPreviewLoadNonce(0);
     setActionMenuOpen(false);
     suppressNextClickRef.current = false;
-  }, [previewKey]);
+    return clearTouch;
+  }, [clearTouch, previewKey]);
 
   useEffect(() => {
     const handlePreviewIntent = (event: Event) => {
@@ -874,7 +886,7 @@ function WorkspaceFileReferenceChip({
       }
       clearTimer(hoverTimerRef);
       clearTimer(hideTimerRef);
-      clearTimer(touchTimerRef);
+      clearTouch();
       setPreviewOpen(false);
       setPreviewPosition(null);
       setActionMenuOpen(false);
@@ -884,7 +896,7 @@ function WorkspaceFileReferenceChip({
     return () => {
       window.removeEventListener(WORKSPACE_FILE_PREVIEW_INTENT_EVENT, handlePreviewIntent);
     };
-  }, [clearTimer, previewKey]);
+  }, [clearTimer, clearTouch, previewKey]);
 
   useEffect(() => {
     if (!previewOpen) {
@@ -937,18 +949,6 @@ function WorkspaceFileReferenceChip({
   }, [previewOpen, previewPinned]);
 
   useEffect(() => {
-    const cancelTouchPreview = () => {
-      if (!touchStartRef.current) return;
-      clearTimer(touchTimerRef);
-      touchStartRef.current = null;
-      suppressNextClickRef.current = true;
-      setPreviewOpen(false);
-    };
-    window.addEventListener("scroll", cancelTouchPreview, true);
-    return () => window.removeEventListener("scroll", cancelTouchPreview, true);
-  }, [clearTimer]);
-
-  useEffect(() => {
     if (!actionMenuOpen) return;
     return addFloatingSurfaceViewportChangeListener(() => setActionMenuOpen(false));
   }, [actionMenuOpen]);
@@ -957,7 +957,6 @@ function WorkspaceFileReferenceChip({
     return () => {
       clearTimer(hoverTimerRef);
       clearTimer(hideTimerRef);
-      clearTimer(touchTimerRef);
     };
   }, [clearTimer]);
 
@@ -1087,12 +1086,12 @@ function WorkspaceFileReferenceChip({
   const handlePointerLeave = useCallback(
     (event: ReactPointerEvent<HTMLSpanElement>) => {
       if (event.pointerType !== "mouse") {
-        clearTimer(touchTimerRef);
+        clearTouch();
         return;
       }
       handleMouseLeave();
     },
-    [clearTimer, handleMouseLeave],
+    [clearTouch, handleMouseLeave],
   );
 
   const handlePointerDown = useCallback(
@@ -1100,38 +1099,39 @@ function WorkspaceFileReferenceChip({
       if (event.pointerType === "mouse" || event.isPrimary === false) {
         return;
       }
-      touchStartRef.current = { x: event.clientX, y: event.clientY };
+      clearTouch();
       announceWorkspaceFilePreviewIntent(previewKey);
-      clearTimer(touchTimerRef);
       suppressNextClickRef.current = false;
-      touchTimerRef.current = window.setTimeout(() => {
+      const timer = window.setTimeout(() => {
+        clearTouch();
         suppressNextClickRef.current = true;
-        touchStartRef.current = null;
         openPreview(true);
       }, WORKSPACE_FILE_PREVIEW_TOUCH_DELAY_MS);
+      // Capture scroll from any ancestor, but only for the pending hold.
+      // Otherwise every file in the transcript runs a handler on every swipe.
+      window.addEventListener("scroll", cancelTouchPreview, { capture: true, passive: true });
+      touchStartRef.current = {
+        x: event.clientX,
+        y: event.clientY,
+        dispose: () => {
+          window.clearTimeout(timer);
+          window.removeEventListener("scroll", cancelTouchPreview, true);
+        },
+      };
     },
-    [clearTimer, openPreview, previewKey],
+    [cancelTouchPreview, clearTouch, openPreview, previewKey],
   );
 
   const handlePointerMove = useCallback((event: ReactPointerEvent<HTMLButtonElement>) => {
     const start = touchStartRef.current;
     if (!start || Math.hypot(event.clientX - start.x, event.clientY - start.y) <= 8) return;
-    clearTimer(touchTimerRef);
-    touchStartRef.current = null;
-    suppressNextClickRef.current = true;
-    setPreviewOpen(false);
-  }, [clearTimer]);
-
-  const handlePointerUp = useCallback(() => {
-    touchStartRef.current = null;
-    clearTimer(touchTimerRef);
-  }, [clearTimer]);
+    cancelTouchPreview();
+  }, [cancelTouchPreview]);
 
   const handlePointerCancel = useCallback(() => {
-    touchStartRef.current = null;
-    clearTimer(touchTimerRef);
+    clearTouch();
     suppressNextClickRef.current = false;
-  }, [clearTimer]);
+  }, [clearTouch]);
 
   const handleClick = useCallback(() => {
     // A tap can also fire mouseenter. Chat stays mounted behind the opened file.
@@ -1148,7 +1148,7 @@ function WorkspaceFileReferenceChip({
     if (!canNavigate) return;
     announceWorkspaceFilePreviewIntent(previewKey);
     clearTimer(hoverTimerRef);
-    clearTimer(touchTimerRef);
+    clearTouch();
     clearTimer(hideTimerRef);
     setPreviewOpen(false);
     setPreviewPosition(null);
@@ -1156,7 +1156,7 @@ function WorkspaceFileReferenceChip({
     // target before the shared popover moves focus into its keyboard menu.
     anchorRef.current?.focus({ preventScroll: true });
     setActionMenuOpen(true);
-  }, [canNavigate, clearTimer, previewKey]);
+  }, [canNavigate, clearTimer, clearTouch, previewKey]);
 
   const handleContextMenu = useCallback((event: ReactMouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
@@ -1257,7 +1257,7 @@ function WorkspaceFileReferenceChip({
         onContextMenu={handleContextMenu}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
+        onPointerUp={clearTouch}
         onPointerCancel={handlePointerCancel}
         onKeyDown={(event) => {
           if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
@@ -1825,6 +1825,8 @@ const MessageContentBody = memo(function MessageContentBody({
       );
   };
 
+  const canGroupSources = isAssistantReply && !isOwnMessage && !isReplyDraft;
+
   // An inline chip and the punctuation right after it are one unit: "`AGENTS.md`:"
   // must never wrap with the ":" orphaned on the next line (#191). A chip token
   // followed by punctuation renders with that punctuation. Text code may wrap
@@ -1832,7 +1834,7 @@ const MessageContentBody = memo(function MessageContentBody({
   // punctuation, kept as a sibling outside the copyable code text.
   const renderInlineTokens = (
     line: string, keyPrefix: string,
-    { inQuote = false, endsDraft = false, tokens = tokenizeChatLine(line, agentMentionHandles, endsDraft) } = {},
+    { inQuote = false, endsDraft = false, groupSources = false, tokens = tokenizeChatLine(line, agentMentionHandles, endsDraft) } = {},
   ): ReactNode[] => {
     const nodes: ReactNode[] = [];
     // A period after a bold word or a code span is its own text token.
@@ -1842,8 +1844,9 @@ const MessageContentBody = memo(function MessageContentBody({
       if (!token) {
         continue;
       }
+      const group = groupSources && token.type === "conversation-reference" && connectedSourceRun(tokens, tokenIndex);
+      if (group) tokenIndex = group.end;
       const nextToken = tokens[tokenIndex + 1];
-      const rendered = renderInlineToken(token, tokenIndex, keyPrefix, { inQuote, endsDraft: token === tail });
       const gluedPunctuation =
         (token.type === "inline-code" ||
           token.type === "workspace-file" ||
@@ -1852,16 +1855,20 @@ const MessageContentBody = memo(function MessageContentBody({
         nextToken?.type === "text"
           ? (nextToken.value.match(CHIP_TRAILING_PUNCTUATION_REGEX)?.[0] ?? "")
           : "";
-      if (token.type === "inline-code" && inlineCodeNeedsBlock(token.value)) {
-        nodes.push(
+      const rendered = group ? (
+        <ChatReferenceGroup inline punctuation={gluedPunctuation} key={`${keyPrefix}-sources-${tokenIndex}`}
+          links={group.references.map((reference, i) => renderConversationReferenceButton(reference, "source-" + i, "mx-0.5 min-w-0"))} />
+      ) : renderInlineToken(token, tokenIndex, keyPrefix, { inQuote, endsDraft: token === tail });
+      if (group || (token.type === "inline-code" && inlineCodeNeedsBlock(token.value))) {
+        nodes.push(group ? rendered : (
           <span
             key={`${keyPrefix}-long-code-${tokenIndex}`}
             data-testid="chat-message-long-code"
             className={LONG_INLINE_CODE_CLASS}
           >
             {rendered}{gluedPunctuation}
-          </span>,
-        );
+          </span>
+        ));
         if (gluedPunctuation && nextToken?.type === "text") {
           nodes.push(nextToken.value.slice(gluedPunctuation.length));
           tokenIndex += 1;
@@ -1930,7 +1937,9 @@ const MessageContentBody = memo(function MessageContentBody({
           key={itemKey}
           className={`pl-1 ${PROSE_MEASURE_CLASS} whitespace-pre-wrap break-words [overflow-wrap:anywhere]`}
         >
-          {renderInlineTokens(item.text, itemKey, { endsDraft: draftEnd?.kind === "list" && item === draftEnd.items.at(-1) })}
+          {renderInlineTokens(item.text, itemKey, {
+            groupSources: canGroupSources, endsDraft: draftEnd?.kind === "list" && item === draftEnd.items.at(-1),
+          })}
           {nestedItems.length > 0
             ? renderListLevel(nestedItems, depth + 1, `${itemKey}-sub`, undefined, "mt-0.5")
             : null}
@@ -1976,7 +1985,7 @@ const MessageContentBody = memo(function MessageContentBody({
         if (teamFlow) {
           if (isOwnMessage) {
             return (
-              <OwnMessageReferenceGroup key={"refs-" + blockIndex}
+              <ChatReferenceGroup key={"refs-" + blockIndex}
                 label={paragraph.slice(0, paragraph.indexOf("[[")).trim()}
                 links={teamFlow.references.map((reference, i) => renderConversationReferenceButton(reference, "ref-" + i))} />
             );
@@ -2196,7 +2205,10 @@ const MessageContentBody = memo(function MessageContentBody({
               .filter(Boolean)
               .join(" ")}
           >
-            {renderInlineTokens(block.line, `paragraph-${blockIndex}`, { tokens, endsDraft: block === draftEnd })}
+            {renderInlineTokens(block.line, `paragraph-${blockIndex}`, {
+              tokens, endsDraft: block === draftEnd,
+              groupSources: canGroupSources && block.kind === "paragraph",
+            })}
           </Text>
         );
       })}

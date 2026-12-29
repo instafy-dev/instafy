@@ -176,6 +176,67 @@ describe("ChatMessageContent", () => {
     expect(showStatusMock).toHaveBeenCalledOnce();
   });
 
+  describe("adjacent connected sources", () => {
+    const sources = [1, 2, 3, 4].map(index => ({
+      projectId: "current",
+      connectedProjectId: `e9aac03b-ab7d-4596-89a6-aeac5744b72${index}`,
+      conversationControllerId: `f72f60cc-91c3-4629-9870-8d0b46618ff${index}`,
+    }));
+    const [a, b, c, d] = sources.map(({ connectedProjectId, conversationControllerId }, index) =>
+      `[[conversation:${connectedProjectId}/${conversationControllerId}|Source ${index + 1}]]`);
+    const chips = () => Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="chat-message-inline-reference"]'))
+      .filter(chip => !chip.closest("[hidden]"));
+
+    it("keeps the first chat one click away and reveals each remaining destination in order", async () => {
+      const open = vi.fn(() => true);
+      await act(async () => root.render(
+        <ConversationMessageContext.Provider value={open}>
+          <MessageContent isAssistantReply projectId="current" content={`Review ${a} ${b}, ${c} · ${d}. Then reply.`} />
+        </ConversationMessageContext.Provider>,
+      ));
+      const toggle = container.querySelector<HTMLButtonElement>('[aria-label="Show 3 more references"]')!;
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      expect(toggle.parentElement?.textContent).toMatch(/\.$/);
+      expect(chips().map(chip => chip.textContent)).toEqual(["Source 1"]);
+      chips()[0]!.click();
+      expect(open).toHaveBeenCalledWith(sources[0]);
+      await act(async () => toggle.click());
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(toggle.getAttribute("aria-label")).toBe("Show fewer references");
+      expect(toggle.textContent).toBe("Show fewer");
+      const rest = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+      expect(rest.querySelectorAll('[data-testid="chat-message-inline-reference"]')).toHaveLength(3);
+      expect(chips().at(-1)?.parentElement?.textContent).toBe("Source 4.");
+      expect(toggle.parentElement?.textContent).not.toContain(".");
+      chips().slice(1).forEach(chip => chip.click());
+      expect(open.mock.calls).toEqual(sources.map(source => [source]));
+      await act(async () => toggle.click());
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      expect(chips()).toHaveLength(1);
+      expect(container.textContent).toMatch(/^Review Source 1.*\. Then reply\.$/);
+    });
+
+    it("folds three together but leaves pairs, separate actions, quotes, code and other speakers alone", async () => {
+      const group = `${a} ${b} ${c}`;
+      for (const content of [group, `- Sources ${group}`]) {
+        await act(async () => root.render(<MessageContent isAssistantReply content={content} />));
+        expect(container.querySelector('[aria-label="Show 2 more references"]')).not.toBeNull();
+      }
+      for (const { count, ...props } of [
+        { isAssistantReply: true, content: `${a} ${b}`, count: 2 },
+        { isAssistantReply: true, content: `Approve ${a}. Check ${b} then open ${c}.`, count: 3 },
+        { isAssistantReply: true, content: `> ${group}`, count: 3 },
+        { isAssistantReply: true, content: "`" + group + "`", count: 0 },
+        { content: `See ${group}.`, count: 3 },
+        { isOwnMessage: true, content: `See ${group}.`, count: 3 },
+      ]) {
+        await act(async () => root.render(<MessageContent {...props} />));
+        expect(container.querySelector('[aria-label$="more references"]'), props.content).toBeNull();
+        expect(chips(), props.content).toHaveLength(count);
+      }
+    });
+  });
+
   it("renders inline conversation, thread, and message references and opens the containing conversation", async () => {
     resolveConversationByController.mockImplementation((controllerId: string) => {
       if (controllerId === "conversation-controller-789") {
@@ -2385,6 +2446,41 @@ describe("ChatMessageContent", () => {
       expect(document.activeElement).toBe(chip);
     });
     expect(openPanelTab).not.toHaveBeenCalled();
+  });
+
+  it("only observes scrolling for a file chip while its touch hold is pending", async () => {
+    vi.useFakeTimers();
+    const added = vi.spyOn(window, "addEventListener");
+    const removed = vi.spyOn(window, "removeEventListener");
+    const scrollListeners = () => added.mock.calls.filter(([type]) => type === "scroll");
+    try {
+      await act(async () => root.render(
+        <MessageContent content="Inspect TODO.md and src/main.ts before editing." projectId="project-1" />,
+      ));
+      const chips = container.querySelectorAll<HTMLButtonElement>('[data-testid="chat-message-file-reference-inline"]');
+      expect(chips).toHaveLength(2);
+      expect(scrollListeners()).toHaveLength(0);
+      for (const end of ["pointerup", "pointercancel", "scroll", "unmount"]) {
+        added.mockClear();
+        removed.mockClear();
+        await act(async () => {
+          chips[0].dispatchEvent(Object.assign(new MouseEvent("pointerdown", { bubbles: true }), { pointerType: "touch" }));
+        });
+        const listeners = scrollListeners();
+        expect(listeners).toHaveLength(1);
+        await act(async () => {
+          if (end === "unmount") root.render(null);
+          else if (end === "scroll") container.dispatchEvent(new Event("scroll"));
+          else chips[0].dispatchEvent(new MouseEvent(end, { bubbles: true }));
+        });
+        expect(removed).toHaveBeenCalledWith("scroll", listeners[0][1], true);
+      }
+      await act(async () => vi.advanceTimersByTimeAsync(600));
+      expect(readWorkspaceFile).not.toHaveBeenCalled();
+    } finally {
+      added.mockRestore();
+      removed.mockRestore();
+    }
   });
 
   it.each(["movement", "scroll"])("cancels a touch preview on %s and keeps the transcript readable", async (gesture) => {

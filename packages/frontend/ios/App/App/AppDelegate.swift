@@ -1,6 +1,5 @@
 import UIKit
 import Capacitor
-import CoreMotion
 import WebKit
 import AVFoundation
 import Speech
@@ -12,11 +11,6 @@ private let nativeVoiceInputBridgeName = "instafyVoiceInput"
 private let nativeAudioSessionEventName = "instafy:native-audio-session"
 private let nativeAudioSessionBridgeName = "instafyAudioSession"
 private let navigationScreenBridgeName = "instafyNavigationScreen"
-private let nativeShakeDeltaThreshold = 0.9
-private let nativeShakeWindow: TimeInterval = 0.6
-private let nativeShakeRequiredPeaks = 2
-private let nativeShakeCooldown: TimeInterval = 8.0
-private let nativeShakeSampleInterval = 1.0 / 24.0
 private let nativeUiTestSessionEnvironmentKey = "INSTAFY_UI_TEST_SESSION"
 private let nativeOtaUiTestEnvironmentKey = "INSTAFY_UI_TEST_DISABLE_NATIVE_OTA"
 private let nativeOtaUiTestJavascriptFlag = "__INSTAFY_UI_TEST_DISABLE_NATIVE_OTA__"
@@ -62,6 +56,8 @@ private func resetNativeOtaForUiTestingIfNeeded() {
 @UIApplicationMain
 class AppDelegate: UIResponder, UIApplicationDelegate {
 
+    // With scenes the window is SceneDelegate's; this one stays empty for
+    // code that still asks the app delegate for it.
     var window: UIWindow?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
@@ -83,50 +79,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         NotificationCenter.default.post(name: .capacitorDidFailToRegisterForRemoteNotifications, object: error)
     }
 
-    func applicationWillResignActive(_ application: UIApplication) {
-        // Sent when the application is about to move from active to inactive state. This can occur for certain types of temporary interruptions (such as an incoming phone call or SMS message) or when the user quits the application and it begins the transition to the background state.
-        // Use this method to pause ongoing tasks, disable timers, and invalidate graphics rendering callbacks. Games should use this method to pause the game.
-    }
-
-    func applicationDidEnterBackground(_ application: UIApplication) {
-        // Use this method to release shared resources, save user data, invalidate timers, and store enough application state information to restore your application to its current state in case it is terminated later.
-        // If your application supports background execution, this method is called instead of applicationWillTerminate: when the user quits.
-    }
-
-    func applicationWillEnterForeground(_ application: UIApplication) {
-        // Called as part of the transition from the background to the active state; here you can undo many of the changes made on entering the background.
-    }
-
-    func applicationDidBecomeActive(_ application: UIApplication) {
-        // Restart any tasks that were paused (or not yet started) while the application was inactive. If the application was previously in the background, optionally refresh the user interface.
-    }
-
-    func applicationWillTerminate(_ application: UIApplication) {
-        // Called when the application is about to terminate. Save data if appropriate. See also applicationDidEnterBackground:.
-    }
-
-    func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
-        // Called when the app was launched with a url. Feel free to add additional processing here,
-        // but if you want the App API to support tracking app url opens, make sure to keep this call
-        return ApplicationDelegateProxy.shared.application(app, open: url, options: options)
-    }
-
-    func application(_ application: UIApplication, continue userActivity: NSUserActivity, restorationHandler: @escaping ([UIUserActivityRestoring]?) -> Void) -> Bool {
-        // Called when the app was launched with an activity, including Universal Links.
-        // Feel free to add additional processing here, but if you want the App API to support
-        // tracking app url opens, make sure to keep this call
-        return ApplicationDelegateProxy.shared.application(application, continue: userActivity, restorationHandler: restorationHandler)
-    }
-
 }
 
 class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandler, WKUIDelegate {
-    private let motionManager = CMMotionManager()
     private var audioEngine: AVAudioEngine?
-    private var lastMagnitude: Double?
-    private var firstPeakAt: TimeInterval?
-    private var peakCount = 0
-    private var lastTriggeredAt = TimeInterval.leastNormalMagnitude
     private var navigationExpiry: Timer?
     private var holdsIdleTimer = false
     private var voiceBridgeInstalled = false
@@ -181,6 +137,7 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
         bridge?.registerPluginInstance(InstafyCameraExtensionPlugin())
         bridge?.registerPluginInstance(InstafyLanDiscoveryBridgePlugin())
         bridge?.registerPluginInstance(InstafySpeechHttpBridgePlugin())
+        bridge?.registerPluginInstance(InstafyFramePolicyPlugin())
         bridge?.webView?.uiDelegate = self
         UIApplication.shared.applicationSupportsShakeToEdit = false
         bridge?.webView?.configuration.userContentController.add(self, name: navigationScreenBridgeName)
@@ -193,21 +150,18 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         becomeFirstResponder()
-        startShakeMonitoringIfNeeded()
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         updateNavigationScreen()
         becomeFirstResponder()
-        startShakeMonitoringIfNeeded()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         releaseNavigationScreen()
         resignFirstResponder()
-        stopShakeMonitoring()
         stopVoiceInputRecognition(clearTranscript: false)
         publishAudioSessionSnapshot(reason: "view_did_disappear")
     }
@@ -224,96 +178,14 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
         stopAudioSessionMonitoring()
     }
 
+    // Studio listens for DeviceMotion samples only when reporting is enabled.
+    // Forward UIKit's discrete shake without running another sensor subscription.
     override func motionEnded(_ motion: UIEvent.EventSubtype, with event: UIEvent?) {
         super.motionEnded(motion, with: event)
         guard motion == .motionShake else {
             return
         }
         dispatchShakeEvent(source: "uikit")
-    }
-
-    private func startShakeMonitoringIfNeeded() {
-        guard !motionManager.isAccelerometerActive else {
-            return
-        }
-        guard motionManager.isAccelerometerAvailable else {
-            print("Instafy shake bridge: accelerometer unavailable")
-            publishShakeBridgeLog("Instafy shake bridge: accelerometer unavailable", severity: "warn")
-            return
-        }
-
-        motionManager.accelerometerUpdateInterval = nativeShakeSampleInterval
-        publishShakeBridgeLog("Instafy shake bridge: accelerometer monitoring started")
-        motionManager.startAccelerometerUpdates(to: .main) { [weak self] data, error in
-            guard let self else {
-                return
-            }
-            if let error {
-                print("Instafy shake bridge: accelerometer error \(error.localizedDescription)")
-                self.publishShakeBridgeLog(
-                    "Instafy shake bridge: accelerometer error \(error.localizedDescription)",
-                    severity: "error"
-                )
-                return
-            }
-            guard let acceleration = data?.acceleration else {
-                return
-            }
-
-            let magnitude = sqrt(
-                acceleration.x * acceleration.x +
-                acceleration.y * acceleration.y +
-                acceleration.z * acceleration.z
-            )
-            let timestamp = Date().timeIntervalSince1970
-            self.handleAccelerationSample(magnitude: magnitude, timestamp: timestamp)
-        }
-    }
-
-    private func stopShakeMonitoring() {
-        if motionManager.isAccelerometerActive {
-            motionManager.stopAccelerometerUpdates()
-        }
-        lastMagnitude = nil
-        firstPeakAt = nil
-        peakCount = 0
-    }
-
-    private func handleAccelerationSample(magnitude: Double, timestamp: TimeInterval) {
-        guard let previousMagnitude = lastMagnitude else {
-            lastMagnitude = magnitude
-            return
-        }
-
-        lastMagnitude = magnitude
-
-        if timestamp - lastTriggeredAt < nativeShakeCooldown {
-            return
-        }
-
-        let delta = abs(magnitude - previousMagnitude)
-        if delta < nativeShakeDeltaThreshold {
-            if let firstPeakAt, timestamp - firstPeakAt > nativeShakeWindow {
-                self.firstPeakAt = nil
-                peakCount = 0
-            }
-            return
-        }
-
-        let windowExpired = firstPeakAt == nil || timestamp - (firstPeakAt ?? 0) > nativeShakeWindow
-        peakCount = windowExpired ? 1 : peakCount + 1
-        if windowExpired {
-            firstPeakAt = timestamp
-        }
-
-        guard peakCount >= nativeShakeRequiredPeaks else {
-            return
-        }
-
-        lastTriggeredAt = timestamp
-        firstPeakAt = nil
-        peakCount = 0
-        dispatchShakeEvent(source: "accelerometer")
     }
 
     private func dispatchShakeEvent(source: String) {
@@ -400,16 +272,34 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
         audioSessionObserversInstalled = false
     }
 
-    // A preview never controls the idle timer directly. Only the local Studio
-    // main frame can renew it. Lost web processes stop renewing automatically.
+    /// The addresses the app serves Studio from: its bundled page, and a development build's server.
+    private var appURLs: [URL] {
+        guard let config = bridge?.config else {
+            return []
+        }
+        return [config.localURL, config.serverURL]
+    }
+
+    /// The app's own page: the main frame of the app's web view at one of its addresses
+    /// (InstafyOwnPage). A page in a frame, such as a site preview, never is.
+    private func isOwnPage(_ frame: WKFrameInfo, of webView: WKWebView?) -> Bool {
+        guard let appWebView = bridge?.webView, webView === appWebView else {
+            return false
+        }
+        let origin = frame.securityOrigin
+        return InstafyOwnPage.isOwnPage(
+            isMainFrame: frame.isMainFrame,
+            scheme: origin.protocol,
+            host: origin.host,
+            port: origin.port,
+            appURLs: appURLs
+        )
+    }
+
+    // A preview never controls the idle timer directly. Only the app's own
+    // page can renew it. Lost web processes stop renewing automatically.
     private func receiveNavigationScreen(_ message: WKScriptMessage) {
-        let origin = message.frameInfo.securityOrigin
-        guard let bridge, let webView = bridge.webView, message.webView === webView,
-              message.frameInfo.isMainFrame,
-              origin.protocol == bridge.config.localURL.scheme,
-              origin.host == bridge.config.localURL.host,
-              origin.port == (bridge.config.localURL.port ?? 0),
-              let command = message.body as? String else { return }
+        guard let command = message.body as? String else { return }
         switch command {
         case "release":
             navigationExpiry?.invalidate()
@@ -448,6 +338,10 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        // Voice input, the audio session and the screen answer the app's own page only.
+        guard isOwnPage(message.frameInfo, of: message.webView) else {
+            return
+        }
         if message.name == navigationScreenBridgeName {
             receiveNavigationScreen(message)
             return
@@ -505,9 +399,9 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
         type: WKMediaCaptureType,
         decisionHandler: @escaping (WKPermissionDecision) -> Void
     ) {
-        let originHost = origin.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let currentHost = webView.url?.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        guard !originHost.isEmpty, currentHost.isEmpty || originHost == currentHost else {
+        // Camera and microphone for the app's own page only, never for a page in a frame.
+        guard isOwnPage(frame, of: webView),
+              InstafyOwnPage.isAppOrigin(scheme: origin.protocol, host: origin.host, port: origin.port, appURLs: appURLs) else {
             decisionHandler(.deny)
             return
         }

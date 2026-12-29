@@ -64,7 +64,10 @@ import { dispatchOpenBugReport } from "../bugReportEvents";
 import { NATIVE_SHAKE_REPORT_EVENT } from "../useShakeToReport";
 import { useStudioBugReportController } from "../useStudioBugReportController";
 
-function Harness({ currentUserId = "00000000-0000-0000-0000-000000000001" }: { currentUserId?: string }) {
+function Harness({ currentUserId = "00000000-0000-0000-0000-000000000001", diagnostics = false }: {
+  currentUserId?: string;
+  diagnostics?: boolean;
+}) {
   mocks.hostRender();
   const controller = useStudioBugReportController({
     currentUserId,
@@ -77,6 +80,7 @@ function Harness({ currentUserId = "00000000-0000-0000-0000-000000000001" }: { c
   return (
     <>
       {controller.dialogs}
+      {diagnostics && controller.shakeToReportStatus}
       {controller.onSimulateShakeToReport && (
         <button data-testid="simulate" onClick={controller.onSimulateShakeToReport}>Simulate</button>
       )}
@@ -138,14 +142,18 @@ describe("shake issue report opening", () => {
     });
   }
 
+  async function motionSample(z: number) {
+    await act(async () => {
+      window.dispatchEvent(Object.assign(new Event("devicemotion"), {
+        accelerationIncludingGravity: { x: 0, y: 0, z },
+      }));
+    });
+  }
+
   async function motionGesture() {
     for (const z of [9.8, 29, 8, 30, 9.8, 29, 8]) {
       await advance(70);
-      await act(async () => {
-        window.dispatchEvent(Object.assign(new Event("devicemotion"), {
-          accelerationIncludingGravity: { x: 0, y: 0, z },
-        }));
-      });
+      await motionSample(z);
     }
   }
 
@@ -156,6 +164,24 @@ describe("shake issue report opening", () => {
   async function closeReport() {
     await act(async () => container.querySelector<HTMLButtonElement>('[role="dialog"] button')?.click());
   }
+
+  it("keeps live motion samples out of Studio renders and shows the latest in Diagnostics", async () => {
+    await mount();
+    const closedRenders = mocks.hostRender.mock.calls.length;
+    for (let n = 0; n < 60; n++) {
+      await advance(16);
+      await motionSample(9.8);
+    }
+    expect(mocks.hostRender).toHaveBeenCalledTimes(closedRenders);
+    await act(async () => root.render(<Harness diagnostics />));
+    const openRenders = mocks.hostRender.mock.calls.length;
+    expect(container.textContent).toContain("Monitoring motion");
+    expect(container.textContent).toContain("motion · mag 9.8 · peaks 0");
+    await motionSample(25);
+    expect(container.textContent).toContain("motion · mag 25.0 · peaks 1");
+    expect(mocks.hostRender).toHaveBeenCalledTimes(openRenders);
+    expect(mocks.capture).not.toHaveBeenCalled();
+  });
 
   it("updates report diagnostics without re-rendering the Studio host that may have logged a warning", async () => {
     await mount();

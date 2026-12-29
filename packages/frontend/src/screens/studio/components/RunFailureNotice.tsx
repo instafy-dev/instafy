@@ -113,6 +113,13 @@ export type RunFailureRetryContextValue = {
 };
 
 const RunFailureRetryContext = createContext<RunFailureRetryContextValue | null>(null);
+// The transcript needs ownership for Undo. Changing a retry callback or a
+// countdown should update its card without rebuilding every message.
+const TurnEngineOwnerContext = createContext<RunFailureRetryContextValue["turnEngineOwnerOf"]>(undefined);
+
+export function useTurnEngineOwnerOf() {
+  return useContext(TurnEngineOwnerContext);
+}
 
 // Never infer a profile from a handle, or send a backup failure to an
 // unrelated primary provider's editor.
@@ -136,7 +143,11 @@ export function RunFailureRetryProvider({
   value: RunFailureRetryContextValue | null;
   children: ReactNode;
 }) {
-  return <RunFailureRetryContext.Provider value={value}>{children}</RunFailureRetryContext.Provider>;
+  return (
+    <RunFailureRetryContext.Provider value={value}>
+      <TurnEngineOwnerContext.Provider value={value?.turnEngineOwnerOf}>{children}</TurnEngineOwnerContext.Provider>
+    </RunFailureRetryContext.Provider>
+  );
 }
 
 export function useRunFailureRetry(): RunFailureRetryContextValue | null {

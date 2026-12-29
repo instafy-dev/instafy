@@ -846,6 +846,42 @@ describe("useChatScrollController", () => {
       localStorage.clear();
     });
 
+    it("checkpoints during a swipe, stops measuring at rest and flushes before backgrounding", async () => {
+      vi.useFakeTimers();
+      vi.spyOn(Capacitor, "isNativePlatform").mockReturnValue(true);
+      try {
+        const storage = "instafy.workspace.chat-positions.v1";
+        const offset = () => JSON.parse(localStorage.getItem(storage) ?? "[]")[0]?.anchor.offset;
+        await act(async () => root.render(<AnchorHarness conversationId="mobile-swipe"
+          rows={[{ id, top: 350, height: 300 }, bottom]} scrollHeight={1200} />));
+        const scroll = (top: number) => {
+          node().scrollTop = top;
+          node().dispatchEvent(new Event("scroll"));
+        };
+        await act(async () => { scroll(400); });
+        await act(async () => vi.advanceTimersByTime(200));
+        await act(async () => { scroll(425); });
+        await act(async () => vi.advanceTimersByTime(50));
+        expect(offset()).toBe(-75);
+
+        const measure = vi.spyOn(node(), "getBoundingClientRect");
+        await act(async () => vi.advanceTimersByTime(10_000));
+        expect(measure).not.toHaveBeenCalled();
+        await act(async () => { scroll(460); });
+        expect(offset()).toBe(-75);
+        vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+        await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+        expect(offset()).toBe(-110);
+        await act(async () => vi.advanceTimersByTime(0)); // Deliver the storage event.
+        expect(vi.getTimerCount()).toBe(0);
+        await act(async () => { scroll(480); });
+        await act(async () => root.render(null));
+        await act(async () => vi.advanceTimersByTime(0));
+        expect(offset()).toBe(-130);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally { vi.useRealTimers(); }
+    });
+
     it.each(["loaded", "failed", "stalled"])("restores a grouped answer spanning two pages (earlier step %s)", async result => {
       vi.stubGlobal("instafyDesktop", {});
       const chat = `desktop-grouped-${result}`;

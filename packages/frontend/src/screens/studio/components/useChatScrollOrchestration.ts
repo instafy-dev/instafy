@@ -14,10 +14,11 @@ import type { ChatMessage } from "../types";
 import type { AiCredentialsGateState } from "./AiCredentialsStatusBubble";
 import { chatScrollSnapshotKey, chatTranscriptPrefix, type ChatArrivalHistory, type ChatScrollHistoryVisit } from "./chatScrollHistory";
 import { conversationLayoutKey } from "../../../workspace/workspaceTabPersistence";
+import { chatScrollRows, firstRowBelow, trackChatScrollRows } from "./chatScrollRows";
 import { desktopChatPosition } from "./desktopChatPosition";
 
 const AUTO_SCROLL_BOTTOM_THRESHOLD_PX = 24;
-const SCROLL_SNAPSHOT_INTERVAL_MS = 250;
+const SCROLL_CHECKPOINT_DELAY_MS = 250;
 const HISTORY_SCROLL_ANCHOR_SETTLE_MS = 1_200;
 const HISTORY_SCROLL_USER_MOVE_THRESHOLD_PX = 4;
 // Auto-fill keeps pulling older pages while the window is underfilled, but it
@@ -47,21 +48,13 @@ function readTranscriptTopInset(node: HTMLDivElement): number {
 type MessageScrollAnchor = { messageId: string; offset: number; replyOffset?: number; readFraction?: number; draftId?: string; replyId?: string };
 
 function readVisibleMessageAnchor(node: HTMLDivElement, beforePrepend = false, previous?: MessageScrollAnchor | null): MessageScrollAnchor | null {
-  const rows = node.querySelectorAll<HTMLElement>(CHAT_SCROLL_MESSAGE_SELECTOR);
+  const rows = chatScrollRows(node);
   const viewport = node.getBoundingClientRect();
   const readableTop = viewport.top + readTranscriptTopInset(node);
-  // Rows remain in transcript order, including any deferred-rendering shells.
-  // Find the first visible one without measuring every earlier message.
-  let low = 0;
-  let high = rows.length;
-  while (low < high) {
-    const middle = Math.floor((low + high) / 2);
-    if (rows[middle].getBoundingClientRect().bottom <= readableTop) low = middle + 1;
-    else high = middle;
-  }
-  const row = rows[low];
-  if (!row) return null;
-  const rect = row.getBoundingClientRect();
+  const first = firstRowBelow(rows, readableTop);
+  if (!first) return null;
+  const row = rows[first.index];
+  const rect = first.rect;
   const messageId = row.dataset.chatScrollMessageId;
   // Prepending a step can fold a standalone answer into its turn. Its text
   // stays the same, but both the row identity and header height change.
@@ -104,7 +97,7 @@ export function hasNotScrolledUpFromPin(node: HTMLElement, pinnedScrollTop: numb
 
 function findMessageAnchorRow(node: HTMLDivElement, anchor: Pick<MessageScrollAnchor, "messageId">): HTMLElement | null {
   // Compare dataset values rather than interpolating arbitrary message IDs in a selector.
-  for (const row of node.querySelectorAll<HTMLElement>(CHAT_SCROLL_MESSAGE_SELECTOR)) {
+  for (const row of chatScrollRows(node)) {
     if (row.dataset.chatScrollMessageId === anchor.messageId) return row;
   }
   return null;
@@ -801,6 +794,7 @@ export function useChatScrollController({
     setScrollContentNode(node);
   }, []);
 
+  const scheduleCheckpoint = useRef<(() => void) | null>(null);
   const touchScrollIdleRef = useRef<Promise<void> | null>(null);
   const requestOlderMessages = useCallback(() => {
     if (!activeSnapshotKeyRef.current || restoringInitialHistoryRef.current || !hasMoreHistory || isHistoryLoading) {
@@ -882,7 +876,10 @@ export function useChatScrollController({
       if (autoScrollPendingRef.current) {
         return;
       }
+      // This is the one snapshot per scroll, including momentum and
+      // programmatic scrolls. Only installed clients also write to storage.
       saveCurrentConversationScrollSnapshot();
+      if (desktop) scheduleCheckpoint.current?.();
     };
     const events = new AbortController();
     const options = { passive: true, signal: events.signal };
@@ -891,14 +888,16 @@ export function useChatScrollController({
     node.addEventListener("touchstart", start, touchOptions);
     window.addEventListener("touchend", end, touchOptions);
     window.addEventListener("touchcancel", end, touchOptions);
+    const stopTrackingRows = trackChatScrollRows(node);
     node.addEventListener("scroll", handleScroll, options);
     node.addEventListener("scrollend", settle, options);
     return () => {
+      stopTrackingRows();
       events.abort();
       touching = false;
       settle();
     };
-  }, [saveCurrentConversationScrollSnapshot, scrollContentNode, scrollSnapshotKey, scrollToBottom]);
+  }, [desktop, saveCurrentConversationScrollSnapshot, scrollContentNode, scrollSnapshotKey, scrollToBottom]);
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -925,17 +924,36 @@ export function useChatScrollController({
       const snapshot = conversationScrollSnapshots.get(scrollSnapshotKey);
       if (snapshot && !snapshot.restoreFailed) desktop?.save(snapshot, latestMessages.current);
     };
-    const intervalId = window.setInterval(() => {
+    // One trailing checkpoint after layout changes, or at most one per
+    // 250ms during ongoing activity. An unchanged chat has no ticking clock.
+    let timer: number | null = null;
+    const checkpoint = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = null;
+      if (activeSnapshotKeyRef.current !== scrollSnapshotKey) return;
       saveCurrentConversationScrollSnapshot();
       persist();
-    }, SCROLL_SNAPSHOT_INTERVAL_MS);
+    };
+    scheduleCheckpoint.current = () => {
+      timer ??= window.setTimeout(checkpoint, SCROLL_CHECKPOINT_DELAY_MS);
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") checkpoint();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("pagehide", persist);
     return () => {
-      window.clearInterval(intervalId);
+      scheduleCheckpoint.current = null;
+      if (timer !== null) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("pagehide", persist);
       persist();
     };
   }, [desktop, scrollSnapshotKey, saveCurrentConversationScrollSnapshot]);
+
+  useEffect(() => {
+    scheduleCheckpoint.current?.();
+  }, [desktop, scrollSnapshotKey, scrollContentNode, isInitialHistoryLoading, messages]);
 
   useLayoutEffect(() => {
     if (!scrollContentNode || typeof ResizeObserver === "undefined") {
@@ -987,6 +1005,7 @@ export function useChatScrollController({
     };
 
     const observer = new ResizeObserver(() => {
+      scheduleCheckpoint.current?.();
       // Correct width changes before paint, including a rotation that clamped
       // the browser to the bottom.
       const node = scrollContainerRef.current;

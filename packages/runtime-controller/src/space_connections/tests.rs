@@ -109,7 +109,8 @@ impl Fixture {
                 Some(&self.token),
                 Some(json!({
                     "name":"Check in", "mode":"space_review", "scheduleKind":"hourly",
-                    "intervalHours":24,"timezone":"UTC","runtimeMode":"existing","status":"paused"
+                    "intervalHours":24,"timezone":"Asia/Kathmandu","runtimeMode":"existing","status":"paused",
+                    "metadata":{"client":{"timezone":"UTC","localDateTime":"2025-01-02T10:00:00Z","locale":"en-GB"}}
                 })),
             )
             .await?;
@@ -139,6 +140,11 @@ impl Fixture {
         assert_eq!(error, None);
         let leased = h.lease(h.space.runtime).await?;
         assert_eq!(leased["conversation_id"], review["conversationId"]);
+        assert!(leased["payload"].get("homeChat").is_none());
+        let client = &leased["payload"]["metadata"]["client"];
+        assert_eq!(client["timezone"], "Asia/Kathmandu");
+        assert_eq!(client["locale"], "en-GB");
+        assert!(client.get("localDateTime").is_none());
         Ok(leased)
     }
 
@@ -550,7 +556,12 @@ async fn completion_stores_only_authorized_connected_references() -> anyhow::Res
         let job = h.send(s.owner, home, person()).await?.id;
         let lease = h.lease(s.runtime).await?;
         assert_eq!(lease["payload"]["connectedChatReferences"], true);
-        let text = format!("See [[conversation:{source}|Design review]]. Here [[conversation:{home}|Home]]. Skip [[conversation:{}/{source}|Design review]].", Uuid::new_v4());
+        assert_eq!(lease["payload"]["homeChat"], true);
+        assert_eq!(lease["payload"]["timeWindowReferences"], true);
+        let list = f.read(lease["controller_token"].as_str().unwrap(), "/conversations").await?;
+        let citation = list["spaces"][0]["chats"][0]["citation"].as_str().unwrap();
+        assert!(citation.starts_with("[[conversation:~"));
+        let text = format!("See {citation}. Here [[conversation:{home}|Home]]. Skip [[conversation:{}/{source}|Design review]].", Uuid::new_v4());
         h.complete(s.runtime, job, json!({"outcome":"succeeded","summary":text})).await?;
         let expected = format!("See [[conversation:{}/{source}|Design review]]. Here [[conversation:{home}|Home]]. Skip (source unavailable).",f.target);
         let matches: bool = sql_one(
@@ -639,6 +650,59 @@ async fn reply_sources_recheck_visible_shared_chats_and_the_interactive_lease() 
 }
 
 #[tokio::test]
+async fn home_hint_requires_the_current_private_home_and_a_person_turn() -> anyhow::Result<()> {
+    with_space("connection-home-hint", false, |h| async move {
+        let f = Fixture::new(h).await?;
+        let h = &f.h;
+        let s = &h.space;
+        let home = f.home_chat().await?;
+        let other = Uuid::new_v4();
+        sql(
+            &h.pool,
+            "insert into conversations(id,project_id,created_by,visibility,root_conversation_id,metadata)
+             values($1,$2,$3,'private',$1,'{\"title\":\"Home\"}')",
+            &[&other, &s.project_id, &s.owner],
+        )
+        .await?;
+        for (chat, continuation) in [(other, false), (home, true), (home, false)] {
+            let job = h.send(s.owner, chat, person()).await?;
+            sql(
+                &h.pool,
+                "update agent_jobs set payload = payload || '{\"homeChat\":true}'::jsonb where id=$1",
+                &[&job.id],
+            )
+            .await?;
+            if continuation {
+                sql(
+                    &h.pool,
+                    "update agent_jobs set payload = payload #- '{metadata,_controllerGoal,userTurn}' where id=$1",
+                    &[&job.id],
+                )
+                .await?;
+            } else if chat == home {
+                sql(
+                    &h.pool,
+                    "insert into conversation_participants(conversation_id,user_id) values($1,$2)",
+                    &[&chat, &s.member],
+                )
+                .await?;
+            }
+            let lease = h.lease(s.runtime).await?;
+            assert_eq!(lease["conversation_id"], json!(chat));
+            assert!(lease["payload"].get("homeChat").is_none());
+            if chat == other {
+                let token = lease["controller_token"].as_str().unwrap();
+                assert!(f.read(token, "/conversations").await?.get("localChats").is_none());
+            }
+            h.complete(s.runtime, job.id, json!({"outcome":"succeeded","summary":"Done"}))
+                .await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn leased_home_turn_reads_only_while_private_and_cannot_manage_grants() -> anyhow::Result<()>
 {
     with_space("connection-home", false, |h| async move {
@@ -648,16 +712,40 @@ async fn leased_home_turn_reads_only_while_private_and_cannot_manage_grants() ->
         let chat = f.home_chat().await?;
         let grant = f.connect(false).await?;
         let sent = h.send(s.owner, chat, person()).await?;
-        let lease = h.lease(s.runtime).await?;
+        // Deleting a space can already hold the project row while waiting
+        // for the job. The Home hint must not take these locks in reverse.
+        let mut connection = h.pool.get().await?;
+        let deleting = connection.transaction().await?;
+        deleting
+            .query_one(
+                "select id from projects where id=$1 for no key update",
+                &[&s.project_id],
+            )
+            .await?;
+        let lease = tokio::time::timeout(std::time::Duration::from_secs(5), h.lease(s.runtime))
+            .await??;
+        deleting.rollback().await?;
+        assert_eq!(lease["payload"]["homeChat"], true);
         let token = lease["controller_token"].as_str().expect("leased turn");
         assert_eq!(
             f.spaces(token).await?,
             json!([{"projectId":f.target,"name":"Launch","chats":[]}])
         );
+        sql(&h.pool, "insert into profiles(user_id,full_name) values($1,'  Reviewer  ')
+          on conflict (user_id) do update set full_name=excluded.full_name", &[&s.owner]).await?;
         let list = f.read(token, "/conversations").await?;
-        assert!(list.get("localChats").is_none());
-        assert_eq!(list["spaces"][0]["projectId"],f.target.to_string());
-        f.call(token, "GET", &format!("/conversations?targetProjectId={}",s.project_id), None, StatusCode::NOT_FOUND).await?;
+        assert_eq!(list["viewerName"], "Reviewer");
+        assert!(list["readAt"].as_str().unwrap().parse::<DateTime<Utc>>().is_ok());
+        let legacy = f.read(token, "/briefing").await?;
+        assert!(legacy.get("viewerName").is_none());
+        assert!(legacy.get("localChats").is_none());
+        let target = format!("/conversations?targetProjectId={}", f.target);
+        let remote = f.read(token, &target).await?;
+        assert!(remote.get("viewerName").is_none());
+        assert!(remote.get("localChats").is_none());
+        assert_eq!(list["localChats"].as_array().unwrap().len(), 2);
+        assert_eq!(list["spaces"].as_array().unwrap().len(), 1);
+        assert_eq!(list["spaces"][0]["projectId"], f.target.to_string());
         let delete = format!("/{}", grant["id"].as_str().unwrap());
         f.call(token, "DELETE", &delete, None, StatusCode::UNAUTHORIZED)
             .await?;
@@ -1050,7 +1138,80 @@ async fn enabling_another_connection_after_delivery_does_not_repeat_the_run() ->
 }
 
 #[tokio::test]
-async fn only_a_managed_review_gets_local_shared_roots_even_without_grants() -> anyhow::Result<()> {
+async fn home_pages_only_visible_local_shared_roots_even_without_grants() -> anyhow::Result<()> {
+    with_space("home-local-evidence", false, |h| async move {
+        let f = Fixture::new(h).await?;
+        let h = &f.h;
+        let s = &h.space;
+        let home = f.home_chat().await?;
+        let [private, archived, hidden, child] = std::array::from_fn(|_| Uuid::new_v4());
+        let lifecycle = format!("instafy_conversation_lifecycle_v1_{}", s.owner);
+        sql(
+            &h.pool,
+            "insert into conversations(id,project_id,created_by,visibility,metadata,parent_conversation_id)
+             values($1,$5,$6,'private','{}',null),
+                   ($2,$5,$6,'public',jsonb_build_object($7::text,'archived'),null),
+                   ($3,$5,$6,'public',jsonb_build_object($7::text,jsonb_build_object('status','hidden')),null),
+                   ($4,$5,$6,'public','{}',$8)",
+            &[&private, &archived, &hidden, &child, &s.project_id, &s.owner, &lifecycle, &s.log],
+        )
+        .await?;
+        sql(
+            &h.pool,
+            "insert into conversation_messages(id,project_id,conversation_id,role,content,created_by)
+             values(gen_random_uuid(),$1,$2,'user','Pending approval',$3)",
+            &[&s.project_id, &s.log, &s.member],
+        )
+        .await?;
+        let sent = h.send(s.owner, home, person()).await?;
+        let lease = h.lease(s.runtime).await?;
+        let token = lease["controller_token"].as_str().unwrap();
+        let all = f.read(token, "/conversations").await?;
+        assert_eq!(all["spaces"], json!([]));
+        let local = all["localChats"].as_array().unwrap();
+        assert_eq!(local.len(), 2);
+        for id in [s.log, s.other_chat] {
+            assert!(local.iter().any(|chat| chat["conversationId"] == id.to_string()));
+        }
+        let first = f.read(token, "/conversations?limit=1").await?;
+        assert_eq!(first["localChats"], json!([local[0]]));
+        let cursor = first["localNextCursor"].as_str().unwrap();
+        let next = format!("/conversations?targetProjectId={}&cursor={cursor}", s.project_id);
+        let older = f.read(token, &next).await?;
+        assert_eq!(older["spaces"], json!([]));
+        assert_eq!(older["localChats"], json!([local[1]]));
+        assert!(older.get("localNextCursor").is_none());
+
+        let messages = |id| format!("/{}/chats/{id}/messages", s.project_id);
+        let detail = f.read(token, &messages(s.log)).await?;
+        assert_eq!(detail["messages"][0]["content"], "Pending approval");
+        for id in [home, private, archived, hidden, child] {
+            f.call(token, "GET", &messages(id), None, StatusCode::NOT_FOUND).await?;
+        }
+        let covered: bool = sql_one(
+            &h.pool,
+            "select exists(select from space_review_briefings where job_id=$1)",
+            &[&sent.id],
+        )
+        .await?;
+        assert!(!covered);
+
+        // A session and an otherwise valid lease of a former Home chat
+        // cannot use the local target, even with its earlier cursor.
+        sql(&h.pool, "delete from home_chats where user_id=$1", &[&s.owner]).await?;
+        for reader in [token, f.token.as_str()] {
+            assert!(f.read(reader, "/conversations").await?.get("localChats").is_none());
+            for path in [&next, &messages(s.log)] {
+                f.call(reader, "GET", path, None, StatusCode::NOT_FOUND).await?;
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_managed_review_gets_local_shared_roots_even_without_grants() -> anyhow::Result<()> {
     with_space("review-local-evidence", false, |h| async move {
         let f = Fixture::new(h).await?;
         let s = &f.h.space;

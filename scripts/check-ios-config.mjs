@@ -18,6 +18,7 @@ const paths = {
   nativeAuth: path.join(repoRoot, "packages", "frontend", "src", "auth", "nativeAuth.ts"),
   infoPlist: path.join(repoRoot, "packages", "frontend", "ios", "App", "App", "Info.plist"),
   appDelegate: path.join(repoRoot, "packages", "frontend", "ios", "App", "App", "AppDelegate.swift"),
+  sceneDelegate: path.join(repoRoot, "packages", "frontend", "ios", "App", "App", "SceneDelegate.swift"),
   entitlementsDebug: path.join(
     repoRoot,
     "packages",
@@ -100,6 +101,32 @@ expectContains(
   `${relative(paths.infoPlist)} should declare arm64 as required device capability`,
 );
 
+// Built with Xcode 27 or later, an app without the scene life cycle quits at
+// launch. With scenes, the links that open the app reach the scene delegate,
+// so it must hand them to Capacitor, which passes them on to the page.
+expectContains(
+  infoPlist,
+  "<key>UIApplicationSceneManifest</key>",
+  `${relative(paths.infoPlist)} must declare UIApplicationSceneManifest (an app built with Xcode 27 quits at launch without it)`,
+);
+expectContains(
+  infoPlist,
+  "<string>$(PRODUCT_MODULE_NAME).SceneDelegate</string>",
+  `${relative(paths.infoPlist)} must name SceneDelegate as the scene delegate`,
+);
+const sceneDelegate = read(paths.sceneDelegate);
+for (const forwarding of [
+  "SceneDelegateProxy.shared.scene(scene, willConnectTo: session, options: connectionOptions)",
+  "SceneDelegateProxy.shared.scene(scene, openURLContexts: URLContexts)",
+  "SceneDelegateProxy.shared.scene(scene, continue: userActivity)",
+]) {
+  expectContains(
+    sceneDelegate,
+    forwarding,
+    `${relative(paths.sceneDelegate)} must hand the links that open the app to Capacitor (${forwarding})`,
+  );
+}
+
 // The OS permission prompt can succeed even when Capacitor never receives
 // the APNs result. Guard both native callbacks alongside the entitlements.
 const appDelegate = read(paths.appDelegate);
@@ -146,6 +173,24 @@ if (developmentTeamAssignments.length === 0) {
       )}). Leave these empty and inject team id in CI/Xcode at release time.`,
     );
   }
+}
+
+// UIKit finds the scene delegate only by its name in Info.plist, so a build
+// that leaves SceneDelegate.swift out still succeeds, and the app opens with
+// no window.
+const appTargetPhases = pbxproj.match(
+  /isa = PBXNativeTarget;[^}]*?buildPhases = \(([^)]*)\);[^}]*?name = App;/,
+)?.[1];
+const appSourcesPhaseId = appTargetPhases?.match(/(\w+) \/\* Sources \*\//)?.[1];
+const appSources = appSourcesPhaseId
+  ? pbxproj.match(
+      new RegExp(`${appSourcesPhaseId} /\\* Sources \\*/ = \\{[^}]*?files = \\(([^)]*)\\);`),
+    )?.[1]
+  : undefined;
+if (!appSources?.includes("/* SceneDelegate.swift in Sources */")) {
+  failures.push(
+    `${relative(paths.pbxproj)} must compile SceneDelegate.swift into the App target (without it the app opens with no window)`,
+  );
 }
 
 if (failures.length > 0) {

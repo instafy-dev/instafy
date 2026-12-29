@@ -1,8 +1,10 @@
+import { ReplyRowText, useReplyRowLayout } from "./useReplyRowLayout";
 import { isAutomaticGoalStep } from "../../../conversations/conversationGoals";
+import { usePromptSendFailureVersion } from "../../../conversations/sentPromptRegistry";
 import { isReplyDraftMessage } from "../../../conversations/replyDrafts";
 import { showsTurnEngineSpeakerLine } from "../../../conversations/runFailurePresentation";
 import { useChatTextSize } from "../../../theme/ThemeProvider";
-import { useEffect, useMemo, type JSX, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { memo, useEffect, useMemo, type ComponentProps, type JSX, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import type { ChatMessage } from "../types";
 import { isCurrentUserChatMessage } from "./chatMessageDetailHelpers";
 import { repeatedHandoffQuote } from "./agentHandoffDraft";
@@ -37,7 +39,7 @@ import {
   TurnEngineSpeakerLine,
   type SpeakerStatusMarker,
 } from "./AssistantSpeakerIdentityPill";
-import { useReplySignInLineGate, useRunFailureRetry } from "./RunFailureNotice";
+import { useReplySignInLineGate, useTurnEngineOwnerOf } from "./RunFailureNotice";
 import { normalizeAssistantHandleLabel } from "./assistantSpeakerIdentity";
 import { ChatMessageAvatar } from "./ChatMessageAvatar";
 import { HumanProfilePopover } from "../../../profile/HumanProfilePopover";
@@ -197,7 +199,22 @@ function resolveMessageWorkflowSpineKey(
   return null;
 }
 
-export function ConversationMessageRows({
+export const ConversationMessageRows = memo(function ConversationMessageRows({
+  draftSource = null,
+  ...props
+}: ComponentProps<typeof TranscriptRows> & {
+  /** The immutable rows before draft placement. Absent outside live streaming. */
+  draftSource?: ChatMessage[] | null;
+}) {
+  const layout = useReplyRowLayout(draftSource, props.messages);
+  return (
+    <ReplyRowText.Provider value={layout.text}>
+      <TranscriptRows {...props} messages={layout.rows} />
+    </ReplyRowText.Provider>
+  );
+});
+
+const TranscriptRows = memo(function TranscriptRows({
   messages,
   allConversationMessages,
   historyReady = true,
@@ -269,7 +286,8 @@ export function ConversationMessageRows({
   const timelineNow = useChatTimelineClock();
   const chatTextSize = useChatTextSize();
   // Visibility of failed browser continuations can change independently of
-  // the message array. Derive landmarks from the current rendered sequence.
+  // the message array. Stay subscribed even when the parent props are stable.
+  usePromptSendFailureVersion();
   const timeDividers = buildChatTimeDividers(messages);
   useEffect(() => {
     document.addEventListener("copy", sanitizeChatMessageCopyEvent);
@@ -284,7 +302,7 @@ export function ConversationMessageRows({
   );
   const knownSite = useKnownChatSite(site, historyReady, conversationLocalId);
   // What later turns changed, for an Undo that puts a turn's files back.
-  const ownerOf = useRunFailureRetry()?.turnEngineOwnerOf;
+  const ownerOf = useTurnEngineOwnerOf();
   const laterChanges = useMemo(
     () => conversationLaterChanges(allConversationMessages ?? messages, ownerOf),
     [allConversationMessages, messages, ownerOf],
@@ -541,7 +559,10 @@ export function ConversationMessageRows({
           ) : isReplyDraft ? (
             <NotchedMessageShell align="left" messageId={message.id} testId="chat-reply-draft" showNotch={showNotch} className="chat-reply-draft pr-2">
               <div className="min-w-0" aria-busy="true">
-                <MessageContent isReplyDraft content={message.content} metadata={null} projectId={projectId} mentionableAgentHandles={mentionableAgentHandles} />
+                <ReplyRowText.Consumer>
+                  {(text) => <MessageContent isReplyDraft content={text?.get(message.id) ?? message.content}
+                    metadata={null} projectId={projectId} mentionableAgentHandles={mentionableAgentHandles} />}
+                </ReplyRowText.Consumer>
               </div>
             </NotchedMessageShell>
           ) : isOpenedMessage ? (
@@ -673,7 +694,7 @@ export function ConversationMessageRows({
             eager={anchorIndex >= 0 ? Math.abs(messageIndex - anchorIndex) <= 10 : messageIndex >= messages.length - 20}
             eligible={
               ["", "message", "text", "assistant_message", "user_message"].includes(normalizedMessageType) &&
-              !hasImageAttachments && !hasFileChanges && !workflowSpineKey
+              !isReplyDraft && !hasImageAttachments && !hasFileChanges && !workflowSpineKey
             }
           >
           <ChatBubbleRow
@@ -713,4 +734,4 @@ export function ConversationMessageRows({
       </ChatSiteSoFarContext.Provider>
     </ChatSiteContext.Provider>
   );
-}
+});
