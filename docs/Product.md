@@ -1079,7 +1079,8 @@ the end of the draft to insert it, `Esc` to dismiss it, or keep typing.
 With no visible suggestion, Tab keeps its normal keyboard behavior.
 Autocomplete sends the current plain-text draft to your personal AI through
 the Instafy proxy and uses subscription quota or credits. Suggestions stay
-outside the editable draft until accepted.
+outside the editable draft until accepted. Turning autocomplete off also
+dismisses suggestions in other Studio tabs in this browser.
 
 With Continuous typing on, the same check can split complete requests,
 pick recipients and suggest an ending for the unfinished part. When both
@@ -1138,6 +1139,10 @@ while it works. A separate question queues behind that agent's current
 answer. If the agent already has messages waiting, new messages keep their
 place in line. **+ → Correct last message** starts a follow-up when the
 editor is empty.
+
+If you cancel a worker reply or queue edit and text remains in the editor,
+Auto stays paused. Review the text and click **▶ Auto** to resume or clear
+the editor to start fresh.
 
 Pausing or typing a cancellation such as `actually wait` keeps unsent text in
 the editor. It cannot recall a message already sent. Use **Stop** when offered

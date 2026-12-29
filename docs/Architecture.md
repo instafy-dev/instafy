@@ -684,8 +684,9 @@ The controller is authoritative for explicit composer delivery intent:
   and the expected active job. The controller offers `canSteer` for eligible single-agent
   messages and rechecks them under lock. It records the saved text as a steer and retires
   the queue entry in one transaction. Retrying the same command returns the receipt.
-  Migration `20261228144310_queue_steer_lease_end.sql` returns a rejected steer to the
-  queue for manual review, including when a job loses its lease.
+  Apply migration `20261228144310_queue_steer_lease_end.sql` before upgrading the
+  controller. It returns a rejected steer to the queue for manual review, including
+  when a job loses its lease.
 - A **steer** intent is bound to one expected active job. The controller persists an ordered job
   input and the owning runtime acknowledges it only after submitting the input to that same active
   model turn. Steering never aliases to conversation-wide cancellation. Only the person whose

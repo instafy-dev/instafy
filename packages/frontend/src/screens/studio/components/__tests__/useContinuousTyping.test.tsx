@@ -80,6 +80,43 @@ describe("continuous typing", () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
+  it.each(["typed", "prefilled", "preview"])("holds a cancelled worker reply until explicit resume (%s)", async mode => {
+    await enable();
+    if (mode === "preview") {
+      await type(first);
+      await advance(400);
+      expect(hook.control.phase).toBe("pending");
+    }
+    await render({ manualContext: true, disabledReason: "Worker reply" });
+    if (mode === "typed") await type(first);
+    if (mode === "prefilled") await render({ value: first });
+    decide.mockClear();
+    await act(async () => hook.control.onToggleHold());
+    await render({ manualContext: false, disabledReason: null });
+    await advance(3000);
+    expect(hook.control.phase).toBe("held");
+    expect(decide).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+    expect(consumePrefix).not.toHaveBeenCalled();
+    await act(async () => hook.control.onToggleHold());
+    await advance(400);
+    expect(hook.control.phase).toBe("pending");
+    await advance(1550);
+    expect(submit).toHaveBeenCalledExactlyOnceWith(first, "octo", expect.anything());
+  });
+
+  it("leaves Auto ready for new text once a manual reply is cleared", async () => {
+    await enable();
+    await render({ manualContext: true, disabledReason: "Worker reply" });
+    await type("yes");
+    await render({ manualContext: false, disabledReason: null, value: "" });
+    expect(hook.control.phase).toBe("idle");
+    expect(decide).not.toHaveBeenCalled();
+    await type(first);
+    await advance(400);
+    expect(hook.control.phase).toBe("pending");
+  });
+
   it("submits the exact typed words after a slow draft check and the usual review time", async () => {
     const raw = "write a trvael guide";
     const response = Promise.withResolvers<unknown>();

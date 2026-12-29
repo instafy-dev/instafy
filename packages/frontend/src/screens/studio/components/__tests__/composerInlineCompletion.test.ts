@@ -1,11 +1,15 @@
+/** @vitest-environment jsdom */
 import { describe, expect, it } from "vitest";
 
 import {
+  COMPOSER_INLINE_COMPLETION_PREFERENCE_KEY,
   buildComposerInlineCompletionPath,
   buildComposerInlineSuggestion,
   normalizeComposerCompletionTail,
   readComposerInlineCompletionPreference,
   shouldRequestComposerInlineCompletion,
+  subscribeComposerInlineCompletionPreference,
+  writeComposerInlineCompletionPreference,
 } from "../composerInlineCompletion";
 
 describe("composerInlineCompletion", () => {
@@ -101,5 +105,30 @@ describe("composerInlineCompletion", () => {
         },
       }),
     ).toBe(false);
+  });
+
+  it("applies revocation and storage clears across tabs without replaying stale opt-ins", () => {
+    const key = COMPOSER_INLINE_COMPLETION_PREFERENCE_KEY;
+    const notify = (key: string | null, newValue: string | null = null) =>
+      window.dispatchEvent(new StorageEvent("storage", { key, newValue, storageArea: localStorage }));
+    const observed: boolean[] = [];
+    writeComposerInlineCompletionPreference(true);
+    const unsubscribe = subscribeComposerInlineCompletionPreference(enabled => observed.push(enabled));
+    try {
+      notify("unrelated");
+      window.dispatchEvent(new StorageEvent("storage", { key: null, storageArea: sessionStorage }));
+      writeComposerInlineCompletionPreference(false);
+      notify(key, "0");
+      notify(key, "1");
+      writeComposerInlineCompletionPreference(true);
+      notify(key, "1");
+      localStorage.clear();
+      notify(null);
+    } finally {
+      unsubscribe();
+      localStorage.removeItem(key);
+    }
+    notify(key);
+    expect(observed).toEqual([true, false, false, true, false]);
   });
 });

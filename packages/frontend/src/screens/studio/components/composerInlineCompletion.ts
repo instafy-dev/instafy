@@ -27,6 +27,24 @@ export function writeComposerInlineCompletionPreference(enabled: boolean) {
   }
 }
 
+export function subscribeComposerInlineCompletionPreference(apply: (enabled: boolean) => void) {
+  const refresh = (event: StorageEvent) => {
+    if (event.key !== null && event.key !== COMPOSER_INLINE_COMPLETION_PREFERENCE_KEY) return;
+    try {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+    } catch {
+      apply(false);
+      return;
+    }
+    // A clear has no key. Read the current device preference so a delayed
+    // notification can't restore an opt-in that has since been revoked.
+    apply(readComposerInlineCompletionPreference());
+  };
+  window.addEventListener("storage", refresh);
+  apply(readComposerInlineCompletionPreference());
+  return () => window.removeEventListener("storage", refresh);
+}
+
 export function buildComposerInlineCompletionPath(
   conversationId: string | null | undefined,
 ): string {

@@ -13,6 +13,7 @@ import type { ContinuousTypingControl } from "./ContinuousTypingStatus";
 
 type Options = {
   scope: string;
+  manualContext?: boolean;
   predict?: boolean;
   projectId: string | null;
   credentialId: string | null;
@@ -588,6 +589,17 @@ export function useContinuousTyping(options: Options) {
     else setStage(previous => previous.phase === "held" ? previous : { phase: "held" });
   }, [active, discardEarly]);
 
+  // Cancelling a worker reply or queue edit can leave its text in this
+  // editor. Only an explicit resume may turn it into an ordinary chat.
+  const manualDraft = !!options.manualContext && !!value.trim();
+  useLayoutEffect(() => {
+    if (!active || !manualDraft || stage.phase === "held") return;
+    armed.current = false;
+    discardEarly();
+    if (delivery.current) pauseAfterDelivery.current = true;
+    else setStage({ phase: "held", manual: true });
+  }, [active, discardEarly, manualDraft, stage.phase]);
+
   // A local cancellation is authoritative even when a check is in flight.
   // Never claim an already submitted request has been recalled.
   useLayoutEffect(() => {
@@ -710,7 +722,7 @@ export function useContinuousTyping(options: Options) {
   }, [credentialId, discardEarly, editor, eligible, priorRequest, projectId, queued, runId, stage, target?.handle, targets.length, value]);
 
   useEffect(() => {
-    if (!active || cancelling || stage.phase === "sending" || stage.phase === "held") return;
+    if (!active || manualDraft || cancelling || stage.phase === "sending" || stage.phase === "held") return;
     if (stage.phase === "sent") {
       // A receipt shouldn't stall a follow-up that is already being typed.
       const timer = setTimeout(() => {
@@ -1131,7 +1143,7 @@ export function useContinuousTyping(options: Options) {
       }
     }, sendAt - Date.now());
     return () => clearTimeout(timer);
-  }, [active, cancelling, clearCorrection, clearTopics, composing, credentialId, deferDelivery, discardEarly, draft, editor, eligible, hold, lastRecipient, options.predict, previewRunId, priorRequest, projectId, scope, stage]);
+  }, [active, cancelling, clearCorrection, clearTopics, composing, credentialId, deferDelivery, discardEarly, draft, editor, eligible, hold, lastRecipient, manualDraft, options.predict, previewRunId, priorRequest, projectId, scope, stage]);
 
   // Invalidate a preview when a run ends. An in-flight check only classifies
   // text and can finish normally before previewing it in the same idle chat.
@@ -1212,6 +1224,7 @@ export function useContinuousTyping(options: Options) {
       }
     },
     onToggleHold: () => {
+      if (options.manualContext) return;
       if (stage.phase !== "held") return hold();
       if (cancelling) return editor.current?.focus();
       lastChecked.current = "";
@@ -1250,7 +1263,7 @@ export function useContinuousTyping(options: Options) {
     },
     onTyping: () => {
       typedFrom.current = value;
-      if (!active || stage.phase === "held") return;
+      if (!active || options.manualContext || stage.phase === "held") return;
       armed.current = true;
       const now = Date.now();
       const elapsed = now - lastEditAt.current;

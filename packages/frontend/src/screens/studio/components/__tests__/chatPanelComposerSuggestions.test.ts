@@ -65,6 +65,7 @@ describe("ChatPanel's composer", () => {
     expect(mobile).toContain("acceptGhostSuggestion(visibleCompletion)");
     expect(mobile).not.toContain("dismissPrediction");
     expect(chatPanel).toContain("ghostSuggestionRemainder: visibleCompletion");
-    expect(chatPanel).toContain("if (!enabled) continuous.dismissPrediction()");
+    expect(chatPanel).toContain("if (!enabled) continuousRef.current?.dismissPrediction()");
+    expect(chatPanel).toContain("subscribeComposerInlineCompletionPreference(applyTabAutocomplete)");
   });
 });

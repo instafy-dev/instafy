@@ -254,6 +254,7 @@ import {
   buildComposerInlineSuggestion,
   readComposerInlineCompletionPreference,
   shouldRequestComposerInlineCompletion,
+  subscribeComposerInlineCompletionPreference,
   writeComposerInlineCompletionPreference,
 } from "./composerInlineCompletion";
 import { shouldSuppressOuterAvatarForConversationThread } from "./conversationThreadPreviewLayout";
@@ -2809,6 +2810,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     },
   });
   const continuousRef = useRef<ReturnType<typeof useContinuousTyping> | null>(null);
+  const applyTabAutocomplete = useCallback((enabled: boolean) => {
+    dismissedCompletion.current = null;
+    dismissCompletion();
+    if (!enabled) continuousRef.current?.dismissPrediction();
+    setTabAutocomplete(enabled);
+  }, [dismissCompletion]);
+  useEffect(() => subscribeComposerInlineCompletionPreference(applyTabAutocomplete), [applyTabAutocomplete]);
   const currentContinuousScope = useRef<string | null>(null);
   const submitMessageRef = useRef<SubmitMessageFn>(async () => false);
   const offerConnectorRef = useRef<(text: string) => boolean>(() => false);
@@ -6654,6 +6662,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     onApplied: (item, _handle, runId) => resolveAutoQueueEntry(item.clientMessageId, runId),
     warn: message => showStatus(message, "warning", 5000),
   });
+  const manualComposerContext = Boolean(workerQuestionReply.active || queueEditPending || restoredMessageStash || normalizedJobThread ||
+    activeConversation?.reviewDraft || activeConversation?.nextDraft || activeConversationEntry?.activeGoal?.status === "active" ||
+    activeConversationEntry?.startedByOther || skillSetupConversation || workspaceArtifactMetadata(composerArtifact, composerAwareness) ||
+    browserSessionOpen || hasHiddenBrowserSession || pendingBrowserLaunchMode || browserModeActive ||
+    voiceActionActive || voiceInputListening || voiceInputStarting || voiceInputTranscribing || voiceHoldActive ||
+    imageAttachments.length || invitePrompt || editingQueuedItem || shouldAttachPendingReplyContext(pendingReplyContextRef.current, inputValue));
   const continuousDisabledReason = (() => {
     if (!runtimeControllerEnabled || !activeProjectId || !currentUserId || !activeConversationEntry ||
         activeProjectId !== conversationsProjectKey || !spaceWritable || isInitialHistoryLoading ||
@@ -6678,13 +6692,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           return "Use a private chat without other people.";
       }
     }
-    if (workerQuestionReply.active || queueEditPending || restoredMessageStash || normalizedJobThread ||
-        activeConversation?.reviewDraft || activeConversation?.nextDraft || activeConversationEntry.activeGoal?.status === "active" ||
-        activeConversationEntry.startedByOther || skillSetupConversation || workspaceArtifactMetadata(composerArtifact, composerAwareness) ||
-        browserSessionOpen || hasHiddenBrowserSession || pendingBrowserLaunchMode || browserModeActive ||
-        voiceActionActive || voiceInputListening || voiceInputStarting || voiceInputTranscribing || voiceHoldActive ||
-        imageAttachments.length || invitePrompt || editingQueuedItem || shouldAttachPendingReplyContext(pendingReplyContextRef.current, inputValue))
-      return "Continuous typing is for plain text chat.";
+    if (manualComposerContext) return "Continuous typing is for plain text chat.";
     if (sendingAttachment || submissionPending || (totalQueuedCount && !queuedAgentHandles.size))
       return "Waiting for prior messages…";
     if ((isAssistantTyping && !activeConversationRun) ||
@@ -6712,6 +6720,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   });
   const continuous = useContinuousTyping({
     scope: continuousScope,
+    manualContext: manualComposerContext,
     predict: completionEligible && !continuousDisabledReason,
     projectId: activeProjectId ?? null,
     credentialId: defaultAiCredential?.id ?? null,
@@ -8414,10 +8423,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           tabAutocomplete: tabAutocomplete || (anyAgentsEnabled && defaultAiCredential) ? {
             enabled: tabAutocomplete,
             onChange: enabled => {
-              dismissedCompletion.current = null;
-              dismissCompletion();
-              if (!enabled) continuous.dismissPrediction();
-              setTabAutocomplete(enabled);
+              applyTabAutocomplete(enabled);
               writeComposerInlineCompletionPreference(enabled);
             },
           } : undefined,
