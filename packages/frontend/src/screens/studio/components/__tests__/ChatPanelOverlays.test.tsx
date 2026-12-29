@@ -150,6 +150,7 @@ describe("ChatPanelOverlays", () => {
     expect(document.body.textContent).toContain("Stateless replay");
     // A usage that names no model shows none.
     expect(document.querySelector('[data-testid="message-stats-model"]')).toBeNull();
+    expect(document.querySelector("dl")?.closest(".select-none")).toBeNull();
   });
 
   // docs/Local-Engine-Turns.md 5.7: a Claude Code turn's Details show the
@@ -275,6 +276,8 @@ describe("ChatPanelOverlays", () => {
     const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Message actions"]');
     expect(dialog).not.toBeNull();
     expect(dialog?.closest('[aria-hidden="true"]')).toBeNull();
+    // iOS would select this line with the hold that opens the menu.
+    expect(dialog?.closest(".select-none")).not.toBeNull();
     const time = dialog?.querySelector("time");
     expect(time?.dateTime).toBe(new Date(timestamp).toISOString());
     expect(time?.textContent).toBe(formatSpeakerTimestamp(timestamp)?.title);

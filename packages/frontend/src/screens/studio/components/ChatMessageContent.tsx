@@ -777,8 +777,10 @@ function WorkspaceFileReferenceChip({
   const hideTimerRef = useRef<number | null>(null);
   const touchTimerRef = useRef<number | null>(null);
   const suppressNextClickRef = useRef(false);
+  const touchedRef = useRef(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewPinned, setPreviewPinned] = useState(false);
+  const [previewJustHeld, setPreviewJustHeld] = useState(false);
   const [previewPosition, setPreviewPosition] = useState<WorkspaceFilePreviewPosition | null>(null);
   const [previewState, setPreviewState] = useState<WorkspaceFilePreviewState>({ status: "idle" });
   const previewLoadKeyRef = useRef<string | null>(null);
@@ -909,7 +911,13 @@ function WorkspaceFileReferenceChip({
     if (!previewOpen) {
       return;
     }
-    if (previewPinned) return; // The shared popover owns explicit-preview dismissal and focus.
+    if (previewPinned) {
+      // The shared popover owns explicit-preview dismissal and focus. Once it
+      // closes, the click that ends a press and hold has come or never will.
+      return () => {
+        suppressNextClickRef.current = false;
+      };
+    }
     const handlePointerDownOutside = (event: globalThis.PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Node)) {
@@ -1095,6 +1103,15 @@ function WorkspaceFileReferenceChip({
     [clearTimer, handleMouseLeave],
   );
 
+  const openHeldPreview = useCallback(() => {
+    clearTimer(touchTimerRef);
+    touchStartRef.current = null;
+    suppressNextClickRef.current = true;
+    // iOS selects text with every press and hold, here all of the preview.
+    setPreviewJustHeld(true);
+    openPreview(true);
+  }, [clearTimer, openPreview]);
+
   const handlePointerDown = useCallback(
     (event: ReactPointerEvent<HTMLButtonElement>) => {
       if (event.pointerType === "mouse" || event.isPrimary === false) {
@@ -1104,13 +1121,9 @@ function WorkspaceFileReferenceChip({
       announceWorkspaceFilePreviewIntent(previewKey);
       clearTimer(touchTimerRef);
       suppressNextClickRef.current = false;
-      touchTimerRef.current = window.setTimeout(() => {
-        suppressNextClickRef.current = true;
-        touchStartRef.current = null;
-        openPreview(true);
-      }, WORKSPACE_FILE_PREVIEW_TOUCH_DELAY_MS);
+      touchTimerRef.current = window.setTimeout(openHeldPreview, WORKSPACE_FILE_PREVIEW_TOUCH_DELAY_MS);
     },
-    [clearTimer, openPreview, previewKey],
+    [clearTimer, openHeldPreview, previewKey],
   );
 
   const handlePointerMove = useCallback((event: ReactPointerEvent<HTMLButtonElement>) => {
@@ -1161,8 +1174,27 @@ function WorkspaceFileReferenceChip({
   const handleContextMenu = useCallback((event: ReactMouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
     event.stopPropagation();
-    openActionMenu();
-  }, [openActionMenu]);
+    // Android also sends this for a press and hold, often before the timer
+    // above ends. The preview wins there too: it has the menu's "Open" as well.
+    if (touchedRef.current) openHeldPreview();
+    else openActionMenu();
+  }, [openActionMenu, openHeldPreview]);
+
+  // The message around the link has a press and hold of its own, for its menu.
+  // One that starts on the link, or in its preview or menu (React hands their
+  // events to the message as well), is the link's alone.
+  const keepTouchPress = {
+    onPointerDownCapture: ({ pointerType }: ReactPointerEvent) => {
+      touchedRef.current = pointerType !== "mouse";
+      setPreviewJustHeld(false);
+    },
+    onPointerDown: (event: ReactPointerEvent) => {
+      if (touchedRef.current) event.stopPropagation();
+    },
+    onContextMenu: (event: ReactMouseEvent) => {
+      if (touchedRef.current) event.stopPropagation();
+    },
+  };
 
   const handlePreviewFromMenu = useCallback(() => {
     setActionMenuOpen(false);
@@ -1249,6 +1281,7 @@ function WorkspaceFileReferenceChip({
       onMouseLeave={handleMouseLeave}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
+      {...keepTouchPress}
     >
       <button
         ref={anchorRef}
@@ -1308,7 +1341,7 @@ function WorkspaceFileReferenceChip({
         </StudioMenu>
       </StudioPopover>
       <StudioPopover isOpen={previewOpen && previewPinned} onOpenChange={setPreviewOpen} triggerRef={anchorRef}
-        placement="top start" offset={8} containerPadding={12} className="w-[420px] max-w-[calc(100vw-24px)]">
+        placement="top start" offset={8} containerPadding={12} className={`w-[420px] max-w-[calc(100vw-24px)] ${previewJustHeld ? "select-none" : ""}`}>
         <Dialog aria-label={`Preview ${presentation.previewHeaderLabel}`} data-testid="chat-message-file-reference-preview"
           className="flex min-h-0 flex-col outline-none"
           style={{ maxHeight: previewPosition?.maxHeight ?? WORKSPACE_FILE_PREVIEW_MAX_HEIGHT_PX }}>
