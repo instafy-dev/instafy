@@ -82,10 +82,14 @@ test("a resting chat stops measuring and fast scrolling only measures nearby row
       deferred: visible.some(row => row.hasAttribute("data-chat-row-deferred")),
       finePointer: matchMedia("(any-pointer: fine)").matches,
       fixedRows: fixedRows.length,
+      visibleRounded: visible.every(row => parseFloat(getComputedStyle(row).borderTopLeftRadius) > 0),
+      placeholderRadius: getComputedStyle(scroller.querySelector('[data-chat-row-deferred="true"]')!).borderTopLeftRadius,
     };
   });
   expect(destination.rows).toBeGreaterThan(0);
   expect(destination.deferred).toBe(false);
+  expect(destination.visibleRounded).toBe(true);
+  expect(destination.placeholderRadius).toBe("0px");
   // Keep the desktop scrollbar jump safeguard without repainting every row.
   expect(destination.fixedRows).toBe(destination.finePointer ? 1 : 0);
 });

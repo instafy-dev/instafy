@@ -1,3 +1,9 @@
+/* Empty offscreen shells need their measured height and searchable text,
+   but no rounded clipping. Restore the corners with the body or a target. */
+.chat-message-row[data-chat-row-deferred="true"]:not([data-chat-message-target]):not(:focus) {
+  border-radius: 0;
+}
+
 .chat-message-row[data-chat-message-target="true"] {
   --message-target-background: color-mix(in srgb, var(--color-primary-100) 70%, transparent);
   background-color: var(--message-target-background);

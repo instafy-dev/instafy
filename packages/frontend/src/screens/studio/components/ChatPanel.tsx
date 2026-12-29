@@ -7772,6 +7772,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                   highlightedMessageId={highlightedMessageId}
                   key="conversation-message-rows"
                   messages={visibleTranscriptMessages}
+                  draftSource={hasReplyDraft ? displayedMessages : null}
                   allConversationMessages={collapsedConversationMessages}
                   historyReady={messageTargetActive || Boolean(jobThread) || chatHistoryIn({
                     newestPage: hasResolvedRecentHistory,

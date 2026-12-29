@@ -149,6 +149,20 @@ describe("Octo scroll motion geometry", () => {
     tip: { x: -0.65, y: 5 },
   };
 
+  it("matches an uncached path byte-for-byte across successive scroll frames", () => {
+    octoMarkGeometry.paths.slice(1).forEach((path, armIndex) => {
+      // Extra whitespace leaves the SVG geometry intact but bypasses the
+      // fixed canonical path lookup.
+      const uncached = ` ${path} `;
+      const reverse = { ...deformation, tip: { x: 0.123456, y: -3.987654 } };
+      for (const frame of [deformation, reverse, deformation]) {
+        expect(applyOctoScrollDeformationToPath(path, armIndex, frame)).toBe(
+          applyOctoScrollDeformationToPath(uncached, armIndex, frame),
+        );
+      }
+    });
+  });
+
   it("keeps both attachment coordinates exact while the distal arm trails", () => {
     octoMarkGeometry.paths.slice(1).forEach((canonicalPath, armIndex) => {
       const warpedPath = applyOctoScrollDeformationToPath(

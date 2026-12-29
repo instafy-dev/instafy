@@ -44,6 +44,13 @@ remain the responsibility of the application suites. Install Playwright Chromium
 written under `packages/frontend/test-results/conversation-perf/`; serialized cache payload and
 actual V8 heap are reported separately.
 
+To check streaming behavior, run the focused frontend tests with
+`pnpm --filter @instafy/frontend exec vitest run ConversationMessageRows.test replyDrafts.test replyDraftOneRow.test useConversationNotificationRead.test`.
+They verify that drafts update in place as text arrives, saved messages replace them, and
+changing a reply body does not require a full transcript scan for read receipts. The browser
+lane separately checks that jumping through deferred rows restores the message body and shape.
+Neither suite measures whole-client CPU.
+
 ## Mobile connected-flow review
 
 Use both browser fixtures and a native candidate when changing mobile layouts. Record the

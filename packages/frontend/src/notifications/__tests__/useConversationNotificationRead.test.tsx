@@ -203,6 +203,34 @@ describe("reading only visible persisted conversation messages", () => {
     expect(read.mock.calls[1][0].messageIds).toEqual([id(2)]);
   });
 
+  it("tracks changed subtrees and moved rows without rescanning the transcript on streamed text", async () => {
+    await render();
+    const transcript = container.querySelector('[data-testid="transcript"]')!;
+    const original = transcript.firstElementChild!;
+    const scan = vi.spyOn(transcript, "querySelectorAll");
+    const wrapper = document.createElement("section");
+    const reply = document.createElement("div");
+    reply.dataset.chatMessageId = id(2);
+    reply.dataset.top = "3";
+    wrapper.append(reply);
+    await act(async () => { transcript.append(wrapper); });
+    const observer = observers[0];
+    expect(observer.elements.has(reply)).toBe(true);
+    await act(async () => {
+      reply.append(document.createElement("strong"), "more text");
+      wrapper.append(original);
+    });
+    expect(observer.unobserve).not.toHaveBeenCalled();
+    await emit();
+    await advance();
+    expect(new Set(read.mock.calls[0][0].messageIds)).toEqual(new Set([id(1), id(2)]));
+    await act(async () => { reply.removeAttribute("data-chat-message-id"); });
+    expect(observer.elements.has(reply)).toBe(false);
+    await act(async () => { wrapper.remove(); });
+    expect(observer.elements.size).toBe(0);
+    expect(scan).not.toHaveBeenCalled();
+  });
+
   it("acknowledges the source replies a synthesized agent job thread row presents", async () => {
     await render({ messages: [], grouped: [id(7), "local-optimistic", id(8)] });
     const row = container.querySelector('[data-chat-message-id="agent-job-thread:job-1"]')!;
