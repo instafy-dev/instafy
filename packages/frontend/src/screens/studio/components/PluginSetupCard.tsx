@@ -38,15 +38,11 @@ export function PluginSetupCard({ message, projectId, details }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [sent, setSent] = useState(false);
-  const pending = useRef<"checking" | "sending" | null>(null);
+  const pending = useRef(false);
   // A workspace check can outlive a change of account, agent or machine.
-  // Sending adds an optimistic prompt of its own before dispatch finishes.
-  useLayoutEffect(() => () => { pending.current = null; },
-    [allowed, message.id, connector, projectId, host?.userId, host?.check, agent, activeConversationId, state]);
-
-  useLayoutEffect(() => {
-    if (!latest && pending.current === "checking") pending.current = null;
-  }, [latest]);
+  // The setup command stays out of the transcript until acceptance.
+  useLayoutEffect(() => () => { pending.current = false; },
+    [allowed, latest, message.id, connector, projectId, host?.userId, host?.check, agent, activeConversationId, state]);
 
   if (!connector || !allowed || !host || !offer || !agent || !activeConversationId) {
     return <ChatActionCard title="This setup request is unavailable." actions={[]} />;
@@ -64,7 +60,7 @@ export function PluginSetupCard({ message, projectId, details }: {
   const installed = state === "installed";
   const confirm = async () => {
     if (busy || pending.current) return;
-    pending.current = "checking";
+    pending.current = true;
     setBusy(true);
     setError("");
     const assertDispatchCurrent = () => {
@@ -74,16 +70,15 @@ export function PluginSetupCard({ message, projectId, details }: {
       if (installed) await verifyInstalledConnector(connector, host.check);
       assertDispatchCurrent();
       const command = installed ? buildSkillStartMessage(connector.skillName) : buildConnectorImportMessage(connector);
-      pending.current = "sending";
       await onSubmit(activeConversationId, command, {
-        targetAgentHandles: [agent], assertDispatchCurrent, requireDispatch: true, expectedLaneIdle: true,
+        agentHandles: [agent], targetAgentHandles: [agent], assertDispatchCurrent, requireDispatch: true, expectedLaneIdle: true,
         callerReportsDispatchErrors: true, onWaitingMessageNotSent: () => undefined,
       });
       setSent(true);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Couldn’t start setup. Try again.");
     } finally {
-      pending.current = null;
+      pending.current = false;
       setBusy(false);
     }
   };

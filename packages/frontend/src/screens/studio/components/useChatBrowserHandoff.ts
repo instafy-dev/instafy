@@ -193,11 +193,17 @@ export function useChatBrowserHandoff(options: Options) {
     const page = tab ?? captured.page;
     if (captured.transport !== "shared" || !captured.runtimeId || !page) return false;
     const assertGuideCurrent = extras?.assertGuideCurrent;
-    assertGuideCurrent?.("submit");
+    assertGuideCurrent?.();
     const shown = displayOptions(message, extras);
     await captured.onSubmit(captured.conversationId, shown.text, {
       agentHandles: [captured.agentHandle],
-      ...(assertGuideCurrent ? { targetAgentHandles: [captured.agentHandle] } : {}),
+      ...(assertGuideCurrent && {
+        targetAgentHandles: [captured.agentHandle],
+        // Only append our own notice after acceptance. A new message
+        // during preflight must still cancel the walkthrough.
+        onWaitingMessageNotSent: () => undefined,
+        callerReportsDispatchErrors: true,
+      }),
       imageFiles: [],
       editorState: null,
       expectedLaneIdle: true,
@@ -205,7 +211,7 @@ export function useChatBrowserHandoff(options: Options) {
       ...(shown.dispatchInput ? { dispatchInput: shown.dispatchInput } : {}),
       assertDispatchCurrent: () => {
         assertSendable();
-        assertGuideCurrent?.("dispatch");
+        assertGuideCurrent?.();
       },
       runtimeOverride: { runtimeId: captured.runtimeId, runtimeDisplayName: null, preferRuntime: true },
       metadata: buildSharedBrowserSubmitMetadata({

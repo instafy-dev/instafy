@@ -51,7 +51,7 @@ import { getDefaultAssistantHandle, normalizeAgentHandle } from "../../../assist
 import { BrowserRequestHostContext, browserRequestJobId } from "./browserRequest";
 import { CredentialSetupContext, credentialSetup } from "./credentialSetup";
 import { verifyInstalledConnector } from "./useInstalledSkillNames";
-import { joinHandles, saveRecipients, useSecretGrants } from "./secretGrants";
+import { joinHandles, saveRecipients, secretGrants, useSecretGrants } from "./secretGrants";
 import { InlineSecretsForm } from "./InlineSecretsForm";
 import { extractMessageDetails, getMessageType } from "./chatMessageMetadata";
 import { useOptionalProjectAccess } from "../../../projects/ProjectAccessProvider";
@@ -619,7 +619,17 @@ export function SecretRequestEntry({
           if (liveSetup.current !== setupScope) throw new Error("Setup changed. Return to this chat to continue.");
         };
         assertDispatchCurrent();
-        const allowed = savedFor ?? grants?.get(secretName.toUpperCase()) ?? [];
+        // The save just checked access. A later press can follow a change
+        // in Manage secrets without remounting this card.
+        let allowed = savedFor;
+        if (!allowed) {
+          const result = projectId && await controllerClient.secrets.listForProject(projectId);
+          assertDispatchCurrent();
+          if (!result || !result.success) throw new Error("Couldn’t check access. Try again.");
+          const current = secretGrants(result.secrets);
+          setGrants(current);
+          allowed = current.get(secretName.toUpperCase()) ?? [];
+        }
         const agent = normalizeAgentHandle(setup.agent ?? (allowed.length === 1 ? allowed[0] : null));
         const active = agent === getDefaultAssistantHandle() ? enabled : agent && handles.includes(agent);
         if (!agent || !allowed.includes(agent) || (setup.agents.size && !setup.agents.has(agent)) ||
@@ -631,7 +641,7 @@ export function SecretRequestEntry({
         // Dispatch a foreground setup, never the paused browser's task, page
         // or URL. A refusal must leave Continue available without a second save.
         await onSubmit(requestConversationId, suggestedRetry, {
-          dispatchInput: setup.start, targetAgentHandles: [agent], assertDispatchCurrent,
+          dispatchInput: setup.start, agentHandles: [agent], targetAgentHandles: [agent], assertDispatchCurrent,
           requireDispatch: true, callerReportsDispatchErrors: true, onWaitingMessageNotSent: () => undefined,
         });
       } else {

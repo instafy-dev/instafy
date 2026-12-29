@@ -388,7 +388,7 @@ describe("Chat browser request handoff", () => {
     expect(value.activate).not.toHaveBeenCalled();
   });
 
-  it("allows its optimistic notice during dispatch, honors cancellation and permits a retry only for its own failed notice", async () => {
+  it("cancels on a new turn during dispatch and permits a retry only for its own failed notice", async () => {
     let finish!: (sent: boolean) => void;
     vi.mocked(value.continueTask).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
     const attempt = await pressAtLimit();
@@ -399,11 +399,14 @@ describe("Chat browser request handoff", () => {
     const { metadata, assertGuideCurrent } = vi.mocked(value.continueTask).mock.calls[0]![2];
     const notice: ChatMessage = { id: "sending", role: "user", content: "Opening", timestamp: 2, metadata };
     rememberPromptSentFromThisPage(notice);
-    value.messages = [walkthrough(), notice];
+    expect(() => assertGuideCurrent!()).not.toThrow();
+    value.messages = [walkthrough(), { ...notice, id: "another-turn", content: "Stop", metadata: null }];
     await render();
-    expect(() => assertGuideCurrent!("dispatch")).not.toThrow();
+    expect(() => assertGuideCurrent!()).toThrow();
+    value.messages = [walkthrough()];
+    await render();
     lastState!.cancelPendingGuide("setup");
-    expect(() => assertGuideCurrent!("dispatch")).toThrow();
+    expect(() => assertGuideCurrent!()).toThrow();
     await act(async () => finish(false));
     expect(await attempt.result).toBeInstanceOf(Error);
     recordSendFailedForPromptSentFromThisPage(notice);

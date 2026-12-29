@@ -308,6 +308,9 @@ describe("SecretRequestEntry", () => {
     await pressSave();
     expect(mocks.onSubmit).not.toHaveBeenCalled();
     expect(byTestId("secret-request-error")?.textContent).toContain("Skills");
+    mocks.listSecrets.mockResolvedValue({
+      success: true, secrets: [{ id: "saved", name: "NOTION_API_KEY", agentHandles: ["octo"] }],
+    });
     await act(async () => { byTestId<HTMLButtonElement>("secret-request-continue")!.click(); });
     expect(mocks.createSecret).toHaveBeenCalledTimes(1);
     expect(mocks.onSubmit.mock.calls[0][2].dispatchInput).toBe("/skills start notion");
@@ -328,6 +331,15 @@ describe("SecretRequestEntry", () => {
     expect(mocks.updateSecret.mock.calls[0][2]).not.toHaveProperty("agentHandles");
     expect(mocks.onSubmit).not.toHaveBeenCalled();
     expect(byTestId("secret-request-error")?.textContent).toContain("access");
+    // Fixing the grant in Manage secrets needs neither a reload nor another save.
+    mocks.listSecrets.mockResolvedValue({
+      success: true, secrets: [{ id: "existing", name: "NOTION_API_KEY", agentHandles: ["octo"] }],
+    });
+    await act(async () => { byTestId<HTMLButtonElement>("secret-request-continue")!.click(); });
+    expect(mocks.updateSecret).toHaveBeenCalledOnce();
+    expect(mocks.onSubmit).toHaveBeenCalledExactlyOnceWith("conversation-active", RUNTIME_REPLY, expect.objectContaining({
+      targetAgentHandles: ["octo"], dispatchInput: "/skills start notion",
+    }));
   });
 
   it("keeps the newer grant on a refused save when the card's first read finishes late", async () => {

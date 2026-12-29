@@ -6924,8 +6924,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   partnerPickerRef.current = partnerPicker;
   const singleRecipient = plainMessageHandles.length === 1 && composerTargetAgentHandles.length === 1 &&
     composerTargetAgentHandles[0] === plainMessageHandles[0] && !conversationHumanPeerContext.hasHumanPeer;
-  const setupAgent = !continuous.control.enabled && singleRecipient && spaceWritable && assistantEnabled &&
-    !plainMessageOnTurnEngine && !toolSetupBlocker ? plainMessageHandles[0] : null;
+  // A sticky mention can name someone outside this chat. A setup command
+  // has no mention and must never fall back to another agent.
+  const setupAgent = !continuous.control.enabled && singleRecipient && agentHandles.includes(plainMessageHandles[0]) &&
+    spaceWritable && assistantEnabled && !plainMessageOnTurnEngine && !toolSetupBlocker ? plainMessageHandles[0] : null;
   const credentialSetupHost = useMemo(() => ({
     projectId: activeProjectId, userId: currentUserId, check: installedSkills.check,
     offer: {

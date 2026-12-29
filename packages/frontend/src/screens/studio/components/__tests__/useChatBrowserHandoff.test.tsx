@@ -343,12 +343,12 @@ describe("useChatBrowserHandoff", () => {
     expect(assertGuideCurrent).not.toHaveBeenCalled();
     opened.resolve(value.page);
     await expect(sending).resolves.toBe(true);
-    expect(assertGuideCurrent).toHaveBeenCalledExactlyOnceWith("submit");
+    expect(assertGuideCurrent).toHaveBeenCalledOnce();
     const sent = vi.mocked(value.onSubmit).mock.calls[0]![2]!;
     expect(sent.targetAgentHandles).toEqual(["octo"]);
     assertGuideCurrent.mockImplementation(() => { throw new Error("Walkthrough canceled"); });
     expect(() => sent.assertDispatchCurrent!()).toThrow("Walkthrough canceled");
-    expect(assertGuideCurrent).toHaveBeenLastCalledWith("dispatch");
+    expect(sent.onWaitingMessageNotSent).toBeTypeOf("function");
   });
 
   it("records a card's continuation as a notice and sends its task, with the card it continues", async () => {

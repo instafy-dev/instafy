@@ -55,7 +55,7 @@ it("only dispatches the catalog pin once, after a click, without replaying the p
   await act(async () => { button()!.click(); button()?.click(); });
   const plugin = SKILL_CONNECTORS.find(c => c.id === "freefinance")!;
   expect(submit).toHaveBeenCalledExactlyOnceWith("chat", buildConnectorImportMessage(plugin),
-    expect.objectContaining({ targetAgentHandles: ["octo"], requireDispatch: true, expectedLaneIdle: true }));
+    expect.objectContaining({ agentHandles: ["octo"], targetAgentHandles: ["octo"], requireDispatch: true, expectedLaneIdle: true }));
   expect(button()).toBeNull();
 });
 

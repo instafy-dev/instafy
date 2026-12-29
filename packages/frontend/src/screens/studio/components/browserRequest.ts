@@ -9,7 +9,7 @@ import { isRecord } from "../../../utils/isRecord";
 export type BrowserLimitChoice = "waiting" | "retry" | "dismiss" | "cancel";
 
 /** Check the card before submission, and its authority again just before dispatch. */
-export type BrowserGuideGuard = (phase: "submit" | "dispatch") => void;
+export type BrowserGuideGuard = () => void;
 
 export type BrowserRequest = {
   task: string;

@@ -534,7 +534,7 @@ export function useChatBrowserRequest(options: Options) {
     if (guideKey && (!original || (originalAgent && originalAgent !== captured.agentHandle) ||
         browserRequestDestinations(request.task).length !== 1)) throw new BrowserRequestDropped();
     let checkedMessages = captured.messages;
-    const assertGuideCurrent: BrowserGuideGuard = (phase) => {
+    const assertGuideCurrent: BrowserGuideGuard = () => {
       const current = latest.current;
       if (active.choice === "cancel" || generation.current !== epoch || !current.canWrite || !current.ready ||
           !current.open || current.transport !== transport || current.sharedUnavailable ||
@@ -542,8 +542,7 @@ export function useChatBrowserRequest(options: Options) {
           current.auto?.heldByOther || current.sharedHost?.heldByOther || current.auto?.presence?.remoteController) {
         throw new BrowserRequestDropped();
       }
-      // Submit can append its own user notice before controller preflight ends.
-      if (phase === "dispatch" || current.messages === checkedMessages) return;
+      if (current.messages === checkedMessages) return;
       const card = unansweredCard(current.messages, key);
       if (!original || !card || card.id !== original.id || card.authorId !== original.authorId ||
           messageAgentHandle(card) !== originalAgent ||
@@ -610,7 +609,7 @@ export function useChatBrowserRequest(options: Options) {
         // An open page cannot answer the machine-limit notice. Only its retry
         // is allowed to carry the press on, within the original deadline.
         const waitingForChoice = active.choice === "waiting";
-        if (guideKey && activated) assertGuideCurrent("submit");
+        if (guideKey && activated) assertGuideCurrent();
         const viewError = current.sharedError && current.sharedError.atMs >= (active.tabsReadSince ?? startedAtMs)
           ? current.sharedError : null;
         if (activated && !current.busy && !waitingForChoice && !(guideKey && viewError) &&
