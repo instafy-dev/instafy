@@ -22,6 +22,29 @@ export type DesktopRuntimeControllerCredentialProvenance =
   | { kind: "fixed" }
   | { kind: "ambient"; userId: string };
 
+// A one-launch hint for a specific update, never a saved start request.
+// The new app resolves a fresh session, binary, workspace and launch grants.
+export type DesktopRuntimeUpdateResume = {
+  projectId: string;
+  userId: string;
+  version: string;
+  createdAt: number;
+};
+
+export function projectToResumeAfterUpdate(
+  hint: DesktopRuntimeUpdateResume,
+  userId: string,
+  version: string,
+  now = Date.now(),
+): string | null {
+  const age = now - hint.createdAt;
+  if (!userId || hint.userId !== userId || hint.version !== version ||
+      !Number.isFinite(hint.createdAt) || age < 0 || age > 15 * 60_000 ||
+      typeof hint.projectId !== "string" ||
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(hint.projectId)) return null;
+  return hint.projectId;
+}
+
 export type DesktopRuntimeControllerCredentialAction =
   | "replace"
   | "reuse"
@@ -315,8 +338,10 @@ export function buildDesktopRuntimeDrainUrl(
   controllerUrl: string,
   projectId: string,
   runtimeId: string,
+  idleOnly = false,
 ): string {
-  return `${buildDesktopRuntimeBaseUrl(controllerUrl, projectId)}/${encodeURIComponent(runtimeId)}/drain`;
+  const action = idleOnly ? "drain-if-idle" : "drain";
+  return `${buildDesktopRuntimeBaseUrl(controllerUrl, projectId)}/${encodeURIComponent(runtimeId)}/${action}`;
 }
 
 export function buildDesktopRuntimeResumeUrl(

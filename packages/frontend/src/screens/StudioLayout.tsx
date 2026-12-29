@@ -317,6 +317,12 @@ function StudioLayoutInner() {
 
 
   const { showStatus } = useStatus();
+  useEffect(() => {
+    if (!auth.user?.id || !window.instafyDesktop?.desktopUpdaterResumeRuntime || !isAccountSwitchingAllowed()) return;
+    void window.instafyDesktop.desktopUpdaterResumeRuntime(controllerBaseUrl).catch(() => {
+      showStatus("Instafy updated, but couldn’t restart the local runtime. Start it again in Machines.", "warning", 6000);
+    });
+  }, [auth.user?.id, showStatus]);
   const {
     projectInitialized,
     projectAccessPending,

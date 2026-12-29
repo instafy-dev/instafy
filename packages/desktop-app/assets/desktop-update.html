@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+  <title>Instafy update</title>
+  <style>
+    :root { color-scheme: light dark; font: 14px system-ui, sans-serif; }
+    body { margin: 22px 24px; }
+    header { display: flex; align-items: baseline; justify-content: space-between; }
+    h1 { font-size: 16px; font-weight: 600; margin: 0; }
+    output, p { font-variant-numeric: tabular-nums; }
+    progress { width: 100%; margin-top: 12px; height: 12px; accent-color: #3478ed; }
+    p { margin: 5px 0 0; font-size: 13px; opacity: .8; }
+    button { position: absolute; right: 24px; bottom: 20px; font: inherit; padding: 5px 14px; }
+  </style>
+</head>
+<body>
+  <header><h1 id="label" aria-live="polite">Downloading update…</h1><output></output></header>
+  <progress max="100" aria-labelledby="label"></progress>
+  <p>Starting download…</p>
+  <button type="button">Hide</button>
+</body>
+</html>

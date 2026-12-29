@@ -36,6 +36,7 @@ import {
   runHardwareIoAction,
 } from "@instafy/sdk/hardware-node";
 import { desktopLog, installDesktopLogging } from "./logging";
+import { showDesktopUpdateProgress } from "./desktopUpdateWindow";
 import { externalBrowserUrl } from "./externalUrls";
 import {
   createHeldDesktopAuthCallback,
@@ -54,6 +55,8 @@ import {
   isDesktopUpdaterReadyToInstall,
   performDesktopUpdaterInstallAfterQuitApproved,
   checkForDesktopUpdatesInteractively,
+  offerAutomaticDesktopUpdates,
+  setAutomaticDesktopUpdates,
   startDesktopUpdater,
   triggerDesktopUpdaterCheck,
   triggerDesktopUpdaterDownload,
@@ -86,6 +89,7 @@ import {
   createDesktopQuitWaitControl,
   desktopRuntimeExitedByItself,
   desktopRuntimeExitedForDeletedSpace,
+  projectToResumeAfterUpdate,
   readDesktopRuntimeActiveJobCount,
   resolveRefreshedDesktopRuntimeAccessToken,
   resolveDesktopRuntimeControllerCredentialAction,
@@ -94,6 +98,7 @@ import {
   type DesktopRuntimeControllerCredentialMode,
   type DesktopRuntimeControllerCredentialProvenance,
   type DesktopRuntimeReplacementDecision,
+  type DesktopRuntimeUpdateResume,
   withRefreshedDesktopRuntimeAccess,
   withDesktopRuntimeTimeout,
 } from "./desktopRuntimeActivity";
@@ -138,6 +143,8 @@ import {
   attestPersonalBrowserIdentity,
   resolvePersonalBrowserRuntimeConnection,
 } from "./personalBrowserIdentity";
+
+type DesktopRuntimeResumeRequest = { resumeAfterUpdate: true; controllerUrl: string };
 
 type DesktopRuntimeStartRequest = {
   projectId: string;
@@ -247,6 +254,8 @@ async function resolveVisibleSupabaseSession(
 }
 
 type DesktopAppConfig = {
+  automaticUpdates?: boolean;
+  resumeAfterUpdate?: DesktopRuntimeUpdateResume;
   runtimeBinaryPath?: string;
   workspaceDir?: string;
   /** Per-space bring-your-own-folder bindings keyed by space/project id. */
@@ -433,6 +442,7 @@ type StudioRendererGenerationState = {
   generation: number;
   acceptsIpc: boolean;
   listensForStudioLinks?: boolean;
+  restartBlocked?: boolean;
 };
 
 const studioRendererGenerations = new Map<number, StudioRendererGenerationState>();
@@ -921,6 +931,7 @@ function updateDesktopRuntimeControllerAccessToken(
 }
 
 let desktopRuntime: DesktopRuntimeRecord | null = null;
+let pendingRuntimeResume: DesktopRuntimeUpdateResume | undefined;
 let pausedPersonalBrowserRuntime: {
   projectId: string;
   controllerCredentialProvenance: DesktopRuntimeControllerCredentialProvenance;
@@ -1038,14 +1049,14 @@ async function readStudioWindowSession(): Promise<DesktopInstafySessionIdentity 
 
 async function refreshDesktopRuntimeControllerAccess(
   runtime: DesktopRuntimeRecord,
-): Promise<void> {
+): Promise<boolean> {
   if (runtime.controllerCredentialProvenance.kind !== "ambient") {
-    return;
+    return false;
   }
   try {
     const visibleIdentity = await readStudioWindowSession();
     if (!visibleIdentity) {
-      return;
+      return false;
     }
     const accessToken = resolveRefreshedDesktopRuntimeAccessToken(
       runtime.controllerCredentialProvenance,
@@ -1053,12 +1064,14 @@ async function refreshDesktopRuntimeControllerAccess(
     );
     if (accessToken) {
       updateDesktopRuntimeControllerAccessToken(runtime, accessToken);
+      return true;
     }
   } catch (error) {
     desktopLog("warn", "[instafy-desktop] failed to refresh controller access before quit", {
       message: error instanceof Error ? error.message : String(error),
     });
   }
+  return false;
 }
 
 async function fetchDesktopRuntimeJson(
@@ -1070,7 +1083,7 @@ async function fetchDesktopRuntimeJson(
   return await withRefreshedDesktopRuntimeAccess({
     credentialProvenance: runtime.controllerCredentialProvenance,
     getAccessToken: () => runtime.restartOptions.controllerAccessToken,
-    refreshAccessToken: () => refreshDesktopRuntimeControllerAccess(runtime),
+    refreshAccessToken: async () => { await refreshDesktopRuntimeControllerAccess(runtime); },
     request: async (accessToken) => {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), DESKTOP_RUNTIME_STATUS_TIMEOUT_MS);
@@ -1100,13 +1113,13 @@ async function fetchDesktopRuntimeJson(
   });
 }
 
-async function fenceDesktopRuntimeForDrain(runtime: DesktopRuntimeRecord): Promise<number> {
+async function fenceDesktopRuntimeForDrain(runtime: DesktopRuntimeRecord, idleOnly = false): Promise<number> {
   if (!runtime.runtimeId) {
     throw new Error("Desktop runtime identity is unavailable.");
   }
   const payload = await fetchDesktopRuntimeJson(
     runtime,
-    buildDesktopRuntimeDrainUrl(runtime.controllerUrl, runtime.projectId, runtime.runtimeId),
+    buildDesktopRuntimeDrainUrl(runtime.controllerUrl, runtime.projectId, runtime.runtimeId, idleOnly),
     "POST",
   );
   return readDesktopRuntimeActiveJobCount(payload, runtime.runtimeId);
@@ -1454,6 +1467,7 @@ async function promptForPendingDesktopQuit(
 async function resumeDesktopRuntimeAfterCanceledQuit(
   runtime: DesktopRuntimeRecord | null,
   runtimeDrainAttempted: boolean,
+  silent = false,
 ): Promise<boolean> {
   if (!runtime || !runtimeDrainAttempted) {
     return true;
@@ -1465,6 +1479,7 @@ async function resumeDesktopRuntimeAfterCanceledQuit(
     desktopLog("warn", "[instafy-desktop] canceled quit kept an exited runtime fenced", {
       runtimeId: runtime.runtimeId,
     });
+    if (silent) return false;
     await showDesktopQuitMessageBox({
       type: "warning",
       buttons: ["Keep app open"],
@@ -1484,6 +1499,7 @@ async function resumeDesktopRuntimeAfterCanceledQuit(
     desktopLog("warn", "[instafy-desktop] failed to resume runtime after canceled quit", {
       message: resumeError instanceof Error ? resumeError.message : String(resumeError),
     });
+    if (silent) return false;
     await showDesktopQuitMessageBox({
       type: "warning",
       buttons: ["Keep app open"],
@@ -1544,18 +1560,50 @@ async function stopDesktopServicesForQuit(
   ]);
 }
 
-async function coordinateDesktopQuit(installUpdate: boolean): Promise<boolean> {
+function canRestartDesktopAutomatically(): boolean {
+  if (!desktopUpdaterStatus.automaticUpdates || !isDesktopUpdaterReadyToInstall()) return false;
+  // A fixed login or a Personal Browser capability cannot be replayed after
+  // a relaunch. Leave those runtimes running until an explicit restart.
+  if (desktopRuntime && (desktopRuntime.personalBrowser ||
+      desktopRuntime.controllerCredentialProvenance.kind !== "ambient")) return false;
+  try {
+    const idleSeconds = powerMonitor.getSystemIdleTime();
+    if (!Number.isFinite(idleSeconds) || idleSeconds < 5 * 60) return false;
+    if (personalBrowserHost?.getStatus().sharing) return false;
+    return getStudioWindows().every(({ webContents }) => {
+      const state = studioRendererGenerations.get(webContents.id);
+      if (!state?.acceptsIpc || webContents.isLoadingMainFrame() ||
+          webContents.isCurrentlyAudible() || webContents.isBeingCaptured()) return false;
+      const url = new URL(webContents.getURL());
+      // Only a mounted Studio knows if a restart would discard a draft.
+      // A navigation invalidates the previous document's answer.
+      const inStudio = /^\/studio(?:\/|$)/i.test(decodeURIComponent(url.pathname));
+      return url.origin === getAllowedOrigin() && (!inStudio || state.restartBlocked === false);
+    });
+  } catch {
+    return false;
+  }
+}
+
+async function coordinateDesktopQuit(installUpdate: boolean, automatic = false): Promise<boolean> {
   return serializeDesktopRuntimeMutation(async () => {
+    if (automatic && !canRestartDesktopAutomatically()) return false;
     const runtime = desktopRuntime;
     let activeJobCount: number | null = 0;
     let runtimeDrainAttempted = false;
     let localStopAttempted = false;
     if (runtime) {
-      await refreshDesktopRuntimeControllerAccess(runtime);
+      // A cached token might still work after an account switch, but the
+      // runtime could not resume for that owner on the next launch.
+      const ownerPresent = await refreshDesktopRuntimeControllerAccess(runtime);
+      if (automatic && (!ownerPresent || !canRestartDesktopAutomatically())) return false;
       try {
         runtimeDrainAttempted = true;
-        activeJobCount = await fenceDesktopRuntimeForDrain(runtime);
+        activeJobCount = await fenceDesktopRuntimeForDrain(runtime, automatic);
       } catch (error) {
+        // A busy or older controller hasn't granted this update a fence.
+        // Never resume someone else's drain or fall back to a manual drain.
+        if (automatic) return false;
         activeJobCount = null;
         desktopLog("warn", "[instafy-desktop] active job check failed before quit", {
           message: error instanceof Error ? error.message : String(error),
@@ -1563,10 +1611,37 @@ async function coordinateDesktopQuit(installUpdate: boolean): Promise<boolean> {
       }
     }
 
-    let mode = await confirmDesktopRuntimeQuit(activeJobCount, installUpdate);
+    // Activity and the setting can change while the controller is answering.
+    // An unattended attempt never waits under a fence or offers to force quit.
+    let mode: "drain" | "force" | "cancel";
+    if (automatic) {
+      mode = activeJobCount === 0 && canRestartDesktopAutomatically() ? "drain" : "cancel";
+    } else {
+      mode = await confirmDesktopRuntimeQuit(activeJobCount, installUpdate);
+    }
     if (mode === "cancel") {
-      await resumeDesktopRuntimeAfterCanceledQuit(runtime, runtimeDrainAttempted);
+      await resumeDesktopRuntimeAfterCanceledQuit(runtime, runtimeDrainAttempted, automatic);
       return false;
+    }
+    // Persist the one-launch hint before stopping any service. A full disk
+    // must not take the local runtime offline.
+    if (automatic && runtime?.controllerCredentialProvenance.kind === "ambient") {
+      try {
+        const version = desktopUpdaterStatus.availableVersion;
+        if (!version) throw new Error("Missing update version.");
+        writeConfig({
+          ...readConfig(),
+          resumeAfterUpdate: {
+            projectId: runtime.projectId,
+            userId: runtime.controllerCredentialProvenance.userId,
+            version, createdAt: Date.now(),
+          },
+        });
+      } catch {
+        desktopLog("warn", "[instafy-desktop] could not save the runtime resume request");
+        await resumeDesktopRuntimeAfterCanceledQuit(runtime, runtimeDrainAttempted, true);
+        return false;
+      }
     }
     if (mode === "drain" && (activeJobCount ?? 0) > 0 && Notification.isSupported()) {
       new Notification({
@@ -1604,7 +1679,7 @@ async function coordinateDesktopQuit(installUpdate: boolean): Promise<boolean> {
         mode,
         message: error instanceof Error ? error.message : String(error),
       });
-      if (mode === "force") {
+      if (automatic || mode === "force") {
         throw error;
       }
       const runtimeRootAlive =
@@ -1640,7 +1715,7 @@ async function coordinateDesktopQuit(installUpdate: boolean): Promise<boolean> {
     desktopQuitApproved = true;
     if (pendingDesktopUpdateInstall) {
       try {
-        if (await performDesktopUpdaterInstallAfterQuitApproved()) {
+        if (await performDesktopUpdaterInstallAfterQuitApproved(automatic)) {
           return true;
         }
       } catch (error) {
@@ -1648,7 +1723,7 @@ async function coordinateDesktopQuit(installUpdate: boolean): Promise<boolean> {
           message: error instanceof Error ? error.message : String(error),
         });
       }
-      if (process.platform === "darwin") {
+      if (automatic || process.platform === "darwin") {
         // Only this shutdown was approved. A new job after a failed handoff
         // must still pass through the normal drain and quit checks.
         desktopQuitApproved = false;
@@ -1656,8 +1731,8 @@ async function coordinateDesktopQuit(installUpdate: boolean): Promise<boolean> {
           type: "warning",
           buttons: ["OK"],
           title: "Update did not restart Instafy",
-          message: "macOS could not restart Instafy to install the update.",
-          detail: "Local services stopped for the restart. Quit and reopen Instafy, then retry or use the signed installer.",
+          message: "Instafy could not restart to install the update.",
+          detail: "Local services stopped for the restart. Quit and reopen Instafy, then retry or use the installer.",
         }).catch(() => undefined);
         return false;
       }
@@ -1667,7 +1742,10 @@ async function coordinateDesktopQuit(installUpdate: boolean): Promise<boolean> {
   });
 }
 
-function requestCoordinatedDesktopQuit(options: { installUpdate: boolean }): Promise<boolean> {
+function requestCoordinatedDesktopQuit(options: { installUpdate: boolean; automatic?: boolean }): Promise<boolean> {
+  if (options.automatic && (desktopQuitCoordination || desktopQuitApproved || !canRestartDesktopAutomatically())) {
+    return Promise.resolve(false);
+  }
   pendingDesktopUpdateInstall ||= options.installUpdate;
   if (desktopQuitCoordination && desktopQuitWaitState && !desktopQuitWaitPrompt) {
     const state = desktopQuitWaitState;
@@ -1677,7 +1755,7 @@ function requestCoordinatedDesktopQuit(options: { installUpdate: boolean }): Pro
     void desktopQuitWaitPrompt;
   }
   if (!desktopQuitCoordination) {
-    desktopQuitCoordination = coordinateDesktopQuit(pendingDesktopUpdateInstall)
+    desktopQuitCoordination = coordinateDesktopQuit(pendingDesktopUpdateInstall, options.automatic)
       .catch(async (error) => {
         desktopLog("error", "[instafy-desktop] quit coordination failed closed", {
           message: error instanceof Error ? error.message : String(error),
@@ -1695,7 +1773,7 @@ function requestCoordinatedDesktopQuit(options: { installUpdate: boolean }): Pro
         return false;
       })
       .then((approved) => {
-        if (!approved) {
+        if (!approved && !options.automatic) {
           focusMainWindow(getStudioWindow(), app.isReady() ? createMainWindow : undefined);
         }
         return approved;
@@ -1703,6 +1781,16 @@ function requestCoordinatedDesktopQuit(options: { installUpdate: boolean }): Pro
       .finally(() => {
         if (!desktopQuitApproved) {
           pendingDesktopUpdateInstall = false;
+          if (options.automatic) {
+            const config = readConfig();
+            if (config.resumeAfterUpdate) {
+              try {
+                writeConfig({ ...config, resumeAfterUpdate: undefined });
+              } catch {
+                desktopLog("warn", "[instafy-desktop] could not clear the runtime resume request");
+              }
+            }
+          }
         }
         desktopQuitCoordination = null;
       });
@@ -2387,6 +2475,19 @@ function watchForMacReopen() {
 }
 
 app.whenReady().then(() => {
+  // Consume the hint on the very next launch, even if the installer failed.
+  const config = readConfig();
+  if (config.resumeAfterUpdate) {
+    try {
+      writeConfig({ ...config, resumeAfterUpdate: undefined });
+      if (app.isPackaged && config.automaticUpdates === true &&
+          config.resumeAfterUpdate.version === app.getVersion()) {
+        pendingRuntimeResume = config.resumeAfterUpdate;
+      }
+    } catch {
+      desktopLog("warn", "[instafy-desktop] could not clear the runtime resume request");
+    }
+  }
   watchForMacReopen();
   personalBrowserHost = new PersonalBrowserHost({
     createMacComputerUse: process.platform === "darwin" ? (changed) => new MacComputerUse(changed, undefined, undefined, undefined, getAllowedOrigin) : undefined,
@@ -2422,9 +2523,11 @@ app.whenReady().then(() => {
   pendingDesktopDeepLinkTargetUrl = null;
   createMainWindow(initialWindowUrl);
   startDesktopUpdater({
-    requestInstall: async () => {
-      return await requestCoordinatedDesktopQuit({ installUpdate: true });
-    },
+    automaticUpdates: config.automaticUpdates,
+    showDownloadProgress: showDesktopUpdateProgress,
+    saveAutomaticUpdates: (enabled) => writeConfig({ ...readConfig(), automaticUpdates: enabled }),
+    requestInstall: ({ source }) =>
+      requestCoordinatedDesktopQuit({ installUpdate: true, automatic: source === "automatic" }),
   });
   installDesktopApplicationMenu();
 
@@ -3211,6 +3314,26 @@ app.whenReady().then(() => {
     return desktopUpdaterStatus;
   });
 
+  ipcMain.handle("instafy:desktopUpdaterSetAutomatic", (event, enabled: unknown) => {
+    assertAllowedCaller(event);
+    assertStudioRendererGenerationCurrent(captureStudioRendererGeneration(event));
+    if (typeof enabled !== "boolean") throw new Error("Expected an automatic update preference.");
+    return setAutomaticDesktopUpdates(enabled);
+  });
+
+  ipcMain.handle("instafy:desktopUpdaterOfferAutomatic", (event) => {
+    assertAllowedCaller(event);
+    assertStudioRendererGenerationCurrent(captureStudioRendererGeneration(event));
+    return offerAutomaticDesktopUpdates();
+  });
+
+  ipcMain.handle("instafy:desktopUpdaterSetRestartBlocked", (event, blocked: unknown) => {
+    assertAllowedCaller(event);
+    assertStudioRendererGenerationCurrent(captureStudioRendererGeneration(event));
+    const state = studioRendererGenerations.get(event.sender.id);
+    if (state) state.restartBlocked = blocked !== false;
+  });
+
   ipcMain.handle("instafy:desktopUpdaterCheck", async (event) => {
     assertAllowedCaller(event);
     return await triggerDesktopUpdaterCheck();
@@ -3387,12 +3510,34 @@ app.whenReady().then(() => {
 
   ipcMain.handle(
     "instafy:startDesktopRuntime",
-    async (event, payload: DesktopRuntimeStartRequest): Promise<DesktopRuntimeStartResponse> => {
+    async (event, request: DesktopRuntimeStartRequest | DesktopRuntimeResumeRequest): Promise<DesktopRuntimeStartResponse | null> => {
       const callerUrl = assertAllowedCaller(event);
-      const personalBrowserRendererLease = payload?.enablePersonalBrowser === true
+      const resume = "resumeAfterUpdate" in request;
+      const personalBrowserRendererLease = !resume && request.enablePersonalBrowser === true
         ? captureStudioRendererGeneration(event)
         : null;
       const launchRuntime = () => serializeDesktopRuntimeMutation(async () => {
+        const hint = pendingRuntimeResume;
+        pendingRuntimeResume = undefined;
+        let payload: DesktopRuntimeStartRequest;
+        if (resume) {
+          if (!hint || desktopRuntime || pausedPersonalBrowserRuntime ||
+              !desktopUpdaterStatus.automaticUpdates) return null;
+          const lease = captureStudioRendererGeneration(event);
+          const session = normalizeVisibleInstafySession(await withDesktopRuntimeTimeout(
+            resolveVisibleSupabaseSession(event), DESKTOP_RENDERER_SESSION_TIMEOUT_MS, "Update session",
+          ));
+          assertStudioRendererGenerationCurrent(lease);
+          if (!session) return null;
+          const projectId = projectToResumeAfterUpdate(hint, session.userId, app.getVersion());
+          if (!projectId) return null;
+          payload = {
+            projectId, displayName: "Instafy Desktop", controllerUrl: request.controllerUrl,
+            controllerCredentialMode: "ambient", controllerAccessToken: session.accessToken,
+          };
+        } else {
+          payload = request;
+        }
         if (personalBrowserRendererLease) {
           assertStudioRendererGenerationCurrent(personalBrowserRendererLease);
         }
@@ -3724,7 +3869,7 @@ app.whenReady().then(() => {
         throw finalError;
       }
       });
-      if (payload?.enablePersonalBrowser === true) {
+      if (personalBrowserRendererLease) {
         return serializePersonalBrowserMutation(launchRuntime);
       }
       return launchRuntime();
@@ -3734,6 +3879,7 @@ app.whenReady().then(() => {
   ipcMain.handle("instafy:stopDesktopRuntime", async (event) => {
     assertAllowedCaller(event);
     await serializeDesktopRuntimeMutation(async () => {
+      pendingRuntimeResume = undefined;
       const runtime = desktopRuntime;
       pausedPersonalBrowserRuntime = null;
       // The person wants nothing running here, also when the runtime had

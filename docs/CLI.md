@@ -478,6 +478,45 @@ Notes:
   Otherwise Studio can't show them, not even as last saved, because a runtime started here does
   not save to the space's git.
 
+### Automatic runtime updates
+
+Automatic updates are off by default. To enable them for this computer account, run
+
+```bash
+instafy runtime auto-update on
+instafy runtime start --detach
+```
+
+Omit `--detach` to keep the runtime in the foreground. An existing unsupervised runtime
+needs one manual stop and start when its work is finished. Use `instafy runtime auto-update status`
+to check the preference and `instafy runtime status` to see whether it applies to the current
+runtime. Run `instafy runtime auto-update off` to prevent further automatic restarts, including
+for a supervised runtime that's already running. A restart already in progress can finish.
+The setting lives in `~/.instafy/cli-runtime-auto-update` and is separate from Desktop's preference.
+
+The CLI checks shortly after launch and every 30 minutes. Use a source you trust.
+
+- With an explicitly tagged registry image such as
+  `INSTAFY_RUNTIME_AGENT_IMAGE=registry.example.org/team/runtime-agent:stable`, the CLI pulls
+  that tag and starts its new image by immutable ID. A local tag such as `runtime-agent:dev`
+  follows local rebuilds only. Pinned digests and untagged images stay manual.
+  Choose a tag that your publisher actively updates. Instafy's
+  [GHCR publication](../packages/runtime-agent/README.md#ghcr-publication) does not advance
+  `latest` on every release.
+- With a local process, the CLI watches the executable it launched. Replace it at the same path
+  with a complete, executable build. Source checkout, compilation and npm package upgrades
+  remain separate.
+
+Use `instafy login` for unattended operation. An explicit user token works until it expires.
+Leased runtimes and launches with pre-minted runtime or origin tokens stay manual.
+On detecting a change, the CLI asks the controller to pause new job leases only if there are
+no leased jobs or queued jobs assigned to this runtime. A busy runtime stays available.
+If the controller is unreachable or lacks the `drain-if-idle` endpoint, the CLI defers
+the update. The CLI waits for a clean exit before renewing the
+same runtime's credentials and launching it again in the original workspace. If relaunch
+fails, check the foreground output or the log shown at startup, verify your login and image
+or binary, and run `instafy runtime start` again.
+
 ### `instafy runtime status`
 
 Shows health information for the last started runtime (server/proxy/origin).

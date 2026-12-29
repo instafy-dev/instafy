@@ -203,6 +203,13 @@ type InstafyDesktopLocationPermissionState = "granted" | "denied" | "ask" | "sys
 
 type InstafyDesktopUpdaterStatus = {
   isEnabled: boolean;
+  automaticUpdates?: boolean;
+  downloadProgress?: {
+    percent: number;
+    transferredBytes: number;
+    totalBytes: number;
+    bytesPerSecond: number;
+  };
   channel: string;
   currentVersion: string;
   feedUrl: string;
@@ -449,6 +456,10 @@ interface Window {
     /** Forgets that answer so the next request asks again. There is no way to grant from here. */
     resetLocationPermission?: () => Promise<{ state: InstafyDesktopLocationPermissionState }>;
     desktopUpdaterStatus?: () => Promise<InstafyDesktopUpdaterStatus>;
+    desktopUpdaterSetAutomatic?: (enabled: boolean) => Promise<InstafyDesktopUpdaterStatus>;
+    desktopUpdaterOfferAutomatic?: () => Promise<void>;
+    desktopUpdaterSetRestartBlocked?: (blocked: boolean) => Promise<void>;
+    desktopUpdaterResumeRuntime?: (controllerUrl: string) => Promise<void>;
     desktopUpdaterCheck?: () => Promise<InstafyDesktopUpdaterStatus>;
     desktopUpdaterDownload?: () => Promise<InstafyDesktopUpdaterStatus>;
     desktopUpdaterInstall?: () => Promise<InstafyDesktopUpdaterStatus>;
