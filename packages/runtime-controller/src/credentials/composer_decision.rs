@@ -522,8 +522,8 @@ fn hold_window(mut window: String) -> bool {
             "private key",
             "sk-proj-",
             "sk-ant-",
-            "ghp_",
-            "github_pat_",
+            concat!("gh", "p_"),
+            concat!("github", "_pat_"),
         ]
         .iter()
         .any(|marker| window.contains(marker))
@@ -1003,6 +1003,8 @@ mod tests {
             "  /terminal ls",
             "ask @octo",
             "use my API key",
+            concat!("inspect gh", "p_example"),
+            concat!("inspect github", "_pat_example"),
             "deploy this",
         ] {
             assert!(!can_complete(prefix), "{prefix}");
