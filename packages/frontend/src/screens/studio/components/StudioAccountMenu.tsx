@@ -23,10 +23,12 @@ import {
   desktopUpdaterBridgeAvailable,
   downloadDesktopUpdaterNow,
   installDesktopUpdaterNow,
+  setAutomaticDesktopUpdates,
 } from "../../../desktop/updates/client";
 import { applyStagedNativeOtaUpdate, triggerNativeOtaCheck } from "../../../mobile/ota/bootstrap";
 import { otaIsSupportedOnThisClient } from "../../../mobile/ota/shared";
 import {
+  isDesktopDownloadActive,
   nativeUpdateUnavailableMessage,
   resolveDesktopDownloadFeedback,
   summarizeAppUpdateState,
@@ -94,6 +96,7 @@ export function StudioAccountMenu({
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
   const [updateDialogShowDetails, setUpdateDialogShowDetails] = useState(false);
   const [updateActionPending, setUpdateActionPending] = useState(false);
+  const [savingAutomaticUpdates, setSavingAutomaticUpdates] = useState(false);
   const [failedSnapshotAt, setFailedSnapshotAt] = useState<string | null>();
   const updateLongPressTimerRef = useRef<number | null>(null);
   const suppressUpdateRowClickRef = useRef(false);
@@ -169,6 +172,23 @@ export function StudioAccountMenu({
     void refreshUpdateMetadata();
   }, [profileMenuOpen, refreshUpdateMetadata, updateDialogOpen]);
 
+  // The download IPC request may not resolve until the entire file has arrived.
+  // Poll the local status only while progress is visible, one request at a time.
+  const showDownloadProgress = updateDialogOpen && isDesktopDownloadActive(updateMetadata, updateActionPending);
+  useEffect(() => {
+    if (!showDownloadProgress) return;
+    let active = true;
+    const poll = async () => {
+      await refreshUpdateMetadata();
+      if (active) timer = window.setTimeout(poll, 500);
+    };
+    let timer = window.setTimeout(poll, 500);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [showDownloadProgress, refreshUpdateMetadata]);
+
   const clearUpdateLongPress = useCallback(() => {
     if (updateLongPressTimerRef.current === null) {
       return;
@@ -222,6 +242,19 @@ export function StudioAccountMenu({
     },
     [clearUpdateLongPress, openUpdateDialog],
   );
+
+  const handleAutomaticUpdatesChange = async (enabled: boolean) => {
+    setSavingAutomaticUpdates(true);
+    try {
+      const saved = await setAutomaticDesktopUpdates(enabled).catch(() => null);
+      if (saved?.automaticUpdates !== enabled) {
+        showStatus("Couldn’t save your automatic update setting. Try again.", "error", 4000);
+      }
+      await refreshUpdateMetadata();
+    } finally {
+      setSavingAutomaticUpdates(false);
+    }
+  };
 
   const handleUpdatePrimaryAction = useCallback(async () => {
     const current = updateMetadata ?? (await refreshUpdateMetadata());
@@ -330,6 +363,8 @@ export function StudioAccountMenu({
       onUpdateDialogShowDetailsChange={setUpdateDialogShowDetails}
       onUpdatePrimaryAction={handleUpdatePrimaryAction}
       updateActionPending={updateActionPending}
+      onAutomaticUpdatesChange={handleAutomaticUpdatesChange}
+      savingAutomaticUpdates={savingAutomaticUpdates}
     />
   </>;
 }

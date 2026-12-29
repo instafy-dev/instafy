@@ -50,6 +50,8 @@ type StudioSidebarAccountSectionProps = {
   onUpdateDialogShowDetailsChange: (next: boolean) => void;
   onUpdatePrimaryAction: () => void;
   updateActionPending: boolean;
+  onAutomaticUpdatesChange?: (enabled: boolean) => void;
+  savingAutomaticUpdates?: boolean;
 };
 
 function avatarShellClassName(sizeClass: string) {
@@ -114,6 +116,8 @@ export function StudioSidebarAccountSection({
   onUpdateDialogShowDetailsChange,
   onUpdatePrimaryAction,
   updateActionPending,
+  onAutomaticUpdatesChange,
+  savingAutomaticUpdates,
 }: StudioSidebarAccountSectionProps) {
   const updateStatusDescriptionId = useId();
   const header = presentation === "header";
@@ -174,7 +178,9 @@ export function StudioSidebarAccountSection({
                   <Refresh className="h-4 w-4" aria-hidden="true" />
                 </span>
                 <span className="min-w-0 flex-1 truncate">
-                  {updatePresentation?.title ?? "Updates"}
+                  {typeof updateMetadata?.updates.automatic_updates === "boolean"
+                    ? "App updates"
+                    : updatePresentation?.title ?? "Updates"}
                 </span>
               </span>
               <span className="flex shrink-0 items-center gap-2">
@@ -397,6 +403,8 @@ export function StudioSidebarAccountSection({
         onShowDetailsChange={onUpdateDialogShowDetailsChange}
         onPrimaryAction={onUpdatePrimaryAction}
         actionPending={updateActionPending}
+        onAutomaticUpdatesChange={onAutomaticUpdatesChange}
+        savingAutomaticUpdates={savingAutomaticUpdates}
       />
     </div>
   );

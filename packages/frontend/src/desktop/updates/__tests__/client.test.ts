@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { installDesktopUpdaterNow } from "../client";
+import { installDesktopUpdaterNow, setAutomaticDesktopUpdates } from "../client";
 
 describe("desktop updater client", () => {
   afterEach(() => {
@@ -9,6 +9,24 @@ describe("desktop updater client", () => {
       configurable: true,
       value: undefined,
     });
+  });
+
+  it("returns the confirmed preference and tolerates older Desktop bridges", async () => {
+    await expect(setAutomaticDesktopUpdates(true)).resolves.toBeNull();
+    const desktopUpdaterSetAutomatic = vi.fn().mockResolvedValue({
+      isEnabled: true,
+      automaticUpdates: false,
+      channel: "stable",
+      currentVersion: "1.2.3",
+      feedUrl: "https://downloads.instafy.dev/desktop-app/stable",
+      phase: "idle",
+    });
+    Object.defineProperty(window, "instafyDesktop", {
+      configurable: true,
+      value: { desktopUpdaterSetAutomatic },
+    });
+    await expect(setAutomaticDesktopUpdates(false)).resolves.toMatchObject({ automaticUpdates: false });
+    expect(desktopUpdaterSetAutomatic).toHaveBeenCalledExactlyOnceWith(false);
   });
 
   it("preserves an explicit declined install request from the main process", async () => {

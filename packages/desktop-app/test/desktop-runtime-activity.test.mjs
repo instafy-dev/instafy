@@ -21,6 +21,7 @@ const {
   createDesktopQuitWaitControl,
   desktopRuntimeExitedByItself,
   desktopRuntimeExitedForDeletedSpace,
+  projectToResumeAfterUpdate,
   readDesktopRuntimeActiveJobCount,
   resolveDesktopRuntimeControllerCredentialAction,
   resolveDesktopRuntimeLaunchGrantUserId,
@@ -29,6 +30,19 @@ const {
   withRefreshedDesktopRuntimeAccess,
   withDesktopRuntimeTimeout,
 } = await import(modulePath);
+
+test("an automatic update can resume only the same space, owner and just-installed version", () => {
+  const hint = {
+    projectId: "11111111-2222-4333-8444-555555555555",
+    userId: "owner", version: "1.2.3", createdAt: 1000,
+  };
+  assert.equal(projectToResumeAfterUpdate(hint, "owner", "1.2.3", 2000), hint.projectId);
+  assert.equal(projectToResumeAfterUpdate(hint, "another", "1.2.3", 2000), null);
+  assert.equal(projectToResumeAfterUpdate(hint, "owner", "1.2.2", 2000), null);
+  assert.equal(projectToResumeAfterUpdate(hint, "owner", "1.2.3", 100), null);
+  assert.equal(projectToResumeAfterUpdate(hint, "owner", "1.2.3", 1_000_000), null);
+  assert.equal(projectToResumeAfterUpdate({ ...hint, projectId: ".." }, "owner", "1.2.3", 2000), null);
+});
 
 test("desktop runtime credential reuse rotates only the same ambient user binding", () => {
   const ambientUserOne = { kind: "ambient", userId: "user-1" };
@@ -102,6 +116,10 @@ test("buildDesktopRuntimeDrainUrl scopes the fence to the exact runtime", () => 
   assert.equal(
     buildDesktopRuntimeDrainUrl("https://controller.example", "project", "runtime/one"),
     "https://controller.example/projects/project/runtime/runtime%2Fone/drain",
+  );
+  assert.equal(
+    buildDesktopRuntimeDrainUrl("https://controller.example", "project", "runtime/one", true),
+    "https://controller.example/projects/project/runtime/runtime%2Fone/drain-if-idle",
   );
 });
 

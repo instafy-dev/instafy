@@ -130,6 +130,7 @@ export type DesktopLocalHardwareHostStatus = {
 
 export type DesktopUpdaterStatus = {
   isEnabled: boolean;
+  automaticUpdates: boolean;
   channel: string;
   currentVersion: string;
   feedUrl: string;
@@ -398,6 +399,18 @@ contextBridge.exposeInMainWorld("instafyDesktop", {
   },
   desktopUpdaterStatus: async (): Promise<DesktopUpdaterStatus> => {
     return (await ipcRenderer.invoke("instafy:desktopUpdaterStatus")) as DesktopUpdaterStatus;
+  },
+  desktopUpdaterSetAutomatic: async (enabled: boolean): Promise<DesktopUpdaterStatus> => {
+    return await ipcRenderer.invoke("instafy:desktopUpdaterSetAutomatic", enabled);
+  },
+  desktopUpdaterOfferAutomatic: async (): Promise<void> => {
+    await ipcRenderer.invoke("instafy:desktopUpdaterOfferAutomatic");
+  },
+  desktopUpdaterSetRestartBlocked: async (blocked: boolean): Promise<void> => {
+    await ipcRenderer.invoke("instafy:desktopUpdaterSetRestartBlocked", blocked);
+  },
+  desktopUpdaterResumeRuntime: async (controllerUrl: string): Promise<void> => {
+    await ipcRenderer.invoke("instafy:startDesktopRuntime", { resumeAfterUpdate: true, controllerUrl });
   },
   desktopUpdaterCheck: async (): Promise<DesktopUpdaterStatus> => {
     return (await ipcRenderer.invoke("instafy:desktopUpdaterCheck")) as DesktopUpdaterStatus;

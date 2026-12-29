@@ -156,12 +156,43 @@ node scripts/verify-desktop-publication.mjs
 
 ### App client
 
-The Electron app should:
+Packaged Desktop checks its channel at launch, every 30 minutes and when a
+window regains focus after at least five minutes since the last check.
+**Automatic updates** starts off. Studio offers the choice once when it
+detects a change in the installed app version. If there is no previous
+version on record, the next **Download update** prompt includes an unchecked
+option. Change the choice any time in **Account → App updates**. Each Desktop
+profile keeps its own preference. The [CLI runtime setting](CLI.md#automatic-runtime-updates)
+is separate.
 
-1. check the configured channel feed
-2. prompt before downloading the next binary update
-3. install on quit / restart
-4. expose lean updater status in the desktop shell for future telemetry/diagnostics
+With automatic updates off, choose **Download update**, then **Restart and
+install** or **Later**. A downloaded update also installs at the next
+coordinated quit. The native download window shows activity immediately,
+then the percentage and transferred size when the feed provides them.
+**Hide** leaves the transfer running. **App updates** shows the same progress
+and lets you restart manually.
+
+With automatic updates on, downloads run in the background. Once ready, Desktop
+checks once a minute for five minutes without keyboard or pointer input on the
+computer. It waits for every Studio window to finish loading and report that
+there are no protected edits, unsent attachments or quoted replies. It also
+waits during media playback, capture or tab sharing. If a local runtime is
+running, Desktop asks the controller to stop assigning new jobs only if the
+runtime has no leased jobs or queued jobs assigned to it. A busy runtime stays
+available. An unavailable controller or one without the `drain-if-idle` route
+defers the restart. Desktop rechecks user activity after receiving the lease and
+resumes the runtime if the user has returned. This path never forces a quit. Turning
+the setting off cancels pending automatic restarts. A transfer already in
+progress can finish.
+
+Desktop leaves a running space online if its owner is signed out or it cannot
+save the restart request. The updated app can restart the same space once
+on the next launch, within 15 minutes. It checks the installed version
+and signed-in owner and resolves the session, workspace, grants and bundled
+agent again. It stores only the space and user IDs, expected version and
+timestamp. An explicit runtime start or stop takes precedence. An active
+Personal Browser runtime or a runtime with fixed credentials needs a manual
+restart because those capabilities cannot be carried across an app relaunch.
 
 On macOS, the ZIP download finishes before the native installer has verified
 and staged the app. Instafy keeps showing a download in progress until
@@ -175,7 +206,7 @@ restore local services, then retry or use the signed macOS installer.
 #### Job-aware quit and update invariant
 
 Installing an update, restarting, and an ordinary application quit all use the
-same coordinated shutdown path. Before presenting the final choice, Electron
+same coordinated shutdown path. Before committing to shutdown, Electron
 asks the controller to place the exact active private runtime in `draining`.
 Only that runtime's immutable attested owner can create or renew the fence. The
 controller then refuses new job leases for that runtime while existing jobs may
@@ -183,7 +214,8 @@ continue heartbeat, completion, origin, and tunnel operations.
 
 The drain is a renewable 90-second lease stored in
 `runtimes.drain_expires_at`, not a permanent status. While waiting, Electron
-renews it and reads the authoritative count of leased jobs. The user can:
+renews it and reads the authoritative count of leased jobs. An interactive
+quit or restart offers three choices.
 
 - wait for current work to finish and then quit/restart;
 - explicitly quit/restart anyway, which may interrupt the run; or
@@ -208,6 +240,12 @@ contract version `1` are one deployment cutover unit. Verify both are live
 before running or publishing a packaged Desktop build that calls
 `drain`/`resume`. Never publish the Desktop caller first, and do not overlap old
 and new controller generations for this incompatible boundary.
+
+Automatic restarts add `POST /projects/:projectId/runtime/:runtimeId/drain-if-idle`
+to this contract. The endpoint needs no new migration. A successful response
+uses the existing drain format. HTTP 409 leaves busy or already draining
+machines unchanged. Clients defer on older controllers and never substitute
+the interactive drain endpoint.
 
 The generic Electron provider sets `useMultipleRangeRequest: false`. Its
 differential downloader therefore issues sequential single byte-range requests,
@@ -248,5 +286,4 @@ separately.
 ## Remaining work
 
 1. real runtime desktop update telemetry from packaged builds
-2. decide whether to auto-download silently or keep the current opt-in download prompt
-3. link release history back to its source revision and build record
+2. link release history back to its source revision and build record

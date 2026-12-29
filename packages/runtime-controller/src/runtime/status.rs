@@ -848,6 +848,12 @@ pub(crate) async fn load_runtime_status_response(
     load_runtime_status_response_for_viewer(state, transaction, project_id, None, true, None).await
 }
 
+enum DrainAction {
+    Drain,
+    DrainIfIdle,
+    Resume,
+}
+
 /// Fence a user-owned desktop runtime from taking another lease while allowing
 /// its already-leased job to heartbeat and complete. Electron calls this only
 /// after the user chooses to wait for a safe quit/update restart.
@@ -857,7 +863,32 @@ pub(super) async fn drain_runtime(
     Path((project_id_raw, runtime_id_raw)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Json<RuntimeDrainResponse>, (StatusCode, Json<ApiError>)> {
-    set_runtime_drain_state(state, project_id_raw, runtime_id_raw, headers, true).await
+    set_runtime_drain_state(
+        state,
+        project_id_raw,
+        runtime_id_raw,
+        headers,
+        DrainAction::Drain,
+    )
+    .await
+}
+
+/// Automatic restarts use a distinct route so an older controller cannot
+/// silently ignore the idle requirement and fence a busy machine.
+#[instrument(skip(state, headers))]
+pub(super) async fn drain_runtime_if_idle(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Path((project_id_raw, runtime_id_raw)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<RuntimeDrainResponse>, (StatusCode, Json<ApiError>)> {
+    set_runtime_drain_state(
+        state,
+        project_id_raw,
+        runtime_id_raw,
+        headers,
+        DrainAction::DrainIfIdle,
+    )
+    .await
 }
 
 #[instrument(skip(state, headers))]
@@ -866,7 +897,14 @@ pub(super) async fn resume_runtime(
     Path((project_id_raw, runtime_id_raw)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Json<RuntimeDrainResponse>, (StatusCode, Json<ApiError>)> {
-    set_runtime_drain_state(state, project_id_raw, runtime_id_raw, headers, false).await
+    set_runtime_drain_state(
+        state,
+        project_id_raw,
+        runtime_id_raw,
+        headers,
+        DrainAction::Resume,
+    )
+    .await
 }
 
 async fn set_runtime_drain_state(
@@ -874,7 +912,7 @@ async fn set_runtime_drain_state(
     project_id_raw: String,
     runtime_id_raw: String,
     headers: HeaderMap,
-    should_drain: bool,
+    action: DrainAction,
 ) -> Result<Json<RuntimeDrainResponse>, (StatusCode, Json<ApiError>)> {
     let project_id = Uuid::from_str(project_id_raw.trim())
         .map_err(|_| bad_request("project_id must be a valid UUID"))?;
@@ -904,7 +942,7 @@ async fn set_runtime_drain_state(
             &auth_context,
             &project_id,
             &runtime_id,
-            should_drain,
+            matches!(action, DrainAction::Drain),
         )
         .await;
     }
@@ -948,6 +986,29 @@ async fn set_runtime_drain_state(
         ));
     }
 
+    // Lease and placement transactions take a shared lock on this runtime.
+    // Read jobs after acquiring its row lock, before changing status: even a
+    // brief drain can fail a queued turn that requires this exact machine.
+    let idle_only = matches!(action, DrainAction::DrainIfIdle);
+    let active_job_count: i64 = transaction
+        .query_one(
+            "select count(*)::bigint
+             from agent_jobs
+             where (leased_by_runtime_id = $1 and status = 'leased')
+                or ($2 and target_runtime_id = $1 and status = 'queued')",
+            &[&runtime_id, &idle_only],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to count draining jobs: {error}")))?
+        .get(0);
+    if idle_only && (status == "draining" || active_job_count != 0) {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(ApiError::new("runtime is not idle")),
+        ));
+    }
+
+    let should_drain = !matches!(action, DrainAction::Resume);
     let target_status = if should_drain { "draining" } else { "ready" };
     let drain_expires_at =
         should_drain.then(|| Utc::now() + ChronoDuration::seconds(RUNTIME_DRAIN_LEASE_SECONDS));
@@ -964,18 +1025,6 @@ async fn set_runtime_drain_state(
         .map_err(|error| {
             internal_error(format!("failed to change runtime drain state: {error}"))
         })?;
-
-    let active_job_count: i64 = transaction
-        .query_one(
-            "select count(*)::bigint
-             from agent_jobs
-             where leased_by_runtime_id = $1
-               and status = 'leased'",
-            &[&runtime_id],
-        )
-        .await
-        .map_err(|error| internal_error(format!("failed to count draining jobs: {error}")))?
-        .get(0);
 
     transaction
         .commit()

@@ -147,6 +147,10 @@ pub(crate) fn router() -> Router<AppState> {
             post(status::drain_runtime),
         )
         .route(
+            "/projects/:project_id/runtime/:runtime_id/drain-if-idle",
+            post(status::drain_runtime_if_idle),
+        )
+        .route(
             "/projects/:project_id/runtime/:runtime_id/resume",
             post(status::resume_runtime),
         )

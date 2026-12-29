@@ -4,6 +4,8 @@ import { controllerBaseUrl, readControllerError } from "../../sdk/instafy";
 
 export interface DesktopUpdaterBridgeStatus {
   isEnabled: boolean;
+  automaticUpdates?: boolean;
+  downloadProgress?: InstafyDesktopUpdaterStatus["downloadProgress"];
   channel: string;
   currentVersion: string;
   feedUrl: string;
@@ -54,6 +56,8 @@ function normalizeDesktopUpdaterStatus(status: InstafyDesktopUpdaterStatus): Des
   }
   return {
     isEnabled: Boolean(status.isEnabled),
+    automaticUpdates: typeof status.automaticUpdates === "boolean" ? status.automaticUpdates : undefined,
+    downloadProgress: status.phase === "downloading" ? status.downloadProgress : undefined,
     channel: status.channel.trim(),
     currentVersion: status.currentVersion.trim(),
     feedUrl: status.feedUrl.trim(),
@@ -78,6 +82,14 @@ export async function readDesktopUpdaterStatus(): Promise<DesktopUpdaterBridgeSt
     return null;
   }
   const status = await bridge.desktopUpdaterStatus();
+  return normalizeDesktopUpdaterStatus(status);
+}
+
+export async function setAutomaticDesktopUpdates(enabled: boolean): Promise<DesktopUpdaterBridgeStatus | null> {
+  if (typeof window === "undefined" || typeof window.instafyDesktop?.desktopUpdaterSetAutomatic !== "function") {
+    return null;
+  }
+  const status = await window.instafyDesktop.desktopUpdaterSetAutomatic(enabled);
   return normalizeDesktopUpdaterStatus(status);
 }
 

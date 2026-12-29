@@ -23,6 +23,7 @@ Run Instafy spaces locally and connect them back to Instafy Studio — from any 
 
 - `instafy runtime start` — start a local runtime (agent + origin).
   - A private local start receives a controller-assigned runtime/origin ID, registers without the hosted allocator, and requests its tunnel after registration with no runtime lease.
+- `instafy runtime auto-update on` — opt in before starting a runtime. The CLI follows an explicitly tagged registry image or picks up a locally replaced image or executable once the controller confirms there are no active jobs. This works in the foreground and with `--detach`. Use `instafy runtime auto-update status` to check the setting or `instafy runtime auto-update off` to turn it off. Digest pins stay pinned. See [Automatic runtime updates](https://github.com/instafy-dev/instafy/blob/main/docs/CLI.md#automatic-runtime-updates).
 - `instafy runtime status` — show health of the last started runtime.
 - `instafy runtime stop` — stop the last started runtime.
 - `instafy space invite <email>` — invite a teammate to the linked space by email.

@@ -3,6 +3,7 @@ import { pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 import kleur from "kleur";
 import {
+  receiveRuntimeLaunch,
   runtimeStart,
   runtimeStatus,
   runtimeStop,
@@ -10,6 +11,7 @@ import {
   mintRuntimeAccessToken,
   findProjectManifest,
 } from "./runtime.js";
+import { runtimeAutoUpdate } from "./runtime-auto-update.js";
 import { login, logout } from "./auth.js";
 import { runGitCredentialHelper } from "./git-credential.js";
 import { projectInit, projectProfile, refreshProjectDefaults } from "./project.js";
@@ -1711,6 +1713,20 @@ const runtimeCommand = program
 
 failWithGroupHelp(runtimeCommand);
 
+runtimeCommand
+  .command("auto-update")
+  .description("Update idle runtimes from their tagged Docker image or local binary on this computer")
+  .argument("[choice]", "on, off or status", "status")
+  .option("--json", "Output the saved setting as JSON")
+  .action((choice, opts) => {
+    try {
+      runtimeAutoUpdate(choice, opts.json);
+    } catch (error) {
+      console.error(kleur.red(String(error)));
+      process.exitCode = 1;
+    }
+  });
+
 const runtimeStartCommand = runtimeCommand
   .command("start")
   .description("Start a local runtime for this space");
@@ -2887,6 +2903,7 @@ export async function runCli(argv: string[] = process.argv) {
     return;
   }
   const args = argv.slice(2);
+  if (args[0] === "--runtime-supervisor" && process.send) return receiveRuntimeLaunch();
   if (args[0] === "mcp") {
     // The MCP server owns stdout for JSON-RPC framing, so it is dispatched before commander, which
     // would otherwise be free to write help or a version banner there.

@@ -16,7 +16,7 @@ export function useAppUpdateMetadata(supported: boolean) {
       setMetadata(null);
       return null;
     }
-    const next = await collectAppReleaseMetadata().catch(() => null);
+    const next = await collectAppReleaseMetadata({ forUpdateUI: true }).catch(() => null);
     if (requestId === latestRequestIdRef.current) {
       setMetadata(next);
     }
