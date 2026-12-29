@@ -417,7 +417,9 @@ A window drops out once it resets. If there is no current reading, Connections s
 
 During browser login for ChatGPT, a connection failure or timeout while Studio checks
 for approval leaves the current device code pending until its deadline. Keep the dialog
-open. Studio continues checking without asking for another code.
+open. Studio continues checking without asking for another code. If the account
+is already at its usage limit, Studio keeps the connection and lets you know
+you can switch accounts or wait for the reset.
 
 ## Switching teams and chats
 

@@ -736,6 +736,17 @@ describe("useCredentialsConnectFlow default choice", () => {
     expect(captured?.connectModalProps.firstChatGptDefault?.selected).toBe(true);
   });
 
+  it("distinguishes a connected account at its limit from an unverified login", async () => {
+    await firstLogin();
+    await act(async () => { captured?.connectModalProps.onBeginDeviceAuth("codex"); });
+    controllerMocks.test.mockResolvedValueOnce({
+      success: true, ok: false, output: "The upstream plan usage limit was reached.",
+    });
+    expect((await completeChatGptLogin())?.warning).toContain("reached its usage limit");
+    expect(controllerMocks.setDefault).not.toHaveBeenCalled();
+    expect(controllerMocks.revoke).not.toHaveBeenCalled();
+  });
+
   it("keeps a failed verification or a conflicting choice from overriding a default", async () => {
     await firstLogin();
     await act(async () => { captured?.connectModalProps.onBeginDeviceAuth("codex"); });

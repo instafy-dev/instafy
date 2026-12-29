@@ -28,7 +28,7 @@ import {
 } from "./device-auth/deviceAuthCompletion";
 import { useDeviceAuthFlow } from "./device-auth/useDeviceAuthFlow";
 import { checkCredentialLabel, savableCredentialLabel } from "../../../utils/credentialLabelRules";
-import { describeFailedCredentialTest, isRefusedCredentialTest } from "./proxyError";
+import { describeFailedCredentialTest, isLimitedCredentialTest, isRefusedCredentialTest } from "./proxyError";
 
 const {
   createCodex: createCodexCredential,
@@ -236,8 +236,9 @@ export function useCredentialsConnectFlow({
       // was saved. Whatever the outcome, Studio promotes and retires nothing
       // here, and the test only reports: a second session for the same row
       // finds the old one gone and must not take the default from the first.
-      if (deviceSignInReplacesRef.current !== null) {
-        const testResult = await testMyCredential(credentialId).catch(() => null);
+      const replacing = deviceSignInReplacesRef.current !== null;
+      const testResult = await testMyCredential(credentialId).catch(() => null);
+      if (replacing) {
         if (replaced === true) {
           signedInAgainRef.current = true;
         } else if (notReplacedReason !== "gone") {
@@ -252,18 +253,17 @@ export function useCredentialsConnectFlow({
                 : CHATGPT_SIGN_IN_ADDED_BESIDE,
           };
         }
-        return testResult?.success && testResult.ok
-          ? { success: true }
-          : { success: true, warning: CHATGPT_CONNECTION_VERIFICATION_WARNING };
       }
-
-      const testResult = await testMyCredential(credentialId).catch(() => null);
       if (!testResult?.success || !testResult.ok) {
+        const reason = testResult?.success ? testResult.output : testResult?.error;
         return {
           success: true,
-          warning: CHATGPT_CONNECTION_VERIFICATION_WARNING,
+          warning: isLimitedCredentialTest(reason)
+            ? "ChatGPT is connected, but this account has reached its usage limit. Switch accounts or wait for the limit to reset."
+            : CHATGPT_CONNECTION_VERIFICATION_WARNING,
         };
       }
+      if (replacing) return { success: true };
 
       if (firstChoice === true) {
         return selectFirstChatGpt(credentialId);

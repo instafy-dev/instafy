@@ -479,6 +479,12 @@ export function isRefusedCredentialTest(message: string): boolean {
   return diagnostic !== null && isExpiredCredentialProxyError(diagnostic);
 }
 
+/** Only a known quota response should direct someone to switch accounts. */
+export function isLimitedCredentialTest(message: string | null | undefined): boolean {
+  const diagnostic = message && credentialTestDiagnostic(message);
+  return Boolean(diagnostic && formatProxyUpstreamErrorSummary(diagnostic) === QUOTA_SUMMARY);
+}
+
 const CREDENTIAL_TEST_FAILURE_MAX_CHARS = 220;
 
 /**
