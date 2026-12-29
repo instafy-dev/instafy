@@ -624,12 +624,29 @@ minute to reserve capacity for pauses and clear boundaries. When a whole-draft
 approval expires because the user kept typing, a word break can trigger
 a fresh check. With prediction on, if the user types past a proposed ending,
 Studio can request just one boundary and recipient for the actual draft.
-For unpunctuated text it waits for three more words or a pause before
-checking again. If a slow check misses an entire sampling interval, the
+For unpunctuated text it usually waits for three more words or a pause.
+When the proposed text and recipient still match, a confirmation can
+start after two words if the usual split checks already pass.
+If a slow check misses an entire sampling interval, the
 next moving check also focuses on one cut. A pause after sampling allows
-a suggestion alongside the first cut. The earlier ending cannot authorize a send. The model
-chooses the boundary anew and can identify a clear second request before
-it is finished. When the draft grows during inference, Studio can use an earlier
+a suggestion alongside the first cut. The earlier ending cannot authorize a send.
+
+When a check returns after typing has passed a proposed request, Studio can
+preview that exact text and recipient while checking the new words. This also
+works for a forecast if the user typed its ending exactly. The next check
+uses the same budget. It sends the actual draft in `prefix`, the proposed
+cut in `confirmPrefix` and, for a group, the original `confirmRecipient`
+index. It omits batching and autocomplete. The controller asks only whether
+the new words clearly begin an independent request. Only a completed
+`SPLIT` verdict confirms the preview. If an older controller rejects those
+fields, a regular decision must match the same cut, recipient and request
+intent. No delivery timer runs during confirmation. A matching verdict
+counts time already spent showing the preview toward its 400 ms minimum.
+If the proposed split is rejected and typing has stopped, one ordinary
+check can select a different boundary or the entire draft. It cannot
+deliver the rejected cut.
+
+When the draft grows during inference, Studio can use an earlier
 cut only if the checked words supply enough context. A new topic after that
 cut cannot change the recipient of the first request. Studio suspends
 delivery while the remainder has an unresolved route.
@@ -642,7 +659,9 @@ If the previous queued request starts during routing or preview, Studio
 can continue a new question only when the agent and client message ID
 match that exact queue receipt. If the last confirmed run finishes during
 the check, an independent question can proceed for the same agent once its
-queue is empty. A steer stays bound to its original run.
+queue is empty. The same applies when returning to an earlier agent whose
+exact acknowledged run finished during the check. A steer stays bound to
+its original run.
 The controller checks project write access and the user's selected personal
 connection, then calls the configured proxy. The controller allows one check
 at a time and up to 30 checks per user per minute. A missing connection or

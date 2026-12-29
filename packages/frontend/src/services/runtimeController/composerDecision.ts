@@ -64,6 +64,7 @@ function readPrediction(raw: unknown, prefix: string, remainder: string, count?:
 // preview, never a rewrite, a continuation or a copy of the previous message.
 export async function requestComposerDecision({
   projectId, prefix, suffix, recent, credentialId, signal, wholeRequest, candidates, defaultCandidate, classifyIntent, multiRequest, predict,
+  confirmPrefix, confirmRecipient,
 }: {
   projectId: string;
   prefix: string;
@@ -77,6 +78,8 @@ export async function requestComposerDecision({
   classifyIntent?: boolean;
   multiRequest?: boolean;
   predict?: boolean;
+  confirmPrefix?: string;
+  confirmRecipient?: number;
 }): Promise<ComposerDecision> {
   if (signal.aborted || !projectId.trim() || !credentialId.trim()) return { decision: "unavailable" };
   // Indices belong to this exact order, including while the session resolves.
@@ -89,14 +92,22 @@ export async function requestComposerDecision({
     return { decision: "unavailable" };
   }
   const joint = !!roster && wholeRequest === false && suffix === "";
+  const confirming = confirmPrefix !== undefined || confirmRecipient !== undefined;
+  if (confirming && (
+    typeof confirmPrefix !== "string" || !startsWithWords(prefix, confirmPrefix) ||
+    !prefix.slice(confirmPrefix.length).trim() || suffix !== "" || wholeRequest === true ||
+    classifyIntent !== true || predict || multiRequest ||
+    (roster ? !joint || !validIndex(confirmRecipient, roster.length) : confirmRecipient !== undefined)
+  )) return { decision: "unavailable" };
   let batch = joint && classifyIntent === true && multiRequest === true;
   let predicting = predict === true && classifyIntent === true && suffix === "" && wholeRequest !== true && (!roster || joint);
-  if ((batch || predicting) && (!runtimeControllerEnabled || !controllerBaseUrl)) return { decision: "unavailable" };
-  const requestContext = batch || predicting ? await resolveControllerRequestContext(null) : undefined;
+  const canRetrySchema = batch || predicting || confirming;
+  if (canRetrySchema && (!runtimeControllerEnabled || !controllerBaseUrl)) return { decision: "unavailable" };
+  const requestContext = canRetrySchema ? await resolveControllerRequestContext(null) : undefined;
   const stale = () => signal.aborted || (roster && (roster.length !== candidates?.length ||
     roster.some((label, i) => label !== candidates[i])));
   if (stale()) return { decision: "unavailable" };
-  const check = () => controllerJsonRequest<Record<string, unknown>>({
+  const check = (withConfirmation = confirming) => controllerJsonRequest<Record<string, unknown>>({
     requestContext,
     path: `/projects/${encodeURIComponent(projectId)}/composer/decision`,
     body: {
@@ -104,6 +115,7 @@ export async function requestComposerDecision({
       classifyIntent: classifyIntent || undefined,
       multiRequest: batch || undefined,
       predict: predicting || undefined,
+      ...(withConfirmation ? { confirmPrefix, confirmRecipient } : {}),
     },
     signal,
     fallbackError: "Unable to check draft",
@@ -113,10 +125,12 @@ export async function requestComposerDecision({
   // explicit schema rejection can retry once, on the same connection.
   if (!result.success && !stale() && result.error.startsWith("Unable to check draft (422): Failed to deserialize the JSON body")) {
     const oldBatch = batch && result.error.includes("unknown field `multiRequest`");
-    if (oldBatch || (predicting && result.error.includes("unknown field `predict`"))) {
+    const oldConfirmation = confirming && (result.error.includes("unknown field `confirmPrefix`") ||
+      (confirmRecipient !== undefined && result.error.includes("unknown field `confirmRecipient`")));
+    if (oldConfirmation || oldBatch || (predicting && result.error.includes("unknown field `predict`"))) {
       if (oldBatch) batch = false;
       predicting = false;
-      result = await check();
+      result = await check(false);
     }
   }
   if (!result.success || stale()) return { decision: "unavailable" };
@@ -125,7 +139,7 @@ export async function requestComposerDecision({
   if (hasPrediction && (!predicting || (reply.decision !== "wait" && reply.decision !== "send"))) {
     return { decision: "unavailable" };
   }
-  if (roster && reply?.decision === "clarify") return { decision: "clarify" };
+  if (roster && reply?.decision === "clarify") return confirming ? { decision: "wait" } : { decision: "clarify" };
   if (reply?.decision === "send" && typeof reply.prefix === "string" &&
       hasDraftPrefix(prefix, reply.prefix) && hasDraftPrefix(prefix + suffix, reply.prefix)) {
     // The classification belongs to this exact prefix and recipient. An older
@@ -153,6 +167,10 @@ export async function requestComposerDecision({
     if (Object.keys(reply).some(key => key !== "recipient" && !Object.hasOwn(send, key))) {
       return { decision: "unavailable" };
     }
+    // Even a full check on an older controller can confirm only the
+    // request and recipient already previewed in the editor.
+    if (confirming && (send.prefix !== confirmPrefix || send.intent !== "request" ||
+        reply.recipient !== confirmRecipient)) return { decision: "wait" };
     if (roster && validIndex(reply.recipient, roster.length)) {
       const eligible = joint ? startsWithWords(prefix, reply.prefix) : reply.prefix === prefix;
       if (eligible) return { ...send, recipient: reply.recipient };

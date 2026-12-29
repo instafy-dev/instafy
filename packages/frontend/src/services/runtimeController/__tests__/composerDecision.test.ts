@@ -35,6 +35,7 @@ const stream = {
 };
 const fixedPrediction = { ...draft, prefix: "what time is it in", suffix: "", classifyIntent: true, predict: true };
 const groupPrediction = { ...stream, predict: true };
+const confirmation = { ...stream, multiRequest: false, confirmPrefix: first.prefix, confirmRecipient: first.recipient };
 
 describe("composer draft decisions", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -205,6 +206,89 @@ describe("composer draft decisions", () => {
       return Response.json({ ...first, additional: [second, third] });
     }));
     expect(await requestComposerDecision({ ...stream, candidates })).toEqual({ decision: "unavailable" });
+  });
+
+  it("confirms only the previewed text and recipient using the actual continuation", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const single = { ...draft, prefix: second.prefix + "  " + third.prefix, suffix: "", classifyIntent: true, confirmPrefix: second.prefix };
+    const solo = { decision: "send", prefix: second.prefix, intent: "request" };
+    for (const [request, reply] of [[confirmation, first], [single, solo]] as const) {
+      fetch.mockResolvedValueOnce(Response.json(reply));
+      expect(await requestComposerDecision(request)).toEqual(reply);
+      const body = JSON.parse(fetch.mock.lastCall![1].body);
+      expect(body).toMatchObject({ prefix: request.prefix, confirmPrefix: reply.prefix, classifyIntent: true });
+      expect(body.confirmRecipient).toBe("recipient" in reply ? reply.recipient : undefined);
+      expect(body).not.toHaveProperty("multiRequest");
+      expect(body).not.toHaveProperty("predict");
+    }
+    for (const reply of [
+      { decision: "wait" }, { decision: "clarify" }, { ...first, recipient: 0 },
+      { ...first, intent: "revision" }, { ...first, prefix: stream.prefix },
+    ]) {
+      fetch.mockResolvedValueOnce(Response.json(reply));
+      expect(await requestComposerDecision(confirmation)).toEqual({ decision: "wait" });
+    }
+    for (const extra of [{ additional: [second] }, { prediction: { insert: " more" } }]) {
+      fetch.mockResolvedValueOnce(Response.json({ ...first, ...extra }));
+      expect(await requestComposerDecision(confirmation)).toEqual({ decision: "unavailable" });
+    }
+  });
+
+  it("skips confirmation without an exact earlier cut, a new word and the same routing mode", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    for (const fields of [
+      { confirmPrefix: undefined }, { confirmPrefix: "" }, { confirmPrefix: "how man" },
+      { confirmPrefix: first.prefix + " " }, { confirmPrefix: "How many" }, { prefix: first.prefix + "   " },
+      { confirmRecipient: undefined }, { confirmRecipient: 0.5 }, { confirmRecipient: 2 },
+      { candidates: undefined }, { wholeRequest: undefined }, { wholeRequest: true },
+      { classifyIntent: false }, { suffix: " context" }, { predict: true }, { multiRequest: true },
+    ]) {
+      expect(await requestComposerDecision({ ...confirmation, ...fields })).toEqual({ decision: "unavailable" });
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("retries only unsupported confirmation fields and checks the same cut on older controllers", async () => {
+    const unsupported = (key: string) => new Response(
+      "Failed to deserialize the JSON body into the target type: unknown field `" + key + "`", { status: 422 },
+    );
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(unsupported("confirmPrefix"))
+      .mockResolvedValueOnce(Response.json(first))
+      .mockResolvedValueOnce(unsupported("confirmRecipient"))
+      .mockResolvedValueOnce(Response.json({ ...first, recipient: 0 }))
+      .mockResolvedValueOnce(unsupported("predict"))
+      .mockRejectedValueOnce(new Error("network"));
+    vi.stubGlobal("fetch", fetch);
+    expect(await requestComposerDecision(confirmation)).toEqual(first);
+    const { confirmPrefix, confirmRecipient, ...rest } = JSON.parse(fetch.mock.calls[0][1].body);
+    expect(confirmPrefix).toBe(first.prefix);
+    expect(confirmRecipient).toBe(first.recipient);
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual(rest);
+    expect(await requestComposerDecision(confirmation)).toEqual({ decision: "wait" });
+    expect(await requestComposerDecision(confirmation)).toEqual({ decision: "unavailable" });
+    expect(await requestComposerDecision(confirmation)).toEqual({ decision: "unavailable" });
+    expect(fetch).toHaveBeenCalledTimes(6);
+  });
+
+  it("discards a stale confirmation before using the fallback or accepting the receipt", async () => {
+    const candidates = [...group.candidates];
+    const abort = new AbortController();
+    const fetch = vi.fn()
+      .mockImplementationOnce(async () => {
+        candidates.reverse();
+        return new Response("Failed to deserialize the JSON body: unknown field `confirmPrefix`", { status: 422 });
+      })
+      .mockImplementationOnce(async () => {
+        abort.abort();
+        return Response.json(first);
+      });
+    vi.stubGlobal("fetch", fetch);
+    expect(await requestComposerDecision({ ...confirmation, candidates })).toEqual({ decision: "unavailable" });
+    expect(await requestComposerDecision({ ...confirmation, signal: abort.signal })).toEqual({ decision: "unavailable" });
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it("only falls back on an old controller's explicit rejection of multiRequest before inference", async () => {
