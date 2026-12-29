@@ -179,7 +179,7 @@ type PersonalBrowserHostOptions = {
   // The main process puts expiry back through the same mutation lane as open
   // and navigation. That makes the lease check and close atomic with reclaim.
   onReleaseExpiry: (lease: PersonalBrowserReleaseLease) => void;
-  onEmergencyPause?: (projectId: string) => void;
+  onEmergencyPause?: (projectId: string, handoffId?: string) => void;
   onStatus?: (status: PersonalBrowserStatus) => void;
   /** Where teammate activity in a profile is kept; in memory when absent. */
   teammateActivity?: PersonalBrowserTeammateActivityStore;
@@ -2817,7 +2817,9 @@ export class PersonalBrowserHost {
           expiresAtMs: this.humanInputRequest.expiresAtMs,
         };
       }
-      if (this.currentProjectId) this.onEmergencyPause(this.currentProjectId);
+      // Capture the id synchronously. A redirect can clear the field hints
+      // while Desktop is still waiting to stop the browser worker.
+      if (this.currentProjectId) this.onEmergencyPause(this.currentProjectId, this.humanInputRequest.handoffId);
       this.emitStatus();
       return { humanInputRequired: true, message: "Control has been revoked. The user will fill the highlighted fields directly and explicitly start a fresh browser turn. Do not request or repeat their values." };
     }

@@ -1964,7 +1964,7 @@ function noteDesktopRuntimeSpaceDeleted(record: DesktopRuntimeRecord): void {
   }
 }
 
-async function suspendPersonalBrowserRuntime(projectId: string) {
+async function suspendPersonalBrowserRuntime(projectId: string, handoffId?: string) {
   const runtime = desktopRuntime;
   if (!runtime?.personalBrowser || runtime.projectId !== projectId) {
     return;
@@ -1972,7 +1972,7 @@ async function suspendPersonalBrowserRuntime(projectId: string) {
   pausedPersonalBrowserRuntime = {
     projectId,
     displacedWorkspace: runtime.displacedWorkspace,
-    handoffId: personalBrowserHost?.getStatus().humanInputRequest?.handoffId,
+    handoffId,
     controllerCredentialProvenance: runtime.controllerCredentialProvenance,
     restartOptions: runtime.restartOptions,
   };
@@ -2495,8 +2495,8 @@ app.whenReady().then(() => {
     createMacComputerUse: process.platform === "darwin" ? (changed) => new MacComputerUse(changed, undefined, undefined, undefined, getAllowedOrigin) : undefined,
     enabled: isPersonalBrowserFeatureEnabled(process.env.INSTAFY_DESKTOP_PERSONAL_BROWSER),
     onReleaseExpiry: expirePersonalBrowserRelease,
-    onEmergencyPause: (projectId) => {
-      void serializeDesktopRuntimeMutation(() => suspendPersonalBrowserRuntime(projectId)).catch(
+    onEmergencyPause: (projectId, handoffId) => {
+      void serializeDesktopRuntimeMutation(() => suspendPersonalBrowserRuntime(projectId, handoffId)).catch(
         (error) => {
           desktopLog("warn", "[instafy-desktop] personal-browser-emergency-pause-failed", {
             projectId,

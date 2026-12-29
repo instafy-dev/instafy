@@ -75,8 +75,8 @@ async function fixture(highlight = async () => true, options = {}) {
   const hostClearTimeout = options.fakeTimers ? (timer) => { timer.canceled = true; } : clearTimeout;
   vm.runInNewContext(hostCode, { module, exports: module.exports, URL, setTimeout: hostSetTimeout, clearTimeout: hostClearTimeout,
     require: (specifier) => dependencies[specifier] ?? require(specifier) });
-  const host = new module.exports.PersonalBrowserHost({ enabled: true, onReleaseExpiry() {}, onEmergencyPause(projectId) {
-    pauses.push({ projectId, paused: !host.getStatus().agentControlEnabled, credentials: host.getControlCredentials(projectId) });
+  const host = new module.exports.PersonalBrowserHost({ enabled: true, onReleaseExpiry() {}, onEmergencyPause(projectId, handoffId) {
+    pauses.push({ projectId, handoffId, paused: !host.getStatus().agentControlEnabled, credentials: host.getControlCredentials(projectId) });
   } });
   host.ownerWindow = { isDestroyed: () => false, isVisible: () => true, webContents: { focus() {} }, getContentBounds: () => ({ width: 800, height: 600 }) };
   host.view = { setVisible() {}, webContents: { isDestroyed: () => false, getURL: () => "https://example.test/", getTitle: () => "Disposable fixture", isLoading: () => false, stop() {},
@@ -96,8 +96,8 @@ test("Personal host handoff revokes credentials before requesting runtime stop a
   assert.equal(result.humanInputRequired, true);
   assert.equal(highlights.length, 1);
   assert.equal(highlights[0][0].expectation.identity, "fixture-document:1");
-  assert.deepEqual(pauses, [{ projectId: "project-fixture", paused: true, credentials: null }]);
   const status = host.getStatus();
+  assert.deepEqual(pauses, [{ projectId: "project-fixture", handoffId: status.humanInputRequest.handoffId, paused: true, credentials: null }]);
   assert.equal(status.agentControlEnabled, false);
   assert.equal(status.humanControlReady, true);
   assert.equal(status.humanInputRequest.origin, "https://example.test");
