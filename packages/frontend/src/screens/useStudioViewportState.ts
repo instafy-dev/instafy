@@ -111,6 +111,8 @@ export function useStudioViewportState({
           if (prediction && "keyboardHeight" in prediction) {
             const target = closedHeight - offsetTop - prediction.keyboardHeight;
             if (target > 0) height = Math.min(height, target);
+            // did-hide can arrive after the width changes, too late to remember this size.
+            if (target === innerHeight) keyboardViewports.set(innerWidth, target);
           } else if (prediction) {
             // Give the composer its room back before the descending keyboard
             // uncovers it. The first web view resize ends the prediction.

@@ -437,7 +437,7 @@ describe("Studio viewport and software-keyboard state", () => {
     expect(state).toMatchObject({ viewportHeightPx: 200, keyboardOpen: true });
   });
 
-  it.each([646, 800])("keeps the focused composer in view on a turn back to a %i px portrait frame", async height => {
+  it.each([[646, false], [800, false], [646, true]] as const)("keeps the composer in view on return (%i px, width first %s)", async (height, widthFirst) => {
     await openIosKeyboard();
     const turn = async (width: number, height: number) => {
       // Capacitor forwards did-hide before the queued will-hide on rotation.
@@ -449,8 +449,17 @@ describe("Studio viewport and software-keyboard state", () => {
       expect(state.rotating).toBe(width === 800 ? true : undefined);
       expect(state.keyboardOpen).toBe(true);
     };
-    await turn(800, 13);
-    expect(state.viewportHeightPx).toBe(200);
+    if (widthFirst) {
+      // WebKit can already be in landscape when iOS sends did-hide.
+      vi.stubGlobal("innerWidth", 800);
+      viewport.width = 800;
+      await resize(13, 13);
+      window.dispatchEvent(new Event("keyboardDidHide"));
+      await keyboardWillHide();
+    } else {
+      await turn(800, 13);
+      expect(state.viewportHeightPx).toBe(200);
+    }
     vi.stubGlobal("screen", { orientation: { type: "landscape-primary", angle: 90 } });
     await resize(400, 400);
     await keyboardWillShow(200);
