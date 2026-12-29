@@ -45,11 +45,11 @@
   }
 }
 
-/* A scrollbar drag can jump beyond the compositor's rasterized tiles.
-   One full-sized row with a fixed background keeps scrolling and paint on
-   the same thread. Putting it on every row repaints the visible messages
-   during ordinary scrolling. The first shell stays sized even when deferred. */
+/* A fast drag can reach a deferred row before Chromium paints its body.
+   Keep a fixed background on those shells and the first row, so ordinary
+   scrolling needn't repaint every visible message. */
 @media (any-pointer: fine) {
+  .chat-message-row[data-chat-row-deferred],
   .chat-message-row:not(.chat-message-row ~ .chat-message-row) {
     background-image: linear-gradient(transparent, transparent);
     background-attachment: fixed;
