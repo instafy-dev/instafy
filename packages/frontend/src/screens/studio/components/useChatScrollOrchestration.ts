@@ -357,7 +357,7 @@ export function useChatScrollController({
   }, []);
 
   const [aboveLatest, setAboveLatest] = useState(false);
-  const saveCurrentConversationScrollSnapshot = useCallback((leaving = false) => {
+  const saveCurrentConversationScrollSnapshot = useCallback((leaving = false, pendingJobId?: string | null) => {
     const snapshotKey = activeSnapshotKeyRef.current;
     const node = scrollContainerRef.current;
     if (!snapshotKey || !node || node.clientHeight <= 0 || restoringInitialHistoryRef.current || pendingMessageTargetRef.current || autoScrollSuspendedRef.current || autoScrollPendingRef.current) {
@@ -382,19 +382,22 @@ export function useChatScrollController({
     if (!followsBottom) restoreFailedRef.current = false;
     setAboveLatest(!followsBottom && !activeMessageTargetRef.current);
     // Only measure the draft on departure, never on every token or scroll.
-    const draft = leaving && followsBottom
+    const departingAtBottom = leaving && followsBottom;
+    const draft = departingAtBottom
       ? node.querySelector<HTMLElement>(`[data-chat-scroll-message-id^="${REPLY_DRAFT_ID_PREFIX}"], [data-chat-draft-job-id]`) : null;
-    const jobId = draft?.dataset.chatDraftJobId ?? draft?.dataset.chatScrollMessageId?.slice(REPLY_DRAFT_ID_PREFIX.length);
+    // Before the first word, remember the job with zero characters read.
+    const jobId = draft?.dataset.chatDraftJobId ??
+      draft?.dataset.chatScrollMessageId?.slice(REPLY_DRAFT_ID_PREFIX.length) ?? pendingJobId;
     conversationScrollSnapshots.delete(snapshotKey);
     conversationScrollSnapshots.set(snapshotKey, {
       scrollTop: node.scrollTop,
       clientWidth: node.clientWidth,
       wasAtBottom: followsBottom,
       restoreFailed: restoreFailedRef.current,
-      followedDraft: draft && jobId ? {
+      followedDraft: departingAtBottom && jobId ? {
         jobId,
-        height: draft.getBoundingClientRect().height,
-        characters: draft.querySelector("[data-chat-reply-body]")?.textContent?.length ?? 0,
+        height: draft?.getBoundingClientRect().height ?? 0,
+        characters: draft?.querySelector("[data-chat-reply-body]")?.textContent?.length ?? 0,
       } : undefined,
       anchor: followsBottom ? null : readVisibleMessageAnchor(node, historyPaginationRef.current.pending, prior?.anchor),
       revealedMessageId: activeMessageTargetRef.current,

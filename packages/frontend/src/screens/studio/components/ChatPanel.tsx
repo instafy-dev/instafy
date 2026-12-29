@@ -4224,6 +4224,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       ),
     [activeConversationRuns, displayedMessages, isAssistantTyping, messages],
   );
+  const pendingReplyJobId = isAssistantTyping && !transcriptTailEndsActiveTurn && !messageTargetActive &&
+    !filterId && activeConversationRuns.length === 1 && activeConversationRun
+    ? extractAgentJobId(activeConversationRun) : null;
   const transcriptTailKey = useMemo(
     () => resolveTranscriptTailKey(displayedMessages[displayedMessages.length - 1]),
     [displayedMessages],
@@ -7626,7 +7629,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         />
       ) : null}
       <ArtifactMessageFilter {...messageFilter} />
-      <ChatScrollSnapshotBoundary identity={chatScrollMutationIdentity} messages={messages} capture={recordScrollPosition}>
+      <ChatScrollSnapshotBoundary identity={chatScrollMutationIdentity} messages={messages}
+        capture={leaving => recordScrollPosition(leaving, pendingReplyJobId)}>
       <OpeningStatusRef.Provider value={openingStatus}>
       <ChatTranscriptViewport
         ariaLabel={conversationLabel}
