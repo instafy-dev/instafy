@@ -73,6 +73,35 @@ describe("ChatTypingRows", () => {
     renderAssistantAvatar: () => <span data-testid="assistant-avatar" />,
   };
 
+  it("reuses the thinking shimmer for progress and clears the note on approval and answer", async () => {
+    const note = "I’ll compare the two joins with a tiny example.";
+    const shimmer = () => container.querySelector(".chat-working-line.instafy-status-sweep");
+    const status = () => container.querySelector('[data-testid="assistant-typing-indicator"]');
+    await act(async () => root.render(<ChatTypingRows {...soloStatusProps} />));
+    const first = shimmer();
+    expect(first?.getAttribute("data-sweep-text")).toBe("Thinking…");
+    await act(async () => root.render(<ChatTypingRows {...soloStatusProps} progressNote={note} />));
+    expect(shimmer()).toBe(first);
+    expect(first?.getAttribute("data-sweep-text")).toBe(note);
+    expect(status()?.querySelector('[data-testid="assistant-progress-note"]')?.textContent).toBe(note);
+    expect(status()?.querySelector(".sr-only")?.textContent).toBe(note);
+    expect(status()?.textContent).not.toContain("Thinking");
+    expect(container.querySelector('[data-testid="assistant-typing-note"]')).toBeNull();
+    await act(async () => root.render(<ChatTypingRows {...soloStatusProps} progressNote={note}
+      typingIndicatorState={{ phase: "finalizing", label: null }} />));
+    expect(shimmer()).toBe(first);
+    expect(shimmer()?.textContent).toBe(note);
+    await act(async () => root.render(<ChatTypingRows {...soloStatusProps} progressNote={note}
+      typingIndicatorState={{ phase: "waiting", label: "Waiting for you" }}
+      typingStatusLabel="Waiting for you" typingStatusAriaLabel="Waiting for you" />));
+    expect(shimmer()).toBeNull();
+    expect(status()?.textContent).not.toContain(note);
+    expect(status()?.querySelector(".instafy-status-sweep")).toBeNull();
+    await act(async () => root.render(<ChatTypingRows {...soloStatusProps} progressNote={note} suppressAssistantStatus />));
+    expect(shimmer()).toBeNull();
+    expect(container.textContent).not.toContain(note);
+  });
+
   it("uses the freed draft space only until the sent message arrives", async () => {
     const render = (padding: string, sendingMessage: boolean, id = "previous") => act(async () => {
       root.render(<ChatTypingRows {...soloStatusProps} isAssistantTyping={false} sendingMessage={sendingMessage}

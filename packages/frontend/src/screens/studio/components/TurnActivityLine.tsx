@@ -49,6 +49,7 @@ export type TurnActivityLineProps = {
    * (useSteadyActivityLabel), so it knows when the last one has had it.
    */
   text: string;
+  progressNote?: string;
   /** The turn is running: the line sweeps and announces its changes. */
   live: boolean;
   /** A long turn can return to the same label many times. Count completed steps only. */
@@ -73,7 +74,8 @@ export type TurnActivityLineProps = {
  * it opens where nothing hovers, as on a phone.
  */
 export function TurnActivityLine({
-  text,
+  text: labelText,
+  progressNote,
   live,
   completedSteps = 0,
   animate,
@@ -82,7 +84,10 @@ export function TurnActivityLine({
   detailsId,
   onToggleDetails,
 }: TurnActivityLineProps) {
+  const text = progressNote ?? labelText;
   const sweep = live && animate ? "instafy-status-sweep" : "";
+  const height = progressNote ? "min-h-5" : "h-5";
+  const words = progressNote ? "chat-working-line [overflow-wrap:anywhere]" : "truncate";
   // On hover the words darken with their arrow and underline. The sweep sets
   // the words' own colour outside Tailwind's layers, so the line's hover
   // colour reaches them only as an important rule.
@@ -92,7 +97,11 @@ export function TurnActivityLine({
   const progress = live && completedSteps >= 3 ? `${completedSteps} steps done` : "";
   const label = (
     <>
-      <span className={`${sweep} min-w-0 truncate ${hoverLook}`} data-sweep-text={text}>
+      <span
+        className={`${sweep} min-w-0 ${words} ${hoverLook}`}
+        data-testid={progressNote ? "assistant-progress-note" : undefined}
+        data-sweep-text={text}
+      >
         {text}
       </span>
       {progress ? (
@@ -119,7 +128,7 @@ export function TurnActivityLine({
           title={text}
           onClick={onToggleDetails}
           // The preflight leaves buttons on the default cursor.
-          className={`group/turn-activity flex h-5 max-w-full min-w-0 cursor-pointer items-center gap-0.5 rounded-md text-left leading-5 hover:text-slate-800 dark:hover:text-slate-100 pointer-coarse:min-h-11 ${LINE_FOCUS_CLASS}`}
+          className={`group/turn-activity flex ${height} max-w-full min-w-0 cursor-pointer items-center gap-0.5 rounded-md text-left leading-5 hover:text-slate-800 dark:hover:text-slate-100 pointer-coarse:min-h-11 ${LINE_FOCUS_CLASS}`}
         >
           {label}
           {/* At 12px the icon's own stroke draws fainter than the words beside it. */}
@@ -132,7 +141,7 @@ export function TurnActivityLine({
           tone="muted"
           data-testid="turn-activity-line"
           title={text}
-          className="flex h-5 max-w-full min-w-0 items-center leading-5"
+          className={`flex ${height} max-w-full min-w-0 items-center leading-5`}
         >
           {label}
         </Text>

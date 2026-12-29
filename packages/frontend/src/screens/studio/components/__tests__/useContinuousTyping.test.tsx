@@ -226,13 +226,27 @@ describe("continuous typing", () => {
 
   const question = "why are my postgres joins slow";
   const continuation = question + " what colour would ";
-  async function beginConfirmation() {
+  async function beginConfirmation(octoRunId?: string) {
+    await render({ targets: team, predict: true });
+    await enable();
+    if (octoRunId) {
+      const prefix = "which colour would suit a signup screen?";
+      decide.mockResolvedValueOnce({ decision: "send", intent: "request", prefix, recipient: 1 });
+      submit.mockResolvedValueOnce({ runId: "design" });
+      await type(prefix);
+      await advance(400);
+      await advance(1300);
+      expect(submit).toHaveBeenCalledExactlyOnceWith(prefix, "octo", expect.any(AbortSignal));
+      await render({ value: "", targets: [team[0], { ...team[1], runId: octoRunId }] });
+      await advance(600);
+      decide.mockClear();
+      submit.mockClear();
+      consumePrefix.mockClear();
+    }
     const firstCheck = deferred<unknown>();
     const verdict = deferred<unknown>();
     decide.mockReturnValueOnce(firstCheck.promise).mockReturnValueOnce(verdict.promise)
       .mockResolvedValue({ decision: "wait" });
-    await render({ targets: team, predict: true });
-    await enable();
     await type(question + " ");
     await advance(1200);
     await type(continuation);
@@ -270,6 +284,43 @@ describe("continuous typing", () => {
     expect(submit).not.toHaveBeenCalled();
     expect(decide).toHaveBeenCalledTimes(2);
   });
+
+  it("keeps Sage’s confirmation and review time when Octo’s acknowledged turn finishes", async () => {
+    const verdict = await beginConfirmation("design");
+    const { signal } = decide.mock.calls[1][0];
+    await advance(120);
+    await render({ targets: team });
+    expect(signal.aborted).toBe(false);
+    expect(hook.control).toMatchObject({ phase: "pending", prefix: question, recipient: "sage" });
+    await act(async () => verdict.resolve({ decision: "send", intent: "request", prefix: question, recipient: 0 }));
+    await advance(275);
+    expect(steer).not.toHaveBeenCalled();
+    expect(consumePrefix).not.toHaveBeenCalled();
+    await advance(10);
+    expect(steer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      mode: "queue", targetAgentHandle: "sage", content: question, expectedRunId: "active",
+    }));
+    expect(consumePrefix).toHaveBeenCalledExactlyOnceWith(question + " ");
+    expect(submit).not.toHaveBeenCalled();
+    expect(decide).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["replacement", "backlog", "queued", "disabled", "unconfirmed"])(
+    "discards Sage’s confirmation when Octo’s transition is unsafe (%s)", async reason => {
+      const verdict = await beginConfirmation(reason === "unconfirmed" ? "other" : "design");
+      const { signal } = decide.mock.calls[1][0];
+      await render({ targets: [team[0], {
+        ...team[1], runId: reason === "replacement" ? "new" : null,
+        backlog: reason === "backlog", queued: reason === "queued",
+        disabledReason: reason === "disabled" ? "Waiting for a single matching turn." : null,
+      }] });
+      expect(signal.aborted).toBe(true);
+      await act(async () => verdict.resolve({ decision: "send", intent: "request", prefix: question, recipient: 0 }));
+      await advance(2000);
+      expect(steer).not.toHaveBeenCalled();
+      expect(submit).not.toHaveBeenCalled();
+      expect(consumePrefix).not.toHaveBeenCalled();
+    });
 
   it.each(["wait", "other agent", "revision", "edit", "pause", "turn", "cancel", "scope"])(
     "never delivers a provisional preview after %s", async reason => {
@@ -785,6 +836,114 @@ describe("continuous typing", () => {
     expect(submit).toHaveBeenCalledExactlyOnceWith(c + insert, "octo", expect.anything());
     expect(decide).toHaveBeenCalledTimes(1);
   });
+
+  const heading = "suggest a short heading for the signup screen of a surf school without using the word surf";
+
+  async function checkRemainder(text: string, result = "wait") {
+    await render({ targets: team });
+    await enable();
+    decide.mockResolvedValueOnce({ decision: "send", intent: "request", prefix: question, recipient: 0 })
+      .mockResolvedValueOnce({ decision: result }).mockResolvedValue({ decision: "wait" });
+    await type(question + " " + text);
+    await advance(400);
+    await advance(450);
+    expect(steer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: question, mode: "queue" }));
+    expect(consumePrefix).toHaveBeenCalledOnce();
+    consumePrefix.mockClear();
+    await render({ value: text });
+    await advance(1);
+    await advance(250);
+    expect(decide).toHaveBeenCalledTimes(2);
+    expect(decide.mock.calls[1][0]).toMatchObject({ prefix: text, wholeRequest: false });
+    expect(Boolean(decide.mock.calls[1][0].multiRequest)).toBe(!options.predict);
+  }
+
+  it("checks a deferred group remainder as one request after the quiet window and previews it before delivery", async () => {
+    await checkRemainder(heading);
+    decide.mockResolvedValueOnce({ decision: "send", prefix: heading, recipient: 1, intent: "request" });
+    await advance(448);
+    expect(decide).toHaveBeenCalledTimes(2);
+    await advance(1);
+    expect(decide).toHaveBeenCalledTimes(3);
+    const check = decide.mock.calls[2][0];
+    expect(check).toMatchObject({
+      prefix: heading, suffix: "", candidates: decide.mock.calls[1][0].candidates, wholeRequest: true, classifyIntent: true,
+    });
+    expect(check.multiRequest).toBeFalsy();
+    expect(check.predict).toBeFalsy();
+    expect(hook.control).toMatchObject({ phase: "pending", prefix: heading, recipient: "octo" });
+    await advance(399);
+    expect(submit).not.toHaveBeenCalled();
+    await advance(1);
+    expect(submit).toHaveBeenCalledExactlyOnceWith(heading, "octo", expect.any(AbortSignal));
+    expect(consumePrefix).toHaveBeenCalledExactlyOnceWith(heading);
+  });
+
+  it.each([true, false])("reviews a deferred ending once even if autocomplete changes (initially %s)", async predict => {
+    await render({ predict });
+    await checkRemainder(heading);
+    const review = deferred<unknown>();
+    decide.mockReturnValueOnce(review.promise);
+    await advance(500);
+    expect(decide).toHaveBeenCalledTimes(3);
+    const check = decide.mock.calls[2][0];
+    expect(check.wholeRequest).toBe(true);
+    expect(check.predict).toBeFalsy();
+    await render({ predict: !predict });
+    expect(check.signal.aborted).toBe(false);
+    expect(decide).toHaveBeenCalledTimes(3);
+    await act(async () => review.resolve({ decision: "send", intent: "request", prefix: heading, recipient: 1 }));
+    await advance(400);
+    expect(submit).toHaveBeenCalledExactlyOnceWith(heading, "octo", expect.any(AbortSignal));
+  });
+
+  it("does not apply the final check to a heading extended during preview", async () => {
+    await checkRemainder(heading);
+    decide.mockResolvedValueOnce({ decision: "send", prefix: heading, recipient: 1, intent: "request" });
+    await advance(500);
+    expect(hook.control.phase).toBe("pending");
+    await type(heading + " and keep it under ten characters");
+    await advance(2000);
+    await advance(2000);
+    expect(decide.mock.calls.filter(([r]) => r.wholeRequest)).toHaveLength(1);
+    expect(submit).not.toHaveBeenCalled();
+    expect(consumePrefix).not.toHaveBeenCalled();
+  });
+
+  it.each(["wait", "prefix only", "new words", "pause", "new chat"])(
+    "keeps the unsent draft when the final review cannot authorize it (%s)", async mode => {
+      await checkRemainder(heading);
+      const review = deferred<unknown>();
+      decide.mockReturnValueOnce(review.promise);
+      await advance(500);
+      expect(decide.mock.calls[2][0].wholeRequest).toBe(true);
+      if (mode === "new words") await type(heading + " and make it suitable for kids");
+      if (mode === "pause") await act(async () => hook.hold());
+      if (mode === "new chat") await render({ scope: "new chat" });
+      await act(async () => review.resolve(mode === "wait" ? { decision: "wait" } : {
+        decision: "send", intent: "request", recipient: 1,
+        prefix: mode === "prefix only" ? "suggest a short heading for the signup screen" : heading,
+      }));
+      await advance(3000);
+      await advance(3000);
+      expect(decide.mock.calls.filter(([r]) => r.wholeRequest)).toHaveLength(1);
+      expect(submit).not.toHaveBeenCalled();
+      expect(steer).toHaveBeenCalledTimes(1);
+      expect(consumePrefix).not.toHaveBeenCalled();
+    });
+
+  it.each(["clarify", "incomplete", "pause", "edit"])(
+    "does not ask for a final decision after %s", async mode => {
+      await checkRemainder(mode === "incomplete" ? "suggest a short label for" : heading,
+        mode === "clarify" ? mode : "wait");
+      if (mode === "pause") await act(async () => hook.hold());
+      if (mode === "edit") await type(heading + " but only if");
+      await advance(4000);
+      await advance(4000);
+      expect(decide.mock.calls.filter(([r]) => r.wholeRequest)).toHaveLength(0);
+      expect(submit).not.toHaveBeenCalled();
+      expect(consumePrefix).not.toHaveBeenCalled();
+    });
 
   it("uses the first joint decision to split a topic change and checks the remainder after receipt", async () => {
     const first = "but I want a nice oen, can you help me pick one?";
@@ -2325,6 +2484,11 @@ describe("continuous typing", () => {
     expect(consumePrefix).toHaveBeenCalledExactlyOnceWith(first);
     expect(hook.control.phase).toBe("held");
     expect(hook.control.message).toMatch(/Earlier messages were sent/);
+    expect(hook.control.resumeBlocked).toBe(true);
+    await type("start again");
+    expect(hook.control.phase).toBe("held");
+    expect(hook.control.resumeBlocked).toBe(false);
+    expect(hook.control.message).toBeFalsy();
     expect(hook.control.onCorrectLast).toBeUndefined();
     await advance(5000);
     expect(decide).toHaveBeenCalledTimes(1);
@@ -2579,12 +2743,61 @@ describe("continuous typing", () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
+  it.each(["checking", "pending", "paused"])(
+    "hands Enter to the single-recipient router once while Auto is %s", async phase => {
+      const idleTeam = [{ ...team[0], runId: null }, team[1]];
+      const approval = deferred<unknown>();
+      decide.mockReturnValueOnce(approval.promise);
+      await render({ targets: idleTeam });
+      await enable();
+      await type("Hello?");
+      await advance(200);
+      const send = { decision: "send", recipient: 1, prefix: "Hello?", intent: "request" };
+      if (phase === "pending") await act(async () => approval.resolve(send));
+      if (phase === "paused") await act(async () => hook.hold());
+      await act(async () => {
+        expect(hook.beforeManualSubmit(true, phase === "paused" ? ["sage"] : ["octo", "sage"])).toBe("routeOne");
+      });
+      expect(hook.control.message).toBeFalsy();
+      await act(async () => approval.resolve(send));
+      await advance(2000);
+      expect(submit).not.toHaveBeenCalled();
+      expect(steer).not.toHaveBeenCalled();
+      expect(consumePrefix).not.toHaveBeenCalled();
+      await render({ value: "" });
+      expect(hook.control).toMatchObject({ enabled: true, phase: "idle" });
+      decide.mockResolvedValueOnce({ ...send, prefix: "how are you?" });
+      await type("how are you?");
+      await advance(300);
+      await advance(1500);
+      expect(submit).toHaveBeenCalledExactlyOnceWith("how are you?", "octo", expect.anything());
+    });
+
+  it.each(["@unknown hello", "@octo hello then @sage help", "review the token"])(
+    "cannot delegate an ambiguous or private draft to the manual router (%s)", async value => {
+      await render({ targets: team });
+      await enable();
+      await type(value);
+      await act(async () => { expect(hook.beforeManualSubmit(true, ["sage", "octo"])).toBe(false); });
+      expect(hook.control.phase).toBe("held");
+      expect(consumePrefix).not.toHaveBeenCalled();
+    });
+
+  it("does not hand a stale recipient to the manual router", async () => {
+    await render({ targets: team });
+    await enable();
+    await type("Hello?");
+    await act(async () => { expect(hook.beforeManualSubmit(true, ["removed"])).toBe(false); });
+    expect(hook.control.phase).toBe("held");
+    expect(submit).not.toHaveBeenCalled();
+  });
+
   it("blocks manual broadcast and switching the mode off during delivery", async () => {
     await render({ targets: [{ handle: "octo", runId: null }, { handle: "sage", runId: null }] });
     await enable();
     await type("make it blue");
     await act(async () => { expect(hook.beforeManualSubmit()).toBe(false); });
-    expect(hook.control.message).toMatch(/one request/);
+    expect(hook.control.message).toMatch(/one @agent/);
     const delivery = deferred<boolean>();
     submit.mockReturnValueOnce(delivery.promise);
     await type("@octo " + first);

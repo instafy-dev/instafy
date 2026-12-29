@@ -1110,7 +1110,18 @@ Choose **+ → Continuous typing** in a writable, top-level chat with agents onl
 This opts the current composer into **Auto-send**. A draft already in the box
 starts paused. Click **▶ Auto** to resume. Click **Ⅱ Auto** or press `Esc` to pause.
 When a recipient is selected, their handle replaces **Auto** on the same
-pause control. Turn off Continuous typing in **+** for normal manual sending.
+pause control.
+
+A gray play icon means Auto is paused. An amber triangle means the draft
+needs attention. Hover to read the reason, or press **Auto** to see it and
+the available actions. Opening the explanation never sends a message or
+retries a check. Press `Esc` to close it. If delivery is uncertain, check
+the chat and queue before choosing **Resume Auto**.
+
+Press **Enter** or **Send** to send the whole draft before Auto starts
+delivering it. This also works while Auto is paused. Ordinary text goes
+to one enabled agent without needing an `@mention`. Auto stays on for the
+next draft. Turn off Continuous typing in **+** to send everything manually.
 
 While Auto-send is on, your personal AI checks fragments of the plain-text
 draft through the Instafy proxy. These checks use subscription quota or
@@ -1141,9 +1152,10 @@ their handles, public names, bios and recognized specialties. For context,
 it can also receive short excerpts of requests already sent with Auto to
 the last recipient and up to two other agents still working. Those hints
 expire after five minutes and clear when you pause Auto or leave the chat.
-Private agent instructions stay local. Unrelated general requests go to
-the main assistant when enabled. If the recipients conflict or the choice
-is unclear, the draft stays in the composer. Name an agent to resolve it.
+Private agent instructions stay local. For general messages without a
+current recipient, Auto and Send prefer the enabled agent you’ve addressed
+most often in this chat, then the main assistant. If recipients conflict,
+Auto keeps the draft for review. Name one agent to resolve the conflict.
 
 The same AI check decides whether you are changing an answer in progress
 or asking for a separate answer. For example, after asking for a long list,

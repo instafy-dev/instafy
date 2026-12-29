@@ -393,8 +393,8 @@ describe("ChatComposerSurface", () => {
     expect(status()?.querySelector('[role="status"]')?.textContent).toContain("@sage");
     await act(async () => hold().click());
     expect(onToggleHold).toHaveBeenCalledTimes(1);
-    await renderMode({ phase: "held", disabledReason: "Waiting for a connection." });
-    expect(container.textContent).toContain("Waiting for a connection.");
+    await renderMode({ phase: "held" });
+    expect(status()?.getAttribute("data-state")).toBe("paused");
     expect(preview()).toBeNull();
     expect(hold().textContent).toBe("Auto");
     expect(hold().getAttribute("aria-label")).toBe("Resume auto-send");
@@ -408,7 +408,15 @@ describe("ChatComposerSurface", () => {
     expect(preview()).toBeNull();
     expect(hold().getAttribute("aria-disabled")).toBe("false");
     await renderMode({ phase: "held", message: "Review this request before sending." });
-    expect(container.textContent).toContain("Review this request before sending.");
+    expect(status()?.getAttribute("data-state")).toBe("attention");
+    expect(hold().getAttribute("aria-label")).toBe("Auto-send needs attention");
+    expect(hold().getAttribute("aria-haspopup")).toBe("dialog");
+    expect(hold().getAttribute("aria-expanded")).toBe("false");
+    expect(status()?.querySelector('[role="status"]')?.textContent).toContain("Review this request before sending.");
+    expect(container.querySelector(".chat-continuous-notice")).toBeNull();
+    await renderMode({ phase: "idle" });
+    expect(status()?.getAttribute("data-state")).toBe("active");
+    expect(hold().hasAttribute("aria-describedby")).toBe(false);
     expect(preview()).toBeNull();
     await renderMode({ enabled: false });
     expect(status()).toBeNull();
@@ -434,7 +442,7 @@ describe("ChatComposerSurface", () => {
     expect(input.dataset.pendingPrefix).toBe(prefix);
     expect(preview()?.textContent).toBe(prefix);
     // jsdom also exercises the fallback for browsers without the Highlight API.
-    expect(container.textContent).toContain("Sending soon · " + prefix);
+    expect(document.body.textContent).toContain("Sending soon · " + prefix);
     expect(container.textContent).not.toContain("then center");
     await renderMode("sending");
     expect(input.dataset.pendingPrefix).toBe(prefix);

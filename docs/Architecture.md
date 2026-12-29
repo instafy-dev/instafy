@@ -562,6 +562,17 @@ This does **not** require a dedicated public file server. Private storage stays 
 
 ## Continuous typing
 
+Pressing Enter or Send before Auto begins delivery commits the whole draft.
+In an agent-only group, an unaddressed manual send must resolve to one
+enabled recipient. Studio preserves a current recipient. Otherwise its
+whole-request check can choose a specialist or use a general default.
+Both manual and automatic sends use the same general default. Studio prefers
+the user’s most frequent single recipient in the loaded chat, breaking ties
+by recency, then falls back to the enabled main assistant. It sends no
+history for this preference. The preference stays fixed for the draft, so a
+receipt cannot reroute the remaining text. A late Auto decision cannot
+deliver a manually submitted draft again.
+
 Studio respects explicit recipient boundaries before asking
 `POST /projects/:project_id/composer/decision` to check a plain-text draft.
 An explicit address, a clear follow-up or a unique local specialty match
@@ -582,7 +593,7 @@ accept older clients that omit this flag and preserve their response shape.
 
 For group requests, Studio can include `candidates` (2–12 short labels, up
 to 160 characters each) and `defaultCandidate` (the zero-based index of the
-enabled main assistant). Studio derives specialty labels locally. If the
+enabled general recipient). Studio derives specialty labels locally. If the
 first specialist is already known, a joint check can still identify later
 tasks. Its first recipient must agree, and any prior context is limited
 to that agent.
@@ -657,6 +668,20 @@ counts time already spent showing the preview toward its 400 ms minimum.
 If the proposed split is rejected and typing has stopped, one ordinary
 check can select a different boundary or the entire draft. It cannot
 deliver the rejected cut.
+
+A split confirmation stays bound to its recipient and that agent’s exact
+turn. If another agent finishes an acknowledged turn during confirmation,
+the preview can continue when that agent becomes idle with nothing queued.
+Changing the roster, replacing a turn or changing the selected agent’s
+turn still invalidates the confirmation.
+
+After a group delivery, a joint check may return `wait` for the
+remaining draft. Once the draft has been unchanged for 1,550 ms, Studio
+can spend one more check from its background budget to judge the entire
+remainder as a single request. This check uses `wholeRequest: true` without
+batching or prediction. Only a fresh decision for the exact words and a
+valid recipient can start the usual preview. Editing the text invalidates
+the result. A second `wait` leaves the text editable.
 
 When the draft grows during inference, Studio can use an earlier
 cut only if the checked words supply enough context. A new topic after that

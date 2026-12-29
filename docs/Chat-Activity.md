@@ -2,6 +2,20 @@
 
 ## Before sending to more than one agent
 
+In a chat with no other people, pressing **Send** or Enter on an ordinary text
+message addresses one enabled agent. A follow-up stays with the agent you
+addressed. If there is no such recipient and several agents are enabled,
+Studio can ask the connected AI to choose one after you press Send. This
+uses a short request on that connection, even with continuous typing off.
+The message goes through whole, even when Auto is on.
+
+For general messages without a current recipient, Studio prefers the enabled
+agent you’ve addressed most often in this chat. It counts your direct messages
+in the loaded history and breaks ties by recency. With no history it uses the
+enabled default agent. The same preference applies if routing is unavailable.
+If there’s no safe choice, Studio keeps your draft. To address multiple
+agents explicitly, turn Auto off and name them in the message.
+
 Select an agent’s **@tag** in your draft to see its provider and account or include
 a previous reply. With a keyboard, focus the tag and press Enter or Space. Escape
 closes the menu. A single recipient at the start of the message can be changed here.
@@ -157,7 +171,7 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
 
 | Turn | Line |
 |---|---|
-| While Studio checks and sends a message | `Sending…` appears in the sending chat. After you press Enter or click Send on an ordinary text message, you can start the next draft while Studio checks who should reply and whether the workspace is ready. A reply from the matching run can confirm delivery even if the request stalls. If the connection drops or the 30-second deadline expires, it checks recent messages for the same sender, chat, text, client message ID and run. A stored message that started no agent, as one for teammates can, has no run and counts too. An unconfirmed text message returns to the composer or waits in **Next draft** if you started typing again. Check the chat before sending again. Studio never sends such a message again by itself. Only one that [waits on this device](Product.md#delivery-actions) goes out again by itself, under the same client message ID. |
+| While Studio checks and sends a message | When you press Enter or click Send in an idle chat, your ordinary text message appears with `Sending…` as the composer clears. You can start the next draft while Studio checks who should reply and whether the workspace is ready. This preview gives way to the matching message or queue entry. Sending the same words twice keeps both messages. A reply from the matching run can confirm delivery even if the request stalls. If the connection drops or the 30-second deadline expires, it checks recent messages for the same sender, chat, text, client message ID and run. A stored message that started no agent, as one for teammates can, has no run and counts too. An unconfirmed text message returns to the composer or waits in **Next draft** if you started typing again. Check the chat before sending again. Studio never sends such a message again by itself. Only one that [waits on this device](Product.md#delivery-actions) goes out again by itself, under the same client message ID. |
 | From acceptance until the first step | `Thinking…` while the turn waits for its lease or the first model step, including internal retries. A stopped workspace shows `Starting workspace…` until the model begins (`resolveWorkspaceStarting`, `resolveTurnRuntimeReady`). After five seconds queued behind another chat, the line says `Waiting for another chat's reply to finish…` without identifying the chat (`anotherChatWaitStartsAt`). A group evaluation stays silent until it speaks. |
 | The sender’s computer takes over from a hosted machine | The single agent’s activity line can remind the sender to keep their computer on. Other readers see where the turn runs. The handoff adds no message row. Notices with a machine action keep their controls. |
 | A skill import with `--start` | `Adding skills…` until the import receipt arrives, then `Setting up Writer…` in place of `Thinking…` while that turn runs. The receipt confirms only the import. Running steps and requests for approval take precedence. The Skills panel shows progress and **Open chat** while setup is underway in the active chat. |
@@ -532,6 +546,12 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
   shows for whatever goes on, such as the turn **Retry** started, one that waits for a computer,
   or another agent's, also when that one has its row higher up. A thread's row, always the last,
   still hides it unless the thread has its answer.
+- When the runtime supplies a short progress sentence, it replaces the generic
+  “Thinking…” in the typing row. If the turn gets its own activity row before
+  the answer arrives, the same sentence keeps shimmering there. Specific actions
+  and approval requests take precedence. The sentence disappears with the first
+  visible answer text or when the turn ends. It never becomes part of the reply
+  or saved history.
 - The running line is the turn's one polite live region; it announces a new label at most every
   5 seconds. Reduced motion turns the sweep off. On coarse pointers the line and the rows are at
   least 44 px tall.

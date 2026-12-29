@@ -694,7 +694,7 @@ export function useAgentJobThreadPreviewState({
   // Whether the space's machine is still starting, and the viewer's sign-ins
   // while a turn of theirs waits, as the typing row reads them (ChatPanel), so
   // the turn's line and that row say the same word.
-  const { workspaceStarting, waitingTurnSignIns } = useContext(ChatRuntimeActivityContext);
+  const { workspaceStarting, waitingTurnSignIns, progressByRun } = useContext(ChatRuntimeActivityContext);
   const owningConversationMessages = turnStarting ? owningConversation?.messages : undefined;
   const turnEngineOwnerOf = useRunFailureRetry()?.turnEngineOwnerOf;
   const turnRun = useMemo(
@@ -959,6 +959,7 @@ export function useAgentJobThreadPreviewState({
     finalSummaryMessage,
     // The reply the model is writing, shown where the reply lands until it does.
     replyDraft: replyIsTheRuntimes ? null : readTurnReplyDraft(metadata),
+    progressNote: turnRun?.status === "in_progress" && !replyIsTheRuntimes ? progressByRun?.get(turnRun.id) : undefined,
     // The Stop of this turn, for who made it and Continue beside the line.
     stopNotice: readRowStopNotice(message),
     hasPreview: Boolean(preview),

@@ -20,7 +20,7 @@ describe("whom a message goes to in ChatPanel", () => {
     // In a chat of their own only: teammates' chats took every message that
     // named nobody to the agent someone once named there.
     expect(chatPanel).toMatch(
-      /const talkedTo = useMemo\(\s*\(\) => activeConversationEntry && conversationHumanPeerContext\.resolved && !conversationHumanPeerContext\.hasHumanPeer\s*\? agentTalkedTo\(activeConversationEntry, runs, currentUserId\)\s*: null,/,
+      /const talkedTo = useMemo\(\s*\(\) => activeConversationEntry && conversationHumanPeerContext\.resolved && !conversationHumanPeerContext\.hasHumanPeer\s*\? agentTalkedTo\(\{ \.\.\.activeConversationEntry, messages: recentMessages \}, runs, currentUserId\)\s*: null,/,
     );
     expect(chatPanel).toContain("(stickyMentionedAgentByConversationRef.current.get(conversationKey) ?? talkedTo)");
     // The box asks for an AI or a computer for the same agent.
@@ -29,6 +29,12 @@ describe("whom a message goes to in ChatPanel", () => {
     );
     // "Chat without AI" is the person's word for nobody, so the chat isn't asked again.
     expect(chatPanel).toContain('stickyMentionedAgentByConversationRef.current.set(activeConversationId, "");');
+  });
+
+  it("takes the usual recipient from the loaded transcript when a chat is reopened", () => {
+    expect(chatPanel).toContain("usualChatAgent(recentMessages, currentUserId, agentHandles)");
+    expect(chatPanel).toContain("chooseManualRecipient(text, composerAgents,");
+    expect(chatPanel).toContain("const continuousTargets = composerAgents.map(");
   });
 
   it("puts the name of the agent a reply quotes after the quote", () => {

@@ -14,6 +14,7 @@ import type {
   AssistantTypingAgent,
 } from "./chatAssistantIdentity";
 import type { TypingIndicatorPhase, TypingIndicatorState } from "./typingIndicatorState";
+import { THINKING_LINE } from "./turnActivity";
 import { useSteadyActivityLabel } from "./useSteadyActivityLabel";
 
 type AssistantTypingStatusSnapshot = {
@@ -51,12 +52,14 @@ function AssistantTypingStatusLine({
   snapshot,
   lineClassName,
   namedAgentCount,
+  progressNote,
   hidden = false,
   onToggleThinkingLabel,
 }: {
   snapshot: AssistantTypingStatusSnapshot;
   lineClassName: string;
   namedAgentCount: number;
+  progressNote?: string;
   hidden?: boolean;
   onToggleThinkingLabel: () => void;
 }) {
@@ -73,6 +76,9 @@ function AssistantTypingStatusLine({
     if (key !== label && key !== snapshot.label) ariaLabels.current.delete(key);
   }
   const ariaLabel = ariaLabels.current.get(label) ?? snapshot.ariaLabel;
+  const working = !hidden && namedAgentCount <= 1 && label === THINKING_LINE && snapshot.label === label &&
+    (snapshot.phase === "thinking" || snapshot.phase === "typing" || snapshot.phase === "finalizing");
+  const note = working ? progressNote : undefined;
   // Only shorten the plain count when every working agent is already named.
   // Keep the full label for mixed states, extra turns and waiting details.
   const sharedWork = namedAgentCount > 1 && label === `${namedAgentCount} working`;
@@ -94,7 +100,7 @@ function AssistantTypingStatusLine({
         isFinalizing
           ? "text-primary-700 dark:text-primary-200"
           : "text-slate-500 dark:text-slate-400",
-        snapshot.clickable && !hidden ? "cursor-pointer" : "",
+        snapshot.clickable && !hidden && !note ? "cursor-pointer" : "",
         hidden ? "invisible pointer-events-none" : "",
       ]
         .filter(Boolean)
@@ -102,21 +108,27 @@ function AssistantTypingStatusLine({
       aria-live={hidden ? undefined : "polite"}
       aria-hidden={hidden ? "true" : undefined}
       onClick={() => {
-        if (snapshot.clickable && !hidden) {
+        if (snapshot.clickable && !hidden && !note) {
           onToggleThinkingLabel();
         }
       }}
     >
-      {!hidden ? <span className="sr-only">{ariaLabel}</span> : null}
+      {!hidden ? <span className="sr-only">{note ?? ariaLabel}</span> : null}
       {!hidden ? snapshot.indicator : null}
       <span
-        className={["instafy-status-sweep min-w-0 max-w-full text-xs", labelClassName].join(" ")}
-        data-sweep-text={label}
+        className={[
+          "min-w-0 max-w-full",
+          snapshot.phase !== "waiting" && !hidden ? "instafy-status-sweep" : "",
+          working ? "chat-working-line" : "text-xs",
+          note ? "[overflow-wrap:anywhere]" : labelClassName,
+        ].join(" ")}
+        data-testid={note ? "assistant-progress-note" : undefined}
+        data-sweep-text={note ?? label}
         data-named-status={sharedWork ? "working" : undefined}
-        title={snapshot.wraps ? undefined : label}
+        title={snapshot.wraps || note ? undefined : label}
         aria-hidden="true"
       >
-        {sharedWork ? <><span className="chat-typing-count">{namedAgentCount} </span>working</> : label}
+        {sharedWork ? <><span className="chat-typing-count">{namedAgentCount} </span>working</> : note ?? label}
       </span>
     </div>
   );
@@ -145,6 +157,7 @@ export function ChatTypingRows({
   latestDisplayedMessageEndsActiveTurn = false,
   typingStatusWraps = false,
   typingStatusNote = null,
+  progressNote,
   renderAssistantAvatar,
 }: {
   identityLayout?: "solo" | "participants";
@@ -178,6 +191,8 @@ export function ChatTypingRows({
    * computer (docs/Local-Engine-Turns.md 11.14).
    */
   typingStatusNote?: ReactNode;
+  /** Optional plain-language progress for the active reply, replacing only Thinking. */
+  progressNote?: string;
   renderAssistantAvatar: (
     metadata?: Record<string, unknown> | null,
     messageAgentIdentity?: AssistantAgentIdentity | null,
@@ -465,6 +480,7 @@ export function ChatTypingRows({
         >
           <AssistantTypingStatusLine
             snapshot={assistantStatusToRender}
+            progressNote={progressNote}
             lineClassName={lineClassName}
             namedAgentCount={hasMultipleTypingAgents ? typingAgents.length : 0}
             hidden={!showAssistantStatus}
