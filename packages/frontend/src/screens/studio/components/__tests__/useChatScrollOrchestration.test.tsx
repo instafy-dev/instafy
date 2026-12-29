@@ -14,6 +14,7 @@ import {
   useChatAutoScrollSync,
   useChatScrollController,
 } from "../useChatScrollOrchestration";
+import { useChatNewMessages } from "../useChatNewMessages";
 import { useReplyBurst } from "../useReplyBurst";
 import { ChatScrollSnapshotBoundary } from "../ChatScrollSnapshotBoundary";
 import { artifactScrollVisit, chatScrollSnapshotKey, resolveChatScrollHistoryVisit, type ChatScrollHistoryVisit } from "../chatScrollHistory";
@@ -183,6 +184,12 @@ function AnchorHarness({
     messages,
   });
   onController?.(controller);
+  const { hasNewMessages } = useChatNewMessages({
+    ...controller, visitKey: controller.scrollSnapshotKey, routeKey: "default",
+    currentUserId: historyVisit?.userId ?? null, enabled: true, hasResolvedHistory: !loading,
+    arrivalMessages: messages, messageTargetActive: !!historyVisit?.messageId,
+    isReadingReady: controller.isHistoryReadingReady, onJumpToLatest: controller.scrollToBottom,
+  });
   const { setAutoScrollSuspended, shouldAutoScrollRef, scrollToBottom } = controller;
   const wasMobileAnchored = useRef(false);
   useLayoutEffect(() => {
@@ -216,7 +223,7 @@ function AnchorHarness({
         Object.defineProperty(node, "clientHeight", { get: height, configurable: true });
         node.getBoundingClientRect = () => ({ top: 0, bottom: height(), height: height() } as DOMRect);
       }
-    }} data-testid="anchor-scroll" data-restoring={controller.restoringPosition} data-above-latest={controller.aboveLatest} data-highlighted-message={controller.highlightedMessageId ?? undefined}>
+    }} data-testid="anchor-scroll" data-unread={hasNewMessages} data-restoring={controller.restoringPosition} data-above-latest={controller.aboveLatest} data-highlighted-message={controller.highlightedMessageId ?? undefined}>
       <div ref={controller.handleScrollContentRef}>
         {rows.map((row) => (
           <div key={row.id} tabIndex={historyVisit?.messageId === row.id ? -1 : undefined} data-chat-scroll-message-id={row.id} ref={(node) => {
@@ -277,16 +284,15 @@ describe("useChatScrollController", () => {
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
-    resizeCallback = null;
+    const observers = new Set<ResizeObserverCallback>();
+    resizeCallback = (entries, observer) => observers.forEach(callback => callback(entries, observer));
     originalResizeObserver = globalThis.ResizeObserver;
 
     class MockResizeObserver implements ResizeObserver {
-      constructor(callback: ResizeObserverCallback) {
-        resizeCallback = callback;
-      }
+      constructor(private callback: ResizeObserverCallback) {}
 
-      disconnect = vi.fn();
-      observe = vi.fn();
+      disconnect = () => { observers.delete(this.callback); };
+      observe = () => { observers.add(this.callback); };
       unobserve = vi.fn();
     }
 
@@ -934,6 +940,30 @@ describe("useChatScrollController", () => {
       expect(node().scrollTop).toBe(426);
     });
 
+    it.each([false, true])("restores only pending arrivals until the reader catches up (unread %s)", async unread => {
+      vi.stubGlobal("instafyDesktop", {});
+      const chat = "desktop-unread-" + unread;
+      persistWorkspaceTabsState({ projects: { "test-project": { conversations: [chat], activeConversationId: chat } } });
+      const row = { id, top: 350, height: 300 };
+      const reply = { ...bottom, id: "33714c04-f838-42ce-aa6b-204e8919f81b" };
+      const render = (key: string, rows: AnchorRow[]) => act(async () => root.render(
+        <AnchorHarness conversationId={chat} historyVisit={visit(chat, key)} rows={rows} scrollHeight={1200} />,
+      ));
+      await render("before", unread ? [row] : [row, reply]);
+      node().scrollTop = 426;
+      await act(async () => node().dispatchEvent(new Event("scroll")));
+      if (unread) await render("before", [row, reply]);
+      expect(node().dataset.unread).toBe(String(unread));
+      await act(async () => window.dispatchEvent(new Event("pagehide")));
+      await act(async () => root.render(null));
+      await render("cold", [row, reply]);
+      expect(node().scrollTop).toBe(426);
+      expect(node().dataset.unread).toBe(String(unread));
+      node().scrollTop = 1000;
+      await act(async () => node().dispatchEvent(new Event("scroll")));
+      expect(node().dataset.unread).toBe("false");
+    });
+
     it.each(["same", "trailing step", "other", "running"])("reopens only the completed reply followed before restart (%s)", async state => {
       vi.stubGlobal("instafyDesktop", {});
       const chat = "resume-draft-" + state;
@@ -953,9 +983,12 @@ describe("useChatScrollController", () => {
       const local = "conv-" + chat;
       const answer = { id, top: 200, height: 1400 };
       await act(async () => root.render(<AnchorHarness conversationId={local} controllerId={chat}
+        historyVisit={visit(local, "cold-draft")} loading rows={[]} scrollHeight={200} />));
+      await act(async () => root.render(<AnchorHarness conversationId={local} controllerId={chat}
         historyVisit={{ ...visit(local, "cold-draft"), resume: state === "running" ? "reply" : true }}
         historyMessages={messages} rows={[answer]} scrollHeight={1600} />));
       expect(node().scrollTop).toBeCloseTo(resume ? 700 - node().clientHeight / 3 : 1400);
+      expect(node().dataset.unread).toBe(String(resume));
       if (resume) {
         // Older rows can finish layout between restoration and the first paint.
         answer.top += 36;

@@ -3,11 +3,13 @@ import { isUuid } from "../../../conversations/conversationMessageUtils";
 import { isDesktopShell } from "../../../lib/desktopShell";
 import { conversationLayoutKey, loadPersistedWorkspaceTabs } from "../../../workspace/workspaceTabPersistence";
 import { extractAgentJobId } from "./chatMessagePresentation";
+import type { ChatArrivalHistory } from "./chatScrollHistory";
 import type { ChatMessage } from "../types";
 
 type Position = {
   clientWidth: number;
   turnStartId?: string;
+  unread?: boolean;
   anchor: { messageId: string; offset: number; readFraction?: number };
 };
 
@@ -54,6 +56,7 @@ export function desktopChatPosition(userId: string, projectId: string, localId: 
     save(snapshot: {
       clientWidth: number;
       anchor: (Position["anchor"] & { replyId?: string }) | null;
+      arrivals: ChatArrivalHistory;
       followedDraft?: DraftProgress & { jobId: string };
     }, messages: ChatMessage[]) {
       const { clientWidth, anchor, followedDraft } = snapshot;
@@ -68,6 +71,7 @@ export function desktopChatPosition(userId: string, projectId: string, localId: 
         key, draftKey: conversationLayoutKey(followedDraft.jobId), characters: followedDraft.characters, height: followedDraft.height,
       } : anchor && reply?.timestamp != null ? {
         key, clientWidth, timestamp: start?.timestamp ?? reply.timestamp,
+        unread: snapshot.arrivals.pending || undefined,
         turnStartId: start && start.id !== reply.id ? start.id : undefined,
         anchor: { messageId: reply.id, offset: anchor.offset, readFraction: anchor.readFraction },
       } : undefined;

@@ -1,8 +1,9 @@
 import { getStudioVisitKey } from "../../../navigation/studioVisit";
 
-// Only message IDs and content presence travel with a saved reading position.
+// A restored position may have a pending arrival before its history loads.
 export type ChatArrivalHistory = {
-  baseline?: { userId: string; initialNewest: number; seenContent: Map<string, boolean>; pending: boolean };
+  pending?: boolean;
+  baseline?: { userId: string; initialNewest: number; seenContent: Map<string, boolean> };
 };
 
 export type ChatScrollHistoryVisit = {

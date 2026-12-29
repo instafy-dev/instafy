@@ -1233,7 +1233,8 @@ export function ChatComposerSurface({
           </div>
         ) : null}
         <div
-          className={draftExpanded ? "h-full min-h-0" : showLatestBar ? "chat-latest-base" : belowWebPage ? "pt-2" : undefined}
+          className={draftExpanded ? "h-full min-h-0" : showLatestBar ? "chat-latest-base" : belowWebPage ? "pt-2"
+            : "bg-[var(--studio-working-surface)] bg-clip-content"}
           style={showLatestBar ? { marginInlineEnd: gutter } : { paddingInlineEnd: gutter }}
         >
         <form
@@ -1255,7 +1256,7 @@ export function ChatComposerSurface({
               : "max(var(--instafy-safe-area-inset-bottom), 0.5rem)",
           } as CSSProperties}
         >
-          {/* Only visible composer content catches input. Transparent reading
+          {/* Only visible composer content catches input. The reading
               gutters let wheel/touch scrolling reach the transcript below. */}
           <div className={`pointer-events-auto ${draftExpanded ? "flex h-full min-h-0 flex-col gap-2" : "space-y-2"}`}>
             {replyContext}
