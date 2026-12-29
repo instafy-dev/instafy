@@ -145,9 +145,13 @@ export function useConversationNotificationRead({
       if (timer !== null) window.clearTimeout(timer);
       timer = null;
     };
-    const landedIds = () => landed.current.scope === scope ? [...landed.current.ids].filter((id) => !acknowledged.has(id)) : [];
+    const unread = (id: string) => !acknowledged.has(id);
+    const landedIds = () => landed.current.scope === scope ? [...landed.current.ids].filter(unread) : [];
     const visibleIds = () => [...new Set([...landedIds(), ...[...visible]
       .filter((element) => {
+        // Scroll events are frequent. Once every ID in this row is read,
+        // skip the ancestor style walk, layout reads and overlay hit test.
+        if (!observed.get(element)?.ids.some(unread)) return false;
         if (!root || !root.contains(element) || !isRendered(element) || typeof document.elementFromPoint !== "function") return false;
         const bounds = element.getBoundingClientRect();
         const rootBounds = root.getBoundingClientRect();
@@ -164,7 +168,7 @@ export function useConversationNotificationRead({
         return topmost !== null && element.contains(topmost);
       })
       .flatMap((element) => observed.get(element)?.ids ?? [])
-      .filter((id) => !acknowledged.has(id))])].slice(0, BATCH_SIZE);
+      .filter(unread)])].slice(0, BATCH_SIZE);
     const schedule = (delay = COALESCE_MS) => {
       if (!current() || !canReadChat() || inFlight || timer !== null || visibleIds().length === 0) return;
       timer = window.setTimeout(() => { timer = null; void flush(); }, delay);
@@ -213,28 +217,50 @@ export function useConversationNotificationRead({
       failures = 0;
       schedule();
     }, { root: null, threshold: [0, Number.EPSILON] }) : null;
-    const synchronize = () => {
-      if (!root || !observer) return;
-      const elements = new Set(root.querySelectorAll(MESSAGE_SELECTOR));
-      for (const [element, entry] of observed) {
-        if (!elements.has(element) || entry.key !== acknowledgementIdsFor(element).join(" ")) {
-          observer.unobserve(element);
-          observed.delete(element);
-          visible.delete(element);
+    const observe = (element: Element) => {
+      if (!observer || observed.has(element)) return;
+      const ids = acknowledgementIdsFor(element);
+      if (!ids.length) return;
+      observed.set(element, { key: ids.join(" "), ids });
+      observer.observe(element);
+    };
+    if (observer && root) root.querySelectorAll(MESSAGE_SELECTOR).forEach(observe);
+    const mutations = observer && root ? new MutationObserver((records) => {
+      // Only a new subtree or a change to the message ids can introduce
+      // a read target. Streaming Markdown must not rescan the entire chat.
+      const candidates = new Set<Element>();
+      let removed = false;
+      for (const record of records) {
+        if (record.type === "attributes" && record.target instanceof Element) {
+          candidates.add(record.target);
+        }
+        for (const node of record.removedNodes) if (node instanceof Element) removed = true;
+        for (const node of record.addedNodes) {
+          if (!(node instanceof Element)) continue;
+          if (node.matches(MESSAGE_SELECTOR)) candidates.add(node);
+          node.querySelectorAll(MESSAGE_SELECTOR).forEach((element) => candidates.add(element));
         }
       }
-      for (const element of elements) {
-        if (observed.has(element)) continue;
-        const ids = acknowledgementIdsFor(element);
-        if (!ids.length) continue;
-        observed.set(element, { key: ids.join(" "), ids });
-        observer.observe(element);
+      if (!removed && !candidates.size) return;
+      // Inspect the final DOM so moves within this batch retain visibility.
+      let retired = false;
+      for (const [element, entry] of observed) {
+        const detached = removed && !root.contains(element);
+        const changed = candidates.has(element) && (!element.matches(MESSAGE_SELECTOR) ||
+          entry.key !== acknowledgementIdsFor(element).join(" "));
+        if (!detached && !changed) continue;
+        observer.unobserve(element);
+        observed.delete(element);
+        visible.delete(element);
+        retired = true;
       }
+      for (const element of candidates) {
+        if (root.contains(element) && element.matches(MESSAGE_SELECTOR)) observe(element);
+      }
+      if (!retired) return;
       const renderedIds = new Set([...observed.values()].flatMap((entry) => entry.ids));
       for (const id of acknowledged) if (!renderedIds.has(id)) acknowledged.delete(id);
-    };
-    synchronize();
-    const mutations = observer && root ? new MutationObserver(synchronize) : null;
+    }) : null;
     if (mutations && root) {
       mutations.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-chat-message-id", GROUPED_MESSAGE_IDS_ATTRIBUTE] });
     }
@@ -255,7 +281,16 @@ export function useConversationNotificationRead({
     if (isDesktopShell()) window.addEventListener("blur", refreshVisibility);
     window.addEventListener("focus", refreshVisibility);
     window.addEventListener("online", refreshVisibility);
-    const reconsiderExposure = () => { failures = 0; schedule(); };
+    const reconsiderExposure = () => {
+      failures = 0;
+      if (inFlight || timer !== null) return;
+      // Avoid building a batch on every scroll tick through already-read
+      // messages. An obscured unread row still needs a fresh exposure check.
+      if (landed.current.ids.size) return schedule();
+      for (const element of visible) {
+        if (observed.get(element)?.ids.some(unread)) return schedule();
+      }
+    };
     root?.addEventListener("scroll", reconsiderExposure, { passive: true });
     root?.addEventListener("focusin", reconsiderExposure);
     root?.addEventListener("pointerup", reconsiderExposure);

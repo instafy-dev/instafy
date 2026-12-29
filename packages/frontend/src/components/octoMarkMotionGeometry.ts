@@ -34,8 +34,13 @@ type ProjectedArmSpec = ArmSpec & {
   motionLength: number;
 };
 
+type ParsedPath = {
+  parts: readonly (string | Point)[];
+  points: readonly Point[];
+};
+
 type ProjectedArmGeometry = {
-  canonicalPoints: readonly Point[];
+  canonicalPath: ParsedPath;
   distalIndex: number;
   spec: ProjectedArmSpec;
 };
@@ -142,11 +147,7 @@ function warpPoint(point: Point, spec: ProjectedArmSpec, pose: Pose): Point {
   };
 }
 
-function warpPath(
-  path: string,
-  warp: (point: Point) => Point,
-  preserveAttachmentEndpoints = false,
-): string {
+function parsePath(path: string): ParsedPath {
   const commands = path.match(/[A-Za-z]/g) ?? [];
   if (commands.some((command) => !["M", "C", "Z"].includes(command.toUpperCase()))) {
     throw new Error("Octo motion currently supports canonical M/C/Z paths only");
@@ -157,13 +158,12 @@ function warpPath(
     throw new Error("Octo path contains no SVG tokens");
   }
 
-  const pointCount = tokens.filter((token) => NUMBER_TOKEN.test(token)).length / 2;
-  let pointIndex = 0;
-  const morphed: string[] = [];
+  const parts: (string | Point)[] = [];
+  const points: Point[] = [];
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
     if (!NUMBER_TOKEN.test(token)) {
-      morphed.push(token);
+      parts.push(token);
       continue;
     }
 
@@ -172,21 +172,37 @@ function warpPath(
       throw new Error("Octo path coordinates must be x/y pairs");
     }
 
-    const canonicalPoint = { x: Number(token), y: Number(nextToken) };
+    const point = { x: Number(token), y: Number(nextToken) };
+    parts.push(point);
+    points.push(point);
+    index += 1;
+  }
+  return { parts, points };
+}
+
+function warpPath(
+  path: ParsedPath,
+  warp: (point: Point) => Point,
+  preserveAttachmentEndpoints = false,
+): string {
+  const morphed: string[] = [];
+  for (const part of path.parts) {
+    if (typeof part === "string") {
+      morphed.push(part);
+      continue;
+    }
     const point =
       preserveAttachmentEndpoints &&
-      (pointIndex === 0 || pointIndex === pointCount - 1)
-        ? canonicalPoint
-        : warp(canonicalPoint);
+      (part === path.points[0] || part === path.points[path.points.length - 1])
+        ? part
+        : warp(part);
     morphed.push(formatCoordinate(point.x), formatCoordinate(point.y));
-    pointIndex += 1;
-    index += 1;
   }
 
   return morphed.join(" ");
 }
 
-function morphPath(path: string, spec: ProjectedArmSpec, pose: Pose): string {
+function morphPath(path: ParsedPath, spec: ProjectedArmSpec, pose: Pose): string {
   return warpPath(path, (point) => warpPoint(point, spec, pose));
 }
 
@@ -325,7 +341,8 @@ function getProjectedArmGeometry(): readonly ProjectedArmGeometry[] {
       x: axisVector.x / nodeDistance,
       y: axisVector.y / nodeDistance,
     };
-    const canonicalPoints = getPathPoints(canonicalPath);
+    const parsed = parsePath(canonicalPath);
+    const canonicalPoints = parsed.points;
     const distalIndex = canonicalPoints.reduce((closestIndex, point, pointIndex) => {
       const closest = canonicalPoints[closestIndex];
       const closestDistance = Math.hypot(
@@ -344,7 +361,7 @@ function getProjectedArmGeometry(): readonly ProjectedArmGeometry[] {
       (distalAnchor.y - armSpec.root.y) * axis.y;
 
     return {
-      canonicalPoints,
+      canonicalPath: parsed,
       distalIndex,
       spec: {
         ...armSpec,
@@ -372,14 +389,14 @@ export function getOctoArmMotionGeometry(): readonly OctoArmMotionGeometry[] {
     const paths = Object.fromEntries(
       OCTO_MOTION_PHASES.map((phase) => [
         phase,
-        morphPath(canonicalPath, projected.spec, POSES[phase]),
+        morphPath(projected.canonicalPath, projected.spec, POSES[phase]),
       ]),
     ) as Record<OctoMotionPhase, string>;
     const nodeEntries: Array<[OctoMotionPhase, Point]> = [];
     for (const phase of OCTO_MOTION_PHASES) {
       const node = getFollowingNodePosition({
         canonicalNode: { x: canonicalNode.cx, y: canonicalNode.cy },
-        canonicalPoints: projected.canonicalPoints,
+        canonicalPoints: projected.canonicalPath.points,
         distalIndex: projected.distalIndex,
         morphedPoints: getPathPoints(paths[phase]),
       });
@@ -451,7 +468,10 @@ export function applyOctoScrollDeformationToPath(
     throw new Error(`Missing canonical geometry for Octo arm ${armIndex + 1}`);
   }
 
-  return warpPath(path, (point) => {
+  // Only the four original arms are retained. A caller-supplied frame can
+  // change on every tick, so parse it without growing the geometry cache.
+  const parsed = path === octoMarkGeometry.paths[armIndex + 1] ? projected.canonicalPath : parsePath(path);
+  return warpPath(parsed, (point) => {
     const fromRoot = {
       x: point.x - projected.spec.root.x,
       y: point.y - projected.spec.root.y,

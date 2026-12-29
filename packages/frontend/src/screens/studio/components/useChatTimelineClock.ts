@@ -15,22 +15,25 @@ export function useChatTimelineClock(): number {
       nextMidnight.setHours(24, 0, 0, 0);
       timer = window.setTimeout(refresh, Math.max(1, nextMidnight.getTime() - current));
     };
+    // Focus and visibility often fire together on resume. The labels only
+    // change at a day boundary or when local time or language settings change.
+    const calendar = (timestamp: number) => {
+      const { locale, timeZone } = Intl.DateTimeFormat().resolvedOptions();
+      return [new Date(timestamp).toDateString(), locale, timeZone].join("/");
+    };
+    let previous = calendar(initialNow.current);
     const refresh = () => {
       const current = Date.now();
-      setNow(current);
+      const next = calendar(current);
+      if (next !== previous) setNow(current);
+      previous = next;
       scheduleNextMidnight(current);
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") refresh();
     };
 
-    const current = Date.now();
-    // Mounting a large transcript can take a few milliseconds. Scheduling
-    // its clock must not rerender every row unless the local day changed.
-    if (new Date(initialNow.current).toDateString() !== new Date(current).toDateString()) {
-      setNow(current);
-    }
-    scheduleNextMidnight(current);
+    refresh();
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {

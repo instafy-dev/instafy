@@ -56,8 +56,7 @@ export interface WorkspaceControlsContextValue {
   onToggleShakeToReport?: (enabled: boolean) => void | Promise<void>;
   onSimulateShakeToReport?: () => void;
   onTestShakeToReport?: () => void;
-  shakeToReportStatus?: string;
-  shakeToReportDetail?: string | null;
+  shakeToReportStatus?: ReactNode;
 }
 
 interface WorkspaceControlsProviderProps {
@@ -94,7 +93,6 @@ const defaultWorkspaceControls: WorkspaceControlsContextValue = {
   onSimulateShakeToReport: undefined,
   onTestShakeToReport: undefined,
   shakeToReportStatus: undefined,
-  shakeToReportDetail: null,
 };
 
 const WorkspaceControlsContext = createContext<WorkspaceControlsContextValue>(

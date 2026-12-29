@@ -41,6 +41,7 @@ export const NEUTRAL_OCTO_SCROLL_MOTION: OctoScrollMotionSnapshot = Object.freez
 
 type OctoScrollMotionStore = {
   getSnapshot: () => OctoScrollMotionSnapshot;
+  hasSubscribers: () => boolean;
   publish: (snapshot: OctoScrollMotionSnapshot) => void;
   reset: (reason?: OctoScrollPhysicsResetReason | null) => void;
   subscribe: (listener: () => void) => () => void;
@@ -52,6 +53,7 @@ function createOctoScrollMotionStore(): OctoScrollMotionStore {
 
   return {
     getSnapshot: () => snapshot,
+    hasSubscribers: () => listeners.size > 0,
     publish: (nextSnapshot) => {
       snapshot = nextSnapshot;
       listeners.forEach((listener) => listener());
@@ -121,6 +123,7 @@ export function OctoScrollMotionScope({
 
     const reducedMotionQuery = window.matchMedia?.(REDUCED_MOTION_QUERY) ?? null;
     let animationFrame: number | null = null;
+    let lastUnobservedPosition: number | null = null;
     let physicsState = resetOctoScrollPhysicsState({
       kind: "position",
       timeMs: performance.now(),
@@ -136,6 +139,7 @@ export function OctoScrollMotionScope({
 
     const resetMotion = (reason: OctoScrollPhysicsResetReason | null = null) => {
       cancelAnimation();
+      lastUnobservedPosition = null;
       physicsState = resetOctoScrollPhysicsState({
         kind: "position",
         timeMs: performance.now(),
@@ -146,7 +150,7 @@ export function OctoScrollMotionScope({
 
     const tick = (timeMs: number) => {
       animationFrame = null;
-      if (reducedMotionQuery?.matches || document.visibilityState === "hidden") {
+      if (!store.hasSubscribers() || reducedMotionQuery?.matches || document.visibilityState === "hidden") {
         resetMotion();
         return;
       }
@@ -176,12 +180,19 @@ export function OctoScrollMotionScope({
     };
 
     const requestTick = () => {
+      // An ordinary saved transcript has no scroll-reactive avatars. Keep
+      // the starting position for a future avatar without running the spring.
+      if (!store.hasSubscribers()) {
+        lastUnobservedPosition = source.scrollTop;
+        return;
+      }
       if (reducedMotionQuery?.matches) {
         resetMotion();
         return;
       }
       if (animationFrame === null) {
-        const previousPosition = physicsState.lastScrollPositionPx ?? source.scrollTop;
+        const previousPosition = lastUnobservedPosition ?? physicsState.lastScrollPositionPx ?? source.scrollTop;
+        lastUnobservedPosition = null;
         physicsState = resetOctoScrollPhysicsState({
           kind: "position",
           timeMs: performance.now() - 1_000 / 60,

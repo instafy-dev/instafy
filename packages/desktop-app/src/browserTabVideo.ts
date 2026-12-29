@@ -93,14 +93,8 @@ export class BrowserTabVideo {
   private ready: Promise<void> | undefined;
   private peers = new Map<string, Peer>();
   private resizing = new Set<string>();
-  private timer = setInterval(() => {
-    for (const [id, p] of this.peers)
-      if (p.expires <= Date.now() || !p.source.current()) this.close(id);
-  }, 250);
+  private timer: ReturnType<typeof setInterval> | undefined;
   private disposed = false;
-  constructor() {
-    this.timer.unref();
-  }
   allowsCapturePermission(
     contents: WebContents,
     permission: string,
@@ -191,6 +185,15 @@ export class BrowserTabVideo {
       opened: false,
     };
     this.peers.set(request.id, peer);
+    // A share may stay open without viewers. Check leases from the first
+    // pending negotiation until the last peer leaves.
+    if (!this.timer) {
+      this.timer = setInterval(() => {
+        for (const [id, p] of this.peers)
+          if (p.expires <= Date.now() || !p.source.current()) this.close(id);
+      }, 250);
+      this.timer.unref();
+    }
     try {
       const contents = await this.worker();
       const media = await source.media(contents);
@@ -271,9 +274,7 @@ export class BrowserTabVideo {
   close(id: string) {
     if (!this.peers.delete(id)) return;
     if (!this.peers.size) {
-      if (this.window && !this.window.isDestroyed()) this.window.destroy();
-      this.window = undefined;
-      this.ready = undefined;
+      this.reset();
     } else if (this.window && !this.window.isDestroyed())
       void this.call("close", id).catch(() => {});
   }
@@ -281,6 +282,8 @@ export class BrowserTabVideo {
     return this.peers.has(id) ? this.call("stats", id) : Promise.resolve(null);
   }
   private reset() {
+    clearInterval(this.timer);
+    this.timer = undefined;
     this.peers.clear();
     const win = this.window;
     this.window = undefined;
@@ -289,7 +292,6 @@ export class BrowserTabVideo {
   }
   dispose() {
     this.disposed = true;
-    clearInterval(this.timer);
     this.reset();
   }
 }

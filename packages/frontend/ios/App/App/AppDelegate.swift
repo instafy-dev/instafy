@@ -1,6 +1,5 @@
 import UIKit
 import Capacitor
-import CoreMotion
 import WebKit
 import AVFoundation
 import Speech
@@ -12,11 +11,6 @@ private let nativeVoiceInputBridgeName = "instafyVoiceInput"
 private let nativeAudioSessionEventName = "instafy:native-audio-session"
 private let nativeAudioSessionBridgeName = "instafyAudioSession"
 private let navigationScreenBridgeName = "instafyNavigationScreen"
-private let nativeShakeDeltaThreshold = 0.9
-private let nativeShakeWindow: TimeInterval = 0.6
-private let nativeShakeRequiredPeaks = 2
-private let nativeShakeCooldown: TimeInterval = 8.0
-private let nativeShakeSampleInterval = 1.0 / 24.0
 private let nativeUiTestSessionEnvironmentKey = "INSTAFY_UI_TEST_SESSION"
 private let nativeOtaUiTestEnvironmentKey = "INSTAFY_UI_TEST_DISABLE_NATIVE_OTA"
 private let nativeOtaUiTestJavascriptFlag = "__INSTAFY_UI_TEST_DISABLE_NATIVE_OTA__"
@@ -121,12 +115,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 }
 
 class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandler, WKUIDelegate {
-    private let motionManager = CMMotionManager()
     private var audioEngine: AVAudioEngine?
-    private var lastMagnitude: Double?
-    private var firstPeakAt: TimeInterval?
-    private var peakCount = 0
-    private var lastTriggeredAt = TimeInterval.leastNormalMagnitude
     private var navigationExpiry: Timer?
     private var holdsIdleTimer = false
     private var voiceBridgeInstalled = false
@@ -194,21 +183,18 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         becomeFirstResponder()
-        startShakeMonitoringIfNeeded()
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         updateNavigationScreen()
         becomeFirstResponder()
-        startShakeMonitoringIfNeeded()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         releaseNavigationScreen()
         resignFirstResponder()
-        stopShakeMonitoring()
         stopVoiceInputRecognition(clearTranscript: false)
         publishAudioSessionSnapshot(reason: "view_did_disappear")
     }
@@ -225,96 +211,14 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
         stopAudioSessionMonitoring()
     }
 
+    // Studio listens for DeviceMotion samples only when reporting is enabled.
+    // Forward UIKit's discrete shake without running another sensor subscription.
     override func motionEnded(_ motion: UIEvent.EventSubtype, with event: UIEvent?) {
         super.motionEnded(motion, with: event)
         guard motion == .motionShake else {
             return
         }
         dispatchShakeEvent(source: "uikit")
-    }
-
-    private func startShakeMonitoringIfNeeded() {
-        guard !motionManager.isAccelerometerActive else {
-            return
-        }
-        guard motionManager.isAccelerometerAvailable else {
-            print("Instafy shake bridge: accelerometer unavailable")
-            publishShakeBridgeLog("Instafy shake bridge: accelerometer unavailable", severity: "warn")
-            return
-        }
-
-        motionManager.accelerometerUpdateInterval = nativeShakeSampleInterval
-        publishShakeBridgeLog("Instafy shake bridge: accelerometer monitoring started")
-        motionManager.startAccelerometerUpdates(to: .main) { [weak self] data, error in
-            guard let self else {
-                return
-            }
-            if let error {
-                print("Instafy shake bridge: accelerometer error \(error.localizedDescription)")
-                self.publishShakeBridgeLog(
-                    "Instafy shake bridge: accelerometer error \(error.localizedDescription)",
-                    severity: "error"
-                )
-                return
-            }
-            guard let acceleration = data?.acceleration else {
-                return
-            }
-
-            let magnitude = sqrt(
-                acceleration.x * acceleration.x +
-                acceleration.y * acceleration.y +
-                acceleration.z * acceleration.z
-            )
-            let timestamp = Date().timeIntervalSince1970
-            self.handleAccelerationSample(magnitude: magnitude, timestamp: timestamp)
-        }
-    }
-
-    private func stopShakeMonitoring() {
-        if motionManager.isAccelerometerActive {
-            motionManager.stopAccelerometerUpdates()
-        }
-        lastMagnitude = nil
-        firstPeakAt = nil
-        peakCount = 0
-    }
-
-    private func handleAccelerationSample(magnitude: Double, timestamp: TimeInterval) {
-        guard let previousMagnitude = lastMagnitude else {
-            lastMagnitude = magnitude
-            return
-        }
-
-        lastMagnitude = magnitude
-
-        if timestamp - lastTriggeredAt < nativeShakeCooldown {
-            return
-        }
-
-        let delta = abs(magnitude - previousMagnitude)
-        if delta < nativeShakeDeltaThreshold {
-            if let firstPeakAt, timestamp - firstPeakAt > nativeShakeWindow {
-                self.firstPeakAt = nil
-                peakCount = 0
-            }
-            return
-        }
-
-        let windowExpired = firstPeakAt == nil || timestamp - (firstPeakAt ?? 0) > nativeShakeWindow
-        peakCount = windowExpired ? 1 : peakCount + 1
-        if windowExpired {
-            firstPeakAt = timestamp
-        }
-
-        guard peakCount >= nativeShakeRequiredPeaks else {
-            return
-        }
-
-        lastTriggeredAt = timestamp
-        firstPeakAt = nil
-        peakCount = 0
-        dispatchShakeEvent(source: "accelerometer")
     }
 
     private func dispatchShakeEvent(source: String) {

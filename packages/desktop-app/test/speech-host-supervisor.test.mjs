@@ -439,8 +439,13 @@ test("desktop voice host supervisor auto-installs the managed transcription runt
 
 test("desktop voice host supervisor stays stopped when Desktop hosting is turned off", async () => {
   const userDataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "instafy-desktop-voice-disabled-"));
+  const probes = [];
   const supervisor = createDesktopVoiceHostSupervisor({
     enabled: false,
+    fetchImpl: async (url) => {
+      probes.push(url);
+      return { ok: false, status: 503 };
+    },
     isPackaged: false,
     appPath: packageRoot,
     currentDir: path.join(packageRoot, "dist"),
@@ -467,6 +472,37 @@ test("desktop voice host supervisor stays stopped when Desktop hosting is turned
   assert.equal(status.providerHost.state, "stopped");
   assert.equal(status.speechService.managed, false);
   assert.equal(status.providerHost.managed, false);
+  assert.equal((await supervisor.getStatus()).enabled, false);
+  assert.equal((await supervisor.getStatus()).speechService.state, "stopped");
+  assert.deepEqual(probes, []);
+});
+
+test("overlapping Desktop status reads share active probes and subsequent reads check again", async (t) => {
+  const userDataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "instafy-desktop-voice-reads-"));
+  t.after(() => fs.promises.rm(userDataDir, { recursive: true, force: true }));
+  const probes = [];
+  let healthy = true;
+  const supervisor = createDesktopVoiceHostSupervisor({
+    isPackaged: false,
+    appPath: packageRoot,
+    currentDir: path.join(packageRoot, "dist"),
+    userDataDir,
+    env: { LOCAL_SPEECH_PUBLIC_HOST: "127.0.0.1" },
+    fetchImpl: async (url) => {
+      probes.push(url);
+      return { ok: healthy, status: healthy ? 200 : 503 };
+    },
+  });
+  const [first, second] = await Promise.all([supervisor.getStatus(), supervisor.getStatus()]);
+  assert.deepEqual(probes, [first.speechService.healthUrl, first.providerHost.healthUrl]);
+  assert.equal(first.speechService.reachable, true);
+  assert.deepEqual(first.providerHost, second.providerHost);
+
+  healthy = false;
+  const latest = await supervisor.getStatus();
+  assert.equal(probes.length, 4);
+  assert.equal(latest.speechService.reachable, false);
+  assert.equal(latest.providerHost.reachable, false);
 });
 
 test("desktop voice host supervisor removes the managed transcription runtime and stops services", async () => {

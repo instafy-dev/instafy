@@ -84,8 +84,11 @@ function evaluate() {
 }
 
 function handleInput() {
+  const previous = lastInputAt;
   lastInputAt = Date.now();
-  evaluate();
+  // The pending check reads lastInputAt again. A wheel burst only needs to
+  // move the deadline, without cancelling and replacing a timer on every tick.
+  if (lastState !== "active" || idleTimer === null || lastInputAt < previous) evaluate();
 }
 
 /** Idempotent; runs on import in a DOM and is exported for tests. */
@@ -172,7 +175,11 @@ export function startGatedInterval(
     if (stopped) return;
     const delay = pollingCadence(activeMs, idleMs);
     if (delay === null) return;
-    timer = window.setTimeout(run, Math.max(0, lastRunAt + delay - Date.now()));
+    timer = window.setTimeout(() => {
+      // The poll and the idle check can fall on exactly the same tick.
+      if (pollingCadence(activeMs, idleMs) !== delay) schedule();
+      else run();
+    }, Math.max(0, lastRunAt + delay - Date.now()));
   };
   const run = () => {
     timer = null;

@@ -94,6 +94,23 @@ describe("reading only visible persisted conversation messages", () => {
     expect(read.mock.calls[1][0].messageIds).toEqual([id(2)]);
   });
 
+  it("skips geometry and hit tests for acknowledged rows while scrolling", async () => {
+    await render({ grouped: [id(2), id(3)] });
+    await emit();
+    await advance();
+    expect(read).toHaveBeenCalledOnce();
+    vi.mocked(document.elementFromPoint).mockClear();
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockClear();
+    const transcript = container.querySelector('[data-testid="transcript"]')!;
+    for (let i = 0; i < 60; i++) transcript.dispatchEvent(new Event("scroll"));
+    expect(HTMLElement.prototype.getBoundingClientRect).not.toHaveBeenCalled();
+    expect(document.elementFromPoint).not.toHaveBeenCalled();
+    await render({ grouped: [id(2), id(3), id(4)] });
+    await emit();
+    await advance();
+    expect(read.mock.calls[1][0].messageIds).toEqual([id(4)]);
+  });
+
   it("requires fresh viewport observation after a hidden document becomes visible", async () => {
     visibility = "hidden"; await render(); await emit(); await advance(); expect(read).not.toHaveBeenCalled();
     visibility = "visible";
@@ -184,6 +201,34 @@ describe("reading only visible persisted conversation messages", () => {
     await advance(); expect(read).toHaveBeenCalledOnce();
     await emit([container.querySelector(`[data-chat-message-id="${id(2)}"]`)!]); await advance();
     expect(read.mock.calls[1][0].messageIds).toEqual([id(2)]);
+  });
+
+  it("tracks changed subtrees and moved rows without rescanning the transcript on streamed text", async () => {
+    await render();
+    const transcript = container.querySelector('[data-testid="transcript"]')!;
+    const original = transcript.firstElementChild!;
+    const scan = vi.spyOn(transcript, "querySelectorAll");
+    const wrapper = document.createElement("section");
+    const reply = document.createElement("div");
+    reply.dataset.chatMessageId = id(2);
+    reply.dataset.top = "3";
+    wrapper.append(reply);
+    await act(async () => { transcript.append(wrapper); });
+    const observer = observers[0];
+    expect(observer.elements.has(reply)).toBe(true);
+    await act(async () => {
+      reply.append(document.createElement("strong"), "more text");
+      wrapper.append(original);
+    });
+    expect(observer.unobserve).not.toHaveBeenCalled();
+    await emit();
+    await advance();
+    expect(new Set(read.mock.calls[0][0].messageIds)).toEqual(new Set([id(1), id(2)]));
+    await act(async () => { reply.removeAttribute("data-chat-message-id"); });
+    expect(observer.elements.has(reply)).toBe(false);
+    await act(async () => { wrapper.remove(); });
+    expect(observer.elements.size).toBe(0);
+    expect(scan).not.toHaveBeenCalled();
   });
 
   it("acknowledges the source replies a synthesized agent job thread row presents", async () => {

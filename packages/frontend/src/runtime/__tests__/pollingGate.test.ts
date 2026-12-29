@@ -61,6 +61,28 @@ describe("polling gate", () => {
     unsubscribe();
   });
 
+  it("does not recreate timers for a wheel burst but still idles three minutes after its last event", () => {
+    const listener = vi.fn();
+    const unsubscribe = subscribePollingGate(listener);
+    const schedule = vi.spyOn(window, "setTimeout");
+    try {
+      for (let i = 0; i < 120; i++) {
+        vi.advanceTimersByTime(8);
+        window.dispatchEvent(new Event("wheel"));
+      }
+      expect(schedule).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(POLLING_IDLE_AFTER_MS - 1);
+      expect(listener).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(listener).toHaveBeenCalledExactlyOnceWith("idle", "active");
+      window.dispatchEvent(new Event("wheel"));
+      expect(listener).toHaveBeenLastCalledWith("active", "idle");
+    } finally {
+      unsubscribe();
+      schedule.mockRestore();
+    }
+  });
+
   it("returns no cadence while the document is hidden and resumes on visibility", () => {
     const listener = vi.fn();
     const unsubscribe = subscribePollingGate(listener);

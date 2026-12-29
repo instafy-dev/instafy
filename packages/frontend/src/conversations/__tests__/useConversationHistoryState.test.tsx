@@ -520,6 +520,60 @@ describe("useConversationHistoryState", () => {
     expect(latestHistoryState.messages).toHaveLength(151);
   });
 
+  it("keeps the transcript and its observers still across identical polls but accepts edits without a new ID", async () => {
+    const newest = () => historyRange("a", 250, 201);
+    mocks.listMessages
+      .mockResolvedValueOnce(newest())
+      .mockResolvedValueOnce(historyRange("a", 200, 1))
+      .mockImplementation(async () => newest());
+    await select("a");
+    await act(async () => { await latestHistoryState.loadOlderMessages(undefined, "restore"); });
+    await advance(2);
+    const key = ["conversation-messages", "user-1", "a"];
+    const before = queryClient.getQueryData(key);
+    const rendered = latestHistoryState;
+    expect(rendered.messages).toHaveLength(250);
+
+    await advance(30_005);
+    expect(mocks.listMessages).toHaveBeenCalledTimes(5);
+    expect(queryClient.getQueryData(key) === before).toBe(true);
+    expect(latestHistoryState === rendered).toBe(true);
+
+    const edited = newest();
+    edited.messages[22].metadata = { details: { status: "done" } };
+    mocks.listMessages.mockResolvedValueOnce(edited);
+    await advance(10_001);
+    await advance(1);
+    expect(latestHistoryState.messages).toHaveLength(250);
+    expect(latestHistoryState.messages.find(row => row.id === "a-228")?.metadata)
+      .toMatchObject({ details: { status: "done" } });
+  });
+
+  it("keeps the latest edit while an older page is waiting for scroll to settle", async () => {
+    const latest = (content: string) => {
+      const page = historyRange("a", 100, 51);
+      page.messages[0].content = content;
+      return page;
+    };
+    mocks.listMessages
+      .mockResolvedValueOnce(latest("Original"))
+      .mockResolvedValueOnce(historyRange("a", 50, 1))
+      .mockResolvedValueOnce(latest("Edited"))
+      .mockResolvedValueOnce(latest("Original"));
+    await select("a");
+    let finish!: () => void;
+    const swipe = new Promise<void>(resolve => { finish = resolve; });
+    await act(async () => { void latestHistoryState.loadOlderMessages(() => swipe); });
+    await advance(10_005);
+    expect(latestHistoryState.latestArrivalMessages.at(-1)?.content).toBe("Edited");
+    await advance(10_005);
+    expect(latestHistoryState.latestArrivalMessages.at(-1)?.content).toBe("Original");
+    await act(async () => finish());
+    await advance(2);
+    expect(latestHistoryState.messages).toHaveLength(100);
+    expect(latestHistoryState.messages.at(-1)?.content).toBe("Original");
+  });
+
   it("keeps the previous transcript until a disjoint refresh reads one more cursor", async () => {
     const bridge = deferredPage();
     mocks.listMessages

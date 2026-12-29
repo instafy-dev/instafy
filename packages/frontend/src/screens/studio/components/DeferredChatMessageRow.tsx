@@ -12,9 +12,13 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import type { ChatMessage } from "../types";
+import { chatScrollRows, firstRowBelow } from "./chatScrollRows";
 import "./DeferredChatMessageRow.css";
 
 const OVERSCAN_PX = 1_000;
+// Keep a small, bounded history for reversing a swipe. Replacing a message
+// body also tears down its controls, Markdown and read observer.
+const RECENT_ROW_LIMIT = 12;
 const MIN_DEFERRED_TRANSCRIPT_ROWS = 100;
 type Measurement = { width: number; height: number; viewportWidth: number; layoutKey: string };
 // Geometry only. Immutable message keys disappear with their history-cache data;
@@ -26,14 +30,18 @@ function hideUntilFound(node: HTMLSpanElement | null) {
   node?.setAttribute("hidden", "until-found");
 }
 
+// Only a mounted message body has a natural height to check for visibility.
+type MeasureBody = () => DOMRect | null;
 type RowObserver = {
-  observe: (node: HTMLElement, update: (visible: boolean) => void, measure: () => void) => () => void;
-  measureAll: () => void;
+  observe: (node: HTMLElement, update: (visible: boolean) => void, measure: MeasureBody) => () => void;
+  measurePending: () => void;
   disconnect: () => void;
 };
 
 function createRowObserver(enabled: boolean): RowObserver {
-  const rows = new Map<Element, { update: (visible: boolean) => void; measure: () => void }>();
+  const rows = new Map<Element, { update: (visible: boolean) => void; measure: MeasureBody; enteredAt?: number }>();
+  const recent = new Set<Element>();
+  const pending = new Set<HTMLElement>();
   let intersection: IntersectionObserver | null = null;
   let scroller: HTMLElement | null = null;
   let previousTop = 0;
@@ -43,31 +51,48 @@ function createRowObserver(enabled: boolean): RowObserver {
     previousTop = scroller.scrollTop;
     if (distance < OVERSCAN_PX / 2) return;
     const viewport = scroller.getBoundingClientRect();
+    const ordered = chatScrollRows(scroller);
+    // Map insertion order changes as history is prepended. Search the DOM
+    // order and synchronously mount just the destination before paint.
+    const start = firstRowBelow(ordered, viewport.top);
+    if (!start) return;
     flushSync(() => {
-      for (const [node, row] of rows) {
-        if (!node.hasAttribute("data-chat-row-deferred")) continue;
-        const rect = node.getBoundingClientRect();
-        if (rect.bottom > viewport.top && rect.top < viewport.bottom) row.update(true);
+      for (let i = start.index; i < ordered.length; i++) {
+        const node = ordered[i];
+        const rect = i === start.index ? start.rect : node.getBoundingClientRect();
+        if (rect.top >= viewport.bottom) break;
+        if (node.hasAttribute("data-chat-row-deferred")) rows.get(node)?.update(true);
       }
     });
   };
   let resize: ResizeObserver | null = null;
   let observingWindowResize = false;
   let measurementFrame: number | null = null;
-  const measureRows = () => {
+  let resized = false;
+  const measurePending = () => {
     if (measurementFrame !== null) cancelAnimationFrame(measurementFrame);
     measurementFrame = null;
-    for (const row of rows.values()) row.measure();
+    // ResizeObserver tracks already mounted shells. A draft keystroke or
+    // unrelated parent render should not measure the entire transcript.
+    if (resized || !resize) {
+      for (const row of rows.values()) row.measure();
+    } else {
+      for (const node of pending) rows.get(node)?.measure();
+    }
+    pending.clear();
+    resized = false;
   };
   const scheduleMeasurement = () => {
-    if (measurementFrame === null) measurementFrame = requestAnimationFrame(measureRows);
+    if (measurementFrame === null) measurementFrame = requestAnimationFrame(measurePending);
   };
   const handleWindowResize = () => {
-    measureRows();
+    resized = true;
+    measurePending();
+    resized = true;
     scheduleMeasurement();
   };
   return {
-    measureAll: measureRows,
+    measurePending,
     observe(node, update, measure) {
       const root = node.closest<HTMLElement>('[data-testid="chat-message-scroll"]');
       if (!observingWindowResize) {
@@ -80,35 +105,59 @@ function createRowObserver(enabled: boolean): RowObserver {
         root.addEventListener("scroll", revealJump);
         intersection = new IntersectionObserver((entries) => {
           for (const entry of entries) {
-            // Keep an offscreen action/menu trigger mounted while it owns focus.
-            const visible = entry.isIntersecting || entry.target.contains(document.activeElement);
-            rows.get(entry.target)?.update(visible);
+            const node = entry.target;
+            const row = rows.get(node);
+            if (!row) continue;
+            if (entry.isIntersecting) {
+              recent.delete(node);
+              row.enteredAt = previousTop;
+              row.update(true);
+              continue;
+            }
+            // Never retain an initial offscreen measurement. Only a row
+            // which crossed the overscan boundary during a scroll qualifies.
+            const moved = row.enteredAt !== undefined && row.enteredAt !== previousTop;
+            row.enteredAt = undefined;
+            if (!moved) {
+              row.update(node.contains(document.activeElement));
+              continue;
+            }
+            recent.add(node);
+            if (recent.size <= RECENT_ROW_LIMIT) continue;
+            const oldest = recent.values().next().value!;
+            recent.delete(oldest);
+            // An offscreen action/menu trigger must keep keyboard focus.
+            if (!oldest.contains(document.activeElement)) rows.get(oldest)?.update(false);
           }
         }, { root, rootMargin: `${OVERSCAN_PX}px 0px` });
       }
       if (!resize && typeof ResizeObserver !== "undefined") {
         resize = new ResizeObserver((entries) => {
-          const viewport = root?.getBoundingClientRect();
+          const viewport = enabled && root?.getBoundingClientRect();
           for (const entry of entries) {
             const row = rows.get(entry.target);
-            row?.measure();
+            if (!row) continue;
+            const rect = row.measure();
             // A width change can require one eager remeasurement even when
             // IntersectionObserver's visibility threshold did not change.
-            if (enabled && viewport && !(entry.target as HTMLElement).dataset.chatRowDeferred) {
-              const rect = entry.target.getBoundingClientRect();
-              row?.update(rect.bottom >= viewport.top - OVERSCAN_PX && rect.top <= viewport.bottom + OVERSCAN_PX ||
+            if (viewport && rect) {
+              recent.delete(entry.target);
+              row.update(rect.bottom >= viewport.top - OVERSCAN_PX && rect.top <= viewport.bottom + OVERSCAN_PX ||
                 entry.target.contains(document.activeElement));
             }
           }
         });
       }
       rows.set(node, { update, measure });
+      pending.add(node);
       scheduleMeasurement();
       if (intersection) intersection.observe(node);
       else update(true);
       resize?.observe(node);
       return () => {
         rows.delete(node);
+        recent.delete(node);
+        pending.delete(node);
         intersection?.unobserve(node);
         resize?.unobserve(node);
       };
@@ -121,6 +170,8 @@ function createRowObserver(enabled: boolean): RowObserver {
       intersection = null;
       resize = null;
       rows.clear();
+      recent.clear();
+      pending.clear();
       if (measurementFrame !== null) cancelAnimationFrame(measurementFrame);
       measurementFrame = null;
       window.removeEventListener("resize", handleWindowResize);
@@ -147,7 +198,7 @@ export function DeferredChatRows({ children, messageCount }: {
   // Child refs write hidden-until-found attributes during commit. Reading row
   // geometry in each child's layout effect interleaves writes and reads and
   // forces a layout for every shell. Measure once after all children commit.
-  useLayoutEffect(() => observer.measureAll());
+  useLayoutEffect(() => observer.measurePending());
   useLayoutEffect(() => () => observer.disconnect(), [observer]);
 
   useEffect(() => {
@@ -207,10 +258,13 @@ export function DeferredChatMessageRow({ message, layoutKey, eager, eligible, ta
   const cached = measurements.get(message);
   const validMeasurement = cached?.layoutKey === layoutKey && cached.viewportWidth === window.innerWidth
     ? cached : null;
-  // An offscreen row renders once to measure a new layout. Record which layout
-  // was observed so the next "still offscreen" notification can defer it again.
-  const [offscreenLayout, setOffscreenLayout] = useState(() => !eager && validMeasurement ? layoutKey : null);
-  const reserveHeight = Boolean(context?.enabled && eligible && !eager && offscreenLayout === layoutKey && validMeasurement);
+  // Paint the opening window immediately, even on a warm mount. Once the
+  // observer confirms a row is outside that window it can be deferred like
+  // any other row. Otherwise the opening and current windows both stay live.
+  const observationKey = eager ? `opening:${layoutKey}` : layoutKey;
+  const [offscreenLayout, setOffscreenLayout] = useState(() => !eager && validMeasurement ? observationKey : null);
+  const reserveHeight = Boolean(context?.enabled && eligible && !targeted && !highlighted &&
+    offscreenLayout === observationKey && validMeasurement);
   // On iOS, removing rich content in the same commit that sets its height
   // can subtract the entire row from scrollTop. Size it before detaching it.
   const pendingLayout = reserveHeight && Capacitor.getPlatform() === "ios" ? layoutKey : null;
@@ -228,25 +282,26 @@ export function DeferredChatMessageRow({ message, layoutKey, eager, eligible, ta
 
   const measure = useCallback(() => {
     const node = nodeRef.current;
-    if (!node) return;
+    if (!node) return null;
     const rect = node.getBoundingClientRect();
     if (node.dataset.chatRowDeferred) {
       const previous = measurements.get(message);
       if (previous?.width !== rect.width || previous.viewportWidth !== window.innerWidth) setOffscreenLayout(null);
-      return;
+      return null;
     }
     if (rect.height > 0 && rect.width > 0) {
       measurements.set(message, {
         width: rect.width, height: rect.height, viewportWidth: window.innerWidth, layoutKey,
       });
     }
+    return rect;
   }, [layoutKey, message]);
   useLayoutEffect(() => {
     const node = nodeRef.current;
     if (!node) return;
     if (!context) { measure(); return; }
-    return context.observer.observe(node, (visible) => setOffscreenLayout(visible ? null : layoutKey), measure);
-  }, [context, layoutKey, measure]);
+    return context.observer.observe(node, (visible) => setOffscreenLayout(visible ? null : observationKey), measure);
+  }, [context, observationKey, measure]);
 
   return (
     <div

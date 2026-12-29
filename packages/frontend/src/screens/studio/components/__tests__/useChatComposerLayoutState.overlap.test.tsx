@@ -53,7 +53,6 @@ function Harness({ mountScroller, stacked = false, draft = "" }: { mountScroller
     lastScrollHeightRef: num,
     pinnedScrollTopRef: pinned,
     queuedSummaryItemCount: 0,
-    recordScrollPosition: () => {},
     requestOlderMessages: () => {},
     rootRef,
     scrollContainerRef,

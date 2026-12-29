@@ -50,6 +50,19 @@ describe("useChatTimelineClock", () => {
     expect(vi.getTimerCount()).toBe(1);
   });
 
+  it("keeps a resting transcript unchanged on same-day focus and visibility events", async () => {
+    const start = new Date(2026, 10, 2, 12).getTime();
+    vi.setSystemTime(start);
+    await mount();
+    await advance(60_000);
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(renders).toEqual([start]);
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
   it("refreshes if midnight passed between initial render and the effect", async () => {
     const start = new Date(2026, 10, 2, 23, 59, 59, 999).getTime();
     vi.setSystemTime(start);

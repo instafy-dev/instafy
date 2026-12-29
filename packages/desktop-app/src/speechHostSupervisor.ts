@@ -541,6 +541,7 @@ export class DesktopVoiceHostSupervisor {
   private readonly services: Record<DesktopVoiceHostServiceName, ManagedServiceRecord>;
   private readonly enabled: boolean;
   private ensurePromise: Promise<DesktopVoiceHostStatus> | null = null;
+  private statusRefresh: Promise<void> | null = null;
   private restarting = false;
   private shuttingDown = false;
   private autoBootstrapPromise: Promise<void> | null = null;
@@ -703,7 +704,14 @@ export class DesktopVoiceHostSupervisor {
   }
 
   async getStatus() {
-    await this.refreshHealth();
+    // Studio checks status even when hosting is off. Only a configured host
+    // or a managed child needs live probes, shared across concurrent readers.
+    if (this.enabled || this.services.speechService.child || this.services.providerHost.child) {
+      this.statusRefresh ??= this.refreshHealth().finally(() => {
+        this.statusRefresh = null;
+      });
+      await this.statusRefresh;
+    }
     return this.snapshot();
   }
 
@@ -734,7 +742,10 @@ export class DesktopVoiceHostSupervisor {
 
   async bootstrap(action: DesktopVoiceHostBootstrapAction = "check", dryRun = false): Promise<DesktopVoiceHostBootstrapResult> {
     const result = await this.runBootstrapAction(action, dryRun, false);
-    const hostStatus = await this.getStatus();
+    // Always report health measured after an explicit operation, even when
+    // hosting is off or a periodic status check was already under way.
+    await this.refreshHealth();
+    const hostStatus = this.snapshot();
     return {
       ok: result.ok,
       action: result.action ?? action,

@@ -54,7 +54,6 @@ type UseChatComposerLayoutStateOptions = {
   lastScrollHeightRef: MutableRefObject<number>;
   pinnedScrollTopRef: MutableRefObject<number | null>;
   queuedSummaryItemCount: number;
-  recordScrollPosition: () => void;
   requestOlderMessages: () => void;
   rootRef: MutableRefObject<HTMLDivElement | null>;
   scrollContainerRef: MutableRefObject<HTMLDivElement | null>;
@@ -89,7 +88,6 @@ export function useChatComposerLayoutState({
   lastScrollHeightRef,
   pinnedScrollTopRef,
   queuedSummaryItemCount,
-  recordScrollPosition,
   requestOlderMessages,
   rootRef,
   scrollContainerRef,
@@ -160,36 +158,38 @@ export function useChatComposerLayoutState({
 
   const handleScroll = useCallback(() => {
     const node = scrollContainerRef.current;
-    if (!node || node.clientHeight <= 0 || autoScrollPendingRef.current) {
+    if (!node || autoScrollPendingRef.current) {
       return;
     }
-    const viewportSize = { width: node.clientWidth, height: node.clientHeight };
+    const height = node.clientHeight;
+    if (height <= 0) return;
+    const width = node.clientWidth;
     const previousViewportSize = lastScrollViewportSizeRef.current;
-    lastScrollViewportSizeRef.current = viewportSize;
     const reflowed = previousViewportSize !== null
-      && (previousViewportSize.width !== viewportSize.width || previousViewportSize.height !== viewportSize.height);
-    const distanceFromBottom = node.scrollHeight - (node.scrollTop + node.clientHeight);
+      && (previousViewportSize.width !== width || previousViewportSize.height !== height);
+    if (!previousViewportSize || reflowed) lastScrollViewportSizeRef.current = { width, height };
+    const currentScrollTop = node.scrollTop;
+    const scrollHeight = node.scrollHeight;
+    const distanceFromBottom = scrollHeight - (currentScrollTop + height);
     // iOS can echo the keyboard clamp after we pin the new composer padding.
     const atPreviousBottom = shouldAutoScrollRef.current && pinnedScrollTopRef.current !== null &&
-      node.scrollTop === lastComposerScrollTopRef.current;
+      currentScrollTop === lastComposerScrollTopRef.current;
     const fromPin = atPreviousBottom || hasNotScrolledUpFromPin(node, pinnedScrollTopRef.current);
-    pinnedScrollTopRef.current = fromPin ? node.scrollTop : null;
+    pinnedScrollTopRef.current = fromPin ? currentScrollTop : null;
     const grewBelowPin = fromPin && distanceFromBottom > 1;
     const reflowedAway = reflowed && distanceFromBottom > AUTO_SCROLL_BOTTOM_THRESHOLD_PX;
     if (shouldAutoScrollRef.current && (grewBelowPin || reflowedAway)) {
       // Still following the latest message: put it back in view instead.
-      node.scrollTop = Math.max(0, node.scrollHeight - node.clientHeight);
+      node.scrollTop = Math.max(0, scrollHeight - height);
       pinnedScrollTopRef.current = node.scrollTop;
-      lastScrollHeightRef.current = node.scrollHeight;
+      lastScrollHeightRef.current = scrollHeight;
       lastComposerScrollTopRef.current = node.scrollTop;
       return;
     }
     shouldAutoScrollRef.current = distanceFromBottom <= AUTO_SCROLL_BOTTOM_THRESHOLD_PX;
     if (shouldAutoScrollRef.current) {
-      lastScrollHeightRef.current = node.scrollHeight;
+      lastScrollHeightRef.current = scrollHeight;
     }
-    recordScrollPosition();
-    const currentScrollTop = node.scrollTop;
     const previousScrollTop = lastComposerScrollTopRef.current;
     const scrollDelta = currentScrollTop - previousScrollTop;
     lastComposerScrollTopRef.current = currentScrollTop;
@@ -214,7 +214,7 @@ export function useChatComposerLayoutState({
       !fromPin &&
       // The error of a failed page moves the rows: that is no ask to try again.
       (!olderHistoryFailed || scrollDelta < 0) &&
-      currentScrollTop <= getHistoryPrefetchThresholdPx(node.clientHeight, scrollDelta)
+      currentScrollTop <= getHistoryPrefetchThresholdPx(height, scrollDelta)
     ) {
       requestOlderMessages();
     }
@@ -229,7 +229,6 @@ export function useChatComposerLayoutState({
     lastComposerScrollTopRef,
     lastScrollHeightRef,
     pinnedScrollTopRef,
-    recordScrollPosition,
     requestOlderMessages,
     scrollContainerRef,
     shouldAutoScrollRef,
