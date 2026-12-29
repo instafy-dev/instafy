@@ -1,3 +1,4 @@
+import { openSidebarSecondaryItem } from "../utils/sidebar.js";
 import { returnToConversation } from "../utils/conversationNavigation.js";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import {
@@ -95,7 +96,7 @@ test.describe("Home attention", () => {
     await resetRuntimeUserState(page, { source: "home-attention:cleanup" }).catch(() => {});
   });
 
-  test("shows the inbox count on Home and opens the surfaced conversation from Home", async ({ page }) => {
+  test("shows the inbox count on Home and opens the surfaced conversation from Activity", async ({ page }) => {
     page.setDefaultTimeout(60_000);
 
     const projectId = await prepareStudio(page);
@@ -141,7 +142,7 @@ test.describe("Home attention", () => {
     const conversationId2 = await waitForConversationControllerIdChange(page, conversationId1);
 
     await expect(page.getByTestId("sidebar-home-badge")).toHaveText("1");
-    await page.getByTestId("sidebar-home-button").click();
+    await openSidebarSecondaryItem(page, "home");
     await expect(page.getByTestId("home-panel")).toBeVisible();
 
     const attentionItem = page.getByTestId(`home-attention-conversation-${conversationId1}`);

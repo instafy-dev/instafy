@@ -13,6 +13,59 @@ This package wraps the Instafy Studio web app in an Electron shell. The macOS bu
 - **Self-hosted runtime**: the “Connect your own machine” help dialog includes a start/stop button when running inside the desktop app.
   - The first time you start a runtime, the app may prompt you to select the `runtime-agent` binary (or set `INSTAFY_RUNTIME_AGENT_BIN`).
 
+## Mac computer use
+
+Select **Browser → This device**. If prompted,
+choose **Connect your AI** to add a connection or **Choose AI** to use an existing one.
+Confirm **Use for Octo**, then resume agent control. Your default AI stays the same.
+When the agent is ready and tab sharing is off, choose **Instafy → Use a Mac App…**
+in the Mac menu bar or **Use a Mac app…** in Browser settings.
+
+- Choose **Instafy** to share selected buttons in this **Studio** window. This
+  works with macOS Accessibility off. The isolated preload matches visible buttons
+  by their accessible labels and location in Studio. The agent can toggle the
+  sidebar, split view and expanded browser, jump to the latest message or open
+  the composer menu. The snapshot excludes chat text, drafts and embedded pages.
+  Send, account settings and approval prompts are unavailable.
+- For another supported app, open its window first. If Accessibility is off, choose
+  **Request Access** and enable Instafy under
+  **System Settings → Privacy & Security → Accessibility**.
+  The setup sheet checks again when you return. You can cancel
+  without sharing anything. Review the title carefully because this choice shares
+  accessible text and controls in that window.
+
+Choose **Allow for 5 Minutes** to replace browser tools for any agent you send
+a task to on this device’s browser connection. Try asking Octo to collapse the
+Instafy sidebar and report the new button label, or replace and read back text in
+a scratch TextEdit document. Choose **Allow Once** for each action. **Stop** or
+leaving the prompt unanswered for 30 seconds ends access. **Stop Mac Access** in
+the menu bar ends access at any time. **Pause** also disconnects the agent.
+See [supported apps, button labels and limits](../../docs/Personal-Browser.md#mac-computer-use).
+
+Building on macOS requires the Swift compiler from Xcode or Command Line Tools.
+
+Run `pnpm --filter @instafy/desktop-app smoke:mac:studio` on a Mac with a desktop
+session. It uses the real sandboxed preload, a local test page, an isolated profile
+and scripted approvals. It checks sidebar presses, excluded content, hidden and
+replaced buttons, denial, Stop and reload. It needs no account, model or
+Accessibility grant.
+
+Run `pnpm --filter @instafy/desktop-app smoke:mac:setup` to test the first-use
+sheet, denial, Settings failure, cancellation and recovery in real Electron with
+simulated permission responses. It needs no Accessibility grant and changes no settings.
+
+Run `pnpm --filter @instafy/desktop-app smoke:mac:computer-use` on a Mac with a
+desktop session and Accessibility access. The smoke uses an isolated profile, a new
+TextEdit instance, a temporary document and scripted decisions in the test process.
+It runs the helper’s read-only self-test, checks access before approval, edits and reads the document through Electron,
+rejects replay, and checks Stop and Pause. No account or model is required.
+
+For the same test through the embedded Codex runtime, build the code-mode host as
+described in [DEV_SETUP.md](../../DEV_SETUP.md). Run
+`cargo test --locked --manifest-path packages/runtime-agent/Cargo.toml --test proxy_retry_budget --no-run`.
+Set `INSTAFY_MAC_SMOKE_TEST_BIN` to the absolute path of the test executable Cargo
+prints when running the smoke. A local proxy fixture scripts the model's calls.
+
 ## Location permission
 
 Studio's window session has its own permission handler (`src/studioPermissions.ts`). Geolocation is allowed only

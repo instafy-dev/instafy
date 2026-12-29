@@ -1655,6 +1655,72 @@ async fn refusing_the_run_binding_rolls_back_the_job_and_retains_the_event() -> 
 }
 
 #[tokio::test]
+async fn owner_can_distinguish_support_intake_from_pausing() -> anyhow::Result<()> {
+    with_fixture("support-intake", async |case| {
+        let path = format!("/automations/{}", case.automation_id);
+        let list = format!("/projects/{}/automations", case.project_id);
+        let get = async |url: &str, token: &str| {
+            automation_json_request(&case.app, "GET", url, token, Value::Null).await
+        };
+        let (status, items) = get(&list, &case.owner_token).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(items[0]["supportIntake"], "enabled");
+        let (status, items) = get(&list, &case.operator_token).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(items, json!([]));
+        assert_ne!(get(&path, &case.operator_token).await?.0, StatusCode::OK);
+
+        let credential = case.pin_for_shared_steps().await?;
+        let (status, paused) = automation_json_request(
+            &case.app,
+            "PATCH",
+            &path,
+            &case.owner_token,
+            json!({"status":"paused"}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(paused["supportIntake"], "enabled");
+        assert_eq!(paused["status"], "paused");
+        assert!(paused["nextRunAt"].is_null());
+        for (change, expected) in [
+            (
+                "update support_automation_routes set enabled=false where id=$1",
+                "disabled",
+            ),
+            (
+                "update support_automation_routes set retired_at=now() where id=$1",
+                "retired",
+            ),
+            (
+                "delete from support_automation_routes where id=$1",
+                "unconfigured",
+            ),
+        ] {
+            sql(&case.pool, change, &[&case.route_id]).await?;
+            let (status, current) = get(&path, &case.owner_token).await?;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(current["supportIntake"], expected);
+            assert_eq!(current["status"], "paused");
+            assert!(current["metadata"].get("supportSubscription").is_none());
+            for private_id in [credential, case.reporter_id, case.route_id] {
+                assert!(!current.to_string().contains(&private_id.to_string()));
+            }
+        }
+        sql(
+            &case.pool,
+            "update automations set metadata=metadata-'supportSubscription' where id=$1",
+            &[&case.automation_id],
+        )
+        .await?;
+        let (_, normal) = get(&path, &case.owner_token).await?;
+        assert!(normal.get("supportIntake").is_none());
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn support_route_refuses_manual_runs_sharing_and_new_participants() -> anyhow::Result<()> {
     with_fixture("support-private", async |case| {
         case.prepare_dispatch().await?;
@@ -2163,6 +2229,19 @@ async fn exercise_job_claim(cli: Option<String>, all_sources: bool) -> anyhow::R
             assert_eq!(assignment().await?, assigned);
         }
 
+        // A job acting as the owner still has no interactive intake controls.
+        let (status, visible) = automation_json_request(
+            &case.app,
+            "GET",
+            &format!("/automations/{}", case.automation_id),
+            &token,
+            Value::Null,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert!(visible.get("supportIntake").is_none());
+        assert!(visible["metadata"].get("supportSubscription").is_none());
+
         // Even the assigned job cannot pause, delete or otherwise manage its trigger.
         for method in ["PATCH", "DELETE"] {
             let (denied, _) = automation_json_request(
@@ -2520,6 +2599,7 @@ async fn automation_connections_offer_requires_exact_owner_consent() -> anyhow::
                 &[&case.automation_id, &case.owner_id, &case.project_id, &expired]).await
         };
         let base = format!("/automations/{}/connections",case.automation_id);
+        let offers = format!("{base}/offers");
         let owner = &case.owner_token;
         let call = async |method: &str, path: &str, actor: &str| {
             automation_json_request(&case.app, method, path, actor, json!({})).await
@@ -2536,9 +2616,9 @@ async fn automation_connections_offer_requires_exact_owner_consent() -> anyhow::
         for id in [expired, withdrawn, Uuid::new_v4()] {
             refused(&format!("{base}/offers/{id}"), owner, StatusCode::NOT_FOUND).await?;
         }
+        assert_eq!(call("GET",&offers,owner).await?, (StatusCode::OK,json!([])));
 
         let id = issue(false).await?;
-        let older = issue(false).await?;
         let url = format!("{base}/offers/{id}");
         let accept = format!("{url}/accept");
         let other: Uuid = sql_one(&case.pool,
@@ -2546,7 +2626,10 @@ async fn automation_connections_offer_requires_exact_owner_consent() -> anyhow::
              values ($1,$2,'another task','hourly',1,'paused') returning id",
             &[&case.project_id,&case.owner_id]).await?;
         refused(&format!("/automations/{other}/connections/offers/{id}"),owner,StatusCode::NOT_FOUND).await?;
+        assert_eq!(call("GET",&format!("/automations/{other}/connections/offers"),owner).await?,
+            (StatusCode::OK,json!([])));
         for user in [&case.reporter_token, &case.operator_token] {
+            assert_eq!(call("GET",&offers,user).await?.0, StatusCode::NOT_FOUND);
             refused(&url,user,StatusCode::NOT_FOUND).await?;
         }
         let runtime = Uuid::new_v4().to_string();
@@ -2558,9 +2641,11 @@ async fn automation_connections_offer_requires_exact_owner_consent() -> anyhow::
             prefer_runtime: None, ttl_seconds: Some(300),
         }).map_err(|error| controller_error("scoped offer fixture", error))?;
         for user in ["service-role-token", scoped.token.as_str()] {
+            assert_eq!(call("GET",&offers,user).await?.0, StatusCode::UNAUTHORIZED);
             refused(&url,user,StatusCode::UNAUTHORIZED).await?;
         }
         case.set_status("active").await?;
+        assert_eq!(call("GET",&offers,owner).await?.0, StatusCode::NOT_FOUND);
         refused(&url,owner,StatusCode::NOT_FOUND).await?;
         case.set_status("paused").await?;
         let (status, preview) = call("GET",&url,owner).await?;
@@ -2572,6 +2657,19 @@ async fn automation_connections_offer_requires_exact_owner_consent() -> anyhow::
             "installationId":"12", "accountId":"13", "repositoryId":"9007199254740993",
             "verifiedAt":verified, "expiresAt":expires
         }));
+        assert_eq!(call("GET",&offers,owner).await?, (StatusCode::OK,json!([preview])));
+        // Discovery cannot choose between valid offers, even if a concurrent
+        // withdrawal has locked one. The owner can still name an exact ID.
+        let older = issue(false).await?;
+        assert_eq!(call("GET",&offers,owner).await?.0, StatusCode::NOT_FOUND);
+        {
+            let mut connection = case.pool.get().await?;
+            let withdrawal = connection.transaction().await?;
+            withdrawal.execute("update automation_connection_offers set revoked_at=now() where id=$1", &[&older]).await?;
+            assert_eq!(call("GET",&offers,owner).await?.0, StatusCode::NOT_FOUND);
+            withdrawal.rollback().await?;
+        }
+        assert_eq!(call("GET",&url,owner).await?, (StatusCode::OK,preview));
         for input in [json!({"repositoryId":"10"}), json!({"action":"github.pull_request.create"}), json!([]), Value::Null] {
             assert_eq!(automation_json_request(&case.app,"POST",&accept,owner,input).await?.0, StatusCode::BAD_REQUEST);
         }
@@ -2580,6 +2678,7 @@ async fn automation_connections_offer_requires_exact_owner_consent() -> anyhow::
         if first.0 != StatusCode::OK { std::mem::swap(&mut first,&mut other); }
         assert_eq!((first.0,other.0),(StatusCode::OK,StatusCode::NOT_FOUND));
         let bound: Uuid = serde_json::from_value(first.1["id"].clone())?;
+        assert_eq!(call("GET",&offers,owner).await?, (StatusCode::OK,json!([])));
         let granted = first.1["grantedAt"].as_str().context("missing grant time")?;
         assert_eq!(call("GET",&base,owner).await?.1, json!([{
             "id":bound, "action":"github.repository.metadata.read", "appId":"11",
@@ -2594,11 +2693,13 @@ async fn automation_connections_offer_requires_exact_owner_consent() -> anyhow::
         assert_eq!(call("DELETE",&format!("{base}/{bound}"),owner).await?.0, StatusCode::OK);
         refused(&url,owner,StatusCode::NOT_FOUND).await?;
         refused(&format!("{base}/offers/{older}"),owner,StatusCode::NOT_FOUND).await?;
+        assert_eq!(call("GET",&offers,owner).await?, (StatusCode::OK,json!([])));
         let outstanding = issue(false).await?;
         let outstanding_url = format!("{base}/offers/{outstanding}");
         assert_eq!(call("GET",&outstanding_url,owner).await?.0, StatusCode::OK);
         sql(&case.pool, "update support_automation_routes set retired_at=now() where id=$1", &[&case.route_id]).await?;
         refused(&outstanding_url,owner,StatusCode::NOT_FOUND).await?;
+        assert_eq!(call("GET",&offers,owner).await?, (StatusCode::OK,json!([])));
         assert!(issue(false).await.is_err());
         assert_eq!(call("GET",&base,owner).await?.1,json!([]));
         assert_eq!(case.jobs().await?,0);
@@ -3564,6 +3665,56 @@ async fn completed_assignment_save_resolves_the_writer_only_after_validating_the
 }
 
 #[tokio::test]
+async fn desktop_refresh_finishes_before_the_only_support_save() -> anyhow::Result<()> {
+    with_fixture("support-desktop-refresh", async |case| {
+        let input = finish_support_assignment(case, false).await?;
+        let request = save_lookup(&input);
+        let lease: Uuid = serde_json::from_value(input["binding"]["leaseId"].clone())?;
+        let event: Uuid = serde_json::from_value(input["eventId"].clone())?;
+        let expected = save_pair(case, &request).await?.context("missing save")?;
+        assert_eq!(expected.0, lease);
+
+        // Desktop can sync parked changes with a write grant before the worker
+        // claims its event. This lease has the same job, runtime, run and origin.
+        let refresh: Uuid = sql_one(&case.pool,
+            "insert into workspace_leases(project_id,user_id,runtime_id,status,acquired_at,expires_at,released_at,metadata)
+             select w.project_id,w.user_id,w.runtime_id,w.status,j.leased_at,w.expires_at,e.claimed_at-interval '1 microsecond',w.metadata
+               from workspace_leases w, support_automation_events e join agent_jobs j on j.id=e.job_id
+              where w.id=$1 and e.id=$2 and j.leased_at<e.claimed_at returning id",
+            &[&lease,&event]).await?;
+        sql(&case.pool,
+            "insert into origin_access_grants(jti,project_id,origin_id,user_id,lease_id,scopes,token_type,issued_at,expires_at)
+             select gen_random_uuid(),project_id,$2,user_id,id,array['fs.write'],'http',acquired_at,expires_at
+               from workspace_leases where id=$1",&[&refresh,&expected.1]).await?;
+        assert_eq!(save_pair(case, &request).await?, Some(expected));
+        assert!(single_current(case, &single_submission(&input)).await?);
+
+        // A lease still live at claim is ambiguous, including at the boundary.
+        sql(&case.pool,
+            "update workspace_leases set released_at=(select claimed_at from support_automation_events where id=$2)
+             where id=$1",&[&refresh,&event]).await?;
+        assert_eq!(save_pair(case, &request).await?, None);
+        assert!(!single_current(case, &single_submission(&input)).await?);
+        sql(&case.pool,
+            "update workspace_leases set released_at=(select claimed_at + interval '1 microsecond' from support_automation_events where id=$2)
+             where id=$1",&[&refresh,&event]).await?;
+        assert_eq!(save_pair(case, &request).await?, None);
+        assert!(!single_current(case, &single_submission(&input)).await?);
+
+        // Neither the resolver nor the direct verifier can accept an early
+        // lease as the proposal, even if it matches the supplied artifact.
+        sql(&case.pool,"delete from origin_access_grants where lease_id=$1",&[&refresh]).await?;
+        sql(&case.pool,
+            "update workspace_leases set acquired_at=(select j.leased_at from agent_jobs j
+             join support_automation_events e on e.job_id=j.id where e.id=$2) where id=$1",
+            &[&lease,&event]).await?;
+        assert_eq!(save_pair(case, &request).await?, None);
+        assert!(!single_current(case, &single_submission(&input)).await?);
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
 async fn completed_assignment_save_requires_one_released_writer_even_if_the_artifact_names_one(
 ) -> anyhow::Result<()> {
     with_fixture("support-save-ambiguity", async |case| {
@@ -3584,6 +3735,9 @@ async fn completed_assignment_save_requires_one_released_writer_even_if_the_arti
         assert!(save_pair(case,&request).await?.is_some());
         sql(&case.pool,grant,&[&lease,&other]).await?;
         assert_eq!(save_pair(case,&request).await?, None);
+        assert!(!single_current(case, &single_submission(&input)).await?);
+        let selection = serde_json::from_value(single_submission(&input))?;
+        assert!(!pause_single_submission(&case.pool, &selection).await);
         sql(&case.pool,"update workspace_leases set acquired_at=acquired_at-interval '1 day' where id=$1",&[&other]).await?;
         assert!(save_pair(case,&request).await?.is_some());
         sql(&case.pool,"update origin_access_grants set scopes=array['fs.read'] where lease_id=$1",&[&lease]).await?;

@@ -59,6 +59,7 @@ export function BrowserReadingRow({
       data-browser-session-safe-zone="true"
       data-testid="browser-reading-row"
     >
+      <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-violet-500 dark:bg-violet-400" />
       {openingLine ? (
         // The site is the line: no list repeats it.
         <span className="min-w-0 flex-1 truncate font-medium text-slate-600 dark:text-slate-300" title={openingLine}
@@ -72,7 +73,7 @@ export function BrowserReadingRow({
           </span>
           <ul
             aria-labelledby={labelId}
-            className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            className="@container/reading-pages flex min-w-0 flex-1 items-center gap-3 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
             {pages.map((page) => {
               const host = browserReadingHost(page);
@@ -81,12 +82,12 @@ export function BrowserReadingRow({
               return (
                 <li
                   key={page.id}
-                  className="inline-flex min-w-0 max-w-[11rem] flex-none items-center sm:max-w-[16rem] gap-1 rounded-full border border-violet-500/25 bg-violet-500/5 px-2 py-0.5 text-slate-700 dark:text-slate-200"
+                  className="inline-flex max-w-full flex-none items-center gap-1 py-0.5 text-slate-800 dark:text-slate-100"
                   data-testid="browser-reading-page"
                   title={fullTitle ? `${fullTitle}\n${page.url}` : page.url}
                 >
-                  <span className="flex-none font-medium">{host}</span>
-                  {title ? <span className="truncate text-slate-500 dark:text-slate-400">· {title}</span> : null}
+                  <span className="max-w-full shrink-0 truncate font-medium">{host}</span>
+                  {title ? <span className="truncate text-slate-500 @max-[14rem]/reading-pages:sr-only dark:text-slate-400">· {title}</span> : null}
                 </li>
               );
             })}

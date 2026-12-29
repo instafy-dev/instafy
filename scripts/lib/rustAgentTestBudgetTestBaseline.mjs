@@ -45,6 +45,50 @@ ${exactSource}
     .replace(checkout, () => original));
 }
 
+function withoutHostedCodexCache(job) {
+  // Undo only these literal steps and the two matching key prefixes. Keep
+  // whole-workflow checks sensitive to unrelated changes and relaxed guards.
+  const steps = [
+    `      - name: Identify Codex sources
+        if: runner.environment == 'github-hosted'
+        id: codex
+        env:
+          CI_CACHE_RUNNER: \${{ runner.environment }}
+        run: node scripts/ci-codex-cache.mjs key
+
+`,
+    `      - name: Prepare cached Codex sources
+        if: runner.environment == 'github-hosted'
+        env:
+          CI_CACHE_RUNNER: \${{ runner.environment }}
+          CODEX_CACHE_PREFIX: \${{ steps.codex.outputs.prefix }}
+          EXACT_HIT: \${{ steps.readCargo.outputs.cache-hit == 'true' || steps.mainCargo.outputs.cache-hit == 'true' }}
+        run: node scripts/ci-codex-cache.mjs prepare
+
+`,
+    `
+      - name: Record compiled Codex sources
+        if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main'
+        env:
+          CI_CACHE_RUNNER: \${{ runner.environment }}
+          CODEX_CACHE_PREFIX: \${{ steps.codex.outputs.prefix }}
+          EXACT_HIT: \${{ steps.readCargo.outputs.cache-hit == 'true' || steps.mainCargo.outputs.cache-hit == 'true' }}
+        run: node scripts/ci-codex-cache.mjs record
+`,
+    `        id: readCargo
+`,
+    `        id: mainCargo
+`,
+  ];
+  for (const step of steps) {
+    assert.equal(job.split(step).length, 2, "one exact Codex cache edit required");
+    job = job.replace(step, "");
+  }
+  const prefix = "rust-ci-v3-${{ steps.codex.outputs.prefix }}";
+  assert.equal(job.split(prefix).length, 3, "both agent keys must match");
+  return job.replaceAll(prefix, "rust-ci-v3-");
+}
+
 export function withoutRustAgentTestChanges(file, source) {
   if (file !== "build.yml") return source;
   for (const key of ["rust-fmt", "javascript-contracts", "javascript-frontend", "javascript-cli", "javascript-desktop"]) {
@@ -58,7 +102,7 @@ export function withoutRustAgentTestChanges(file, source) {
     ["    timeout-minutes: 45"], "the runtime agent's Rust tests must retain their reviewed 45-minute budget");
   assert.equal(job.split(RUST_AGENT_TEST_BUDGET).length, 2, "the 45-minute budget keeps its reason");
   assert.equal(job.split(checkedFetch).length, 2, "one checked V8 fetch is required");
-  return source.replace(marker + job, () => marker + job
+  return source.replace(marker + job, () => marker + withoutHostedCodexCache(job)
     .replace(RUST_AGENT_TEST_BUDGET, () => previousBudget)
     .replace(checkedFetch, () => previousFetch));
 }

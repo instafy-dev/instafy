@@ -264,7 +264,7 @@ export function placeReplyDrafts(messages: ChatMessage[], drafts: readonly ChatM
 
 // Ordinary batches finish within the agent’s 200 ms cadence. Only give
 // multi-screen bursts extra time, with a fixed deadline for each snapshot.
-export const LARGE_REPLY_BURST_CHARS = 1024;
+const LARGE_REPLY_STEPS = 12;
 const DRAFT_STEP_MS = 32;
 type DraftBurst = { length: number; deadline: number };
 type DisplayedDraft = ReplyDraft & { due?: DraftBurst; latest?: DraftBurst };
@@ -287,9 +287,11 @@ function useDisplayedDrafts(conversationId: string | null, drafts: ReplyDraft[])
       const remaining = draft.text.length - before.length;
       if (remaining <= 16 || !draft.text.startsWith(before)) return draft;
       // Finish the earlier text on time without flushing a new burst on its deadline.
+      // A list can fill several screens with very few characters.
+      const large = remaining >= 1024 || draft.text.slice(before.length).split("\n", LARGE_REPLY_STEPS).length === LARGE_REPLY_STEPS;
       const latest = prior?.latest && prior.seq === draft.seq && prior.attempt === draft.attempt
         ? prior.latest
-        : { length: draft.text.length, deadline: draft.updatedAt + DRAFT_STEP_MS * (remaining >= LARGE_REPLY_BURST_CHARS ? 12 : 5) };
+        : { length: draft.text.length, deadline: draft.updatedAt + DRAFT_STEP_MS * (large ? LARGE_REPLY_STEPS : 5) };
       const due = prior?.due ?? latest;
       const step = ({ length, deadline }: DraftBurst) =>
         Math.ceil((length - before.length) / Math.max(1, Math.ceil((deadline - now) / DRAFT_STEP_MS)));

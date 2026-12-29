@@ -7,7 +7,7 @@ import {
   waitForProjectBootstrap,
 } from "./utils/harness.js";
 import { createPublicChatFromTopBar } from "./utils/chatUi.js";
-import { openTeamDirectory, openCreditsPanel, openSecretsPanel } from "./utils/sidebar.js";
+import { openTeamDirectory, openCreditsPanel, openSecretsPanel, openSidebarSecondaryItem } from "./utils/sidebar.js";
 
 interface StudioStoreSnapshot {
   activeProjectId?: string | null;
@@ -335,7 +335,7 @@ test.afterEach(async ({ page }) => {
     await expect(page.getByTestId("credits-balance-row")).toBeVisible({ timeout: 15_000 });
   });
 
-  loadsStudioTest("Home and panels return to the current chat without accumulating tabs", async ({ page }) => {
+  loadsStudioTest("Activity and panels return to the current chat without accumulating tabs", async ({ page }) => {
     test.setTimeout(60_000);
     await page.goto("/studio");
     await expect(page.getByTestId("chat-input")).toBeVisible({ timeout: 30_000 });
@@ -343,9 +343,9 @@ test.afterEach(async ({ page }) => {
     const conversationTitle = (await title.innerText()).trim();
     const conversationId = await activeConversationId(page);
 
-    await page.getByTestId("sidebar-home-button").click();
-    await expect(page.getByTestId("studio-home-title")).toHaveText("Home");
-    await expect(page.getByRole("button", { name: "Close Home", exact: true })).toHaveCount(0);
+    await openSidebarSecondaryItem(page, "home");
+    await expect(page.getByTestId("studio-home-title")).toHaveText("Activity");
+    await expect(page.getByRole("button", { name: "Close Activity", exact: true })).toHaveCount(0);
     await page.getByTestId("home-resume-conversation").click();
     await expect(title).toHaveText(conversationTitle);
     expect(await activeConversationId(page)).toBe(conversationId);

@@ -52,16 +52,16 @@ describe("list origins and visit state", () => {
     await act(async () => navigation.setState("home", state, DEFAULT_HOME_LIST_STATE));
     const homeScroll = navigation.scrollIdentity;
     await push("projectId=other-space&conversationControllerId=chat-b");
-    expect(navigation.returnLabel).toBe("Back to Home");
+    expect(navigation.returnLabel).toBe("Back to Activity");
     const chatKey = location.key;
     await push("projectId=other-space&conversationControllerId=chat-b&conversationId=local-b", { replace: true, state: { instafyVisitKey: chatKey } });
-    expect(navigation.returnLabel).toBe("Back to Home");
+    expect(navigation.returnLabel).toBe("Back to Activity");
     await move(navigation.returnToList);
     expect(location.search).toContain("panel=home");
     expect(navigation.getState("home", DEFAULT_HOME_LIST_STATE)).toEqual(state);
     expect(navigation.scrollIdentity).toBe(homeScroll);
     await move(() => { void navigate(1); });
-    expect(navigation.returnLabel).toBe("Back to Home");
+    expect(navigation.returnLabel).toBe("Back to Activity");
   });
   it("keeps Chats query and filter on Back, but starts a fresh visit clean", async () => {
     await push("projectId=space-a&workspaceTab=history&conversationId=chat-a");

@@ -176,7 +176,7 @@ test("granting control under a menu defers native shield attachment without unlo
   shield.destroy();
 });
 
-test("surface clicks request confirmation, animation does not steal focus, and hidden surfaces stay quiet", async () => {
+test("surface clicks request confirmation, activity does not steal focus, and hidden surfaces stay quiet", async () => {
   const owner = new FakeOwner();
   let view, requests = 0, escapes = 0;
   const shield = new PersonalBrowserInputShield({
@@ -189,7 +189,10 @@ test("surface clicks request confirmation, animation does not steal focus, and h
   shield.sync(true, true, bounds, true);
   await Promise.resolve();
   assert.match(view.webContents.scripts.at(-1), /working = "true"/);
-  assert.match(decodeURIComponent(view.webContents.loadedUrl), /prefers-reduced-motion/);
+  const markup = decodeURIComponent(view.webContents.loadedUrl);
+  assert.match(markup, /border-top: 1px solid/);
+  assert.match(markup, /data-working="true".*border-top: 2px solid/);
+  assert.doesNotMatch(markup, /gradient\(|mask-image|animation:|box-shadow/);
   let prevented = false;
   const event = { preventDefault: () => { prevented = true; } };
   view.webContents.emit("before-mouse-event", event, { type: "mouseUp", button: "left" });

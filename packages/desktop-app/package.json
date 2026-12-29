@@ -1,17 +1,20 @@
 {
   "name": "@instafy/desktop-app",
   "private": true,
-  "version": "0.2.31",
+  "version": "0.2.32",
   "license": "AGPL-3.0-only",
   "description": "Instafy desktop app (Electron).",
   "desktopName": "dev.instafy.studio.desktop",
   "type": "commonjs",
   "main": "dist/main.js",
   "scripts": {
-    "build": "pnpm --filter @instafy/desktop-runtime-agent build && tsup && node scripts/sync-frontend-host-scripts.mjs && node scripts/download-speech-bootstrap-assets.mjs",
+    "build": "pnpm --filter @instafy/desktop-runtime-agent build && tsup && node scripts/build-mac-computer-use.mjs && node scripts/sync-frontend-host-scripts.mjs && node scripts/download-speech-bootstrap-assets.mjs",
     "start": "pnpm --filter @instafy/desktop-runtime-agent build && pnpm build && node scripts/launch.mjs",
     "smoke:browser:video": "pnpm build && electron scripts/browser-tab-video-smoke.cjs",
     "smoke:browser:explore": "pnpm build && electron scripts/browser-tab-explore-smoke.cjs",
+    "smoke:mac:computer-use": "pnpm build && electron scripts/mac-computer-use-smoke.cjs",
+    "smoke:mac:setup": "pnpm build && electron scripts/mac-computer-use-setup-smoke.cjs",
+    "smoke:mac:studio": "pnpm build && electron scripts/mac-studio-control-smoke.cjs",
     "smoke:studio:permissions": "pnpm build && electron scripts/studio-permissions-smoke.cjs",
     "smoke:studio:window-open": "pnpm build && electron scripts/window-open-smoke.cjs",
     "smoke:voice:host": "pnpm build && node scripts/voice-host-smoke.mjs",
@@ -60,6 +63,7 @@
     "files": [
       "dist/**",
       "assets/browser-tab-video.html",
+      "assets/mac-computer-use-setup.html",
       "package.json",
       "!**/node_modules/**/*.test.ts",
       "!**/node_modules/**/tests/**"
@@ -92,6 +96,10 @@
         {
           "from": "build/instafy-reopen",
           "to": "Helpers/instafy-reopen"
+        },
+        {
+          "from": "build/instafy-computer-use",
+          "to": "Helpers/instafy-computer-use"
         }
       ],
       "artifactName": "instafy-${version}-mac-${arch}.${ext}",

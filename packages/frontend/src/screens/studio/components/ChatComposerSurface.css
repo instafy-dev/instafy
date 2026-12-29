@@ -71,6 +71,8 @@
 
 .chat-composer-surface {
   --chat-composer-radius: 1.5rem;
+  /* Follow the field's curve inside its 6px padding and 1px border. */
+  --chat-composer-inner-radius: calc(var(--chat-composer-radius) - 0.375rem - 1px);
   border-radius: var(--chat-composer-radius);
   container-type: inline-size;
   container-name: chat-composer;
@@ -80,9 +82,17 @@
   --chat-composer-radius: 1.75rem;
 }
 
-/* Follow the field's curve inside its 6px padding and 1px border. */
 .chat-composer-surface .chat-composer-action {
-  border-radius: calc(var(--chat-composer-radius) - 0.375rem - 1px);
+  border-radius: var(--chat-composer-inner-radius);
+}
+
+/* Give the leading context chip the same inset at the top and the start. */
+.chat-composer-toolbar:has(> .chat-composer-context:first-child) {
+  padding-inline-start: 0;
+}
+
+.chat-composer-toolbar > .chat-composer-context:first-child .chat-composer-context-trigger {
+  border-start-start-radius: var(--chat-composer-inner-radius);
 }
 
 /* Use the visible viewport, including visual-only keyboard resize, so larger

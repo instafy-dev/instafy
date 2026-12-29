@@ -4,7 +4,7 @@ import { act, createRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatHistoryPlaceholder, ChatHistorySpacer, ChatTranscriptViewport } from "../ChatTranscriptViewport";
-import { useKeepOpeningSpeakerLabels } from "../chatTranscriptIdentityLayout";
+import { useOpeningSpeakerLayout } from "../chatTranscriptIdentityLayout";
 
 describe("ChatTranscriptViewport", () => {
   let container: HTMLDivElement;
@@ -25,38 +25,49 @@ describe("ChatTranscriptViewport", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  it("shows a saved answer immediately and keeps its labels when a late directory arrives", async () => {
+  it("settles a saved solo layout before showing text, without a second wait on refresh", () => {
     const scrollContainerRef = createRef<HTMLDivElement>();
-    type Lookup = "waiting" | "failed" | null;
-    function Chat({ id, lookup }: { id: string | null; lookup: Lookup }) {
-      const keepLabels = useKeepOpeningSpeakerLabels(id, lookup);
+    type Layout = "solo" | "participants" | "unresolved";
+    function Chat({ id, layout, live }: { id: string | null; layout: Layout; live: boolean }) {
+      const opening = useOpeningSpeakerLayout(id, layout, !live);
       return <ChatTranscriptViewport
         ariaLabel="Conversation"
         scrollContainerRef={scrollContainerRef}
-        identityLayout={lookup || keepLabels ? "participants" : "solo"}
+        identityLayout={opening ?? "participants"}
       >
-        <p>Saved answer</p>
+        {opening ? <p>Saved answer</p> : <ChatHistoryPlaceholder />}
       </ChatTranscriptViewport>;
     }
-    const render = (id: string | null, lookup: Lookup) => act(() => root.render(<Chat id={id} lookup={lookup} />));
+    const render = (id: string | null, layout: Layout, live = false) =>
+      act(() => root.render(<Chat id={id} layout={layout} live={live} />));
     const identity = () => container.querySelector("[data-chat-identity-layout]")?.getAttribute("data-chat-identity-layout");
-    render(null, "waiting");
-    expect(container.textContent).toBe("Saved answer");
-    render("a", "waiting");
-    expect(container.textContent).toBe("Saved answer");
-    expect(scrollContainerRef.current?.style.visibility).toBe("");
-    expect(identity()).toBe("participants");
-    render("a", null);
-    expect(identity()).toBe("participants");
-    render("b", null); // The next chat already knows its speakers.
-    expect(identity()).toBe("solo");
-    render("b", "waiting");
-    expect(container.textContent).toBe("Saved answer");
-    render("b", null);
-    expect(identity()).toBe("solo");
-    render("c", "failed");
-    render("c", null);
-    expect(identity()).toBe("participants");
+    vi.useFakeTimers();
+    try {
+      render(null, "unresolved");
+      expect(container.textContent).toBe("Saved answer");
+      render("a", "unresolved");
+      act(() => { vi.advanceTimersByTime(350); });
+      expect(container.textContent).toBe("Opening chat…");
+      render("a", "solo");
+      expect(container.textContent).toBe("Saved answer");
+      expect(identity()).toBe("solo");
+      render("a", "unresolved");
+      expect(container.textContent).toBe("Saved answer");
+      render("b", "participants");
+      expect(container.textContent).toBe("Saved answer");
+      render("c", "unresolved");
+      act(() => { vi.advanceTimersByTime(350); });
+      render("c", "unresolved");
+      act(() => { vi.advanceTimersByTime(150); });
+      expect(container.textContent).toBe("Saved answer");
+      render("c", "solo");
+      expect(identity()).toBe("participants");
+      render("d", "unresolved");
+      render("d", "unresolved", true);
+      expect(container.textContent).toBe("Saved answer");
+      render("d", "solo");
+      expect(identity()).toBe("participants");
+    } finally { vi.useRealTimers(); }
   });
 
   it("keeps the existing composer and shows progress above readable messages only on a slow fetch", async () => {

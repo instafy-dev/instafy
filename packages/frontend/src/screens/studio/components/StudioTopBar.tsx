@@ -20,6 +20,7 @@ import { StudioHistoryControls, studioHistoryControlsAvailable } from "../../../
 import { Button, IconButton } from "../../../components/Button";
 import { Badge } from "../../../components/Badge";
 import { Text } from "../../../components/Text";
+import { StudioEntryLabel } from "../../../components/StudioEntryFrame";
 import { OctoMark } from "../../../components/OctoMark";
 import { StudioDialogPopover } from "../../../components/aria/StudioPopover";
 import { useProfile } from "../../../profile/ProfileProvider";
@@ -79,6 +80,7 @@ export interface StudioTopBarProps {
     searchTriggerRef: RefObject<HTMLButtonElement | null>;
   };
   mobileNavigation?: {
+    openingChat?: boolean;
     history: StudioHistory;
     visitKey: string;
     onOpenPicker: () => void;
@@ -118,7 +120,7 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
   const [desktopSpeechTunnelStatus, setDesktopSpeechTunnelStatus] = useState<DesktopSpeechTunnelBridgeStatus | null>(null);
   const [desktopVoiceStatusLoading, setDesktopVoiceStatusLoading] = useState(false);
 
-  const { conversationWorkspace, tabs: workspaceTabs, activeTabId, focusTab, closeTab, keepTabOpen, requestUrlPush, openConversationTab } = useWorkspaceTabs();
+  const { conversationWorkspace, conversationTabsRestored, tabs: workspaceTabs, activeTabId, focusTab, closeTab, keepTabOpen, requestUrlPush, openConversationTab } = useWorkspaceTabs();
   const { conversations, activeConversationId, remoteConversationHistoryResolved,
     remoteConversationHistoryError, projectKey: conversationsProjectKey } = useConversations();
   const participantsSnapshot = useChatParticipantsSnapshot();
@@ -181,10 +183,10 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
     ? conversations.find(conversation => conversation.localId === activeWorkspaceTab.workspaceOwner?.conversationId) : null;
   const topbarLocationTitle = topbarLocationOverride?.title ?? workConversation?.title ?? activeWorkspaceTab?.title ?? resolvedProjectName;
   // The tab label can trail the restored conversation by one paint.
-  const mobileChatTitle = !topbarLocationOverride && activeConversation && isDefaultConversationTitle(topbarLocationTitle)
-    ? remoteConversationHistoryResolved === false && !remoteConversationHistoryError && isDefaultConversationTitle(activeConversation.title)
-      ? "" : activeConversation.title
-    : topbarLocationTitle;
+  const titleConversation = !topbarLocationOverride && isDefaultConversationTitle(topbarLocationTitle) ? activeConversation : null;
+  const waitingForChatTitle = remoteConversationHistoryResolved === false && isDefaultConversationTitle(titleConversation?.title);
+  const pendingLink = waitingForChatTitle && titleConversation?.remoteSummaryPending;
+  const chatTitle = pendingLink ? "Chat" : titleConversation?.title ?? topbarLocationTitle;
   // ChatPanel owns the live roster. Do not briefly show the previous chat's
   // members while it publishes the newly selected conversation's snapshot.
   const headerParticipants = participantsSnapshot.conversationId === (activeConversation?.controllerId ?? null)
@@ -355,15 +357,24 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
   );
 
   const useDesktopTabChrome = isLargeScreen && !controllerProjectMissing && !conversationWorkspace;
+  // A restored draft can be editable before the other saved tabs arrive.
+  // A direct link can also have a tab before its chat summary arrives.
+  const restoringChatTabs = conversationWorkspace && !isGlobalPage && !controllerProjectMissing && !remoteConversationHistoryError &&
+    (!activeWorkspaceTab ? Boolean(topbarLocationOverride) : activeWorkspaceTab.kind === "conversation" &&
+      (!conversationTabsRestored || pendingLink));
   const showConversationQuickTabs = conversationWorkspace && Boolean(activeConversation || workConversation || (!activeWorkspaceTab && organizationChatTabs?.tabs.length));
   // Only the integrated macOS layout: elsewhere the header keeps the inset
   // (a real notch on iOS) and the shell keeps owning the drag strip.
   const titleBarFree = useDesktopTabChrome && desktopTitleBarFree();
   const hasDesktopTabs = useDesktopTabChrome && workspaceTabs.length > 0;
   const resolvedTeamName = activeTeamName?.trim() || "Team & spaces";
-  const openChatTabs = organizationChatTabs?.tabs ?? workspaceTabs.filter(tab => tab.kind === "conversation");
+  const chatTabs = organizationChatTabs?.tabs ?? workspaceTabs.filter(tab => tab.kind === "conversation");
   const activeChatTabId = organizationChatTabs ? organizationChatTabs.activeId
-    : openChatTabs.find(tab => tab.conversationId === (activeConversation ?? workConversation)?.localId)?.id ?? null;
+    : chatTabs.find(tab => tab.conversationId === (activeConversation ?? workConversation)?.localId)?.id ?? null;
+  // An error restores the controls before the retry can supply the linked title.
+  const openChatTabs = pendingLink && remoteConversationHistoryError
+    ? chatTabs.map(tab => tab.id === activeChatTabId && isDefaultConversationTitle(tab.title) ? { ...tab, title: chatTitle } : tab)
+    : chatTabs;
   const selectOpenChat = (id: string) => {
     if (id === activeChatTabId) return;
     if (organizationChatTabs) {
@@ -551,13 +562,17 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
             ) : null
           }
         />
+      ) : isLargeScreen && restoringChatTabs ? (
+        <div className="flex h-12 items-end pl-7" aria-hidden="true" data-testid="chat-tabs-placeholder">
+          <StudioEntryLabel title="Chat" />
+        </div>
       ) : isLargeScreen ? (
         <div className={`flex items-center gap-2 px-4 sm:px-5 ${inlineDesktop ? "h-12" : "py-2"}`}>
           <StudioHistoryControls />
           {parentConversationButton}
           <div className="min-w-0 flex-1">{showConversationQuickTabs ? (
             <>
-              <h1 className="sr-only" data-testid="conversation-workspace-title">{topbarLocationTitle}</h1>
+              <h1 className="sr-only" data-testid="conversation-workspace-title">{chatTitle}</h1>
               <ConversationQuickTabs tabs={openChatTabs}
                 activeId={activeChatTabId}
                 scopeName={resolvedProjectName}
@@ -586,8 +601,8 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
             variant="ghost"
             radius="full"
             size="md"
-            aria-label="Home, all teams"
-            title="Home, all teams"
+            aria-label="Open Home chat"
+            title="Open Home chat"
             aria-current={navigationPage === "home" ? "page" : undefined}
             data-testid="topbar-home-button"
             className={`!min-h-12 !min-w-12 shrink-0 text-slate-600 dark:text-slate-200 ${DARK_RAIL_HOVER_CLASS} aria-[current=page]:bg-primary-50 aria-[current=page]:text-primary-600 dark:aria-[current=page]:bg-primary-500/15 dark:aria-[current=page]:text-primary-400`}
@@ -666,7 +681,7 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
             (activeWorkspaceTab?.kind === "panel" && activeWorkspaceTab.panel === "chat")
           )}
           onOpenPicker={onToggleSidebar ?? mobileNavigation.onOpenPicker}
-          title={mobilePageHeader?.title ?? mobileChatTitle}
+          title={mobilePageHeader?.title ?? (mobileNavigation.openingChat || (waitingForChatTitle && !remoteConversationHistoryError) ? "" : chatTitle)}
           conversationSwitcher={showConversationQuickTabs && !mobilePageHeader && !topbarLocationOverride && !controllerProjectMissing ? {
             onOpenChatNavigation,
             tabs: openChatTabs.map(tab => ({ ...tab, spaceName: "spaceName" in tab ? tab.spaceName : resolvedProjectName })),
@@ -679,7 +694,7 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
           primaryActions={mobilePageHeader?.actions ?? draftReturn ?? participantsControl}
           pageMenuActions={[
             ...(compactMobileContext ? [
-              ...(onOpenHome ? [{ label: "Home, all teams", icon: <span aria-hidden="true"><OctoMark className="h-5 w-5" /></span>, onPress: onOpenHome }] : []),
+              ...(onOpenHome ? [{ label: "Open Home chat", icon: <span aria-hidden="true"><OctoMark className="h-5 w-5" /></span>, onPress: onOpenHome }] : []),
               { label: "Search", icon: <Search className="h-5 w-5" aria-hidden="true" />, onPress: compactMobileContext.onSearch, testId: "mobile-header-search" },
             ] : []),
             ...(mobilePageHeader?.menuActions ?? []),

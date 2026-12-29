@@ -41,7 +41,8 @@ export function DeleteAutomationDialog({
     const timers = [RUN_CHECK_NOTICE_MS, RUN_CHECK_LIMIT_MS].map((ms) => setTimeout(() => setWaitedMs(ms), ms));
     return () => timers.forEach(clearTimeout);
   }, [automationId, reading]);
-  const waiting = reading && waitedMs < RUN_CHECK_LIMIT_MS;
+  const draft = automation?.scheduleKind === "event";
+  const waiting = !draft && reading && waitedMs < RUN_CHECK_LIMIT_MS;
   const note = waiting
     ? waitedMs > 0 ? "Checking for a run in progress…" : null
     : automation?.lastRunAt && !upToDate
@@ -51,9 +52,9 @@ export function DeleteAutomationDialog({
   return (
     <StudioConfirmDialog
       isOpen={automation !== null}
-      title="Delete automation?"
+      title={draft ? "Delete draft?" : "Delete automation?"}
       detail={automation?.name ?? null}
-      body="It won't run again. Its thread and results stay."
+      body={draft ? "This removes the saved instructions." : "It won't run again. Its thread and results stay."}
       cancelLabel="Cancel"
       confirmLabel="Delete"
       destructive

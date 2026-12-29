@@ -45,6 +45,7 @@ import {
   runGithubImportRetry,
   subscribeGithubImportRetry,
 } from "./githubImportRetryRegistry";
+import { browserRequestJobId } from "./browserRequest";
 import { InlineSecretsForm } from "./InlineSecretsForm";
 import { extractMessageDetails, getMessageType } from "./chatMessageMetadata";
 import { useOptionalProjectAccess } from "../../../projects/ProjectAccessProvider";
@@ -52,8 +53,9 @@ import {
   parseIntegrationRequestDetails,
   parseSecretRequestDetails,
   resolveUiSuggestedReplies,
+  type ParsedIntegrationRequestDetails,
 } from "./chatMessageDetailHelpers";
-import { sanitizeCardText } from "./packCardText";
+import { isValidSecretName, refusedSecretClass, sanitizeCardText } from "./packCardText";
 import { setPendingProjectSecretPrefill } from "./secretManagerDeepLink";
 
 const { listForProject: listProjectIntegrations, upsert: upsertProjectIntegration } = controllerClient.integrations;
@@ -420,7 +422,7 @@ export function SecretRequestEntry({
   // the panel, an earlier run) must not render as a demand for something the
   // person already did. The read fails open to the unsaved state.
   useEffect(() => {
-    if (!projectId) {
+    if (!projectId || !secretName) {
       setStoredNames(null);
       return;
     }
@@ -445,7 +447,7 @@ export function SecretRequestEntry({
     return () => {
       cancelled = true;
     };
-  }, [projectId]);
+  }, [projectId, secretName]);
 
   // Saves made by any card in this tab, so two cards in one conversation are
   // not each left waiting on the other.
@@ -772,6 +774,7 @@ export function SecretRequestEntry({
       shadow="sm"
       data-testid="secret-request-card"
       data-message-type="secret_request"
+      data-credential-job={browserRequestJobId(message) ?? undefined}
       // The card tier, not the alert tier. This is a contained credential card,
       // which is what that tier is for, and the two integration cards further
       // down this same file already use it. On the alert tier the card was 80%
@@ -953,18 +956,30 @@ export function SecretRequestEntry({
   );
 }
 
-export function IntegrationRequestEntry({
-  message,
-  projectId,
-  details,
-}: {
+type IntegrationRequestProps = {
   message: ChatMessage;
   projectId: string | null;
   details: Record<string, unknown> | null;
-}) {
+};
+
+export function IntegrationRequestEntry(props: IntegrationRequestProps) {
+  const { details } = props;
+  const parsed = useMemo(() => parseIntegrationRequestDetails(details), [details]);
+  // Older workers persisted integration hints without checking the destination.
+  // Refuse the whole form before starting a provider flow or rendering its text.
+  const blocked = parsed.suggestedSecretNames.find(name => !isValidSecretName(name) || refusedSecretClass(name));
+  if (blocked) return <SecretRequestEntry {...props} details={{ name: blocked }} />;
+  return <IntegrationRequestBody {...props} parsed={parsed} />;
+}
+
+function IntegrationRequestBody({
+  message,
+  projectId,
+  details,
+  parsed,
+}: IntegrationRequestProps & { parsed: ParsedIntegrationRequestDetails }) {
   const { openPanelTab, requestUrlPush } = useWorkspaceTabs();
   const { showStatus } = useStatus();
-  const parsed = useMemo(() => parseIntegrationRequestDetails(details), [details]);
   const resumeAction = useMemo(() => parseGithubImportResumeAction(details), [details]);
   const { appendMessages, conversations = [] } = useConversations();
   const {
@@ -1669,6 +1684,7 @@ export function IntegrationRequestEntry({
     <AccessDecisionCard
       data-testid="integration-request-card"
       data-message-type="integration_request"
+      data-credential-job={browserRequestJobId(message) ?? undefined}
       className="text-slate-700 dark:text-slate-200"
     >
       <AccessDecisionContent
@@ -1806,6 +1822,7 @@ export function IntegrationRequestEntry({
               size="sm"
               radius="full"
               isDisabled={!canOpenSecrets}
+              data-credential-target=""
               data-testid="integration-request-open-secrets"
               tone="accent"
             >
@@ -1883,6 +1900,7 @@ export function IntegrationRequestEntry({
                 size="sm"
                 radius="full"
                 isDisabled={!canOpenSecrets}
+                data-credential-target=""
                 data-testid="integration-request-open-secrets"
                 tone="accent"
               >

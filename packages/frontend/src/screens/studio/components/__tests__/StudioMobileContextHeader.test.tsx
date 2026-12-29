@@ -91,7 +91,7 @@ describe("StudioMobileContextHeader", () => {
 
   it("opens the shared account sheet without navigating and keeps Home and search separate", async () => {
     await render();
-    expect(document.querySelectorAll('[aria-label="Home, all teams"]')).toHaveLength(1);
+    expect(document.querySelectorAll('[aria-label="Open Home chat"]')).toHaveLength(1);
     expect(button("topbar-home-button").getAttribute("aria-current")).toBe("page");
     expect(button("topbar-home-button").getAttribute("aria-describedby")).toBeTruthy();
     expect(document.getElementById(button("topbar-home-button").getAttribute("aria-describedby")!)?.textContent).toBe("3 unread updates across teams");
@@ -116,7 +116,7 @@ describe("StudioMobileContextHeader", () => {
   it("gives Home one row with global navigation, search and the account menu", async () => {
     await render({ ...props, homeOverview: true });
     expect(container.querySelectorAll("h1")).toHaveLength(1);
-    expect(container.querySelector("h1")?.textContent).toBe("Home");
+    expect(container.querySelector("h1")?.textContent).toBe("Activity");
     expect(container.querySelector('[aria-label="Team and space"]')).toBeNull();
     expect(container.querySelector('[data-testid="sidebar-space-button"]')).toBeNull();
     expect(container.querySelector('[data-testid="home-return-navigation"]')).toBeNull();

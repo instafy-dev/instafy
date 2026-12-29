@@ -20,6 +20,7 @@ import {
   fetchAutomationProposalPermission,
   grantAutomationProposalPermission,
   revokeAutomationProposalPermission,
+  fetchPendingAutomationConnectionOffer,
   previewAutomationConnectionOffer,
   acceptAutomationConnectionOffer,
   revokeAutomationConnection,
@@ -121,6 +122,62 @@ describe("automation controller client", () => {
   const path = `${defaultRequestContext.baseUrl}/automations/${AUTOMATION_ID}/connections`;
   const target = { automationId: AUTOMATION_ID, connectionId: access.id };
 
+  it("creates a private event draft without sending a cadence and reads it back without hourly defaults", async () => {
+    const draft = automationPayload({
+      mode: "prompt", resultVisibility: "private", scheduleKind: "event", status: "paused",
+      byDay: [], byHour: null, byMinute: null, nextRunAt: null,
+    });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json(draft))
+      .mockResolvedValueOnce(Response.json([draft]));
+    vi.stubGlobal("fetch", fetchMock);
+    const created = await createProjectAutomationInController({
+      projectId: PROJECT_ID, name: "Bug scan", promptText: "Look for bugs.",
+      scheduleKind: "event", status: "paused",
+    });
+    expect(requestBody(fetchMock, 0)).toEqual({
+      name: "Bug scan", promptText: "Look for bugs.", mode: "prompt",
+      resultVisibility: "private", scheduleKind: "event", status: "paused",
+    });
+    expect(created).toMatchObject({
+      mode: "prompt", resultVisibility: "private", scheduleKind: "event", status: "paused",
+      nextRunAt: null, conversationId: null,
+    });
+    expect(await fetchProjectAutomationsFromController({ projectId: PROJECT_ID })).toEqual([created]);
+  });
+
+  it.each([{ status: "active" }, { resultVisibility: "team" }, { intervalHours: 24 }])(
+    "refuses to show an inconsistent event response as a paused draft (%j)",
+    async (overrides) => {
+      const row = automationPayload({
+        mode: "prompt", resultVisibility: "private", scheduleKind: "event", status: "paused",
+        byDay: [], byHour: null, byMinute: null, nextRunAt: null, ...overrides,
+      });
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json([row])));
+      await expect(fetchProjectAutomationsFromController({ projectId: PROJECT_ID })).rejects.toThrow("verify");
+    },
+  );
+
+  it("reads only explicit Support intake states and sends just the status when resuming", async () => {
+    const states = ["unconfigured", "disabled", "enabled", "retired"];
+    const task = { mode: "prompt", resultVisibility: "private", nextRunAt: null };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json([
+        ...states.map((supportIntake) => automationPayload({ ...task, supportIntake })),
+        automationPayload({ ...task, metadata: { supportIntake: "enabled" } }),
+        automationPayload({ ...task, supportIntake: "unknown" }),
+      ]))
+      .mockResolvedValueOnce(Response.json(automationPayload({ ...task, supportIntake: "enabled" })));
+    vi.stubGlobal("fetch", fetchMock);
+    const list = await fetchProjectAutomationsFromController({ projectId: PROJECT_ID });
+    expect(list?.map((row) => row.supportIntake)).toEqual([...states, undefined, undefined]);
+
+    const resumed = await updateAutomationInController({ automationId: AUTOMATION_ID, status: "active" });
+    expect(fetchMock.mock.calls[1][1].method).toBe("PATCH");
+    expect(requestBody(fetchMock, 1)).toEqual({ status: "active" });
+    expect(resumed?.supportIntake).toBe("enabled");
+  });
+
   it("preserves private prompt eligibility, then reads and revokes an exact binding using only the user session", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(Response.json([automationPayload({ mode: "prompt", resultVisibility: "private" })]))
@@ -193,6 +250,40 @@ describe("automation controller client", () => {
     ...access, id: review.offerId, grantedAt: undefined,
     verifiedAt: "2026-12-01T09:59:00Z", expiresAt: "2026-12-01T10:09:00Z",
   };
+
+  it("finds one verified offer using only the signed-in automation owner and never accepts it", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json([{ ...offer, extra: "discard" }]));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await fetchPendingAutomationConnectionOffer({ automationId: AUTOMATION_ID })).toEqual(offer);
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(path + "/offers", expect.objectContaining({
+      method: "GET", headers: { authorization: "Bearer token-123" }, body: undefined,
+      redirect: "error", cache: "no-store", credentials: "omit",
+    }));
+  });
+
+  it("allows manual preview when there is no pending offer or the controller predates discovery", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: 405 }));
+    vi.stubGlobal("fetch", fetchMock);
+    for (let i = 0; i < 3; i++) expect(await fetchPendingAutomationConnectionOffer(target)).toBeNull();
+  });
+
+  it("does not pick an ambiguous offer, widen scope or treat access errors as no offer", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json(offer))
+      .mockResolvedValueOnce(Response.json([offer, offer]))
+      .mockResolvedValueOnce(Response.json([{ ...offer, action: "github.pull_request.propose" }]))
+      .mockResolvedValueOnce(Response.json([{ ...offer, id: "invalid" }]))
+      .mockResolvedValueOnce(Response.json([{ ...offer, expiresAt: "2026-12-01T10:20:00Z" }]))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }));
+    vi.stubGlobal("fetch", fetchMock);
+    readControllerApiErrorMock.mockResolvedValue({ status: 403, message: "Not available" });
+    await expect(fetchPendingAutomationConnectionOffer({ automationId: "../other" })).rejects.toThrow();
+    expect(fetchMock).not.toHaveBeenCalled();
+    for (let i = 0; i < 5; i++) await expect(fetchPendingAutomationConnectionOffer(target)).rejects.toThrow();
+    await expect(fetchPendingAutomationConnectionOffer(target)).rejects.toMatchObject({ status: 403 });
+  });
+
   it("previews one opaque offer and sends only an empty object to its explicit consent endpoint", async () => {
     const receipt = { id: access.id, grantedAt: access.grantedAt };
     const fetchMock = vi.fn().mockResolvedValueOnce(Response.json(offer)).mockResolvedValueOnce(Response.json(receipt));

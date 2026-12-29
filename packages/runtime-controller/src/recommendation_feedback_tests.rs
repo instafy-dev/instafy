@@ -706,7 +706,7 @@ async fn connected_review_requires_opt_in_and_revocation_cancels_the_reminder() 
             ],
         )
         .await?;
-    db.execute("update agent_jobs set payload=payload || $2 where id=$1",
+    db.execute("update agent_jobs set lease_attempts=1, payload=payload || $2 where id=$1",
         &[&job_id, &PgJson(json!({"metadata":{"spaceReview":{"enforcedBy":"runtime-controller","automationId":automation["id"]}}}))]).await?;
     let mut body = proposal(f.other);
     body["evidence"][0]["projectId"] = json!(f.other_project);
@@ -727,11 +727,15 @@ async fn connected_review_requires_opt_in_and_revocation_cancels_the_reminder() 
         f.request(&job, "POST", &path, body.clone()).await?.0,
         StatusCode::NOT_FOUND
     );
-    assert_eq!(
-        f.request(&job, "GET", &format!("{connections}/briefing"), Value::Null)
-            .await?,
-        (StatusCode::OK, json!({"spaces":[]}))
-    );
+    let (status, before_consent) = f
+        .request(&job, "GET", &format!("{connections}/briefing"), Value::Null)
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(before_consent["spaces"], json!([]));
+    let local = before_consent["localChats"].as_array().unwrap();
+    assert_eq!(local.len(), 1);
+    assert_eq!(local[0]["conversationId"], f.public.to_string());
+    assert!(!before_consent.to_string().contains(&f.other.to_string()));
     let revoke = |item: &Value| format!("{connections}/{}", item["id"].as_str().unwrap());
     assert!(f
         .request(owner, "DELETE", &revoke(&first), Value::Null)
@@ -740,6 +744,18 @@ async fn connected_review_requires_opt_in_and_revocation_cancels_the_reminder() 
         .is_success());
     let (status, second) = grant(true).await?;
     assert!(status.is_success(), "{second}");
+    assert_eq!(
+        f.request(&job, "POST", &path, body.clone()).await?.0,
+        StatusCode::CONFLICT
+    );
+    let (status, briefing) = f
+        .request(&job, "GET", &format!("{connections}/briefing"), Value::Null)
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        briefing["spaces"][0]["projectId"],
+        f.other_project.to_string()
+    );
     let mut bad = body.clone();
     bad["evidence"][0]["messageId"] = json!(f.message);
     assert_eq!(

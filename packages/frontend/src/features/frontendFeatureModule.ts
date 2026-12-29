@@ -195,7 +195,7 @@ export interface FrontendTurnEngineWaitingNoteProps {
    * null where Studio cannot (outside Instafy Desktop).
    */
   startOnThisComputer: (() => void) | null;
-  /** That start is under way. */
+  /** The space is being started on this computer, by that action or by Studio itself. */
   starting: boolean;
   /** The controller this Studio talks to now, or null when it has none. */
   resolveControllerUrl: () => Promise<string | null>;
@@ -367,6 +367,41 @@ export interface FrontendTurnEngineYourAiRowProps {
   resolveControllerUrl: () => Promise<string | null>;
 }
 
+/** What says whether an engine can be set up from here: the space open in Studio, and this device. */
+export interface FrontendTurnEngineConnectContext {
+  projectId: string;
+  /** A space's runtime status, including whether the engine's lane covers the viewer. */
+  fetchRuntimeStatus: (params: FetchRuntimeStatusParams) => Promise<FetchRuntimeStatusResult | null>;
+  /** The controller this Studio talks to now, or null. */
+  resolveControllerUrl: () => Promise<string | null>;
+}
+
+export interface FrontendTurnEngineConnectChoiceProps {
+  /** The agent that will use it, by the name the chat shows. */
+  agentName: string;
+  isDisabled: boolean;
+  resolveControllerUrl: () => Promise<string | null>;
+  /** While it is being set up, the window it is in stays open. */
+  onBusyChange: (busy: boolean) => void;
+  /** It is set up here: makes it that agent's AI, with what the engine's own fields save. The host says how that went. */
+  onReady: (fields: TurnEngineAgentAiRequestFields) => Promise<void>;
+}
+
+/**
+ * The engine among the AIs a person can choose where a chat asks for one: the
+ * getting-started card and its Add AI connection window
+ * (docs/Local-Engine-Turns.md 5.4). It is no connection, so choosing it makes
+ * it the AI of the agent that answers there.
+ */
+export interface FrontendTurnEngineConnect {
+  /** Its name in the card's line, such as "Claude Code". */
+  label: string;
+  /** Whether this person can set it up on this device. */
+  isOffered: (context: FrontendTurnEngineConnectContext) => Promise<boolean>;
+  /** Its row in the window, shown only where it is offered. */
+  Choice: ComponentType<FrontendTurnEngineConnectChoiceProps>;
+}
+
 /**
  * An engine that an agent's turns run on instead of the runtime's own
  * (docs/Local-Engine-Turns.md 11.3): the AI an agent uses names it as its
@@ -394,10 +429,11 @@ export interface FrontendTurnEngineContribution {
    * where there is nothing to say.
    */
   WaitingNote?: ComponentType<FrontendTurnEngineWaitingNoteProps>;
+  /** The engine as a first choice of AI; without it only an agent's settings offer it. */
+  connect?: FrontendTurnEngineConnect;
   /**
-   * A status row among Your AI's connections. It is never a connection,
-   * never the default and never in the connect modal; it renders nothing
-   * where the engine is not offered.
+   * A status row among Your AI's connections. It is never a connection and
+   * never the default; it renders nothing where the engine is not offered.
    */
   YourAiRow?: ComponentType<FrontendTurnEngineYourAiRowProps>;
 }

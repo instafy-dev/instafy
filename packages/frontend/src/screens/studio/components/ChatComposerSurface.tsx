@@ -78,6 +78,7 @@ import {
   type PendingChatImageAttachment,
 } from "./useChatComposerAttachments";
 import { CHAT_IMAGE_ACCEPT } from "../../../lib/chatAttachments";
+import { DARK_CANVAS_CLASS } from "../../../theme/darkSurfaces";
 import { CHAT_COMPOSER_COLUMN_CLASS_NAME } from "./ChatColumn";
 import "./ChatReadingLayout.css";
 import { useTouchSendModePicker } from "./useTouchSendModePicker";
@@ -87,6 +88,12 @@ export type { ContinuousTypingControl } from "./ContinuousTypingStatus";
 
 type ChatComposerSurfaceProps = {
   overlayWidth?: string;
+  /**
+   * A web page (the browser, a site preview) ends where this overlay starts:
+   * the message box keeps the same space above it as below, on the colour of
+   * an empty page, so the page's end does not draw one more line.
+   */
+  belowWebPage?: boolean;
   /** Native scrollbar space reserved by the transcript in this pane. */
   scrollbarInset?: number;
   composerOverlayRef: RefObject<HTMLDivElement | null>;
@@ -316,6 +323,7 @@ function ComposerContextToken({ label, cancelLabel, onCancel, testId }: {
 
 export function ChatComposerSurface({
   overlayWidth,
+  belowWebPage = false,
   scrollbarInset = 0,
   composerOverlayRef,
   onCompactLayoutChange,
@@ -1208,7 +1216,7 @@ export function ChatComposerSurface({
         ref={composerOverlayRef}
         className={`chat-composer-reading-area pointer-events-none absolute inset-x-0 bottom-0 z-20 transition-transform duration-200 ease-out ${
           composerHidden ? "translate-y-full" : "translate-y-0"
-        } ${draftExpanded ? "top-0 pt-2" : ""}`}
+        } ${draftExpanded ? "top-0 pt-2" : ""} ${belowWebPage ? DARK_CANVAS_CLASS : ""}`}
         data-testid="chat-composer-overlay"
         data-expanded={draftExpanded || undefined}
         data-browser-session-safe-zone="true"
@@ -1225,7 +1233,7 @@ export function ChatComposerSurface({
           </div>
         ) : null}
         <div
-          className={draftExpanded ? "h-full min-h-0" : showLatestBar ? "chat-latest-base" : undefined}
+          className={draftExpanded ? "h-full min-h-0" : showLatestBar ? "chat-latest-base" : belowWebPage ? "pt-2" : undefined}
           style={showLatestBar ? { marginInlineEnd: gutter } : { paddingInlineEnd: gutter }}
         >
         <form

@@ -97,6 +97,36 @@ describe("connected space briefings", () => {
     }]);
   });
 
+  it("keeps relative user speaker labels in shared and local review chats without exposing author details", async () => {
+    const user = chat.messages[0];
+    const labeled = ["self", "other", "unknown"].map(speaker => ({ ...user, speaker }));
+    const assistant = { ...user, role: "assistant" };
+    const messages = [
+      ...labeled.map(row => ({ ...row, authorId: randomUUID() })),
+      { ...user, speaker: { id: randomUUID() }, metadata: { speaker: "self" } },
+      { ...assistant, speaker: "other" },
+    ];
+    const local = { ...chat, conversationId: randomUUID(), title: "Local plan" };
+    const mock = await controller({
+      spaces: [{ ...space, chats: [{ ...chat, messages }] }],
+      localChats: [{ ...local, messages, projectId: spaceId, metadata: { internal: true } }],
+    });
+    const result = await runCli(workspace(), ["connections", "briefing", "--json"], runtime(mock.url));
+    expect(result.code, result.stderr).toBe(0);
+    const expected = [...labeled, user, assistant];
+    expect(JSON.parse(result.stdout)).toEqual({
+      spaces: [{ ...space, chats: [{ ...chat, messages: expected }] }],
+      localChats: [{ ...local, messages: expected }],
+    });
+  });
+
+  it("keeps local review chats out of the text summary", async () => {
+    const mock = await controller({ spaces: [], localChats: [chat] });
+    const result = await runCli(workspace(), ["connections", "briefing"], runtime(mock.url));
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toBe("No connected spaces available to this session.\n");
+  });
+
   it("shows a signed-in reader a compact summary without IDs, excerpts or terminal controls", async () => {
     const mock = await controller({ spaces: [{ ...space, chats: [{ ...chat, title: "Launch\u001b[31m", lastRunStatus: "failed" }] }] });
     const result = await runCli(workspace(), ["connections", "briefing", "--server-url", mock.url, "--access-token", "user-token"]);
@@ -113,11 +143,15 @@ describe("connected space briefings", () => {
     expect(mock.requests).toHaveLength(0);
   });
 
-  it("distinguishes no visible connections from a denied or incompatible read", async () => {
-    const mock = await controller({ spaces: [] });
+  it.each([
+    { spaces: [] },
+    { spaces: [], localChats: [] },
+    { spaces: [], localChats: [chat] },
+  ])("preserves absent, empty and populated local samples without connected spaces (%#)", async body => {
+    const mock = await controller(body);
     const result = await runCli(workspace(), ["connections", "briefing", "--json"], runtime(mock.url));
     expect(result.code, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({ spaces: [] });
+    expect(JSON.parse(result.stdout)).toEqual(body);
     expect(mock.requests).toHaveLength(1);
   });
 
@@ -126,6 +160,10 @@ describe("connected space briefings", () => {
     { status: 404, body: { message: "Not found" } },
     { status: 200, body: { spaces: [{ ...space, chats: [{ ...chat, messages: [{ ...chat.messages[0], role: "tool" }] }] }] } },
     { status: 200, body: { spaces: [{ ...space, projectId: "unknown" }] } },
+    { status: 200, body: { spaces: [space], localChats: null } },
+    { status: 200, body: { spaces: [space], localChats: chat } },
+    { status: 200, body: { spaces: [space], localChats: [{ ...chat, conversationId: "unknown" }] } },
+    { status: 200, body: { spaces: [space], localChats: [{ ...chat, messages: [{ ...chat.messages[0], role: "tool" }] }] } },
   ])("returns no evidence and never switches identity on a failed or invalid response ($status)", async ({ status, body }) => {
     const mock = await controller(body, status);
     const result = await runCli(workspace(), ["connections", "briefing", "--json"], runtime(mock.url));

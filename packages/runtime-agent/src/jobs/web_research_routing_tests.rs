@@ -1370,7 +1370,7 @@ fn a_missing_secrets_card_is_for_a_task_that_cannot_be_done_without_it() {
         json!({}),
     );
     assert!(prompt.contains(
-        "- Missing secret/env UX: when the task asked for cannot be done without a credential the space lacks, emit the relevant `request_secret`/`request_integration` action immediately, then ask one short follow-up question"
+        "- Missing secret/env UX: when the task asked for cannot be done without a credential the space lacks, emit the relevant `request_secret`/`request_integration` action immediately."
     ));
     assert!(!prompt.contains("- Missing secret/env UX: emit the relevant"));
 }

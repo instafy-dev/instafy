@@ -41,6 +41,12 @@ const desktopMocks = vi.hoisted(() => ({
   connect: vi.fn(),
 }));
 
+const devSeed = vi.hoisted(() => vi.fn());
+vi.mock("../devServerCodexAuthJson", () => ({
+  canUseDevServerCodexAuthJson: () => true,
+  connectDevServerCodexAuthJson: devSeed,
+}));
+
 vi.mock("../desktopCodexAuthJson", () => ({
   canUseDesktopCodexAuthJson: () => desktopMocks.available,
   connectDesktopCodexAuthJson: desktopMocks.connect,
@@ -619,6 +625,92 @@ describe("useCredentialsConnectFlow default choice", () => {
     await act(async () => { captured?.openConnectModal(); });
     await act(async () => { captured?.connectModalProps.onStepChange("codex"); });
   }
+
+  it("opens the provider picker for this device and keeps an API key separate from the account default", async () => {
+    await mount(() => true);
+    await act(async () => captured?.openConnectModalForDevice());
+    expect(captured?.connectModalProps.connectModalOpen).toBe(true);
+    expect(captured?.connectModalProps.forDevice).toBe(true);
+    expect(captured?.connectModalProps.connectModalStep).toBe("picker");
+    await act(async () => captured?.connectModalProps.onStepChange("codex"));
+    await act(async () => captured?.connectModalProps.onBack());
+    await act(async () => {
+      captured?.connectModalProps.onStepChange("openai");
+      captured?.connectModalProps.onOpenaiApiKeyDraftChange("unit-test-value");
+    });
+    await act(async () => { await captured?.connectModalProps.onConnectApiKey("openai"); });
+    expect(controllerMocks.createCodex).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ makeDefault: false }));
+    expect(controllerMocks.setDefault).not.toHaveBeenCalled();
+
+    await act(async () => captured?.connectModalProps.onClose());
+    expect(captured?.connectModalProps.forDevice).toBe(false);
+    await connectOpenAiKey();
+    expect(captured?.connectModalProps.forDevice).toBe(false);
+    expect(controllerMocks.createCodex).toHaveBeenLastCalledWith(expect.objectContaining({ makeDefault: true }));
+  });
+
+  it("preserves the default through device login verification and restores the ordinary first-login offer", async () => {
+    await mount(() => true, true);
+    await act(async () => captured?.openConnectModalForDevice());
+    await act(async () => captured?.connectModalProps.onStepChange("codex"));
+    expect(captured?.connectModalProps.firstChatGptDefault).toBeUndefined();
+    await act(async () => captured?.connectModalProps.onBeginDeviceAuth("codex"));
+    expect(deviceAuthMocks.begin).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ preserveDefault: true }));
+    await mount(() => true);
+    expect(await completeChatGptLogin()).toEqual({ success: true });
+    expect(controllerMocks.test).toHaveBeenCalledWith("chatgpt-credential");
+    expect(controllerMocks.setDefault).not.toHaveBeenCalled();
+
+    await act(async () => captured?.connectModalProps.onClose());
+    await firstLogin();
+    expect(captured?.connectModalProps.forDevice).toBe(false);
+    expect(captured?.connectModalProps.firstChatGptDefault?.selected).toBe(true);
+    await act(async () => captured?.connectModalProps.onBeginDeviceAuth("codex"));
+    await completeChatGptLogin();
+    expect(controllerMocks.setDefault).toHaveBeenCalledExactlyOnceWith(
+      "chatgpt-credential", { onlyIfFirstChatGpt: true },
+    );
+  });
+
+  it("keeps a Desktop login for this device from becoming the default during or after import", async () => {
+    desktopMocks.available = true;
+    desktopMocks.connect.mockResolvedValue({
+      success: true, credentialId: "desktop-credential", kind: "codex_auth_json", isDefault: false,
+    });
+    await mount(() => true, true);
+    await act(async () => captured?.openConnectModalForDevice());
+    await act(async () => captured?.connectModalProps.onStepChange("codex"));
+    await act(async () => { await captured?.connectModalProps.onConnectCodex(); });
+    expect(desktopMocks.connect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ makeDefault: false }));
+    expect(controllerMocks.setDefault).not.toHaveBeenCalled();
+  });
+
+  it("keeps a file import for this device separate even when the caller normally defers to the controller", async () => {
+    await mount();
+    controllerMocks.createCodex.mockResolvedValue({
+      success: true, credentialId: "imported", kind: "codex_auth_json", isDefault: false,
+    });
+    await act(async () => captured?.openConnectModalForDevice());
+    await act(async () => captured?.connectModalProps.onStepChange("codex"));
+    await act(async () => {
+      captured?.connectModalProps.onUploadFile({
+        target: { files: [{ text: async () => "{}" }], value: "auth.json" },
+      } as unknown as ChangeEvent<HTMLInputElement>);
+    });
+    expect(controllerMocks.createCodex).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ makeDefault: false }));
+    expect(controllerMocks.setDefault).not.toHaveBeenCalled();
+  });
+
+  it("disables the default-changing development seeder only for this device's setup", async () => {
+    await mount();
+    await act(async () => captured?.openConnectModalForDevice());
+    expect(captured?.connectModalProps.canDevSeedCodex).toBe(false);
+    await act(async () => captured?.connectModalProps.onDevSeedCodex());
+    expect(devSeed).not.toHaveBeenCalled();
+    await act(async () => captured?.connectModalProps.onClose());
+    await act(async () => captured?.openConnectModal());
+    expect(captured?.connectModalProps.canDevSeedCodex).toBe(true);
+  });
 
   it("defaults the first verified device login through the guarded operation only", async () => {
     await firstLogin();

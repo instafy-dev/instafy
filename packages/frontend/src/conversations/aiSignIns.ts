@@ -143,11 +143,8 @@ function subscribeViewerConnections(listener: () => void): () => void {
 }
 
 /** The connections Your AI lists: live ones a turn can run on. */
-function listedConnections(list: readonly ControllerCredentialListItem[]): ControllerCredentialListItem[] {
-  return list.filter(
-    (credential) =>
-      !credential.revokedAt && (credential.kind === "codex_auth_json" || credential.kind === "openai_api_key"),
-  );
+function isListedConnection(credential: ControllerCredentialListItem): boolean {
+  return !credential.revokedAt && (credential.kind === "codex_auth_json" || credential.kind === "openai_api_key");
 }
 
 // ---------------------------------------------------------------------------
@@ -227,7 +224,7 @@ export function viewerHasSeveralSignIns(signIns: ViewerSignIns): boolean | null 
   if (!signIns.connections) {
     return null;
   }
-  let count = listedConnections(signIns.connections).length;
+  let count = signIns.connections.filter(isListedConnection).length;
   let unknown = false;
   for (const { signIns: list } of signIns.engines) {
     if (list === null) {
@@ -244,6 +241,14 @@ function engineEntryOf(signIns: ViewerSignIns, key: string): ViewerEngineSignIns
   return signIns.engines.find((entry) => entry.engine.signIns?.refKey === key) ?? null;
 }
 
+/** The viewer's own connection stamped on a turn, including one since replaced. */
+export function viewerConnection(signIn: AgentBackupAi, signIns: ViewerSignIns): ControllerCredentialListItem | null {
+  const { key, id } = signInKeyOf(signIn);
+  return key === CONNECTION_SIGN_IN_KEY && id
+    ? signIns.connections?.find((candidate) => candidate.id.toLowerCase() === id) ?? null
+    : null;
+}
+
 /**
  * The name of one of the viewer's own sign-ins: a connection by its label as
  * Your AI lists it, an engine's by the name its owner gave it. Null for an id
@@ -255,7 +260,7 @@ export function viewerSignInLabel(signIn: AgentBackupAi, signIns: ViewerSignIns)
     return null;
   }
   if (key === CONNECTION_SIGN_IN_KEY) {
-    const credential = signIns.connections?.find((candidate) => candidate.id.toLowerCase() === id) ?? null;
+    const credential = viewerConnection(signIn, signIns);
     return credential ? resolveCredentialLabel(credential).trim() || null : null;
   }
   const label = engineEntryOf(signIns, key)?.signIns?.find((candidate) => candidate.id.toLowerCase() === id)?.label;
@@ -269,12 +274,8 @@ export function viewerSignInLabel(signIn: AgentBackupAi, signIns: ViewerSignIns)
  * list has not loaded.
  */
 export function viewerListedConnectionLabel(signIn: AgentBackupAi, signIns: ViewerSignIns): string | null {
-  const { key, id } = signInKeyOf(signIn);
-  if (key !== CONNECTION_SIGN_IN_KEY || !id || !signIns.connections) {
-    return null;
-  }
-  const credential = listedConnections(signIns.connections).find((candidate) => candidate.id.toLowerCase() === id);
-  return credential ? resolveCredentialLabel(credential).trim() || null : null;
+  const credential = viewerConnection(signIn, signIns);
+  return credential && isListedConnection(credential) ? resolveCredentialLabel(credential).trim() || null : null;
 }
 
 /**
@@ -296,7 +297,7 @@ export function namingNeedsEngineSignIns(
   if (!count || !viewerConnections || !viewerConnections.some((candidate) => candidate.id.toLowerCase() === id)) {
     return false;
   }
-  return listedConnections(viewerConnections).length < 2;
+  return viewerConnections.filter(isListedConnection).length < 2;
 }
 
 /**

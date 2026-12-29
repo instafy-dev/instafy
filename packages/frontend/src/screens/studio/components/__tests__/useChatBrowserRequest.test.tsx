@@ -89,6 +89,35 @@ describe("Chat browser request handoff", () => {
     expect(lastState?.cardStates.get("message:request-1")).toEqual({ kind: "opened" });
   });
 
+  it.each(["choosing", "active"] as const)("holds device cards during Mac %s without redirecting them to shared", async (mode) => {
+    value.macComputerUse = mode;
+    value.open = value.personalReady = true;
+    await render();
+    expect((await (await begin()).result)?.message).toContain("Stop Mac computer use");
+    expect(value.activate).not.toHaveBeenCalled();
+    expect(value.continueTask).not.toHaveBeenCalled();
+
+    value.messages = [request("workspace")];
+    value.transport = "shared";
+    value.sharedReady = true;
+    await render();
+    const shared = await begin();
+    await advance();
+    expect(await shared.result).toBeNull();
+    expect(value.activate).toHaveBeenCalledExactlyOnceWith("shared", null);
+  });
+
+  it("cancels a pending web card if the Mac picker opens before dispatch", async () => {
+    await render();
+    const attempt = await begin();
+    value.macComputerUse = "choosing";
+    value.open = value.personalReady = true;
+    await render();
+    await advance();
+    expect((await attempt.result)?.message).toContain("Stop Mac computer use");
+    expect(value.continueTask).not.toHaveBeenCalled();
+  });
+
   it("counts the person's press on a card that names its site as their OK for that site", async () => {
     // Drive, Oct 28: the press on a card "For www.visitlisboa.com" was
     // followed by "Allow the AI agent to use this site? www.visitlisboa.com".
@@ -642,6 +671,17 @@ describe("Studio starting a request_browser card by itself", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
+  it("waits for page tools to return before auto-starting a device card", async () => {
+    value.macComputerUse = "active";
+    await cardArrives();
+    expect(value.activate).not.toHaveBeenCalled();
+    value.macComputerUse = "off";
+    await render();
+    expect(value.activate).toHaveBeenCalledExactlyOnceWith("personal", PERSONAL);
+    await becomeReady();
+    expect(value.continueTask).toHaveBeenCalledTimes(1);
+  });
+
   it("starts a fresh card from a run this page started, once that run has finished", async () => {
     auto.activeRunIds = new Set(["run-job-1", "job-1"]);
     await cardArrives();
@@ -989,16 +1029,18 @@ describe("Studio starting a request_browser card by itself", () => {
     expect(lastState?.cardStates.get("job:job-1")).toEqual({ kind: "button", reason: BROWSER_AUTO_START_COPY.unseenAddress });
   });
 
-  // A page the turn's own reader couldn't read ends in its link and one card
-  // that waits: opened by itself for an address the person wrote, the browser
-  // read with no press a page robots.txt refused Octo's reader.
-  it("leaves a card for a page Octo's reader couldn't read to the person, also for an address they wrote", async () => {
+  it.each([
+    { guard: { waitsForThePerson: true }, paired: false },
+    { guard: { credentialSetup: true }, paired: false },
+    { guard: {}, paired: true }, // An older worker sent the form and browser separately.
+  ])("requires a press even for a known address with %o", async ({ guard, paired }) => {
     await render();
     await advance(5_000);
     const prompt = sendPrompt();
     const waiting: ChatMessage = { ...card(), metadata: { messageType: "action_request", jobId: "job-1",
-      details: { browserRequest: { task: TASK, location: "auto", waitsForThePerson: true } } } };
-    value.messages = [...value.messages, prompt, waiting];
+      details: { browserRequest: { task: TASK, location: "auto", ...guard } } } };
+    const form: ChatMessage = { ...card(), id: "secret", messageType: "secret_request", metadata: { jobId: "job-1" } };
+    value.messages = [...value.messages, prompt, ...(paired ? [form] : []), waiting];
     await render();
     await advance(10);
     await settleReading();

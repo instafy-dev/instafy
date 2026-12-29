@@ -1,0 +1,92 @@
+name: Controller Plain PostgreSQL Tests
+
+# The controller's tests on the official PostgreSQL 17 image instead of
+# Supabase's, for changes under supabase/: they fail when a migration starts to
+# need something only Supabase has. Not a required check; see docs/Testing.md.
+
+on:
+  pull_request:
+    paths:
+      - "supabase/**"
+      - ".github/workflows/controller-plain-postgres-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: controller-plain-postgres-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  controller-plain-postgres-tests:
+    name: Controller tests on plain PostgreSQL 17
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # As in the required check, whose compiler cache this job reads.
+      CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TEST_DATABASE_URL: postgresql://instafy_owner@127.0.0.1:5432/postgres
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      # postgres:17.12. Both registries limit anonymous pulls, so the second is
+      # tried when the first refuses.
+      - name: Start PostgreSQL 17
+        run: |
+          digest=sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+          for registry in public.ecr.aws/docker docker.io; do
+            image="$registry/library/postgres@$digest"
+            if timeout 120 docker pull --quiet "$image"; then break; fi
+          done
+          docker run --detach --name postgres --pull never --publish 127.0.0.1:5432:5432 \
+            --env POSTGRES_HOST_AUTH_METHOD=trust "$image"
+          # The image's first start sets the server up without TCP.
+          timeout 60 bash -c 'until docker exec postgres pg_isready --host 127.0.0.1; do sleep 1; done'
+
+      # The migrations and the tests run as a role that is not a superuser.
+      - name: Apply the stand-in and the migrations
+        env:
+          PGOPTIONS: --client-min-messages=warning
+        run: |
+          run() { psql --no-psqlrc --quiet --set ON_ERROR_STOP=1 --single-transaction "$@"; }
+          run postgresql://postgres@127.0.0.1:5432/postgres --set owner=instafy_owner \
+            --command "create role instafy_owner login bypassrls" \
+            --file supabase/tests/plain_postgres_bootstrap.sql \
+            --command "grant anon, authenticated, service_role to instafy_owner" \
+            --command "alter database postgres owner to instafy_owner"
+          for migration in supabase/migrations/*.sql; do
+            run "$TEST_DATABASE_URL" --file "$migration"
+          done
+
+      - name: Set up stable Rust
+        id: rustc
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc_version="$(rustc -vV)"
+          fingerprint="$(sha256sum <<<"$rustc_version" | cut -c1-16)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{16}$ ]] || exit 1
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the required check's compiler cache without saving
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            packages/runtime-controller/target
+          key: controller-db-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/runtime-controller/Cargo.lock') }}-${{ steps.rustc.outputs.fingerprint }}
+
+      # The skipped test needs Supabase Storage's own tables. Skip no other.
+      - name: Run the controller tests
+        run: >-
+          node scripts/test-controller.mjs -- --exact
+          --skip tests_chat_attachment_policies::chat_attachment_sql_fixture_passes_on_storage

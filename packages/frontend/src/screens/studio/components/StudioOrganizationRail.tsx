@@ -149,7 +149,7 @@ export function StudioOrganizationRail({
         style={{ top: `var(--studio-context-height, ${DESKTOP_TITLE_BAR_HEIGHT_PX}px)` }} /> : null}
       <div className="flex h-[var(--studio-context-height,60px)] shrink-0 items-center">
         <IconButton variant="ghost" size="sm" radius="lg" onPress={onHome}
-          aria-label="Home, all teams" title="Home, all teams" aria-current={homeActive ? "page" : undefined}
+          aria-label="Open Home chat" title="Open Home chat" aria-current={homeActive ? "page" : undefined}
           aria-describedby={homeAttentionCount > 0 ? homeAttentionId : undefined}
           data-testid="sidebar-home-button"
           className="relative h-11 w-11">
@@ -175,7 +175,7 @@ export function StudioOrganizationRail({
       <SortableContext items={teams.map(org => org.key)} strategy={verticalListSortingStrategy}>
       <div ref={listRef} data-testid="sidebar-team-rail-list"
         onScroll={() => setContextOrgKey(null)}
-        className="flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-y-auto overflow-x-hidden overscroll-contain px-1 py-1 [scrollbar-width:thin]">
+        className="flex min-h-0 w-full flex-1 scroll-pb-4 flex-col items-center gap-2 overflow-y-auto overflow-x-hidden overscroll-contain px-1 pb-4 pt-1 [mask-image:linear-gradient(to_top,transparent,#000_1rem)] [scrollbar-width:thin] forced-colors:[mask-image:none]">
         {teams.map((org) => {
           const selected = org.key === selectedOrgKey;
           const pending = org.key === pendingOrgKey;
@@ -259,7 +259,7 @@ export function StudioOrganizationRail({
           </StudioMenuItem> : null}
         </StudioMenu>
       </StudioPopover> : null}
-      <div data-testid="sidebar-rail-actions" className="flex w-full shrink-0 flex-col items-center gap-1 border-t border-slate-200/70 pt-2 dark:border-[color:var(--color-studio-dark-divider)]">
+      <div data-testid="sidebar-rail-actions" className="flex w-full shrink-0 flex-col items-center gap-1 pt-2">
         {onCreateOrganization ? <IconButton variant="ghost" size="sm" radius="lg" className="h-11 w-11"
           aria-label="New team" title="New team" data-testid="sidebar-org-new" onPress={onCreateOrganization}>
           <Plus className="h-5 w-5" aria-hidden="true" />

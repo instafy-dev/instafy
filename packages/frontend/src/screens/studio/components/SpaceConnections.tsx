@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { StudioDialogBody, StudioDialogFooter } from "../../../components/aria/StudioDialogLayout";
 import { Button } from "../../../components/Button";
@@ -14,6 +15,7 @@ import {
   type HomeAccount,
   type SpaceConnection,
 } from "../../../services/runtimeController/home";
+import { connectionNamesKey } from "./ConnectedSpaceName";
 
 export type SpaceOption = { id: string; label: string };
 
@@ -27,6 +29,7 @@ export function SpaceConnections({ account, source, spaces, busy, setSaving, chi
   busy: boolean;
   setSaving: (saving: boolean) => void;
 }) {
+  const queryClient = useQueryClient();
   const targetId = useId();
   const [connections, setConnections] = useState<SpaceConnection[] | null>();
   const [attempt, setAttempt] = useState(0);
@@ -59,6 +62,7 @@ export function SpaceConnections({ account, source, spaces, busy, setSaving, chi
       // The write may have succeeded. Refresh the list before allowing another.
       setConnections(null);
     } finally {
+      void queryClient.resetQueries({ queryKey: connectionNamesKey(account.expectedUserId, source.id) });
       setTarget("");
       setReviews(false);
       setSaving(false);

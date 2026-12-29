@@ -439,16 +439,60 @@ pub(crate) fn retry_jitter_sample() -> f64 {
     f64::from(sample) / f64::from(u32::MAX)
 }
 
+fn configuration_error() -> ErrorResponse {
+    ErrorResponse::new(
+        StatusCode::FAILED_DEPENDENCY,
+        "upstream_configuration_error",
+        "The upstream request configuration is invalid.",
+        false,
+    )
+}
+
+fn sign_in_required() -> ErrorResponse {
+    ErrorResponse::new(
+        StatusCode::FAILED_DEPENDENCY,
+        "upstream_credential_refresh_failed",
+        "Upstream credentials could not be refreshed.",
+        false,
+    )
+}
+
+/// The controller may need to renew on the first lease or after an upstream
+/// rejection. Keep the answer the same either way, without echoing its body.
+pub(crate) fn lease_failure(error: &anyhow::Error) -> Option<ErrorResponse> {
+    if let Some(refusal) = error.downcast_ref::<crate::controller_client::ControllerRefusal>() {
+        match refusal.status {
+            StatusCode::FAILED_DEPENDENCY => return Some(sign_in_required()),
+            StatusCode::REQUEST_TIMEOUT
+            | StatusCode::TOO_MANY_REQUESTS
+            | StatusCode::INTERNAL_SERVER_ERROR
+            | StatusCode::BAD_GATEWAY
+            | StatusCode::SERVICE_UNAVAILABLE
+            | StatusCode::GATEWAY_TIMEOUT => {}
+            _ => return None,
+        }
+    } else {
+        let request = error.downcast_ref::<reqwest::Error>()?;
+        if request.is_builder() || request.is_redirect() {
+            return Some(configuration_error());
+        }
+    }
+    Some(ErrorResponse::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "upstream_transport_error",
+        "The upstream request failed.",
+        true,
+    ))
+}
+
 pub(crate) fn classify(error: &anyhow::Error) -> ErrorResponse {
     // Context markers are considered before their underlying request/JSON errors.
     if let Some(failure) = error.downcast_ref::<UpstreamFailure>() {
         return match failure {
-            UpstreamFailure::CredentialRefresh(_) => ErrorResponse::new(
-                StatusCode::FAILED_DEPENDENCY,
-                "upstream_credential_refresh_failed",
-                "Upstream credentials could not be refreshed.",
-                false,
-            ),
+            UpstreamFailure::CredentialRefresh(renewal) if renewal.is_leased() => {
+                lease_failure(error).unwrap_or_else(sign_in_required)
+            }
+            UpstreamFailure::CredentialRefresh(_) => sign_in_required(),
             UpstreamFailure::InvalidResponse => ErrorResponse::new(
                 StatusCode::BAD_GATEWAY,
                 "upstream_invalid_response",
@@ -512,12 +556,7 @@ pub(crate) fn classify(error: &anyhow::Error) -> ErrorResponse {
     for cause in error.chain() {
         if let Some(error) = cause.downcast_ref::<reqwest::Error>() {
             if error.is_builder() || error.is_redirect() {
-                return ErrorResponse::new(
-                    StatusCode::FAILED_DEPENDENCY,
-                    "upstream_configuration_error",
-                    "The upstream request configuration is invalid.",
-                    false,
-                );
+                return configuration_error();
             }
             if error.is_timeout() {
                 return ErrorResponse::new(

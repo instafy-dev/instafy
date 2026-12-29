@@ -15,6 +15,18 @@ pub const CONTROL_TOKEN_ENV: &str = "INSTAFY_PERSONAL_BROWSER_CONTROL_TOKEN";
 pub const PROJECT_ID_ENV: &str = "INSTAFY_PERSONAL_BROWSER_PROJECT_ID";
 pub const RUNTIME_AGENT_BIN_ENV: &str = "INSTAFY_RUNTIME_AGENT_BIN";
 
+/// Electron advertises these only with the owner's explicit approval of a Mac window.
+/// A runtime allowlist never grants access or creates an additional server.
+pub(crate) const MAC_WINDOW_TOOLS: &[&str] = if cfg!(target_os = "macos") {
+    &["mac_snapshot", "mac_act"]
+} else {
+    &[]
+};
+
+pub(crate) fn is_mac_window_tool(server: &str, tool: &str) -> bool {
+    server == "instafy_personal_browser" && MAC_WINDOW_TOOLS.contains(&tool)
+}
+
 const PROJECT_HEADER: &str = "x-instafy-project-id";
 const CAPABILITY_REQUIRED_MESSAGE: &str = "Personal Browser job requires a complete project-matched desktop capability; refusing Playwright or Shared Browser fallback";
 const PERSONAL_RUNTIME_REQUIRES_PERSONAL_JOB_MESSAGE: &str =

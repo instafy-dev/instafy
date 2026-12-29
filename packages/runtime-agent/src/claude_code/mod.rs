@@ -15,8 +15,9 @@
 //!   limit holds it, until it resets (11.11);
 //! - the cleanup latch that stops leasing when a turn's processes cannot be confirmed gone (3.6).
 //!
-//! [`command`] builds the exact argv and environment of the `claude` process (3.3, 3.4),
-//! [`supervise`] runs it and stops it (3.6), and [`events`] reads what it prints (3.7). [`job`]
+//! [`command`] builds the exact argv and environment of the `claude` process (3.3, 3.4), [`moves`]
+//! the settings with which Claude Code lets a turn rename and move files (3.3), [`supervise`] runs
+//! it and stops it (3.6), and [`events`] reads what it prints (3.7). [`job`]
 //! holds the checks of a leased job that need only the job and the grant (3.9), [`preflight`]
 //! the checks of the space's folder before `claude` starts (3.9), and [`saves`] the filter of
 //! what a lane turn saves (3.8). The turn itself is `jobs::claude_code_turn` (3.1).
@@ -28,6 +29,7 @@
 pub mod command;
 pub mod events;
 pub mod job;
+pub mod moves;
 pub mod preflight;
 pub mod saves;
 pub mod supervise;
@@ -124,7 +126,7 @@ pub const PLAN_LIMIT_HOLD_WITHOUT_A_RESET_TIME: Duration = Duration::from_secs(6
 
 /// The flags of the lane's command (3.3). A flag `--help` does not list is logged and never
 /// fails the probe: `--help` does not list every flag, and an unknown flag fails at startup.
-pub const LANE_FLAGS: [&str; 10] = [
+pub const LANE_FLAGS: [&str; 11] = [
     "--print",
     "--output-format",
     "--verbose",
@@ -133,6 +135,7 @@ pub const LANE_FLAGS: [&str; 10] = [
     "--setting-sources",
     "--strict-mcp-config",
     "--mcp-config",
+    "--settings",
     "--include-partial-messages",
     "--resume",
 ];
@@ -2299,7 +2302,7 @@ impl Lane {
 }
 
 /// A fresh, empty folder of the runtime's own (mode 0700), outside every space folder: a probe's
-/// working directory, or the home of a turn's MCP configuration (3.2, 3.3). It goes in the
+/// working directory, or the home of a turn's configuration files (3.2, 3.3). It goes in the
 /// launch `TMPDIR`, not whatever the process environment says by then.
 fn runtime_owned_dir(grant: &LaunchGrant, prefix: &str) -> io::Result<tempfile::TempDir> {
     let base = grant

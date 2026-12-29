@@ -15,7 +15,11 @@ const settledBoxShadow = (locator: Locator) => locator.evaluate(async node => {
   return getComputedStyle(node).boxShadow;
 });
 
-async function openFixture(page: Page, options: { width: number; theme?: string; count?: number; draft?: string; readonly?: boolean; stash?: boolean; utilities?: boolean; attachments?: number; sending?: boolean; messages?: boolean; reopen?: "studio" | "workspace"; transcriptQueue?: boolean; steerQueue?: boolean }) {
+async function openFixture(page: Page, options: {
+  width: number; theme?: string; count?: number; draft?: string; readonly?: boolean; stash?: boolean;
+  utilities?: boolean; attachments?: number; sending?: boolean; messages?: boolean; webPage?: boolean;
+  reopen?: "studio" | "workspace"; transcriptQueue?: boolean; steerQueue?: boolean;
+}) {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   for (const [path, body] of Object.entries(RUN_STOP_FIXTURE_STUBS)) {
@@ -39,6 +43,7 @@ async function openFixture(page: Page, options: { width: number; theme?: string;
   if (options.sending) params.set("sending", "1");
   if (options.reopen) params.set("reopen", options.reopen);
   if (options.messages) params.set("messages", "1");
+  if (options.webPage) params.set("webpage", "1");
   await page.goto(`${fixture}&${params}`, { waitUntil: "domcontentloaded" });
   if (options.reopen) await expect(openSavedChat(page)).toBeVisible();
   else if (options.count === 0) await expect(editor(page)).toBeVisible();
@@ -164,6 +169,74 @@ for (const reopen of ["studio", "workspace"] as const) {
     expect(errors).toEqual([]);
   });
 }
+
+for (const width of [402, 1240]) {
+  test(`reopening at ${width}px reserves only the last draft height`, async ({ page }) => {
+    const draft = width === 402 ? "Do we need an umbrella? Or a raincoat?" : "Where should we go tomorrow? ".repeat(10).trim();
+    const { errors } = await openFixture(page, { width, reopen: width === 402 ? "studio" : "workspace", draft });
+    const outline = page.locator(".studio-chat-placeholder > :last-child");
+    const composer = page.getByTestId("chat-composer-surface");
+    const empty = (await outline.boundingBox())!.height;
+    await openSavedChat(page).click();
+    await expect(editor(page)).toHaveText(draft);
+    if (width === 402) await expect(page.getByTestId("chat-composer-text-row")).toHaveAttribute("data-multiline", "true");
+    const tall = (await composer.boundingBox())!.height;
+    expect(tall).toBeGreaterThan(empty);
+    await page.reload();
+    await expect(outline).toBeVisible();
+    expect((await outline.boundingBox())!.height).toBe(tall);
+    await openSavedChat(page).click();
+    await editor(page).fill(width === 402 ? "Short" : "");
+    await expect.poll(async () => (await composer.boundingBox())!.height).toBe(empty);
+    await page.reload();
+    await expect(outline).toBeVisible();
+    expect((await outline.boundingBox())!.height).toBe(empty);
+    expect(errors).toEqual([]);
+  });
+}
+
+for (const theme of ["light", "dark"]) {
+  test(`the composer keeps the same space above it as below it under a web page in ${theme}`, async ({ page }) => {
+    const { errors } = await openFixture(page, { width: 1240, theme, count: 0, webPage: true });
+    const overlay = page.getByTestId("chat-composer-overlay");
+    const box = (await page.getByTestId("chat-composer-surface").boundingBox())!;
+    const around = (await overlay.boundingBox())!;
+    expect([box.y - around.y, 900 - (box.y + box.height)]).toEqual([8, 8]);
+    // An empty dark page has the canvas color, so its end shows no edge.
+    await expect(overlay).toHaveCSS("background-color", theme === "dark" ? "rgb(20, 20, 20)" : "rgba(0, 0, 0, 0)");
+    expect(errors).toEqual([]);
+  });
+}
+
+test("turning an iPhone upright ignores stale side insets even with the keyboard open", async ({ page }) => {
+  // Keep the draft on one line even with Linux fonts and classic scrollbars.
+  const { errors } = await openFixture(page, { width: 402, reopen: "studio", draft: "Will it rain?" });
+  await openSavedChat(page).click();
+  await editor(page).focus();
+  await page.setViewportSize({ width: 402, height: 194 });
+  const row = page.getByTestId("chat-composer-text-row");
+  const rowSize = () => row.evaluate(node => [node.clientWidth, node.clientHeight]);
+  await expect(row).toHaveCSS("height", "44px");
+  const portrait = await rowSize();
+  await page.setViewportSize({ width: 874, height: 194 });
+  await page.evaluate(() => {
+    const shell = document.getElementById("root")!;
+    shell.className = "studio-context-layout";
+    shell.dataset.nativeIos = "true";
+    for (const side of ["left", "right"]) {
+      document.documentElement.style.setProperty(`--instafy-safe-area-inset-${side}`, "62px");
+      shell.style.setProperty(`padding-${side}`, `var(--instafy-safe-area-inset-${side})`);
+    }
+  });
+  const shell = page.locator("#root");
+  await expect(shell).toHaveCSS("padding-left", "62px");
+  await expect(shell).toHaveCSS("padding-right", "62px");
+  // The keyboard may leave the new viewport wider than it is tall.
+  await page.setViewportSize({ width: 402, height: 194 });
+  expect(await rowSize()).toEqual(portrait);
+  await expect(editor(page)).toBeFocused();
+  expect(errors).toEqual([]);
+});
 
 test("reopening a chat with a wrapping draft pins the last reply from the first frame", async ({ page }) => {
   const draft = "Which one is best for a clear night?";

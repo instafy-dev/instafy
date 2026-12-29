@@ -3,8 +3,10 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FrontendTurnEngineConnectChoiceProps } from "../../../../features/frontendFeatureModule";
 import {
   CredentialsConnectModal,
+  type CredentialsConnectEngineChoices,
   type CredentialsConnectModalProps,
 } from "../CredentialsConnectModal";
 
@@ -124,6 +126,78 @@ describe("CredentialsConnectModal", () => {
     vi.clearAllMocks();
   });
 
+  describe("with a turn engine such as Claude Code to choose", () => {
+    let choice: FrontendTurnEngineConnectChoiceProps;
+    const onChoose = vi.fn<CredentialsConnectEngineChoices["onChoose"]>();
+    const Choice = (props: FrontendTurnEngineConnectChoiceProps) => {
+      choice = props;
+      return <button type="button" data-testid="own-computer-choice" disabled={props.isDisabled}>Own computer</button>;
+    };
+    const engineChoices: CredentialsConnectEngineChoices = {
+      engines: [{ id: "own-computer", label: "Own computer", Choice }],
+      agentName: "Octo",
+      resolveControllerUrl: async () => null,
+      onChoose,
+    };
+    const render = (props: CredentialsConnectModalProps) =>
+      act(async () => root.render(<CredentialsConnectModal {...props} engineChoices={engineChoices} />));
+
+    it("lists it before the connections, for the agent it is for, on a phone's width too", async () => {
+      for (const desktop of [true, false]) {
+        mockDesktopWidth(desktop);
+        await act(async () => root.unmount());
+        root = createRoot(container);
+        await render(createProps());
+        const items = [...document.querySelectorAll('[aria-label="Available AI connections"] > li')];
+        expect(items[0]?.textContent).toBe("Own computer");
+        expect(items.length).toBeGreaterThan(4);
+        expect(choice.agentName).toBe("Octo");
+      }
+    });
+
+    it("is not in the setup of this device's browser, which takes a connection only", async () => {
+      await render(createProps({ forDevice: true }));
+      expect(document.body.textContent).toContain("Connect your AI");
+      expect(document.querySelector('[data-testid="own-computer-choice"]')).toBeNull();
+    });
+
+    it("is not among the connections' own steps, nor there without an engine to offer", async () => {
+      await render(createProps({ connectModalStep: "openai" }));
+      expect(document.querySelector('[data-testid="own-computer-choice"]')).toBeNull();
+      await act(async () => root.render(<CredentialsConnectModal {...createProps()} />));
+      expect(document.querySelector('[data-testid="own-computer-choice"]')).toBeNull();
+      expect(document.querySelectorAll('[aria-label="Available AI connections"] > li').length).toBeGreaterThan(3);
+    });
+
+    it("closes once the agent uses it, and stays open when that wasn't saved", async () => {
+      const props = createProps();
+      await render(props);
+      onChoose.mockResolvedValueOnce(false);
+      await act(async () => choice.onReady({ claudeCodeLoginId: null }));
+      expect(onChoose).toHaveBeenCalledExactlyOnceWith("own-computer", { claudeCodeLoginId: null });
+      expect(props.onClose).not.toHaveBeenCalled();
+      onChoose.mockResolvedValueOnce(true);
+      await act(async () => choice.onReady({ claudeCodeLoginId: null }));
+      expect(props.onClose).toHaveBeenCalledOnce();
+    });
+
+    it("can't be closed or left for a connection while it is being set up", async () => {
+      const props = createProps();
+      await render(props);
+      const closeButton = () => document.querySelector<HTMLButtonElement>('button[aria-label="Close"]');
+      const connection = () => document.querySelector<HTMLElement>('[data-testid="credentials-connect-choice-openai"]');
+      expect(closeButton()?.disabled).toBe(false);
+      await act(async () => choice.onBusyChange(true));
+      expect(closeButton()?.disabled).toBe(true);
+      await act(async () => connection()?.click());
+      expect(props.onStepChange).not.toHaveBeenCalled();
+      await act(async () => choice.onBusyChange(false));
+      expect(closeButton()?.disabled).toBe(false);
+      await act(async () => connection()?.click());
+      expect(props.onStepChange).toHaveBeenCalledWith("openai");
+    });
+  });
+
   it("announces a failed connection while keeping its retry action available", async () => {
     const props = createProps({ connectModalStep: "codex", deviceAuthError: "The connection expired. Try again." });
     await act(async () => root.render(<CredentialsConnectModal {...props} />));
@@ -149,6 +223,18 @@ describe("CredentialsConnectModal", () => {
     expect(checkbox()).toBeNull();
     await act(async () => root.render(<CredentialsConnectModal {...props} connectModalStep="openai" />));
     expect(checkbox()).toBeNull();
+  });
+
+  it("explains the device setup and keeps account setup copy outside this path", async () => {
+    const props = createProps({ connectModalStep: "codex" });
+    await act(async () => root.render(<CredentialsConnectModal {...props} forDevice />));
+    expect(document.body.textContent).toContain("Connect your AI");
+    expect(document.body.textContent).toContain("Your default stays the same");
+    expect(document.body.textContent).toContain("Instafy stores the imported Codex login on this server");
+    expect(document.body.textContent).not.toContain("Use ChatGPT as my default AI");
+    await act(async () => root.render(<CredentialsConnectModal {...props} />));
+    expect(document.body.textContent).toContain("Add AI connection");
+    expect(document.body.textContent).not.toContain("Your default stays the same");
   });
 
   it("offers only the device sign-in while it signs a ChatGPT sign-in in again", async () => {

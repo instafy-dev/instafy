@@ -127,6 +127,9 @@ Open an inline chat link to see that conversation. On a narrow chat, a count suc
 **+2** reveals the remaining links in a group. Use **View changes** next to code, or **More change actions → View technical changes**
 on a saved artifact, to inspect a diff without starting a review.
 
+A turn that made or changed a web page offers **View page**, which shows the page itself. A link to a page in a reply
+opens it the same way ([Previews](Previews.md#a-pages-own-file)).
+
 ## During and after a turn
 
 A turn in chat shows Octo's reply and one plain-language line that says what the turn did:
@@ -261,7 +264,13 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
   again.") and adds "Manage AI" when AI settings can fix it. A sign-in to make again is named for
   the turn's own person once they have more than one sign-in ("Work needs you to sign in again.",
   from the failure's `aiSignIn` stamp, while Your AI still lists that connection), so they renew
-  that one and not another. Nobody else reads the name. A Persistent turn that reached
+  that one and not another. Nobody else reads the name. For a saved ChatGPT connection,
+  **Check sign-in** tests the login used for this turn, including a backup. If it already
+  works, the sender can retry. If the check confirms the sign-in failed, **Sign in again**
+  opens in the chat. Signing in to the same account keeps its agents and settings.
+  An inconclusive check offers **Manage AI**. A removed or replaced sign-in no longer asks
+  the sender to sign in again. Checking or signing in never resends the message.
+  A Persistent turn that reached
   its cap names the 50 model requests and suggests a fresh message. An
   unclassified failure has a short fallback when the raw error is unsuitable for the chat. The
   raw text behind Details keeps them all (`runFailurePresentation.ts`), except the proxy's own
@@ -289,7 +298,8 @@ come from `turnActivity.ts`, a pure module that reads the turn's steps:
     limit to reset at {time}…", in the reader's own clock. The typing row says so for as long as
     the turn waits, hours or days. Under the person's own typing row, what
     makes it run: in Instafy Desktop "Start this space on this computer to run it." with a Start
-    button, or "Set up Claude Code on this computer in Your AI to run it here."; anywhere else,
+    button, "Starting this space on this computer…" while it starts, by that button or by itself,
+    or "Set up Claude Code on this computer in Your AI to run it here."; anywhere else,
     Instafy Desktop on Windows and Linux included, "It runs when Instafy Desktop on your Mac runs
     this space." With several agents' turns in the chat, the typing row counts them and adds what
     the queued ones wait for, whatever their AI:
@@ -758,6 +768,19 @@ no stop's Continue, after a reload or a switch of chats too; a file it does not 
 (Not saved, say). A row whose files are all undone reads `Undone ›`, its files folded behind it,
 whatever the row read before (`Changed the site`, a page's or a file's name); one with some of them undone counts
 them (`Edited 3 files · 1 undone`).
+
+A file the turn gave another name reads as that, never as two files: a save lists it twice, as one
+file removed and one added, and `Edited 2 files +134 -134` said nothing of a page renamed with three
+lines changed. When those two files are all of the change and share at least half of their lines
+(`renamedFile.ts`), the row reads `Renamed index.html to home.html ›` with only the lines that changed
+on the way, its two files folded behind it. Studio reads that from the two diffs the row already loads,
+so the row keeps its place without words until both are in, and a space with no machine running, whose
+row has no diffs, counts the two files.
+
+A row's line counts come from its files' diffs, and the space's machine answers one at a time: another
+row that asks at the same moment, or during a save, hears that the machine is busy, with no diff. The
+row asks again for about ten seconds, and shows no count for a file it got no answer about, rather
+than a file with no changed lines.
 
 A Stop reaches the next turn of each thread too. From the controller's notice of a press of Stop
 (the one notice that names who pressed it), that turn reads "The person stopped “…”: make nothing

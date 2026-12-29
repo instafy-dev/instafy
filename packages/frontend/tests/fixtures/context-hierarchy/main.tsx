@@ -370,7 +370,8 @@ function Review() {
                 navigationHeaderPortalTarget={contextTarget}
                 navigationPresentation="path"
                 compactContextHeader
-                hideContext={searchOpen}
+                hideContext={searchOpen || params.has("pending")}
+                reserveContext={params.has("pending") && !searchOpen}
                 renderNavigationHeader={({ space }) => searchOpen ? (
                   <div className="flex min-w-0 items-center gap-2">
                     <Input aria-label="Sample search" placeholder="Search this preview" autoFocus />

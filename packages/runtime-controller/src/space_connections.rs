@@ -18,7 +18,7 @@ use crate::{
     agent::before_speaking::NOT_HELD_BACK_SQL,
     auth::{authenticate_request, require_user_session},
     bad_request,
-    conversations::SHOWN_CONTENT_SQL,
+    conversations::{MESSAGE_SPEAKER_SQL, SHOWN_CONTENT_SQL},
     database_unavailable, forbidden,
     message_search::LIFECYCLE_WHITESPACE,
     not_found, ApiError, AppState,
@@ -405,7 +405,11 @@ pub(crate) async fn require_review(
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Briefing {
+    // Omit on interactive reads. An empty array means the review did check this space.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_chats: Option<Vec<Chat>>,
     spaces: Vec<Space>,
 }
 
@@ -431,6 +435,8 @@ struct Chat {
 #[serde(rename_all = "camelCase")]
 struct Message {
     role: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    speaker: Option<String>,
     content: String,
     created_at: DateTime<Utc>,
 }
@@ -445,26 +451,112 @@ async fn briefing(
     let tx = db.transaction().await.map_err(storage)?;
     let job =
         authorize_active_job_if_scoped(&tx, &state, &context, ActiveJobProjectAccess::Read).await?;
-    let (owner, review) = match job {
+    let (owner, review) = match job.as_ref() {
         Some(job) => {
             job.ensure_project_id(&source)?;
-            (job.subject_user_id, job_is_review(&tx, &job).await?)
+            (job.subject_user_id, job_is_review(&tx, job).await?)
         }
         None => (require_user_session(&context)?, false),
     };
-    owned_project(&tx, owner, source).await?;
-    let spaces = current(&tx, owner, source, review)
-        .await?
-        .into_iter()
+    let source_name = owned_project(&tx, owner, source).await?;
+    let connections = current(&tx, owner, source, review).await?;
+    let mut spaces: Vec<_> = connections
+        .iter()
         .map(|connection| Space {
             project_id: connection.target_project_id,
-            name: connection.target_name,
+            name: connection.target_name.clone(),
             chats: Vec::new(),
         })
         .collect();
-    let result = read_chats(&tx, owner, spaces).await?;
+    // Give scheduled reviews the same bounded view of local shared roots in
+    // this transaction. Never count the source as a grant or a remote target.
+    if review {
+        spaces.push(Space {
+            project_id: source,
+            name: source_name,
+            chats: Vec::new(),
+        });
+    }
+    read_chats(&tx, owner, &mut spaces).await?;
+    let local_chats = if review {
+        spaces.pop().map(|space| space.chats)
+    } else {
+        None
+    };
+    if let Some(job) = job.filter(|_| review) {
+        let ids: Vec<_> = connections.iter().map(|g| g.id).collect();
+        tx.execute(
+            "insert into space_review_briefings(job_id, lease_attempt, connection_ids)
+             values ($1,$2,$3) on conflict (job_id, lease_attempt) do update
+             set connection_ids = excluded.connection_ids, checked_at = clock_timestamp()",
+            &[&job.job_id, &job.lease().attempt, &ids],
+        )
+        .await
+        .map_err(storage)?;
+    }
     tx.commit().await.map_err(storage)?;
-    Ok(Json(result))
+    Ok(Json(Briefing {
+        local_chats,
+        spaces,
+    }))
+}
+
+// Dispatch strips this stamp from ordinary jobs. It cannot grant access
+// on its own. job_is_review still checks the live schedule and audience.
+pub(crate) fn is_review(payload: &serde_json::Value) -> bool {
+    payload
+        .pointer("/metadata/spaceReview/enforcedBy")
+        .and_then(|v| v.as_str())
+        == Some("runtime-controller")
+}
+
+// A replacement grant, even for the same space, needs a fresh read. Revoked
+// grants no longer count. An empty chat list still covers its connection.
+pub(crate) async fn review_covered(
+    tx: &Transaction<'_>,
+    owner: Uuid,
+    project: Uuid,
+    job: Uuid,
+    attempt: i32,
+) -> Result<bool, Error> {
+    let connections = current(tx, owner, project, true).await?;
+    if connections.is_empty() {
+        return Ok(true);
+    }
+    let ids: Vec<_> = connections.iter().map(|g| g.id).collect();
+    Ok(tx
+        .query_opt(
+            "select 1 from space_review_briefings
+         where job_id = $1 and lease_attempt = $2 and connection_ids @> $3::uuid[]",
+            &[&job, &attempt, &ids],
+        )
+        .await
+        .map_err(storage)?
+        .is_some())
+}
+
+pub(crate) async fn require_review_coverage(
+    tx: &Transaction<'_>,
+    job: &ActiveJobAuthorization,
+) -> Result<(), Error> {
+    if !job.space_review {
+        return Ok(());
+    }
+    require_review(tx, job).await?;
+    if !review_covered(
+        tx,
+        job.subject_user_id,
+        job.project_id,
+        job.job_id,
+        job.lease().attempt,
+    )
+    .await?
+    {
+        return Err((StatusCode::CONFLICT, Json(ApiError::new(
+            "Check the connected spaces with instafy connections briefing --json before submitting a finding.",
+        ))));
+    }
+    Ok(())
 }
 
 // Only ordinary visible text, including the final agent_message adapter
@@ -496,13 +588,9 @@ const TEXT_MESSAGE: &str = "
          or (m.role = 'assistant' and coalesce(m.metadata->>'messageType',m.metadata->>'message_type') = 'status'
              and m.metadata #>> '{details,kind}' = 'agent_message'))";
 
-async fn read_chats(
-    tx: &Transaction<'_>,
-    owner: Uuid,
-    mut spaces: Vec<Space>,
-) -> Result<Briefing, Error> {
+async fn read_chats(tx: &Transaction<'_>, owner: Uuid, spaces: &mut [Space]) -> Result<(), Error> {
     if spaces.is_empty() {
-        return Ok(Briefing { spaces });
+        return Ok(());
     }
     let ids = spaces
         .iter()
@@ -512,7 +600,7 @@ async fn read_chats(
     // Preserve empty spaces and chats and return messages oldest first.
     let rows = tx.query(
         &format!(
-            "select s.ord, c.id, c.title, c.at, r.status, m.role, m.words, m.created_at
+            "select s.ord, c.id, c.title, c.at, r.status, m.role, m.speaker, m.words, m.created_at
              from unnest($3::uuid[]) with ordinality as s(project_id,ord)
              cross join lateral (
                 select c.id, c.project_id, coalesce(c.last_message_at,c.created_at) as at,
@@ -528,7 +616,8 @@ async fn read_chats(
                 order by created_at desc,id desc limit 1
              ) r on true
              left join lateral (
-                select m.id, m.role, left(shown.content,500) as words, m.created_at
+                select m.id, m.role, {MESSAGE_SPEAKER_SQL} as speaker,
+                       left(shown.content,500) as words, m.created_at
                 from conversation_messages m
                 cross join lateral (
                     select case m.role when 'user' then {SHOWN_CONTENT_SQL} else m.content end as content
@@ -559,12 +648,13 @@ async fn read_chats(
         if let (Some(chat), Some(role)) = (chats.last_mut(), row.get::<_, Option<String>>("role")) {
             chat.messages.push(Message {
                 role,
+                speaker: row.get("speaker"),
                 content: row.get("words"),
                 created_at: row.get("created_at"),
             });
         }
     }
-    Ok(Briefing { spaces })
+    Ok(())
 }
 
 #[cfg(test)]

@@ -2,9 +2,8 @@
 
 The controller owns a durable, account-scoped notification center. Conversation
 replies, support replies and resolutions, failed runs, and automation outcomes use
-one event ledger and delivery queue. Home combines conversation attention, support
-updates and automation outcomes in one account-wide feed. Octo/Home is the catch-up
-entry point; alert preferences live in
+one event ledger and delivery queue. **More → Activity** combines conversation replies,
+support updates and automation outcomes in one account-wide feed. Alert preferences live in
 Your settings → Notifications. Source cursors and the event ledger are reconciled
 using explicit observed snapshots, rather than clearing whatever arrived most recently.
 
@@ -39,6 +38,12 @@ produce `support.reply`. Only `open` or `in_progress` to `resolved` transitions
 produce `support.resolved`. The sole recipient is the report owner. Internal
 notes, triage statuses, customer followups, and system ledger entries do not
 produce customer support notifications.
+
+When a new reply or resolution appears in the signed-in account’s unread
+Support list, Studio refreshes the matching open conversation. Your unsent
+reply keeps its text and focus. Sending waits until the refresh finishes.
+If Support resolved the report, the button changes to **Reply and reopen**.
+Other reports and repeated notifications leave the draft alone.
 
 For each new durable resolution, the source transaction also reserves the legacy
 support-resolution alert claim. Cached clients and old claim endpoints therefore
@@ -84,7 +89,7 @@ A reply nobody sees in the conversation never notifies. Messages marked
 `presentation.hidden: true` (at the top level or under `details`) and a
 multi-agent plan helper's own messages (`multiAgentPlan.role` of `worker`) stay
 out of the transcript, so they raise no `conversation.reply`, no reply row in
-Home's feed and no unread reply in Home. The lead's reply carries the plan, and
+Activity and no unread badge. The lead's reply carries the plan, and
 a helper's question to a person (an `action_request` with a
 `userInputRequestId`) still notifies.
 
@@ -120,7 +125,7 @@ Only in-app notices can include names and site titles. Push previews are generic
 by default. With previews enabled the alert describes the invitation or arrival
 without identifying a participant, site or location. The ledger records the
 conversation, addressed accounts and an opaque key. These receipts stay out of
-Home, its unread count and Mark all as read.
+Activity, its unread count and Mark all read.
 
 Delivery requires current access and the matching live membership change. Pending
 deliveries expire after three minutes or when the group ends. Web Push and APNs
@@ -295,7 +300,7 @@ Signing out leaves other logins available on the sign-in screen. Only keep
 accounts signed in together on a device you control. Anyone with access to
 that browser profile can resume those accounts.
 
-Each login keeps its own notification settings, projects, chats and Home feed.
+Each login keeps its own notification settings, projects, chats and Activity feed.
 The original login keeps its existing storage key. New logins have separate
 sessions and sign-in verifiers. Switching is unavailable in the native mobile
 app, in embedded Studio, and for injected controller credentials.
@@ -353,29 +358,29 @@ preserves your drafts.
 
 ## Home and navigation
 
-Home is the single catch-up surface on browser, mobile and Desktop. Unread updates
-appear in its existing Unread lane; read updates appear in Recent activity, newest
-first. Conversation replies share a row with the existing conversation summary;
-support updates group by report and automation outcomes by automation identity.
+**Home** opens your [private chat](Space-Connections.md). **More → Activity** opens
+the account-wide feed on web, mobile and Desktop. Visiting the chat does not
+mark the feed seen. Activity shows unread updates under Unread and read updates
+under Recent activity, newest first. Conversation replies share a row with the conversation
+summary. Support updates group by report and automation outcomes by automation identity.
 A failed run's notification does not keep its chat unread by itself: the chat is
 shown with its failure, so it is read with the chat, and a failed run in no chat
-is not listed. Nor is a read update about a chat Home cannot name ("New conversation
+is not listed. Nor is a read update about a chat Activity cannot name ("New conversation
 reply", "Run failed"), unless it shares that chat's row. The Octo badge counts unread destinations using the same grouping. Unknown and
 account-wide support updates appear under All, not an inferred organization.
 Older unread support reports remain visible even when they predate the ledger.
 
-Home's Mark all read applies only to the currently loaded, filtered unread rows,
+The **Mark all read** action in Activity applies only to the currently loaded, filtered unread rows,
 using their exact notification IDs. It does not mark new arrivals or other teams
 read. Legacy support rows without a safe notification snapshot clear by opening
 the report; they are excluded from Mark all read. Older pages retain their loaded
 boundary as new activity arrives. Failed loads remain retryable and are not
-presented as an empty account. There is no
-separate notification bell or notification dialog. Existing external alerts and
+presented as an empty account. Existing external alerts and
 toasts continue to use the controller-owned event ledger and preferences.
 
 The profile picture opens an account popover on desktop and a compact sheet on
 narrow screens. Both offer Your settings, Support and Sign out. Support unread
-badges stay in Home rather than also appearing on the profile picture. Device
+badges appear in Activity. Device
 alert permission and channel controls live together under Your settings →
 Notifications; the account menu does not toggle device permissions. Profile,
 Appearance and Notifications remain visible as category tabs on narrow screens.
@@ -413,7 +418,7 @@ cursors remain independent.
 An agent's message among them also reads what its run came to, which some people
 are told in place of the reply: an automation's owner (`automation.completed`,
 `automation.failed`), and everyone in a chat whose turn failed (`run.failed`).
-Home shows an automation in one row, so reading one outcome reads the earlier
+Activity shows an automation in one row, so reading one outcome reads the earlier
 ones of that automation too, and so does reading the notice that a run could not
 start.
 
@@ -430,7 +435,7 @@ validated navigation. Clicks append `notificationEventId` and
 these IDs without fetching report metadata while logged out. The destination
 opens and acknowledges the notification only for the matching signed-in account;
 successful acknowledgement removes the receipt from the URL and refreshes the
-Home feed. Delivery alone never marks an event read. Explicitly reading a durable
+Activity feed. Delivery alone never marks an event read. Explicitly reading a durable
 support update advances its source cursor only when that update is still the
 report's current support activity. Reading a conversation notification similarly
 advances its source inbox only when its exact source message is current; unrelated

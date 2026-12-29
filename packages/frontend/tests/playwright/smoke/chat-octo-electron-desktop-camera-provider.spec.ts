@@ -1,3 +1,4 @@
+import { returnToConversation } from "../utils/conversationNavigation.js";
 import { _electron as electron, expect, test, type Page } from "@playwright/test";
 import { createRequire } from "node:module";
 import fs from "node:fs";
@@ -59,30 +60,6 @@ async function openExtensions(page: Page, appBaseUrl?: string | null) {
   await expect(page.getByTestId("extensions-provider-access-section")).toBeVisible({
     timeout: 15_000,
   });
-}
-
-async function returnToChat(page: Page) {
-  const chatInput = page.getByTestId("chat-input");
-  if (await chatInput.isVisible().catch(() => false)) {
-    return;
-  }
-  const conversationTab = page.getByRole("navigation", { name: /(?:workspace|Team) navigation$/ }).getByRole("button", { name: /^Back to / }).or(page.getByTestId("home-resume-conversation"));
-  if (await conversationTab.isVisible().catch(() => false)) {
-    await conversationTab.click();
-    if (await chatInput.isVisible().catch(() => false)) {
-      return;
-    }
-  }
-  const homeButton = page.getByTestId("sidebar-home-button").first();
-  if (await homeButton.isVisible().catch(() => false)) {
-    await homeButton.click();
-  } else {
-    await page.getByRole("button", { name: "Open home" }).first().click();
-  }
-  if (await conversationTab.isVisible().catch(() => false)) {
-    await conversationTab.click();
-  }
-  await expect(chatInput).toBeVisible({ timeout: 30_000 });
 }
 
 function findCameraRow(page: Page) {
@@ -219,7 +196,7 @@ test.describe("Chat @octo Electron Desktop camera provider", () => {
     });
     await expect(remoteDevicePanel).toContainText("Online", { timeout: 30_000 });
 
-    await returnToChat(page);
+    await returnToConversation(page);
     await submitChatInput(page, "@octo take a photo");
 
     const assistantBubble = page

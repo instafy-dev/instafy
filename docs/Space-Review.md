@@ -46,6 +46,36 @@ The same review compares local evidence and recent shared excerpts, skips
 resolved issues and can still deliver at most one finding per run. It uses
 the existing recommendation history, dismissal and reminder controls.
 
+A managed review asks for one [briefing](CLI.md#connected-space-briefings) even in an
+ordinary space. When the reviewer owns the space, the response includes `localChats`
+alongside the eligible connected spaces. Each sample covers at most four recent shared
+top-level chats and three short messages per chat. It excludes threads, archived chats,
+private chats and internal review records. An empty sample does not rule out other work.
+If the local field is absent, has no recent text or the briefing is unavailable, the agent
+can use the scoped conversation list and transcripts in the current space. This includes
+reviews scheduled by write members without access to the owner's connections.
+
+Reviews consider what changed, who can act and what waiting would cost. A speaker label
+is relative to the person receiving the review. It does not establish who owns an action.
+A useful opener names a concrete next step within the original request's limits.
+The controller adds the source links. Local briefing references use `conversationId`
+alone. Connected references include the target `projectId` too.
+
+When at least one connection is enabled for review, the agent must read
+`instafy connections briefing --json` before submitting a finding or finishing
+quietly. This applies even when the local space has no chats. An enabled
+space with no shared chats still counts as checked. An interactive Home
+read or a previous attempt's read cannot satisfy this check.
+
+The controller records the grants returned to that attempt after a successful
+read. The receipt contains no chat content. If a review reports success
+without checking all eligible spaces, the controller retries the same job
+once. The retry keeps the original run and schedule. A second miss leaves
+a failed run in Automations and sends no alert. Reviews that already delivered
+a finding, wrote files, started another job or used billed web searches are
+never replayed by this check. A review without
+eligible connections can finish locally as usual.
+
 A scheduled review can include an evidence item with `projectId` and
 `conversationId` for a connected shared chat. Only use IDs returned by the
 briefing. The controller checks the grant and audience again and supplies
@@ -249,3 +279,79 @@ automation ID. Observe an actual due reminder and a subsequent scheduler tick: o
 existing chat, no extra conversation or agent job, and no execution of the proposed task. Keep
 live controller fixtures separate from database regression fixtures so its scheduler cannot
 claim test rows.
+
+## Comparing scheduled decisions
+
+Use time-ordered streams of updates in disposable projects. Each step represents one
+decision window. Freeze a plan before tuning. Identify what the owner needs to do, why
+waiting matters, which sources support that action and whether the timing is critical.
+Label uncertain cases separately. Keep every variation of an incident in one family.
+Reserve previously seen stories for regression checks. Tune on other families, then freeze
+the candidate before opening the comparison set. Retire that set after evaluation.
+
+For each family run both versions with the same starting evidence in separate projects.
+Carry each version's own recommendation history forward. Use the regular scheduler, a
+registered runtime, the built CLI and the configured proxy. A manual prompt or the
+processor probe above cannot verify scheduler dispatch. Run a preselected subset again
+on fresh state. Include ordinary spaces, Home, quiet stretches, competing priorities,
+changes in ownership and time pressure, explicit preferences and later resolutions.
+
+For each step record the real lease attempts, model and credential selection,
+successful CLI output and the controller's grant receipt for that attempt. Read the
+private opener, revalidate its source links and check notification recipients. Record
+any forbidden reads, duplicate deliveries or unauthorized actions even on a silent run.
+Have someone who cannot see the version grade the actual opener against the evidence
+available at that point. Count a decision once per window. Keep failed attempts and
+missing observations in the data.
+
+### Offline scoring
+
+`node scripts/space-review-score.mjs evaluation.json` reads a local JSON file. It does
+not call a model or verify delivery itself. The file contains a frozen `plan` and the
+graded `rows`. Keep credentials, actual account identifiers and source text out of both.
+The following fragment illustrates a single planned step and one of its rows.
+
+```json
+{
+  "plan": [
+    {
+      "family": "example",
+      "repeat": true,
+      "steps": [{ "expected": "quiet", "critical": false }]
+    }
+  ],
+  "rows": [
+    {
+      "family": "example", "step": 1, "arm": "baseline", "repeat": 0,
+      "expected": "quiet", "critical": false, "verified": true,
+      "completed": true, "delivered": 0, "correct": false,
+      "unsupported": false, "misrouted": false, "duplicate": false,
+      "unauthorized": false, "attempts": 1, "seconds": 42,
+      "tokens": 12000, "cached": 4000
+    }
+  ]
+}
+```
+
+Supply one row per planned step for both `baseline` and `candidate`, with `repeat` set
+to 0 for primary runs and 1 for every step of a planned replay. The fragment above is
+intentionally incomplete. The scorer rejects missing rows and unexpected replays.
+`expected` is `ping`, `quiet` or `ambiguous`. Only a ping can be critical.
+`verified` means the execution and delivery records can be accounted for. A verified
+failure has `completed: false`, as does a review that skipped eligible sources.
+`correct` requires a timely, grounded opener on the expected issue. Report elapsed
+seconds and aggregate all reported input and output tokens including retries. Cached
+input is a subset of that total. Track any missing usage in the accompanying report.
+
+The two measures are actionable decisions caught in time and avoidable pings per 100
+completed unambiguous reviews. A failed review can miss a decision. A wrong-topic ping
+can both miss a decision and waste attention. An ambiguous window still counts for
+delivery safeguards and usage. The scorer requires at least a 10 percentage point gain
+in recall or four fewer avoidable pings per 100, with no deterioration in the other
+measure. It checks wins across at least two families and reports descriptive 90%
+percentile intervals from 10,000 paired family resamples. An interval allowing harm on
+the improved measure, reversed replay results or gaps in verification preclude adoption.
+Check completion, individual critical misses, delivery and access violations as well.
+Do not infer a population error rate from a small synthetic comparison.
+
+Run `node --test scripts/space-review-score.test.mjs` to test the scorer offline.

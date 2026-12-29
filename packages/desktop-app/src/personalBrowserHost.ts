@@ -10,6 +10,7 @@ import {
   type WebContents,
 } from "electron";
 import { randomUUID } from "node:crypto";
+import type { MacComputerUse } from "./macComputerUse";
 import { requireHumanInputIndices, type PersonalBrowserHumanInputRequest } from "./personalBrowserHumanInput";
 
 import {
@@ -138,6 +139,7 @@ export type PersonalBrowserStatus = {
   canGoBack: boolean;
   canGoForward: boolean;
   agentControlEnabled: boolean;
+  macComputerUse?: MacComputerUse["state"];
   /** Revoked capability AND every already-dispatched host operation settled. */
   humanControlReady: boolean;
   takeoverRequestId?: string;
@@ -173,6 +175,7 @@ export type PersonalBrowserReleaseLease = {
 
 type PersonalBrowserHostOptions = {
   enabled: boolean;
+  createMacComputerUse?: (onChange: () => void) => MacComputerUse;
   // The main process puts expiry back through the same mutation lane as open
   // and navigation. That makes the lease check and close atomic with reclaim.
   onReleaseExpiry: (lease: PersonalBrowserReleaseLease) => void;
@@ -519,6 +522,7 @@ export class PersonalBrowserHost {
   private readonly teammateActivity: PersonalBrowserTeammateActivityStore;
   private readonly logger: NonNullable<PersonalBrowserHostOptions["logger"]>;
   private readonly controlServer: PersonalBrowserControlServer;
+  private readonly macComputerUse?: MacComputerUse;
   private readonly inputShield: PersonalBrowserInputShield;
   private takeoverRequestId: string | undefined;
   private ownerWindow: BrowserWindow | null = null;
@@ -621,6 +625,7 @@ export class PersonalBrowserHost {
   startTabShare(ownerId: string) {
     if (!this.currentVisible) throw new Error("Open your browser before sharing this tab.");
     const result = this.tabCapture.start(ownerId);
+    this.stopMacComputerUse();
     this.emitStatus();
     return result;
   }
@@ -657,8 +662,11 @@ export class PersonalBrowserHost {
     // Error messages can carry page addresses. Mask them before they reach
     // Desktop's log files.
     this.logger = (level, message, payload) => logger(level, message, payload ? redactLogValue(payload) : payload);
+    this.macComputerUse = options.createMacComputerUse?.(() => this.emitStatus());
     this.controlServer = new PersonalBrowserControlServer({
       handle: (operation, payload) => this.handleControlOperation(operation, payload),
+      macSession: () => this.macComputerUse?.identity,
+      stopMacSession: () => this.stopMacComputerUse(),
       logger: this.logger,
     });
     this.inputShield = new PersonalBrowserInputShield({
@@ -688,6 +696,7 @@ export class PersonalBrowserHost {
     if (this.ownerWindow === window) {
       return;
     }
+    this.stopMacComputerUse();
     for (const tab of this.tabs) {
       if (tab.view && this.ownerWindow && !this.ownerWindow.isDestroyed()) {
         this.ownerWindow.contentView.removeChildView(tab.view);
@@ -734,6 +743,7 @@ export class PersonalBrowserHost {
       ...(title ? { title } : {}),
       ...navigation,
       agentControlEnabled: this.agentControlEnabled,
+      ...(this.macComputerUse ? { macComputerUse: this.macComputerUse.state } : {}),
       ...(this.takeoverRequestId ? { takeoverRequestId: this.takeoverRequestId } : {}),
       humanControlReady: this.currentState === "ready" && contents !== null && !this.agentControlEnabled && this.activeControlOperations === 0 && !this.tabCapture.controlActive,
       ...(this.humanInputRequest ? { humanInputRequest: this.humanInputRequest } : {}),
@@ -935,7 +945,28 @@ export class PersonalBrowserHost {
       return this.pauseAgentControl();
     }
     const preparedEpoch = await this.prepareAgentControl();
-    return this.enablePreparedAgentControl(preparedEpoch);
+    return preparedEpoch === null ? this.getStatus() : this.enablePreparedAgentControl(preparedEpoch);
+  }
+
+  async setMacComputerUse(ownerId: string, window: BrowserWindow, enabled: boolean) {
+    if (!this.macComputerUse || window !== this.ownerWindow || !this.isOwnedBy(ownerId)) {
+      throw new Error("Mac computer use requires the current Personal Browser owner.");
+    }
+    if (enabled) {
+      this.assertAgentControlReady();
+      if (!this.currentVisible || !this.currentRuntimeId || !window.isVisible() ||
+          this.tabCapture.active || this.activeControlOperations || this.currentBounds.agentWorking) {
+        throw new Error("Open this device’s browser, stop sharing and wait for the local agent to be ready.");
+      }
+      await this.macComputerUse.start(window);
+    } else {
+      this.stopMacComputerUse();
+    }
+    return this.getStatus();
+  }
+
+  stopMacComputerUse() {
+    this.macComputerUse?.stop();
   }
 
   pauseAgentControl(): PersonalBrowserStatus {
@@ -949,11 +980,12 @@ export class PersonalBrowserHost {
     return this.getStatus();
   }
 
+  /** A cancelled start has no epoch and must never start a runtime. */
   async prepareAgentControl(
     requestedApprovalMode?: unknown,
     requestedKnownHosts?: unknown,
     requestedHandoffId?: unknown,
-  ): Promise<number> {
+  ): Promise<number | null> {
     if (this.tabCapture.controlActive) throw new Error("Take back tab control before enabling the agent.");
     if (!this.agentControlEnabled && this.activeControlOperations > 0) {
       throw new Error("The previous Personal Browser operation is still stopping. Wait for control to return before resuming.");
@@ -1001,11 +1033,12 @@ export class PersonalBrowserHost {
       // Ask mode instead of failing it.
       const teammate = this.currentTeammateActivity();
       const result = await dialog.showMessageBox(owner, this.routineStartDialog(knownHosts, teammate));
-      if (result.response !== 1 && result.response !== 2) {
-        throw new Error("Routine browsing was not approved or the browser session changed.");
-      }
       if (!this.isOpenOwnerCurrent(epoch, projectId, partition, ownerId)) {
-        throw new Error("Routine browsing was not approved or the browser session changed.");
+        throw new Error("The browser session changed while asking for permission.");
+      }
+      if (result.response === 0) return null;
+      if (result.response !== 1 && result.response !== 2) {
+        throw new Error("Routine browsing was not approved.");
       }
       if (teammate && result.checkboxChecked === true) {
         this.forgetTeammateActivity(partition);
@@ -1157,6 +1190,7 @@ export class PersonalBrowserHost {
     if (this.currentProjectId !== projectId) {
       return;
     }
+    if (runtimeId !== this.currentRuntimeId) this.stopMacComputerUse();
     this.currentRuntimeId = runtimeId;
     this.emitStatus();
   }
@@ -1696,6 +1730,7 @@ export class PersonalBrowserHost {
     for (const tab of this.tabs) {
       if (tab !== this.activeTab) tab.view?.setVisible(false);
     }
+    if (!this.currentVisible) this.stopMacComputerUse();
     this.view?.setVisible(this.currentVisible && !this.currentOccluded);
     this.syncInputShield();
     if ((!this.currentVisible || this.currentOccluded) && this.ownerWindow && !this.ownerWindow.isDestroyed()) {
@@ -1705,6 +1740,7 @@ export class PersonalBrowserHost {
 
   private setAgentControlState(enabled: boolean) {
     if (!enabled) {
+      this.stopMacComputerUse();
       this.approvalMode = "ask";
       this.runKnownHosts = [];
       this.takeoverRequestId = undefined;
@@ -2630,6 +2666,9 @@ export class PersonalBrowserHost {
     operation: PersonalBrowserControlOperation,
     rawPayload: unknown,
   ): Promise<Record<string, unknown>> {
+    if (this.macComputerUse?.state === "choosing") {
+      throw new PersonalBrowserControlError(409, "mac_choosing", "Wait for the person to finish choosing a window.");
+    }
     if (operation === "status") {
       return { status: this.getBrokerStatus(), activity: this.stepActivity("status") };
     }
@@ -2655,6 +2694,12 @@ export class PersonalBrowserHost {
   ): Promise<Record<string, unknown>> {
     const operationEpoch = this.controlEpoch;
     this.assertAgentControlReady();
+    if (operation === "mac_snapshot" || operation === "mac_act") {
+      if (!this.macComputerUse?.identity || this.tabCapture.active || !this.currentVisible) {
+        throw new PersonalBrowserControlError(403, "mac_session_ended", "Mac computer use stopped.");
+      }
+      return this.macComputerUse.perform(operation, rawPayload as Record<string, unknown>);
+    }
     const contents = this.requireWebContents();
     if (this.deniedPageNavigationEpoch === operationEpoch) {
       // The previous step's click or key went through, but the page it tried

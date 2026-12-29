@@ -173,6 +173,79 @@ async fn agents_of_a_computer_run_after_its_app_is_started_again() -> anyhow::Re
     cleanup
 }
 
+/// The machine list says that the computer's old machine is off, also once a
+/// message has asked for it, so that the apps go by its new one. And it says
+/// whether the person picked the machine or their computer had only connected.
+#[tokio::test]
+async fn the_machine_list_says_a_computer_is_off_after_its_app_was_started_again(
+) -> anyhow::Result<()> {
+    let Some(pool) = setup_origin_test_pool().await? else {
+        eprintln!("skipping restarted app's list test: TEST_DATABASE_URL not set");
+        return Ok(());
+    };
+    let space = Space::seed(pool, "restarted-app-list").await?;
+    let test_result: anyhow::Result<()> = async {
+        let before_the_restart = Uuid::new_v4();
+        insert_private_runtime(
+            &space.managed.pool,
+            &space.managed.project_id,
+            &before_the_restart,
+            &space.managed.owner_user_id,
+            &Uuid::new_v4(),
+        )
+        .await?;
+        for (source, picked) in [("auto", false), ("workspace", false), ("user", true)] {
+            space
+                .state
+                .runtime_preferences
+                .set_private(
+                    space.managed.project_id,
+                    space.managed.owner_user_id,
+                    Some(before_the_restart),
+                    Some(source.to_string()),
+                    Some(COMPUTER_NAME.to_string()),
+                )
+                .await;
+            for (status, lease, up) in [
+                ("ready", Some("active"), true),
+                ("stopped", None, false),
+                ("requested", Some("pending"), false),
+                ("requested", Some("launching"), false),
+                ("requested", None, false),
+            ] {
+                space.bring_to(before_the_restart, status, lease).await?;
+                let list = space
+                    .request(runtime::router(), "GET", "runtime/status", json!(null))
+                    .await?;
+                let told = |runtime_id: Uuid| {
+                    list["runtimes"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|entry| entry["runtimeId"] == json!(runtime_id))
+                        .map(|entry| {
+                            ["isUpOrStarting", "isPreferred", "isPickedByPerson"]
+                                .map(|field| entry[field].clone())
+                        })
+                };
+                assert_eq!(
+                    [told(before_the_restart), told(space.computer())],
+                    [
+                        Some([json!(up), json!(true), json!(picked)]),
+                        Some([json!(true), json!(false), json!(false)]),
+                    ],
+                    "{status} with a lease that is {lease:?}, selected by {source}"
+                );
+            }
+        }
+        Ok(())
+    }
+    .await;
+    let cleanup = space.managed.cleanup().await;
+    test_result?;
+    cleanup
+}
+
 /// While the hosted machine of a person's agents sleeps, the one on their own AI
 /// may run on their computer, as their other agents do.
 #[tokio::test]

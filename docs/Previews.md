@@ -900,6 +900,36 @@ can keep the flag in `sessionStorage`. The `instafy-frontend-previews` skill (it
 - The desktop app's handling was tested in a real Electron window (`smoke:studio:permissions`), not in a signed,
   notarized mac build.
 
+## A page's own file
+
+A web page in the space also shows without a preview, wherever its file can be read: in Studio on any device, on every
+deployment, and for a page no turn opened a card for, such as one Claude Code made. The file's view has **Preview** and
+**Edit**, as a Markdown file's has. From a chat a page opens as the page (`fileViewFromChat`), unless the link names
+lines of its code, and a turn's changed files offer **View page** beside **View changes** (`pageToView`). Opened from
+Files it shows its code first. Code: `pagePreview.ts` and `WorkspacePagePreview.tsx` in
+`packages/frontend/src/screens/studio/components/`.
+
+- **One document.** Nothing is served. Studio reads the files the page names from the space, at most 60 files and 12 MB,
+  and puts them in the page as `data:` addresses. A line above the page names what it couldn't show. The page follows the
+  text in the editor, saved or not, and the space's saves, so a turn that changes only the style sheet changes the page
+  too; when nothing in it changed, the frame stays as it is.
+- **Web files only.** What goes in is what a page is made of (`PAGE_FILE_TYPES`: style sheets, scripts, pictures, sound,
+  video, fonts), and nothing from a hidden file or folder. The page's scripts can read whatever is in it and send it
+  anywhere, so a page from outside that names `.env` as a picture must not get it. Keep it so when a type is added.
+- **An origin of its own.** An agent, a teammate or an imported project wrote the page. Its frame is a sandbox without
+  `allow-same-origin` and without top navigation, so it can't read Studio's session, storage or window. It can run
+  scripts, show dialogs and reach the internet, as the same file opened in a browser could. In the phone apps it runs
+  no scripts, which keeps it away from the app's own functions, and a line above it says so.
+- **What Studio adds.** The page's relative addresses start at a host that can't exist (`space-page.invalid`), so none
+  of them reaches Studio's own site. A small script gives the page a `localStorage` that lasts as long as the view, lets
+  links within the page scroll, asks Studio to open a link to another file of the space (only after a press, and a link
+  to a file that isn't there stays on the page and says so), and opens other links outside.
+- **Not every page.** One that needs its app running first (a script a browser can't run as it is, such as
+  `/src/main.tsx`, or a template's placeholders) shows its code alone (`pageNeedsItsApp`), and a change with an app's
+  files offers no View page. A page misses the files it reads while it runs (`fetch`, modules that import modules), and
+  one that moves to another page by script (`location.href = …`) shows nothing there. A site with a server still needs a
+  preview.
+
 ## Before a hosted launch
 
 None of these block a local or self-hosted merge, because everything is off by default.

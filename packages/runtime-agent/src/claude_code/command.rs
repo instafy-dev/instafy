@@ -21,7 +21,10 @@ use uuid::Uuid;
 
 use super::events::LaneFailure;
 use super::job::not_ready_failure;
-use super::{CONFIG_DIR_KEY, CheckedLaunch, CheckedLogin, ExecutionMode, LaunchGrant, ReadyLane};
+use super::{
+    CONFIG_DIR_KEY, CheckedLaunch, CheckedLogin, CliVersion, ExecutionMode, LaunchGrant, ReadyLane,
+    moves,
+};
 
 /// The one value Instafy sets (3.4). Documented by Claude Code: it only stops claude.ai
 /// connectors from loading, and does not depend on `--strict-mcp-config`.
@@ -32,13 +35,15 @@ pub const EMPTY_MCP_CONFIG: &str = r#"{"mcpServers":{}}"#;
 
 /// The argv after the program (3.3). The permission mode is the turn's
 /// ([`ExecutionMode::permission_mode`]): `acceptEdits` to apply, `plan` to plan only (11.12).
+/// `--settings` only with the file that lets a turn rename and move files ([`moves`]),
 /// `--no-bare` only when `--help` lists it, `--resume` only with a session id the lane loader
 /// returned. Never `--bare`, `--dangerously-skip-permissions`, another permission mode, a system
-/// prompt, tool lists, `--add-dir`, `--settings`, `--model`, `--max-turns`, `--continue`,
-/// `--fork-session` or a prompt.
+/// prompt, tool lists, `--add-dir`, `--model`, `--max-turns`, `--continue`, `--fork-session` or a
+/// prompt.
 pub fn lane_argv(
     no_bare: bool,
     mcp_config: &Path,
+    settings: Option<&Path>,
     mode: ExecutionMode,
     resume: Option<Uuid>,
 ) -> Vec<OsString> {
@@ -60,6 +65,10 @@ pub fn lane_argv(
     .map(OsString::from)
     .collect();
     argv.push(mcp_config.as_os_str().to_owned());
+    if let Some(settings) = settings {
+        argv.push("--settings".into());
+        argv.push(settings.as_os_str().to_owned());
+    }
     argv.push("--include-partial-messages".into());
     if no_bare {
         argv.push("--no-bare".into());
@@ -125,34 +134,59 @@ pub fn lane_path(grant: &LaunchGrant, launch: &CheckedLaunch) -> OsString {
     std::env::join_paths(entries).unwrap_or_default()
 }
 
-/// A turn's `--mcp-config` file, `{"mcpServers":{}}` with mode 0600, in a runtime-owned folder
-/// outside every space folder. Dropping it removes the folder, when the turn ends (3.3).
-pub struct McpConfigFile {
+/// A turn's configuration files, with mode 0600, in a runtime-owned folder outside every space
+/// folder: `--mcp-config`, which holds `{"mcpServers":{}}`, and `--settings`, for a turn that
+/// applies its changes on a version that [`moves::turn_settings`] has some for. Dropping it removes
+/// the folder, when the turn ends (3.3).
+pub struct TurnConfig {
     _folder: tempfile::TempDir,
-    path: PathBuf,
+    mcp_config: PathBuf,
+    settings: Option<PathBuf>,
 }
 
-impl McpConfigFile {
-    pub fn create(grant: &LaunchGrant) -> io::Result<Self> {
-        let folder = super::runtime_owned_dir(grant, "instafy-claude-code-mcp-")?;
-        let path = folder.path().join("mcp.json");
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&path)?;
-        io::Write::write_all(&mut file, EMPTY_MCP_CONFIG.as_bytes())?;
+impl TurnConfig {
+    /// The files of a turn in `mode` on Claude Code `version`.
+    pub fn create(
+        grant: &LaunchGrant,
+        version: CliVersion,
+        mode: ExecutionMode,
+    ) -> io::Result<Self> {
+        let folder = super::runtime_owned_dir(grant, "instafy-claude-code-turn-")?;
+        let write = |name: &str, content: &str| -> io::Result<PathBuf> {
+            let path = folder.path().join(name);
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&path)?;
+            io::Write::write_all(&mut file, content.as_bytes())?;
+            Ok(path)
+        };
+        let mcp_config = write("mcp.json", EMPTY_MCP_CONFIG)?;
+        // A turn that only plans changes nothing, so it moves nothing either (11.12).
+        let settings = match mode {
+            ExecutionMode::Apply => moves::turn_settings(version, moves::hook_command().as_deref()),
+            ExecutionMode::PlanOnly => None,
+        };
+        let settings = settings
+            .map(|settings| write("settings.json", &settings.to_string()))
+            .transpose()?;
         Ok(Self {
             _folder: folder,
-            path,
+            mcp_config,
+            settings,
         })
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
+    pub fn mcp_config(&self) -> &Path {
+        &self.mcp_config
+    }
+
+    pub fn settings(&self) -> Option<&Path> {
+        self.settings.as_deref()
     }
 }
 
@@ -164,7 +198,7 @@ impl McpConfigFile {
 pub fn turn_command(
     grant: &LaunchGrant,
     ready: &ReadyLane,
-    mcp_config: &McpConfigFile,
+    config: &TurnConfig,
     mode: ExecutionMode,
     resume: Option<Uuid>,
     folder: &Path,
@@ -173,7 +207,8 @@ pub fn turn_command(
     command
         .args(lane_argv(
             ready.help().lists_no_bare(),
-            mcp_config.path(),
+            config.mcp_config(),
+            config.settings(),
             mode,
             resume,
         ))
@@ -195,7 +230,7 @@ pub struct StartAgain<'a> {
     pub grant: &'a LaunchGrant,
     /// The turn's probe, whose checked binary and login the first start ran.
     pub ready: &'a ReadyLane,
-    pub mcp_config: &'a McpConfigFile,
+    pub config: &'a TurnConfig,
     pub mode: ExecutionMode,
     pub folder: &'a Path,
 }
@@ -220,7 +255,7 @@ impl StartAgain<'_> {
         Ok(turn_command(
             self.grant,
             self.ready,
-            self.mcp_config,
+            self.config,
             self.mode,
             None,
             self.folder,
@@ -263,12 +298,13 @@ mod tests {
     use super::*;
     use crate::claude_code::{Confinement, LaunchEnvSnapshot, RawLaunchGrant, Trust};
 
-    const FLAGS_WITH_VALUES: [&str; 6] = [
+    const FLAGS_WITH_VALUES: [&str; 7] = [
         "--output-format",
         "--permission-mode",
         "--permission-prompts",
         "--setting-sources",
         "--mcp-config",
+        "--settings",
         "--resume",
     ];
 
@@ -282,13 +318,14 @@ mod tests {
     /// `acceptEdits` to apply and Claude Code's own `plan` to plan only.
     #[test]
     fn the_argv_is_exactly_that_of_3_3_in_either_mode() {
-        let mcp_config = Path::new("/private/tmp/instafy-claude-code-mcp-x/mcp.json");
+        let mcp_config = Path::new("/private/tmp/instafy-claude-code-turn-x/mcp.json");
+        let settings = Path::new("/private/tmp/instafy-claude-code-turn-x/settings.json");
         for (mode, permission_mode) in [
             (ExecutionMode::Apply, "acceptEdits"),
             (ExecutionMode::PlanOnly, "plan"),
         ] {
             assert_eq!(
-                strings(&lane_argv(false, mcp_config, mode, None)),
+                strings(&lane_argv(false, mcp_config, None, mode, None)),
                 [
                     "--print",
                     "--output-format",
@@ -302,13 +339,23 @@ mod tests {
                     "user",
                     "--strict-mcp-config",
                     "--mcp-config",
-                    "/private/tmp/instafy-claude-code-mcp-x/mcp.json",
+                    "/private/tmp/instafy-claude-code-turn-x/mcp.json",
                     "--include-partial-messages",
                 ],
                 "{mode:?}"
             );
+            assert_eq!(
+                strings(&lane_argv(false, mcp_config, Some(settings), mode, None))[11..],
+                [
+                    "--mcp-config",
+                    "/private/tmp/instafy-claude-code-turn-x/mcp.json",
+                    "--settings",
+                    "/private/tmp/instafy-claude-code-turn-x/settings.json",
+                    "--include-partial-messages",
+                ]
+            );
             let session = Uuid::new_v4();
-            let resumed = strings(&lane_argv(true, mcp_config, mode, Some(session)));
+            let resumed = strings(&lane_argv(true, mcp_config, None, mode, Some(session)));
             assert_eq!(resumed[5], permission_mode);
             assert_eq!(
                 resumed[14..],
@@ -319,7 +366,7 @@ mod tests {
                 ]
             );
             assert_eq!(
-                strings(&lane_argv(true, mcp_config, mode, None))[14..],
+                strings(&lane_argv(true, mcp_config, None, mode, None))[14..],
                 ["--no-bare"]
             );
         }
@@ -327,7 +374,7 @@ mod tests {
 
     #[test]
     fn the_argv_holds_flags_and_their_values_and_nothing_forbidden() {
-        const FORBIDDEN: [&str; 17] = [
+        const FORBIDDEN: [&str; 16] = [
             "--bare",
             "--dangerously-skip-permissions",
             "bypassPermissions",
@@ -340,17 +387,21 @@ mod tests {
             "--disallowedTools",
             "--disallowed-tools",
             "--add-dir",
-            "--settings",
             "--model",
             "--max-turns",
             "--continue",
             "--fork-session",
         ];
-        let mcp_config = Path::new("/private/tmp/instafy-claude-code-mcp-x/mcp.json");
+        let mcp_config = Path::new("/private/tmp/instafy-claude-code-turn-x/mcp.json");
+        let settings = Path::new("/private/tmp/instafy-claude-code-turn-x/settings.json");
         for no_bare in [false, true] {
-            for mode in [ExecutionMode::Apply, ExecutionMode::PlanOnly] {
+            for (mode, settings) in [
+                (ExecutionMode::Apply, Some(settings)),
+                (ExecutionMode::Apply, None),
+                (ExecutionMode::PlanOnly, None),
+            ] {
                 for resume in [None, Some(Uuid::new_v4())] {
-                    let argv = strings(&lane_argv(no_bare, mcp_config, mode, resume));
+                    let argv = strings(&lane_argv(no_bare, mcp_config, settings, mode, resume));
                     let mut args = argv.iter();
                     while let Some(arg) = args.next() {
                         assert!(arg.starts_with("--"), "{arg} is not a flag in {argv:?}");
@@ -489,9 +540,11 @@ mod tests {
         );
     }
 
+    /// `mcp.json` in every turn, and `settings.json` only in one that applies its changes, on a
+    /// version that approves a plain `mv` with them (3.3).
     #[cfg(unix)]
     #[test]
-    fn the_mcp_configuration_is_an_empty_private_file_the_turn_removes() {
+    fn a_turns_configuration_files_are_private_and_go_with_the_turn() {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(temp.path()).unwrap();
@@ -517,23 +570,41 @@ mod tests {
             .unwrap()
         };
         let grant = grant_with_tmp(&tmp, &root.join("workspace"));
-        let config = McpConfigFile::create(&grant).unwrap();
-        let path = config.path().to_path_buf();
-        assert!(path.starts_with(&tmp));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), EMPTY_MCP_CONFIG);
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
-        let folder_mode = std::fs::metadata(path.parent().unwrap())
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(folder_mode & 0o777, 0o700);
+        let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let newest = CliVersion::new(2, 1, 358);
+        let config = TurnConfig::create(&grant, newest, ExecutionMode::Apply).unwrap();
+        let mcp_config = config.mcp_config().to_path_buf();
+        let settings = config.settings().unwrap().to_path_buf();
+        assert!(mcp_config.starts_with(&tmp));
+        assert_eq!(mcp_config.parent(), settings.parent());
+        assert_eq!(
+            std::fs::read_to_string(&mcp_config).unwrap(),
+            EMPTY_MCP_CONFIG
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(&settings).unwrap())
+                .unwrap(),
+            moves::turn_settings(newest, moves::hook_command().as_deref()).unwrap()
+        );
+        assert_eq!(mode_of(&mcp_config), 0o600);
+        assert_eq!(mode_of(&settings), 0o600);
+        assert_eq!(mode_of(settings.parent().unwrap()), 0o700);
         drop(config);
-        assert!(!path.exists() && !path.parent().unwrap().exists());
+        assert!(!settings.parent().unwrap().exists());
+
+        for (version, mode) in [
+            (newest, ExecutionMode::PlanOnly),
+            (CliVersion::new(2, 1, 340), ExecutionMode::Apply),
+        ] {
+            let config = TurnConfig::create(&grant, version, mode).unwrap();
+            assert_eq!(config.settings(), None, "{version} {mode:?}");
+            let files = std::fs::read_dir(config.mcp_config().parent().unwrap()).unwrap();
+            assert_eq!(files.count(), 1);
+        }
 
         // Never inside a space folder, even when the runtime's temporary folder is.
         let inside = grant_with_tmp(&tmp, &root);
-        assert!(McpConfigFile::create(&inside).is_err());
+        assert!(TurnConfig::create(&inside, newest, ExecutionMode::Apply).is_err());
         assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0);
     }
 }

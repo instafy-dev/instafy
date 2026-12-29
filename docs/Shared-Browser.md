@@ -1671,7 +1671,14 @@ isolation boundary: every viewer still sees the pixels, page scripts run in the
 same world the controller reads, and a value in an unknown format with no
 credential word nearby can slip through.
 
-Studio opens the Shared Browser by itself for Octo's `request_browser` card
+A browser walkthrough offered alongside a missing credential always waits for a choice,
+including when the browser is already open. **Yes, guide me** sends a fixed request to find
+the key settings at the displayed site. The same browser permissions apply as for any
+other pressed card. **I’ll provide it myself** keeps the browser closed if it was closed
+and moves focus to the masked field or Add secret. Reveal a key only in a separate
+private tab, outside the shared browser.
+
+For other tasks, Studio opens the Shared Browser by itself for Octo's `request_browser` card
 on the conversation's own machine in a space the controller covers, whether
 that browser runs yet or not, unless someone else has it open, controls it,
 runs in it or is starting it (see "How Studio opens it" below and
@@ -3063,19 +3070,15 @@ control also keeps a 44px minimum touch target on coarse-pointer devices.
 
 ### Manual input handoff
 
-While another participant controls the view (human or AI), a faint glow flows
-slowly around the outer 20 pixels of the page. Soft, overlapping pools of light
-drift at different speeds, with a brief bloom when the controller changes.
-The existing toolbar identifies
-the controller. Your own control and independent browsing have no glow. The
-center stays clear on light and dark pages independently of the Studio theme.
+While someone else controls the view, the toolbar identifies the controller
+and a thin, steady violet line marks the top of the page.
+The line disappears when you take control or browse independently.
 The cue is presentation only; it does not grant input or block local viewer pan
 and zoom. Human control still uses the existing request/grant/release actions.
 For AI control, clicking the page or toolbar control icon opens a **Take over** dialog.
 Canceling leaves control unchanged; confirming starts the existing handoff.
-**Let Octo continue** then appears in a row under the toolbar. Reduced-motion
-preferences use a static edge glow. Agent-requested handoff
-uses `request_human_input` with one to eight indices from a fresh snapshot: a
+**Let Octo continue** then appears in a row under the toolbar.
+Agent-requested handoff uses `request_human_input` with one to eight indices from a fresh snapshot: a
 step only the person may do (a sign-in or one-time code, the final button that
 pays or books, a cookie choice, a part of a page Octo can't reach),
 its fields and its buttons. It checks only what it highlights: each field must
@@ -3712,9 +3715,9 @@ unless the policy is `"covered"`.
   a card attaches an open view that is off or did not open the same way; when
   it asks while the view is still reconnecting by itself, the request waits
   for that attempt and acts once it ends off or failed.
-- **Hands-free.** One rule the person can predict: on a space whose browser
-  runs on its own machine, Octo's `request_browser` card opens by itself,
-  whether that browser runs yet or not. A conversation that names no machine
+- **Hands-free.** Except for credential walkthroughs and other cards marked
+  `waitsForThePerson`, Octo's `request_browser` card can open by itself in a
+  space whose browser runs on its own machine, even before that browser starts. A conversation that names no machine
   (a new space's first one) runs on the space's machine: the one live host,
   when the space has exactly one. Studio opens Instafy's browser by
   itself on the conversation's own machine when that machine is up (a status

@@ -9,7 +9,7 @@ import type {
   ControllerRuntimeStatusEntry,
 } from "../../../services/runtimeController/runtimes";
 import { ClaudeCodeWaitingNote } from "../ClaudeCodeWaitingNote";
-import { forgetClaudeCodeDesktopRefusalForTests } from "../claudeCodeDesktop";
+import { DESKTOP_RUNTIME_EXIT_CHECK_MS, forgetClaudeCodeDesktopRefusalForTests } from "../claudeCodeDesktop";
 import { forgetClaudeCodeLogins, setClaudeCodeLogins } from "../claudeCodeLoginsStore";
 import { bannedWordIn } from "./claudeCodeBannedWords";
 
@@ -141,10 +141,43 @@ describe("the note under a waiting Claude Code turn", () => {
     expect(startButton()).not.toBeNull();
   });
 
-  it("shows a start under way", async () => {
+  // A new person's first message starts their space by itself (D44): the note
+  // asked them to press Start for as long as that took.
+  it("says the space is starting, with nothing to press, until it is up on this computer", async () => {
     await render({ starting: true });
-    expect(startButton()?.textContent).toBe("Starting…");
-    expect(startButton()?.disabled).toBe(true);
+    expect(note()).toBe("Starting this space on this computer…");
+    expect(startButton()).toBeNull();
+
+    // Desktop has started it; it comes up in the space's list a little later.
+    desktopRuntime = { running: true, projectId: PROJECT_ID, runtimeId: RUNTIME_ID };
+    await render({ starting: false, runtimes: [] });
+    expect(note()).toBe("Starting this space on this computer…");
+    await render({ runtimes: [entry(null)] });
+    expect(container.innerHTML).toBe("");
+  });
+
+  it("offers Start again when the space exits before it is up", async () => {
+    vi.useFakeTimers();
+    try {
+      desktopRuntime = { running: true, projectId: PROJECT_ID, runtimeId: RUNTIME_ID };
+      await render();
+      expect(note()).toBe("Starting this space on this computer…");
+      desktopRuntime = { running: false };
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(DESKTOP_RUNTIME_EXIT_CHECK_MS);
+      });
+      expect(note()).toContain("Start this space on this computer to run it.");
+      expect(startButton()).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("offers Start again after a start that failed", async () => {
+    await render({ starting: true });
+    await render({ starting: false });
+    expect(note()).toContain("Start this space on this computer to run it.");
+    expect(startButton()).not.toBeNull();
   });
 
   it("says where to set Claude Code up when this computer hasn't been", async () => {
@@ -175,7 +208,7 @@ describe("the note under a waiting Claude Code turn", () => {
     desktopRuntime = { running: true, projectId: PROJECT_ID, runtimeId: RUNTIME_ID };
     await render({ runtimes: [entry({})] });
     expect(container.innerHTML).toBe("");
-    await render({ runtimes: [] });
+    await render({ runtimes: [entry(null)] });
     expect(container.innerHTML).toBe("");
   });
 

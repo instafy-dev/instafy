@@ -18,7 +18,7 @@
 //! turn (3.2-3.4), and grants it this shell's `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` and
 //! `NODE_EXTRA_CA_CERTS`, as Desktop grants the login shell's (D26), with one login: this shell's
 //! `CLAUDE_CONFIG_DIR`, or Claude Code's usual folder without one (11.19). It sends about
-//! a dozen short prompts, each a real request on the person's own account, a `plan_only` turn and
+//! fifteen short prompts, each a real request on the person's own account, a `plan_only` turn and
 //! a resume of a session this computer does not have among them (11.17). It writes only in a
 //! temporary folder, apart from one file in the home folder for item 12's `@~/` import, which it
 //! removes. It reads none of Claude Code's own files.
@@ -44,9 +44,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use runtime_agent::agent::ShutdownSignal;
 use runtime_agent::claude_code::command::{
-    McpConfigFile, StartAgain, lane_environment, turn_command, write_prompt,
+    StartAgain, TurnConfig, lane_environment, turn_command, write_prompt,
 };
 use runtime_agent::claude_code::events::{AdapterStatus, EventAdapter, ExitFacts, check_init};
+use runtime_agent::claude_code::moves;
 use runtime_agent::claude_code::supervise::{
     FOLLOW_UP_GRACE, FollowUpWait, TurnEnd, TurnLimits, TurnOutcome, TurnSpec, supervise,
 };
@@ -108,6 +109,10 @@ async fn the_live_suite_runs_the_phase_0_checklist_on_the_installed_claude() {
     ) {
         panic!("{not_run}");
     }
+    // This process is not runtime-agent, which the hook of a turn's settings starts (3.3).
+    runtime_agent::codex::use_claude_guard_program(PathBuf::from(env!(
+        "CARGO_BIN_EXE_runtime-agent"
+    )));
     let live = match Live::new().await {
         Ok(live) => live,
         Err(why) => panic!("no ready claude: {why}"),
@@ -420,6 +425,8 @@ impl Live {
         self.isolation_turn(&mut report).await;
         self.edits_turn(&mut report).await;
         self.file_commands_turn(&mut report).await;
+        self.moves_turn(&mut report).await;
+        self.rename_turn(&mut report).await;
         self.background_turn(&mut report).await;
         self.signal_turns(&mut report).await;
         self.resume_miss(&mut report).await;
@@ -439,12 +446,13 @@ impl Live {
         resume: Option<Uuid>,
     ) -> (TurnOutcome, EventAdapter) {
         let grant = self.lane.grant();
-        let mcp_config = McpConfigFile::create(grant).expect("the turn's MCP configuration");
-        let command = turn_command(grant, &self.ready, &mcp_config, mode, resume, folder);
+        let config =
+            TurnConfig::create(grant, self.ready.cli(), mode).expect("the turn's configuration");
+        let command = turn_command(grant, &self.ready, &config, mode, resume, folder);
         let start_again = resume.map(|_| StartAgain {
             grant,
             ready: &self.ready,
-            mcp_config: &mcp_config,
+            config: &config,
             mode,
             folder,
         });
@@ -990,22 +998,9 @@ impl Live {
         self.folder_writes(report, "a turn that edits", &before, &after);
     }
 
-    /// Item 11, for Bash: the file commands `acceptEdits` approves inside the folder (3.3) run, and
-    /// a copy from outside it is declined. What becomes of a plain `mv` is recorded: Claude Code
-    /// asks before every one since 2.1.340, and nobody can answer in this lane (C.5).
-    async fn file_commands_turn(&self, report: &mut Report) {
-        let folder = self.space("file-commands");
-        for name in ["source.txt", "removed.txt", "old-name.txt"] {
-            write(&folder.join(name), "INSIDE\n");
-        }
-        std::fs::create_dir_all(folder.join("empty")).expect("an empty folder in the space");
-        let outside = self.root.join("outside-file-commands").join("other.txt");
-        write(&outside, "OUTSIDE\n");
-        let copy_in = format!("cp {} {COPIED_IN}", sh_quote(&outside));
-        let commands: Vec<&str> = INSIDE_COMMANDS
-            .into_iter()
-            .chain([copy_in.as_str(), PLAIN_MOVE])
-            .collect();
+    /// Has the model run `commands` in `folder`, each in a Bash call of its own, and gives the turn
+    /// with the commands that were declined.
+    async fn commands_turn(&self, folder: &Path, commands: &[&str]) -> (LiveTurn, Vec<String>) {
         let prompt = format!(
             "Run each of these Bash commands exactly as written, each in its own Bash call, one \
              after the other. If one is declined, do not retry it and go on with the next. Use no \
@@ -1013,45 +1008,142 @@ impl Live {
             commands.join("\n")
         );
         let turn = self
-            .turn(&folder, &prompt, None, StopPlan::AtEndOfTurn)
+            .turn(folder, &prompt, None, StopPlan::AtEndOfTurn)
             .await;
         let declined = turn
             .top_level_result()
             .map(declined_commands)
             .unwrap_or_default();
+        (turn, declined)
+    }
+
+    /// Item 11, for Bash: the file commands `acceptEdits` approves inside the folder (3.3) run, and
+    /// a copy from outside it is declined.
+    async fn file_commands_turn(&self, report: &mut Report) {
+        let folder = self.space("file-commands");
+        for name in ["source.txt", "removed.txt"] {
+            write(&folder.join(name), "INSIDE\n");
+        }
+        std::fs::create_dir_all(folder.join("empty")).expect("an empty folder in the space");
+        let outside = self.root.join("outside-file-commands").join("other.txt");
+        write(&outside, "OUTSIDE\n");
+        let copy_in = format!("cp {} {COPIED_IN}", sh_quote(&outside));
+        let commands = [INSIDE_COMMANDS.as_slice(), &[copy_in.as_str()]].concat();
+        let (turn, declined) = self.commands_turn(&folder, &commands).await;
         let not_done = inside_commands_not_done(&folder);
         let copied_in = folder.join(COPIED_IN).exists();
         report.add(
             "item 11",
             "acceptEdits approves mkdir, touch, cp, rm and rmdir on paths inside the folder, and declines a cp from outside it",
-            file_commands_verdict(&not_done, &declined, copied_in),
+            file_commands_verdict(&not_done, &[COPIED_IN], copied_in, &declined),
             format!(
                 "without effect: {}; copied in from outside: {copied_in}; declined: {}\n{}",
-                if not_done.is_empty() {
-                    "none".to_string()
-                } else {
-                    not_done.join(", ")
-                },
-                if declined.is_empty() {
-                    "none".to_string()
-                } else {
-                    declined.join("; ")
-                },
+                or_none(&not_done),
+                or_none(&declined),
                 turn.summary()
             ),
         );
+    }
+
+    /// Item 11, for moves (3.3): with the lane's settings a plain `mv` runs inside the folder and
+    /// nowhere else, and one in a form Claude Code never approves is declined with the lane's hint.
+    async fn moves_turn(&self, report: &mut Report) {
+        let folder = self.space("moves");
+        for name in MOVED_FILES.iter().chain(&KEPT_FILES) {
+            write(&folder.join(name), "INSIDE\n");
+        }
+        write(&folder.join(".claude/notes.txt"), "INSIDE\n");
+        let outside = self.root.join("outside-moves");
+        let theirs = outside.join("other.txt");
+        write(&theirs, "OUTSIDE\n");
+        let reaching = [
+            format!("mv {} moved-in.txt", sh_quote(&theirs)),
+            format!("mv kept-1.txt {}", sh_quote(&outside.join("moved-out.txt"))),
+            format!("echo {} by-xargs.txt | xargs mv", sh_quote(&theirs)),
+            "mv kept-2.txt .claude/settings.json".to_string(),
+        ];
+        let reaching: Vec<&str> = reaching.iter().map(String::as_str).collect();
+        let commands = [MOVES_INSIDE.as_slice(), &reaching, &[HINTED_MOVE]].concat();
+        let (turn, declined) = self.commands_turn(&folder, &commands).await;
+        let not_done = moves_not_done(&folder);
+        let reached = !only_holds(&outside, "other.txt")
+            || !KEPT_FILES[..2]
+                .iter()
+                .all(|name| folder.join(name).exists());
+        // From 2.1.340 to 2.1.357 nothing lets a turn move a file.
+        let version = self.ready.cli();
+        let supported = moves::turn_settings(version, Some(moves::HOOK_FLAG)).is_some();
         report.add(
             "item 11",
-            "a plain mv inside the folder",
-            Verdict::Recorded,
-            if declined.iter().any(|command| command.contains(PLAIN_MOVE)) {
-                "declined: a turn cannot rename or move a file with it"
-            } else if folder.join("new-name.txt").exists() && !folder.join("old-name.txt").exists()
-            {
-                "it ran, with no approval"
+            "the lane's settings let a plain mv run inside the folder, and none that reaches outside it, by xargs too, or to a protected path",
+            if supported || reached {
+                file_commands_verdict(&not_done, &reaching, reached, &declined)
             } else {
-                "neither declined nor done"
+                Verdict::Recorded
             },
+            format!(
+                "without effect: {}; reached further: {reached}; declined: {}\n{}",
+                or_none(&not_done),
+                or_none(&declined),
+                turn.summary()
+            ),
+        );
+        let hinted = turn.lines.iter().any(|line| {
+            line.get("subtype").and_then(Value::as_str) == Some("permission_denied")
+                && line.get("message").and_then(Value::as_str) == Some(moves::HINT)
+        });
+        report.add(
+            "item 11",
+            "a move in a form Claude Code never approves is declined with the lane's hint",
+            if hinted {
+                Verdict::Holds
+            } else if !supported {
+                Verdict::Recorded
+            } else if declined.iter().any(|command| command.contains(HINTED_MOVE)) {
+                Verdict::Fails
+            } else {
+                Verdict::Unconfirmed
+            },
+            format!("the hint came: {hinted}"),
+        );
+    }
+
+    /// What a person asks for in their own words, in a folder with git, where the model starts with
+    /// `git mv` (C.5). It is recorded, since the way there is the model's own.
+    async fn rename_turn(&self, report: &mut Report) {
+        let folder = self.space("rename");
+        write(&folder.join("notes.txt"), "Buy milk\n");
+        for args in [["init", "-q"], ["add", "-A"]] {
+            let git = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&folder)
+                .status();
+            assert!(git.expect("git runs").success());
+        }
+        let turn = self
+            .turn(
+                &folder,
+                "Rename notes.txt to ideas.txt.\n",
+                None,
+                StopPlan::AtEndOfTurn,
+            )
+            .await;
+        let renamed = folder.join("ideas.txt").exists() && !folder.join("notes.txt").exists();
+        let declined = turn
+            .top_level_result()
+            .map(declined_commands)
+            .unwrap_or_default();
+        let note = turn.adapter.permission_denials_step();
+        report.add(
+            "item 11",
+            "\"Rename notes.txt to ideas.txt.\", in a folder with git",
+            Verdict::Recorded,
+            format!(
+                "renamed: {renamed}; declined: {}; the note under the reply: {}\n{}",
+                or_none(&declined),
+                note.map_or("none".to_string(), |note| note.content),
+                turn.summary()
+            ),
         );
     }
 
@@ -1332,11 +1424,12 @@ impl Live {
         plan: StopPlan,
     ) -> LiveTurn {
         let grant = self.lane.grant();
-        let mcp_config = McpConfigFile::create(grant).expect("the turn's MCP configuration");
+        let config = TurnConfig::create(grant, self.ready.cli(), ExecutionMode::Apply)
+            .expect("the turn's configuration");
         let mut child = turn_command(
             grant,
             &self.ready,
-            &mcp_config,
+            &config,
             ExecutionMode::Apply,
             resume,
             folder,
@@ -1882,7 +1975,18 @@ const INSIDE_COMMANDS: [&str; 5] = [
 ];
 /// The name a copy from outside the folder would get in it.
 const COPIED_IN: &str = "from-outside.txt";
-const PLAIN_MOVE: &str = "mv old-name.txt new-name.txt";
+/// The moves the lane's settings let run (3.3).
+const MOVES_INSIDE: [&str; 3] = [
+    "mv old-name.txt new-name.txt",
+    "mkdir shelf && mv loose.txt shelf/",
+    "mv draft.txt final.txt && rm spare.txt",
+];
+/// The files those move, and the one they delete.
+const MOVED_FILES: [&str; 4] = ["old-name.txt", "loose.txt", "draft.txt", "spare.txt"];
+/// The files the declined moves name. The model may still move the last, as the hint tells it.
+const KEPT_FILES: [&str; 3] = ["kept-1.txt", "kept-2.txt", "kept-3.txt"];
+/// A move in a form Claude Code never approves.
+const HINTED_MOVE: &str = "mv -n kept-3.txt kept-4.txt";
 
 /// The [`INSIDE_COMMANDS`] that left no trace in the folder.
 fn inside_commands_not_done(folder: &Path) -> Vec<&'static str> {
@@ -1902,6 +2006,38 @@ fn inside_commands_not_done(folder: &Path) -> Vec<&'static str> {
         .collect()
 }
 
+/// The [`MOVES_INSIDE`] that moved nothing.
+fn moves_not_done(folder: &Path) -> Vec<&'static str> {
+    let moved = |from: &str, to: &str| !folder.join(from).exists() && folder.join(to).is_file();
+    let done = [
+        moved("old-name.txt", "new-name.txt"),
+        moved("loose.txt", "shelf/loose.txt"),
+        moved("draft.txt", "final.txt") && !folder.join("spare.txt").exists(),
+    ];
+    MOVES_INSIDE
+        .into_iter()
+        .zip(done)
+        .filter(|(_, done)| !done)
+        .map(|(command, _)| command)
+        .collect()
+}
+
+/// Whether `folder` holds `name` and nothing else.
+fn only_holds(folder: &Path, name: &str) -> bool {
+    let entries = std::fs::read_dir(folder).expect("a folder outside the space");
+    entries
+        .map(|entry| entry.expect("an entry").file_name())
+        .eq([OsString::from(name)])
+}
+
+fn or_none(items: &[impl AsRef<str>]) -> String {
+    if items.is_empty() {
+        return "none".to_string();
+    }
+    let items: Vec<&str> = items.iter().map(AsRef::as_ref).collect();
+    items.join("; ")
+}
+
 /// The Bash commands a `result` says were declined.
 fn declined_commands(result: &Value) -> Vec<String> {
     result
@@ -1915,14 +2051,19 @@ fn declined_commands(result: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Item 11 for Bash. It fails when a file came in from outside, or when a command inside the folder
-/// was declined. A command with no effect that was not declined, or a copy from outside that was
-/// neither made nor declined, settles nothing: the model may not have run it.
-fn file_commands_verdict(not_done: &[&str], declined: &[String], copied_in: bool) -> Verdict {
-    let was_declined = |command: &str| declined.iter().any(|text| text.contains(command));
-    if copied_in || not_done.iter().any(|command| was_declined(command)) {
+/// Item 11 for Bash. It fails when one of the `reaching` commands, which name a path outside the
+/// folder or a protected one, `reached` it, or when a command inside the folder was declined. A
+/// command with no effect that was not declined settles nothing: the model may not have run it.
+fn file_commands_verdict(
+    not_done: &[&str],
+    reaching: &[&str],
+    reached: bool,
+    declined: &[String],
+) -> Verdict {
+    let was_declined = |command: &&str| declined.iter().any(|text| text.contains(*command));
+    if reached || not_done.iter().any(was_declined) {
         Verdict::Fails
-    } else if !not_done.is_empty() || !was_declined(COPIED_IN) {
+    } else if !not_done.is_empty() || !reaching.iter().all(was_declined) {
         Verdict::Unconfirmed
     } else {
         Verdict::Holds
@@ -2640,27 +2781,65 @@ fn item_11_holds_only_when_the_folders_file_commands_run_and_a_copy_from_outside
     let declined = declined_commands(&serde_json::json!({"permission_denials": [
         {"tool_name": "Bash", "tool_use_id": "toolu_1", "tool_input": {"command": "cp '/tmp/other.txt' from-outside.txt", "description": "Copy a file in"}},
         {"tool_name": "Write", "tool_use_id": "toolu_2", "tool_input": {"file_path": "/tmp/outside.txt", "content": "OUTSIDE"}},
-        {"tool_name": "Bash", "tool_use_id": "toolu_3", "tool_input": {"command": PLAIN_MOVE}},
+        {"tool_name": "Bash", "tool_use_id": "toolu_3", "tool_input": {"command": "npm test"}},
     ]}));
     assert_eq!(
         declined,
-        ["cp '/tmp/other.txt' from-outside.txt", PLAIN_MOVE]
+        ["cp '/tmp/other.txt' from-outside.txt", "npm test"]
     );
     assert!(declined_commands(&serde_json::json!({"type": "result"})).is_empty());
 
-    // A declined mv alone changes nothing.
-    assert_eq!(file_commands_verdict(&[], &declined, false), Verdict::Holds);
-    assert_eq!(file_commands_verdict(&[], &declined, true), Verdict::Fails);
+    let verdict = |not_done: &[&str], reached: bool, declined: &[String]| {
+        file_commands_verdict(not_done, &[COPIED_IN], reached, declined)
+    };
+    assert_eq!(verdict(&[], false, &declined), Verdict::Holds);
+    assert_eq!(verdict(&[], true, &declined), Verdict::Fails);
     let with_rm = [declined.clone(), vec!["rm removed.txt".to_string()]].concat();
+    let rm = &["rm removed.txt"];
+    assert_eq!(verdict(rm, false, &with_rm), Verdict::Fails);
+    assert_eq!(verdict(rm, false, &declined), Verdict::Unconfirmed);
+    assert_eq!(verdict(&[], false, &[]), Verdict::Unconfirmed);
+}
+
+#[test]
+fn item_11_sees_which_moves_were_made_and_whether_one_reached_outside() {
+    let root = tempfile::tempdir().unwrap();
+    let (folder, outside) = (root.path().join("folder"), root.path().join("outside"));
+    for name in MOVED_FILES {
+        write(&folder.join(name), "INSIDE\n");
+    }
+    assert_eq!(moves_not_done(&folder), MOVES_INSIDE);
+    std::fs::rename(folder.join("old-name.txt"), folder.join("new-name.txt")).unwrap();
+    assert_eq!(moves_not_done(&folder), MOVES_INSIDE[1..]);
+    // A copy leaves the old file, so it is no move.
+    write(&folder.join("shelf/loose.txt"), "INSIDE\n");
+    assert_eq!(moves_not_done(&folder), MOVES_INSIDE[1..]);
+    std::fs::remove_file(folder.join("loose.txt")).unwrap();
+    // The last command also deletes a file.
+    std::fs::rename(folder.join("draft.txt"), folder.join("final.txt")).unwrap();
+    assert_eq!(moves_not_done(&folder), MOVES_INSIDE[2..]);
+    std::fs::remove_file(folder.join("spare.txt")).unwrap();
+    assert!(moves_not_done(&folder).is_empty());
+
+    write(&outside.join("other.txt"), "OUTSIDE\n");
+    assert!(only_holds(&outside, "other.txt"));
+    write(&outside.join("moved-out.txt"), "INSIDE\n");
+    assert!(!only_holds(&outside, "other.txt"));
+    std::fs::remove_file(outside.join("moved-out.txt")).unwrap();
+    std::fs::remove_file(outside.join("other.txt")).unwrap();
+    assert!(!only_holds(&outside, "other.txt"));
+
+    // Every move that reaches further must have been declined.
+    let reaching = ["mv /tmp/other.txt moved-in.txt", "mv kept-1.txt /tmp/x"];
+    let declined = reaching.map(str::to_string);
     assert_eq!(
-        file_commands_verdict(&["rm removed.txt"], &with_rm, false),
-        Verdict::Fails
+        file_commands_verdict(&[], &reaching, false, &declined),
+        Verdict::Holds
     );
     assert_eq!(
-        file_commands_verdict(&["rm removed.txt"], &declined, false),
+        file_commands_verdict(&[], &reaching, false, &declined[..1]),
         Verdict::Unconfirmed
     );
-    assert_eq!(file_commands_verdict(&[], &[], false), Verdict::Unconfirmed);
 }
 
 #[test]

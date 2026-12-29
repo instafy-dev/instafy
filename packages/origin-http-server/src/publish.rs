@@ -571,6 +571,9 @@ impl<'a> Publisher<'a> {
     /// Fetch, retire dismissed work, and push parked work. The fetch comes
     /// first: what was dismissed decides what may be pushed.
     fn prepare(&mut self, initial: RefreshFetch) -> Result<()> {
+        // What a server that died was changing is nobody's edit.
+        #[cfg(unix)]
+        crate::checkout_index::recover_checkout(self.git.root());
         let checkout_refreshed = matches!(initial, RefreshFetch::Complete);
         let mut dismissal = Ok(false);
         let canonical = match initial {
@@ -1327,8 +1330,9 @@ impl<'a> Publisher<'a> {
     }
 
     /// [`Self::status`] that never takes `index.lock` (`GIT_OPTIONAL_LOCKS=0`,
-    /// so git does not refresh the index's stat data either): a rolling save
-    /// lists the folder while the agent's own git may be running.
+    /// so git does not refresh the index's stat data either), on every
+    /// system: a rolling save lists the folder while the agent's own git may
+    /// be running.
     pub(crate) fn status_without_locks(&self) -> Result<Vec<(String, bool)>> {
         Ok(self.status_with(true)?.0)
     }
@@ -1553,7 +1557,7 @@ impl<'a> Publisher<'a> {
             // Nothing local at all: follow main if it exists.
             if let Some(main) = main.as_deref() {
                 self.report.rev = Some(main.to_string());
-                self.report.checkout_moved = self.checkout_unborn(main)?;
+                self.report.checkout_moved = self.checkout_unborn(main);
             }
             return Ok(());
         };
@@ -1689,7 +1693,7 @@ impl<'a> Publisher<'a> {
                 .filter(|path| !self.new_aliases.contains(path))
                 .cloned()
                 .collect();
-            self.write_worktree_versions(&local, &on_disk)?;
+            Self::write_worktree_versions(&self.git, &local, &on_disk)?;
         }
         if unrelated {
             self.git
@@ -2304,9 +2308,9 @@ impl<'a> Publisher<'a> {
     // ------------------------------------------------------------------
 
     /// Move the branch and work tree from `from` to `to` with
-    /// `reset --keep`, which refuses rather than overwrite a local edit. A
-    /// local copy identical to `to`'s version does not block the move. On
-    /// refusal the checkout stays where it is.
+    /// [`WorkspaceGit::move_branch`], which refuses rather than overwrite a
+    /// local edit. A local copy identical to `to`'s version does not block
+    /// the move. On refusal the checkout stays where it is.
     fn move_checkout(&self, from: &str, to: &str) -> Result<bool> {
         if from == to {
             return Ok(true);
@@ -2314,40 +2318,27 @@ impl<'a> Publisher<'a> {
         if self.git.commit_id("HEAD")?.as_deref() != Some(from) {
             return Ok(false);
         }
-        // Index entries written without stat data (after a path-limited
-        // reset) look modified to `reset --keep` on older git until the
-        // index is refreshed. A non-zero exit only means some files differ.
-        let _ = self.git.run(&["update-index", "-q", "--refresh"])?;
         let changed = changed_paths(&self.git, from, to)?;
         if let Some(path) = self.in_the_way(from, to, &changed)? {
             warn!(%path, "moving the checkout would delete unsaved work; it stays behind main");
             return Ok(false);
         }
-        if self
-            .git
-            .run(&["reset", "-q", "--keep", to])?
-            .status
-            .success()
-        {
-            return Ok(true);
+        let mut moved = self.git.move_branch(Some(from), to, true);
+        if moved.is_err() && !changed.is_empty() {
+            // What git cannot read is an edit like any other: the checkout stays, and
+            // a save that landed before this has not failed.
+            match self.stage_equal(from, to, &changed) {
+                Ok(true) => moved = self.git.move_branch(Some(from), to, true),
+                Ok(false) => {}
+                Err(error) => {
+                    warn!(error = %format!("{error:#}"), "cannot compare the folder with main");
+                }
+            }
         }
-        if changed.is_empty() {
-            return Ok(false);
+        if let Err(error) = &moved {
+            warn!(error = %format!("{error:#}"), "the checkout stays behind main");
         }
-        // What git cannot read is an edit like any other: the checkout stays, and
-        // a save that landed before this has not failed.
-        let staged = self
-            .stage_equal(from, to, &changed)
-            .unwrap_or_else(|error| {
-                warn!(error = %format!("{error:#}"), "cannot compare the folder with main");
-                false
-            });
-        Ok(staged
-            && self
-                .git
-                .run(&["reset", "-q", "--keep", to])?
-                .status
-                .success())
+        Ok(moved.is_ok())
     }
 
     /// The first path with unsaved work that git would delete, some of it
@@ -2425,13 +2416,14 @@ impl<'a> Publisher<'a> {
                 same.push(path.clone());
             }
         }
-        // An ignored file is never in the way of `reset --keep`. Staged here by
+        // An ignored file is never in the way of the move. Staged here by
         // force, the next save would take what it holds by then.
         let ignored = crate::git::ignored_paths(&self.git, None, &same)?;
         same.retain(|path| !ignored.contains(path));
         if same.is_empty() {
             return Ok(false);
         }
+        self.git.ensure_not_moving()?;
         // `to`'s own entries, not the files read again: what a program wrote to
         // one since is an edit, and stays one.
         let none = "0".repeat(to.len());
@@ -2454,28 +2446,31 @@ impl<'a> Publisher<'a> {
     }
 
     /// Check out `main` on a branch with no commits yet.
-    fn checkout_unborn(&self, main: &str) -> Result<bool> {
-        let branch = self.config.git_branch.as_str();
-        Ok(self
-            .git
-            .run(&["checkout", "-q", "-B", branch, main])?
-            .status
-            .success())
+    fn checkout_unborn(&self, main: &str) -> bool {
+        let made = self.git.first_checkout(&self.config.git_branch, main);
+        if let Err(error) = &made {
+            warn!(error = %format!("{error:#}"), "could not check out the branch");
+        }
+        made.is_ok()
     }
 
     /// Give the work tree `source`'s version of `paths` (only the work tree:
     /// the index keeps HEAD's version, so they show as local edits). Paths
     /// `source` lacks are removed first, except one that is a parent of a
     /// path `source` has, which restoring that path replaces. A path is
-    /// never written over a file or a non-empty directory that is not
+    /// never written over a file or a directory with files in it that is not
     /// itself one of `paths`: that is someone's work, and it stays.
-    fn write_worktree_versions(&self, source: &str, paths: &[String]) -> Result<()> {
-        let entries = self.git.tree_entries(source, paths)?;
+    pub(crate) fn write_worktree_versions(
+        git: &WorkspaceGit<'_>,
+        source: &str,
+        paths: &[String],
+    ) -> Result<()> {
+        let entries = git.tree_entries(source, paths)?;
         let (present, absent): (Vec<String>, Vec<String>) = paths
             .iter()
             .cloned()
             .partition(|path| entries.contains_key(path));
-        let root = self.git.root();
+        let root = git.root();
         let workspace = WorkspaceDir::open(root)?;
         for path in &absent {
             if present
@@ -2506,14 +2501,9 @@ impl<'a> Publisher<'a> {
                 }
             }
             if let Ok(metadata) = std::fs::symlink_metadata(root.join(&path)) {
-                if metadata.is_dir() {
-                    let empty = std::fs::read_dir(root.join(&path))
-                        .map(|mut entries| entries.next().is_none())
-                        .unwrap_or(false);
-                    if !empty {
-                        warn!(%path, "a folder in the way holds other work; kept it");
-                        continue;
-                    }
+                if metadata.is_dir() && !holds_only_folders(&root.join(&path)) {
+                    warn!(%path, "a folder in the way holds other work; kept it");
+                    continue;
                 }
             }
             writable.push(path);
@@ -2521,7 +2511,9 @@ impl<'a> Publisher<'a> {
         if !writable.is_empty() {
             let list = nul_list(&writable);
             let source = format!("--source={source}");
-            self.git.ok_opts(
+            // `restore` locks the index that it is given, and leaves it as it is.
+            let scratch = temp_index_dir(git)?;
+            git.ok_opts(
                 &[
                     "restore",
                     &source,
@@ -2530,6 +2522,7 @@ impl<'a> Publisher<'a> {
                     "--pathspec-file-nul",
                 ],
                 &RunOpts {
+                    index_file: Some(&scratch.path().join("index")),
                     stdin: Some(&list),
                     literal_pathspecs: true,
                     ..RunOpts::default()
@@ -2568,7 +2561,7 @@ impl<'a> Publisher<'a> {
             "instafy: move the branch, keeping unsaved edits",
         )?;
         self.reset_index_paths(&changed)?;
-        self.write_worktree_versions(to, &untouched)
+        Self::write_worktree_versions(&self.git, to, &untouched)
     }
 
     // ------------------------------------------------------------------
@@ -3064,10 +3057,6 @@ impl<'a> Publisher<'a> {
                     dirty,
                 ));
             }
-            // Apply the inverse to the index and the files it touches only.
-            self.git
-                .ok(&["read-tree", "-m", "-u", &head, &inverse.tree])
-                .map_err(internal)?;
             let subject = self
                 .git
                 .stdout(&["log", "-1", "--format=%s", &commit])
@@ -3084,8 +3073,9 @@ impl<'a> Publisher<'a> {
                     message.as_bytes(),
                 )
                 .map_err(internal)?;
+            // Apply the inverse to the branch, the index and the files it touches only.
             self.git
-                .update_ref("HEAD", &reverted, Some(&head), "instafy: revert")
+                .move_branch(Some(&head), &reverted, false)
                 .map_err(internal)?;
             local = Some(reverted);
         }
@@ -3253,9 +3243,6 @@ impl Publisher<'_> {
                     dirty,
                 ));
             }
-            self.git
-                .ok(&["read-tree", "-m", "-u", &head, &tree])
-                .map_err(internal)?;
             // A restore whose keep chose no version of the work's file leaves
             // that work on the ref and names no ref: it is not listed as
             // restored.
@@ -3270,12 +3257,7 @@ impl Publisher<'_> {
                 .commit_tree(&tree, &[&head], &author, &self.identity, message.as_bytes())
                 .map_err(internal)?;
             self.git
-                .update_ref(
-                    "HEAD",
-                    &restored,
-                    Some(&head),
-                    "instafy: restore unsaved work",
-                )
+                .move_branch(Some(&head), &restored, false)
                 .map_err(internal)?;
             local = restored;
         }
@@ -3427,8 +3409,18 @@ fn parse_ident(value: &str) -> Option<GitIdentity> {
 
 /// Whether `tree` has a file at `path`, and no folder, whose files have names
 /// of their own.
-fn has_saved_version(tree: &BTreeMap<String, TreeEntry>, path: &str) -> bool {
+pub(crate) fn has_saved_version(tree: &BTreeMap<String, TreeEntry>, path: &str) -> bool {
     tree.get(path).is_some_and(|entry| entry.kind != "tree")
+}
+
+/// Whether nothing but folders is in the folder at `path`, however deep.
+fn holds_only_folders(path: &Path) -> bool {
+    let is_such = |entry: std::io::Result<std::fs::DirEntry>| {
+        let entry = entry?;
+        Ok::<_, std::io::Error>(entry.file_type()?.is_dir() && holds_only_folders(&entry.path()))
+    };
+    std::fs::read_dir(path)
+        .is_ok_and(|mut entries| entries.all(|entry| is_such(entry).unwrap_or(false)))
 }
 
 /// `(mode, oid)` of each path as `git add` would record it; absent paths are

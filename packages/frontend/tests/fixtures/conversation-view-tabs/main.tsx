@@ -15,6 +15,7 @@ import { UserMessageBubble } from "../../../src/screens/studio/components/ChatMe
 import { ChatImageLightboxOverlay } from "../../../src/screens/studio/components/ChatPanelOverlays";
 import reviewImageUrl from "../../../public/og-image.png?inline";
 import "../../../src/styles/tailwind.css";
+import "../../../src/screens/studio/StudioContextLayout.css";
 
 const query = new URLSearchParams(location.search);
 document.documentElement.classList.toggle("dark", query.get("theme") === "dark");
@@ -97,7 +98,7 @@ function MobileComposerReview() {
         <div className="rounded-xl border border-slate-200 p-5 dark:border-[color:var(--color-studio-dark-panel-border)]"><Globe className="mb-3 h-6 w-6"/><h1 className="mb-2 font-medium">Browser content</h1><p className="text-slate-600 dark:text-slate-300">Sample page area. The real tabs and chat input remain below.</p></div>
       </section>
     </div>
-    <Composer controller={controller} readOnly={query.has("readonly")} recording={false} fullPage
+    <Composer controller={controller} readOnly={query.has("readonly")} recording={false} fullPage belowWebPage={query.has("webpage")}
       utilityReview={utilityReview}
       attachmentCount={query.has("attachments") ? Math.max(0, Math.min(12, Number(query.get("attachments")) || 0)) : undefined}
       attachmentSending={query.has("sending")}

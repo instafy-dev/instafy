@@ -4,6 +4,8 @@ import { ActionRequestEntry } from "./ActionRequestEntry";
 import { SitePreviewCard } from "./SitePreviewCard";
 import { declaresSitePreview, sitePreviewFromMessage } from "./sitePreviewRequest";
 import { isUUID } from "../../../utils/uuid";
+import { useProjects } from "../../../projects/useProjects";
+import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
 import { ChatActionCard } from "./ChatActionCard";
 import { UserInputRequestEntry } from "./UserInputRequestEntry";
 import { MultiAgentRunsContext } from "./MultiAgentPlanEntry";
@@ -27,6 +29,30 @@ function questionTaskLabel(message: ChatMessage, runs: React.ContextType<typeof 
   return typeof label === "string" && label.trim() ? label.trim() : undefined;
 }
 
+function AutomationSetupCard({ projectId }: { projectId: string | null }) {
+  const { activeProjectId } = useProjects();
+  const { requestUrlPush, openPanelTab } = useWorkspaceTabs();
+  if (!projectId || projectId !== activeProjectId) {
+    return <ChatActionCard title="Return to the original space to review automation access." actions={[]} />;
+  }
+  return (
+    <ChatActionCard
+      title="Review automation access"
+      description="Space owners can choose Incoming reports to save a private draft or edit a paused automation to review repository access. Reports need a separate event source."
+      testId="automation-setup-card"
+      actions={[{
+        id: "open-automations",
+        label: "Open Automations",
+        variant: "primary",
+        onPress: () => {
+          requestUrlPush();
+          openPanelTab("automations", { activate: true });
+        },
+      }]}
+    />
+  );
+}
+
 /**
  * Draws a stored `action_request`: a controller-bound worker question, a site
  * preview, or the generic action card. Conversation rows and an
@@ -48,6 +74,12 @@ export function ActionRequestOrPreviewEntry({
   projectId: string | null;
 }) {
   const { runs } = useContext(MultiAgentRunsContext);
+  // Only a local navigation hint. A message cannot choose a space, repository or permission.
+  if (details && Object.prototype.hasOwnProperty.call(details, "automationSetup")) {
+    return message.role === "assistant" && details.automationSetup === true && Object.keys(details).length === 1
+      ? <AutomationSetupCard projectId={projectId} />
+      : <ChatActionCard title="This automation request is unavailable." actions={[]} />;
+  }
   if (details && Object.prototype.hasOwnProperty.call(details, "userInputRequestId")) {
     const requestId = details.userInputRequestId;
     // An invalid typed request must not fall back to arbitrary message-authored actions.

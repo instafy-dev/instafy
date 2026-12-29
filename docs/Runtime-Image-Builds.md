@@ -75,6 +75,11 @@ line numbers but no variable or type info. Release builds are unchanged.
 
 ### Release builds and CI
 
+The multi-arch workflow shows its commit and `update_channel_tags` in the
+run title. The automatic build uses `false` and publishes the commit-specific
+indexes. An explicit `true` also requests updates to `latest` and `webdev`.
+The title describes the request. Verify the sealed manifest for the result.
+
 Exported layer caches (the registry cache in CI) never contain cache mounts.
 Release builds therefore also copy the cooked target into the `builder-deps`
 layer at `/src/cooked-target`. `builder` fills an empty mount from that copy

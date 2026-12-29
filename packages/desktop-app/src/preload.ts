@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
+import { listenForStudioControls } from "./macStudioControls";
 import type {
   LocalHardwareIoActionRunRequest,
   LocalHardwareIoActionRunResult,
@@ -6,6 +7,8 @@ import type {
   SerialPortListResult,
   SerialPortProbeResult,
 } from "@instafy/sdk/hardware-provider";
+
+if (process.platform === "darwin" && process.isMainFrame) listenForStudioControls(ipcRenderer);
 
 type DesktopNotificationPayload = {
   title: string;
@@ -84,6 +87,7 @@ export type PersonalBrowserStatus = {
   canGoBack: boolean;
   canGoForward: boolean;
   agentControlEnabled: boolean;
+  macComputerUse?: "off" | "choosing" | "active";
   approvalMode?: "ask" | "routine";
   approvalModes?: Array<"ask" | "routine">;
   /** 2: "routine" is the owner tier; reading and plain links are free, other steps ask. */
@@ -533,6 +537,10 @@ contextBridge.exposeInMainWorld("instafyDesktop", {
   personalBrowserReload: async (options: { ownerId: string }): Promise<PersonalBrowserStatus> => {
     return (await ipcRenderer.invoke("instafy:personalBrowserReload", options)) as PersonalBrowserStatus;
   },
+  ...(process.platform === "darwin" ? {
+    personalBrowserSetMacComputerUse: (options: { ownerId: string; enabled: boolean }): Promise<PersonalBrowserStatus> =>
+      ipcRenderer.invoke("instafy:personalBrowserSetMacComputerUse", options),
+  } : {}),
   personalBrowserSetAgentControlEnabled: async (options: {
     enabled: boolean;
     ownerId: string;

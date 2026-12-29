@@ -144,10 +144,22 @@ Personal Browser is gated at several layers.
 
 ### Feature and control gates
 
+- **This device** checks the agent your message will reach, including an explicit
+  @mention. Built-in Instafy AI runs on hosted machines. If the agent needs
+  personal AI, choose **Connect your AI** in the browser bar. Adding a local
+  Codex login stores a copy on the Instafy server. You can also use a separate
+  browser sign-in. If you have a saved connection, go straight to **Choose AI**.
+- Review the connection and choose **Use for Octo** (or the named agent).
+  This choice applies to that agent across chats. Your account default stays
+  unchanged. You can cancel either step and keep browsing manually.
+  Connecting an AI never sends your draft or resumes control.
+- **Ready** requires a ready browser and agent control. An agent known to need
+  an AI connection gets setup instructions instead, even if the device runtime
+  is already online. A blocked send keeps your draft in the composer.
 - The desktop feature is enabled by default. `INSTAFY_DESKTOP_PERSONAL_BROWSER=0` (or `false`, `no`, or `off`) is an emergency installation-level kill switch.
 - Opening the browser does not authorize the agent. `agentControlEnabled` starts false, and the local runtime does not start until the user resumes control.
 - The user must explicitly choose **Resume** before agent work can start.
-- While control is resumed, Electron places a transparent native `WebContentsView` input shield above the Personal page. Pointer, wheel, drag, context-menu, and keyboard input cannot race agent mutations, and the browser bar's human navigation controls are disabled in both Studio and Electron main. The shield shows a faint glow confined to the outer 20 pixels while someone else controls the page, whether an AI or a participant. It flows slowly during AI activity or participant control, and stays static while AI control is idle. Soft, overlapping pools of light drift at different speeds, with a brief bloom when remote control begins or changes. The center stays clear, including on light and dark pages whose theme differs from Studio. Under AI control, clicking it opens a **Take over** dialog; canceling keeps agent control. Under participant control, it opens **Take back control**; the existing toolbar identifies the person, and taking back leaves them watching. Following viewers see the same edge cue without losing local pan/zoom; it disappears for their own control or independent browsing. The same dialog is available from the toolbar control icon. Reduced-motion preferences use a static edge glow. Escape synchronously revokes the broker and then suspends the Personal runtime. Pause removes the shield and returns focus to the page only after already-dispatched native operations settle.
+- While control is resumed, Electron places a transparent native `WebContentsView` input shield above the Personal page. Pointer, wheel, drag, context-menu, and keyboard input cannot race agent mutations, and the browser bar's human navigation controls are disabled in both Studio and Electron main. A thin violet line marks the top of the page while someone else has control. It is one pixel high while the AI is idle and two while the AI is working or another person has control. Under AI control, clicking the shield opens a **Take over** dialog; canceling keeps agent control. Under participant control, it opens **Take back control**; the existing toolbar identifies the person, and taking back leaves them watching. Following viewers see the same edge cue without losing local pan/zoom; it disappears for their own control or independent browsing. The same dialog is available from the toolbar control icon. Escape synchronously revokes the broker and then suspends the Personal runtime. Pause removes the shield and returns focus to the page only after already-dispatched native operations settle.
 - Pause synchronously revokes the broker binding before waiting on navigation or runtime shutdown, then stops the Personal Browser runtime and invalidates in-flight work. Resume creates a fresh broker token; every restarted/started Personal runtime receives a fresh runtime ID. A request that races revocation fails with `401 stale_token`; a paused but still-current operation is rejected with `423 agent_control_paused`.
 - Closing the Personal Browser, changing project/account/renderer identity, clearing its binding, or stopping the app invalidates the live capability.
 - The frontend owner lease is also conversation-scoped. Changing conversations
@@ -155,6 +167,98 @@ Personal Browser is gated at several layers.
   reclaim the same page/profile. This does not erase cookies or copy them into a
   conversation; it prevents a previous conversation's handoff from continuing in
   the new one.
+
+### Mac computer use
+
+On macOS, Desktop can let an agent press selected buttons in **Instafy** or work
+in one open window of TextEdit, Calculator, Preview, Stickies, Freeform or Dictionary.
+Select **Browser → This device**. If prompted,
+[connect your AI](#feature-and-control-gates), then choose **Resume**.
+Wait for agent control to start and stop tab sharing first.
+Choose **Instafy → Use a Mac App…** or open Browser settings and choose **Use a Mac app…**.
+You have one minute to select an app and a separate minute to review the window.
+
+**Control Instafy itself**
+
+Choose **Instafy**, check that the window says **Studio**, then choose
+**Allow for 5 Minutes**. You can leave macOS Accessibility off. With the sidebar
+open, send “Collapse the sidebar in Instafy and tell me which sidebar button
+you see now” to Octo in **This device**. In split view, target **Browser**.
+Review **Collapse sidebar** and choose **Allow Once**. Octo can then see
+**Expand sidebar**. Reopening it needs another approval.
+
+Studio reports only visible, enabled buttons with the following accessible names.
+Which buttons appear depends on the current layout.
+
+- **Collapse sidebar** or **Expand sidebar**
+- **Show side by side** or **Show one view**
+- **Expand browser** or **Exit expanded browser**
+- **Jump to latest**, including the **New messages** and **Reply in progress** variants
+- **Open composer actions** (opens the menu only)
+
+The Studio snapshot excludes chat text, drafts, the actual window title, embedded
+pages and other windows. The agent cannot type, send messages, change account
+settings or approve requests through these controls. The isolated preload checks
+the same button and its label again after approval. If the button moved behind
+another control, changed state or was replaced, the agent needs a fresh snapshot.
+Reloading Studio or navigating away ends access.
+
+**First use and permission recovery for other Mac apps**
+
+Open the document or window before choosing the app. These apps require macOS
+Accessibility. If access is already on, Instafy goes straight to window review.
+Installing Instafy and using the browser don't trigger this setup. You can leave
+Screen Recording, System Audio, Camera and Microphone off for all Mac computer use.
+
+1. If setup appears, choose **Request Access**. Follow the macOS prompt or click
+   **Open Settings** to go to **Privacy & Security → Accessibility**. Turn on
+   **Instafy**. If it’s missing, click **+** and select Instafy in Applications.
+2. Return to Instafy. It checks access automatically. **Test computer use** repeats
+   the check using only Instafy itself. The test reads no document and changes nothing.
+3. Check the app and window title before choosing **Allow for 5 Minutes**.
+   Send your Mac task to the browser on this device. In split view, target Browser.
+
+If you decline or leave access off, no window is shared. You can retry in the
+same dialog or choose **Cancel** and continue browsing. Setup expires after five
+minutes. If it expires, choose **Use a Mac App…** again. The macOS switch stays
+on until you turn it off in Settings. It never replaces approval for a window.
+
+Only share a window whose contents you are comfortable sending to the AI. Text and
+control descriptions can appear in the space. The helper filters secure fields and
+likely credentials, but cannot recognize every kind of private information.
+
+**Approvals and stopping access for either choice**
+
+For up to five minutes, any agent you send a task to on the current Personal Browser
+connection can see the approved Studio buttons or the selected app's window contents.
+The native dialog shows each proposed action and any replacement text. **Allow Once**
+approves just that action. **Stop** ends the grant. If you don't answer within
+30 seconds or the five-minute grant expires first, Instafy skips the pending action
+and window access ends. Instafy explains what expired and how to start again.
+Dismissing that message never grants access. Routine browsing never approves a Mac action.
+
+**Stop Mac Access** in the menu bar or **Stop** in the browser pane returns the connection
+to page tools for the next turn. Pausing agent control also revokes the connection.
+Changing owner or runtime, hiding the browser pane, starting a tab share, minimizing
+Studio, locking the screen or putting the Mac to sleep ends the grant.
+
+During the grant the broker offers only `mac_snapshot` and `mac_act`. It refuses the
+page routes. Each action needs a fresh snapshot ID and index. For Instafy, the
+approved Studio window's main frame supplies button identifiers. Desktop maps them
+to fixed `AXButton` labels and accepts only `press`.
+
+For other apps, a Swift helper uses the macOS Accessibility API for a single running
+system app and holds the approved window and control references in memory. It captures
+no screen images and sends no global key or pointer events. A snapshot lists up to
+128 accessible controls. A control may support pressing, changing a numeric value,
+scrolling or replacing an entire editable field. Text longer than 512 UTF-16 units is
+withheld and cannot be replaced. The helper checks the window, document and control
+again before acting. No renderer method accepts app IDs, text, controls or commands
+for the helper. The renderer can only request the chooser or stop access.
+
+Run `pnpm --filter @instafy/desktop-app smoke:mac:studio` on macOS to check Studio
+controls in an isolated Electron window. See the [Mac smoke tests](../packages/desktop-app/README.md#mac-computer-use)
+for setup and TextEdit checks.
 
 ### Origin approval
 
@@ -190,8 +294,8 @@ back (see "Hand-back" in [Shared Browser](Shared-Browser.md)).
 Desktop reports `approvalPolicyVersion: 2` in its status. On such a host
 "routine" is the owner's tier, the same for a press, Resume, **Let Octo continue**
 and a start Studio makes by itself. Electron shows one native confirmation per
-run with three buttons: **Cancel** ends the start, **Ask me each step** starts
-the run in Ask mode, and **Allow** starts routine. When Studio passes the card's
+run. **Cancel** keeps the browser under your control with Resume available.
+**Ask me each step** starts the run in Ask mode, and **Allow** starts routine. When Studio passes the card's
 hosts as `knownHosts` (at most three valid host names; others are dropped), the
 dialog lists them.
 
@@ -245,6 +349,9 @@ does:
 
 Denials are final for that step: `activation_denied`, `typing_denied`,
 `form_submission_denied`, `navigation_denied` and `origin_not_approved`.
+If the first browser action is denied, the runtime keeps the agent's answer
+and skips automatic retries. This also applies if a later step is denied.
+A new user request can ask for approval again.
 
 **Form steps are judged by what the browser submits.** The page bridge runs the
 shared form rules (`@instafy/browser-action-policy/formSubmission`, the same
@@ -489,7 +596,7 @@ The desktop launcher strips ambient values for these names, then passes the acti
 - `INSTAFY_PERSONAL_BROWSER_PROJECT_ID`
 - `INSTAFY_RUNTIME_AGENT_BIN`
 
-Every job, including a Personal job, strips these values from the Codex shell environment. Runtime startup captures the capability in a trusted process-local store and removes it from the parent environment before worker threads start. A Personal turn uses a fresh, non-persisted Codex thread and registers one required `instafy_personal_browser` Streamable HTTP MCP server. The trusted runtime places the bearer only in that turn's ephemeral in-memory transport header, adds the project header, and exposes only the twelve allowlisted tools: the eight page tools, including manual-input handoff, and the four tab tools. Personal MCP configuration is never serialized through the thread-refresh operation. The shell tool is disabled for the turn; the token never enters command arguments, subprocess environments, rollout events, learned memory, or files, and current logging paths do not emit it.
+Every job, including a Personal job, strips these values from the Codex shell environment. Runtime startup captures the capability in a trusted process-local store and removes it from the parent environment before worker threads start. A Personal turn uses a fresh, non-persisted Codex thread and registers one required `instafy_personal_browser` Streamable HTTP MCP server. The trusted runtime places the bearer only in that turn's ephemeral in-memory transport header and adds the project header. The server offers eight page tools, including manual-input handoff, and four tab tools during browsing. A separate [Mac window grant](#mac-computer-use) replaces them with two native tools. Personal MCP configuration is never serialized through the thread-refresh operation. The shell tool is disabled for the turn. The token never enters command arguments, subprocess environments, rollout events, learned memory, or files, and current logging paths do not emit it.
 
 The model sees these dedicated tools, not Node, Playwright, a shell helper, or an exposed CDP port:
 
@@ -882,8 +989,9 @@ Packaged release verification should prove all of the following:
    `--version` self-invocation, and a secret-free
    `personal-browser capabilities` self-query from the packaged resources
    directory. That compiled contract must expose exactly one required
-   `instafy_personal_browser` MCP server, only the twelve browser tools, no
-   project MCP servers, and zero local execution environments.
+   `instafy_personal_browser` MCP server, no project MCP servers and zero local
+   execution environments. The allowlist has twelve browser tools plus, on macOS
+   only, the two Mac tools that require a separate native grant.
 2. A real packaged Personal Browser turn completes through
    `instafy_personal_browser` MCP tools without a command-execution event, while
    a poisoned runtime override proves the bundled runtime was selected.

@@ -23,6 +23,8 @@ import {
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import { MobileFocusDialog } from "../../../components/aria/MobileFocusDialog";
 import { useBreakpoint } from "../../../hooks/useBreakpoint";
+import type { TurnEngineAgentAiRequestFields } from "../../../features/frontendFeatureModule";
+import type { OfferedTurnEngine } from "../../../features/useOfferedTurnEngines";
 import type { DeviceAuthProvider } from "../../../sdk/instafy";
 import { openExternalUrl } from "../../../utils/openExternalUrl";
 import { CredentialsConnectionChoices, getCodexConnectionChoice } from "./CredentialsConnectionChoices";
@@ -75,7 +77,20 @@ function ApiKeyHelpLink({ provider }: { provider: CredentialsConnectApiKeyProvid
   );
 }
 
+/** Turn engines such as Claude Code, which a person can choose here in place of a connection. */
+export type CredentialsConnectEngineChoices = {
+  engines: readonly OfferedTurnEngine[];
+  /** The agent that will use the one chosen. */
+  agentName: string;
+  resolveControllerUrl: () => Promise<string | null>;
+  /** Makes it that agent's AI; resolves to whether it was saved, and says why not itself. */
+  onChoose: (engineId: string, fields: TurnEngineAgentAiRequestFields) => Promise<boolean>;
+};
+
 export type CredentialsConnectModalProps = {
+  /** Local browser onboarding keeps the account default and asks which agent to use. */
+  forDevice?: boolean;
+  engineChoices?: CredentialsConnectEngineChoices | null;
   canManageAiConnections: boolean;
   canUseDesktopConnect: boolean;
   desktopCodexAuthJsonStatus: InstafyDesktopCodexAuthJsonStatus | null;
@@ -134,7 +149,11 @@ export type CredentialsConnectModalProps = {
   onConnectApiKey: (provider: CredentialsConnectApiKeyProvider) => Promise<boolean>;
 };
 
+const SAVED_WHERE = "Works in all your spaces.";
+
 export function CredentialsConnectModal({
+  forDevice = false,
+  engineChoices = null,
   canManageAiConnections,
   canUseDesktopConnect,
   desktopCodexAuthJsonStatus,
@@ -185,6 +204,7 @@ export function CredentialsConnectModal({
   const isDesktop = useBreakpoint("sm", { freeze: connectModalOpen });
   const [showDesktopDeviceCodePrerequisite, setShowDesktopDeviceCodePrerequisite] =
     useState(false);
+  const [engineBusy, setEngineBusy] = useState(false);
   const canMaskWithTextSecurity = useMemo(() => {
     if (typeof window === "undefined") {
       return false;
@@ -234,11 +254,16 @@ export function CredentialsConnectModal({
     ? "Sign in again"
     : replacingKey
       ? "Replace API key"
-      : "Add AI connection";
+      : forDevice ? "Connect your AI" : "Add AI connection";
+  const dialogDescription = forDevice
+    ? "Instafy saves the connection to your profile for local and hosted tasks. Next, choose which AI your agent uses. Your default stays the same."
+    : SAVED_WHERE;
+  // The browser on this device takes a connection only: no engine can use it.
+  const offeredEngines = forDevice ? null : engineChoices;
   const offerDesktopConnect = canUseDesktopConnect && !signingInAgain;
   const allowAuthJsonImport = !signingInAgain && (canUseDesktopConnect || isLikelyDesktopDevice());
   const modalBusy =
-    connectPending || deviceAuthBusy || deviceAuthCompleting || apiKeyPendingProvider !== null;
+    engineBusy || connectPending || deviceAuthBusy || deviceAuthCompleting || apiKeyPendingProvider !== null;
   const { title: codexChoiceTitle } = getCodexConnectionChoice({
     canUseDesktopConnect: offerDesktopConnect,
     desktopCodexAuthJsonStatus,
@@ -280,8 +305,21 @@ export function CredentialsConnectModal({
           <CredentialsConnectionChoices
             canUseDesktopConnect={canUseDesktopConnect}
             desktopCodexAuthJsonStatus={desktopCodexAuthJsonStatus}
-            isDisabled={!canManageAiConnections}
+            isDisabled={!canManageAiConnections || engineBusy}
             onChoose={onStepChange}
+            first={offeredEngines?.engines.map(({ id, Choice }) => (
+              <li key={id}>
+                <Choice
+                  agentName={offeredEngines.agentName}
+                  isDisabled={!canManageAiConnections || modalBusy}
+                  resolveControllerUrl={offeredEngines.resolveControllerUrl}
+                  onBusyChange={setEngineBusy}
+                  onReady={async (fields) => {
+                    if (await offeredEngines.onChoose(id, fields)) onClose();
+                  }}
+                />
+              </li>
+            ))}
           />
 
           {!canManageAiConnections ? (
@@ -705,7 +743,7 @@ export function CredentialsConnectModal({
         data-testid="credentials-connect-modal"
         header={<>
           <Text as="h2" variant="subtitle" tone="primary">{dialogTitle}</Text>
-          <Text variant="caption" tone="muted">Saved to your profile for hosted runs.</Text>
+          <Text variant="caption" tone="muted">{dialogDescription}</Text>
         </>}
       >
         {body}
@@ -731,7 +769,7 @@ export function CredentialsConnectModal({
     >
       <StudioDialogHeader
         title={dialogTitle}
-        description="Saved to your profile for hosted runs."
+        description={dialogDescription}
         leading={
           connectModalStep === "picker" ? null : (
             <IconButton

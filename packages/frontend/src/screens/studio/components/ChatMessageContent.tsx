@@ -21,6 +21,7 @@ import {
 import { ChatBubble, GitBranch, Page, QuoteMessage, Xmark } from "iconoir-react";
 import { createPortal } from "react-dom";
 import { Dialog, Link } from "react-aria-components";
+import { ConnectedSpaceName } from "./ConnectedSpaceName";
 import { OwnMessageQuote, OwnMessageReferenceGroup } from "./ChatMessageReferences";
 import "./ChatReplyTable.css";
 import { formatSelectionReplyComposerText } from "./messageSelectionReply";
@@ -1363,7 +1364,8 @@ function DraftTail({ text }: { text: string }) {
     const part = segments?.containing(cursor - 1);
     if (!part || text.length - part.index > 96) break;
     cursor = part.index;
-    if (!part.isWordLike) continue;
+    // WebKit reports standalone numbers as non-words, including a streaming list title.
+    if (!part.isWordLike && !/^\p{Nd}/u.test(part.segment)) continue;
     words.unshift(<span key={cursor}>{text.slice(cursor, start)}</span>);
     start = cursor;
   }
@@ -1434,6 +1436,8 @@ const MessageContentBody = memo(function MessageContentBody({
     if (!isReplyDraft) return blocks;
     const list = blocks.at(-2);
     const tail = blocks.at(-1);
+    // A split emphasis opener has no visible text to carry the shimmer yet.
+    if (tail?.kind === "paragraph" && /^\*{1,2}$/.test(tail.line)) blocks.pop();
     // A bare "2." briefly gets a paragraph's larger margin. Keep the shimmer
     // on the previous item until the next marker has text or the line ends.
     if (list?.kind === "list" && list.ordered && tail?.kind === "paragraph" && /\n\d+[.)]?[ \t]*$/.test(displayContent)) {
@@ -1561,7 +1565,20 @@ const MessageContentBody = memo(function MessageContentBody({
     key: string,
     spacingClassName = "mx-0.5",
   ) => {
-    const label =
+    const target = reference.connectedProjectId;
+    const render = (space: string | null) => renderReference(reference, key, spacingClassName, space);
+    return target && openConversationMessage && isUUID(projectId) && target !== projectId.toLowerCase()
+      ? <ConnectedSpaceName key={key} source={projectId} target={target}>{render}</ConnectedSpaceName>
+      : render(null);
+  };
+
+  const renderReference = (
+    reference: ConversationReferenceDescriptor,
+    key: string,
+    spacingClassName: string,
+    space: string | null,
+  ) => {
+    const chatLabel =
       reference.label?.trim() ||
       (reference.kind === "conversation"
         ? "Referenced conversation"
@@ -1577,6 +1594,15 @@ const MessageContentBody = memo(function MessageContentBody({
       reference.kind === "message" && reference.messageId
         ? `${reference.conversationId}/${reference.messageId}`
         : reference.conversationId;
+    const prefix = space ? space + " › " : "";
+    const chat = prefix && chatLabel.startsWith(prefix) ? chatLabel.slice(prefix.length) : chatLabel;
+    const label = prefix + chat;
+    // Cap the space independently so even a short chat title stays visible.
+    const breadcrumb = space ? <>
+      <span className={isOwnMessage ? "font-normal" : "max-w-[clamp(6rem,30cqi,10rem)] truncate font-normal"}>{space}</span>
+      <span aria-hidden="true" className="shrink-0 whitespace-pre font-normal">{" › "}</span>
+      <span className={isOwnMessage ? undefined : "min-w-0 truncate"}>{chat}</span>
+    </> : chat;
     const actionLabel = canNavigate
       ? `Open referenced ${referenceKindLabel}: ${label}`
       : `Referenced ${referenceKindLabel} is unavailable: ${label}`;
@@ -1592,7 +1618,7 @@ const MessageContentBody = memo(function MessageContentBody({
           className="chat-own-reference cursor-pointer rounded px-0.5 py-1 text-[13px] font-medium text-primary-700 hover:bg-primary-500/10 focus-visible:outline-2 focus-visible:outline-primary-600 dark:text-primary-200 dark:focus-visible:outline-primary-300">
           <ChatBubble className="me-1 inline size-3.5 shrink-0 align-[-2px]" aria-hidden="true"
             data-testid="chat-message-inline-reference-icon" />
-          <span title={title}>{label}</span>
+          <span title={title}>{breadcrumb}</span>
         </Link>
       );
     }
@@ -1623,7 +1649,7 @@ const MessageContentBody = memo(function MessageContentBody({
           aria-hidden="true"
           data-testid="chat-message-inline-reference-icon"
         />
-        <span className="block min-w-0 max-w-[18rem] truncate sm:max-w-[24rem]">{label}</span>
+        <span className={space ? "flex min-w-0 max-w-[18rem] sm:max-w-[24rem]" : "block min-w-0 max-w-[18rem] truncate sm:max-w-[24rem]"}>{breadcrumb}</span>
       </button>
     );
   };
@@ -1939,7 +1965,7 @@ const MessageContentBody = memo(function MessageContentBody({
   const bodyClass = className ?? `${textVariants[bodyVariant]} break-words [overflow-wrap:anywhere]`;
   return (
     <div
-      data-chat-reply-body={isAssistantReply || undefined}
+      data-chat-reply-body={isAssistantReply || isReplyDraft || undefined}
       // Opening Markdown like ** can arrive before any visible characters.
       className={`min-w-0 max-w-full ${isReplyDraft ? "min-h-[1lh]" : ""} ${bodyClass}`}
     >
@@ -2153,6 +2179,9 @@ const MessageContentBody = memo(function MessageContentBody({
           }
         }
         const heading = block.kind === "heading" ? headingTags[block.level - 1] : null;
+        // Keep a possible "1." visible, but give it list spacing until the line resolves.
+        const firstMarker = isReplyDraft && block === draftEnd &&
+          /^[ \t]*1[.)]?$/.test(paragraph) && !/\n[ \t]*$/.test(displayContent);
         return (
           <Text
             as={heading ?? "p"}
@@ -2160,7 +2189,7 @@ const MessageContentBody = memo(function MessageContentBody({
             variant={heading ? "subtitleStrong" : bodyVariant}
             tone="inherit"
             className={[
-              blockIndex > 0 ? "mt-4" : "",
+              firstMarker ? blockSpacingClassName : blockIndex > 0 ? "mt-4" : "",
               PROSE_MEASURE_CLASS,
               "whitespace-pre-wrap break-words [overflow-wrap:anywhere]",
             ]

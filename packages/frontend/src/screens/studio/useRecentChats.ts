@@ -25,6 +25,7 @@ interface Options {
   signedIn: StudioAccount[];
   inboxItems: readonly NotificationInboxItem[];
   notifications: readonly ProductNotification[];
+  visibleConversationId?: string | null;
   enabled?: boolean;
 }
 
@@ -56,7 +57,7 @@ async function readChats(
   return isCurrent() ? authorizedChats(account, items) : null;
 }
 
-export function useRecentChats({ userId, accessToken, signedIn, inboxItems, notifications, enabled = true }: Options) {
+export function useRecentChats({ userId, accessToken, signedIn, inboxItems, notifications, visibleConversationId, enabled = true }: Options) {
   const available = enabled && !!userId && !!accessToken && isAccountSwitchingAllowed() && isCurrentAccountSelected();
   const accounts = useMemo((): StudioAccount[] => {
     if (!available || !userId) return [];
@@ -210,11 +211,16 @@ export function useRecentChats({ userId, accessToken, signedIn, inboxItems, noti
       if (!snapshot || snapshot.userId !== account.userId || snapshot.unavailable) continue;
       const active = account.slot === currentAccountSlot;
       const rows = updateChatRecency(snapshot.chats, snapshot.visits, active ? inboxItems : [], active ? notifications : []);
+      // The inbox may still flag the reply already on screen until the next read batch.
+      if (active && visibleConversationId) {
+        const visible = rows.chats.find(chat => chat.conversationId === visibleConversationId);
+        if (visible) visible.unread = false;
+      }
       chats.push(...rows.chats);
       if (rows.latestMissing > snapshot.requestedAt && rows.latestMissing <= Date.now()) missing.push(account);
     }
     return { chats: chats.sort((a, b) => b.at - a.at), missing };
-  }, [accounts, snapshots, inboxItems, notifications]);
+  }, [accounts, snapshots, inboxItems, notifications, visibleConversationId]);
   useEffect(() => { if (missing.length) actions.current?.refresh(missing); }, [missing]);
 
   const refresh = useCallback(() => actions.current?.refresh(), []);

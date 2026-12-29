@@ -10,6 +10,7 @@ import {
   AI_SIGN_IN_NEXT_KEY,
   readAiSignInStamp,
   sameSignIn,
+  viewerConnection,
   viewerHasSeveralSignIns,
   viewerListedConnectionLabel,
   viewerSignInLabel,
@@ -713,9 +714,9 @@ export function nextSignInForViewer(
  * Null, and the failure's own sentence shows, for anyone else and whenever
  * that would name nothing to renew: the chat must know the turn to be theirs
  * (`owner`), the stamp must name one of their own connections that Your AI
- * still lists (`signIns`; not one removed or replaced since, such as by a
- * Sign in again already made), they must have several sign-ins, and the name
- * must read plainly in a failure (docs/Chat-Activity.md).
+ * still lists, they must have several sign-ins, and the name must read
+ * plainly in a failure (docs/Chat-Activity.md). If the viewer removed or
+ * replaced it, preserve the history without asking for another sign-in.
  */
 export function signInAgainForViewer(
   presentation: Pick<RunFailurePresentation, "signInAgain">,
@@ -726,6 +727,9 @@ export function signInAgainForViewer(
     return null;
   }
   const stamp = readAiSignInStamp(metadata);
+  if (stamp && viewerConnection(stamp.signIn, viewer.signIns)?.revokedAt) {
+    return "The AI sign-in used for this message has changed.";
+  }
   if (!stamp || viewerHasSeveralSignIns(viewer.signIns) !== true) {
     return null;
   }

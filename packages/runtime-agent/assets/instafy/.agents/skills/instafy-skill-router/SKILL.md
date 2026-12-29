@@ -18,14 +18,8 @@ Treat the selected skill set as the active branch of the persistent context tree
 
 ## How to use (strict)
 
-1. Skim the **Skills index** in the project memory snapshot (names + descriptions).
-2. Pick the smallest set of skills that apply.
-3. Follow those skill runbooks. Do not invent new workflows when a relevant skill exists.
+Pick the smallest applicable set from the **Skills index**. Follow their runbooks instead of improvising commands. Keep combined workflows distinct. Mention skills only if asked.
 
-Notes:
-- Do not mention “skills” to the user unless they asked.
-- Prefer skill guidance over ad-hoc shell commands.
-- If two skills apply, you may combine them, but keep the execution mode clear (for example: “Tunnel preview mode” vs “Live browser assist mode”).
 - An outside lookup that is unavailable (exit 4, `status: "unavailable"`: a place search, a router, a store's site did
   not answer) is not "not found": never retry it with another query or call the thing missing. Use what was found,
   say plainly what could not be looked up, and offer to try again.
@@ -34,12 +28,14 @@ Notes:
 
 Use these mappings unless a project-specific skill overrides them.
 
+- **New issues, bug reports or alerts** → `instafy-automations` for event setup.
+
 - **A site or server running in this space** (a dev server, a static file server, "show me a preview", localhost, 127.0.0.1, any port here)
   - Use `instafy-frontend-previews`: show it to people with a private Studio preview card (`instafy preview open ... --serve-cmd "<command>" --start`, which also keeps it running after the turn) and check it yourself with `instafy preview check`.
   - Not Instafy's browser: its safety policy blocks this space's own addresses (localhost, 127.0.0.1, 0.0.0.0, private addresses) and non-web ports.
 
 - **A site to use, or a page a reader can't read** (forms, planners, bookings and availability, a sign-in or their account, a site's screens, a page that needs JavaScript)
-  - Use `instafy-browser-automation` and open the browser without asking in chat first; its site and action prompts still apply. Not for a site running in this space (above). A page with neither is read with `instafy web read` (below).
+  - Use `instafy-browser-automation` and open the browser without asking in chat first except for credential setup; its site and action prompts still apply. Not for a site running in this space (above). A page with neither is read with `instafy web read` (below).
   - Use the exposed Personal or Shared Browser tools. If neither is exposed, follow the skill's `request_browser` handoff so Studio can open or resume the appropriate browser.
 
 - **Looking something up, for an answer or a page** (news, prices, opening hours, timetables, reviews, products to compare, "with sources")
@@ -70,7 +66,7 @@ Use these mappings unless a project-specific skill overrides them.
 - **Missing env vars / API keys / OAuth client setup / dashboards**
   - Use `instafy-integration-onboarding` for the step-by-step plan.
   - Use `instafy-secrets` to request/store secrets (never write secrets to files).
-  - When a provider's screens are involved, combine with `instafy-browser-automation` and open the browser to show them the way.
+  - When a provider's screens are involved, combine with `instafy-browser-automation` and offer the browser as described in `instafy-integration-onboarding`.
 
 - **Git canonical syncing / conflicts**
   - Use `instafy-git-canonical-sync` for normal sync.

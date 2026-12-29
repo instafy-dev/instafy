@@ -437,6 +437,9 @@ async fn submit_recommendation(
             "Connected evidence requires a scheduled space review",
         ));
     }
+    if let Some(job) = &reader.active_job {
+        crate::space_connections::require_review_coverage(&transaction, job).await?;
+    }
     validate_evidence(&transaction, &reader, &project_id, &body.evidence).await?;
     let source_conversation_id = reader
         .active_job

@@ -706,7 +706,7 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
 
   const homeActions = <HomeChatActions activeProjectId={activeProjectId} onOpen={openConversationById} />;
   return (
-    <SettingsShell title="Home" hideTitle testId="home-panel">
+    <SettingsShell title="Activity" hideTitle testId="home-panel">
       <div className={`${CHAT_COLUMN_CLASS_NAME} @container/home min-w-0 space-y-4`}>
         {supportError ? <div role="alert" className={`flex flex-wrap items-center gap-2 px-3 text-sm ${SEMANTIC_TONE_CLASSES.danger.text}`}>
           <span>{supportError}</span><Button variant="ghost" size="sm" onPress={() => void refreshSupport?.()} isDisabled={supportLoading}>Retry support updates</Button>
@@ -749,7 +749,7 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
             </div>
           ) : (
             <Heading level={2} variant="subtitle">
-              Home
+              Activity
             </Heading>
           )}
           {homeActions}

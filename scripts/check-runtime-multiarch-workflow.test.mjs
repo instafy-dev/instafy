@@ -198,6 +198,15 @@ function bind({ runs = [productionRun()], manifest = sealedManifest, entries, ar
   }
 }
 
+test("the multi-arch run title identifies the actual revision and requested channel mode", () => {
+  assert.deepEqual(multiarch.split("\n").filter(line => line.startsWith("run-name:")), [
+    "run-name: Runtime multi-arch @ ${{ github.sha }} (update_channel_tags=${{ toJSON(inputs.update_channel_tags) }})",
+  ]);
+  assert.match(multiarch, /update_channel_tags:\n +description: [^\n]+\n +required: false\n +type: boolean\n +default: false\n/u);
+  const step = stepText(multiarch, "Assemble commit-SHA multiarch manifests from immutable digests");
+  assert.ok(step.includes("UPDATE_CHANNEL_TAGS: ${{ inputs.update_channel_tags }}\n"));
+});
+
 test("the arm64 lane binds to exactly one sealed production manifest, verified by its upload digest", () => {
   const result = bind();
   ok(result);

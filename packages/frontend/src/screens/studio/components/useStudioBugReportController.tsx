@@ -484,6 +484,7 @@ export function useStudioBugReportController({
           setBugReportInboxOpenForUserId(open ? currentUserId : null);
           if (!open) setBugReportInboxTarget(null);
         }}
+        unreadReports={supportUnreadReports}
         onSupportActivityAcknowledged={handleSupportActivityAcknowledged}
         onReportIssue={() => void handleOpenManualBugReport()}
         onOpenDiagnostics={onOpenDiagnostics}

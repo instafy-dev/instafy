@@ -9,6 +9,7 @@ import {
 } from "../../../conversations/runFailurePresentation";
 import { findPromptSentFromThisPageForRun } from "../../../conversations/sentPromptRegistry";
 import type { ChatMessage } from "../types";
+import { getMessageType } from "./chatMessageMetadata";
 import {
   BROWSER_AUTO_START_COPY,
   browserAutoStartAddressesSeen,
@@ -39,6 +40,7 @@ import {
   browserRequestTransport,
   browserRequestUnavailableReason,
   isBrowserTurnPromptMetadata,
+  macWindowBlockReason,
   readBrowserRequestOf,
   type BrowserRequest,
   type BrowserRequestCardState,
@@ -156,6 +158,7 @@ type Options = {
   personalAvailable: boolean;
   /** False when the person's turns use Instafy AI, which dispatch refuses on this device. */
   personalTurnsAllowed?: boolean;
+  macComputerUse?: BrowserRequestHost["macComputerUse"];
   personalReady: boolean;
   sharedReady: boolean;
   /** The machine Instafy's browser is open on (or opening on). */
@@ -264,6 +267,7 @@ function hostOf(options: Options): BrowserRequestHost {
     personalAvailable: options.personalAvailable,
     sharedUnavailable: options.sharedUnavailable,
     personalTurnsAllowed: options.personalTurnsAllowed,
+    macComputerUse: options.macComputerUse,
   };
 }
 
@@ -529,6 +533,8 @@ export function useChatBrowserRequest(options: Options) {
       for (;;) {
         const current = latest.current;
         if (generation.current !== epoch || !current.canWrite) throw new Error(BROWSER_CHANGED_MESSAGE);
+        const blocked = transport === "personal" && macWindowBlockReason(current.macComputerUse);
+        if (blocked) throw new Error(blocked);
         // A turn that goes on in the browser open in this chat opens
         // nothing: it goes only while that browser stays open on its machine.
         if (continueRuntimeId && (!current.open || current.transport !== transport ||
@@ -863,6 +869,16 @@ export function useChatBrowserRequest(options: Options) {
       leave(null);
       return DECIDED;
     }
+    // Older workers sent a separate browser card without the explicit
+    // wait flag. A matching credential form still requires a choice.
+    if (request.credentialSetup || current.messages.some(entry => {
+      if (entry.role !== "assistant" || browserRequestJobId(entry) !== jobId) return false;
+      const type = getMessageType(entry);
+      return type === "secret_request" || type === "integration_request";
+    })) {
+      leave(null);
+      return DECIDED;
+    }
     // An address Octo found itself, such as on a page or in a search result,
     // is the person's to check first.
     if (!browserAutoStartAddressesSeen({
@@ -963,6 +979,7 @@ export function useChatBrowserRequest(options: Options) {
     autoEnabled,
     autoRevision,
     newestCardIndex,
+    options.macComputerUse,
     options.busy,
     options.canWrite,
     options.identity,

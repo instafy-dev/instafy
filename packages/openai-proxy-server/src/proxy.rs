@@ -1123,7 +1123,7 @@ fn service_tier_override_record(
 /// cause so an operator can tell the two apart.
 fn managed_lease_error(error: anyhow::Error) -> AppError {
     AppError::unauthorized(anyhow!(
-        "proxy token missing credential_id for BYOC request; managed AI credential lease failed: {error:#}"
+        "proxy token missing credential_id for BYOC request; managed AI credential lease failed: {error}"
     ))
 }
 
@@ -1517,7 +1517,7 @@ impl ProxyState {
                     .acquire_credential_lease(credential_id)
                     .await
                     .and_then(|lease| lease.into_material())
-                    .map_err(AppError::unauthorized)?,
+                    .map_err(AppError::byo_lease)?,
                 controller_credential_id: Some(credential_id),
                 source: "claim",
             }),
@@ -3220,22 +3220,36 @@ impl AppError {
         }
     }
 
-    /// Every lane's failed renewal ends here, as the fixed 424, so this is
-    /// where its reason is read, before the error chain that holds it is
-    /// dropped.
+    fn byo_lease(error: anyhow::Error) -> Self {
+        match upstream_error::lease_failure(&error) {
+            Some(failure) => Self::from_upstream(failure, None),
+            None => Self::unauthorized(error),
+        }
+    }
+
+    /// The response carries the cause of failed renewals to the log layer.
     fn upstream(err: impl Into<anyhow::Error>) -> Self {
         let err = err.into();
         if let Some(failure) = err.downcast_ref::<PersistentFailure>() {
             return Self::persistent(*failure);
         }
-        let classified = upstream_error::classify(&err);
+        Self::from_upstream(
+            upstream_error::classify(&err),
+            RenewalFailure::from_error(&err),
+        )
+    }
+
+    fn from_upstream(
+        classified: upstream_error::ErrorResponse,
+        renewal_failure: Option<RenewalFailure>,
+    ) -> Self {
         Self {
             status: classified.status,
             error_type: classified.error_type,
             message: classified.message.to_string(),
             code: None,
             upstream: Some(classified),
-            renewal_failure: RenewalFailure::from_error(&err),
+            renewal_failure,
         }
     }
 }
@@ -5798,6 +5812,45 @@ mod tests {
         // 14 distinct groups, 8 named.
         assert_eq!(summary["otherGroups"], json!(6));
         assert!(summary.to_string().len() < 2_048, "{summary}");
+    }
+
+    #[test]
+    fn temporary_and_refused_renewals_are_distinct_on_both_leases() {
+        use crate::controller_client::ControllerRefusal;
+        for status in [
+            StatusCode::FAILED_DEPENDENCY,
+            StatusCode::REQUEST_TIMEOUT,
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::BAD_GATEWAY,
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::GATEWAY_TIMEOUT,
+        ] {
+            let retryable = status != StatusCode::FAILED_DEPENDENCY;
+            let (expected, code) = if retryable {
+                (StatusCode::SERVICE_UNAVAILABLE, "upstream_transport_error")
+            } else {
+                (
+                    StatusCode::FAILED_DEPENDENCY,
+                    "upstream_credential_refresh_failed",
+                )
+            };
+            let refused =
+                || anyhow::Error::new(ControllerRefusal::new(status, "private echo".into()));
+            let after_rejection = refused().context(UpstreamFailure::CredentialRefresh(
+                Renewal::of_leased_login("token_expired", "credential"),
+            ));
+            for error in [
+                AppError::byo_lease(refused()),
+                AppError::upstream(after_rejection),
+            ] {
+                assert_eq!(error.status, expected);
+                assert!(!error.message.contains("private echo"));
+                let upstream = error.upstream.unwrap();
+                assert_eq!(upstream.code, code);
+                assert_eq!(upstream.retryable, retryable);
+            }
+        }
     }
 
     #[test]

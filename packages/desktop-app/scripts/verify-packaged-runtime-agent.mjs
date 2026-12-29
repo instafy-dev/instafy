@@ -31,6 +31,7 @@ const EXPECTED_PERSONAL_BROWSER_CAPABILITY_CONTRACT = {
       enabledTools: [
         "request_human_input", "status", "snapshot", "navigate", "click", "type", "press", "scroll",
         "list_tabs", "open_tab", "select_tab", "close_tab",
+        ...(process.platform === "darwin" ? ["mac_snapshot", "mac_act"] : []),
       ],
     },
   ],

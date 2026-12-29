@@ -46,7 +46,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::job::ENGINE;
-use super::{ExecutionMode, FailureCode, LaunchGrant};
+use super::{ExecutionMode, FailureCode, LaunchGrant, moves};
 use crate::jobs::{JobMessage, activity_labels};
 
 /// The tool server a lane turn's tool steps name (`mcp_tool_call`, 3.7). Those steps also carry
@@ -263,6 +263,12 @@ fn boundary_after(after: &str) -> Boundary {
     }
 }
 
+/// What the address of a file on this computer has before its path.
+const FILE_ADDRESS: &str = "file://";
+
+/// `text` with the folder `prefix` replaced as `kind` says wherever it starts a path. The address
+/// of a file there (`file:///home/person/Instafy/space/a.html`) becomes its path alone (`a.html`),
+/// which Studio opens: `file://a.html` names no file, on this computer or any other.
 fn replace_path_prefix(text: &str, prefix: &str, kind: PathPrefix) -> String {
     if prefix.is_empty() || !text.contains(prefix) {
         return text.to_string();
@@ -273,7 +279,11 @@ fn replace_path_prefix(text: &str, prefix: &str, kind: PathPrefix) -> String {
         replaced.push_str(&rest[..found]);
         let after = &rest[found + prefix.len()..];
         let mut next = after;
-        match (boundary_after(after), kind) {
+        let boundary = boundary_after(after);
+        if !matches!(boundary, Boundary::Continues) && replaced.ends_with(FILE_ADDRESS) {
+            replaced.truncate(replaced.len() - FILE_ADDRESS.len());
+        }
+        match (boundary, kind) {
             (Boundary::Continues, _) => replaced.push_str(prefix),
             (_, PathPrefix::Home) => replaced.push('~'),
             (Boundary::Ends | Boundary::Delimiter, PathPrefix::Folder) => replaced.push('.'),
@@ -463,7 +473,7 @@ impl Redactor {
 
     /// A draft's text so far, redacted. An end that could still grow into the folder's or the
     /// home folder's path, or into Claude Code's name for either, is held back until it has, so
-    /// the draft never shows a part of one.
+    /// the draft never shows a part of one. So is the start of a file's address before it.
     pub fn draft(&self, text: &str) -> String {
         let held = self.held_back(text);
         self.text(&text[..text.len() - held])
@@ -491,7 +501,16 @@ impl Redactor {
                 }
             }
         }
-        held
+        let shown = &text[..text.len() - held];
+        let address = if held > 0 {
+            &[FILE_ADDRESS][..]
+        } else {
+            &["file:", "file:/", FILE_ADDRESS, "file:///"][..]
+        };
+        held + address
+            .iter()
+            .find(|start| shown.ends_with(**start))
+            .map_or(0, |start| start.len())
     }
 
     /// A step's path (3.7): relative to the folder, or [`OUTSIDE_THIS_SPACE`].
@@ -1522,6 +1541,8 @@ struct PendingTool {
     name: String,
     parent: Option<String>,
     kind: ToolKind,
+    /// What a Bash command is to do.
+    steps: moves::Steps,
 }
 
 #[derive(Clone, Debug)]
@@ -1609,6 +1630,10 @@ pub struct EventAdapter {
     usage: Option<TokenCounts>,
     /// The permission denials Claude Code reported.
     denials: ReportedDenials,
+    /// The calls declined with [`moves::HINT`], with what no later call has tried again.
+    hinted: Vec<(String, moves::Steps)>,
+    /// Those with nothing left of that.
+    tried_again: HashSet<String>,
     /// Bash calls requesting tests, matched by ID when the last denial report arrives.
     /// None once a test call completed or there were too many to check.
     test_calls: Option<HashSet<String>>,
@@ -1657,6 +1682,8 @@ impl EventAdapter {
             results: 0,
             usage: None,
             denials: ReportedDenials::default(),
+            hinted: Vec::new(),
+            tried_again: HashSet::new(),
             test_calls: Some(HashSet::new()),
             auth_failed: false,
             subscription_unusable: false,
@@ -2334,6 +2361,11 @@ impl EventAdapter {
             self.pending.insert(
                 id.to_string(),
                 PendingTool {
+                    // Redacted, a path inside the folder is relative.
+                    steps: str_field(input, "command")
+                        .filter(|_| name == "Bash")
+                        .map(|command| moves::Steps::of(&self.redactor.text(command)))
+                        .unwrap_or_default(),
                     name,
                     parent: parent.map(str::to_string),
                     kind,
@@ -2356,7 +2388,7 @@ impl EventAdapter {
             let Some(id) = str_field(block, "tool_use_id") else {
                 continue;
             };
-            let Some(tool) = self.pending.remove(id) else {
+            let Some(mut tool) = self.pending.remove(id) else {
                 continue;
             };
             let is_error = block.get("is_error").and_then(Value::as_bool) == Some(true);
@@ -2371,6 +2403,20 @@ impl EventAdapter {
             let text = result_text(block.get("content"));
             if is_error && reports_a_denial(&text) && self.denied.len() < MAX_DENIALS {
                 self.denied.push(tool.name.clone());
+            }
+            // Whatever came of it, this call tried again what it shares with those before it.
+            self.tried_again.extend(
+                self.hinted
+                    .extract_if(.., |(_, left)| left.settle(&tool.steps))
+                    .map(|(call, _)| call),
+            );
+            if is_error
+                && text.contains(moves::HINT)
+                && tool.steps.move_files()
+                && self.hinted.len() < MAX_DENIALS
+            {
+                let steps = std::mem::take(&mut tool.steps);
+                self.hinted.push((id.to_string(), steps));
             }
             self.complete_tool(id, tool, is_error, &text, structured, events);
         }
@@ -2531,12 +2577,25 @@ impl EventAdapter {
     /// `permission_denials` of every top-level `result` and in `system/permission_denied` lines,
     /// a tool call once, since 2.1.325 reports each turn's own in its `result`. When it reported
     /// neither, the tool results that reported a denial.
+    ///
+    /// A call declined with [`moves::HINT`] is left out once later calls have tried again what it was
+    /// to do: each of those ran, or is a denial of its own.
     pub fn permission_denials(&self) -> Vec<String> {
-        if self.denials.reported {
-            self.denials.tools.clone()
-        } else {
-            self.denied.clone()
+        if !self.denials.reported {
+            return self.denied.clone();
         }
+        let done: HashSet<usize> = self
+            .tried_again
+            .iter()
+            .filter_map(|id| self.denials.calls.get(id).copied())
+            .collect();
+        self.denials
+            .tools
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !done.contains(index))
+            .map(|(_, tool)| tool.clone())
+            .collect()
     }
 
     /// The status step the permission denials make, with the tool names in Details. The turn
@@ -2567,7 +2626,7 @@ impl EventAdapter {
                         .is_some_and(|&index| self.denials.tools[index] == "Bash")
                 })
             })
-            .map_or(0, HashSet::len);
+            .map_or(0, |calls| calls.difference(&self.tried_again).count());
         let mut metadata = json!({
             "kind": "claude_code_permission_denials",
             "count": count,
@@ -3118,6 +3177,25 @@ mod tests {
             ("/home/person/Instafy/space.bak", "~/Instafy/space.bak"),
             ("read /home/person/.npmrc", "read ~/.npmrc"),
             ("home is /home/person", "home is ~"),
+            // The address of a file here names one only with its whole path.
+            (
+                "[the page](file:///home/person/Instafy/space/site/a.html)",
+                "[the page](site/a.html)",
+            ),
+            (
+                "file:///home/person/Instafy/space/a.html and file:///home/person/b.html",
+                "a.html and ~/b.html",
+            ),
+            ("file:///home/person/Instafy/space", "."),
+            (
+                "file:///home/person/Instafy/space-2/a.html",
+                "~/Instafy/space-2/a.html",
+            ),
+            (
+                "file:///home/personal/a.html",
+                "file:///home/personal/a.html",
+            ),
+            ("file:///etc/hosts", "file:///etc/hosts"),
             ("/home/personal/x", "/home/personal/x"),
             ("/home/other/x", "/home/other/x"),
             (
@@ -3310,6 +3388,13 @@ mod tests {
             ("Edited /home/person/Instafy/space/", "Edited "),
             ("Edited /home/person/Instafy/space/sr", "Edited sr"),
             ("Edited /home/person/Desk", "Edited ~/Desk"),
+            ("Open file:", "Open "),
+            ("Open file://", "Open "),
+            ("Open file:///", "Open "),
+            ("Open file:///home/person/Instafy/sp", "Open "),
+            ("Open file:///home/person/Instafy/space/a.ht", "Open a.ht"),
+            ("Open file:///etc/pas", "Open file:///etc/pas"),
+            ("In this file:\n", "In this file:\n"),
             ("A path /", "A path /"),
             ("The tests", "The tests"),
             ("key sk-ant-a", "key [redacted]"),
@@ -6238,6 +6323,172 @@ mod tests {
                 .starts_with("Claude Code skipped 1 step that needs your OK")
         );
         assert!(adapter.succeeded());
+    }
+
+    /// The Bash calls of a turn, each with what its result said, `Err` when it was an error, and
+    /// the ids Claude Code's `result` reports as declined. `/folder` stands for the turn's folder.
+    fn after_moves(calls: &[(&str, &str, Result<&str, &str>)], declined: &[&str]) -> EventAdapter {
+        let (_temp, folder, mut adapter) = adapter();
+        adapter.feed(&init(&folder));
+        for (id, command, outcome) in calls {
+            let command = command.replace("/folder", folder.to_str().unwrap());
+            adapter.feed(&assistant(
+                "m",
+                json!([{"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}}]),
+                None,
+            ));
+            if declined.contains(id) {
+                adapter.feed(&json!({
+                    "type": "system",
+                    "subtype": "permission_denied",
+                    "tool_name": "Bash",
+                    "tool_use_id": id,
+                    "message": outcome.unwrap_err(),
+                }));
+            }
+            let text = json!(outcome.unwrap_or_else(|text| text));
+            adapter.feed(&tool_result(id, text, outcome.is_err()));
+        }
+        let mut reply = result("Renamed.", false);
+        reply["permission_denials"] = declined
+            .iter()
+            .map(|id| json!({"tool_name": "Bash", "tool_use_id": id}))
+            .collect();
+        adapter.feed(&reply);
+        adapter
+    }
+
+    #[test]
+    fn a_move_declined_with_the_hint_and_then_tried_again_is_no_skipped_step() {
+        let hinted = Err(moves::HINT);
+        let git_mv = ("a", "git mv a.md b.md && git status --short", hinted);
+        for (calls, declined) in [
+            (vec![git_mv, ("b", "mv a.md b.md", Ok(""))], &["a"][..]),
+            // It ran, so it was not for want of an OK.
+            (
+                vec![git_mv, ("b", "mv a.md b.md", Err("mv: a.md: No such file"))],
+                &["a"],
+            ),
+            // Declined twice, in two forms, before it was made.
+            (
+                vec![
+                    git_mv,
+                    ("b", "mv -n a.md b.md", hinted),
+                    ("c", "mv a.md b.md && ls", Ok("b.md")),
+                ],
+                &["a", "b"],
+            ),
+            // By the folder's whole path.
+            (
+                vec![
+                    (
+                        "a",
+                        "cd /folder/src && git mv a.md b.md && cp b.md /folder/c.md",
+                        hinted,
+                    ),
+                    ("b", "mv /folder/src/a.md /folder/src/b.md", Ok("")),
+                ],
+                &["a"],
+            ),
+            // Two files, moved by two calls.
+            (
+                vec![
+                    ("a", "git mv a.md b.md docs/", hinted),
+                    ("b", "mv a.md docs/a.md", Ok("")),
+                    ("c", "mv b.md docs/b.md", Ok("")),
+                ],
+                &["a"],
+            ),
+        ] {
+            let turn = after_moves(&calls, declined);
+            assert_eq!(turn.permission_denials(), Vec::<String>::new(), "{calls:?}");
+            assert!(turn.permission_denials_step().is_none());
+        }
+    }
+
+    #[test]
+    fn a_declined_move_that_was_not_tried_again_stays_a_skipped_step() {
+        let hinted = Err(moves::HINT);
+        let own_reason = Err("Permission for this tool use was denied. It requires approval.");
+        let git_mv = ("a", "git mv a.md b.md", hinted);
+        for (calls, declined) in [
+            (vec![git_mv], &["a"][..]),
+            (vec![git_mv, ("b", "ls", Ok("a.md"))], &["a"]),
+            (vec![git_mv, ("b", "mv c.md d.md", Ok(""))], &["a"]),
+            // Made before the call that was declined, not after it.
+            (vec![("b", "mv a.md b.md", Ok("")), git_mv], &["a"]),
+            // Declined again, with the hint or for its path: one step, counted once.
+            (vec![git_mv, ("b", "mv -n a.md b.md", hinted)], &["a", "b"]),
+            (
+                vec![
+                    ("a", "mv -n a.md ~/Desktop/", hinted),
+                    ("b", "mv a.md ~/Desktop/", own_reason),
+                ],
+                &["a", "b"],
+            ),
+            // The file went elsewhere instead.
+            (
+                vec![
+                    ("a", "mv a.md ~/Desktop/", own_reason),
+                    ("b", "mv a.md b.md", Ok("")),
+                ],
+                &["a"],
+            ),
+            (
+                vec![
+                    ("a", "mv -n a.md ~/Desktop/", hinted),
+                    ("b", "mv a.md b.md", Ok("")),
+                ],
+                &["a"],
+            ),
+            // The commit needs an approval of its own.
+            (
+                vec![
+                    ("a", "git mv a.md b.md && git commit -m 'Rename'", hinted),
+                    ("b", "mv a.md b.md", Ok("")),
+                ],
+                &["a"],
+            ),
+        ] {
+            let note = after_moves(&calls, declined).permission_denials_step();
+            let note = note.unwrap_or_else(|| panic!("no note: {calls:?}"));
+            assert!(
+                note.content.starts_with("Claude Code skipped 1 step"),
+                "{calls:?}: {}",
+                note.content
+            );
+        }
+    }
+
+    /// `git mv a b && npm test` was to run tests too. Once they were tried by themselves, only that
+    /// try counts, beside whatever else was declined.
+    #[test]
+    fn a_declined_move_that_was_to_run_tests_too_counts_until_they_were_tried() {
+        let both = ("a", "git mv a.js b.js && npm test", Err(moves::HINT));
+        let moved = ("b", "mv a.js b.js", Ok(""));
+        let note = |calls: &[(&str, &str, Result<&str, &str>)], declined: &[&str]| {
+            let note = after_moves(calls, declined).permission_denials_step()?;
+            Some((note.content, note.metadata.unwrap()["count"].clone()))
+        };
+        let blocked = "Test command blocked. Run tests locally.";
+        assert_eq!(
+            note(&[both, moved], &["a"]),
+            Some((blocked.to_string(), json!(1)))
+        );
+        let tried = [both, moved, ("c", "npm test", Err("Denied"))];
+        assert_eq!(
+            note(&tried, &["a", "c"]),
+            Some((blocked.to_string(), json!(1)))
+        );
+        let install = ("d", "npm install left-pad", Err("Denied"));
+        let (content, count) = note(&[&tried[..], &[install]].concat(), &["a", "c", "d"]).unwrap();
+        assert!(content.starts_with(blocked), "{content}");
+        assert!(content.contains("skipped 1 other step"), "{content}");
+        assert_eq!(count, json!(2));
+        // They ran, and passed or failed.
+        for ran in [Ok("1 passed"), Err("Exit code 1\n1 failed")] {
+            assert_eq!(note(&[both, moved, ("c", "npm test", ran)], &["a"]), None);
+        }
     }
 
     #[test]

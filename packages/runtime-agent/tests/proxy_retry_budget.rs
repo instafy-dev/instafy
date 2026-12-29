@@ -736,6 +736,41 @@ async fn responses(
                 .to_string(),
             );
         }
+        "personal_browser_denial" if ordinal == 1 => {
+            return sse(
+                if offers_namespaced_tool(&body, PERSONAL_BROWSER_NAMESPACE, "snapshot") {
+                    json!({"type":"function_call", "call_id":"read-page",
+                    "namespace":PERSONAL_BROWSER_NAMESPACE, "name":"snapshot", "arguments":"{}"})
+                } else {
+                    json!({"type":"custom_tool_call", "call_id":"read-page", "name":"exec",
+                    "input":"text(await tools.mcp__instafy_personal_browser__snapshot({}))"})
+                },
+            );
+        }
+        "personal_browser_denial" => return answer(FINAL_TEXT),
+        // The opt-in Electron fixture drives only its marker in a disposable TextEdit window.
+        // Never print the window title, controls, text or capability to the model or the log.
+        "personal_browser_mac_window" if ordinal == 1 => {
+            return sse(
+                json!({"type":"custom_tool_call", "name":"exec", "status":"completed",
+                "id":"tool-mac", "call_id":"call-mac", "input":r#"
+const read = async () => (await tools.mcp__instafy_personal_browser__mac_snapshot({})).structuredContent;
+const before = await read();
+const targets = before.elements.filter(e =>
+    e.value?.trim() === "Instafy Mac test before" && e.actions.includes("set_value"));
+if (before.app !== "TextEdit" || targets.length !== 1) throw Error("No unique test field");
+const textAfter = "Instafy Mac test after";
+const result = await tools.mcp__instafy_personal_browser__mac_act({
+    snapshotId: before.snapshotId, index: targets[0].index, action: "set_value", text: textAfter
+});
+if (!result.structuredContent?.applied) throw Error("Test change not approved or applied");
+const after = await read();
+if (after.app !== before.app || after.window !== before.window || after.snapshotId === before.snapshotId ||
+    !after.elements.some(e => e.value?.trim() === textAfter)) throw Error("Verification failed");
+text("MAC_TEST_VERIFIED");"#}),
+            );
+        }
+        "personal_browser_mac_window" => return answer(FINAL_TEXT),
         // A bounded browser turn only needs its tool inventory recorded; the parent checks it.
         "personal_browser_tools"
         | "personal_browser_behind_proxy"
@@ -1081,7 +1116,8 @@ fn ran_command(request: &Value, cmd: &str) -> Option<(Value, String)> {
     Some((call.clone(), printed))
 }
 
-/// A minimal Personal Browser MCP endpoint: one read-only `snapshot` tool.
+/// A Personal Browser broker with and without a Mac window. It offers the Mac tools even on
+/// other platforms to prove that a broker cannot widen the runtime's allowlist.
 async fn personal_browser_mcp(
     State(state): State<Arc<MockState>>,
     headers: HeaderMap,
@@ -1110,11 +1146,28 @@ async fn personal_browser_mcp(
             "capabilities": { "tools": { "listChanged": false } },
             "serverInfo": { "name": "instafy-personal-browser", "version": "1.0.0" },
         }),
-        Some("tools/list") => json!({ "tools": [{
-            "name": "snapshot",
-            "description": "Read the visible Personal Browser page.",
-            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
-        }]}),
+        Some("tools/list") => {
+            let tool = |name: &str| {
+                json!({
+                    "name": name,
+                    "description": "Personal Browser test tool.",
+                    "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+                })
+            };
+            let mut tools = vec![tool("snapshot")];
+            if state.scenario == "personal_browser_tools" {
+                if cfg!(target_os = "macos") {
+                    tools.clear();
+                }
+                tools.extend([tool("mac_snapshot"), tool("mac_act")]);
+            }
+            json!({ "tools": tools })
+        }
+        Some("tools/call") if state.scenario == "personal_browser_denial" => json!({
+            "content": [{"type":"text", "text":"The user denied access."}],
+            "structuredContent": {"error": {"reason":"The user denied access.", "code":"origin_not_approved"}},
+            "isError": true
+        }),
         _ => {
             return Json(json!({ "jsonrpc": "2.0", "id": id,
                 "error": { "code": -32601, "message": "Method not found" } }))
@@ -1493,6 +1546,7 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
     let personal_browser_scenario = matches!(
         scenario,
         "personal_browser_tools"
+            | "personal_browser_denial"
             | "personal_browser_behind_proxy"
             | "personal_browser_proxied"
             | "personal_browser_native_search"
@@ -1524,7 +1578,35 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
     } else {
         None
     };
-    if personal_browser_scenario {
+    if scenario == "personal_browser_mac_window" {
+        // The real Electron test broker's fresh loopback capability comes over stdin, never
+        // argv. The child uses the same protected environment as a local runtime.
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Fixture {
+            url: String,
+            token: String,
+            project_id: Uuid,
+        }
+        let fixture: Fixture = serde_json::from_reader(std::io::stdin().lock())
+            .map_err(|_| anyhow::anyhow!("expected the Electron test broker on stdin"))?;
+        anyhow::ensure!(
+            fixture.url.starts_with("http://127.0.0.1:"),
+            "expected IPv4 loopback"
+        );
+        command
+            .env("INSTAFY_PERSONAL_BROWSER_CONTROL_URL", fixture.url)
+            .env("INSTAFY_PERSONAL_BROWSER_CONTROL_TOKEN", fixture.token)
+            .env(
+                "INSTAFY_PERSONAL_BROWSER_PROJECT_ID",
+                fixture.project_id.to_string(),
+            )
+            .env("INSTAFY_RUNTIME_AGENT_BIN", std::env::current_exe()?)
+            .env("CODEX_RUN_TIMEOUT_SECONDS", "40")
+            .env("CODEX_MAX_RUN_RETRIES", "0")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+    } else if personal_browser_scenario {
         // The Personal Browser capability a desktop runtime receives, pointed at the mock.
         command
             .env("INSTAFY_PERSONAL_BROWSER_CONTROL_URL", &origin)
@@ -1569,6 +1651,40 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
         "mock fixture errors"
     );
     let requests = state.requests.lock().unwrap();
+    if scenario == "personal_browser_mac_window" {
+        anyhow::ensure!(requests.len() == 2, "expected a single test cell and reply");
+        let first = requests[0].to_string();
+        for (tool, expected) in [
+            ("mac_snapshot", true),
+            ("mac_act", true),
+            ("snapshot", false),
+        ] {
+            anyhow::ensure!(
+                first.contains(&format!("### `{PERSONAL_BROWSER_NAMESPACE}__{tool}`")) == expected,
+                "unexpected Mac session inventory for {tool}"
+            );
+        }
+        let outputs = requests[1]["input"]
+            .as_array()
+            .context("missing cell result")?
+            .iter()
+            .filter(|item| item["type"] == "custom_tool_call_output")
+            .map(|item| item["output"].to_string())
+            .collect::<Vec<_>>();
+        let output = outputs.first().context("missing test cell result")?;
+        for reason in [
+            "No unique test field",
+            "Test change not approved or applied",
+            "Verification failed",
+        ] {
+            anyhow::ensure!(!output.contains(reason), "{reason}");
+        }
+        anyhow::ensure!(
+            output.contains("MAC_TEST_VERIFIED"),
+            "test cell ended without confirmation"
+        );
+        return Ok(());
+    }
     let standalone_search = authorized_native_search(scenario)
         && requests.first().is_some_and(offers_standalone_web_search);
     // A message's allowance of two searches: three calls, two searches, and the answer.
@@ -1817,11 +1933,12 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
         // looked it up.
         let first = &requests[0];
         let declared = format!("### `{PERSONAL_BROWSER_SNAPSHOT_TOOL}`");
-        assert!(
+        let mac_window = cfg!(target_os = "macos") && scenario == "personal_browser_tools";
+        assert_eq!(
             first.to_string().contains(&declared)
                 || offers_namespaced_tool(first, PERSONAL_BROWSER_NAMESPACE, "snapshot"),
-            "{scenario}: the first request does not offer {PERSONAL_BROWSER_SNAPSHOT_TOOL}: {:?}",
-            offered_tool_names(first)
+            !mac_window,
+            "{scenario}: page tools must be absent in a native window session",
         );
         assert!(
             first.to_string().contains(&format!(
@@ -1829,6 +1946,15 @@ async fn run_scenario(scenario: &str, expected_requests: usize) -> Result<()> {
             )),
             "{scenario}: the run text does not name the tool as the turn calls it"
         );
+        for tool in ["mac_snapshot", "mac_act"] {
+            let declared = format!("### `{PERSONAL_BROWSER_NAMESPACE}__{tool}`");
+            assert_eq!(
+                first.to_string().contains(&declared)
+                    || offers_namespaced_tool(first, PERSONAL_BROWSER_NAMESPACE, tool),
+                mac_window,
+                "{scenario}: {tool} needs both a Mac runtime and an approved window"
+            );
+        }
         let mcp_methods = state.mcp_methods.lock().unwrap();
         for method in ["initialize", "tools/list"] {
             assert!(
@@ -2065,6 +2191,20 @@ scenario_test!(
 scenario_test!(
     incomplete_after_tool_call_continues_with_its_output,
     "incomplete_after_tool_call",
+    2
+);
+/// Run from the disposable Electron fixture with a fresh {url,token,projectId} on stdin.
+/// No account, external model or saved browser profile is used.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Needs the Electron test broker bound to a disposable TextEdit document"]
+async fn mac_window_smoke() -> Result<()> {
+    run_scenario("personal_browser_mac_window", 2).await
+}
+
+scenario_test!(
+    personal_browser_denial_reaches_the_runtime_on_a_failed_first_call,
+    "personal_browser_denial",
     2
 );
 scenario_test!(
@@ -2699,6 +2839,8 @@ async fn isolated_retry_child() -> Result<()> {
             | "incomplete_after_tool_call"
             | "personal_browser_tools"
             | "personal_browser_behind_proxy"
+            | "personal_browser_mac_window"
+            | "personal_browser_denial"
             | "web_search_requested"
             | "native_search_authorized"
             | "native_search_custom_provider"
@@ -2712,6 +2854,10 @@ async fn isolated_retry_child() -> Result<()> {
     ) {
         let output = result?;
         assert_eq!(output.final_json["summary"], FINAL_TEXT);
+        assert_eq!(
+            output.personal_browser_denied,
+            scenario == "personal_browser_denial"
+        );
         // What the message's two searches cost, as the bridge reported it, for the third that
         // did not run nothing: the allowance holds it for the job's completion, which reports
         // it to the controller (`ai/web-search-usage`). The turn's own events carry none of it.

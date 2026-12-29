@@ -1,5 +1,27 @@
 # @instafy/cli
 
+## 0.7.1
+
+### Patch Changes
+
+- 5b4ccd0: Show paused event drafts in `instafy automations list` without suggesting that they run every 24 hours.
+- d51f94b: Show whether you or someone else wrote a user message in JSON transcripts and connected space briefings when the controller supplies a speaker label.
+  
+  Include recent shared chats from the current space in `connections briefing --json` when the controller supplies `localChats` for a scheduled space review.
+  
+  Use displayed user text in transcripts when an Instafy command expands to a longer agent instruction.
+
+## 0.7.0
+
+### Minor Changes
+
+- c8c3867: Remove `instafy space provider-bindings` and `instafy hardware bindings`. Their `grant` and `revoke` never gave or took away access: they only kept a record in `.instafy/provider-bindings.json` and `.instafy/hardware-bindings.json`, which nothing in Instafy checked. A script that still calls them now stops with an error that says so and exit code 1. Files that these commands wrote stay in your folder, and you can delete them. `instafy hardware serial`, `opportunities` and `run` work as before.
+
+### Patch Changes
+
+- f4a5a1e: Use `instafy connections briefing --json` to read recent shared chats from spaces you connected. Scheduled space reviews can cite those chats when you allow reviews on the connection.
+- a219d28: Keep a working preview running if the server refuses a runtime's request to close it. When a long turn loses preview access, the CLI explains how to retry with the same files without asking the person to sign in again.
+
 ## 0.6.2
 
 ### Patch Changes

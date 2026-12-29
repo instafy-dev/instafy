@@ -72,7 +72,7 @@ const LABELED_TOOL_LAYOUT = "!min-w-0 justify-center !px-0 !py-1 !min-h-12 !flex
 
 function SidebarPanelGroup({ strip, children }: { strip: boolean; children: ReactNode }) {
   if (!strip) return <>{children}</>;
-  return <li className="shrink-0 border-t border-slate-200/70 px-1 pt-2 dark:border-[color:var(--color-studio-dark-divider)]">
+  return <li className="shrink-0 px-1 pt-2">
     <ul className="flex items-center [&>li]:!basis-auto [&>li]:!min-w-8 [@media(pointer:coarse)]:[&>li]:!min-w-11" aria-label="Space tools" data-testid="sidebar-work-tools">{children}</ul>
   </li>;
 }
@@ -114,6 +114,7 @@ export interface StudioSidebarProps {
   onActiveTeamChange?: (team: { key: string; name: string; avatarUrl: string | null; accentColor?: string | null }) => void;
   onActivateProject?: (projectId: string, orgKey: string) => void;
   hideContext?: boolean;
+  reserveContext?: boolean;
   mobileNavigation?: MobileSidebarNavigation;
   runSidebarAction?: (action: () => void) => void;
   /** Compact context pickers can live above the independent navigation rail. */
@@ -153,6 +154,7 @@ export function StudioSidebar({
   onActiveTeamChange,
   onActivateProject,
   hideContext = false,
+  reserveContext = false,
   mobileNavigation,
   runSidebarAction,
   navigationPresentation = "tiles",
@@ -173,6 +175,7 @@ export function StudioSidebar({
     sidebarOpen,
     onStartNewProject,
     onStartNewConversation,
+    onOpenHome,
     showChatActions = false,
     navigationPage = "workspace",
     onOpenProjectSettings,
@@ -277,15 +280,15 @@ export function StudioSidebar({
         : 120;
   const recentLayout = Boolean(showLabels && recentChats && !(mobileSheet && mobileSheetContent));
   const mobileTools = recentLayout && !desktopRail;
-  // Promote Skills from More without creating a second command or losing overrides.
-  const skills = recentLayout ? moreItems?.find(item => item?.id === "skills") : undefined;
+  // On desktop the tools end the column, on the composer's bottom edge and level with the account avatar.
+  const toolsEndColumn = recentLayout && desktopRail;
   const resolvedMoreItems = useMemo(
-    () => moreItems?.filter((item): item is StudioNavItem => Boolean(item) && item !== skills) ?? [],
-    [moreItems, skills],
+    () => moreItems?.filter((item): item is StudioNavItem => Boolean(item)) ?? [],
+    [moreItems],
   );
   const panelItems = recentLayout
     ? [...items.filter(item => item.id !== "chat" && item.id !== "automations"),
-        ...items.filter(item => item.id === "automations"), ...(skills ? [skills] : [])]
+        ...items.filter(item => item.id === "automations")]
     : items;
   // External context already contains the space selector. Reserve a row for
   // the footer toggle, plus a separate New chat row in compact navigation.
@@ -1020,6 +1023,12 @@ export function StudioSidebar({
     setMoreMobileViewOpen(false);
   }, []);
 
+  const openHome = () => {
+    resetWorkspaceSwitcher();
+    closeMoreMenu();
+    runDestination(onOpenHome ?? (() => onSelect("home")));
+  };
+
   const openMoreMenu = useCallback(() => {
     resetWorkspaceSwitcher();
     if (isLargeScreen) {
@@ -1297,7 +1306,7 @@ export function StudioSidebar({
         pendingOrgKey={mergedProjectsError ? null : pendingOrgSwitchKey}
         homeActive={activePanel === "home"} homeAttentionCount={homeAttentionCount}
         orgAttentionCounts={homeAttentionByOrg} titleBarFree={titleBarFree}
-        onHome={() => { resetWorkspaceSwitcher(); closeMoreMenu(); runDestination(() => onSelect("home")); }}
+        onHome={openHome}
         onSelectOrganization={handleWorkspaceOrgChange}
         onOpenOrganizationOverview={onOpenTeam ? openTeamOverview : undefined}
         onOpenOrganizationSettings={onOpenOrgSettings ? openTeamSettings : undefined}
@@ -1324,7 +1333,7 @@ export function StudioSidebar({
         className={[
           widthClass,
           "group relative flex h-full min-h-0 shrink-0 flex-col text-slate-600",
-          mobileSheet ? "studio-chat-picker-nav pb-2" : "pb-4",
+          mobileSheet ? "studio-chat-picker-nav pb-2" : toolsEndColumn ? "pb-[max(var(--instafy-safe-area-inset-bottom),0.5rem)]" : "pb-4",
           // The header, labels and icon alignment switch together. Animating
           // width alone briefly centers the icons in the expanded rail.
           "dark:text-slate-300",
@@ -1370,14 +1379,10 @@ export function StudioSidebar({
           inert={mobileDrillInOpen || undefined} aria-hidden={mobileDrillInOpen || undefined}
           data-testid="sidebar-team-header">
           {externalHeader && navigationToggleExternal ? <Button variant="ghost" size="sm" radius="lg"
-            onPress={() => {
-              resetWorkspaceSwitcher();
-              closeMoreMenu();
-              runDestination(() => onSelect("home"));
-            }}
+            onPress={openHome}
             data-testid="sidebar-home-button"
             aria-current={activePanel === "home" ? "page" : undefined}
-            aria-label="Home — all teams" title="Home — all teams"
+            aria-label="Open Home chat" title="Open Home chat"
             className={`!min-h-12 shrink-0 gap-2 px-3 aria-[current=page]:bg-primary-50 dark:aria-[current=page]:bg-primary-500/10 ${mobileTools ? "w-full !justify-start" : ""}`}>
             <span aria-hidden="true"><OctoMark className="h-6 w-6 text-brand-ink dark:text-brand-paper" /></span>
             <span>Home</span>
@@ -1385,14 +1390,10 @@ export function StudioSidebar({
           </Button> : null}
           {externalHeader ? recentLayout ? null : newChatAction ?? <span className="min-w-0 flex-1" aria-hidden="true" /> : <>
           <IconButton variant="ghost" size="sm" radius="lg"
-            onPress={() => {
-              resetWorkspaceSwitcher();
-              closeMoreMenu();
-              runDestination(() => onSelect("home"));
-            }}
+            onPress={openHome}
             data-testid="sidebar-home-button"
             aria-current={activePanel === "home" ? "page" : undefined}
-            aria-label="Home, all teams" title="Home, all teams"
+            aria-label="Open Home chat" title="Open Home chat"
             className="relative !min-h-12 !min-w-12 shrink-0 aria-[current=page]:bg-primary-50 dark:aria-[current=page]:bg-primary-500/10">
             <span aria-hidden="true"><OctoMark className="h-6 w-6 text-brand-ink dark:text-brand-paper" /></span>
             <AttentionBadge count={homeAttentionCount} testId="sidebar-home-badge" aria-hidden
@@ -1414,7 +1415,7 @@ export function StudioSidebar({
           <div className="studio-chat-picker-list min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain" data-testid="sidebar-chat-switcher" data-sidebar-scrollport="">
             {mobileSheetContent}
           </div>
-        </div> : <ul className={`min-h-0 flex-1 space-y-1 overflow-y-auto overflow-x-hidden pb-2 ${recentLayout ? "flex flex-col" : ""} ${mobileTools ? "[@media(max-height:500px)]:flex-none [@media(max-height:500px)]:overflow-visible" : ""}`} data-testid="sidebar-context-scroll"
+        </div> : <ul className={`min-h-0 flex-1 space-y-1 overflow-y-auto overflow-x-hidden ${toolsEndColumn ? "" : "pb-2"} ${recentLayout ? "flex flex-col" : ""} ${mobileTools ? "[@media(max-height:500px)]:flex-none [@media(max-height:500px)]:overflow-visible" : ""}`} data-testid="sidebar-context-scroll"
           inert={mobileDrillInOpen || undefined} aria-hidden={mobileDrillInOpen || undefined}>
           {desktopRail && !showLabels && !externalHeader ? <li>{teamMenu}</li> : null}
           {!pathControls ? <li className="border-t border-slate-200/70 pt-1 dark:border-[color:var(--color-studio-dark-divider)]">
@@ -1422,7 +1423,7 @@ export function StudioSidebar({
           </li> : null}
           {recentLayout ? <>
             <li className="flex shrink-0 items-center gap-1 px-2" data-testid="sidebar-chat-row">{chatActions}</li>
-            <li className={`min-h-12 flex-1 overflow-y-auto overflow-x-hidden px-2 ${mobileTools ? "[@media(max-height:500px)]:flex-none [@media(max-height:500px)]:overflow-visible" : ""}`}>{recentChats}</li>
+            <li className={`min-h-12 flex-1 scroll-pb-4 overflow-y-auto overflow-x-hidden px-2 pb-4 [mask-image:linear-gradient(to_top,transparent,#000_1rem)] forced-colors:[mask-image:none] ${mobileTools ? "[@media(max-height:500px)]:flex-none [@media(max-height:500px)]:overflow-visible" : ""}`}>{recentChats}</li>
           </> : null}
           {homeShortcuts ? null : selectedTeamHasActiveSpace ? <SidebarPanelGroup strip={recentLayout}>
           {!recentLayout && desktopChatActions && newChatAction && !items.some(item => item.id === "chat") ? <li className={`flex ${showLabels ? "justify-end pr-2" : "justify-center"}`} data-testid="sidebar-new-chat-row">{newChatAction}</li> : null}
@@ -1447,7 +1448,7 @@ export function StudioSidebar({
                   size="sm"
                   radius="lg"
                   fullWidth={!rowNewChat || !showLabels}
-                  data-testid={opensChatExplorer ? "sidebar-nav-history" : item === skills ? "sidebar-more-item-skills" : `sidebar-nav-${item.id}`}
+                  data-testid={opensChatExplorer ? "sidebar-nav-history" : `sidebar-nav-${item.id}`}
                   className={[
                     "group/item relative py-1.5 transition focus-visible:ring-offset-0",
                     recentLayout ? LABELED_TOOL_LAYOUT : sidebarRowLayoutClass,
@@ -1641,7 +1642,7 @@ export function StudioSidebar({
           })}
         </ul>
       </StudioSidebarMobileDrillIn>
-      </nav> : null}
+      </nav> : reserveContext ? <div aria-hidden="true" className={`shrink-0 ${widthClass}`} /> : null}
       {desktopRail ? workspacePanel : null}
       <NewTeamDialog open={newTeamOpen} onClose={() => setNewTeamOpen(false)} onCreated={handleTeamCreated} />
     </>

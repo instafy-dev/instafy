@@ -15,6 +15,10 @@ const RUN_LABELS: Record<RunStatus, string> = {
 };
 
 export function getAutomationScheduleLabel(automation: ControllerAutomation): string {
+  if (automation.scheduleKind === "event") return "Paused draft";
+  if (automation.supportIntake) {
+    return automation.status === "paused" ? "Automation paused" : "Automation active";
+  }
   if (automation.scheduleKind === "once" && automation.status === "paused" && !automation.nextRunAt && automation.lastRunAt) {
     // The scheduler records an attempt, not the outcome of the dispatched turn.
     return "One-time schedule finished";

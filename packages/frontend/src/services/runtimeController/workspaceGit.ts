@@ -106,7 +106,11 @@ export interface WorkspaceGitHistoryReview {
   errorInfo?: OriginError;
 }
 
-function isTransientWorkspaceBusyError(value: string | null | undefined): boolean {
+/**
+ * The space's machine answers one git question at a time, and not while it
+ * saves: its answer to another one is this, with nothing else in it. Ask again.
+ */
+export function isTransientWorkspaceBusyError(value: string | null | undefined): boolean {
   return typeof value === "string" && TRANSIENT_BUSY_STATUS_PATTERN.test(value);
 }
 

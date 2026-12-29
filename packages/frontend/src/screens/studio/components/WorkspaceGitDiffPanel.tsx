@@ -9,6 +9,7 @@ import { Spinner } from "../../../components/Spinner";
 import { Text } from "../../../components/Text";
 import { DARK_DIVIDER_BORDER_CLASS, DARK_DIVIDER_CLASS, DARK_PANEL_BG_CLASS, DARK_PANEL_SOFT_BG_CLASS, DARK_RAIL_BG_CLASS } from "../../../theme/darkSurfaces";
 import { controllerClient } from "../../../sdk/instafy";
+import { isTransientWorkspaceBusyError } from "../../../services/runtimeController/workspaceGit";
 import {
   buildSplitDiffRows,
   getUnifiedDiffRowClass,
@@ -18,12 +19,6 @@ import {
 } from "../../../utils/unifiedDiff";
 
 const { fetchDiff: fetchWorkspaceGitDiffFromController } = controllerClient.workspace.git;
-
-const TRANSIENT_BUSY_DIFF_PATTERN = /workspace is busy applying\/syncing changes/i;
-
-function isTransientBusyDiffError(value: string | null | undefined): boolean {
-  return typeof value === "string" && TRANSIENT_BUSY_DIFF_PATTERN.test(value);
-}
 
 function normalizePath(path: string | null | undefined): string {
   return (path ?? "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
@@ -280,7 +275,7 @@ export function WorkspaceGitDiffPanel({
           return;
         }
 
-        if (isTransientBusyDiffError(result.error)) {
+        if (isTransientWorkspaceBusyError(result.error)) {
           setDiffError(result.error ?? null);
           return;
         }
@@ -318,7 +313,7 @@ export function WorkspaceGitDiffPanel({
     if (diffOverride) {
       return;
     }
-    if (!normalizedPath || !isTransientBusyDiffError(diffError)) {
+    if (!normalizedPath || !isTransientWorkspaceBusyError(diffError)) {
       return;
     }
     const timeout = window.setTimeout(() => {
@@ -354,7 +349,7 @@ export function WorkspaceGitDiffPanel({
   const splitDiffRows = useMemo(() => buildSplitDiffRows(diffRows), [diffRows]);
   const hasOldLineNumbers = useMemo(() => diffRows.some((row) => row.oldLine !== null), [diffRows]);
   const hasNewLineNumbers = useMemo(() => diffRows.some((row) => row.newLine !== null), [diffRows]);
-  const transientBusy = useMemo(() => isTransientBusyDiffError(diffError), [diffError]);
+  const transientBusy = useMemo(() => isTransientWorkspaceBusyError(diffError), [diffError]);
   const integratedCompactPanel = compactHeader && !showDiffHeaderSummary;
 
   return (

@@ -259,6 +259,95 @@ describe("useRunFailureRetryActions", () => {
     expect(latest?.isRetrySuperseded?.(failed)).toBe(true);
   });
 
+  describe("an import followed by setup", () => {
+    const skill = { name: "team-notes", path: ".agents/skills/team-notes/SKILL.md" };
+    const command = "/skills import ./notes --name team-notes --start";
+    const prompt = { ...PROMPT, content: command };
+    const receipt = createMessage({
+      id: "added",
+      metadata: {
+        source: "agent", kind: "update", jobId: PROMPT_JOB_ID,
+        details: { kind: "skills/import", source: "./notes", setupRequested: true, skills: [skill] },
+      },
+    });
+
+    it("resumes only the installed skill on the failed agent, by hand", async () => {
+      const failed = failure("setup", MISSING_FINAL_MESSAGE, 2);
+      failed.metadata = { ...failed.metadata, agentHandle: "helper" };
+      const submit = sendingSubmit();
+      await render({ messages: [prompt, receipt], submit });
+      await render({ messages: [prompt, receipt, failed], submit });
+      expect(submit).not.toHaveBeenCalled();
+      await act(async () => latest?.requestRetry(failed));
+      expect(submit).toHaveBeenCalledExactlyOnceWith({
+        message: "/skills start team-notes", targetAgentHandles: ["helper"], editorState: null,
+        metadata: { retryOfMessageId: "setup" },
+      }, expect.objectContaining({ automatic: false }));
+    });
+
+    it("still retries the import when only another job or a user reported success", async () => {
+      const failed = failure("import", "Download failed", 2);
+      const submit = sendingSubmit();
+      const messages = [
+        prompt,
+        { ...receipt, metadata: { ...receipt.metadata, jobId: "another" } },
+        { ...receipt, id: "copy", authorId: "teammate" },
+        failed,
+      ];
+      await render({ messages, submit });
+      await act(async () => latest?.requestRetry(failed));
+      expect(submit.mock.calls[0]?.[0].message).toBe(command);
+    });
+
+    it("uses the installed name from the final artifacts when progress is missing", async () => {
+      const failed = failure("setup", "AI busy", 2);
+      failed.metadata = { ...failed.metadata, artifacts: [{ kind: "skills/import", ...skill }] };
+      const submit = sendingSubmit();
+      await render({ messages: [{ ...prompt, content: "/skills import ./notes --overwrite --start" }, failed], submit });
+      await act(async () => latest?.requestRetry(failed));
+      expect(submit.mock.calls[0]?.[0].message).toBe("/skills start team-notes");
+    });
+
+    it("keeps Connect and send on its original request recovery path", async () => {
+      const failed = failure("setup", "AI busy", 2);
+      const content = "Find my notes";
+      const dispatchContent = `${command} --request\n${content}`;
+      const request = { ...prompt, content, metadata: { ...prompt.metadata, prompt_metadata: { dispatchContent } } };
+      const submit = sendingSubmit();
+      await render({ messages: [request, receipt, failed], submit });
+      expect(latest?.retryInputOf?.(failed)?.guidance).toContain("original action");
+      await act(async () => latest?.requestRetry(failed));
+      expect(submit).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { reason: "a pack", skills: [skill, { name: "second" }] },
+      { reason: "an invalid name", skills: [{ name: "../elsewhere" }] },
+      { reason: "another destination", skills: [{ name: "other", path: ".agents/skills/other/SKILL.md" }] },
+    ])("never guesses a target or repeats an overwrite for $reason", async ({ skills }) => {
+      const failed = failure("setup", "AI busy", 2);
+      failed.metadata = { ...failed.metadata, artifacts: skills.map(item => ({ kind: "skills/import", ...item })) };
+      const submit = sendingSubmit();
+      await render({ messages: [{ ...prompt, content: command + " --overwrite" }, failed], submit });
+      expect(latest?.canRetryPrompt?.(failed)).toBe(false);
+      expect(latest?.retryInputOf?.(failed)?.guidance).toContain("Skills");
+      await act(async () => latest?.requestRetry(failed));
+      expect(submit).not.toHaveBeenCalled();
+    });
+
+    it("cancels a pending automatic import when its receipt arrives late", async () => {
+      const failed = failure("setup", PROVIDER_RATE_LIMITED, 2);
+      const submit = sendingSubmit();
+      await render({ messages: [prompt], submit });
+      await render({ messages: [prompt, failed], submit });
+      expect(latest?.scheduledAutoRetry?.key).toBe(failed.id);
+      const artifacts = [{ kind: "skills/import", ...skill }];
+      await render({ messages: [prompt, { ...failed, metadata: { ...failed.metadata, artifacts } }], submit });
+      expect(latest?.scheduledAutoRetry).toBeNull();
+      expect(submit).not.toHaveBeenCalled();
+    });
+  });
+
   it("still answers the agent that asked when the prompt was a press on a question's button", async () => {
     const press = createMessage({
       ...PROMPT,

@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use runtime_agent::agent::ShutdownSignal;
-use runtime_agent::claude_code::command::{McpConfigFile, StartAgain, turn_command};
+use runtime_agent::claude_code::command::{StartAgain, TurnConfig, turn_command};
 use runtime_agent::claude_code::events::{
     AdapterStatus, EventAdapter, LaneFailure, OUTSIDE_THIS_SPACE,
 };
@@ -303,21 +303,14 @@ impl<'a> Run<'a> {
         let machine = self.machine;
         machine.scenario(scenario, self.resume.and_then(|(_, when)| when));
         let grant = machine.lane.grant();
-        let mcp_config = McpConfigFile::create(grant).unwrap();
+        let config = TurnConfig::create(grant, machine.ready.cli(), self.mode).unwrap();
         let space = machine.space();
         let resume = self.resume.map(|(session, _)| session);
-        let command = turn_command(
-            grant,
-            &machine.ready,
-            &mcp_config,
-            self.mode,
-            resume,
-            &space,
-        );
+        let command = turn_command(grant, &machine.ready, &config, self.mode, resume, &space);
         let start_again = resume.map(|_| StartAgain {
             grant,
             ready: &machine.ready,
-            mcp_config: &mcp_config,
+            config: &config,
             mode: self.mode,
             folder: &space,
         });
@@ -1860,14 +1853,21 @@ async fn a_plan_only_turn_runs_claude_code_in_plan_mode() {
         .unwrap();
     assert_eq!(plan_argv[at + 1], "plan");
     assert_eq!(apply_argv[at + 1], "acceptEdits");
-    // The same argv but for the mode, and for each turn's own MCP configuration file.
+    // The same argv but for the mode, each turn's own MCP configuration file, and the settings a
+    // turn that may change files gets about moves (3.3).
     let config = plan_argv
         .iter()
         .position(|arg| arg == "--mcp-config")
         .unwrap();
+    assert!(!plan_argv.iter().any(|arg| arg == "--settings"));
+    assert_eq!(apply_argv[config + 2], "--settings");
     let mut same = plan_argv.clone();
     same[at + 1] = "acceptEdits".to_string();
     same[config + 1] = apply_argv[config + 1].clone();
+    same.splice(
+        config + 2..config + 2,
+        apply_argv[config + 2..config + 4].iter().cloned(),
+    );
     assert_ne!(plan_argv[config + 1], apply_argv[config + 1]);
     assert_eq!(&same, apply_argv);
 

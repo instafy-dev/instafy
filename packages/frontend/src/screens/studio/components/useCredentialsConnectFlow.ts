@@ -119,6 +119,8 @@ type UseCredentialsConnectFlowOptions = {
 type UseCredentialsConnectFlowResult = {
   canManageAiConnections: boolean;
   openConnectModal: () => void;
+  /** Add a connection for this device without changing the account's default AI. */
+  openConnectModalForDevice: () => void;
   openConnectModalAtStep: (
     step: CredentialsConnectModalStep,
     options?: { returnOnBack?: boolean; fromAgent?: boolean },
@@ -152,10 +154,13 @@ export function useCredentialsConnectFlow({
   isCredentialDefaultRef.current = isCredentialDefault;
   const newConnectionDefaultRef = useRef(newConnectionDefault);
   newConnectionDefaultRef.current = newConnectionDefault;
+  // Capture this setup's intent in the save handlers, including across file reads.
+  const [forDevice, setForDevice] = useState(false);
   const newConnectionDefaultOption = useCallback((): { makeDefault?: boolean } => {
+    if (forDevice) return { makeDefault: false };
     const makeDefault = newConnectionDefaultRef.current?.();
     return typeof makeDefault === "boolean" ? { makeDefault } : {};
-  }, []);
+  }, [forDevice]);
   /**
    * The name the person typed, trimmed, or "" when they typed none. A name
    * the controller would refuse is never sent: its sentence shows instead and
@@ -318,6 +323,7 @@ export function useCredentialsConnectFlow({
       return;
     }
     setConnectModalOpen(false);
+    setForDevice(false);
     setConnectModalStep("picker");
     setShowAdvanced(false);
     resetConnectDrafts();
@@ -335,20 +341,11 @@ export function useCredentialsConnectFlow({
     resetDeviceAuthFlow,
   ]);
 
-  const openConnectModal = useCallback(() => {
-    returnOnBackRef.current = false;
-    setFirstDefault(offerFirstChatGptDefault ? true : undefined);
-    setConnectModalOpen(true);
-    setConnectModalStep("picker");
-    setShowAdvanced(false);
-    resetDeviceAuthFlow();
-    completedDeviceAuthSessionRef.current = null;
-  }, [offerFirstChatGptDefault, resetDeviceAuthFlow]);
-
   const openConnectModalAtStep = useCallback(
-    (step: CredentialsConnectModalStep, options?: { returnOnBack?: boolean; fromAgent?: boolean }) => {
+    (step: CredentialsConnectModalStep, options?: { returnOnBack?: boolean; fromAgent?: boolean; forDevice?: boolean }) => {
       returnOnBackRef.current = options?.returnOnBack === true;
-      setFirstDefault(offerFirstChatGptDefault && !options?.fromAgent ? true : undefined);
+      setForDevice(options?.forDevice === true);
+      setFirstDefault(offerFirstChatGptDefault && !options?.fromAgent && !options?.forDevice ? true : undefined);
       replaceTargetRef.current = null;
       setSignInAgainOf(null);
       setReplacingKey(null);
@@ -359,6 +356,12 @@ export function useCredentialsConnectFlow({
       completedDeviceAuthSessionRef.current = null;
     },
     [offerFirstChatGptDefault, resetDeviceAuthFlow],
+  );
+
+  const openConnectModal = useCallback(() => openConnectModalAtStep("picker"), [openConnectModalAtStep]);
+  const openConnectModalForDevice = useCallback(
+    () => openConnectModalAtStep("picker", { forDevice: true }),
+    [openConnectModalAtStep],
   );
 
   const openConnectModalToReplace = useCallback(
@@ -428,18 +431,20 @@ export function useCredentialsConnectFlow({
         // Sign in again names the sign-in it replaces; the controller then
         // replaces that one when this one finishes, even if Studio is gone.
         deviceSignInReplacesRef.current = replaceTargetRef.current?.id ?? null;
-        deviceFirstDefault.current = firstDefault;
+        // Keep the device setup's opt-out through verification, even if the
+        // caller's default preference changes while signing in.
+        deviceFirstDefault.current = forDevice ? false : firstDefault;
         await beginDeviceAuthFlow({
           provider,
           replacesCredentialId: deviceSignInReplacesRef.current,
           // Defer selection until verification, even if the included allowance runs out.
-          ...(firstDefault !== undefined ? { preserveDefault: true } : {}),
+          ...(deviceFirstDefault.current !== undefined ? { preserveDefault: true } : {}),
         });
       } finally {
         setConnectPending(false);
       }
     },
-    [beginDeviceAuthFlow, connectPending, firstDefault, resetDeviceAuthFlow, showStatus, userPresent],
+    [beginDeviceAuthFlow, connectPending, firstDefault, forDevice, resetDeviceAuthFlow, showStatus, userPresent],
   );
 
   const cancelDeviceAuthSession = useCallback(async () => {
@@ -572,8 +577,10 @@ export function useCredentialsConnectFlow({
   // Dev-only: seed this machine's Codex login through the same completion
   // contract as every other connect path (loadCredentials + close, folded into
   // connectPending so the modal locks while it runs).
-  const canDevSeedCodex = canUseDevServerCodexAuthJson();
+  // The dev-only seeder always makes the new connection the default.
+  const canDevSeedCodex = !forDevice && canUseDevServerCodexAuthJson();
   const handleDevSeedCodex = useCallback(async () => {
+    if (forDevice) return;
     if (!userPresent) {
       showStatus("Sign in to connect credentials.", "error", 3500);
       return;
@@ -600,6 +607,7 @@ export function useCredentialsConnectFlow({
   }, [
     closeConnectModal,
     connectPending,
+    forDevice,
     loadCredentials,
     notifyAiConfigChanged,
     showStatus,
@@ -924,10 +932,12 @@ export function useCredentialsConnectFlow({
   return {
     canManageAiConnections,
     openConnectModal,
+    openConnectModalForDevice,
     openConnectModalAtStep,
     openConnectModalToReplace,
     connectModalProps: {
       canManageAiConnections,
+      forDevice,
       canUseDesktopConnect,
       desktopCodexAuthJsonStatus,
       connectModalOpen,

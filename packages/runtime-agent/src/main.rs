@@ -44,6 +44,13 @@ fn main() -> anyhow::Result<()> {
             std::path::Path::new(hold),
         ));
     }
+    // The hint for a move Claude Code declines (`claude_code::moves`): Claude Code runs it for each
+    // command that needs an approval nobody can give. Nothing here can approve one.
+    if let [_, flag] = hook_args.as_slice()
+        && flag == runtime_agent::claude_code::moves::HOOK_FLAG
+    {
+        std::process::exit(runtime_agent::claude_code::moves::run_hook());
+    }
     // Electron-owned Windows runtimes join a KILL_ON_JOB_CLOSE Job Object
     // before any model-controlled process can spawn. If the Rust root exits,
     // Windows then terminates the full descendant tree as one lifetime unit.

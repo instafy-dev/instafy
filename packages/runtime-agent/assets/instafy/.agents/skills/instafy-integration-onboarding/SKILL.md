@@ -6,7 +6,7 @@ routing_keywords: token, api key, secret, connection, portal, dashboard, develop
 
 # Integration onboarding (action-card contract)
 
-Goal: make provider workflows (GitHub, Slack, WhatsApp, etc.) proactively guide setup instead of failing silently.
+For incoming events (including GitHub issues), skip the steps below. Use `instafy-automations` and only `request_automation_setup` without arguments.
 
 ## Capability preflight
 
@@ -19,8 +19,8 @@ Before claiming success on provider work:
 
 If the user asks for repeated/automated actions against a third-party service:
 - Prefer official API/integration flows first (more reliable and auditable).
-- Use browser automation for repeated or scheduled work only when no viable API exists. Opening the browser to look, verify or show the person the way is always fine.
-- If both are possible, explain the API option first and ask which path the user wants.
+- Use browser automation for repeated or scheduled work only when no viable API exists. Offer help finding credentials as described below.
+- Reuse a working connection. Ask only when the choice affects the requested outcome or access.
 
 For high-risk domains (finance, payments, account/security settings):
 - Require explicit confirmation before executing impactful actions.
@@ -47,9 +47,9 @@ Use `request_browser` to open Instafy's browser when no browser tools are on thi
 ### Keep cards small
 
 - Treat action-card `description` fields as one-line hints (not documentation).
-- Put detailed setup steps (where to find tokens, what to click, how to verify) in the `summary` text.
+- Give the next step once. Skip instructions the card already shows.
 - Keep `requiredScopes`/`capabilities` short; only include items you are confident are needed.
-- In `summary`, include a short numbered checklist for where to obtain credentials. If you don’t know the exact provider UI path, include a precise search phrase the user can copy and ask exactly one clarifying question.
+- If the provider address is unknown, give a short manual route or ask for the missing destination. Never guess.
 
 ## Scope model
 
@@ -64,7 +64,7 @@ Do not collapse OAuth credentials into project secrets by default.
 
 If commands or APIs fail with auth/permission errors (401/403/unauthorized/permission denied/missing token):
 - Return the most relevant onboarding action(s) in the same response.
-- Ask the user to confirm when done, then retry.
+- Resume the original task after the card confirms the save.
 
 ## GitHub repo onboarding
 
@@ -91,14 +91,14 @@ Avoid product bloat:
 
 ## Follow-up UX
 
-After onboarding completes, suggest one concrete retry prompt so the user can continue immediately.
+When a card saves and continues, do not request an extra reply. Otherwise suggest one concrete retry prompt.
 - Provide exactly one retry phrase. Don’t add an alternate “then reply …” phrase.
 
 ## Showing the way in Instafy's browser
 
 When provider setup needs dashboard/login interaction:
-- When setup involves the provider's own screens, open Instafy's browser without asking, once per setup. With browser tools on this turn, go there now. Without them, emit one `request_browser` action after any `request_secret` cards; write its `task` as the user's own request, naming the address it opens, and say in one sentence where it goes.
+- Use a working saved connection first. Prefer a supported sign-in flow over a manual token. If a missing key requires the provider's screens, offer browser help once per setup. In the same response, emit one `request_browser` action after the `request_secret` or `request_integration` cards. Use only `Open <address>` as its task. Studio supplies the walkthrough. Studio asks whether to open the browser or provide the value manually. Do not ask a second time in prose. Even if browser tools are attached, wait for the person's choice.
 - Open only an address a skill declares or the user gave you, and walk the screens the declaration names, in order. Never guess a provider address. When a skill declares more than one (such as live and demo) and the user has not chosen, open it only after they have.
 - Guide step-by-step and pause for user-only actions (login, MFA, consent) with `request_human_input` on their fields, so the user completes them on the page and chooses Let Octo continue. Never type a password, a one-time code or another credential, and never ask for one in chat.
 - Stop on the screen that lists a secret value (an API secret, token or key), such as the list whose row opens it. In Instafy's browser, never open a screen that shows the value and never ask the user to open one: others watching that browser can see it, it often cannot be copied out, and it reaches you with the next look at the page. Tell the user to open that same page in a tab of their own browser, open the value there and copy it into its `request_secret` card.
-- If the user closes or pauses the browser, give manual steps and do not open it again for this setup unless they ask.
+- If the user declines, closes or pauses the browser, give manual steps and do not open it again for this setup unless they ask.

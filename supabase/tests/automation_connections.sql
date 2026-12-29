@@ -219,4 +219,42 @@ begin
   update automations set status='active' where id=task;
   assert automation_connection_current(binding,owner_id_,space,task,cap,11,12,13,14,activity);
 end $$;
+
+-- A transfer must not expose the original owner's private event draft,
+-- even when they retain access to their own scheduled tasks as a builder.
+insert into projects(id,owner_user_id) values
+ ('00000000-0000-0000-0000-000000000231','00000000-0000-0000-0000-000000000002');
+insert into automations(id,project_id,user_id,name,schedule_kind,interval_hours) values
+ ('00000000-0000-0000-0000-000000000291','00000000-0000-0000-0000-000000000231',
+  '00000000-0000-0000-0000-000000000002','Scheduled task','hourly',1);
+insert into automations(id,project_id,user_id,name,schedule_kind,status) values
+ ('00000000-0000-0000-0000-000000000293','00000000-0000-0000-0000-000000000231',
+  '00000000-0000-0000-0000-000000000002','Incoming reports','event','paused');
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-0000-0000-000000000002';
+set local request.jwt.claim.role = 'authenticated';
+do $$ begin
+  assert exists(select from automations where id='00000000-0000-0000-0000-000000000293'),
+    'owner could not read draft';
+end $$;
+reset role;
+
+update projects set owner_user_id='00000000-0000-0000-0000-000000000001'
+  where id='00000000-0000-0000-0000-000000000231';
+insert into project_memberships(project_id,user_id,role) values
+ ('00000000-0000-0000-0000-000000000231','00000000-0000-0000-0000-000000000002','builder')
+ on conflict (project_id,user_id) do update set role='builder';
+set local role authenticated;
+do $$ begin
+  assert exists(select from automations where id='00000000-0000-0000-0000-000000000291'),
+    'former owner unexpectedly lost access to their own schedule';
+  assert not exists(select from automations where id='00000000-0000-0000-0000-000000000293'),
+    'former owner can still read event draft';
+end $$;
+set local request.jwt.claim.sub = '00000000-0000-0000-0000-000000000001';
+do $$ begin
+  assert not exists(select from automations where id='00000000-0000-0000-0000-000000000293'),
+    'new owner inherited a private draft';
+end $$;
+reset role;
 rollback;

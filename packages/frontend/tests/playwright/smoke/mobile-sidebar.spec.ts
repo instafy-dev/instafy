@@ -1,7 +1,7 @@
 import { activeConversationId, conversationRow, openChats, selectConversation } from "../utils/conversationNavigation.js";
 import { closeFileExplorer, openFileExplorerMenu } from "../utils/filesExplorer.js";
 import { test, expect, type Page } from "@playwright/test";
-import { openTeamDirectory } from "../utils/sidebar.js";
+import { openSidebarSecondaryItem, openTeamDirectory } from "../utils/sidebar.js";
 import { prepareStudio, resetRuntimeUserState, writeWorkspaceFile } from "../utils/harness.js";
 
 async function emulateTouchFirst(page: Page) {
@@ -44,7 +44,7 @@ async function openFilesDrawerOverChat(page: Page) {
 }
 
 async function openTouchSidebar(page: Page) {
-  // From Home, browse teams inside the shared navigation drawer, then resume
+  // From Activity, browse teams inside the shared navigation drawer, then resume
   // the current space before opening that space's navigation.
   if (await page.getByTestId("home-browse-navigation").isVisible()) {
     const projectId = new URL(page.url()).searchParams.get("projectId");
@@ -66,10 +66,9 @@ async function openNavigationDestination(page: Page, destination: "All chats" | 
   await expect(page.getByTestId("mobile-sidebar-overlay")).toHaveCount(0);
 }
 
-async function openTouchHome(page: Page) {
-  await openNavigationDestination(page, "All chats");
-  await expect(page.getByTestId("conversation-history-panel")).toBeVisible();
-  await page.getByTestId("mobile-bottom-dock-home").click();
+async function openTouchActivity(page: Page) {
+  await openTouchSidebar(page);
+  await openSidebarSecondaryItem(page, "home");
   await expect(page.getByTestId("home-panel")).toBeVisible();
 }
 
@@ -135,7 +134,7 @@ test.describe("Mobile sidebar drawer", () => {
     await expect(page.getByTestId("mobile-sidebar-overlay")).toHaveCount(0);
   });
 
-  test("keeps overview Home distinct from chat Back on mobile", async ({ page }) => {
+  test("keeps Activity distinct from chat Back on mobile", async ({ page }) => {
     test.setTimeout(120_000);
     page.setDefaultTimeout(60_000);
     await page.setViewportSize({ width: 390, height: 844 });
@@ -148,17 +147,14 @@ test.describe("Mobile sidebar drawer", () => {
     await expect(page.getByTestId("mobile-bottom-dock")).toHaveCount(0);
     const chatUrl = page.url();
 
-    await openTouchHome(page);
-    await expect(page.getByTestId("mobile-bottom-dock").getByRole("button")).toHaveText(["Home", "Chats", "Spaces"]);
+    await openTouchActivity(page);
+    await expect(page.getByTestId("mobile-bottom-dock").getByRole("button")).toHaveText([/Home$/, "Chats", "Spaces"]);
     await expect(page.getByTestId("mobile-bottom-dock-home")).toHaveAttribute("aria-current", "page");
 
-    await expect(page.getByTestId("studio-home-title")).toHaveText("Home");
+    await expect(page.getByTestId("studio-home-title")).toHaveText("Activity");
     await expect(page.getByTestId("home-browse-navigation")).toBeVisible();
     await expect(page.getByTestId("mobile-header-back")).toHaveCount(0);
     await page.goBack();
-    await expect(page.getByTestId("conversation-history-panel")).toBeVisible();
-    await expect(page.getByTestId("mobile-bottom-dock-chat")).toHaveAttribute("aria-current", "page");
-    await page.getByTestId("mobile-header-back").last().click();
     await expect(page).toHaveURL(chatUrl);
     await expect(page.getByTestId("chat-input")).toBeVisible();
     await expect(page.getByTestId("mobile-bottom-dock")).toHaveCount(0);
@@ -171,18 +167,16 @@ test.describe("Mobile sidebar drawer", () => {
 
     await prepareStudio(page, { waitForHostedRuntime: false });
 
-    await expect(page.getByTestId("topbar-sidebar-toggle")).toBeVisible();
+    await expect(page.getByTestId("mobile-header-picker")).toBeVisible();
     await expect(page.getByTestId("topbar-home-button")).toHaveCount(0);
     await expect(page.getByTestId("chat-composer-navigation-button")).toBeVisible();
     await expect(page.getByTestId("mobile-bottom-dock")).toHaveCount(0);
 
     await page.getByTestId("chat-composer-navigation-button").click();
-    await expect(page.getByTestId("sidebar-nav-history")).toBeVisible();
+    await expect(page.getByTestId("mobile-navigation-home")).toBeVisible();
     await expect(page.getByTestId("sidebar-recent-chats")).toBeAttached();
-    await page.getByTestId("sidebar-home-button").click();
-    await expect(page.getByTestId("home-panel")).toBeVisible();
-    await expect(page.getByTestId("studio-home-title")).toHaveText("Home");
-    await expect(page.getByTestId("home-browse-navigation")).toBeVisible();
+    await page.getByTestId("mobile-navigation-chat-browse").click();
+    await expect(page.getByTestId("conversation-history-panel")).toBeVisible();
     await expect(page.getByTestId("mobile-bottom-dock")).toHaveCount(0);
   });
 
@@ -235,7 +229,7 @@ test.describe("Mobile sidebar drawer", () => {
     await expect(page.getByTestId("topbar-home-button")).toHaveCount(0);
   });
 
-  test("keeps the mobile Home topbar controls on a single row", async ({ page }) => {
+  test("keeps the mobile Activity topbar controls on a single row", async ({ page }) => {
     test.setTimeout(120_000);
     page.setDefaultTimeout(60_000);
     await page.setViewportSize({ width: 390, height: 844 });
@@ -243,17 +237,17 @@ test.describe("Mobile sidebar drawer", () => {
 
     await prepareStudio(page, { waitForHostedRuntime: false });
 
-    await openTouchHome(page);
+    await openTouchActivity(page);
 
-    const home = page.getByTestId("topbar-home-button");
-    const team = page.getByTestId("topbar-team-selector");
+    const back = page.getByTestId("home-return-navigation");
+    const team = page.getByTestId("home-browse-navigation");
     const profile = page.getByTestId("topbar-profile-button");
-    await expect(home).toHaveAttribute("aria-current", "page");
+    await expect(back).toBeVisible();
     await expect(team).toBeVisible();
     await expect(profile).toBeVisible();
     await expect(page.getByTestId("mobile-studio-navigation-header")).toHaveCount(0);
 
-    const boxes = await Promise.all([home.boundingBox(), team.boundingBox(), profile.boundingBox()]);
+    const boxes = await Promise.all([back.boundingBox(), team.boundingBox(), profile.boundingBox()]);
     for (const box of boxes) {
       expect(box).not.toBeNull();
       expect(box!.height).toBeGreaterThanOrEqual(48);
@@ -267,23 +261,15 @@ test.describe("Mobile sidebar drawer", () => {
     expect(Math.max(...rowTops) - Math.min(...rowTops)).toBeLessThan(8);
     expect(Math.max(...rowCenters) - Math.min(...rowCenters)).toBeLessThan(8);
 
-    const homeUrl = page.url();
-    await team.click();
-    await expect(page.getByTestId("mobile-sidebar-overlay")).toBeVisible();
-    await expect(page.getByTestId("sidebar-team-menu-trigger")).toBeVisible();
-    await expect(page.getByTestId("sidebar-project-switcher-back")).toHaveCount(0);
+    const activityUrl = page.url();
     await openTeamDirectory(page);
-    await expect(page.getByTestId("sidebar-project-switcher-back")).toBeVisible();
-    await page.getByTestId("sidebar-project-switcher-back").click();
-    await expect(page.getByTestId("mobile-sidebar-overlay")).toBeVisible();
-    await expect(page.getByTestId("sidebar-team-menu-trigger")).toBeVisible();
-    await page.getByTestId("sidebar-drawer-toggle").click();
+    await page.keyboard.press("Escape");
     await expect(page.getByTestId("mobile-sidebar-overlay")).toHaveCount(0);
-    await expect(page.getByTestId("topbar-home-button")).toHaveAttribute("aria-current", "page");
-    await expect(page).toHaveURL(homeUrl);
+    await expect(page.getByTestId("studio-home-title")).toHaveText("Activity");
+    await expect(page).toHaveURL(activityUrl);
   });
 
-  test("resumes the selected space from Home, opens Files and closes back to its workspace", async ({ page }) => {
+  test("resumes the selected space from Activity, opens Files and closes back to its workspace", async ({ page }) => {
     test.setTimeout(120_000);
     page.setDefaultTimeout(60_000);
     await page.setViewportSize({ width: 390, height: 844 });
@@ -292,16 +278,14 @@ test.describe("Mobile sidebar drawer", () => {
     await prepareStudio(page, { waitForHostedRuntime: false });
 
     const chatUrl = page.url();
-    await openTouchSidebar(page);
-    await page.getByTestId("sidebar-home-button").click();
-    await expect(page.getByTestId("home-panel")).toBeVisible();
+    await openTouchActivity(page);
     await openNavigationDestination(page, "Files");
     await expect(page.getByTestId("mobile-bottom-dock")).toHaveCount(0);
 
     await expect(page.getByTestId("mobile-left-drawer-overlay")).toBeVisible();
     await expect(page.getByTestId("mobile-left-drawer-overlay").getByTestId("mobile-header-title")).toHaveText("Files");
     await expect(page.getByTestId("files-explorer-search-toggle")).toBeVisible();
-    await expect(page.getByTestId("mobile-header-more").filter({ visible: true })).toBeVisible();
+    await expect(page.getByTestId("files-explorer-tree").getByTestId("mobile-header-more")).toBeVisible();
     await expect(page.getByTestId("files-explorer-close")).toHaveCount(0);
     await expect(page.getByText("Select a file to start editing.")).toHaveCount(0);
 
@@ -521,7 +505,7 @@ test.describe("Mobile sidebar drawer", () => {
 
     await prepareStudio(page, { waitForHostedRuntime: false });
 
-    await openTouchHome(page);
+    await openNavigationDestination(page, "All chats");
 
     await page.getByTestId("mobile-bottom-dock-projects").click();
     await expect(page.getByTestId("project-picker-new-project")).toBeVisible();
@@ -590,9 +574,10 @@ test.describe("Mobile sidebar drawer", () => {
 
     await expect(page.getByTestId("sidebar-nav-history")).toBeVisible();
     await expect(page.getByTestId("sidebar-recent-chats")).toBeAttached();
-    await expect(page.getByTestId("sidebar-work-tools").getByTestId("sidebar-more-item-skills")).toBeVisible();
+    await expect(page.getByTestId("sidebar-work-tools").getByTestId("sidebar-nav-automations")).toBeVisible();
     await expect(page.getByTestId("sidebar-nav-more")).toBeVisible();
     await page.getByTestId("sidebar-nav-more").click();
     await expect(page.getByTestId("sidebar-more-menu").getByTestId("sidebar-more-item-extensions")).toBeVisible();
+    await expect(page.getByTestId("sidebar-more-menu").getByTestId("sidebar-more-item-skills")).toBeVisible();
   });
 });

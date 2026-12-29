@@ -1,3 +1,4 @@
+import { returnToConversation } from "../utils/conversationNavigation.js";
 import { expect, test } from "@playwright/test";
 import { prepareStudio, resetRuntimeUserState } from "../utils/harness.js";
 
@@ -28,30 +29,6 @@ test.describe("Chat @octo local device capability", () => {
     });
   }
 
-  async function returnToChat(page: import("@playwright/test").Page) {
-    const chatInput = page.getByTestId("chat-input");
-    if (await chatInput.isVisible().catch(() => false)) {
-      return;
-    }
-    const conversationTab = page.getByRole("navigation", { name: /(?:workspace|Team) navigation$/ }).getByRole("button", { name: /^Back to / }).or(page.getByTestId("home-resume-conversation"));
-    if (await conversationTab.isVisible().catch(() => false)) {
-      await conversationTab.click();
-      if (await chatInput.isVisible().catch(() => false)) {
-        return;
-      }
-    }
-    const homeButton = page.getByTestId("sidebar-home-button").first();
-    if (await homeButton.isVisible().catch(() => false)) {
-      await homeButton.click();
-    } else {
-      await page.getByRole("button", { name: "Open home" }).first().click();
-    }
-    if (await conversationTab.isVisible().catch(() => false)) {
-      await conversationTab.click();
-    }
-    await expect(chatInput).toBeVisible({ timeout: 30_000 });
-  }
-
   async function attachSimulatedDevicesProviderToProject(page: import("@playwright/test").Page) {
     await openExtensions(page);
     await expect(page.getByTestId("project-provider-attach-simulated-devices")).toBeVisible({
@@ -61,7 +38,7 @@ test.describe("Chat @octo local device capability", () => {
     await expect(page.getByTestId("project-provider-detach-simulated-devices")).toBeVisible({
       timeout: 15_000,
     });
-    await returnToChat(page);
+    await returnToConversation(page);
   }
 
   async function mockSimulatedDeviceLocalProviderHost(
@@ -323,7 +300,7 @@ test.describe("Chat @octo local device capability", () => {
     await expect(page.getByTestId("project-provider-health-simulated-devices")).toBeVisible({
       timeout: 15_000,
     });
-    await returnToChat(page);
+    await returnToConversation(page);
     await submitChatInput(page, prompt);
 
     await expect

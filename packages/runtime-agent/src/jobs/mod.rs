@@ -606,6 +606,16 @@ fn stream_turn_event(
     if !ctx.active {
         return;
     }
+    // Keep text deltas for the draft and the failed-turn log. They add no progress
+    // step, so rescanning the entire run for each token only delays the next one.
+    if event["type"] == "item.updated"
+        && matches!(
+            event["item"]["type"].as_str(),
+            Some("agent_message" | "reasoning")
+        )
+    {
+        return;
+    }
     let messages = with_runtime_metadata_vec(steps_of(&ctx.events), runtime_id);
     for message in messages.iter().skip(ctx.streamed_count) {
         if ctx.sender.send(message.clone()).is_err() {
@@ -4845,8 +4855,8 @@ const CHAT_REFERENCE_CONTRACT: &str = "\nChat references in replies:\n\
 /// and Personal Browser policies, the browser skill and the Shared Browser's
 /// `signIn` hint all state this one rule.
 ///
-/// It supersedes the consent-first wording older provider threads carry in
-/// their history, so it says so.
+/// Credential setup always offers the person a choice first. Studio
+/// can still open ordinary tasks on its own.
 ///
 /// A turn without browser tools has nothing the person could switch on, so
 /// it never asks them to: the card is the way on. That is about the browser
@@ -4856,7 +4866,7 @@ const CHAT_REFERENCE_CONTRACT: &str = "\nChat references in replies:\n\
 /// task, never a browser turn that stopped, failed or refused a page by
 /// itself.
 const BROWSER_CHOICE_CONTRACT: &str = "\nInstafy's browser:\n\
-- Open Instafy's browser yourself when a page needs it (`instafy web read` says `needs_browser`, the person wants to see it, or you walk the person through a provider's screens), without asking in chat first or waiting for them to mention a browser; this replaces any earlier instruction to offer it first.\n\
+- Open Instafy's browser yourself when a page needs it (`instafy web read` says `needs_browser`, the person wants to see it, or you walk the person through a provider's screens), without asking in chat first except for credentials. Pair the form with `Open <address>` and wait for consent.\n\
 - It opens public web addresses only; its safety policy blocks this space's own addresses (localhost, 127.0.0.1, private addresses, ports here). A site running in this space is shown to people with a private Studio preview card (`instafy preview open`), not this browser.\n\
 - With browser tools on this turn, use them. Without them, emit one `request_browser` action: { type: 'request_browser', task: string, optional browserLocation: 'auto' | 'device' | 'workspace', optional continueBuilding: boolean }. Write `task` as the person's request: what to do on each page it opens, named by its address, from a skill, this chat (the person's message, a page you read or a search result) or the official site of something the person named. A card naming none is refused: search first, then hand over what it found. Never put the person's details, such as an order number or an e-mail address, in it.\n\
 - `continueBuilding: true` only when you build from what it finds (a page, a map); `task` is then only what to find or check. For a question, its reply is the answer.\n\
@@ -5333,6 +5343,23 @@ fn no_card_for_a_page_it_couldnt_read(
         && !job_is_unattended(job)
         && browser_request::links_a_page_its_reader_was_refused(&outcome.summary, &[events]))
     .then_some(CodexFallbackSummaryKind::NoCardForAPageItCouldntRead)
+}
+
+fn browser_card_retry(
+    job: &LeaseJob,
+    reply: &JsonValue,
+    outcome: &CodexOutcome,
+    events: &[JsonValue],
+    changed_files: bool,
+    plain_text: bool,
+) -> Option<CodexFallbackSummaryKind> {
+    // Neither kind of retry may restore a browser action suppressed by setup.
+    if automation_setup_requested(reply) {
+        return None;
+    }
+    refused_browser_card(job, reply, outcome, changed_files).or_else(|| {
+        no_card_for_a_page_it_couldnt_read(job, outcome, events, changed_files, plain_text)
+    })
 }
 
 fn clean_decline_final_json(value: &JsonValue) -> bool {
@@ -10203,9 +10230,13 @@ impl JobProcessor {
         // when the message has its build after it anyway and the turn is not run
         // again: it is not tried again in the browser, posts nothing of its
         // answer, and ends with the note the controller hands the message back on.
+        let personal = personal_browser_attempt(
+            explicit_personal_browser_execution,
+            &output,
+            &interim_messages,
+        );
         let hands_the_message_to_the_building_turn = ((shared_browser_opened_no_page
-            || (explicit_personal_browser_execution
-                && !has_successful_personal_browser_mcp_message(&interim_messages)))
+            || (personal.missing && !personal.replay_blocked))
             && browser_hand_back::hands_the_message_to_the_building_turn(job, &output.final_json))
             || (shared_browser_no_page_ends_the_turn(
                 shared_browser_opened_no_page,
@@ -10369,12 +10400,9 @@ impl JobProcessor {
         // more, unless it changed files of its own ([`refused_browser_card`],
         // [`no_card_for_a_page_it_couldnt_read`]).
         if codex_fallback_summary_kind.is_none() {
-            codex_fallback_summary_kind =
-                refused_browser_card(job, &output.final_json, &outcome, !own_files_empty);
-        }
-        if codex_fallback_summary_kind.is_none() {
-            codex_fallback_summary_kind = no_card_for_a_page_it_couldnt_read(
+            codex_fallback_summary_kind = browser_card_retry(
                 job,
+                &output.final_json,
                 &outcome,
                 &output.events,
                 !own_files_empty,
@@ -10443,9 +10471,8 @@ impl JobProcessor {
             && !outcome_defers_command_execution(&outcome);
         let generic_mcp_tool_execution_missing =
             expects_generic_mcp_tool_execution && !has_mcp_tool_call_message(&interim_messages);
-        let personal_browser_execution_missing = explicit_personal_browser_execution
-            && !has_successful_personal_browser_mcp_message(&interim_messages)
-            && !hands_the_message_to_the_building_turn;
+        let personal_browser_execution_missing =
+            personal.missing && !hands_the_message_to_the_building_turn;
         let shared_browser_execution_missing =
             !hands_the_message_to_the_building_turn && shared_browser_opened_no_page;
         // A Shared Browser turn that opened no page is not run again: told to open "the official
@@ -10552,7 +10579,7 @@ impl JobProcessor {
         // A run-once turn is never retried: a retry, and the finalization pass after it, would
         // start again from the person's request and repeat what the turn did. One that ended
         // without its answer fails.
-        let run_once = codex_run_options.run_once();
+        let run_once = codex_run_options.run_once() || personal.replay_blocked;
         // The one turn that would have run again for its files and doesn't: its answer stands,
         // with the runtime's line under it.
         let stands_for_another_chats_page = answers_for_another_chats_page
@@ -10561,15 +10588,7 @@ impl JobProcessor {
                 first_shared_browser_terminal_consent_failure,
                 may_run_again,
             );
-        if run_once && codex_fallback_summary_kind.is_some() {
-            return Err(JobFailureWithArtifacts {
-                message: "The turn ended without an answer. It was not run again, because it may \
-                          already have acted."
-                    .into(),
-                artifacts,
-            }
-            .into());
-        }
+        ensure_run_once_answer(run_once, codex_fallback_summary_kind, &mut artifacts)?;
         if !run_once && shared_browser_turn_ends_without_a_page {
             artifacts.push(json!({
                 "kind": "browser/execution-missing",
@@ -10694,11 +10713,16 @@ impl JobProcessor {
                     "{prompt}\n\nIMPORTANT PERSONAL BROWSER RETRY REQUIREMENT:\n\
                     - Your previous response did not execute the dedicated Personal Browser tools.\n\
                     {}\
-                    - Use `instafy_personal_browser.snapshot` now, then complete the requested action with fresh snapshot indices.\n\
+                    - {} `instafy_personal_browser.snapshot` now, then complete the requested action with fresh snapshot indices.\n\
                     - Do not use shell, Playwright, CDP, noVNC, or Shared Browser.\n\
                     - Stop if the user paused control, denied the site origin, or the capability was revoked.\n\n\
                     Retry the latest user request now.",
-                    browser_hand_back::build_request_retry_line(job)
+                    browser_hand_back::build_request_retry_line(job),
+                    if cfg!(target_os = "macos") {
+                        "For a web page, use"
+                    } else {
+                        "Use"
+                    }
                 )
             } else if shared_browser_execution_missing {
                 // The browser or the model's service failed the turn: its own request again,
@@ -11217,8 +11241,11 @@ impl JobProcessor {
             let retry_messages = retry_raw_messages;
             let retry_generic_mcp_tool_execution_missing =
                 expects_generic_mcp_tool_execution && !has_mcp_tool_call_message(&retry_messages);
-            let retry_personal_browser_execution_missing = explicit_personal_browser_execution
-                && !has_successful_personal_browser_mcp_message(&retry_messages);
+            let retry_personal = personal_browser_attempt(
+                explicit_personal_browser_execution,
+                &retry_output,
+                &retry_messages,
+            );
             let retry_shared_browser_terminal_consent_failure = explicit_shared_browser_execution
                 .then(|| shared_browser_terminal_consent_failure(&retry_messages))
                 .flatten();
@@ -11357,7 +11384,7 @@ impl JobProcessor {
             // that build the same way, as nothing runs it again.
             let retry_hands_the_message_to_the_building_turn =
                 ((retry_shared_browser_execution_missing
-                    || retry_personal_browser_execution_missing)
+                    || (retry_personal.missing && !retry_personal.replay_blocked))
                     && browser_hand_back::hands_the_message_to_the_building_turn(
                         job,
                         &retry_output.final_json,
@@ -11376,8 +11403,8 @@ impl JobProcessor {
             }
             let retry_shared_browser_execution_missing = retry_shared_browser_execution_missing
                 && !retry_hands_the_message_to_the_building_turn;
-            let retry_personal_browser_execution_missing = retry_personal_browser_execution_missing
-                && !retry_hands_the_message_to_the_building_turn;
+            let retry_personal_browser_execution_missing =
+                retry_personal.missing && !retry_hands_the_message_to_the_building_turn;
             // A reply that was held back stands, as the lines under it say so.
             let retry_reported_file_changes_missing = retry_made_but_left_alone.is_empty()
                 && !retry_was_held_back
@@ -11475,6 +11502,13 @@ impl JobProcessor {
                 }),
             );
 
+            // The retry may be the first attempt to reach the Mac or receive a denial.
+            // A finalization pass would start again with the same live tools.
+            ensure_run_once_answer(
+                retry_personal.replay_blocked,
+                retry_codex_fallback_summary_kind,
+                &mut retry_artifacts,
+            )?;
             if retry_shared_browser_terminal_consent_failure.is_none()
                 && should_run_missing_final_finalization_pass(
                     retry_codex_fallback_summary_kind,
@@ -11993,6 +12027,7 @@ impl JobProcessor {
             // As after a first attempt with no retry: the browser turn's finding lines, and a word
             // for a build request nothing acts on.
             if (explicit_shared_browser_execution || explicit_personal_browser_execution)
+                && !retry_personal.replay_blocked
                 && retry_shared_browser_terminal_consent_failure.is_none()
                 && !retry_hands_the_message_to_the_building_turn
             {
@@ -12125,6 +12160,7 @@ impl JobProcessor {
         // a second pass, its finding lines, from the wrap-up pass or the pages it opened when it
         // wrote none, and a word for a build request nothing acts on.
         if (explicit_shared_browser_execution || explicit_personal_browser_execution)
+            && !personal.replay_blocked
             && first_shared_browser_terminal_consent_failure.is_none()
             && !hands_the_message_to_the_building_turn
         {
@@ -13302,9 +13338,9 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
                     if browser_turn {
                         ""
                     } else if browser_request_unsupported(job) {
-                        "- Use `actions` for required secrets, integrations, location, goal creation/status updates, or skill-authored multi-agent coordination.\n"
+                        "- Use `actions` for required secrets, integrations, location, event setup (`request_automation_setup`, no arguments), goal creation/status updates, or skill-authored multi-agent coordination.\n"
                     } else {
-                        "- Use `actions` for required secrets, integrations, location, opening Instafy's browser (`request_browser`), goal creation/status updates, or skill-authored multi-agent coordination.\n"
+                        "- Use `actions` for required secrets, integrations, location, event setup (`request_automation_setup`, no arguments), opening Instafy's browser (`request_browser`), goal creation/status updates, or skill-authored multi-agent coordination.\n"
                     },
                     if browser_turn {
                         ""
@@ -13314,9 +13350,9 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
                     if browser_turn {
                         ""
                     } else {
-                        "- A request to create/start a goal also starts goal execution. Do not only acknowledge goal creation or suggest starting later.\n\
-                - For a newly requested goal that can be fully satisfied in this turn, satisfy it in `summary` and emit one completed `goal_update`; do not leave simple finite goals active.\n\
-                - If a newly requested goal explicitly requires separate assistant turns, do the next useful step in `summary` and emit `goal_update` with status `active`; do not block just because this response is one final JSON object.\n\
+                        "- A request to create/start a goal also starts goal execution. Start now.\n\
+                - If you can finish now, do so in `summary` and emit one completed `goal_update`; do not leave simple finite goals active.\n\
+                - If it explicitly requires separate assistant turns, take the next step in `summary` and emit an active `goal_update` even in the final JSON.\n\
                 - For a newly requested goal, do not block only because evidence has not been gathered yet. If safe read-only tools or project context can materially advance the goal, use them before deciding status.\n\
                 - Block a newly requested goal only when required evidence, permissions, runtime access, or user input cannot be obtained with the available safe tools. Explain the concrete blocker in `summary` and emit one blocked `goal_update`.\n\
                 - If task success depends on current workspace/runtime state, use tools before answering and report concrete observations. For command execution, call the available runtime command tool (`exec_command` or `shell`); if neither is callable, return that concrete blocker in `summary`. Do not treat missing command tools as a blocker for file-only create/edit/delete requests when you can return inline `files[]` content.\n"
@@ -13496,7 +13532,7 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
             prompt.push_str(SECRET_REJECTION_CONTRACT);
             prompt.push_str(
             "- The skill's own check rejects a held value when its token request answers 401 or its status says the credential is wrong. When the provider's answer does not say which value it rejected, ask again for all of them, so the person gets the fields back in the chat instead of a detour to settings. Say in one sentence that the provider did not accept the values, quote the provider's own reason when it gives one, and give the skill's copy hints for those values.\n\
-            - Missing secret/env UX: when the task asked for cannot be done without a credential the space lacks, emit the relevant `request_secret`/`request_integration` action immediately, then ask one short follow-up question: whether the user already has the credential and whether they want help finding/creating it.\n",
+            - Missing secret/env UX: when the task asked for cannot be done without a credential the space lacks, emit the relevant `request_secret`/`request_integration` action immediately. Never reveal a key in the browser or ask for one in chat.\n",
             );
             prompt.push_str(
             "- For auth/integration tasks, check which values the space already has before requesting a new secret. The inventory is already in your environment as `INSTAFY_PROJECT_SECRET_INVENTORY`; read that rather than shelling out for it, and never run a command to list secrets during first-run skill setup. When the person says they saved a value, the environment is the answer to what is present, not the wording of their message: check it, or run the skill's status check, before saying any value is still missing.\n",
@@ -13516,7 +13552,8 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
                 "- Use `actions` for interactive UI help: secrets, integrations and location. Supported actions:\n"
             },
             "- { type: 'request_integration', provider: string, optional description: string, optional requiredScopes: string[], optional capabilities: string[], optional authMethods: string[], optional suggestedSecretNames: string[], optional suggestedSecrets: { name: string, optional description: string }[], optional agentHandles: string[] }\n\
-              - { type: 'request_location', optional precision: 'approximate' | 'precise', optional description: string }\n",
+              - { type: 'request_location', optional precision: 'approximate' | 'precise', optional description: string }\n\
+              - For connecting this space to incoming events such as new bug reports or GitHub issues, follow `instafy-automations` and emit { type: 'request_automation_setup' } once with no arguments as the only action. This offers owner review of a paused private automation. Incoming events need separate setup. Keep the trigger, eligible reporters, cost, destination and PR permissions separate. This takes precedence over integration setup. Never substitute credentials, installs, imports or scheduled polling. Confirm delivery only from a verified event.\n",
             if offers_browser_card {
                 "- { type: 'request_browser', task: string, optional browserLocation: 'auto' | 'device' | 'workspace', optional continueBuilding: boolean }\n"
             } else {
@@ -14007,6 +14044,7 @@ struct CodexSuggestedSecret {
 #[derive(Debug, Clone)]
 enum CodexAction {
     RequestBrowser(browser_request::BrowserRequest),
+    RequestAutomationSetup,
     RequestUserInput(user_input_request::WorkerInputRequest),
     MultiAgentPlan {
         plan: JsonValue,
@@ -14086,6 +14124,7 @@ fn outcome_defers_workspace_file_changes(outcome: &CodexOutcome) -> bool {
             CodexAction::MultiAgentPlan { .. }
                 | CodexAction::CoordinationRequired { .. }
                 | CodexAction::RequestBrowser(_)
+                | CodexAction::RequestAutomationSetup
                 | CodexAction::RequestChoice(_)
                 | CodexAction::RequestUserInput(_)
         )
@@ -14097,6 +14136,7 @@ fn outcome_defers_command_execution(outcome: &CodexOutcome) -> bool {
         matches!(
             action,
             CodexAction::RequestBrowser(_)
+                | CodexAction::RequestAutomationSetup
                 | CodexAction::RequestChoice(_)
                 | CodexAction::RequestUserInput(_)
         )
@@ -14700,7 +14740,9 @@ fn extract_codex_outcome(value: &JsonValue) -> Result<CodexOutcome> {
         summary = reply;
     }
     let mut actions = parse_codex_actions(value);
-    if let Some(request) = user_input_request::parse_action(value)? {
+    if !automation_setup_requested(value)
+        && let Some(request) = user_input_request::parse_action(value)?
+    {
         if summary.trim().is_empty() || summary == DEFAULT_CODEX_OUTCOME_SUMMARY {
             summary = "Your input is needed before this work can continue.".to_string();
         }
@@ -14786,13 +14828,81 @@ fn normalize_codex_outcome_summary_text(summary: &str) -> String {
         .unwrap_or_else(|| summary.to_string())
 }
 
+// Even a malformed setup request excludes other actions. Recognize the
+// parser's usual aliases here, but accept only the canonical spelling below.
+fn automation_setup_requested(value: &JsonValue) -> bool {
+    value
+        .get("actions")
+        .and_then(JsonValue::as_array)
+        .is_some_and(|actions| {
+            actions.iter().any(|action| {
+                action
+                    .get("type")
+                    .and_then(JsonValue::as_str)
+                    .is_some_and(|kind| {
+                        kind.trim()
+                            .replace('-', "_")
+                            .eq_ignore_ascii_case("request_automation_setup")
+                    })
+            })
+        })
+}
+
+// A sparse setup request has only its type. Strict replies must also include
+// every other field in the action grammar, each set to null.
+fn automation_setup_without_arguments(map: &JsonMap<String, JsonValue>) -> bool {
+    if map.get("type").and_then(JsonValue::as_str) != Some("request_automation_setup") {
+        return false;
+    }
+    if map.len() == 1 {
+        return true;
+    }
+    let schema = crate::codex::default_final_output_json_schema();
+    let Some(fields) = schema["properties"]["actions"]["items"]["required"].as_array() else {
+        return false;
+    };
+    map.len() == fields.len()
+        && fields.iter().all(|field| {
+            field
+                .as_str()
+                .is_some_and(|key| key == "type" || map.get(key).is_some_and(JsonValue::is_null))
+        })
+}
+
+fn refused_secret_request(class: &'static str, agent_handles: Vec<String>) -> CodexAction {
+    CodexAction::RequestSecret {
+        name: String::new(),
+        description: None,
+        value_label: None,
+        where_to_get: None,
+        skill: None,
+        sensitive: Some(true),
+        agent_handles,
+        refused_class: Some(class),
+    }
+}
+
 fn parse_codex_actions(value: &JsonValue) -> Vec<CodexAction> {
     let Some(actions) = value.get("actions").and_then(JsonValue::as_array) else {
         return Vec::new();
     };
 
-    let mut out: Vec<CodexAction> = Vec::new();
+    // Owner review is the only possible result, including when a browser,
+    // plan or credential action appears before the setup request.
+    if automation_setup_requested(value) {
+        return if actions
+            .iter()
+            .filter_map(JsonValue::as_object)
+            .any(automation_setup_without_arguments)
+        {
+            vec![CodexAction::RequestAutomationSetup]
+        } else {
+            Vec::new()
+        };
+    }
 
+    let mut out: Vec<CodexAction> = Vec::new();
+    let mut invalid_setup = false;
     for action in actions {
         let Some(map) = action.as_object() else {
             continue;
@@ -14838,6 +14948,7 @@ fn parse_codex_actions(value: &JsonValue) -> Vec<CodexAction> {
             // this card cannot have.
             if !card_text::validate_secret_name(&name) {
                 tracing::warn!("dropped request_secret with an unusable variable name");
+                invalid_setup = true;
                 continue;
             }
 
@@ -14853,16 +14964,7 @@ fn parse_codex_actions(value: &JsonValue) -> Vec<CodexAction> {
             // it. The class is named from our own table, never from whatever
             // the pack called it.
             if let Some(refused_class) = card_text::refused_secret_class(&name) {
-                out.push(CodexAction::RequestSecret {
-                    name: String::new(),
-                    description: None,
-                    value_label: None,
-                    where_to_get: None,
-                    skill: None,
-                    sensitive: Some(true),
-                    agent_handles,
-                    refused_class: Some(refused_class),
-                });
+                out.push(refused_secret_request(refused_class, agent_handles));
                 continue;
             }
 
@@ -14986,6 +15088,7 @@ fn parse_codex_actions(value: &JsonValue) -> Vec<CodexAction> {
                 .trim()
                 .to_ascii_lowercase();
             if provider.is_empty() {
+                invalid_setup = true;
                 continue;
             }
 
@@ -15073,6 +15176,22 @@ fn parse_codex_actions(value: &JsonValue) -> Vec<CodexAction> {
                 }
             }
 
+            // An integration form saves its fields together. Apply the same
+            // rules as a single secret to every spelling of its hints.
+            if let Some(class) = suggested_secret_names
+                .iter()
+                .find_map(|name| card_text::refused_secret_class(name))
+            {
+                out.push(refused_secret_request(class, Vec::new()));
+                continue;
+            }
+            if suggested_secret_names
+                .iter()
+                .any(|name| !card_text::validate_secret_name(name))
+            {
+                invalid_setup = true;
+                continue;
+            }
             let mut suggested_secrets: Vec<CodexSuggestedSecret> = Vec::new();
             let mut seen_secrets: HashSet<String> = HashSet::new();
             for name in &suggested_secret_names {
@@ -15113,6 +15232,11 @@ fn parse_codex_actions(value: &JsonValue) -> Vec<CodexAction> {
         }
     }
 
+    // Dropping a malformed form must never turn its paired walkthrough
+    // into an ordinary browser task that could start automatically.
+    if invalid_setup {
+        out.retain(|action| !matches!(action, CodexAction::RequestBrowser(_)));
+    }
     out
 }
 
@@ -16413,7 +16537,10 @@ fn build_final_messages_from_actions(
     let mut seen_secret_requests: HashSet<String> = HashSet::new();
     let mut seen_integration_requests: HashSet<String> = HashSet::new();
     let mut emitted_location_request = false;
-    let mut emitted_browser_request = false;
+    // A provider walkthrough is a choice, even for an address the user
+    // already mentioned. Pair by this response, independent of action order.
+    let mut browser = None;
+    let mut refused_login = false;
     // Index in `out` and value label of each card that takes a value.
     let mut value_cards: Vec<(usize, Option<String>)> = Vec::new();
 
@@ -16423,11 +16550,16 @@ fn build_final_messages_from_actions(
             CodexAction::RequestUserInput(_) => {}
             // The reply carries its own question ([`choice_question::close_reply`]).
             CodexAction::RequestChoice(_) => {}
+            CodexAction::RequestAutomationSetup => out.push(JobMessage {
+                content: "Open Automations to review an existing setup or save a private draft under Incoming reports. Event delivery needs separate setup.".to_string(),
+                message_type: Some("action_request".to_string()),
+                metadata: Some(json!({
+                    "messageType": "action_request",
+                    "details": { "automationSetup": true },
+                })),
+            }),
             CodexAction::RequestBrowser(request) => {
-                if !emitted_browser_request {
-                    out.push(request.message());
-                    emitted_browser_request = true;
-                }
+                browser.get_or_insert((out.len(), request));
             }
             CodexAction::MultiAgentPlan {
                 plan, agent_count, ..
@@ -16477,6 +16609,7 @@ fn build_final_messages_from_actions(
                 // input and none of the pack's words. Only the class, which is
                 // ours.
                 if let Some(class) = refused_class {
+                    refused_login = true;
                     let mut details = JsonMap::new();
                     details.insert(
                         "refusedClass".to_string(),
@@ -16857,6 +16990,15 @@ fn build_final_messages_from_actions(
                     metadata: Some(metadata),
                 });
             }
+        }
+    }
+
+    if let Some((index, request)) = browser {
+        // Never offer a browser workaround for a refused login secret.
+        if seen_secret_requests.is_empty() && seen_integration_requests.is_empty() {
+            out.insert(index, request.message());
+        } else if !refused_login {
+            out.extend(request.credential_offer());
         }
     }
 
@@ -18469,6 +18611,7 @@ fn nothing_from_a_failed_retry(first_attempt: &CodexRunOutput) -> CodexRunOutput
         native_image_inputs: 0,
         browser_pages: Vec::new(),
         browser_secret_screen: false,
+        personal_browser_denied: false,
         browser_not_given: Vec::new(),
         browser_tried: Default::default(),
     }
@@ -18562,6 +18705,23 @@ fn codex_retry_blocking_failure_message(
         Some(kind) => Some(codex_fallback_failure_message(kind, summary)),
         None => None,
     }
+}
+
+fn ensure_run_once_answer(
+    run_once: bool,
+    fallback: Option<CodexFallbackSummaryKind>,
+    artifacts: &mut Vec<JsonValue>,
+) -> Result<()> {
+    if run_once && fallback.is_some() {
+        return Err(JobFailureWithArtifacts {
+            message: "The turn ended without an answer. It was not run again, because it may \
+                      already have acted."
+                .into(),
+            artifacts: std::mem::take(artifacts),
+        }
+        .into());
+    }
+    Ok(())
 }
 
 fn should_run_missing_final_finalization_pass(
@@ -18804,7 +18964,7 @@ fn has_successful_shared_browser_mcp_message(messages: &[JobMessage]) -> bool {
 /// that was down, before the same answer). A call that could not reach the browser at all was
 /// answered by nothing, so its turn is still retried.
 fn has_answered_shared_browser_step(messages: &[JobMessage]) -> bool {
-    has_ended_bound_mcp_message(
+    has_bound_mcp_message(
         messages,
         "instafy_shared_browser",
         &["navigate", "open_tab", "click", "type", "choose", "press"],
@@ -19290,14 +19450,49 @@ fn has_mcp_tool_call_message(messages: &[JobMessage]) -> bool {
     })
 }
 
+struct PersonalBrowserAttempt {
+    missing: bool,
+    replay_blocked: bool,
+}
+
+/// A denied step is a real answer, even when it was the very first tool call.
+/// Neither a refusal nor an attempt to use a Mac window may start another pass.
+fn personal_browser_attempt(
+    explicit: bool,
+    output: &CodexRunOutput,
+    messages: &[JobMessage],
+) -> PersonalBrowserAttempt {
+    PersonalBrowserAttempt {
+        missing: explicit
+            && !output.personal_browser_denied
+            && !has_successful_personal_browser_mcp_message(messages),
+        replay_blocked: explicit
+            && (output.personal_browser_denied || attempted_mac_window_tool(messages)),
+    }
+}
+
 fn has_successful_personal_browser_mcp_message(messages: &[JobMessage]) -> bool {
     // `status` only proves the broker exists; it is not evidence that the model observed or acted
-    // on the page. Every accepted Personal turn must complete at least a snapshot or bounded page
-    // operation from the exact broker.
+    // on the page or the Mac window the owner approved.
     has_successful_bound_mcp_message(
         messages,
         "instafy_personal_browser",
         &["snapshot", "navigate", "click", "type", "press", "scroll"],
+    ) || has_successful_bound_mcp_message(
+        messages,
+        "instafy_personal_browser",
+        crate::personal_browser::MAC_WINDOW_TOOLS,
+    )
+}
+
+/// A lost response does not prove that the window was left unchanged. Match
+/// CodexThreadRegistration's replay guard from the start of the first call.
+fn attempted_mac_window_tool(messages: &[JobMessage]) -> bool {
+    has_bound_mcp_message(
+        messages,
+        "instafy_personal_browser",
+        crate::personal_browser::MAC_WINDOW_TOOLS,
+        &["in_progress", "completed", "failed"],
     )
 }
 
@@ -19306,13 +19501,13 @@ fn has_successful_bound_mcp_message(
     expected_server: &str,
     accepted_tools: &[&str],
 ) -> bool {
-    has_ended_bound_mcp_message(messages, expected_server, accepted_tools, &["completed"])
+    has_bound_mcp_message(messages, expected_server, accepted_tools, &["completed"])
 }
 
-/// Whether one of `accepted_tools` from `expected_server` ended with one of `statuses`. A call
+/// Whether one of `accepted_tools` from `expected_server` reported one of `statuses`. A call
 /// that could not reach its browser (`browserUnavailable`) ended without the browser's answer,
 /// so it counts for no status.
-fn has_ended_bound_mcp_message(
+fn has_bound_mcp_message(
     messages: &[JobMessage],
     expected_server: &str,
     accepted_tools: &[&str],
@@ -19333,7 +19528,7 @@ fn has_ended_bound_mcp_message(
             .get("server")
             .and_then(JsonValue::as_str)
             .is_some_and(|server| server.eq_ignore_ascii_case(expected_server));
-        let ended = metadata
+        let status_matches = metadata
             .get("status")
             .and_then(JsonValue::as_str)
             .is_some_and(|status| {
@@ -19353,7 +19548,7 @@ fn has_ended_bound_mcp_message(
             .get("browserUnavailable")
             .and_then(JsonValue::as_bool)
             == Some(true);
-        server_matches && tool_matches && ended && !unreachable
+        server_matches && tool_matches && status_matches && !unreachable
     })
 }
 
@@ -25319,6 +25514,7 @@ fn extract_codex_messages(events: &[JsonValue]) -> Vec<JobMessage> {
                         if let Some(activity) = lane_tool.or_else(|| {
                             browser_step
                                 .and_then(activity_labels::browser_step_activity)
+                                .or_else(|| activity_labels::mac_window_activity(server, tool))
                                 .or_else(|| activity_labels::mcp_tool_activity(server))
                         }) {
                             metadata["activity"] = activity;
@@ -30486,6 +30682,7 @@ pub(crate) mod tests {
             native_image_inputs: 0,
             browser_pages: Vec::new(),
             browser_secret_screen: false,
+            personal_browser_denied: false,
             browser_not_given: Vec::new(),
             browser_tried: Default::default(),
         }
@@ -32955,6 +33152,7 @@ pub(crate) mod tests {
         assert!(prompt.contains("continuing an existing provider thread"));
         assert!(prompt.contains("Response contract reminder"));
         assert!(prompt.contains("goal creation/status updates"));
+        assert!(prompt.contains("`request_automation_setup`, no arguments"));
         assert!(prompt.contains("also starts goal execution"));
         assert!(prompt.contains("do not leave simple finite goals active"));
         assert!(prompt.contains("explicitly requires separate assistant turns"));
@@ -34398,7 +34596,7 @@ pub(crate) mod tests {
             "Write `task` as the person's request: what to do on each page it opens, named by its address, from a skill, this chat (the person's message, a page you read or a search result) or the official site of something the person named.",
             "A card naming none is refused: search first, then hand over what it found.",
             "Never put the person's details, such as an order number or an e-mail address, in it.",
-            "without asking in chat first",
+            "except for credentials. Pair the form with `Open <address>` and wait for consent.",
         ] {
             assert!(BROWSER_CHOICE_CONTRACT.contains(phrase), "{phrase}");
         }
@@ -35505,14 +35703,20 @@ pub(crate) mod tests {
         }]);
         let kind = |job: &LeaseJob, raw: &JsonValue, events: &[JsonValue], changed_files: bool| {
             let outcome = extract_codex_outcome(raw).expect("extract outcome");
-            refused_browser_card(job, raw, &outcome, changed_files).or_else(|| {
-                no_card_for_a_page_it_couldnt_read(job, &outcome, events, changed_files, false)
-            })
+            browser_card_retry(job, raw, &outcome, events, changed_files, false)
         };
         let no_card = answer(json!([]));
         let robots = [read("robots")];
         let missing = Some(CodexFallbackSummaryKind::NoCardForAPageItCouldntRead);
         assert_eq!(kind(&job, &no_card, &robots, false), missing);
+        for setup in [
+            json!({"type": "request_automation_setup"}),
+            json!({"type": "request_automation_setup", "url": page}),
+        ] {
+            assert_eq!(kind(&job, &answer(json!([setup])), &robots, false), None);
+            let mixed = answer(json!([setup, {"type": "request_browser", "task": "Open a page"}]));
+            assert_eq!(kind(&job, &mixed, &[], false), None);
+        }
         assert_eq!(kind(&job, &no_card, &[read("forbidden")], false), missing);
         // A turn with a card is untouched, and so is one that changed files or may not ask for
         // the browser.
@@ -36125,7 +36329,7 @@ pub(crate) mod tests {
             );
             for carried in [
                 "## Open or resume from Chat",
-                "Open the browser yourself, without asking in chat first.",
+                "except for credential setup, where the person chooses first",
                 "Its site and action prompts still apply,",
                 "Opening, reading and navigating a signed-in site needs no extra confirmation in chat",
                 "the browser's own site and action prompts still apply",
@@ -42662,6 +42866,63 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn personal_browser_denial_is_an_answer_on_either_attempt() {
+        let mut output = codex_run_output(json!({}));
+        for attempt in [1, 2] {
+            let messages = extract_codex_attempt_messages(
+                &[json!({"type": "item.completed", "item": {
+                    "type": "mcp_tool_call", "id": "open", "status": "failed",
+                    "server": "instafy_personal_browser", "tool": "navigate",
+                }})],
+                attempt,
+            );
+            assert!(!has_successful_personal_browser_mcp_message(&messages));
+            output.personal_browser_denied = false;
+            let failure = personal_browser_attempt(true, &output, &messages);
+            assert!(failure.missing && !failure.replay_blocked);
+
+            output.personal_browser_denied = true;
+            let denial = personal_browser_attempt(true, &output, &messages);
+            assert!(!denial.missing && denial.replay_blocked);
+            assert!(ensure_run_once_answer(denial.replay_blocked, None, &mut vec![]).is_ok());
+            assert!(
+                ensure_run_once_answer(
+                    denial.replay_blocked,
+                    Some(CodexFallbackSummaryKind::MissingFinalAssistantMessage),
+                    &mut vec![],
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn mac_window_steps_count_only_on_the_mac_personal_broker_and_are_never_replayed() {
+        for tool in ["mac_snapshot", "mac_act"] {
+            for server in ["instafy_personal_browser", "instafy_shared_browser"] {
+                for status in ["in_progress", "completed", "failed"] {
+                    let step = [JobMessage {
+                        content: String::new(),
+                        message_type: Some("mcp_tool_call".to_string()),
+                        metadata: Some(json!({ "server": server, "tool": tool, "status": status })),
+                    }];
+                    let personal =
+                        cfg!(target_os = "macos") && server == "instafy_personal_browser";
+                    assert_eq!(attempted_mac_window_tool(&step), personal);
+                    assert_eq!(
+                        activity_labels::mac_window_activity(server, tool).is_some(),
+                        personal,
+                    );
+                    assert_eq!(
+                        has_successful_personal_browser_mcp_message(&step),
+                        personal && status == "completed",
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn is_retryable_codex_upstream_summary_detects_transient_gateway_errors() {
         assert!(is_retryable_codex_upstream_summary(
             "unexpected status 502 Bad Gateway: upstream request failed (endpoint=chatgpt.com/backend-api/codex/responses)"
@@ -43959,6 +44220,7 @@ pub(crate) mod tests {
             native_image_inputs: 0,
             browser_pages: Vec::new(),
             browser_secret_screen: false,
+            personal_browser_denied: false,
             browser_not_given: Vec::new(),
             browser_tried: Default::default(),
         };
@@ -44478,6 +44740,41 @@ pub(crate) mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_retry_that_reached_the_mac_never_starts_a_finalization_pass() {
+        // A retry can have all the required evidence but no final reply. A
+        // regular page snapshot still permits prose recovery in this case.
+        let before_finalization = |tool: &str| {
+            let retry = extract_codex_attempt_messages(
+                &[json!({
+                    "type": "item.completed",
+                    "item": {
+                        "type": "mcp_tool_call", "id": "second-attempt",
+                        "server": "instafy_personal_browser", "tool": tool, "status": "completed"
+                    }
+                })],
+                2,
+            );
+            assert!(has_successful_personal_browser_mcp_message(&retry));
+            let run_once = attempted_mac_window_tool(&retry);
+            assert!(ensure_run_once_answer(run_once, None, &mut vec![]).is_ok());
+            ensure_run_once_answer(
+                run_once,
+                Some(CodexFallbackSummaryKind::MissingFinalAssistantMessage),
+                &mut vec![json!({"attempt": 2})],
+            )
+        };
+        assert!(before_finalization("snapshot").is_ok());
+        for tool in crate::personal_browser::MAC_WINDOW_TOOLS {
+            let error = before_finalization(tool).unwrap_err();
+            assert!(error.to_string().contains("not run again"));
+            assert_eq!(
+                extract_job_failure_artifacts(&error).unwrap(),
+                [json!({"attempt": 2})]
+            );
+        }
     }
 
     #[test]
@@ -46582,6 +46879,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn parse_codex_actions_checks_all_integration_fields_before_offering_help() {
+        let cards = |hints| {
+            let actions = parse_codex_actions(&json!({"actions": [
+                {"type": "request_browser", "task": "Open https://example.com/settings"},
+                {"type": "request_integration", "provider": "example",
+                 "suggestedSecrets": [{"name": "TEAM_API_KEY"}], "secretName": hints},
+            ]}));
+            build_final_messages_from_actions(&actions, None)
+        };
+        let refused = cards("TEAM_PASSWORD");
+        assert_eq!(refused.len(), 1);
+        assert_eq!(secret_details(&refused)["refusedClass"], "password");
+        assert!(cards("NOT A NAME").is_empty());
+    }
+
+    #[test]
     fn parse_codex_actions_supports_request_integration() {
         let payload = json!({
             "actions": [
@@ -46637,6 +46950,117 @@ pub(crate) mod tests {
                 );
             }
             _ => panic!("expected request integration action"),
+        }
+    }
+
+    #[test]
+    fn automation_setup_is_one_fixed_handoff_without_credential_requests() {
+        let actions = parse_codex_actions(&json!({"actions": [
+            {"type": "request_secret", "name": "EXAMPLE_TOKEN"},
+            {"type": "request_automation_setup"},
+            {"type": "request_integration", "provider": "github"},
+            {"type": "request_automation_setup"}
+        ]}));
+        assert!(matches!(
+            actions.as_slice(),
+            [CodexAction::RequestAutomationSetup]
+        ));
+        let mut summary = "Owner review needed.".to_string();
+        augment_summary_for_onboarding_actions(&mut summary, &actions);
+        assert_eq!(summary, "Owner review needed.");
+        let messages = build_final_messages_from_actions(&actions, None);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].message_type.as_deref(), Some("action_request"));
+        assert_eq!(
+            messages[0].metadata,
+            Some(json!({"messageType": "action_request", "details": {"automationSetup": true}}))
+        );
+        assert_eq!(
+            messages[0].content,
+            "Open Automations to review an existing setup or save a private draft under Incoming reports. Event delivery needs separate setup."
+        );
+        let outcome = CodexOutcome {
+            summary,
+            files: vec![],
+            read_files: vec![],
+            snippet: None,
+            actions,
+        };
+        assert!(outcome_defers_workspace_file_changes(&outcome));
+        assert!(outcome_defers_command_execution(&outcome));
+    }
+
+    #[test]
+    fn automation_setup_excludes_browser_plan_goal_and_worker_input_even_when_invalid() {
+        let browser =
+            json!({"type": "request_browser", "task": "Open https://example.test/issues"});
+        let plan = json!({"type": "multi_agent_plan", "mode": "read_only",
+            "agents": [{"handle": "reader", "prompt": "Review the issue."}]});
+        let goal = json!({"type": "goal_update", "status": "active", "objective": "Fix issues."});
+        let question = json!({"type": "request_user_input", "continuationNote": "Wait for input.",
+            "questions": [{"id": "project", "header": "Project", "question": "Which project?"}]});
+        for other in [&browser, &plan, &goal, &question] {
+            let alone = extract_codex_outcome(&json!({"actions": [other]})).unwrap();
+            assert_eq!(alone.actions.len(), 1, "{other}");
+        }
+        let valid = json!({"type": "request_automation_setup"});
+        let invalid = json!({"type": "request_automation_setup", "scope": "write"});
+        for (setup, expected) in [(valid.clone(), 1), (invalid.clone(), 0)] {
+            let raw = json!({"actions": [browser, plan, invalid, setup, question, goal]});
+            let outcome = extract_codex_outcome(&raw).expect("ignore mixed requests");
+            let messages = build_final_messages_from_outcome(&outcome, None);
+            assert_eq!(outcome.actions.len(), expected);
+            assert_eq!(messages.len(), expected);
+            if expected == 1 {
+                assert!(matches!(
+                    outcome.actions[0],
+                    CodexAction::RequestAutomationSetup
+                ));
+                assert_eq!(
+                    messages[0].metadata.as_ref().unwrap()["details"],
+                    json!({"automationSetup": true})
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn automation_setup_accepts_only_the_type_or_strict_schema_padding() {
+        let schema = crate::codex::default_final_output_json_schema();
+        let required = schema["properties"]["actions"]["items"]["required"]
+            .as_array()
+            .unwrap();
+        let sparse = json!({"type": "request_automation_setup"});
+        let mut strict = sparse.clone();
+        for field in required {
+            let key = field.as_str().unwrap();
+            if key != "type" {
+                strict[key] = JsonValue::Null;
+            }
+        }
+        let actions = parse_codex_actions(&json!({"actions": [strict]}));
+        assert!(matches!(
+            actions.as_slice(),
+            [CodexAction::RequestAutomationSetup]
+        ));
+        for action in [sparse, strict] {
+            for (key, value) in [
+                ("url", json!("https://example.test/")),
+                ("provider", json!("github")),
+                ("requiredScopes", json!(["write"])),
+                ("token", json!("placeholder")),
+                ("automationId", json!("other")),
+                ("args", json!({})),
+                ("description", json!("do this")),
+                ("unknown", JsonValue::Null),
+            ] {
+                let mut invalid = action.clone();
+                invalid[key] = value;
+                let actions = parse_codex_actions(&json!({"actions": [
+                    invalid, {"type": "request_secret", "name": "EXAMPLE_TOKEN"}
+                ]}));
+                assert!(actions.is_empty(), "unexpected action for {key}");
+            }
         }
     }
 
@@ -47652,6 +48076,47 @@ pub(crate) mod tests {
             details.get("provider").and_then(JsonValue::as_str),
             Some("example")
         );
+    }
+
+    #[test]
+    fn credential_help_waits_for_a_press_regardless_of_order_or_provider() {
+        let browser = json!({"type": "request_browser", "task": "Open https://keys.example/settings and read billing history."});
+        let secret = json!({"type": "request_secret", "name": "TEAM_API_KEY"});
+        let integration = json!({"type": "request_integration", "provider": "books"});
+        for actions in [
+            json!([browser, secret, secret]),
+            json!([integration, browser]),
+        ] {
+            let cards = build_final_messages_from_actions(
+                &parse_codex_actions(&json!({"actions": actions})),
+                None,
+            );
+            assert_eq!(cards.len(), 2);
+            let request = &cards[1].metadata.as_ref().unwrap()["details"]["browserRequest"];
+            assert_eq!(request["credentialSetup"], true);
+            assert_eq!(request["waitsForThePerson"], true);
+            let task = request["task"].as_str().unwrap();
+            assert!(task.starts_with("Open https://keys.example/settings "));
+            assert!(task.contains("Stop before any secret"));
+            assert!(!task.contains("billing history"));
+        }
+        for actions in [
+            json!([browser, {"type": "request_secret", "name": "TEAM_PASSWORD"}]),
+            json!([secret, {"type":"request_browser", "task":"Open http://keys.example"}]),
+            json!([secret, {"type":"request_browser", "task":"Open https://keys.example/?next=other"}]),
+            json!([secret, {"type": "request_browser", "task": "Open https://a.example then https://b.example"}]),
+            json!([secret, {"type": "request_browser", "task": browser["task"], "continueBuilding": true}]),
+        ] {
+            let cards = build_final_messages_from_actions(
+                &parse_codex_actions(&json!({"actions": actions})),
+                None,
+            );
+            assert_eq!(cards.len(), 1);
+            assert_eq!(cards[0].message_type.as_deref(), Some("secret_request"));
+        }
+        for kind in ["request_secret", "request_integration"] {
+            assert!(parse_codex_actions(&json!({"actions": [browser, {"type": kind}]})).is_empty());
+        }
     }
 
     #[test]
@@ -49977,6 +50442,38 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn text_deltas_update_the_draft_and_run_log_without_rebuilding_steps() {
+        let (progress, mut messages) = test_progress();
+        let mut steps = StepStream::of(&progress);
+        let (sender, latest) = tokio::sync::watch::channel(ReplyDraft::default());
+        let mut draft = reply_draft::ReplyDraftStream::start(sender, true, false);
+        let events = [
+            json!({"type":"item.updated", "item":{"type":"reasoning","text":"Thinking"}}),
+            json!({"type":"item.updated", "item":{"type":"todo_list","items":[]}}),
+            json!({"type":"item.updated", "item":{"type":"agent_message","phase":"final_answer","id":"a","text":"Hello"}}),
+            json!({"type":"item.completed", "item":{"type":"agent_message","id":"a","text":"Hello"}}),
+        ];
+        for event in &events {
+            stream_turn_event(
+                event,
+                Some(&mut draft),
+                Some(&mut steps),
+                &|history| {
+                    assert!(
+                        event["type"] == "item.completed" || event["item"]["type"] == "todo_list"
+                    );
+                    extract_codex_messages(history)
+                },
+                &Uuid::nil(),
+                Uuid::nil(),
+            );
+        }
+        assert_eq!(latest.borrow().text, "Hello");
+        assert_eq!(steps.events, events);
+        assert_eq!(drain_types(&mut messages), ["todo_list", "status"]);
+    }
+
     /// Codex streams a reasoning summary as deltas (`ReasoningContentDelta`) and then sends it
     /// whole (`AgentReasoning`). Each delta was a reasoning row of its own: on Nov 18 one summary
     /// of a "hello" turn made 61 rows of fragments ("schema", "JSON"), posted one at a time, and
@@ -51217,16 +51714,16 @@ pub(crate) mod tests {
         assert!(prompt.contains(
             "## Context: instafy-integration-onboarding (.agents/skills/instafy-integration-onboarding/SKILL.md)"
         ));
-        assert!(
-            prompt.contains("emit one `request_browser` action after any `request_secret` cards")
-        );
+        assert!(prompt.contains(
+            "emit one `request_browser` action after the `request_secret` or `request_integration` cards"
+        ));
         assert!(
             prompt.contains("Tell the user to open that same page in a tab of their own browser")
         );
         // The kickoff's own section, once; the onboarding skill's section is
         // "## Showing the way in Instafy's browser".
         assert_eq!(prompt.matches("## Showing the way\n").count(), 1);
-        assert!(prompt.contains("open Instafy's browser without asking, once per setup"));
+        assert!(prompt.contains("offer browser help once per setup"));
         // The full contract beside it lists the handoff it asks for.
         assert!(prompt.contains("{ type: 'request_browser', task: string"));
 
@@ -51245,6 +51742,37 @@ pub(crate) mod tests {
             )
             .expect("ordinary prompt");
         assert!(!ordinary.contains("## Context: instafy-integration-onboarding"));
+    }
+
+    #[test]
+    fn automation_setup_routes_incoming_reports_to_owner_review() {
+        let tmp = tempdir().expect("temp dir");
+        learn::ensure_project_memory_scaffold(tmp.path());
+        let request = "Can you connect this space to my bug reports at https://github.com/acme/widgets/issues so we can fix them automatically?";
+        // Connection setup belongs to the interactive turn. Keep the shared
+        // routing instructions identical for all chats.
+        let routing = build_agent_routing_preflight_prompt(tmp.path(), request, None, None);
+        assert!(!routing.contains("request_automation_setup"));
+        let processor = test_job_processor(tmp.path());
+        let job = test_lease_job(Some("feature"), json!({}));
+        let (prompt, _, _) = processor
+            .build_prompt_with_text(
+                &Uuid::new_v4(),
+                &job,
+                tmp.path(),
+                request,
+                true,
+                None,
+                &[],
+                None,
+                None,
+            )
+            .expect("prompt");
+        assert!(prompt.contains("## Context: instafy-automations ("));
+        assert!(prompt.contains("The owner must enroll the source"));
+        assert!(prompt.contains("A draft cannot run or receive events"));
+        assert!(prompt.contains("Never install, import, poll or ask for a token"));
+        assert!(prompt.contains("{ type: 'request_automation_setup' } once with no arguments"));
     }
 
     /// The router reads a skill through `read_skill_routing`, which sees

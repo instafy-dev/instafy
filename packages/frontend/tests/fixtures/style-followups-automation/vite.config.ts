@@ -6,10 +6,11 @@ export default createStyleReviewConfig({ name: "automation", port: 5238, optimiz
   "/src/sdk/instafy.ts": exportsFrom("controllerClient"),
   "/src/providers/AuthProvider.tsx": exportsFrom("useAuth"),
   "/src/projects/useProjects.ts": exportsFrom("useProjects"),
+  "/src/conversations/ConversationsProvider.tsx": exportsFrom("useConversations"),
   "/src/runtime/RuntimeStateProvider.tsx": exportsFrom("useOptionalRuntimeState"),
   "/src/services/runtimeController/conversationStop.ts": exportsFrom("stopConversationJobs"),
   "/src/services/runtimeController/credentials.ts": exportsFrom("getCredentialRequirements"),
   "/src/workspace/WorkspaceTabsProvider.tsx": exportsFrom("useWorkspaceTabs"),
   "/src/lib/supabaseClient.ts": RUN_STOP_FIXTURE_STUBS["/src/lib/supabaseClient.ts"],
-  "virtual:instafy/frontend-feature-manifest": "export const APPLICATION_FRONTEND_FEATURE_MODULES = [];",
+  "/src/assistants/localBuiltInAssistantCatalog.ts": RUN_STOP_FIXTURE_STUBS["/src/assistants/localBuiltInAssistantCatalog.ts"],
 } });

@@ -23,7 +23,7 @@ let overlayTop = 1074;
 let translateY = 0;
 let inputFocused = false;
 
-function Harness({ mountScroller, stacked = false }: { mountScroller: boolean; stacked?: boolean }) {
+function Harness({ mountScroller, stacked = false, draft = "" }: { mountScroller: boolean; stacked?: boolean; draft?: string }) {
   const composerOverlayRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -42,7 +42,7 @@ function Harness({ mountScroller, stacked = false }: { mountScroller: boolean; s
     editingQueuedItemActive: false,
     hasMoreHistory: false,
     imageAttachmentCount: 0,
-    inputValue: "",
+    inputValue: draft,
     isChatInputFocused: () => inputFocused,
     isHistoryLoading: false,
     olderHistoryFailed: false,
@@ -160,6 +160,18 @@ describe("transcript padding under the composer", () => {
     expect(reported).toBe("70px");
   });
 
+  it("reserves a focused desktop draft before the first frame after a paste or wrap", async () => {
+    inputFocused = true;
+    await act(async () => root.render(<Harness mountScroller />));
+    expect(reported).toBe("70px");
+    overlayTop -= 40;
+    await act(async () => root.render(<Harness mountScroller draft={"One\nTwo\nThree"} />));
+    expect(reported).toBe("110px");
+    overlayTop -= 20;
+    await act(async () => root.render(<Harness mountScroller draft={"One\nTwo\nThree more words"} />));
+    expect(reported).toBe("130px");
+  });
+
   it.each([false, true])("applies a late inset before paint unless editing (focused=%s)", async focused => {
     inputFocused = focused;
     const resizeOverlay: Array<() => void> = [];
@@ -196,6 +208,28 @@ describe("transcript padding under the composer", () => {
     });
     await flushFrames();
     expect(scroller.style.paddingBottom).toBe("78px");
+  });
+
+  it("ignores the old portrait frame during rotation but still clears a visual-only keyboard", async () => {
+    const viewport = Object.assign(new EventTarget(), { height: FRAME_BOTTOM, offsetTop: 0 });
+    vi.stubGlobal("visualViewport", viewport);
+    vi.stubGlobal("innerHeight", FRAME_BOTTOM);
+    overlayTop = FRAME_BOTTOM - 66;
+    await act(async () => root.render(<Harness mountScroller />));
+    expect(reported).toBe("78px");
+
+    // Both viewports shrink one frame before the transcript and its composer.
+    viewport.height -= 460;
+    vi.stubGlobal("innerHeight", viewport.height);
+    viewport.dispatchEvent(new Event("resize"));
+    await flushFrames();
+    expect(reported).toBe("78px");
+
+    // The same visual height with a full-height layout is a real obstruction.
+    vi.stubGlobal("innerHeight", FRAME_BOTTOM);
+    window.dispatchEvent(new Event("resize"));
+    await flushFrames();
+    expect(reported).toBe("472px");
   });
 
   it("keeps keyboard reveals above the latest row without changing the scroll range", async () => {

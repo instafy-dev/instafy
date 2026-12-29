@@ -439,17 +439,36 @@ export function getFallbackConversationTitle(message: string): string | null {
   return null;
 }
 
-/** The first non-empty thing a person wrote, and who wrote it. */
+/**
+ * Whether a message is only a greeting or a single word ("Hello", "Hi there!",
+ * "Hey, can you help?", "Test"), which leaves what the chat is about to the
+ * next one. A command, a link or a secret's name is more than that.
+ */
+function saysTooLittleForTitle(message: string): boolean {
+  if (SENSITIVE_TOPIC_PATTERN.test(message)) {
+    return false;
+  }
+  const words = stripLeadingFiller(message.replace(MENTION_PATTERN, "$1"))
+    .split(/\s+/)
+    .filter((word) => /[\p{L}\p{N}]/u.test(word));
+  return words.length < FALLBACK_TITLE_MIN_WORDS && words.every(isPlainWord);
+}
+
+/** The message a chat is named after, and who wrote it. */
 export interface OpeningUserMessage {
   content: string;
   authorId: string | null;
 }
 
-/** The first non-empty user message in these messages. */
+/**
+ * The first user message in these messages that says what the chat is about,
+ * past an opening "Hello"; the first non-empty one while none does.
+ */
 export function getFirstUserMessage(messages: readonly ChatMessage[]): OpeningUserMessage | null {
-  const first = messages.find(
+  const written = messages.filter(
     (message) => message.role === "user" && message.content.trim().length > 0,
   );
+  const first = written.find((message) => !saysTooLittleForTitle(message.content)) ?? written[0];
   return first ? { content: first.content.trim(), authorId: first.authorId ?? null } : null;
 }
 

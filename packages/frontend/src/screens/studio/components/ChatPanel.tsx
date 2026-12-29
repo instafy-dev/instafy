@@ -52,6 +52,7 @@ import { buildSkillStartMessage } from "../../../conversations/skillCommands";
 import { type ChatInputHandle } from "./chat-input/ChatInput";
 import { formatConversationTranscript, resolveCopyableMessageContent, type ChatCopyReader } from "./chatTranscriptCopy";
 import {
+  firstAgentOffTurnEngines,
   messageRunsOnTurnEngines,
   resolveChatInputCanRunAmbientParticipationPreflight,
   resolveChatInputHasBrowserTask,
@@ -155,6 +156,10 @@ import {
   type LocationSharePrecision,
 } from "../../../location/requestCurrentLocation";
 import { type AgentDefaultAi, agentRunsOnInstafyAi, partnerMachineHint, resolveAgentTurnMachine } from "./agentMachine";
+import {
+  browserEngineNotice, personalBrowserAiConnected, personalBrowserAiTarget, restoredPersonalBrowserHandles,
+} from "./personalBrowserAi";
+import { usePersonalBrowserAiSetup } from "./usePersonalBrowserAiSetup";
 import type { AskableAgents } from "./agentToAsk";
 import { setPendingAgentProfileTarget, setPendingNewAgentProfile } from "./agentProfileDeepLink";
 import { ChatBubbleRow } from "./ChatBubbleRow";
@@ -272,6 +277,8 @@ import { BrowserPauseRow } from "./BrowserPauseRow";
 import { useChatCredentialGate } from "./useChatCredentialGate";
 import { useAmbientCredentialGatePresentation } from "./useAmbientCredentialGatePresentation";
 import { CredentialsConnectModal } from "./CredentialsConnectModal";
+import { useConnectEngineChoices } from "./useConnectEngineChoices";
+import { fileViewFromChat } from "./pagePreview";
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import { AgentProfileCardContent } from "./AssistantAvatarPopover";
 import {
@@ -516,7 +523,7 @@ import {
   writeBrowserTransportPreference,
 } from "./browserTransportPreference";
 import { ChatHistoryPlaceholder, ChatHistorySpacer, ChatTranscriptViewport } from "./ChatTranscriptViewport";
-import { resolveChatTranscriptIdentityLayout, useKeepOpeningSpeakerLabels } from "./chatTranscriptIdentityLayout";
+import { resolveChatTranscriptIdentityLayout, useOpeningSpeakerLayout } from "./chatTranscriptIdentityLayout";
 import { resolveSharedBrowserControlOwner } from "./sharedBrowserControlOwner";
 import { useSharedBrowserApprovalTransport } from "./useSharedBrowserApprovalTransport";
 import { useChatBrowserHandoff } from "./useChatBrowserHandoff";
@@ -896,10 +903,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const browserVisible = hasBrowserView && resourceId === "browser" && (splitSurfaces || activeSurfaceId === "browser");
   const chatVisible = splitSurfaces || activeSurfaceId === "chat" || !hasResources;
   const [fileOpenRequest, setFileOpenRequest] = useState<{ scope: string | null; request: OpenWorkspaceFileEventDetail } | null>(null);
-  const openSurfaceFile = useCallback((detail: OpenWorkspaceFileEventDetail, focus?: "chat") => {
-    if (detail.projectId && detail.projectId !== activeProjectId) return;
-    const path = detail.path.trim();
+  const openSurfaceFile = useCallback((requested: OpenWorkspaceFileEventDetail, focus?: "chat") => {
+    if (requested.projectId && requested.projectId !== activeProjectId) return;
+    const path = requested.path.trim();
     if (!path) return;
+    const detail = { ...requested, markdownView: fileViewFromChat(requested) };
     updateSurfaces(surfaceScope, state => {
       const next = openConversationFile(state, {
         id: `file:${path}`, path,
@@ -1127,9 +1135,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   });
   const [restoredMessageStash, setRestoredMessageStash] =
     useState<ControllerMessageStash | null>(null);
-  const restoredMetadata = useMemo(() => restoredMessageStash
-    ? normalizeChatMessageStashEnvelope(restoredMessageStash.composerEnvelope).metadata
+  const restoredComposerEnvelope = useMemo(() => restoredMessageStash
+    ? normalizeChatMessageStashEnvelope(restoredMessageStash.composerEnvelope)
     : null, [restoredMessageStash]);
+  const restoredMetadata = restoredComposerEnvelope?.metadata ?? null;
   const canPick = !editingQueuedItem && !surfaces.artifactVersion;
   const newChatReady = activeProjectId && conversationsProjectKey === activeProjectId && projectInitialized &&
     projectCapabilitiesResolved && !projectAccessPending && !projectAccessBlocked && !projectAccessUnavailable &&
@@ -2499,15 +2508,29 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     runAgentIdentityByRunId,
     typingRowRuns,
   ]);
-  const speakerLookup = !conversationHumanPeerContext.resolved ? "waiting"
-    : resolvedIdentityLayout === "unresolved" ? rosterLookup : null;
-  const keepSpeakerLabels = useKeepOpeningSpeakerLabels(
+  // A transport gap is not evidence that the controller stopped a healthy turn.
+  const activeReplyRunIds = useMemo(() => new Set(Object.values(runs ?? {})
+    .filter((run) => run.conversationId === activeConversationEntry?.controllerId &&
+      ["queued", "in_progress", "awaiting_approval"].includes(run.status))
+    .map((run) => run.id)), [runs, activeConversationEntry?.controllerId]);
+  // Initial history is pending only while there are no local or saved rows.
+  const waitingForSavedHistory = !messageTargetActive && Boolean(isInitialRecentHistoryLoading || recentHistoryError);
+  const replyDrafts = useReplyDraftMessages(
+    activeConversationEntry?.controllerId ?? null, messages, activeReplyRunIds, waitingForSavedHistory,
+  );
+  const directoryLoading = conversationHumanPeerContext.resolved
+    ? rosterLookup === "waiting"
+    : conversationParticipantsLoading || (activeConversationEntry?.visibility === "public" &&
+      (orgMembersLoading || projectMemberContextLoading));
+  const openingLayout = useOpeningSpeakerLayout(
     !jobThread && !messageTargetActive && hasResolvedRecentHistory && recentMessages.length
       ? activeConversationEntry?.controllerId ?? null : null,
-    activeConversationEntry?.messages.length ? null : speakerLookup,
+    resolvedIdentityLayout,
+    directoryLoading && !activeConversationEntry?.messages.length && !replyDrafts.messages.length &&
+      !isAssistantTyping && !isAssistantDispatching && !activeConversationRuns.length,
   );
-  const chatTranscriptIdentityLayout = keepSpeakerLabels || resolvedIdentityLayout === "unresolved"
-    ? "participants" : resolvedIdentityLayout;
+  const chatTranscriptIdentityLayout = openingLayout ?? "participants";
+  const loadingTranscript = isInitialHistoryLoading || !openingLayout;
   const chatScrollMutationIdentity = JSON.stringify([
     location.key, currentUserId, activeProjectId, conversationsProjectKey,
     activeConversationId, jobThread?.jobId ?? null, browserSubtab, filterId,
@@ -2542,9 +2565,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       conversationsProjectKey === activeProjectId && activeConversationId
       ? { userId: currentUserId, projectId: activeProjectId, conversationId: activeConversationId, artifactId: filterId ?? undefined }
       : undefined,
-    hasMoreHistory,
+    hasMoreHistory: hasMoreHistory && Boolean(openingLayout),
     isHistoryLoading,
-    isInitialHistoryLoading,
+    isInitialHistoryLoading: loadingTranscript,
     loadOlderMessages,
     messages,
   });
@@ -2573,16 +2596,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     });
   }, [scrollContainerRef, selectSurface]);
 
-  // A transport gap is not evidence that the controller stopped a healthy turn.
-  const activeReplyRunIds = useMemo(() => new Set(Object.values(runs ?? {})
-    .filter((run) => run.conversationId === activeConversationEntry?.controllerId &&
-      ["queued", "in_progress", "awaiting_approval"].includes(run.status))
-    .map((run) => run.id)), [runs, activeConversationEntry?.controllerId]);
-  // Initial history is pending only while there are no local or saved rows.
-  const waitingForSavedHistory = !messageTargetActive && Boolean(isInitialRecentHistoryLoading || recentHistoryError);
-  const replyDrafts = useReplyDraftMessages(
-    activeConversationEntry?.controllerId ?? null, messages, activeReplyRunIds, waitingForSavedHistory,
-  );
   useReplyBurst(
     chatVisible && !messageTargetActive && !filterId && !jobThread ? scrollSnapshotKey : null,
     replyDrafts.messages, messages, scrollContainerRef, shouldAutoScrollRef,
@@ -3073,11 +3086,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     runs,
     goal: activeConversationEntry?.activeGoal ?? null,
   });
-  const runFailureRetryContextValue = useMemo(() => ({
-    ...failureRetryActions,
-    loginEditor: { agentsById: availableAgentById, open: openAgentProfileSettings },
-  }), [failureRetryActions, availableAgentById, openAgentProfileSettings]);
-
   const scheduleSubmitMessage = () => {
     if (typeof window !== "undefined" && typeof window.setTimeout === "function") {
       window.setTimeout(() => {
@@ -4062,21 +4070,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const WaitingTurnNote = waitingTurn
     ? registeredTurnEngines().find((engine) => engine.id === waitingTurn.waitingEngine?.engineId)?.WaitingNote ?? null
     : null;
-  const spaceStartOnThisComputer = useStartSpaceOnThisComputer();
-  const startSpaceHere = spaceStartOnThisComputer.start;
-  const startWaitingTurnSpaceHere = useMemo(
-    () =>
-      spaceStartOnThisComputer.available && activeProjectId
-        ? () => void startSpaceHere(activeProjectId)
-        : null,
-    [activeProjectId, spaceStartOnThisComputer.available, startSpaceHere],
-  );
+  const spaceStartOnThisComputer = useStartSpaceOnThisComputer(activeProjectId);
   const typingStatusNote =
     WaitingTurnNote && activeProjectId ? (
       <WaitingTurnNote
         projectId={activeProjectId}
         runtimes={runtimeStatuses}
-        startOnThisComputer={startWaitingTurnSpaceHere}
+        startOnThisComputer={spaceStartOnThisComputer.start}
         starting={spaceStartOnThisComputer.starting}
         resolveControllerUrl={resolveTurnEngineControllerUrl}
         runMetadata={waitingTurn?.run?.metadata ?? null}
@@ -4420,9 +4420,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
   // A copy words a failed turn of someone's own AI as this viewer's row does.
   const copyReader = useMemo<ChatCopyReader>(() => ({
-    turnEngineOwnerOf: runFailureRetryContextValue.turnEngineOwnerOf,
+    turnEngineOwnerOf: failureRetryActions.turnEngineOwnerOf,
     runtimeStatuses,
-  }), [runFailureRetryContextValue.turnEngineOwnerOf, runtimeStatuses]);
+  }), [failureRetryActions.turnEngineOwnerOf, runtimeStatuses]);
 
   const handleCopySelectedMessage = useCallback(async () => {
     if (!selectedMessage) {
@@ -4688,8 +4688,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     closeAiOnboarding,
     credentialGateDetail,
     credentialInventoryStatus,
-    credentialGateState,
-    credentialGateStateForBubble,
+    credentialGateState: accountGate,
+    credentialGateStateForBubble: accountGateForBubble,
     credentialRequirements,
     credentialsBusy,
     credentialsReady,
@@ -4722,6 +4722,29 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     }),
     [credentialRequirements.hasDefaultCredential, credentialRequirements.managedAi, defaultAiCredential],
   );
+  const deviceAiFor = useCallback(
+    (handles: readonly string[]) =>
+      personalBrowserAiTarget(handles, agentByHandle, agentDefaultAi, credentialRequirements.requiresUserCredentials),
+    [agentByHandle, agentDefaultAi, credentialRequirements.requiresUserCredentials],
+  );
+  const deviceHandles = restoredComposerEnvelope
+    ? restoredPersonalBrowserHandles(restoredComposerEnvelope, personalBrowser.runtimeOverride?.runtimeId, composerSelection.explicitMentionedHandles)
+    : composerTargetAgentHandles;
+  const deviceTarget = browserTransport === "personal" && browserSessionOpen && deviceHandles
+    ? deviceAiFor(deviceHandles) : null;
+  // The account can lack a default even when every recipient of this browser
+  // draft has a connection. Other views, answers and button presses keep
+  // their own gates. Submit checks the final recipients independently.
+  const browserDraft = browserComposerActive && !editingQueuedItem && !workerQuestionReply.active ? deviceTarget : null;
+  const connectedBrowserDraft = browserDraft?.kind === "personal" && deviceHandles !== null &&
+    personalBrowserAiConnected(deviceHandles, agentByHandle, activeAiCredentials);
+  const draftCredentialsReady = credentialsReady || connectedBrowserDraft;
+  // Keep the draft editable during device setup so the person can @mention
+  // someone else. The account-wide default picker would lock a new chat.
+  const deviceSetup = browserDraft?.kind === "managed" || browserDraft?.kind === "missing" || browserDraft?.kind === "engine";
+  const hideDraftGate = (connectedBrowserDraft || deviceSetup) && !answerNeedsAi && !pressNeedsAi;
+  const credentialGateState = hideDraftGate ? null : accountGate;
+  const credentialGateStateForBubble = hideDraftGate ? null : accountGateForBubble;
   const composingForAgents = Boolean(inputValue.trim() && (composerSelection.mentionedHandles.length || composerSelection.targetHandles.length > 1));
   const routeSignIns = useViewerSignIns(composingForAgents ? "all" : "off");
   // An image in a message for teammates that names no agent is for them: the
@@ -4808,6 +4831,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const draftShowsAiGate = inputNeedsAiAccess && !deferAiGatesForAmbientParticipation;
   const {
     openConnectModal: openGettingStartedConnectModal,
+    openConnectModalForDevice,
+    openConnectModalToReplace,
     connectModalProps: gettingStartedConnectModalProps,
   } = useCredentialsConnectFlow({
     userPresent: Boolean(user),
@@ -4821,6 +4846,52 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     // Connecting from chat chooses personal AI unless a personal default is already set.
     newConnectionDefault: () => !credentialRequirements.hasDefaultCredential && !defaultAiCredential,
   });
+  const { canManageAiConnections, connectModalOpen } = gettingStartedConnectModalProps;
+  const runFailureRetryContextValue = useMemo(() => ({
+    ...failureRetryActions,
+    loginEditor: { agentsById: availableAgentById, open: openAgentProfileSettings },
+    signInRecovery: surfaceScope && canManageAiConnections && !connectModalOpen
+      ? { scope: surfaceScope, test: controllerClient.credentials.test, replace: openConnectModalToReplace }
+      : undefined,
+  }), [failureRetryActions, availableAgentById, openAgentProfileSettings, surfaceScope,
+    canManageAiConnections, connectModalOpen, openConnectModalToReplace]);
+  const { aiSetup, aiDialog } = usePersonalBrowserAiSetup({
+    target: deviceTarget,
+    credentials: activeAiCredentials,
+    inventory: credentialInventoryStatus,
+    pending: rosterLookup === "waiting" || credentialRequirements.requiresUserCredentials === null,
+    failed: rosterLookup === "failed" || Boolean(credentialRequirements.error),
+    onConnect: openConnectModalForDevice,
+    onRetry: () => {
+      refreshCredentialGate();
+      void refreshAvailableAgents();
+    },
+    onAssign: async (agentId, credentialId) => {
+      const result = await updateMyAgent(agentId, { credentialId });
+      if (!result.success) return false;
+      emitAiConfigChanged("agent_connection_changed");
+      showStatus("AI connected. Your default AI is unchanged.", "success", 3500);
+      return true;
+    },
+  });
+  const personalBrowserAi = useCallback((handles: readonly string[]) => {
+    const target = deviceAiFor(handles);
+    if (!target) return null;
+    if (target.kind === "personal") {
+      return { connected: personalBrowserAiConnected(handles, agentByHandle, activeAiCredentials) };
+    }
+    if (target.kind === "engine") return { block: browserEngineNotice(target.name) };
+    if (deviceTarget?.handle === target.handle && aiSetup) return { block: aiSetup };
+    // A card or restored draft can address someone else. Never let a button
+    // for the current draft change that other agent's settings.
+    if (target.kind === "managed" || target.kind === "missing") {
+      return { block: {
+        message: `Choose a personal AI connection for ${target.name} to use this device.`,
+        action: { actionLabel: "Your AI", onAction: openAiManager },
+      } };
+    }
+    return null;
+  }, [deviceAiFor, agentByHandle, activeAiCredentials, deviceTarget?.handle, aiSetup, openAiManager]);
   const {
     beginGithubDeviceAuth,
     cancelGithubDeviceAuthSession,
@@ -4865,7 +4936,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     conversations,
     conversationsProjectKey,
     credentialGateState: presentedCredentialGateState,
-    credentialsReady,
+    credentialsReady: draftCredentialsReady,
     currentUserId,
     displayedMessageCount: displayedMessages.length,
     githubImportBusy,
@@ -4971,6 +5042,17 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     agentsOnTurnEngine: plainMessageOnTurnEngine,
     agentsUnresolved: rosterLookup === "waiting",
   });
+  const connectEngineChoices = useConnectEngineChoices({
+    asksForAi: gettingStartedAiViewState === "choice" || Boolean(credentialGateState) ||
+      gettingStartedConnectModalProps.connectModalOpen,
+    agent: firstAgentOffTurnEngines({
+      targetAgentHandles: credentialGateState ? composerTargetAgentHandles : plainMessageHandles, agentByHandle,
+    }),
+    projectId: activeProjectId,
+    fetchRuntimeStatus,
+    resolveControllerUrl: resolveTurnEngineControllerUrl,
+    showStatus,
+  });
   const handleStartWithManagedAi = useCallback(() => {
     // Focus moves to the workspace step (the card handles it), not the composer,
     // which would open the mobile keyboard over the next decision.
@@ -4989,8 +5071,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // the user's own press once AI is connected; arming an auto-submit here
   // would fire a stale draft later, since closing the modal without connecting
   // leaves nothing to clear it. The composer is refocused when credentials
-  // become ready, because the gate bubble (the modal's focus-restore target)
-  // unmounts at that moment and focus would otherwise land on <body>.
+  // become ready, or its agents run on a turn engine chosen there, because the
+  // gate bubble (the modal's focus-restore target) unmounts at that moment and
+  // focus would otherwise land on <body>.
   const connectFromGateRef = useRef(false);
   const handleConnectAiFromGate = useCallback(() => {
     connectFromGateRef.current = true;
@@ -4999,13 +5082,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   useEffect(() => {
     connectFromGateRef.current = false;
   }, [activeConversationId]);
+  const gateSettled = credentialsReady || targetsRunOnTurnEngines(composerTargetAgentHandles);
   useEffect(() => {
-    if (!credentialsReady || !connectFromGateRef.current) {
+    if (!gateSettled || !connectFromGateRef.current) {
       return;
     }
     connectFromGateRef.current = false;
     focusInput({ force: true });
-  }, [credentialsReady, focusInput]);
+  }, [gateSettled, focusInput]);
   // "Change AI" on the card: the managed choice resets to the AI step; a saved
   // credential is changed in the AI panel, where the connections live. An
   // agent on a turn engine uses none of those: its own settings choose its AI.
@@ -5450,6 +5534,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     personalBrowserActive:
       browserTransport === "personal" &&
       browserComposerShown,
+    personalBrowserAi,
     personalBrowserAgentControlEnabled: personalBrowser.status?.agentControlEnabled ?? false,
     personalBrowserAgentError: personalBrowser.agentError,
     personalBrowserAgentPhase: personalBrowser.agentPhase,
@@ -5561,7 +5646,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // decision reads, together with sharedBrowserPresence above.
   // Turns in the browser on this device run on this device's runtime, which
   // Instafy AI does not reach.
-  const personalTurnsAllowed = credentialRequirements.hasDefaultCredential || !credentialRequirements.managedAi?.enabled;
+  // A browser card continues with the agent that asked, even if the draft
+  // currently mentions another agent.
+  const cardAi = deviceAiFor([typingAgentHandle]);
+  const personalTurnsAllowed = cardAi?.kind === "personal" ||
+    (cardAi?.kind === "unknown" && (agentDefaultAi.hasDefaultCredential || !agentDefaultAi.managedAi?.enabled));
   const browserRunActive = useMemo(() => {
     const now = Date.now();
     return Object.values(runs ?? {}).some((run) =>
@@ -5594,7 +5683,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     humanInputRequest: Boolean(personalBrowser.status?.humanInputRequest),
     pendingHandoff: personalBrowser.pendingHandoff !== null,
   });
-  const personalOwnAi = credentialRequirements.hasDefaultCredential === true;
+  const personalOwnAi = cardAi?.kind === "personal";
   const runtimeStatusKey = (runtimeStatuses ?? [])
     .map((entry) => `${entry.runtimeId}:${entry.status}:${entry.displayName ?? ""}:${entry.origin?.originId ?? ""}:${entry.sharedBrowserHost?.mode ?? ""}`)
     .join("|");
@@ -5741,6 +5830,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     busy: isAssistantTyping,
     personalAvailable: personalBrowser.available,
     personalTurnsAllowed,
+    macComputerUse: personalBrowser.status?.macComputerUse,
     personalReady: personalBrowser.status?.state === "ready",
     // A card's turn finds a tab: the chat's own, or a blank one it gets as it
     // is sent (resolveForTurn), with the person in Chat too. A chat with no tab
@@ -5889,6 +5979,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     personalAvailable: personalBrowser.available,
     sharedUnavailable: sharedBrowserCapabilitiesUnsupported,
     personalTurnsAllowed,
+    macComputerUse: personalBrowser.status?.macComputerUse,
     cardStates: browserRequestState.cardStates,
     continuedKeys: browserRequestContinued,
     routedWaitingKeys: routedBrowserWaiting,
@@ -5903,6 +5994,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     browserTransport,
     personalBrowser.available,
     personalTurnsAllowed,
+    personalBrowser.status?.macComputerUse,
     sharedBrowserCapabilitiesUnsupported,
   ]);
   // The person closed, paused or stopped the browser here: Octo does not open
@@ -7052,7 +7144,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     showMobileGhostSuggestionAcceptButton,
   } = resolveChatComposerAffordances({
     composerGhostSuggestionRemainder: visibleCompletion,
-    credentialsReady,
+    credentialsReady: draftCredentialsReady,
     activeConversationControllerId: activeConversationEntry?.controllerId ?? null,
     imageAttachmentCount: imageAttachments.length,
     deferAiGatesForAmbientParticipation,
@@ -7165,7 +7257,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     organizationId: activeOrgId,
     conversationId: normalizedJobThread?.conversationId ?? activeConversationId,
   };
-  const openingChat = isInitialHistoryLoading || showPositionRecovery;
+  const openingChat = loadingTranscript || showPositionRecovery;
   const openingStatus = useStudioOpeningStatus(performanceDestination, conversationsProjectKey === activeProjectId && openingChat);
   const beginHistoryRetry = useStudioChatPerformance({
     ...performanceDestination,
@@ -7606,6 +7698,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                   desktopCodexLoginFound={
                     gettingStartedConnectModalProps.desktopCodexAuthJsonStatus?.exists === true
                   }
+                  offeredEngines={connectEngineChoices?.engines}
                   onStartWithManagedAi={handleStartWithManagedAi}
                   onConnectOwnAi={handleConnectOwnAi}
                   onChangeAiChoice={handleChangeAiChoice}
@@ -7624,7 +7717,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                 />
               </ChatBubbleRow>
             ) : null}
-            {(messageTargetActive || !shouldShowGettingStarted) && !sendingFirstMessage && isInitialHistoryLoading && !initialHistoryError && !remoteConversationHistoryError ? (
+            {(messageTargetActive || !shouldShowGettingStarted) && !sendingFirstMessage && loadingTranscript && !initialHistoryError && !remoteConversationHistoryError ? (
               <ChatHistoryPlaceholder targeted={messageTargetActive} />
             ) : null}
             {displayedHistoryError || remoteConversationHistoryError ? (
@@ -7647,7 +7740,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                 </div>
               </div>
             ) : null}
-            {messageFilter.active && !visibleTranscriptMessages.length && !isInitialHistoryLoading &&
+            {messageFilter.active && !visibleTranscriptMessages.length && !loadingTranscript &&
               !displayedHistoryError && !remoteConversationHistoryError && (
               <p role="status" className="px-3 py-4 text-center text-sm text-slate-500 [overflow-wrap:anywhere] dark:text-slate-400">
                 {isHistoryLoading ? "Looking for related messages…" :
@@ -7656,6 +7749,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               </p>
             )}
             {(() => {
+              if (!openingLayout) return null;
               const rows: JSX.Element[] = [];
               const timedSyntheticRows = buildTimedSyntheticChatRows({
                 outOfCredits: showOutOfCreditsNotice,
@@ -7862,6 +7956,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                 </div>
               ) : null}
               <PersonalBrowserSurface
+                aiSetup={aiSetup}
                 active={browserTransport === "personal" && browserVisible}
                 agentWorking={activeConversationRuns.some((run) =>
                   run.metadata?.browserTransport === "desktop-personal" &&
@@ -8095,7 +8190,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         onInviteAndSend={() => void handleInvitePromptInviteAndSend()}
       />
 
-      <CredentialsConnectModal {...gettingStartedConnectModalProps} />
+      {aiDialog}
+      <CredentialsConnectModal {...gettingStartedConnectModalProps} engineChoices={connectEngineChoices} />
 
       <ChatComposerSurface
         continuousTyping={continuous.control}
@@ -8176,6 +8272,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
           activeId={activeSurfaceId} resourceId={resourceId} split={false} wide={false} ratio={surfaces.ratio}
           onSelect={selectChatView} onSplitChange={split => updateSurfaces(surfaceScope, state => ({ ...state, split }))}
         /> : null}
+        belowWebPage={!showComposerNavigationButton && !splitSurfaces && !previewTabs && (browserVisible || Boolean(visiblePreviewId))}
         overlayWidth={splitSurfaces ? `calc((1 - var(--conversation-resource-ratio, ${surfaces.ratio})) * 100%)` : undefined}
         aboveComposer={chatVisible && (hasNewMessages || replyInProgress || (aboveLatest && !filterId && !jobThread && hasResolvedRecentHistory) || (messageTargetActive && chatScrollHistoryVisit)) ? collapseDraft => (
           <ChatNewMessagesButton

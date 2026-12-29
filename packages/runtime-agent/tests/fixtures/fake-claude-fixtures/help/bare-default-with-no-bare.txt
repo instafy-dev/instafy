@@ -28,6 +28,8 @@ Options:
   -r, --resume [value]                    Resume a conversation by session ID
   --setting-sources <sources>             Comma-separated setting sources to
                                           load (user, project, local)
+  --settings <file-or-json>               Path to a settings JSON file or a JSON
+                                          string to load more settings from
   --strict-mcp-config                     Only use MCP servers from --mcp-config
   --verbose                               Override the verbose mode setting
   -v, --version                           Output the version number

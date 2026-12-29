@@ -167,6 +167,44 @@ describe("conversation commands", () => {
     id: randomUUID(), role, content, createdAt: "2026-10-07T10:00:00.000Z", metadata,
   });
 
+  it("attributes only the displayed user text when a command was expanded for the agent", async () => {
+    const messages = [
+      { ...transcriptRow("user", "Expanded input", {
+        prompt_metadata: { displayContent: " /goal Example " }, displayContent: "Fallback",
+      }), speaker: "self" },
+      transcriptRow("user", "Expanded input", { prompt_metadata: { displayContent: " " }, displayContent: "Visible" }),
+      transcriptRow("assistant", "Response", { displayContent: "Ignored" }),
+    ];
+    await withTranscriptController(() => ({ messages, hasMore: false }), async (args) => {
+      const result = await execCli([...args, "--transcript"]);
+      expect(result.code, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).messages).toEqual([
+        expect.objectContaining({ speaker: "self", content: "/goal Example" }),
+        expect.objectContaining({ content: "Visible" }),
+        expect.objectContaining({ content: "Response" }),
+      ]);
+    });
+  });
+
+  it("preserves only controller speaker labels on user messages in transcript JSON", async () => {
+    const labeled = ["self", "other", "unknown"].map(speaker => ({
+      ...transcriptRow("user", "Text", { speaker: "self" }), speaker,
+    }));
+    const unlabeled = [
+      transcriptRow("user", "Legacy", { speaker: "self" }),
+      transcriptRow("user", "Invalid"),
+      transcriptRow("assistant", "Reply"),
+    ];
+    const messages = [
+      ...labeled, unlabeled[0], { ...unlabeled[1], speaker: randomUUID() }, { ...unlabeled[2], speaker: "self" },
+    ];
+    await withTranscriptController(() => ({ messages, hasMore: false }), async (args) => {
+      const result = await execCli([...args, "--transcript"]);
+      expect(result.code, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).messages).toEqual([...labeled, ...unlabeled].map(({ metadata, ...row }) => row));
+    });
+  });
+
   it("pages beyond event-only rows, counts transcript messages, and resumes within a raw page without skipping facts", async () => {
     const events = Array.from({ length: 200 }, () => transcriptRow("assistant", "tool output", {
       source: "agent", kind: "update", messageType: "command_execution", details: { output: "runtime telemetry".repeat(100) },

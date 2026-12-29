@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act } from "react";
+import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HorizontalTabStrip } from "../HorizontalTabStrip";
@@ -61,8 +62,8 @@ describe("HorizontalTabStrip active visibility", () => {
       <HorizontalTabStrip
         activeItemId="preview"
         viewportClassName="test-viewport"
-        renderScrollControl={({ direction, scrollByDirection }) => (
-          <button data-scroll-control={direction} onClick={() => scrollByDirection(direction)}>Scroll</button>
+        renderScrollControl={({ direction, scrollByDirection, canScroll }) => (
+          <button data-scroll-control={direction} disabled={!canScroll} onClick={() => scrollByDirection(direction)}>Scroll</button>
         )}
       >
         <span data-tab-id="kept">Kept chat</span>
@@ -87,6 +88,25 @@ describe("HorizontalTabStrip active visibility", () => {
     expectActiveVisible();
   });
 
+  it("reveals the padded edges and keeps an interior tab clear of the fade", async () => {
+    availableWidth = 550;
+    contentWidth = activeStart + activeWidth + 8;
+    await render();
+    const node = viewport();
+    expect(node.scrollLeft + node.clientWidth).toBe(contentWidth);
+    expect(container.querySelector<HTMLButtonElement>('[data-scroll-control="1"]')!.disabled).toBe(true);
+
+    activeStart = 8;
+    await act(async () => observeResize?.());
+    expect(node.scrollLeft).toBe(0);
+    expect(container.querySelector<HTMLButtonElement>('[data-scroll-control="-1"]')!.disabled).toBe(true);
+
+    activeStart = 600;
+    await act(async () => observeResize?.());
+    expect(node.scrollLeft + node.clientWidth - activeStart - activeWidth).toBeGreaterThanOrEqual(40);
+    expectActiveVisible();
+  });
+
   it("reveals the active tab when the window or preceding content changes size", async () => {
     await render();
     availableWidth = 550;
@@ -106,6 +126,46 @@ describe("HorizontalTabStrip active visibility", () => {
     await render();
     expectActiveVisible();
   });
+
+  it("allows a burst of draft edits while the tabs have a pending size change", async () => {
+    const view = (draft: string) => <>
+      <HorizontalTabStrip activeItemId="preview" viewportClassName="test-viewport">
+        <span data-tab-id="kept">Kept chat</span>
+        <span data-tab-id="preview">Preview</span>
+      </HorizontalTabStrip>
+      <input aria-label="Message" value={draft} readOnly />
+    </>;
+    await act(async () => root.render(view("")));
+    const message = "Use only this Personal Browser tab to review the page and summarize what you see.";
+    availableWidth = 550;
+    await act(async () => {
+      observeResize?.();
+      // Each keystroke commits before the browser can deliver another resize.
+      for (let i = 1; i <= message.length; i++) {
+        flushSync(() => root.render(view(message.slice(0, i))));
+      }
+    });
+    expect(container.querySelector("input")?.value).toBe(message);
+    expectActiveVisible();
+  });
+
+  it.each([true, false])(
+    "updates arrows when only scrollWidth changes (ResizeObserver available: %s)",
+    async (hasObserver) => {
+      if (!hasObserver) vi.stubGlobal("ResizeObserver", undefined);
+      await render();
+      const arrows = () => container.querySelectorAll("[data-scroll-control]");
+      expect(arrows()).toHaveLength(0);
+      // With Chat pinned, titles can overflow without resizing the flex box
+      // or changing the active tab. No resize notification is delivered.
+      contentWidth = 1900;
+      await render({ label: "Longer title" });
+      expect(arrows()).toHaveLength(2);
+      contentWidth = 1200;
+      await render();
+      expect(arrows()).toHaveLength(0);
+    },
+  );
 
   it.each(["(pointer: coarse)", "(prefers-reduced-motion: reduce)"])(
     "moves the strip immediately for %s",

@@ -316,7 +316,7 @@ async fn automation_cadence_one_shot_changes_reject_past_and_ambiguous_times_wit
     let path = format!("/automations/{}", initial.id);
     let create_path = format!("/projects/{}/automations", f.project);
     let (_, token) = f.job().await?;
-    let unchanged = serde_json::to_value(record_to_payload(f.record(initial.id).await?))?;
+    let unchanged = serde_json::to_value(record_to_payload(f.record(initial.id).await?, None))?;
     for run_at in [
         "2000-01-10T20:00:00",
         "2099-03-29T02:30:00", // Europe/Vienna spring gap.
@@ -333,7 +333,7 @@ async fn automation_cadence_one_shot_changes_reject_past_and_ambiguous_times_wit
                 .await?;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{run_at}: {result}");
             assert_eq!(
-                serde_json::to_value(record_to_payload(f.record(initial.id).await?))?,
+                serde_json::to_value(record_to_payload(f.record(initial.id).await?, None))?,
                 unchanged,
                 "a rejected date must preserve the schedule and its pending run"
             );
@@ -806,5 +806,269 @@ async fn automation_cadence_a_launch_failure_says_why_in_its_conversation_and_no
         format!("This scheduled run couldn't start: {reason}")
     );
     drop(db);
+    f.cleanup().await
+}
+
+fn event_draft() -> JsonValue {
+    json!({
+        "name": "Incoming reports", "promptText": "Investigate the reported issue.",
+        "scheduleKind": "event", "status": "paused", "resultVisibility": "private"
+    })
+}
+
+#[tokio::test]
+async fn automation_cadence_event_draft_has_no_clock_or_run_path() -> anyhow::Result<()> {
+    let f = Fixture::new().await?;
+    let list = format!("/projects/{}/automations", f.project);
+    for fields in [
+        json!({"status":null}),
+        json!({"status":"active"}),
+        json!({"resultVisibility":"team"}),
+        json!({"mode":"space_review"}),
+        json!({"intervalHours":2}),
+        json!({"runAt":"2099-01-01T00:00:00Z"}),
+        json!({"byDay":["mo"], "byHour":8, "byMinute":0}),
+        json!({"timezone":"UTC"}),
+        json!({"runtimeMode":"hosted"}),
+        json!({"metadata":{"supportSubscription":{}}}),
+        json!({"metadata":{"webhook":"unverified"}}),
+    ] {
+        let mut body = event_draft();
+        body.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let (status, error) = f.request(&f.token, "POST", &list, body).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{fields}: {error}");
+    }
+
+    let (status, created) = f.request(&f.token, "POST", &list, event_draft()).await?;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = Uuid::parse_str(created["id"].as_str().unwrap())?;
+    let path = format!("/automations/{id}");
+    assert_eq!(created["scheduleKind"], "event");
+    assert_eq!(created["status"], "paused");
+    assert_eq!(created["resultVisibility"], "private");
+    assert!(created.get("supportIntake").is_none());
+    assert!(created["nextRunAt"].is_null());
+    assert!(created["conversationId"].is_null());
+    let (status, offers) = f
+        .request(
+            &f.token,
+            "GET",
+            &format!("{path}/connections/offers"),
+            json!(null),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{offers}");
+    assert_eq!(offers, json!([]));
+    let (status, edited) = f
+        .request(
+            &f.token,
+            "PATCH",
+            &path,
+            json!({"name":"Inbox", "promptText":"Triage."}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    assert_eq!(edited["name"], "Inbox");
+    assert_eq!(edited["promptText"], "Triage.");
+    for fields in [
+        json!({"status":"active"}),
+        json!({"resultVisibility":"team"}),
+        json!({"runtimeProvider":"test"}),
+        json!({"metadata":{"event":"created"}}),
+        json!({"intervalHours":1}),
+        // An older editor may treat an unknown kind as hourly.
+        json!({"scheduleKind":"hourly","intervalHours":1,"status":"paused"}),
+    ] {
+        let (status, error) = f.request(&f.token, "PATCH", &path, fields.clone()).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{fields}: {error}");
+    }
+    let (status, error) = f
+        .request(&f.token, "POST", &format!("{path}/run"), json!(null))
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert!(!claim_due_automations(&f.state)
+        .await?
+        .iter()
+        .any(|a| a.id == id));
+    let saved = f.record(id).await?;
+    assert_eq!(saved.status, "paused");
+    assert_eq!(saved.metadata, json!({}));
+    assert!(saved.locked_until.is_none() && saved.last_run_at.is_none());
+    assert!(saved.run_at.is_none() && saved.next_run_at.is_none());
+    assert!(saved.conversation_id.is_none());
+    let scheduled = f.create("prompt").await?;
+    let (status, error) = f
+        .request(
+            &f.token,
+            "PATCH",
+            &format!("/automations/{}", scheduled.id),
+            event_draft(),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    let (status, deleted) = f.request(&f.token, "DELETE", &path, json!(null)).await?;
+    assert_eq!(status, StatusCode::OK, "{deleted}");
+    f.cleanup().await
+}
+
+#[tokio::test]
+async fn automation_cadence_event_draft_requires_interactive_space_owner() -> anyhow::Result<()> {
+    let f = Fixture::new().await?;
+    let list = format!("/projects/{}/automations", f.project);
+    let mut draft = event_draft();
+    draft["runtimeMode"] = json!("auto");
+    draft["metadata"] = json!({});
+    let (status, created) = f.request(&f.token, "POST", &list, draft).await?;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let path = format!("/automations/{}", created["id"].as_str().unwrap());
+    let (_, job) = f.job().await?;
+    let member = Uuid::new_v4();
+    ensure_test_user(&f.state.pool, &member).await?;
+    f.state
+        .pool
+        .get()
+        .await?
+        .execute(
+            "insert into project_memberships(project_id,user_id,role) values($1,$2,'builder')",
+            &[&f.project, &member],
+        )
+        .await?;
+    let member_token = api(crate::auth::issue_controller_token(
+        &f.state.config,
+        &member,
+    ))?
+    .token;
+    for token in [member_token.as_str(), job.as_str(), "service-role-token"] {
+        for (method, url, body) in [
+            ("POST", &list, event_draft()),
+            ("GET", &path, json!(null)),
+            ("PATCH", &path, json!({"name":"Changed"})),
+            ("DELETE", &path, json!(null)),
+        ] {
+            let (status, response) = f.request(token, method, url, body).await?;
+            assert!(
+                matches!(
+                    status,
+                    StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+                ),
+                "{method} {status} {response}"
+            );
+        }
+    }
+    for token in [member_token.as_str(), job.as_str()] {
+        let (status, rows) = f.request(token, "GET", &list, json!(null)).await?;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+        assert_eq!(rows, json!([]));
+    }
+    let (status, rows) = f.request(&f.token, "GET", &list, json!(null)).await?;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    assert_eq!(rows, json!([created]));
+    let pool = f.state.pool.clone();
+    f.cleanup().await?;
+    pool.get()
+        .await?
+        .execute("delete from auth.users where id=$1", &[&member])
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn automation_cadence_event_draft_accepts_metadata_without_starting_work(
+) -> anyhow::Result<()> {
+    let f = Fixture::new().await?;
+    let (status, created) = f
+        .request(
+            &f.token,
+            "POST",
+            &format!("/projects/{}/automations", f.project),
+            event_draft(),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id: Uuid = serde_json::from_value(created["id"].clone())?;
+    let path = format!("/automations/{id}");
+
+    // Simulate a previous controller that knows only clocks, including its
+    // Run now claim. Each statement must fail in storage, even without HTTP.
+    let db = f.state.pool.get().await?;
+    for sql in [
+        "update automations set schedule_kind='hourly', interval_hours=1, next_run_at=now() where id=$1",
+        "update automations set next_run_at=now(), locked_until=now()+interval '10 minutes' where id=$1",
+        "update automations set status='active' where id=$1",
+        "update automations set metadata='{\"supportSubscription\":{}}' where id=$1",
+    ] {
+        let error = db.execute(sql, &[&id]).await.unwrap_err();
+        assert_eq!(
+            error.code(),
+            Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION),
+            "{sql}: {error}"
+        );
+    }
+    drop(db);
+
+    // Stub only the provider read. The controller issues, verifies and
+    // consumes the real offer for an ordinary draft without a Support route.
+    let selected: offer::Selection = serde_json::from_value(json!({
+        "requestId":Uuid::new_v4(), "ownerId":f.user, "projectId":f.project, "automationId":id,
+        "github":{"organization":"example","repository":"shop","appId":11,
+                  "installationId":12,"accountId":13,"repositoryId":14}
+    }))?;
+    let offer_id = offer::issue(
+        &f.state.pool,
+        &selected,
+        async |target: &crate::automation_github::GithubTarget| {
+            assert_eq!(target.repository, "shop");
+            Ok(())
+        },
+    )
+    .await
+    .expect("verified offer");
+    let offers = format!("{path}/connections/offers");
+    let (status, rows) = f.request(&f.token, "GET", &offers, json!(null)).await?;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    assert_eq!(rows[0]["id"], json!(offer_id));
+    let accept = format!("{offers}/{offer_id}/accept");
+    let (status, receipt) = f.request(&f.token, "POST", &accept, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{receipt}");
+    let granted: Uuid = serde_json::from_value(receipt["id"].clone())?;
+    let connection = format!("{path}/connections/{granted}");
+    let (status, permission) = f
+        .request(
+            &f.token,
+            "GET",
+            &format!("{connection}/proposal-permission"),
+            json!(null),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{permission}");
+    assert_eq!(permission, json!({"state":"available"}));
+    assert_eq!(
+        f.request(&f.token, "DELETE", &path, json!(null)).await?.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        f.request(&f.token, "DELETE", &connection, json!(null))
+            .await?
+            .0,
+        StatusCode::OK
+    );
+    let (status, current) = f.request(&f.token, "GET", &path, json!(null)).await?;
+    assert_eq!(status, StatusCode::OK, "{current}");
+    assert_eq!(current, created);
+    let started: bool = f.state.pool.get().await?.query_one(
+        "select exists(select from agent_jobs where project_id=$1)
+             or exists(select from runs where project_id=$1)
+             or exists(select from conversations where project_id=$1)
+             or exists(select from support_automation_routes where automation_id=$2)
+             or exists(select from automation_connections where automation_id=$2 and revoked_at is null)",
+        &[&f.project,&id],
+    ).await?.get(0);
+    assert!(!started);
+    assert_eq!(
+        f.request(&f.token, "DELETE", &path, json!(null)).await?.0,
+        StatusCode::OK
+    );
     f.cleanup().await
 }

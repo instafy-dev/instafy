@@ -67,13 +67,29 @@ export const CLAUDE_CODE_COPY = {
   waiting: {
     startHere: "Start this space on this computer to run it.",
     startAction: "Start",
-    startingAction: "Starting…",
+    /** From the start, the person's or Studio's own, until the space is up here. */
+    startingHere: "Starting this space on this computer…",
     /** Outside Instafy Desktop, and in one that can't run Claude Code: only a Mac's can (D18). */
     elsewhere: "It runs when Instafy Desktop on your Mac runs this space.",
     setUpHere: "Set up Claude Code on this computer in Your AI to run it here.",
     /** Claude Code is set up here, but not the login the turn runs on (11.19). */
     loginNotHere:
       "The Claude Code login this turn runs on isn't set up on this computer. Set it up in Your AI to run it here.",
+  },
+
+  /** Claude Code among the AIs the Add AI connection window offers (5.4). */
+  connect: {
+    title: "Claude Code on this computer",
+    subtitle: (agentName: string) =>
+      `${agentName} uses your own Claude Code sign-in here, under Anthropic's current terms.`,
+    use: "Use",
+    settingUp: "Setting up…",
+    notFound:
+      "Instafy Desktop didn't find Claude Code on this computer. Install it, then choose this again. If it's installed already, locate it in Your AI.",
+    /** After Desktop's reason for not using a copy it found, which names Find and Locate. */
+    inYourAi: "Find and Locate… are in Your AI, under Claude Code on this computer.",
+    /** Claude Code is on here, for logins the person no longer has. */
+    noLoginHere: "None of your Claude Code logins is set up on this computer. Set one up in Your AI.",
   },
 
   /**

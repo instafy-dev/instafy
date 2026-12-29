@@ -62,7 +62,9 @@ import { ensureStudioMonacoThemes, STUDIO_MONACO_DARK_THEME, STUDIO_MONACO_LIGHT
 import {
   useFilesPanelCreateEntries,
 } from "./useFilesPanelCreateEntries";
+import { fileViewFromChat, isPagePath, pageNeedsItsApp } from "./pagePreview";
 import { useFilesPanelMarkdownState } from "./useFilesPanelMarkdownState";
+import { WorkspacePagePreview } from "./WorkspacePagePreview";
 import { useLiveEditorView } from "./useLiveEditorView";
 import { useFilesPanelSaveShortcut } from "./useFilesPanelSaveShortcut";
 import {
@@ -454,6 +456,11 @@ function isMarkdownWorkspacePath(path: string | undefined | null): boolean {
   }
   const normalized = normalizePath(path).toLowerCase();
   return normalized.endsWith(".md") || normalized.endsWith(".mdx");
+}
+
+/** Files with a view of their own beside their text: Markdown, and a web page that shows by itself. */
+function hasPreview(file: Pick<CodeFile, "path" | "modified">): boolean {
+  return isMarkdownWorkspacePath(file.path) || (isPagePath(file.path) && !pageNeedsItsApp(file.modified));
 }
 
 function sortEntries(entries: ControllerWorkspaceEntry[]): ControllerWorkspaceEntry[] {
@@ -1822,7 +1829,7 @@ export function FilesPanel({
   const dirty = Boolean(textPath && activeFile && isFileBufferDirty(activeFile));
   const blobOid = activeFile?.blobOid ?? undefined;
   const chatEditor = textPath && textPath === selectionEditor?.path &&
-    !(isMarkdownWorkspacePath(textPath) && markdownView === "preview") ? selectionEditor.editor : null;
+    !(activeFile && hasPreview(activeFile) && markdownView === "preview") ? selectionEditor.editor : null;
   useLayoutEffect(() => () => onArtifactDetails?.(null), [onArtifactDetails]);
   useLayoutEffect(() => {
     if (!onArtifactDetails || modelPath) return;
@@ -2367,9 +2374,11 @@ export function FilesPanel({
       const mobileViewerBackLabel =
         mobileViewerBackTarget === "assistant" ? "Back to Assistant" : "Back to file list";
 
-      const previewingMarkdown = Boolean(activeFile && isMarkdownWorkspacePath(activeFile.path) && markdownView === "preview");
-      const modeLabel = previewingMarkdown ? (projectWriteDisabled ? "View source" : "Edit") : "Preview markdown";
-      const ModeIcon = previewingMarkdown ? (projectWriteDisabled ? Code : EditPencil) : Eye;
+      const previewing = Boolean(activeFile && hasPreview(activeFile) && markdownView === "preview");
+      const modeLabel = previewing
+        ? (projectWriteDisabled ? "View source" : "Edit")
+        : isPagePath(activeFile?.path) ? "Preview page" : "Preview markdown";
+      const ModeIcon = previewing ? (projectWriteDisabled ? Code : EditPencil) : Eye;
       const ToolbarAction = isLargeScreen ? Button : IconButton;
       const draftDisabled = projectWriteDisabled || workspaceWritesBlocked || !activeFile || !!activeFile.refreshIssue || activeFile.modified === activeFile.generated;
       // Unknown version status still permits saving, but only known changes
@@ -2458,7 +2467,7 @@ export function FilesPanel({
             </>
           ) : viewerState.mode === "text" && activeFile ? (
             <>
-              {!projectWriteDisabled && !previewingMarkdown && isLargeScreen ? <HistoryControls /> : null}
+              {!projectWriteDisabled && !previewing && isLargeScreen ? <HistoryControls /> : null}
               {versioned && activeProjectId && filesVersioning.originId && !activeFile.isNew &&
                 (embeddedOpenRequest === undefined || textPath === rawPath) &&
                 activeFile.path === rawPath && activeFile.originId === filesVersioning.originId ? (
@@ -2477,7 +2486,7 @@ export function FilesPanel({
                   />
                 </>
               ) : null}
-              {isMarkdownWorkspacePath(activeFile.path) ? (
+              {hasPreview(activeFile) ? (
                 <ToolbarAction
                   onPress={() => setMarkdownView((current) => (current === "preview" ? "edit" : "preview"))}
                   variant="ghost"
@@ -2487,10 +2496,10 @@ export function FilesPanel({
                   data-testid="files-viewer-mode"
                 >
                   <ModeIcon className="h-4 w-4" aria-hidden="true" />
-                  {isLargeScreen ? (previewingMarkdown ? (projectWriteDisabled ? "Source" : "Edit") : "Preview") : null}
+                  {isLargeScreen ? (previewing ? (projectWriteDisabled ? "Source" : "Edit") : "Preview") : null}
                 </ToolbarAction>
               ) : null}
-              {!projectWriteDisabled && !versioned && isLargeScreen && !previewingMarkdown ? (
+              {!projectWriteDisabled && !versioned && isLargeScreen && !previewing ? (
                 <Button
                   ref={saveDraftButtonRef}
                   onPress={handleSaveDraft}
@@ -2542,14 +2551,14 @@ export function FilesPanel({
                   {isLargeScreen ? "Save version" : null}
                 </ToolbarAction>
               )) : null}
-              {!projectWriteDisabled && ((!isLargeScreen && !previewingMarkdown) || (!versioned && (!isLargeScreen || previewingMarkdown))) ? (
+              {!projectWriteDisabled && ((!isLargeScreen && !previewing) || (!versioned && (!isLargeScreen || previewing))) ? (
                 <MenuTrigger>
                   <IconButton variant="ghost" size="sm" isPending={saveMode === "draft"} aria-label={saveMode === "draft" ? "Saving draft" : "File editing actions"} title={saveMode === "draft" ? "Saving draft" : "File editing actions"} data-testid="files-viewer-more">
                     <MoreHoriz className="h-4 w-4" aria-hidden="true" />
                   </IconButton>
                   <StudioPopover layout="menu" placement="bottom end">
                     <StudioMenu aria-label="File editing actions">
-                      {!isLargeScreen && !previewingMarkdown ? <>
+                      {!isLargeScreen && !previewing ? <>
                         <StudioMenuItem id="undo" onAction={undo} isDisabled={historyLength === 0}>Undo</StudioMenuItem>
                         <StudioMenuItem id="redo" onAction={redo} isDisabled={futureLength === 0}>Redo</StudioMenuItem>
                       </> : null}
@@ -2615,6 +2624,14 @@ export function FilesPanel({
     ]
   );
 
+  // A link in a page to another file of the space: beside the chat it opens as
+  // any file of the chat does, else in this panel. Another page opens as a page.
+  const openLinkedFile = useCallback((path: string) => {
+    const detail = { path, projectId: activeProjectId, markdownView: fileViewFromChat({ path }) };
+    if (embeddedOpenRequest !== undefined && openConversationFile) openConversationFile({ ...detail, returnTarget: "assistant" });
+    else void openFileFromEvent(detail);
+  }, [activeProjectId, embeddedOpenRequest, openConversationFile, openFileFromEvent]);
+
   const renderTextViewer = useCallback(() => {
     if (!activeFile) {
       return (
@@ -2630,6 +2647,18 @@ export function FilesPanel({
         <div ref={markdownPreviewContainerRef} className="h-full overflow-y-auto px-6 py-5">
           <MarkdownPreview value={activeFile.modified} />
         </div>
+      );
+    }
+    if (activeProjectId && markdownView === "preview" && isPagePath(activeFile.path) && hasPreview(activeFile)) {
+      return (
+        <WorkspacePagePreview
+          projectId={activeProjectId}
+          runtimeId={effectiveRuntimeId}
+          path={activeFile.path}
+          html={activeFile.modified}
+          title={activeFile.label ?? activeFile.path}
+          onOpenFile={openLinkedFile}
+        />
       );
     }
     const editorKey = activeFile.path ?? "files-editor";
@@ -2686,7 +2715,7 @@ export function FilesPanel({
       }}
     />
     );
-  }, [activeFile, handleChangeActiveFile, handleEditorDidMount, handleEditorWillMount, markdownView, projectWriteDisabled, resolvedTheme]);
+  }, [activeFile, activeProjectId, effectiveRuntimeId, handleChangeActiveFile, handleEditorDidMount, handleEditorWillMount, markdownView, openLinkedFile, projectWriteDisabled, resolvedTheme]);
 
   // The model editor can now show newer bytes than the original directory entry.
   const viewedModel = historyModelPath ? modelEditor : null;

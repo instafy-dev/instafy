@@ -521,6 +521,24 @@ describe("automations cli", () => {
     }
   });
 
+  it("lists a paused event draft without inventing a schedule", async () => {
+    const token = "controller-token";
+    const draft = automationPayload({ scheduleKind: "event", status: "paused", nextRunAt: null, intervalHours: null });
+    const { server, projectId } = startMockController(token, [draft]);
+    await once(server, "listening");
+    try {
+      const address = server.address() as { port: number };
+      const shared = controllerArgs(projectId, `http://127.0.0.1:${address.port}`, token);
+      const result = await execCli(["automations", "list", ...shared]);
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout).toContain("event draft");
+      expect(result.stdout).toContain("paused");
+      expect(result.stdout).not.toContain("every");
+    } finally {
+      await closeServer(server);
+    }
+  });
+
   it("lists review mode and defaults legacy records to prompt mode", async () => {
     const token = "controller-token";
     const { server, projectId } = startMockController(token, [

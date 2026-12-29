@@ -122,7 +122,7 @@ export function useStudioListNavigation(userId: string | null) {
     pending.current = location.key;
     void navigate(origin.index - index!);
   }, [currentOwner, index, location.key, navigate, origin]);
-  return { getState, setState, returnToList, recentChatKeys: currentOwner.recentChats, scrollIdentity: userId ? JSON.stringify([userId, visitKey]) : null, returnLabel: origin ? origin.kind === "home" ? "Back to Home" : "Back to chats" : null };
+  return { getState, setState, returnToList, recentChatKeys: currentOwner.recentChats, scrollIdentity: userId ? JSON.stringify([userId, visitKey]) : null, returnLabel: origin ? origin.kind === "home" ? "Back to Activity" : "Back to chats" : null };
 }
 
 const StudioListContext = createContext<ReturnType<typeof useStudioListNavigation> | null>(null);

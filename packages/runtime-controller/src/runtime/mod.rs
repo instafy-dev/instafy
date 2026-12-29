@@ -66,7 +66,7 @@ pub(crate) use revocation::{
     ensure_self_hosted_owner_may_write, fence_runtimes_of_a_lost_writer, self_hosted_person_owner,
     share_runtime_owner_lock, MembershipChangeScope,
 };
-pub(crate) use run_interruptions::{announce_requeued_job_run, mark_interrupted_runs};
+pub(crate) use run_interruptions::{announce_requeued_job_run, requeue_failed_job};
 pub(crate) use status::{
     load_runtime_status_response, runtime_supports_agent_and_origin,
     runtime_supports_conversation_state, RuntimeStatusResponse,

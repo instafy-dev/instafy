@@ -572,6 +572,44 @@ impl BrowserRequest {
         !hosts_studio_reads(&self.task).is_subset(&seen)
     }
 
+    /// Consent covers a settings walkthrough at one visible destination.
+    /// Never forward arbitrary instructions from a model or skill under
+    /// that label. A malformed offer leaves the manual form in place.
+    pub(super) fn credential_offer(&self) -> Option<JobMessage> {
+        let (hosts, uncheckable) = named_hosts(&self.task);
+        if self.routed || self.continue_building || uncheckable || hosts.len() != 1 {
+            return None;
+        }
+        let mut words = self.task.split_whitespace();
+        if !words.next()?.eq_ignore_ascii_case("open") {
+            return None;
+        }
+        let address = words.next()?.trim_end_matches(['.', ',']);
+        let site = address.strip_prefix("https://").unwrap_or(address);
+        // Accept a bare domain with a simple path. No scheme downgrade,
+        // userinfo, port, query, fragment, escape or embedded instruction.
+        if !site
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"./-_~".contains(&c))
+        {
+            return None;
+        }
+        let url = reqwest::Url::parse(&format!("https://{site}")).ok()?;
+        let host = url.domain()?;
+        let domain = host.strip_prefix("www.").unwrap_or(host);
+        if !hosts.contains(domain) || url.as_str().len() > 2048 {
+            return None;
+        }
+        let mut card = self.message();
+        let request = &mut card.metadata.as_mut()?["details"]["browserRequest"];
+        request["task"] = json!(format!(
+            "Open {url} and guide me only to the API key settings. Pause for me to sign in myself. Stop before any secret is shown. Never reveal, copy or enter credentials or change anything."
+        ));
+        request["credentialSetup"] = json!(true);
+        request["waitsForThePerson"] = json!(true);
+        Some(card)
+    }
+
     pub(super) fn message(&self) -> JobMessage {
         let mut request = json!({ "task": self.task, "location": self.location });
         if self.continue_building {

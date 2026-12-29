@@ -5,6 +5,7 @@ import { Input } from "../../../components/Input";
 import { Spinner } from "../../../components/Spinner";
 import { Surface } from "../../../components/Surface";
 import { Text } from "../../../components/Text";
+import type { OfferedTurnEngine } from "../../../features/useOfferedTurnEngines";
 import { deriveGithubImportTargetPath } from "../../../services/runtimeController/githubImportPath";
 import { openExternalUrl } from "../../../utils/openExternalUrl";
 import { CHAT_BUBBLE_MAX_WIDTH } from "./chatBubbleWidth";
@@ -82,6 +83,8 @@ interface ChatGettingStartedCardProps {
    * studio never sets this, so its line stays the ChatGPT-or-key one.
    */
   desktopCodexLoginFound?: boolean;
+  /** Turn engines such as Claude Code that the person can choose there, on this computer. */
+  offeredEngines?: readonly Pick<OfferedTurnEngine, "label">[];
   onStartWithManagedAi: () => void;
   onConnectOwnAi: () => void;
   onChangeAiChoice: () => void;
@@ -144,6 +147,7 @@ export function ChatGettingStartedCard({
   canChangeAiChoice,
   personalAiConnectionState,
   desktopCodexLoginFound = false,
+  offeredEngines = [],
   onStartWithManagedAi,
   onConnectOwnAi,
   onChangeAiChoice,
@@ -208,6 +212,10 @@ export function ChatGettingStartedCard({
             // reference stays true when that step is a row of tools.
             ? `Use ${managedAiLabel}, or connect an AI account you already pay for. Next: pick a tool, or just type.`
             : "Connect the AI account you already use.";
+  const onThisComputer = [...offeredEngines.map(({ label }) => label), ...(desktopCodexLoginFound ? ["Codex"] : [])];
+  const connectLine = onThisComputer.length > 0
+    ? `Use your ${onThisComputer.join(" or ")} login on this computer, sign in with ChatGPT, or use a key from another AI company.`
+    : "Sign in with ChatGPT, or use a key from another AI company.";
   // The status line names what will answer, at the point of decision, and
   // what it costs: Instafy AI is charged in credits by usage.
   const aiStatusLine =
@@ -263,24 +271,29 @@ export function ChatGettingStartedCard({
           data-testid="onboarding-collapsed-row"
         >
           {/* The full row's first tools, in the same order, under the same
-              names and accessible names, in text form. */}
-          {cardTools.slice(0, COLLAPSED_ROW_TOOL_LIMIT).map((connector, index) => (
-            // flex on every item: a block item's line box sat the first button 2 px off the others.
-            <li key={connector.id} className="flex items-center gap-x-1">
-              {index === 0 ? null : (
-                <span aria-hidden="true" className="text-slate-400 dark:text-slate-500">·</span>
-              )}
-              <CollapsedActionButton
-                label={connector.name}
-                accessibleName={connectChipAccessibleName(
-                  connector,
-                  isConnectorInstalled(connector, installedSkillNames),
+              names and accessible names, in text form. The repo import alone
+              shows its whole name: with no other tool beside it and the card's
+              heading gone, "GitHub" didn't say what it does. */}
+          {cardTools.slice(0, COLLAPSED_ROW_TOOL_LIMIT).map((connector, index) => {
+            const accessibleName = connectChipAccessibleName(
+              connector,
+              isConnectorInstalled(connector, installedSkillNames),
+            );
+            return (
+              // flex on every item: a block item's line box sat the first button 2 px off the others.
+              <li key={connector.id} className="flex items-center gap-x-1">
+                {index === 0 ? null : (
+                  <span aria-hidden="true" className="text-slate-400 dark:text-slate-500">·</span>
                 )}
-                onPress={() => handleSelectTool(connector)}
-                testId={collapsedToolTestId(connector)}
-              />
-            </li>
-          ))}
+                <CollapsedActionButton
+                  label={showConnectTools ? connector.name : accessibleName}
+                  accessibleName={accessibleName}
+                  onPress={() => handleSelectTool(connector)}
+                  testId={collapsedToolTestId(connector)}
+                />
+              </li>
+            );
+          })}
           {showConnectTools ? (
             <li className="flex items-center gap-x-1">
               <span aria-hidden="true" className="text-slate-400 dark:text-slate-500">·</span>
@@ -385,9 +398,7 @@ export function ChatGettingStartedCard({
                       <Text as="span" variant="caption" tone="inherit" className="mt-0.5 block text-left opacity-90">
                         {personalAiConnectionState === "needs_default"
                           ? "Select which saved connection Instafy should use."
-                          : desktopCodexLoginFound
-                            ? "Use the Codex login on this computer, sign in with ChatGPT, or use a key from another AI company."
-                            : "Sign in with ChatGPT, or use a key from another AI company."}
+                          : connectLine}
                       </Text>
                     </span>
                   </span>

@@ -2881,10 +2881,10 @@ async fn handle_git_revert(
 /// new saved version undid the change on canonical `main`, and the checkout
 /// follows `main` as a refresh with read access does (`publish::refresh`
 /// without write access). It moves only when it holds nothing unpublished,
-/// and `reset --keep` keeps every local edit, refusing the move when one is
-/// in the way, so it never takes back anyone's work; nothing is pushed. The
-/// files the move changed go to the process hosting the origin, as a path
-/// revert's do, so the previews of their sites are pictured again.
+/// and keeps every local edit, refusing the move when one is in the way, so
+/// it never takes back anyone's work; nothing is pushed. The files the move
+/// changed go to the process hosting the origin, as a path revert's do, so
+/// the previews of their sites are pictured again.
 async fn follow_saved_revert(
     state: &AppState,
     project_id: Uuid,
@@ -4476,22 +4476,10 @@ async fn refresh_git_checkout(
     has_checkout: bool,
     now: Instant,
 ) -> Result<(), OriginError> {
-    if has_checkout {
-        let workspace = &state.workspace_fs;
-        let operation_in_progress = [
-            ".instafy/.git/rebase-apply",
-            ".instafy/.git/rebase-merge",
-            ".instafy/.git/MERGE_HEAD",
-            ".instafy/.git/CHERRY_PICK_HEAD",
-            ".instafy/.git/REVERT_HEAD",
-        ]
-        .iter()
-        .any(|path| workspace.entry_kind(path).is_ok());
-        if operation_in_progress {
-            let mut guard = state.git_last_sync.lock().await;
-            guard.insert(project_id, now);
-            return Ok(());
-        }
+    if has_checkout && git::operation_in_progress(&state.workspace_fs) {
+        let mut guard = state.git_last_sync.lock().await;
+        guard.insert(project_id, now);
+        return Ok(());
     }
 
     let git_scope_refs: Vec<&str> = git_scopes.iter().map(String::as_str).collect();

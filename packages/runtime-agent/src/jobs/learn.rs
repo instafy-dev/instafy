@@ -319,6 +319,7 @@ const LEGACY_FRONTEND_PREVIEWS_SHA256: &[&str] = &[
     // From before `instafy preview open --start` served a page's folder with no toolchain by itself:
     // it spelled out `python3 -m http.server` as the serve command, twice.
     "5aa8451a4fe47648ea4cf229c5028fe94964791119dde016706dc9518eeae4d5", // v17
+    "f9c235a5c25bd8d73ffaef3803125e189ef878e0ca2415ce4c4d488432cff98e", // Before opt-in browser help for credentials.
 ];
 /// What a previewed site asks Studio for (the person's location, Present and
 /// Follow), read only when a site needs it.
@@ -349,6 +350,9 @@ const LEGACY_INTEGRATION_ONBOARDING_SHA256: &[&str] = &[
     "6152a8b553c990148d3dac4c7b14869fb9e8d582efa35105a865d091d2f08fff", // v6
     // From before a browser card's task named the address it opens.
     "b7bebd038b8745dda7e5972feea722b58a9bf4f37f2ee91ea0f925dd2ee5ed6f", // v7
+    // Before incoming events had a separate owner setup flow.
+    "65f4888cf08e0f0a1dafa225e8c47567ecbd103fcac784bbe591c1980cf67033", // v8
+    "cad787aee9085ad1d38585a52250df6a87df61d66ca56226b0b20ef4e30937cb", // Before opt-in browser help for credentials.
 ];
 const BYOC_AI_CREDENTIALS_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -417,6 +421,8 @@ const LEGACY_AUTOMATIONS_SHA256: &[&str] = &[
     "02e465c1e6838f2755edb128a79a9364a8098e715316099ff71df8c24bbfd5d1", // v5
     // Before the guide distinguished a schedule from permission to review connected chats.
     "88fd8efcaf05865f4ede08adb615fa5a35b58f81f9ba09f493cebe785c014e64", // v6
+    // Before incoming events had a separate owner setup flow.
+    "2668da7ef3b4c688bd5780f7f9af1a178aad59b9746daf43d0823eea963ab262", // v7
 ];
 const PERSISTENT_CONTEXTS_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -791,6 +797,7 @@ const LEGACY_BROWSER_AUTOMATION_SHA256: &[&str] = &[
     // browser was at a place taking bookings (a town is none), and a browser finding's fact was
     // written briefly.
     "2a72c18d9ce8526aa13491e8fc6f3c3043eecd0b50355ada7541908a0d12b55d", // v50
+    "bcd627f5ed2fa27f693b3b46b00761febdf5a21e6f8f0b063327398bb47f9dd3", // Before opt-in browser help for credentials.
 ];
 /// What a turn with a shell reads of the browser skill only when it needs it: how to write a
 /// learned block for a site and the cues a run reports for one, the owner-local `observe` tool,
@@ -4588,7 +4595,7 @@ mod tests {
             INTEGRATION_ONBOARDING_TEMPLATE
         );
         assert!(INTEGRATION_ONBOARDING_TEMPLATE.contains("`request_browser`"));
-        assert!(INTEGRATION_ONBOARDING_TEMPLATE.contains("open Instafy's browser without asking"));
+        assert!(INTEGRATION_ONBOARDING_TEMPLATE.contains("offer browser help once per setup"));
         // It routes repo imports and auth failures, names the button that goes on after a sign-in
         // as Studio does, and offers no suggestion chips, which no reply carries now.
         assert!(INTEGRATION_ONBOARDING_TEMPLATE.contains("permission denied, 401, 403"));

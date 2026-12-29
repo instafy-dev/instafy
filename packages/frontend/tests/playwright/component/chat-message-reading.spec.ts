@@ -64,6 +64,8 @@ async function mountFixture(page: Page, dark: boolean, options: {
       }),
       draft("opening-markup", "**"),
       draft("first-reply", "**Hello"),
+      draft("first-marker", "Island birds\\n\\n1."),
+      draft("first-item", "Island birds\\n\\n1. Atlantic"),
     );
     createRoot(document.getElementById("root")).render(
       ${showAppearance} ? React.createElement(ThemeProvider, null, React.createElement(PersonalAppearanceSettings), transcript, firstLine) : transcript,
@@ -254,6 +256,7 @@ test("chat text size changes messages and replies without resizing the controls"
     expect(await rowSize("chat-message-sending")).toEqual(line);
     expect(await rowSize("assistant-typing-indicator")).toEqual(line);
     expect(await rowSize("opening-markup")).toEqual(line);
+    expect(await rowSize("first-marker")).toEqual(await rowSize("first-item"));
     for (const role of ["human", "assistant"]) {
       const body = page.getByTestId(`reading-${role}`);
       const paragraph = body.locator("p").first();

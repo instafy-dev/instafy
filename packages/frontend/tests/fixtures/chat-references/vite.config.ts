@@ -14,6 +14,14 @@ export default createStyleReviewConfig({ name: "chat-references", port: 5420, st
   "/src/features/applicationFrontendFeatureComposition.ts": RUN_STOP_FIXTURE_STUBS["/src/features/applicationFrontendFeatureComposition.ts"],
   "/src/assistants/localBuiltInAssistantCatalog.ts": RUN_STOP_FIXTURE_STUBS["/src/assistants/localBuiltInAssistantCatalog.ts"],
   "/src/lib/supabaseClient.ts": RUN_STOP_FIXTURE_STUBS["/src/lib/supabaseClient.ts"],
+  // These local references must never read a login or workspace to display their labels.
+  "/src/providers/AuthProvider.tsx": RUN_STOP_FIXTURE_STUBS["/src/providers/AuthProvider.tsx"],
+  "/src/store.ts": RUN_STOP_FIXTURE_STUBS["/src/store.ts"],
+  // Only the preview of a 3D model uses these two, and this page shows no model.
+  "/src/runtime/useRuntime.tsx": RUN_STOP_FIXTURE_STUBS["/src/runtime/useRuntime.tsx"],
+  "/src/workspace/useActiveWorkspaceVersioning.ts": `
+    export const useWorkspaceVersioningForProject = () => { throw new Error("This page shows no 3D model"); };
+  `,
   "/src/workspace/WorkspaceTabsProvider.tsx": `
     const action = detail => window.dispatchEvent(new CustomEvent("reference-review:action", { detail }));
     export const useWorkspaceTabs = () => ({ openConversationTab(id) { action("Opened conversation: " + id); }, openPanelTab(id) { action("Opened panel: " + id); }, requestUrlPush() {} });

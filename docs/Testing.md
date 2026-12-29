@@ -658,6 +658,11 @@ real controller and tunnel broker (`pnpm test:cli:tunnel:e2e`). The CLI's browse
 the runner has one and skip otherwise. A new CLI test file is added to a step with its hash and a
 reviewed comment, and the three `build.yml` pins are taken again.
 
+The frontend's unit suite also builds every page under `packages/frontend/tests/fixtures` that has its
+own `vite.config.ts` (`tests/unit/fixturePages.test.ts`). It fails when a page's stand-in for an app
+module lacks a name that a component imports, because the browser would then show a blank page. It opens
+no page, so an error in a page that is running still shows only in a browser.
+
 Each tracked `scripts/**/*.test.mjs` file is named by a workflow, directly or by a folder glob, or is
 imported by a test file that is, or is on the short manual list in `scripts/check-script-tests-ci.test.mjs`
 with its one-line reason; that test fails when a file is in neither, or when a manual entry is gone or
@@ -747,6 +752,21 @@ pull requests and manual runs retain always-run, fail-closed aggregation.
 The runtime-agent job requires a successful `scripts/fetch-rusty-v8.sh` before
 building the code-mode host. A failed transfer or checksum check stops the
 step even if a cached host is present.
+
+On GitHub-hosted runners, this job includes the verified Codex gitlink,
+[cache helper](../scripts/ci-codex-cache.mjs) and contents of the Codex Rust
+tree in the existing compiler and lockfile cache key. The key also includes
+the runner image identifiers when available. Only an exact hit with both
+image identifiers and a matching build record can reset the modification times of those
+sources and directories. This avoids rebuilding path dependencies when a
+fresh checkout changes timestamps, including directories watched by Cargo
+build scripts. A cold build or unidentified runner image retains checkout
+times. A missing or mismatched record on an exact hit stops the job. Cargo
+still checks its own build outputs. The helper also verifies the paths and
+bytes of package lockfiles before using a restore. Hosted main checks the
+sources and locks again after both test groups pass, before saving a new
+cache. Other refs only restore.
+The first run with a new key needs a cold build.
 
 After `--no-run` compiles all targets, the proxy group runs the default model,
 then `INSTAFY_TEST_CODEX_MODEL=own-ai-default` (`OWN_AI_DEFAULT_MODEL_ID`) and
@@ -1481,6 +1501,22 @@ exact workflow identities, their PR/push/manual tuples and the 25-minute Listene
 budget, then prove both complete workloads and cleanup within the unchanged
 bounded worker lifecycle. Disable the switch for hosted routing of new runs;
 already queued runs do not move pools automatically.
+
+## Controller tests on plain PostgreSQL
+
+When a change touches `supabase/`, the workflow
+`.github/workflows/controller-plain-postgres-tests.yml` also runs the
+controller's tests on the official `postgres:17` image. It fails when a
+migration, or a query that a test runs, needs something only Supabase has. It is
+not a required check.
+
+`supabase/tests/plain_postgres_bootstrap.sql` stands in for what the migrations
+and the tests take from Supabase: three roles, `auth.users`, `auth.uid()` and the
+default grants on new objects in `public`. To run the same locally, use the
+commands of the job's steps.
+
+A passing run says nothing about sign-in, file storage, realtime updates or
+moving an existing database.
 
 ## Status feedback simulation
 

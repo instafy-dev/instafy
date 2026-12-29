@@ -372,6 +372,8 @@ type InstafyDesktopPersonalBrowserStatus = {
   canGoBack: boolean;
   canGoForward: boolean;
   agentControlEnabled: boolean;
+  /** Only on supported Macs. Desktop owns the chosen window and every approval. */
+  macComputerUse?: "off" | "choosing" | "active";
   approvalMode?: "ask" | "routine";
   approvalModes?: Array<"ask" | "routine">;
   /**
@@ -540,6 +542,10 @@ interface Window {
     }) => Promise<InstafyDesktopPersonalBrowserStatus>;
     personalBrowserReload?: (options: {
       ownerId: string;
+    }) => Promise<InstafyDesktopPersonalBrowserStatus>;
+    personalBrowserSetMacComputerUse?: (options: {
+      ownerId: string;
+      enabled: boolean;
     }) => Promise<InstafyDesktopPersonalBrowserStatus>;
     personalBrowserSetAgentControlEnabled?: (options: {
       enabled: boolean;

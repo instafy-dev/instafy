@@ -7,8 +7,9 @@ import {
   type StoredStudioLocationConsent,
   type StudioLocationPermissionState,
 } from "./studioPermissions";
-import { BrowserWindow, Menu, Notification, app, dialog, ipcMain, nativeTheme, net, powerMonitor, shell } from "electron";
+import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, nativeTheme, net, powerMonitor, shell } from "electron";
 import { spawn } from "node:child_process";
+import { MacComputerUse } from "./macComputerUse";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -2308,7 +2309,46 @@ app.on("activate", () => {
   }
 });
 
+// A way in and a visible way out even with a hosted Studio that predates
+// the browser toolbar control. Only the native chooser can grant access.
+let macStopItem: Tray | null = null;
+function syncMacComputerUseMenu(state: PersonalBrowserStatus["macComputerUse"]) {
+  const item = Menu.getApplicationMenu()?.getMenuItemById("mac-computer-use");
+  if (item) item.label = state === "off" ? "Use a Mac App…" : "Stop Mac Computer Use";
+  if (state === "active" && !macStopItem) {
+    macStopItem = new Tray(nativeImage.createEmpty());
+    macStopItem.setTitle("Stop Mac Access");
+    macStopItem.setToolTip("Stop Mac computer use in Instafy");
+    macStopItem.on("click", () => personalBrowserHost?.stopMacComputerUse());
+  } else if (state !== "active" && macStopItem) {
+    macStopItem.destroy();
+    macStopItem = null;
+  }
+}
+
+async function toggleMacAppFromMenu() {
+  const host = personalBrowserHost;
+  const status = host?.getStatus();
+  if (status?.macComputerUse && status.macComputerUse !== "off") {
+    host?.stopMacComputerUse();
+    return;
+  }
+  const owner = getStudioWindow();
+  if (host && owner && status?.ownerId && status.macComputerUse === "off") {
+    try {
+      await host.setMacComputerUse(status.ownerId, owner, true);
+      return;
+    } catch { /* Opening or changing the browser can invalidate the owner. */ }
+  }
+  await dialog.showMessageBox({
+    message: "Open the browser on this device first",
+    detail: "Choose This device in Browser and resume agent control. Stop tab sharing and wait for the agent to be ready, then choose Use a Mac App again.",
+    buttons: ["OK"],
+  });
+}
+
 function broadcastPersonalBrowserStatus(status: PersonalBrowserStatus) {
+  if (status.macComputerUse) syncMacComputerUseMenu(status.macComputerUse);
   for (const window of getStudioWindows()) {
     if (!window.isDestroyed()) {
       window.webContents.send("instafy:personalBrowserStatus", status);
@@ -2349,6 +2389,7 @@ function watchForMacReopen() {
 app.whenReady().then(() => {
   watchForMacReopen();
   personalBrowserHost = new PersonalBrowserHost({
+    createMacComputerUse: process.platform === "darwin" ? (changed) => new MacComputerUse(changed, undefined, undefined, undefined, getAllowedOrigin) : undefined,
     enabled: isPersonalBrowserFeatureEnabled(process.env.INSTAFY_DESKTOP_PERSONAL_BROWSER),
     onReleaseExpiry: expirePersonalBrowserRelease,
     onEmergencyPause: (projectId) => {
@@ -2803,6 +2844,23 @@ app.whenReady().then(() => {
     });
   });
 
+  if (process.platform === "darwin") {
+    powerMonitor.on("lock-screen", () => personalBrowserHost?.stopMacComputerUse());
+    powerMonitor.on("suspend", () => personalBrowserHost?.stopMacComputerUse());
+    ipcMain.handle("instafy:personalBrowserSetMacComputerUse", (event, payload) => {
+      assertAllowedCaller(event);
+      assertStudioRendererGenerationCurrent(captureStudioRendererGeneration(event));
+      const ownerId = requirePersonalBrowserOwnerId(payload?.ownerId);
+      const window = BrowserWindow.fromWebContents(event.sender);
+      if (!personalBrowserHost || !window || typeof payload?.enabled !== "boolean") {
+        throw new Error("Mac computer use requires an active Studio window.");
+      }
+      // Only a native sheet can select and approve a window. Stop must run
+      // immediately even while the chooser or an action sheet is waiting.
+      return personalBrowserHost.setMacComputerUse(ownerId, window, payload.enabled);
+    });
+  }
+
   ipcMain.handle("instafy:personalBrowserSetAgentControlEnabled", async (event, payload) => {
     assertAllowedCaller(event);
     const rendererLease = captureStudioRendererGeneration(event);
@@ -2846,6 +2904,7 @@ app.whenReady().then(() => {
           payload?.knownHosts,
           payload?.handoffId,
         );
+        if (preparedEpoch === null) return personalBrowserHost!.getStatus();
         try {
           await resumePersonalBrowserRuntime(projectId);
         } catch (error) {
@@ -3816,6 +3875,11 @@ function installDesktopApplicationMenu() {
         label: "Instafy",
         submenu: [
           { role: "about", label: "About Instafy" },
+          {
+            id: "mac-computer-use",
+            label: "Use a Mac App…",
+            click: () => { void toggleMacAppFromMenu(); },
+          },
           {
             label: "Check for Updates\u2026",
             click: () => {

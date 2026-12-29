@@ -7,13 +7,14 @@ import {
   runtimeControllerEnabled,
 } from "./core";
 
-export type ControllerAutomationScheduleKind = "hourly" | "weekly" | "once";
+export type ControllerAutomationScheduleKind = "hourly" | "weekly" | "once" | "event";
 export type ControllerAutomationRuntimeMode = "auto" | "hosted" | "existing";
 export type ControllerAutomationStatus = "active" | "paused";
 
 export interface ControllerAutomation {
   mode?: "prompt" | "space_review";
   resultVisibility?: "private" | "team";
+  supportIntake?: "unconfigured" | "disabled" | "enabled" | "retired";
   id: string;
   projectId: string;
   userId: string;
@@ -93,12 +94,18 @@ function normalizeAutomationPayload(payload: unknown): ControllerAutomation | nu
       ? (record.metadata as Record<string, unknown>)
       : {};
 
-  const scheduleKind =
-    record.scheduleKind === "weekly"
-      ? "weekly"
-      : record.scheduleKind === "once"
-        ? ("once" as const)
-        : ("hourly" as const);
+  const scheduleKind = record.scheduleKind === "weekly" || record.scheduleKind === "once" ||
+    record.scheduleKind === "event" ? record.scheduleKind : "hourly";
+  // This version understands event drafts only. Never describe a live or
+  // scheduled automation as a private draft if the server contract changes.
+  if (scheduleKind === "event" && (
+    record.status !== "paused" || record.mode !== "prompt" || record.resultVisibility !== "private" ||
+    record.supportIntake != null || record.nextRunAt != null || record.conversationId != null ||
+    record.runAt != null || record.intervalHours != null || record.byHour != null || record.byMinute != null ||
+    !Array.isArray(record.byDay) || record.byDay.length !== 0
+  )) {
+    throw new Error("Couldn’t verify this report draft. Refresh Automations before continuing.");
+  }
   const runAt =
     typeof record.runAt === "string" && record.runAt.trim().length > 0 ? record.runAt : null;
   const intervalHours =
@@ -132,6 +139,10 @@ function normalizeAutomationPayload(payload: unknown): ControllerAutomation | nu
     mode: record.mode === "prompt" || record.mode === "space_review" ? record.mode : undefined,
     resultVisibility: record.resultVisibility === "private" || record.resultVisibility === "team"
       ? record.resultVisibility : undefined,
+    supportIntake: record.mode === "prompt" && record.resultVisibility === "private" &&
+      (record.supportIntake === "unconfigured" || record.supportIntake === "disabled" ||
+        record.supportIntake === "enabled" || record.supportIntake === "retired")
+      ? record.supportIntake : undefined,
     id,
     projectId,
     userId,
@@ -222,7 +233,15 @@ export async function createProjectAutomationInController(
     return null;
   }
 
-  const body: Record<string, unknown> = {
+  // An incoming event draft has no timer, thread or runtime settings.
+  const body: Record<string, unknown> = params.scheduleKind === "event" ? {
+    name: params.name,
+    promptText: params.promptText,
+    mode: "prompt",
+    scheduleKind: "event",
+    resultVisibility: "private",
+    status: "paused",
+  } : {
     name: params.name,
     promptText: params.promptText,
     scheduleKind: params.scheduleKind,
@@ -422,6 +441,7 @@ export interface ControllerAutomationConnectionOffer extends RepositoryAccess {
 
 type ConnectionRequest =
   | { kind: "list"; signal?: AbortSignal }
+  | { kind: "offers" }
   | { kind: "revoke" | "preview" | "accept"; id: string }
   | { kind: "proposal"; id: string; signal?: AbortSignal }
   | { kind: "grantProposal"; id: string }
@@ -429,6 +449,7 @@ type ConnectionRequest =
 
 function connectionPath(operation: ConnectionRequest) {
   if (operation.kind === "list") return "";
+  if (operation.kind === "offers") return "/offers";
   const id = normalizeUuidParam(operation.id);
   if (!id || id !== operation.id) throw new Error("Invalid automation connection request.");
   switch (operation.kind) {
@@ -470,6 +491,7 @@ async function connectionRequest(automationId: string, operation: ConnectionRequ
   // from that binding or treat an unsupported write as confirmation.
   if ((operation.kind === "list" || operation.kind === "proposal") &&
       [403, 404, 405].includes(response.status)) return undefined;
+  if (operation.kind === "offers" && [404, 405].includes(response.status)) return undefined;
   if (!response.ok) {
     throw new ControllerApiError(await readControllerApiError(response, "Connection unavailable", context));
   }
@@ -528,15 +550,28 @@ export async function fetchAutomationConnections(params: {
 
 type OfferTarget = { automationId: string; offerId: string };
 
-export async function previewAutomationConnectionOffer(params: OfferTarget): Promise<ControllerAutomationConnectionOffer> {
-  const record = connectionRecord(await connectionRequest(params.automationId, { kind: "preview", id: params.offerId }));
+function connectionOffer(value: unknown): ControllerAutomationConnectionOffer {
+  const record = connectionRecord(value);
   const verifiedAt = timestamp(record.verifiedAt);
   const expiresAt = timestamp(record.expiresAt);
   const duration = Date.parse(expiresAt) - Date.parse(verifiedAt);
-  if (record.id !== params.offerId || duration <= 0 || duration > 15 * 60_000) {
+  if (duration <= 0 || duration > 15 * 60_000) {
     throw new Error("Invalid connection offer.");
   }
   return { ...repository(record), verifiedAt, expiresAt };
+}
+
+export async function fetchPendingAutomationConnectionOffer(params: { automationId: string }) {
+  const offers = await connectionRequest(params.automationId, { kind: "offers" });
+  if (offers === undefined) return null;
+  if (!Array.isArray(offers) || offers.length > 1) throw new Error("Invalid connection offers.");
+  return offers.length ? connectionOffer(offers[0]) : null;
+}
+
+export async function previewAutomationConnectionOffer(params: OfferTarget): Promise<ControllerAutomationConnectionOffer> {
+  const offer = connectionOffer(await connectionRequest(params.automationId, { kind: "preview", id: params.offerId }));
+  if (offer.id !== params.offerId) throw new Error("Invalid connection offer.");
+  return offer;
 }
 
 export async function acceptAutomationConnectionOffer(params: OfferTarget) {

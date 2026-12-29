@@ -142,10 +142,10 @@ For one that Connect should list, you need Git, Node.js, pnpm and a checkout of 
    Instafy takes no password, PIN or card number, not even an app password. A service that has nothing else gets
    no plugin. People can sign in on its website in Instafy's browser, and Octo works there.
 
-   Setup uses two more lines: Octo opens the address where people sign in, and offers the `Validation:` line as
-   the first thing to try. If the plugin works on a schedule, Getting started also gives the exact prompt for its
-   runs. That prompt names the plugin: a run does not see the chat it came from, and by the name Octo finds the
-   guide.
+   Declare the address where people sign in so Octo can offer a walkthrough when a key is missing.
+   If a service has several portals, say how to choose one. Octo offers the `Validation:` line as the
+   first thing to try. For scheduled work, include the exact prompt in Getting started and name the plugin
+   in that prompt. A scheduled run finds the guide by name and has no access to the original chat.
 
    Use short `routing_keywords` in the languages people type. For other meanings of the same words, add
    `routing_exclusions`. For example, `[skill tree, skill game]` skips “a skill” in “add a skill tree” while
@@ -282,6 +282,18 @@ update keeps the previous copy even if setup added `node_modules`, `__pycache__`
 
 Connect checks the space’s files when the machine reports the import checkpoint or finishes the import.
 Setup can still be running. Reopening Connect also checks the files again, even if the notification was missed.
+
+With **Connect** or **Add and start**, if the import fails, **Retry** tries the import again.
+If the machine reports adding one plugin and setup then fails, Studio waits for you to press **Retry**.
+It runs `/skills start <name>` on the installed copy, keeping your edits. For a pack with several plugins,
+check the names in **Skills** and run `/skills start <name>` for each one you want to set up.
+
+Setup checks for an existing connection first. When a plugin needs a key from a known site,
+**Yes, guide me** opens Instafy's browser to help find the settings. Sign in yourself and keep
+the key hidden there. People watching the shared browser can see its pages, and Octo receives
+page snapshots. Reveal the key in your own private tab and paste it into the masked field in
+Studio. **I’ll provide it myself** moves focus to the masked field or **Add secret**.
+You can also use the field directly. Never paste a key into chat.
 
 **Installed** says only which files are there. Verify access with the plugin's own setup before reporting
 success. An unreadable folder gets a retry. Manage disabled or incomplete ones from **Skills**, and keep copies

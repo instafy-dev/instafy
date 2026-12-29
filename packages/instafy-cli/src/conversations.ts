@@ -1,5 +1,6 @@
 import kleur from "kleur";
 import { requestControllerApiJson } from "./api.js";
+import { messageSpeaker, type MessageSpeaker } from "./message-speaker.js";
 import { resolveSpaceId } from "./space-id.js";
 
 type ConversationCommonOptions = {
@@ -65,6 +66,7 @@ type ControllerProjectConversation = {
 type ControllerConversationMessage = {
   id: string;
   role: string;
+  speaker?: unknown;
   content: string;
   createdAt?: string | null;
   created_at?: string | null;
@@ -78,6 +80,7 @@ type ControllerConversationMessagesPage = {
 };
 
 type TranscriptMessage = Pick<ControllerConversationMessage, "id" | "role" | "content"> & {
+  speaker?: MessageSpeaker;
   createdAt: string | null;
 };
 
@@ -117,6 +120,18 @@ function record(value: unknown): Record<string, unknown> | null {
 
 function normalizedString(value: unknown): string {
   return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+// Match the briefing's displayed text. A command may expand to an
+// instruction for the agent which the human never actually wrote.
+function transcriptContent(message: ControllerConversationMessage): string {
+  if (message.role === "user") {
+    const metadata = record(message.metadata);
+    for (const shown of [record(metadata?.prompt_metadata)?.displayContent, metadata?.displayContent]) {
+      if (typeof shown === "string" && shown.trim()) return shown.trim();
+    }
+  }
+  return message.content;
 }
 
 function isTranscriptMessage(message: ControllerConversationMessage): boolean {
@@ -310,7 +325,8 @@ async function fetchConversationTranscript(
       messages.push({
         id: message.id,
         role: message.role,
-        content: message.content,
+        speaker: messageSpeaker(message.role, message.speaker),
+        content: transcriptContent(message),
         createdAt: trimOrNull(message.createdAt) ?? trimOrNull(message.created_at),
       });
       if (messages.length === options.limit) {

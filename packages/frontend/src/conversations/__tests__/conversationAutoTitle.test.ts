@@ -540,6 +540,21 @@ describe("conversationAutoTitle", () => {
     expect(getOpeningUserMessage(createConversation())).toBeNull();
   });
 
+  it("reads past an opening that only greets or is one word to the message that says something", () => {
+    const opening = (...contents: string[]) => getFirstUserMessage(contents.map((content) => userMessage(content)))?.content;
+    for (const greeting of ["Hello", "Hi there!", "hey @octo", "@octo hello :)", "Hey, can you help?", "Hola", "Test", "\u{1F44B}"]) {
+      expect(opening(greeting, "Book the March invoices", "Yes, that one"), greeting).toBe("Book the March invoices");
+    }
+    expect(opening("Hi", "test", "Make a page about cats")).toBe("Make a page about cats");
+    // Nothing else has been written yet.
+    expect(opening("Hello")).toBe("Hello");
+    expect(opening("Hello", "ok")).toBe("Hello");
+    // A command, a link, code or a secret's name opened the chat: what follows answers it.
+    for (const first of ["/skills start freefinance", "https://example.com/a/b", "`npm test`", "Password", "x9_y", "Hi, my PIN"]) {
+      expect(opening(first, "Yes, that one"), first).toBe(first);
+    }
+  });
+
   it("does not know the opening message of a chat loaded from the controller or rebuilt here", () => {
     // Its history is in the message query; the local list holds only what
     // arrived since, such as a reply sent after a reload.

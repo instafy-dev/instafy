@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
+use tokio::sync::OwnedMutexGuard;
 use tokio::time::timeout;
 use tokio_postgres::{types::Json as PgJson, GenericClient, Row, Transaction};
 use uuid::Uuid;
@@ -3343,17 +3344,40 @@ async fn get_internal_credential(
         return managed_ai_internal_credential(&state.config).map(Json);
     }
 
+    // The in-process lock avoids duplicate work on one controller. The row
+    // lock below is the cross-controller authority: rotating refresh tokens
+    // are not safe under a process-local mutex alone.
+    let refresh_lock = state.credential_refresh_locks.lock_for(credential_id).await;
+    let refresh_guard = refresh_lock.lock_owned().await;
+
+    // In a task of its own, so a caller that goes away meanwhile cannot lose
+    // the login: ChatGPT takes a refresh token once, and until the next one is
+    // stored only this lease has it.
+    tokio::spawn(lease_user_credential(
+        state,
+        refresh_guard,
+        credential_id,
+        query.force_refresh,
+    ))
+    .await
+    .unwrap_or_else(|error| {
+        Err(internal_error(format!(
+            "credential lease task failed: {error}"
+        )))
+    })
+}
+
+async fn lease_user_credential(
+    state: AppState,
+    _refresh_guard: OwnedMutexGuard<()>,
+    credential_id: Uuid,
+    force_refresh: bool,
+) -> Result<Json<InternalCredentialResponse>, (StatusCode, Json<ApiError>)> {
     let keys = state
         .config
         .credential_keys
         .as_ref()
         .ok_or_else(|| internal_error("CREDENTIAL_ENCRYPTION_KEY is not configured"))?;
-
-    // The in-process lock avoids duplicate work on one controller. The row
-    // lock below is the cross-controller authority: rotating refresh tokens
-    // are not safe under a process-local mutex alone.
-    let refresh_lock = state.credential_refresh_locks.lock_for(credential_id).await;
-    let _refresh_guard = refresh_lock.lock().await;
 
     let mut connection = state
         .pool
@@ -3366,13 +3390,17 @@ async fn get_internal_credential(
         ))
     })?;
 
+    // Held against another lease, a revoke or a re-encryption until the
+    // commit, but not against the key-share lock a new job takes for its
+    // foreign key to this row: a message need not wait for a renewal to be
+    // accepted.
     let row = transaction
         .query_opt(
             "select kind, nonce_b64, ciphertext_b64, metadata
              from user_credentials
              where id = $1 and revoked_at is null
              limit 1
-             for update",
+             for no key update",
             &[&credential_id],
         )
         .await
@@ -3406,7 +3434,7 @@ async fn get_internal_credential(
     // https://auth.openai.com/oauth/token, and the resulting failure was
     // reported to the user as a Codex problem.
     let auth_json_to_persist = if kind == CREDENTIAL_KIND_CODEX_AUTH_JSON {
-        maybe_refresh_codex_oauth_access_token(&state, &parsed, query.force_refresh).await?
+        maybe_refresh_codex_oauth_access_token(&state, &parsed, force_refresh).await?
     } else {
         maybe_refresh_gemini_oauth_access_token(&metadata).await?
     };
@@ -3523,8 +3551,18 @@ async fn set_internal_credential_usage(
 #[derive(Debug, Deserialize)]
 struct CodexOauthRefreshResponse {
     id_token: Option<String>,
-    access_token: Option<String>,
+    access_token: String,
     refresh_token: Option<String>,
+}
+
+/// The sign-in service may echo login material in its errors. Keep only the
+/// kind of failure, including in the controller log.
+#[derive(Debug)]
+enum CodexRenewalFailure {
+    LoginRefused,
+    Unavailable,
+    NoAnswer,
+    InvalidAnswer,
 }
 
 fn chatgpt_access_token_expires_at(auth_json: &JsonValue) -> Option<DateTime<Utc>> {
@@ -3615,50 +3653,27 @@ async fn maybe_refresh_codex_oauth_access_token(
 
     let refresh = match request_codex_oauth_refresh(state, refresh_token).await {
         Ok(refresh) => refresh,
-        Err(message) => {
-            // A failed rotation must not take down credential fetches while
-            // the stored access token is still valid: the upstream validates
-            // signature + expiry, so serving the stored token degrades
-            // gracefully instead of hard-failing every runtime turn with an
-            // error that masquerades as a model failure (2026-07-06 incident:
-            // agent turns aborted ~350ms in, "Finishing response from saved
-            // workspace context", hours of misdiagnosis).
-            if should_serve_stale_codex_access_token_after_refresh_failure(
+        Err(failure) => {
+            let can_still_serve = should_serve_stale_codex_access_token_after_refresh_failure(
                 auth_json,
                 force_refresh,
                 Utc::now(),
-            ) {
-                tracing::warn!(
-                    %message,
-                    "Codex OAuth refresh failed; serving the stored, still-valid access token instead of failing the credential fetch"
-                );
+            );
+            tracing::warn!(?failure, can_still_serve, "Codex OAuth refresh failed");
+            if can_still_serve {
                 return Ok(None);
             }
-            return Err(internal_error(message));
-        }
-    };
-
-    let access_token = match refresh
-        .access_token
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        Some(access_token) => access_token,
-        None => {
-            let message = "Codex OAuth refresh returned no access_token".to_string();
-            if should_serve_stale_codex_access_token_after_refresh_failure(
-                auth_json,
-                force_refresh,
-                Utc::now(),
-            ) {
-                tracing::warn!(
-                    %message,
-                    "Codex OAuth refresh failed; serving the stored, still-valid access token instead of failing the credential fetch"
-                );
-                return Ok(None);
-            }
-            return Err(internal_error(message));
+            // Only a refused login calls for another sign-in. A temporary
+            // outage can use the caller's normal bounded retry budget.
+            return Err(match failure {
+                CodexRenewalFailure::LoginRefused => (
+                    StatusCode::FAILED_DEPENDENCY,
+                    Json(ApiError::new("Codex OAuth refresh failed. Sign in again.")),
+                ),
+                _ => crate::errors::service_unavailable(
+                    "The sign-in service is temporarily unavailable.",
+                ),
+            });
         }
     };
 
@@ -3677,7 +3692,7 @@ async fn maybe_refresh_codex_oauth_access_token(
     }
     refreshed_tokens.insert(
         "access_token".to_string(),
-        JsonValue::String(access_token.to_string()),
+        JsonValue::String(refresh.access_token.trim().to_string()),
     );
     if let Some(updated_refresh_token) = refresh
         .refresh_token
@@ -3700,14 +3715,14 @@ async fn maybe_refresh_codex_oauth_access_token(
 }
 
 /// Performs the OAuth refresh request itself, returning the parsed response
-/// or a human-readable failure message. Kept separate from
+/// or the reason it failed. Kept separate from
 /// `maybe_refresh_codex_oauth_access_token` so the caller can decide whether
 /// a failure is fatal (forced refresh / expired token) or degradable (the
 /// stored access token is still valid).
 async fn request_codex_oauth_refresh(
     state: &AppState,
     refresh_token: &str,
-) -> Result<CodexOauthRefreshResponse, String> {
+) -> Result<CodexOauthRefreshResponse, CodexRenewalFailure> {
     let payload = json!({
         "client_id": CODEX_OAUTH_CLIENT_ID,
         "grant_type": "refresh_token",
@@ -3723,24 +3738,61 @@ async fn request_codex_oauth_refresh(
 
     let response = timeout(Duration::from_secs(12), request.send())
         .await
-        .map_err(|_| "Codex OAuth refresh request timed out".to_string())?
-        .map_err(|error| format!("Codex OAuth refresh request failed: {error}"))?;
+        .map_err(|_| CodexRenewalFailure::NoAnswer)?
+        .map_err(|_| CodexRenewalFailure::NoAnswer)?;
 
-    let status = response.status();
-    let body = response
-        .text()
-        .await
-        .map_err(|error| format!("Codex OAuth refresh response invalid: {error}"))?;
-
-    if !status.is_success() {
-        return Err(format!(
-            "Codex OAuth refresh failed: {}",
-            extract_refresh_error_message(&body)
-        ));
+    if !response.status().is_success() {
+        return Err(classify_codex_renewal_refusal(response).await);
     }
+    // The refresh token is spent once the answer has started, and only the
+    // rest of the answer has the next one: giving up early would lose it.
+    let answer = timeout(
+        Duration::from_secs(60),
+        response.json::<CodexOauthRefreshResponse>(),
+    )
+    .await
+    .map_err(|_| CodexRenewalFailure::NoAnswer)?
+    .map_err(|_| CodexRenewalFailure::InvalidAnswer)?;
+    if answer.access_token.trim().is_empty() {
+        return Err(CodexRenewalFailure::InvalidAnswer);
+    }
+    Ok(answer)
+}
 
-    serde_json::from_str(&body)
-        .map_err(|error| format!("Codex OAuth refresh response invalid: {error}"))
+/// A gateway challenge can be a 400 or 403 too. Recognize only the grant
+/// errors Codex understands, in the same shapes as the proxy's static login.
+/// A 401 rejects the login unless the service explicitly asks us to retry.
+async fn classify_codex_renewal_refusal(response: reqwest::Response) -> CodexRenewalFailure {
+    use reqwest::StatusCode as Http;
+    let status = response.status();
+    if !matches!(
+        status,
+        Http::BAD_REQUEST | Http::UNAUTHORIZED | Http::FORBIDDEN
+    ) {
+        return CodexRenewalFailure::Unavailable;
+    }
+    let body = match timeout(Duration::from_secs(12), response.json::<JsonValue>()).await {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(error)) if error.is_decode() => JsonValue::Null,
+        _ => return CodexRenewalFailure::NoAnswer,
+    };
+    let code = [&body["error"], &body["error"]["code"], &body["code"]]
+        .into_iter()
+        .filter_map(JsonValue::as_str)
+        .find(|value| !value.trim().is_empty())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match code.as_str() {
+        "temporarily_unavailable" | "server_error" | "slow_down" => {
+            CodexRenewalFailure::Unavailable
+        }
+        "refresh_token_expired" | "refresh_token_reused" | "refresh_token_invalidated" => {
+            CodexRenewalFailure::LoginRefused
+        }
+        "invalid_grant" if status == Http::BAD_REQUEST => CodexRenewalFailure::LoginRefused,
+        _ if status == Http::UNAUTHORIZED => CodexRenewalFailure::LoginRefused,
+        _ => CodexRenewalFailure::Unavailable,
+    }
 }
 
 /// After a FAILED refresh, decide between serving the stored access token and
@@ -3757,30 +3809,6 @@ fn should_serve_stale_codex_access_token_after_refresh_failure(
 ) -> bool {
     !force_refresh
         && chatgpt_access_token_expires_at(auth_json).is_some_and(|expires_at| expires_at > now)
-}
-
-fn extract_refresh_error_message(body: &str) -> String {
-    let parsed = serde_json::from_str::<JsonValue>(body).ok();
-    parsed
-        .as_ref()
-        .and_then(|value| value.get("error_description"))
-        .and_then(JsonValue::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .or_else(|| {
-            parsed
-                .as_ref()
-                .and_then(|value| value.get("error"))
-                .and_then(|value| match value {
-                    JsonValue::String(text) => Some(text.as_str()),
-                    JsonValue::Object(map) => map.get("message").and_then(JsonValue::as_str),
-                    _ => None,
-                })
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-        })
-        .unwrap_or("OAuth refresh failed")
-        .to_string()
 }
 
 fn codex_oauth_token_url() -> String {
@@ -5776,3 +5804,7 @@ mod reconnect_tests;
 #[cfg(test)]
 #[path = "credentials_proxy_wait_tests.rs"]
 mod proxy_wait_tests;
+
+#[cfg(test)]
+#[path = "credentials_renewal_tests.rs"]
+mod renewal_tests;

@@ -13,7 +13,7 @@ import { paneStateFor } from "../landingPanes";
 import * as chrome from "../landingStudioChrome";
 import { SESSION_SCENARIOS, beatIndex, browserContinuation, type TurnBeatId } from "../landingTurnScript";
 
-// The landing draws the Shared Browser's ticker, edge glow and site approval
+// The landing draws the Shared Browser's ticker, control line and site approval
 // as presentational replicas: the studio's own components announce themselves
 // (aria-live, role="status") and take focus (the prompt focuses Deny), and
 // nothing in the landing's window may. These checks render the studio's
@@ -85,14 +85,14 @@ describe("the landing's browser replicas match the studio's components", () => {
     }
   });
 
-  it("draws the edge glow with RemoteControlSurface's own markup while Octo works", async () => {
+  it("draws the control line with RemoteControlSurface's own markup while Octo works", async () => {
     const landing = await landingAt("navigate");
     const glow = landing.querySelector('[data-testid="landing-browser-glow"] .browser-agent-surface') as HTMLElement;
     await render(<RemoteControlSurface controller="Octo" working />);
     const studio = container.querySelector('[data-testid="browser-agent-surface"]') as HTMLElement;
     expect(glow.dataset.working).toBe(studio.dataset.working);
     expect(tokens(glow.className)).toEqual(tokens(studio.className));
-    expect(tokens(glow.firstElementChild?.className)).toEqual(tokens(studio.querySelector(".browser-agent-glow")?.className));
+    expect(tokens(glow.firstElementChild?.className)).toEqual(tokens(studio.querySelector(".browser-control-line")?.className));
   });
 
   it("asks for the site in SharedBrowserApprovalPrompt's own words", async () => {
