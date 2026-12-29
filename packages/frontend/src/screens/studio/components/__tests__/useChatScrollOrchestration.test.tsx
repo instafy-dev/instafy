@@ -898,6 +898,39 @@ describe("useChatScrollController", () => {
       expect(node().scrollTop).toBe(426);
     });
 
+    it.each(["same", "trailing step", "other", "running"])("reopens only the completed reply followed before restart (%s)", async state => {
+      vi.stubGlobal("instafyDesktop", {});
+      const chat = "resume-draft-" + state;
+      persistWorkspaceTabsState({ projects: { "test-project": { conversations: [chat, "elsewhere"], activeConversationId: "elsewhere" } } });
+      await act(async () => root.render(<AnchorHarness conversationId={chat} live scrollHeight={900}
+        rows={[{ id: "reply-draft:private-job", top: 400, height: 500, replyInset: 0, text: ["private words"] }]} />));
+      await act(async () => root.render(null));
+      const saved = localStorage.getItem("instafy.workspace.chat-positions.v1");
+      expect(saved).not.toBeNull();
+      expect(saved).not.toMatch(/private|reply-draft/);
+
+      const metadata = { jobId: state === "other" ? "another" : "private-job", outcome: state === "running" ? "in_progress" : "succeeded" };
+      const messages = [{ ...createMessage(id), metadata }];
+      if (state === "trailing step") messages.push({ ...createMessage("step"), metadata: { ...metadata, outcome: "in_progress" } });
+      const resume = state === "same" || state === "trailing step";
+      // Reopen under the hydrated local ID so no in-memory visit can match.
+      const local = "conv-" + chat;
+      const answer = { id, top: 200, height: 1400 };
+      await act(async () => root.render(<AnchorHarness conversationId={local} controllerId={chat}
+        historyVisit={{ ...visit(local, "cold-draft"), resume: state === "running" ? "reply" : true }}
+        historyMessages={messages} rows={[answer]} scrollHeight={1600} />));
+      expect(node().scrollTop).toBeCloseTo(resume ? 700 - node().clientHeight / 3 : 1400);
+      if (resume) {
+        // Older rows can finish layout between restoration and the first paint.
+        answer.top += 36;
+        resizeCallback?.([], {} as ResizeObserver);
+        expect(node().scrollTop).toBeCloseTo(736 - node().clientHeight / 3);
+        node().scrollTop = 1400;
+        await act(async () => window.dispatchEvent(new Event("pagehide")));
+        expect(localStorage.getItem("instafy.workspace.chat-positions.v1")).toBeNull();
+      }
+    });
+
     it.each([false, true])("restores a saved row across pages and forgets it at the bottom (live %s)", async live => {
       const chat = `desktop-reopen-${live}`;
       await quitReading(chat);

@@ -692,6 +692,9 @@ ten seconds for delayed content to become tall enough.
 The desktop and mobile apps also save up to 50 chat reading positions locally across restarts.
 These records contain an account-scoped chat key, message IDs, a timestamp and layout measurements.
 Message text stays out of these records. Returning to the bottom clears the saved position.
+When you switch chats during a live reply, the app remembers the length and height you
+saw and a hash of the job ID. After a restart, it uses that progress only if the same
+reply has finished.
 
 On mobile, the sidebar and its Team & spaces/More drill-ins have history entries. Back dismisses
 one level; selecting a destination first closes that sidebar history branch and then opens the

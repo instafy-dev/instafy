@@ -11,24 +11,34 @@ type Position = {
   anchor: { messageId: string; offset: number; readFraction?: number };
 };
 
+type DraftProgress = { characters: number; height: number };
+type SavedPosition = { key: string } & ((Position & { timestamp: number }) | (DraftProgress & { draftKey: string }));
+
 const STORAGE = "instafy.workspace.chat-positions.v1";
 const MAX_POSITIONS = 50;
 
-function savedPositions(): Array<Position & { key: string; timestamp: number }> {
+function savedPositions(): SavedPosition[] {
   try {
     const data = JSON.parse(localStorage.getItem(STORAGE) ?? "[]");
-    return Array.isArray(data) ? data.slice(0, MAX_POSITIONS).filter(entry =>
-      typeof entry?.key === "string" && Number.isFinite(entry.clientWidth) && Number.isFinite(entry.timestamp) &&
-      (entry.turnStartId === undefined || (typeof entry.turnStartId === "string" && isUuid(entry.turnStartId))) &&
-      typeof entry.anchor?.messageId === "string" && isUuid(entry.anchor.messageId) &&
-      Number.isFinite(entry.anchor.offset) && Number.isFinite(entry.anchor.readFraction)) : [];
+    if (!Array.isArray(data)) return [];
+    return data.slice(0, MAX_POSITIONS).filter(entry => {
+      if (typeof entry?.key !== "string") return false;
+      if ("draftKey" in entry) {
+        return typeof entry.draftKey === "string" && Number.isSafeInteger(entry.characters) && entry.characters >= 0 &&
+          Number.isFinite(entry.height) && entry.height >= 0;
+      }
+      return Number.isFinite(entry.clientWidth) && Number.isFinite(entry.timestamp) &&
+        (entry.turnStartId === undefined || (typeof entry.turnStartId === "string" && isUuid(entry.turnStartId))) &&
+        typeof entry.anchor?.messageId === "string" && isUuid(entry.anchor.messageId) &&
+        Number.isFinite(entry.anchor.offset) && Number.isFinite(entry.anchor.readFraction);
+    });
   } catch {
     return [];
   }
 }
 
 // The in-memory Back/Forward snapshots remain authoritative in a running
-// window. Persist only source message IDs and geometry for the visible row.
+// window. Only the same completed turn may resume a live reading position.
 export function desktopChatPosition(userId: string, projectId: string, localId: string, controllerId: string) {
   if (!isDesktopShell() && !Capacitor.isNativePlatform()) return null;
   // Direct links can open under the controller ID before the tab list
@@ -39,9 +49,14 @@ export function desktopChatPosition(userId: string, projectId: string, localId: 
   const initial = tabs?.conversations.some(id => id === localId || id === controllerId) ? saved : undefined;
   let previous = JSON.stringify(saved);
   return {
-    initial,
-    save(snapshot: { clientWidth: number; anchor: (Position["anchor"] & { replyId?: string }) | null }, messages: ChatMessage[]) {
-      const { clientWidth, anchor } = snapshot;
+    initial: initial && !("draftKey" in initial) ? initial : undefined,
+    draft: initial && "draftKey" in initial ? initial : undefined,
+    save(snapshot: {
+      clientWidth: number;
+      anchor: (Position["anchor"] & { replyId?: string }) | null;
+      followedDraft?: DraftProgress & { jobId: string };
+    }, messages: ChatMessage[]) {
+      const { clientWidth, anchor, followedDraft } = snapshot;
       // Never persist a temporary draft ID, a run ID or any message text.
       const id = anchor?.replyId ?? anchor?.messageId;
       const reply = id && isUuid(id) ? messages.find(message => message.id === id) : undefined;
@@ -49,7 +64,9 @@ export function desktopChatPosition(userId: string, projectId: string, localId: 
       // as the first saved step we saw, so its turn has the same layout.
       const job = anchor?.replyId && anchor.messageId.slice("agent-job-thread:".length);
       const start = job && reply ? messages.find(message => extractAgentJobId(message) === job && isUuid(message.id)) : undefined;
-      const next = anchor && reply?.timestamp != null ? {
+      const next = followedDraft ? {
+        key, draftKey: conversationLayoutKey(followedDraft.jobId), characters: followedDraft.characters, height: followedDraft.height,
+      } : anchor && reply?.timestamp != null ? {
         key, clientWidth, timestamp: start?.timestamp ?? reply.timestamp,
         turnStartId: start && start.id !== reply.id ? start.id : undefined,
         anchor: { messageId: reply.id, offset: anchor.offset, readFraction: anchor.readFraction },
