@@ -17,6 +17,7 @@
 		4D22ABE92AF431CB00220026 /* CapApp-SPM in Frameworks */ = {isa = PBXBuildFile; productRef = 4D22ABE82AF431CB00220026 /* CapApp-SPM */; };
 		50379B232058CBB4000EE86E /* capacitor.config.json in Resources */ = {isa = PBXBuildFile; fileRef = 50379B222058CBB4000EE86E /* capacitor.config.json */; };
 		504EC3081FED79650016851F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 504EC3071FED79650016851F /* AppDelegate.swift */; };
+		7E50AAD42FA0111500A0BEEF /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E50AAD32FA0111500A0BEEF /* SceneDelegate.swift */; };
 		D420DD45E61D4739A9D9D994 /* InstafyARFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8E6A75B71D14F3DBF0AC348 /* InstafyARFiles.swift */; };
 		01A29CCC56C34DB0A64E19C0 /* InstafyARMesh.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D978A13D3764E7DA62541A0 /* InstafyARMesh.swift */; };
 		01A29CCC56C34DB0A64E19C1 /* InstafyARCoverage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D978A13D3764E7DA62541A1 /* InstafyARCoverage.swift */; };
@@ -53,6 +54,7 @@
 		50379B222058CBB4000EE86E /* capacitor.config.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = capacitor.config.json; sourceTree = "<group>"; };
 		504EC3041FED79650016851F /* App.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = App.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		504EC3071FED79650016851F /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		7E50AAD32FA0111500A0BEEF /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
 		F8E6A75B71D14F3DBF0AC348 /* InstafyARFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstafyARFiles.swift; sourceTree = "<group>"; };
 		4D978A13D3764E7DA62541A0 /* InstafyARMesh.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstafyARMesh.swift; sourceTree = "<group>"; };
 		4D978A13D3764E7DA62541A1 /* InstafyARCoverage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstafyARCoverage.swift; sourceTree = "<group>"; };
@@ -120,6 +122,7 @@
 			children = (
 				50379B222058CBB4000EE86E /* capacitor.config.json */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
+				7E50AAD32FA0111500A0BEEF /* SceneDelegate.swift */,
 				F8E6A75B71D14F3DBF0AC348 /* InstafyARFiles.swift */,
 				4D978A13D3764E7DA62541A0 /* InstafyARMesh.swift */,
 				4D978A13D3764E7DA62541A1 /* InstafyARCoverage.swift */,
@@ -281,6 +284,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
+				7E50AAD42FA0111500A0BEEF /* SceneDelegate.swift in Sources */,
 				D420DD45E61D4739A9D9D994 /* InstafyARFiles.swift in Sources */,
 				01A29CCC56C34DB0A64E19C0 /* InstafyARMesh.swift in Sources */,
 				01A29CCC56C34DB0A64E19C1 /* InstafyARCoverage.swift in Sources */,

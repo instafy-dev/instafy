@@ -148,6 +148,10 @@ certificate) compares the SHA-256 of the DER certificate (`IOS_DIST_CERT_SHA256`
 the SDK minimum past what the image carries, the lane fails in the Xcode selection step before
 any signing; switch `runs-on` to `macos-26` (and update the workflow guard).
 
+Apps built with Xcode 27 or later start only if they use the scene life cycle. The app does
+(`SceneDelegate.swift`, checked by `pnpm test:ios:config`), so it does not keep the lane on
+Xcode 26.
+
 ## Tests
 
 `node --test scripts/release/ios/*.test.mjs` (the workflow guard parses the workflow text
