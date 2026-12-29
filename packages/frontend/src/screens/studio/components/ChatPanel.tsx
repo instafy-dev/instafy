@@ -388,7 +388,7 @@ import { useMessageContext } from "../../../conversations/useMessageContext";
 import { useStudioNavigation } from "../../../navigation/useStudioNavigation";
 import { openedMessageRowId, revealCanonicalMessageTarget } from "./messageContextPresentation";
 import { ChatScrollSnapshotBoundary } from "./ChatScrollSnapshotBoundary";
-import { artifactScrollVisit, chatScrollSnapshotKey, resolveChatScrollHistoryVisit } from "./chatScrollHistory";
+import { artifactScrollVisit, chatReadingLocation, chatScrollSnapshotKey, resolveChatScrollHistoryVisit } from "./chatScrollHistory";
 import {
   askAboutSelection,
   buildMessageSelectionReplyContext,
@@ -801,10 +801,18 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   [activeProjectId, conversationsProjectKey, goToStudio, openConnectedChat, resolveConversationLocalId]);
   const searchReturn = useStudioSearchReturn();
   const messageQueryClient = useQueryClient();
+  const { tabs: workspaceTabs, keepTabOpen, openPanelTab, openConversationTab, openJobThreadTab, requestUrlPush, peekUrlNavigation } = useWorkspaceTabs();
+  // The parent consumes this intent in layout. Keep it through any further
+  // renders before the URL arrives, but never reposition an outgoing chat on Back.
+  const [openingTab, setOpeningTab] = useState(false);
+  useLayoutEffect(() => {
+    setOpeningTab(peekUrlNavigation?.() === "push");
+  }, [activeConversationId, location.key, peekUrlNavigation]);
   const requestedMessageId = new URLSearchParams(location.search).get("messageId")?.trim() || null;
   const messageTargetActive = Boolean(requestedMessageId && !jobThread);
+  const readingLocation = chatReadingLocation(location, openingTab && !jobThread && !messageTargetActive);
   const chatScrollHistoryVisit = resolveChatScrollHistoryVisit({
-    location, canReadHistory, userId: currentUserId, projectId: activeProjectId ?? null,
+    location: readingLocation, canReadHistory, userId: currentUserId, projectId: activeProjectId ?? null,
     conversationsProjectKey, conversationId: activeConversationId,
     conversationControllerId: activeConversationControllerId, jobThread,
   });
@@ -1410,7 +1418,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const handlePreparedEmailInviteConsumed = useCallback(() => {
     setPreparedEmailInviteFromCommand(null);
   }, []);
-  const { tabs: workspaceTabs, keepTabOpen, openPanelTab, openConversationTab, openJobThreadTab, requestUrlPush, peekUrlNavigation } = useWorkspaceTabs();
   const guardNavigation = useStudioGuardedNavigation();
   const hasComposerViewNavigation = showComposerNavigationButton && (hasResources || pauseOffersBrowserTab || (conversationWorkspace && workspaceTabs.some(tab => tab.workspaceOwner?.conversationId === activeConversationId)));
   const previewTabs = touchLikeInput && !splitSurfaces && visiblePreviewId
@@ -2403,12 +2410,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       ? surfaceScope : null, filterChoice,
   );
   const filterId = messageFilter.active?.id ?? null;
-  // The parent consumes this intent in layout. Keep it through any further
-  // renders before the URL arrives, but never reposition an outgoing chat on Back.
-  const [openingTab, setOpeningTab] = useState(false);
-  useLayoutEffect(() => {
-    setOpeningTab(peekUrlNavigation?.() === "push");
-  }, [activeConversationId, location.key, peekUrlNavigation]);
   // AI participants active in this conversation (default assistant when
   // enabled plus any added agents).
   const conversationRosterAgents = useMemo<ConversationRosterAgent[]>(
@@ -2535,7 +2536,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const chatTranscriptIdentityLayout = openingLayout ?? "participants";
   const loadingTranscript = isInitialHistoryLoading || !openingLayout;
   const chatScrollMutationIdentity = JSON.stringify([
-    location.key, currentUserId, activeProjectId, conversationsProjectKey,
+    readingLocation.key, currentUserId, activeProjectId, conversationsProjectKey,
     activeConversationId, jobThread?.jobId ?? null, browserSubtab, filterId,
   ]);
   const {
@@ -2606,7 +2607,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const hasReplyDraft = replyDrafts.messages.length > 0;
   const { hasNewMessages, replyInProgress, jumpToLatest: jumpToNewMessages } = useChatNewMessages({
     visitKey: chatScrollSnapshotKey(chatScrollHistoryVisit),
-    routeKey: location.key,
+    routeKey: readingLocation.key,
     currentUserId,
     // Keep tracking arrivals for All messages. A jump within a filtered
     // transcript could miss the new message entirely.

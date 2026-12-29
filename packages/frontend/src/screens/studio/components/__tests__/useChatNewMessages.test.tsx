@@ -3,6 +3,7 @@ import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { ChatMessage } from "../../types";
+import { chatReadingLocation, chatScrollSnapshotKey, resolveChatScrollHistoryVisit } from "../chatScrollHistory";
 import { useChatNewMessages } from "../useChatNewMessages";
 import { ChatNewMessagesButton } from "../ChatNewMessagesButton";
 
@@ -90,6 +91,32 @@ describe("new arrivals above the composer", () => {
     metrics.scrollTop = 100;
     await update({ visitKey: "caught-up" });
     expect(action()).toBeNull();
+  });
+
+  it("offers a working jump as soon as the selected chat is pushed, before Router catches up", async () => {
+    const routed = { key: "route-a", pathname: "/studio", search: "?projectId=p&conversationId=a" };
+    const entry = { key: "route-b", usr: { instafyResumeChat: true } };
+    window.history.replaceState(entry, "", "/studio?projectId=p&conversationId=b");
+    expect(chatReadingLocation(routed, false)).toBe(routed);
+    const location = chatReadingLocation(routed, true);
+    const visit = resolveChatScrollHistoryVisit({
+      location, canReadHistory: true, userId: "viewer-a", projectId: "p", conversationsProjectKey: "p",
+      conversationId: "b", conversationControllerId: null,
+    });
+    await update({ visitKey: chatScrollSnapshotKey(visit), routeKey: location.key, enabled: !!visit,
+      arrivalHistoryRef: { current: { pending: true } } });
+    expect(action()?.textContent).toBe("New messages");
+    await act(async () => action()!.click());
+    expect(onJumpToLatest).toHaveBeenCalledOnce();
+    expect(action()).toBeNull();
+  });
+
+  it("leaves other navigations and explicit message links to Router", () => {
+    const routed = { key: "route-a", pathname: "/studio", search: "?projectId=p&conversationId=a" };
+    window.history.replaceState({ key: "other" }, "", "/studio?projectId=p&conversationId=b");
+    expect(chatReadingLocation(routed, true)).toBe(routed);
+    window.history.replaceState({ key: "target", usr: { instafyResumeChat: true } }, "", "?conversationId=b&messageId=m");
+    expect(chatReadingLocation(routed, true)).toBe(routed);
   });
 
   it("does not promote old history or a self message when returning above the bottom", async () => {

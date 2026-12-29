@@ -34,6 +34,19 @@ export function chatScrollSnapshotKey(visit: ChatScrollHistoryVisit | null): str
   return chatTranscriptPrefix(visit) + visit.key;
 }
 
+// A tab push updates browser history in layout. Router can publish that entry
+// several frames later, after the selected transcript is already readable.
+export function chatReadingLocation(
+  routed: { key: string; pathname: string; search: string; state?: unknown },
+  openingTab: boolean,
+) {
+  if (!openingTab) return routed;
+  const entry = window.history.state;
+  if (entry?.usr?.instafyResumeChat !== true || typeof entry.key !== "string" || entry.key === routed.key ||
+      window.location.pathname !== routed.pathname || new URLSearchParams(window.location.search).has("messageId")) return routed;
+  return { key: entry.key, state: entry.usr, search: window.location.search };
+}
+
 /** A route may be ahead of (or behind) the hydrated project/conversation providers. */
 export function resolveChatScrollHistoryVisit({
   location,
