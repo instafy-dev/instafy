@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { controllerClient } from "../sdk/instafy";
 import { useStatus } from "../status/useStatus";
 
@@ -27,6 +27,23 @@ export function canStartSpaceOnThisComputer(): boolean {
   );
 }
 
+// Keep only the id returned by the host for an ordinary workspace restore,
+// scoped to the open space. A Personal Browser start cannot supply it.
+let workspaceRestore: { projectId: string; pending: boolean; runtimeId: string | null } | null = null;
+
+function publishRestore(value: typeof workspaceRestore) {
+  workspaceRestore = value;
+  for (const listener of startListeners) listener();
+}
+
+export function useDesktopWorkspaceRestore(projectId: string | null) {
+  return useSyncExternalStore(
+    subscribeToStarts,
+    () => workspaceRestore?.projectId === projectId ? workspaceRestore : null,
+    () => null,
+  );
+}
+
 /**
  * Only Desktop knows whether a normal worker was running here. Ask it once
  * when this space opens and once per sign-in handoff. The host checks the
@@ -34,31 +51,45 @@ export function canStartSpaceOnThisComputer(): boolean {
  */
 export function useRestoreDesktopWorkspace(projectId: string | null, onStarted: () => Promise<void>) {
   const { showStatus } = useStatus();
+  const actions = useRef({ onStarted, showStatus });
+  useLayoutEffect(() => { actions.current = { onStarted, showStatus }; }, [onStarted, showStatus]);
   useEffect(() => {
     const desktop = window.instafyDesktop;
     const restore = desktop?.restoreDesktopWorkspace;
     if (!projectId || !restore) return;
     let active = true;
     let lastHandoff: string | undefined;
-    const resume = (handoffId?: string) => {
-      void restore(projectId, controllerClient.core.baseUrl, handoffId).then((started) => {
-        if (active && started) void onStarted();
-      }).catch(() => {
-        if (active) showStatus("Couldn’t restart this space on your computer. Start it again in Machines.", "warning", 6000);
-      });
+    let pending = 0;
+    let runtimeId: string | null = null;
+    const resume = async (handoffId?: string) => {
+      pending++;
+      publishRestore({ projectId, pending: true, runtimeId });
+      try {
+        const started = await restore(projectId, controllerClient.core.baseUrl, handoffId);
+        if (active && started) {
+          runtimeId = started;
+          await actions.current.onStarted();
+        }
+      } catch {
+        if (active) actions.current.showStatus("Couldn’t restart this space on your computer. Start it again in Machines.", "warning", 6000);
+      } finally {
+        pending--;
+        if (active) publishRestore({ projectId, pending: pending > 0, runtimeId });
+      }
     };
-    resume();
+    // A discarded Strict Mode mount must not consume the one-shot host hint.
+    queueMicrotask(() => { if (active) void resume(); });
     const observe = (status: InstafyDesktopPersonalBrowserStatus) => {
       const id = status.humanInputRequest?.handoffId;
       if (active && id && id !== lastHandoff && status.projectId === projectId && !status.agentControlEnabled) {
         lastHandoff = id;
-        resume(id);
+        void resume(id);
       }
     };
     const unsubscribe = desktop.onPersonalBrowserStatus?.(observe);
     void desktop.personalBrowserStatus?.().then(observe).catch(() => undefined);
-    return () => { active = false; unsubscribe?.(); };
-  }, [projectId, onStarted, showStatus]);
+    return () => { active = false; unsubscribe?.(); publishRestore(null); };
+  }, [projectId]);
 }
 
 // One start at a time: a second press, or Studio's own start, while one is

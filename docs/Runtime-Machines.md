@@ -623,7 +623,11 @@ there.
 - The status answer says of the selected machine whether a person picked it (`isPickedByPerson`). A
   computer that connects is selected without that. When the computer a person picked is off, the Studio
   asks whether to use the best available machine instead. It asks nothing about one that had only
-  connected.
+  connected. Desktop waits for its workspace restore before asking. If the machine Studio already
+  uses is the private worker that Desktop just restored for this space, Machines shows the offline
+  choice and the current worker separately and skips the prompt. Studio compares the id returned by
+  that restore with the effective machine id. A matching name, a Personal Browser worker or a session
+  override cannot establish this. The saved choice and the controller’s placement rules stay intact.
 - A pick, like a start being asked for, is held in the memory of the controller that took it. It
   ends when that controller restarts, and the clean-up of any other one takes the picked machine off
   the list too.

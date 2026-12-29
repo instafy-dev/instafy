@@ -53,6 +53,7 @@ interface RuntimeOperationsContextValue {
   refreshRuntimeStatuses: () => Promise<void>;
   setSessionRuntimeOverride: (runtimeId: string | null) => void;
   clearSessionRuntimeOverride: () => void;
+  restoredStandInId: string | null;
   effectiveRuntimeId: string | null;
   effectiveRuntimeSource: "session" | "preference" | "auto";
   runtimeReady: boolean;
@@ -92,7 +93,7 @@ export function RuntimeOperationsProvider({
 }: {
   children: ReactNode;
 }) {
-  const { showStatus } = useStatus();
+  const { showStatus, hideStatus } = useStatus();
   const { handleRuntimeTelemetryEvent } = useTelemetry();
   const {
     activeProjectId,
@@ -264,6 +265,7 @@ export function RuntimeOperationsProvider({
     clearSessionRuntimeOverride,
     dismissPreferredRuntimePrompt,
     takeOverHostedRuntimeLimit: takeOverHostedRuntimeLimitUnsafe,
+    restoredStandInId,
     effectiveRuntimeId,
     effectiveRuntimeSource,
     runtimeReady,
@@ -289,6 +291,7 @@ export function RuntimeOperationsProvider({
     runtimeEnsureError,
     runtimeEnsureLimit,
     showStatus,
+    hideStatus,
     setPreferredRuntime,
     debugLog,
     lastPreferredRuntimeIdRef,
@@ -762,6 +765,7 @@ export function RuntimeOperationsProvider({
       refreshRuntimeStatuses,
       setSessionRuntimeOverride,
       clearSessionRuntimeOverride,
+      restoredStandInId,
       effectiveRuntimeId,
       effectiveRuntimeSource,
       runtimeReady,
@@ -792,6 +796,7 @@ export function RuntimeOperationsProvider({
       desktopRuntimeEnsuring,
       desktopRuntimeHelpVisible,
       dismissPreferredRuntimePrompt,
+      restoredStandInId,
       effectiveRuntimeId,
       effectiveRuntimeSource,
       ensureDesktopRuntime,

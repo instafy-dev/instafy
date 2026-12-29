@@ -107,7 +107,6 @@ function Harness({ projectId, ready }: HarnessProps) {
   const lastPreferredRuntimeIdRef = useRef<string | null>(null);
   const preferenceClearRequestedRef = useRef(false);
   const previousPreferredRuntimeIdRef = useRef<string | null>(null);
-  const runtimeOfflineAlertRef = useRef<string | null>(null);
   const autoEnsureHostedRef = useRef(false);
   const previousRuntimeProjectIdRef = useRef<string | null>(null);
   const latestReadyHostedRuntimeRef = useRef<{ projectId: string; runtimeId: string } | null>(null);
@@ -142,13 +141,13 @@ function Harness({ projectId, ready }: HarnessProps) {
     preferredPromptDismissed: false,
     setPreferredPromptDismissed: noop,
     shouldPromptCloudFallback: false,
-    resolvedPreferredRuntimeId: null,
+    suppressOfflinePrompt: false,
     preferredRuntimeEntry: null,
     refreshRuntimeStatuses,
     setPreferredRuntime: async () => true,
     showStatus: noop,
+    hideStatus: noop,
     previousPreferredRuntimeIdRef,
-    runtimeOfflineAlertRef,
     autoEnsureHostedRef,
     previousRuntimeProjectIdRef,
     lastPreferredRuntimeIdRef,

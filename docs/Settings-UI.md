@@ -489,7 +489,9 @@ Machine icon actions use `size="sm"` and the shared 8px corner default: 32px on 
 44px on coarse pointers, including Close, Copy, Start/Stop, More and picker disclosure.
 **Use this machine** uses the flat secondary treatment (`elevation="none"`) to stay
 recognizable as an action. Once selected, it becomes plain **Selected machine** status
-text and focus returns to the stable machine row.
+text and focus returns to the stable machine row. When Desktop restores the worker in use
+while the saved computer is offline, the rows read **In use** and **Saved**. **Make preferred**
+saves the restored worker. **Clear choice** returns the space to automatic selection.
 Removal confirmation uses an explicit question and a danger-toned action, with no extra
 box or shadow. Recovery keeps one semantic warning surface; subsequent errors are announced
 inline within it rather than nesting more notice surfaces. The machine-size field retains

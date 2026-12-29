@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -48,7 +48,7 @@ describe("a control that starts the open space on this computer", () => {
 
   it("asks the host about reopen and each paused handoff once, without an explicit start", async () => {
     const refresh = vi.fn(async () => {});
-    const restore = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const restore = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce("restored");
     const subscribe = vi.fn<NonNullable<NonNullable<Window["instafyDesktop"]>["onPersonalBrowserStatus"]>>(() => vi.fn());
     const start = vi.fn();
     Object.assign(window.instafyDesktop!, {
@@ -58,10 +58,10 @@ describe("a control that starts the open space on this computer", () => {
       useRestoreDesktopWorkspace(SPACE, refresh);
       return null;
     }
-    await act(async () => root.render(<Workspace />));
+    await act(async () => root.render(<StrictMode><Workspace /></StrictMode>));
     expect(restore).toHaveBeenCalledExactlyOnceWith(SPACE, "https://controller.example.test", undefined);
     expect(refresh).not.toHaveBeenCalled();
-    const notify = subscribe.mock.calls[0][0] as (value: unknown) => void;
+    const notify = subscribe.mock.calls.at(-1)![0] as (value: unknown) => void;
     const handoff = { projectId: SPACE, agentControlEnabled: false, humanInputRequest: { handoffId: "one" } };
     await act(async () => {
       notify({ ...handoff, projectId: OTHER_SPACE });

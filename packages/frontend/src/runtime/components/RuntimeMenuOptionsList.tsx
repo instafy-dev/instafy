@@ -144,6 +144,7 @@ function RuntimeValueRow({
 interface RuntimeMenuOptionsListProps {
   options: RuntimeMenuOption[];
   selectedRuntimeId: string | null;
+  restoredStandInId?: string | null;
   onSelectOption: (runtimeId: string | null) => void;
   onTerminateRuntime?: (runtimeId: string | null) => void;
   onRemoveRuntime?: (runtimeId: string | null) => void;
@@ -289,6 +290,7 @@ const DEFAULT_OPTION_CLASS =
 export function RuntimeMenuOptionsList({
   options,
   selectedRuntimeId,
+  restoredStandInId,
   onSelectOption,
   onTerminateRuntime,
   onRemoveRuntime,
@@ -352,6 +354,8 @@ export function RuntimeMenuOptionsList({
         const optionKey = option.id ?? option.label;
         const detailsId = `${listId}-details-${index}`;
         const isSelected = option.id === selectedRuntimeId;
+        const isStandIn = Boolean(restoredStandInId && option.id === restoredStandInId);
+        const isCurrent = restoredStandInId ? isStandIn : isSelected;
         // "__none__" marks a deliberate collapse of the default-open option;
         // plain null still means "nothing toggled yet" so the default applies.
         const effectiveExpandedId =
@@ -460,7 +464,7 @@ export function RuntimeMenuOptionsList({
             {/* The pressable selection surface and the disclosure toggle are
                 siblings: interactive elements must not nest inside the
                 header's role="button". */}
-            <div className={`flex w-full items-center gap-2 rounded-xl pr-1 transition hover:bg-slate-100 active:bg-slate-200/80 dark:hover:bg-[var(--color-studio-dark-control-hover)] dark:active:bg-[var(--color-studio-dark-active)] ${isSelected ? selectedOptionClassName : ""}`}>
+            <div className={`flex w-full items-center gap-2 rounded-xl pr-1 transition hover:bg-slate-100 active:bg-slate-200/80 dark:hover:bg-[var(--color-studio-dark-control-hover)] dark:active:bg-[var(--color-studio-dark-active)] ${isCurrent ? selectedOptionClassName : ""}`}>
               <div
                 ref={(node) => {
                   if (node) optionRefs.current.set(optionKey, node);
@@ -511,7 +515,11 @@ export function RuntimeMenuOptionsList({
                     ) : null}
                   </div>
                 </div>
-                {isSelected ? (
+                {restoredStandInId && (isSelected || isStandIn) ? (
+                  <Text as="span" variant="caption" tone="secondary" className="shrink-0">
+                    {isStandIn ? "In use" : "Saved"}
+                  </Text>
+                ) : isSelected ? (
                   <span className="flex h-5 shrink-0 items-center" title="Selected">
                     <Check className="h-3.5 w-3.5" aria-hidden="true" />
                     <span className="sr-only">Selected</span>
@@ -602,7 +610,7 @@ export function RuntimeMenuOptionsList({
                   <div className="flex min-h-8 items-center pointer-coarse:min-h-11">
                     {isSelected ? (
                       <Text as="span" variant="caption" tone="muted">
-                        Selected machine
+                        {restoredStandInId ? "Saved machine is offline" : "Selected machine"}
                       </Text>
                     ) : (
                       <Button
@@ -615,7 +623,7 @@ export function RuntimeMenuOptionsList({
                           optionRefs.current.get(optionKey)?.focus();
                         }}
                       >
-                        Use this machine
+                        {isStandIn ? "Make preferred" : "Use this machine"}
                       </Button>
                     )}
                   </div>

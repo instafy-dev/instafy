@@ -441,7 +441,7 @@ interface Window {
     }) => Promise<{ path: string | null; defaultPath: string }>;
     clearProjectWorkspaceBinding?: (options: { projectId: string }) => Promise<{ ok: true }>;
     selectRuntimeBinary?: () => Promise<{ runtimeBinaryPath: string } | null>;
-    restoreDesktopWorkspace?: (projectId: string, controllerUrl: string, handoffId?: string) => Promise<boolean>;
+    restoreDesktopWorkspace?: (projectId: string, controllerUrl: string, handoffId?: string) => Promise<string | null>;
     desktopRuntimeStatus?: () => Promise<InstafyDesktopRuntimeStatus>;
     localHardwareHostStatus?: () => Promise<InstafyDesktopLocalHardwareHostStatus>;
     localHardwareSerialList?: () => Promise<InstafyDesktopSerialPortListResult>;
