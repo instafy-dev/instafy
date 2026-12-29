@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act } from "react";
+import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationState } from "../../../../conversations/conversationState";
@@ -32,6 +32,7 @@ import { routedBrowserWaitingKeys } from "../routedBrowserFold";
 const workspaceTabsMocks = vi.hoisted(() => ({
   openConversationTab: vi.fn(),
   openJobThreadTab: vi.fn(),
+  openPanelTab: vi.fn(),
   requestUrlPush: vi.fn(),
 }));
 
@@ -71,6 +72,7 @@ vi.mock("../../../../workspace/WorkspaceTabsProvider", () => ({
   useWorkspaceTabs: () => ({
     openConversationTab: workspaceTabsMocks.openConversationTab,
     openJobThreadTab: workspaceTabsMocks.openJobThreadTab,
+    openPanelTab: workspaceTabsMocks.openPanelTab,
     requestUrlPush: workspaceTabsMocks.requestUrlPush,
   }),
 }));
@@ -79,6 +81,14 @@ vi.mock("../../../../workspace/WorkspaceTabsProvider", () => ({
 vi.mock("../../../../services/runtimeController/previews", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../../services/runtimeController/previews")>()),
   getSitePreview: () => new Promise(() => {}),
+}));
+
+// A file link's preview reads the file.
+vi.mock("../../../../services/runtimeController/workspaceFiles", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../services/runtimeController/workspaceFiles")>()),
+  readWorkspaceFileFromController: async () => ({
+    path: "notes.md", size: 5, encoding: "base64", mimeType: "text/markdown", contentBase64: "", contentText: "Notes", isText: true,
+  }),
 }));
 
 vi.mock("../../../../runtime/useRuntime", () => ({
@@ -148,6 +158,7 @@ describe("ConversationMessageRows", () => {
     };
     workspaceTabsMocks.openConversationTab.mockReset();
     workspaceTabsMocks.openJobThreadTab.mockReset();
+    workspaceTabsMocks.openPanelTab.mockReset();
     workspaceTabsMocks.requestUrlPush.mockReset();
     userInputRequests.getUserInputRequest.mockReset();
     userInputRequests.answerUserInputRequest.mockReset();
@@ -165,7 +176,8 @@ describe("ConversationMessageRows", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  async function renderSpeakerBoundaryMessages(messages: ChatMessage[], target?: string, highlight: string | undefined = target, identityLayout: "solo" | "participants" = "participants") {
+  async function renderSpeakerBoundaryMessages(messages: ChatMessage[], target?: string, highlight: string | undefined = target, identityLayout: "solo" | "participants" = "participants",
+    actions?: Pick<ComponentProps<typeof ConversationMessageRows>, "onRequestActionsAtPoint" | "onMessageContextMenu">) {
     await act(async () => {
       root.render(
         <ConversationMessageRows
@@ -189,6 +201,7 @@ describe("ConversationMessageRows", () => {
           onRequestActionsAtPoint={vi.fn()}
           onCancelTerminalCommand={null}
           onMessageContextMenu={vi.fn()}
+          {...actions}
         />,
       );
     });
@@ -2303,6 +2316,26 @@ describe("ConversationMessageRows", () => {
     );
   });
 
+  const pointer = (target: Element, type: string, pointerType = "touch", pointerId = 3) => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: 30, clientY: 20 });
+    Object.defineProperties(event, { pointerType: { value: pointerType }, pointerId: { value: pointerId } });
+    return target.dispatchEvent(event);
+  };
+  const hold = async (target: Element) => {
+    await act(async () => {
+      pointer(target, "pointerdown");
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(600);
+    });
+  };
+  const tap = (target: HTMLElement, pointerType = "touch") =>
+    act(async () => {
+      pointer(target, "pointerdown", pointerType, 5);
+      pointer(target, "pointerup", pointerType, 5);
+      target.click();
+    });
+
   describe("a touch long-press in a plan message", () => {
     // A one-lane plan in the real message bubble, whose own touch long-press
     // opens the message's actions.
@@ -2310,25 +2343,6 @@ describe("ConversationMessageRows", () => {
     const onMessageContextMenu = vi.fn();
     const lane = () => container.querySelector<HTMLButtonElement>('[data-testid="multi-agent-evidence-row"]')!;
     const text = () => findTextNode(container, "I'm splitting this into workstreams.").parentElement!;
-    const pointer = (target: Element, type: string, pointerType = "touch", pointerId = 3) => {
-      const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: 30, clientY: 20 });
-      Object.defineProperties(event, { pointerType: { value: pointerType }, pointerId: { value: pointerId } });
-      return target.dispatchEvent(event);
-    };
-    const hold = async (target: Element) => {
-      await act(async () => {
-        pointer(target, "pointerdown");
-      });
-      await act(async () => {
-        vi.advanceTimersByTime(600);
-      });
-    };
-    const tap = (target: HTMLElement, pointerType = "touch") =>
-      act(async () => {
-        pointer(target, "pointerdown", pointerType, 5);
-        pointer(target, "pointerup", pointerType, 5);
-        target.click();
-      });
 
     beforeEach(async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -2433,6 +2447,109 @@ describe("ConversationMessageRows", () => {
       });
       await tap(lane(), "mouse");
       expect(workspaceTabsMocks.openJobThreadTab).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe("a touch long-press on a file link", () => {
+    const onRequestActionsAtPoint = vi.fn();
+    const onMessageContextMenu = vi.fn();
+    const find = (testId: string) => document.body.querySelector<HTMLElement>(`[data-testid="chat-message-file-reference-${testId}"]`);
+    const link = () => find("inline")!;
+    const text = () => findTextNode(container, "The short version").parentElement!;
+    const contextMenu = async (target: Element) => {
+      const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+      await act(async () => {
+        target.dispatchEvent(event);
+      });
+      return event.defaultPrevented;
+    };
+    const closePreview = () =>
+      act(async () => find("preview")!.querySelector<HTMLButtonElement>('[aria-label="Close file preview"]')!.click());
+    const showMessage = (overrides: Partial<ChatMessage> = {}) =>
+      renderSpeakerBoundaryMessages(
+        [createMessage({ id: "reply", content: "The short version is in [notes.md](notes.md).", ...overrides })],
+        undefined, undefined, undefined, { onRequestActionsAtPoint, onMessageContextMenu },
+      );
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onRequestActionsAtPoint.mockReset();
+      onMessageContextMenu.mockReset();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("opens only the file's preview, with the message's menu neither behind it nor after it", async () => {
+      await showMessage();
+      await hold(link());
+      expect(find("preview")?.textContent).toContain("Notes");
+      expect(onRequestActionsAtPoint).not.toHaveBeenCalled();
+      await act(async () => {
+        pointer(link(), "pointerup");
+        link().click();
+      });
+      expect(workspaceTabsMocks.openPanelTab).not.toHaveBeenCalled();
+      // The preview is drawn elsewhere on the page, but React hands its presses
+      // to the message as well: a finger that stays on its text is not on the message.
+      await hold(find("preview-body")!);
+      await contextMenu(find("preview-body")!);
+      await closePreview();
+      expect(find("preview")).toBeNull();
+      expect(onRequestActionsAtPoint).not.toHaveBeenCalled();
+      expect(onMessageContextMenu).not.toHaveBeenCalled();
+
+      // Beside the link, the long-press still opens the message's actions.
+      await hold(text());
+      expect(onRequestActionsAtPoint).toHaveBeenCalledExactlyOnceWith("reply", 30, 20);
+    });
+
+    it("opens the preview as soon as Android calls it a long press, and leaves the link's menu to a right-click", async () => {
+      await showMessage();
+      await act(async () => {
+        pointer(link(), "pointerdown");
+        vi.advanceTimersByTime(400);
+      });
+      expect(find("preview")).toBeNull();
+      expect(await contextMenu(link())).toBe(true);
+      expect(find("preview")).not.toBeNull();
+      expect(find("menu")).toBeNull();
+      await closePreview();
+      await act(async () => {
+        vi.advanceTimersByTime(600);
+      });
+      expect(find("preview")).toBeNull();
+      expect(onRequestActionsAtPoint).not.toHaveBeenCalled();
+
+      await act(async () => {
+        pointer(link(), "pointerdown", "mouse");
+      });
+      expect(await contextMenu(link())).toBe(true);
+      expect(find("menu")?.textContent).toBe("PreviewOpen");
+      expect(find("preview")).toBeNull();
+      expect(onMessageContextMenu).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, Partial<ChatMessage>]>([
+      ["a reply", {}],
+      ["an error", { messageType: "error" }],
+      ["a notice", { metadata: { source: "controller", kind: "runtime_alert", details: { reason: "automation_launch_failed" } } }],
+    ])("opens the file on the next tap after a long-press in %s", async (_kind, overrides) => {
+      await showMessage(overrides);
+      // The message's menu takes the click that ends its long-press, and the
+      // link keeps its own presses: the message must still let the tap through.
+      await hold(text());
+      expect(onRequestActionsAtPoint).toHaveBeenCalledTimes(1);
+      await tap(link());
+      expect(workspaceTabsMocks.openPanelTab).toHaveBeenCalledExactlyOnceWith("code");
+
+      // The click that ends a long-press on the link lands beside it, or never
+      // comes. The next one, also from a keyboard, is a new one.
+      await hold(link());
+      await closePreview();
+      await act(async () => link().click());
+      expect(workspaceTabsMocks.openPanelTab).toHaveBeenCalledTimes(2);
+      expect(onRequestActionsAtPoint).toHaveBeenCalledTimes(1);
     });
   });
 

@@ -282,7 +282,9 @@ Quoted sources and inline message references use the shared exact-message route;
 stale references from another space show unavailable feedback without opening its latest chat.
 Workspace file references retain click-to-open and a passive hover preview. Holding a
 reference on touch, or choosing Preview from its right-click / Shift+F10 menu, opens
-a persistent `StudioPopover` dialog with Close and Open file actions. Transient errors
+a persistent `StudioPopover` dialog with Close and Open file actions. A hold on a reference
+or in its preview leaves the message's own menu closed, and the `contextmenu` event Android
+sends for a hold opens the same preview, not the right-click menu. Transient errors
 offer Try again without navigating away. Escape and Close return focus to the reference.
 Preview surfaces use `Surface`, `ContentHeader`, `Text`, `LoadingStatus`, and `InlineNotice`;
 syntax highlighting remains specific to the code excerpt. The folder gives way to the
