@@ -14,6 +14,8 @@ type ReadOptions = {
 };
 
 type SharedChat = {
+  citation?: string;
+  readAt?: string;
   conversationId: string;
   title: string | null;
   updatedAt: string;
@@ -24,6 +26,8 @@ type SharedChat = {
 };
 
 type SharedChats = {
+  viewerName?: string;
+  readAt?: string;
   spaces: { projectId: string; name: string; chats: SharedChat[]; nextCursor?: string }[];
   localChats?: SharedChat[];
   localNextCursor?: string;
@@ -31,6 +35,12 @@ type SharedChats = {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CURSOR = /^[A-Za-z0-9_-]{1,256}$/;
+
+// Only format the target. At delivery the controller checks access and supplies the title.
+export function chatCitation(conversationId: string): string {
+  if (!UUID.test(conversationId)) throw new Error("conversationId must be a UUID.");
+  return `[[conversation:${conversationId}]]`;
+}
 
 function readQuery({ includeThreads, fromSpace, cursor, limit }: ReadOptions): string[] {
   if (includeThreads) throw new Error("Connected reads cannot include child threads.");
@@ -55,6 +65,13 @@ function readCursor(value: unknown): string | undefined {
   return value;
 }
 
+// Older controllers leave the runtime clock as the only available snapshot.
+function readClock(value?: string): string {
+  if (value === undefined) return new Date().toISOString();
+  if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) throw invalid;
+  return value;
+}
+
 // Only print evidence fields, even if a future controller adds other metadata.
 function readChat(chat: SharedChat, paged: boolean) {
   if (typeof chat?.conversationId !== "string" || !UUID.test(chat.conversationId) ||
@@ -76,7 +93,14 @@ function readChat(chat: SharedChat, paged: boolean) {
   const { conversationId, title, updatedAt, lastRunStatus } = chat;
   const messagesTruncated = paged ? chat.messagesTruncated : undefined;
   if (messagesTruncated !== undefined && typeof messagesTruncated !== "boolean") throw invalid;
-  return { conversationId, title, updatedAt, lastRunStatus, messages, messagesTruncated };
+  // Only accept a compact citation encoding this exact chat. An older
+  // controller still gets a conventional full UUID.
+  const compact = `[[conversation:~${Buffer.from(conversationId.replace(/-/g, ""), "hex").toString("base64url")}]]`;
+  const citation = chat.citation === compact ? compact : chatCitation(conversationId);
+  return {
+    conversationId, citation: paged ? citation : undefined,
+    title, updatedAt, lastRunStatus, messages, messagesTruncated,
+  };
 }
 
 export async function connectionsBriefing(options: ReadOptions & { space?: string }): Promise<void> {
@@ -149,7 +173,9 @@ export async function listConnectedConversations(
     : localChats || spaces.length !== 1 || spaces[0].projectId.toLowerCase() !== target)) throw invalid;
 
   if (options.json) {
-    const page = { readAt: paged ? new Date().toISOString() : undefined, spaces, localChats, localNextCursor };
+    const viewerName = paged && !target ? result.viewerName : undefined;
+    if (viewerName !== undefined && typeof viewerName !== "string") throw invalid;
+    const page = { readAt: paged ? readClock(result.readAt) : undefined, viewerName, spaces, localChats, localNextCursor };
     console.log(paged && !target ? connectedOverview(page) : JSON.stringify(page));
     return;
   }
@@ -186,7 +212,7 @@ export async function showConnectedConversation(
   if (chat.conversationId.toLowerCase() !== options.target.toLowerCase()) throw invalid;
   const nextCursor = readCursor(result.nextCursor);
   if (options.json) {
-    console.log(JSON.stringify({ readAt: new Date().toISOString(), ...chat, nextCursor }));
+    console.log(JSON.stringify({ readAt: readClock(result.readAt), ...chat, nextCursor }));
     return;
   }
   console.log(shownPath(chat.title || "Untitled chat"));

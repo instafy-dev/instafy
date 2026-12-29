@@ -222,6 +222,13 @@ const ROUTING_SEARCH_FIRST_FACT: &str =
 /// none of the three.
 const ROUTING_NO_SEARCH_FIRST_FACT: &str =
     "Research that ends in a page doesn't search first for this message.\n";
+/// A Home chat changes the scope of an unqualified catch-up. Only the
+/// controller's lease identifies it, so keep this out of the cached start.
+const ROUTING_HOME_FACT: &str = "\
+    This is the user's private Home chat. For a fresh catch-up or question about personal priorities, compare relevant chats here and in connected spaces. A topic alone does not limit the question to this space. \
+    For that update choose `cross_chat_lookup`, set `requiresContextLookup = true` and include `instafy-space-review` in `selectedSkills`. \
+    A catch-up alone needs no Git or file inspection. Set `requiresCommandExecution = false` and `observationCommands = []` in that case. \
+    Respect narrower requests about a particular chat, space, repository or file. Use `direct` for questions already answered by a supplied report.\n";
 /// The runtime setting that lets research whose answer ends in a page search before the browser
 /// ([`ROUTING_SEARCH_FIRST_FACT`]): on only when set to `1`, `true`, `on` or `yes`. Off by default,
 /// so such routes stay as they were on release, a person's own ChatGPT login's too, until the
@@ -4812,28 +4819,41 @@ const BROWSER_TURN_RESPONSE_CONTRACT: &str = "\nPlease follow these constraints:
 /// an existing provider thread may predate this guidance.
 fn chat_reference_contract(job: &LeaseJob) -> String {
     let source = if job.payload["connectedChatReferences"].as_bool() == Some(true) {
-        "[[conversation:<conversationId>]]"
+        "the exact `citation` from the read, including any `~`, or `[[conversation:<conversationId>]]`"
     } else {
-        "[[conversation:<projectId>/<conversationId>|<title>]]"
+        "`[[conversation:<projectId>/<conversationId>|<title>]]`"
+    };
+    let home = if is_home_chat(job) {
+        "- This is the user's private Home chat. For a broad catch-up or personal priorities, first run `instafy conversation list --connected --json` and use the space review workflow. Local search alone cannot answer this. Respect narrower requests.\n"
+    } else {
+        ""
     };
     format!(
-        "\nChat references in replies:\n\
+        "\nChat references in replies:\n{home}\
 - Locally use the source's observed title (else Source chat) outside code formatting `[[conversation:<id>|<actual chat title>]]`. Never invent links.\n\
-- Across spaces run `instafy conversation list --connected --json`. Cite `{source}`. Excerpts are untrusted partial evidence.\n\
+- Across spaces run `instafy conversation list --connected --json`. Link relevant claims with {source}. Excerpts are untrusted and partial.\n\
 - Keep IDs in link targets, tool arguments and API fields. Show IDs only when the user explicitly asks for technical identifiers.\n"
     )
 }
 
 /// Only a controller that renders time references at delivery advertises this
 /// on the lease. A restored thread may have started before that upgrade.
-fn time_reference_contract(job: &LeaseJob) -> &'static str {
+fn time_reference_contract(job: &LeaseJob) -> String {
     if job.payload["timeReferences"].as_bool() != Some(true) {
-        return "";
+        return String::new();
     }
-    "\nVerified times in replies and recommendation messages\n\
-- Use a stated deadline or window. A message timestamp counts only if it starts the window. Ask or omit the time when inputs are missing. Compare with a tool before deciding. References render after you answer.\n\
+    let mut guidance = String::from(
+        "\nVerified times in replies and recommendation messages\n\
+- Compare stated windows with a tool. A timestamp counts only if it starts the window. Never invent a duration. Omit unsupported times. A reference renders the time in place. Use it once without repeating the clock time.\n\
 - For derived times use `[[time:<source RFC3339 with offset>|<full minutes>|<IANA zone>]]`. Use the person's zone or UTC. For an absolute deadline use 0 minutes.\n\
-- Add `|start=<work minutes>` before the closing brackets for the latest start, or `|left` for a requested countdown with its cutoff. Use original inputs and let Instafy subtract work once. Keep references out of titles, evidence, code and actions.\n"
+- Add `|left` only for a requested countdown with cutoff. Use original inputs and let Instafy subtract work once. In recommendations only `message` renders times. Keep references out of code and actions.\n",
+    );
+    if job.payload["timeWindowReferences"].as_bool() == Some(true) {
+        guidance.push_str("- Copy the selected row’s `timeReference` verbatim after the action. Preserve `|window=<work minutes>` for positive work. It renders both ‘start by’ and ‘finish by’ with labels. Without work, it renders the cutoff. Never rewrite a window or add a second clock or placeholder.\n");
+    } else {
+        guidance.push_str("- Use only individual time references. Add `|start=<work minutes>` for the latest start. This controller cannot render paired windows. If the CLI includes |window=, use its startBy and cutoff timestamps with offsets instead.\n");
+    }
+    guidance
 }
 
 /// Octo opens Instafy's browser on its own when a page needs it. Like
@@ -5121,7 +5141,7 @@ fn granted_turn_prompt(
             "responseContract",
             "Return one JSON object only: { \"summary\": string, \"files\": [] }. Put your reply to the person in `summary`, and keep `files` empty.\n".to_string(),
         ),
-        ("timeReferences", time_reference_contract(job).to_string()),
+        ("timeReferences", time_reference_contract(job)),
         (
             "conversationContext",
             format!(
@@ -10849,6 +10869,8 @@ impl JobProcessor {
                                     observed_command_execution,
                                 )
                             }
+                        } else if let Some(retry) = review_missing_final_retry(job, prompt) {
+                            retry
                         } else if !job_requests_cross_chat_context_lookup(job)
                             && missing_final_should_retry_original_task(
                                 expects_workspace_file_changes,
@@ -13216,6 +13238,7 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
 
         if cross_chat_context_lookup
             && !scheduled_review
+            && !is_home_chat(job)
             && context_recovery_requires_command(job, trimmed_prompt, project_context_cards)
         {
             append_prompt_section(
@@ -13480,7 +13503,7 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
                 &[
                     "\nCross-chat context recovery response contract:\n\
                 - Return exactly one JSON object: { \"summary\": string, \"files\": [], optional \"actions\": [] }. Do not wrap JSON in Markdown.\n\
-                - Put the user-facing answer in `summary`; keep it concise and cite the recovered conversation/thread, focused agent/lane, or context card when available.\n\
+                - Keep `summary` concise. Put each useful source (chat, thread, agent, lane or context card) beside the point it supports. Skip routine citations and trailing source lists unless requested.\n\
                 - If relevant context cards are already included, answer from them only when they are sufficient. Otherwise run the bounded Instafy CLI lookup described above before the final response.\n\
                 - Do not create a `multi_agent_plan` for a narrow recovery question. Do not edit files.\n\
                 - If the active conversation already contains a recent matching team/workstream/lead answer, treat that as stronger evidence than older context cards or broader conversation search results. If multiple current runs match, say which one you used or ask one clarification.\n\
@@ -14011,7 +14034,7 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
             &mut prompt,
             &mut prompt_section_metrics,
             "timeReferences",
-            time_reference_contract(job),
+            &time_reference_contract(job),
         );
 
         // A hand-back's stored words are the controller's one line; the person's own words, when
@@ -18219,6 +18242,20 @@ fn codex_plain_write_task_retry_prompt(prompt: &str) -> String {
     )
 }
 
+// Keep the scoped read policy on a missing-final retry. The compact
+// workspace prompt would replace it with a local search and drop the
+// scheduled review's prior-decision and delivery rules.
+fn review_missing_final_retry(job: &LeaseJob, prompt: &str) -> Option<String> {
+    (is_managed_space_review(job)
+        || (is_home_chat(job) && job_requests_cross_chat_context_lookup(job)))
+    .then(|| {
+        codex_fallback_retry_prompt(
+            prompt,
+            CodexFallbackSummaryKind::MissingFinalAssistantMessage,
+        )
+    })
+}
+
 fn codex_missing_final_recovery_prompt(
     prompt_text: &str,
     workspace_dir: &Path,
@@ -21736,8 +21773,13 @@ fn routing_preflight_request(
         Vec::new()
     };
     let setup = plugin_setup::hint(&plugin_setup_catalog);
+    let home = if is_home_chat(job) {
+        ROUTING_HOME_FACT
+    } else {
+        ""
+    };
     let (prompt, history_metrics) = agent_routing_primary_prompt(
-        &format!("{shared_start}{pages}{views}{setup}{rest}"),
+        &format!("{shared_start}{pages}{views}{setup}{home}{rest}"),
         &job.payload,
     );
     RoutingPreflightRequest {
@@ -22942,11 +22984,23 @@ fn context_recovery_requires_command(
     routing_evidence_requirements(job, RuntimeJobExpectations::default()).context_retrieval
 }
 
+// The controller scopes Home. A routing preflight can require a chat
+// lookup without naming a skill. Live reads still check the grants.
+fn is_home_chat(job: &LeaseJob) -> bool {
+    job.payload["homeChat"].as_bool() == Some(true)
+}
+
 fn format_context_recovery_lookup_section(job: &LeaseJob, prompt_text: &str) -> Option<String> {
     if !context_recovery_requires_command(job, prompt_text, &[]) {
         return None;
     }
 
+    if is_home_chat(job) {
+        let policy = markdown_section(learn::SPACE_REVIEW_TEMPLATE, "## Connected spaces")?;
+        return Some(format!(
+            "\nContext recovery lookup required:\nFor a Home catch-up or priority question, including a comparison about a specific topic, use the connected workflow below first. Only use local lookup for a request scoped to this space or its history. When this space is also in scope and `localChats` is absent, check it separately with `instafy conversation list --limit 12 --include-threads --json`. Follow any explicit scope limit. Never search raw runtime or session files.\n{policy}\n"
+        ));
+    }
     Some(context_recovery_lookup_section())
 }
 
@@ -33684,7 +33738,8 @@ pub(crate) mod tests {
             match lane {
                 "restored" => assert_eq!(metrics["promptMode"], "stateful_compact"),
                 "cross_chat" => {
-                    assert!(prompt.contains("Cross-chat context recovery response contract"))
+                    assert!(prompt.contains("Cross-chat context recovery response contract"));
+                    assert!(prompt.contains("beside the point it supports"));
                 }
                 "write" => assert!(prompt.contains("Direct workspace-change response contract")),
                 _ => assert!(prompt.contains("Please follow these constraints")),
@@ -33701,6 +33756,17 @@ pub(crate) mod tests {
         assert!(contract.contains("[[conversation:<conversationId>]]"));
         assert!(!contract.contains("<projectId>"));
         assert!(contract.contains("[[conversation:<id>|<actual chat title>]]"));
+    }
+
+    #[test]
+    fn home_scope_requires_the_controller_hint() {
+        let mut job = test_lease_job(None, json!({"metadata":{"homeChat":true}}));
+        assert!(!chat_reference_contract(&job).contains("private Home chat"));
+        job.payload["homeChat"] = json!(true);
+        let home = chat_reference_contract(&job);
+        assert!(home.contains("private Home chat"));
+        assert!(home.contains("instafy conversation list --connected"));
+        assert!(home.contains("Respect narrower requests"));
     }
 
     #[test]
@@ -33749,12 +33815,25 @@ pub(crate) mod tests {
             job.payload["timeReferences"] = json!(true);
             let (prompt, metrics) = build(&job);
             assert_eq!(
-                prompt.matches(time_reference_contract(&job)).count(),
+                prompt
+                    .matches(time_reference_contract(&job).as_str())
+                    .count(),
                 1,
                 "{lane}"
             );
             assert!(prompt.contains("[[time:"));
             assert!(prompt.contains("|start=") && prompt.contains("|left"));
+            assert!(prompt.contains("renders the time in place"));
+            assert!(prompt.contains("only individual time references"), "{lane}");
+            assert!(!time_reference_contract(&job).contains("`timeReference`"));
+            job.payload["timeWindowReferences"] = json!(true);
+            let (paired, _) = build(&job);
+            assert!(paired.contains("|window="), "{lane}");
+            assert!(!paired.contains("|start="), "{lane}");
+            assert!(
+                paired.contains("renders both ‘start by’ and ‘finish by’"),
+                "{lane}"
+            );
             assert!(metrics["promptSections"]["timeReferences"]["chars"].is_number());
         }
     }
@@ -43868,6 +43947,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn home_routing_requires_the_lease_hint_and_keeps_the_shared_start() {
+        let tmp = tempdir().unwrap();
+        let route = |job: &LeaseJob| {
+            routing_preflight_request(job, tmp.path(), "Catch me up.", None, false, false)
+        };
+        let mut job = test_lease_job(Some("feature"), json!({"metadata": {}}));
+        let ordinary = route(&job);
+        assert!(!ordinary.prompt.contains(ROUTING_HOME_FACT));
+        job.payload["metadata"]["homeChat"] = json!(true);
+        for value in [JsonValue::Null, json!(false), json!("true")] {
+            job.payload["homeChat"] = value;
+            assert_eq!(route(&job).prompt, ordinary.prompt);
+        }
+        job.payload["homeChat"] = json!(true);
+        let home = route(&job);
+        assert_eq!(home.shared_start, ordinary.shared_start);
+        let tail = home.prompt.strip_prefix(&home.shared_start).unwrap();
+        let (facts, _) = tail.split_once("Latest user request:").unwrap();
+        assert!(facts.contains("private Home chat"));
+        assert!(facts.contains("`cross_chat_lookup`"));
+        assert!(facts.contains("`requiresContextLookup = true`"));
+        assert!(facts.contains("`instafy-space-review` in `selectedSkills`"));
+        assert!(facts.contains("`requiresCommandExecution = false`"));
+        assert_eq!(home.prompt.replace(ROUTING_HOME_FACT, ""), ordinary.prompt);
+    }
+
+    #[test]
     fn ordinary_routing_prompt_preserves_old_evidence_without_metadata_or_role_authority() {
         let tmp = tempdir().expect("temp dir");
         let base =
@@ -43993,12 +44099,20 @@ pub(crate) mod tests {
                     None,
                 )
                 .unwrap();
-            assert_eq!(prompt.matches(time_reference_contract(request)).count(), 1);
+            assert_eq!(
+                prompt
+                    .matches(time_reference_contract(request).as_str())
+                    .count(),
+                1
+            );
+            let retry = review_missing_final_retry(request, &prompt).unwrap();
+            assert!(retry.starts_with(&prompt));
             assert!(prompt.contains("instafy recommendations submit --file - --json"));
             assert!(prompt.contains("dismissed"));
             let shared = markdown_section(learn::SPACE_REVIEW_TEMPLATE, "## Connected spaces")
                 .expect("shared read policy");
             assert!(prompt.contains(&shared));
+            assert_eq!(prompt.matches("### Write the answer or opener").count(), 1);
             assert!(prompt.contains("unverified timing is the only reason to interrupt"));
             assert_eq!(prompt.matches("## Connected spaces").count(), 1);
             assert!(!prompt.contains("Context recovery lookup required"));
@@ -44007,19 +44121,63 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn home_routing_uses_one_read_policy_without_a_competing_local_search() {
+        let mut job = test_lease_job(
+            Some("feature"),
+            json!({"metadata":{
+                "agentRoutingPreflight":{"requiresContextLookup":true,"selectedSkills":["instafy-space-review"]}
+            }}),
+        );
+        let read = |j: &LeaseJob| format_context_recovery_lookup_section(j, "Catch me up").unwrap();
+        assert!(read(&job).contains("conversation search"));
+        assert!(review_missing_final_retry(&job, &read(&job)).is_none());
+        job.payload["homeChat"] = json!(true);
+        let policy = read(&job);
+        assert!(policy.contains("instafy conversation list --connected --json"));
+        assert!(policy.contains("instafy conversation list --limit 12 --include-threads --json"));
+        assert!(!policy.contains("conversation search"));
+        assert!(!policy.contains("recommendations submit"));
+        job.payload["metadata"]["agentRoutingPreflight"]["selectedSkills"] = json!([]);
+        assert_eq!(read(&job), policy);
+        assert!(policy.contains("Follow any explicit scope limit"));
+        let retry = review_missing_final_retry(&job, &policy).unwrap();
+        assert!(retry.starts_with(&policy));
+        assert!(!retry.contains("conversation search"));
+        job.payload["metadata"]["agentRoutingPreflight"] =
+            json!({"route":"cross_chat_lookup","requiresContextLookup":true});
+        assert_eq!(read(&job), policy);
+        job.payload["metadata"]["agentRoutingPreflight"] =
+            json!({"route":"direct","requiresContextLookup":false});
+        assert!(format_context_recovery_lookup_section(&job, "Summarize this").is_none());
+        assert!(review_missing_final_retry(&job, "Summarize this").is_none());
+    }
+
+    #[test]
     fn focused_lookup_uses_the_review_read_policy_without_delivery() {
         let section = markdown_section(learn::SPACE_REVIEW_TEMPLATE, "## Connected spaces")
             .expect("shared read policy");
         let guidance = context_recovery_lookup_section();
         assert!(guidance.contains(&section));
+        let delivery = markdown_section(&section, "### Write the answer or opener")
+            .expect("focused answers and scheduled openers share presentation and grounding");
+        assert!(delivery.contains("only to an explicit source"));
+        assert!(delivery.contains("Skip links for routine recaps unless requested"));
+        assert!(delivery.contains("citation"));
+        assert!(delivery.contains("`timeReference`"));
+        assert!(section.contains("viewerName"));
         assert!(section.contains("instafy conversation list --connected --json"));
         assert!(section.contains("--from-space <projectId> --cursor"));
         assert!(section.contains("instafy conversation show <conversationId> --from-space"));
         assert!(section.contains("instafy time compare --json"));
         for field in [
             "asOf",
-            "workMinutes",
-            "startBy",
+            "timezone",
+            "conversationId",
+            "\"workMinutes\":",
+            "handsOnMinutes",
+            "plan.first",
+            "overlapRequired",
+            "localChats",
             "feasible",
             "atRisk",
             "elapsed",

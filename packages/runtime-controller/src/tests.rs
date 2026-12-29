@@ -1941,6 +1941,10 @@ async fn create_runtime_spread_scope_tables(client: &tokio_postgres::Client) -> 
     client
         .batch_execute(
             "ALTER TABLE agent_jobs ADD COLUMN IF NOT EXISTS agent_role text;
+            CREATE TEMP TABLE home_chats (
+                user_id uuid PRIMARY KEY,
+                conversation_id uuid NOT NULL UNIQUE
+            );
             CREATE TEMP TABLE runs (
                 id uuid PRIMARY KEY,
                 metadata jsonb
@@ -14022,6 +14026,10 @@ async fn a_job_a_stop_cancels_while_a_lease_waits_is_not_leased() -> anyhow::Res
         .batch_execute(&format!(
             "CREATE SCHEMA {schema};
             SET search_path TO {schema};
+            CREATE TABLE home_chats (
+                user_id uuid PRIMARY KEY,
+                conversation_id uuid NOT NULL UNIQUE
+            );
             CREATE TABLE runs (
                 id uuid PRIMARY KEY,
                 metadata jsonb

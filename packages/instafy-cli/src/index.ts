@@ -781,7 +781,7 @@ timeCommand.command("compare")
   .description("Compare cutoffs and latest starts from stdin JSON (64 KiB maximum)")
   .allowExcessArguments(false)
   .option("--json", "Output feasible, atRisk and elapsed windows as JSON")
-  .addHelpText("after", '\nInput example\n  {"asOf":"2026-03-10T09:00:00Z","windows":[{"key":"A","start":"2026-03-10T08:50:00Z","minutes":40,"workMinutes":15}]}')
+  .addHelpText("after", '\nInput example\n  {"asOf":"2026-03-10T09:00:00Z","timezone":"Asia/Seoul","windows":[{"key":"A","start":"2026-03-10T08:50:00Z","minutes":40,"workMinutes":15}]}\nOptional timezone returns results in that zone and adds reply references. Add a conversationId to a window for its chat citation in JSON. Give every window a unique action and explicit workMinutes (null if unknown) to compare start order. Use handsOnMinutes for setup before unattended work.')
   .action(async (opts) => {
     try {
       await compareTime(opts);

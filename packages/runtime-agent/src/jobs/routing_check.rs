@@ -63,6 +63,9 @@ pub struct Case {
     /// `conversation_history`. The message is added after them.
     #[serde(default)]
     pub history: Vec<JsonValue>,
+    /// The controller identified the current private Home chat on this lease.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub home_chat: bool,
     /// Whether Octo's turn for the message can search the web, as the job's grant lets it: the
     /// routing input then says so, above the browser skill's routing section.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -312,6 +315,9 @@ fn case_job(case: &Case) -> LeaseJob {
     });
     if !case.plugin_setup_catalog.is_empty() {
         payload["metadata"]["pluginSetupCatalog"] = json!(case.plugin_setup_catalog);
+    }
+    if case.home_chat {
+        payload["homeChat"] = json!(true);
     }
     if !case.pages.is_empty() {
         let pages: Vec<JsonValue> = case
@@ -1749,6 +1755,29 @@ mod tests {
             "workspaceFileChangeRequirement": requirement, "observationCommands": [],
             "workerQuestionReply": null
         })
+    }
+
+    #[test]
+    fn home_routing_cases_cover_fresh_updates_and_narrower_requests() {
+        let cases =
+            parse_cases(include_str!("../../tests/fixtures/home-routing-cases.json")).unwrap();
+        let workspace = tempdir().unwrap();
+        prepare_workspace(workspace.path()).unwrap();
+        for (id, route, lookup) in [
+            ("home-attention", "cross_chat_lookup", true),
+            ("home-recheck", "cross_chat_lookup", true),
+            ("home-recap", "direct", false),
+            ("home-repository", "direct", false),
+        ] {
+            let item = case(&cases, id);
+            let input = routing_input(&item, workspace.path()).unwrap();
+            assert!(input.prompt.contains(super::super::ROUTING_HOME_FACT));
+            let mut answer = answer_json(route, "none");
+            answer["requiresContextLookup"] = json!(lookup);
+            assert!(item.answered_by(&read_answer(&answer, &item, &input)));
+            answer["requiresContextLookup"] = json!(!lookup);
+            assert!(!item.answered_by(&read_answer(&answer, &item, &input)));
+        }
     }
 
     #[test]
