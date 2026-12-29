@@ -731,7 +731,11 @@ function parseMessageTableDelimiter(line: string): MessageTableAlignment[] | nul
   return align;
 }
 
-export function parseMessageContentBlocks(content: string, ownMessage = false): MessageContentBlock[] {
+export function isHeadingMarker(text: string): boolean {
+  return /^(?:[ \t]*\r?\n)* {0,3}#{1,6}[ \t]*$/.test(text);
+}
+
+export function parseMessageContentBlocks(content: string, ownMessage = false, isReplyDraft = false): MessageContentBlock[] {
   const blocks: MessageContentBlock[] = [];
   let pendingList: Extract<MessageContentBlock, { kind: "list" }> | null = null;
   // Indentation of each open list level, innermost last; a deeper-indented
@@ -807,7 +811,9 @@ export function parseMessageContentBlocks(content: string, ownMessage = false): 
     }
   };
 
-  for (const rawLine of content.split(/\n/)) {
+  const lines = content.split("\n");
+  for (let index = 0; index < lines.length; index++) {
+    const rawLine = lines[index];
     const line = rawLine.trimEnd();
     if (pendingCode) {
       if (isCodeFenceClosing(line, pendingCode)) {
@@ -841,6 +847,8 @@ export function parseMessageContentBlocks(content: string, ownMessage = false): 
       continue;
     }
 
+    // A heading opener can arrive a frame before its text. Leave the shimmer on the previous line.
+    if (isReplyDraft && index === lines.length - 1 && isHeadingMarker(line)) break;
     const heading = !ownMessage && line.match(/^ {0,3}(#{1,6})[ \t]+(.+)$/);
     if (heading) {
       flushList();

@@ -3,6 +3,7 @@ import { usePrefersReducedMotion } from "../components/OctoMark";
 import type { ControllerEventPayload } from "../services/runtimeController/runs";
 import type { ChatMessage } from "../screens/studio/types";
 import { getControllerConversationNoticeKind, readChatRunStopNotice } from "../screens/studio/components/controllerConversationNotice";
+import { isHeadingMarker } from "../screens/studio/components/chatMessageDialect";
 import { getMessageType } from "../screens/studio/components/chatMessageMetadata";
 
 /**
@@ -361,7 +362,10 @@ export function useReplyDraftMessages(
     const stoppedReplies = new Map<string, ReplyDraft[]>();
     const live = list.filter((draft) => {
       const stop = stopsByJob.get(draft.jobId);
-      if (!stop || !draft.runId || !stop.runIds.includes(draft.runId)) return !draft.canceled;
+      if (!stop || !draft.runId || !stop.runIds.includes(draft.runId)) {
+        // Keep the typing row until the first heading has words. Stop still gets the original text.
+        return !draft.canceled && !isHeadingMarker(draft.text);
+      }
       if (draft.text.trim() && !transcriptCoversDraft(messages, draft)) {
         stoppedReplies.set(stop.id, [...(stoppedReplies.get(stop.id) ?? []), draft]);
       }

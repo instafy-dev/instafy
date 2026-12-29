@@ -1432,7 +1432,7 @@ const MessageContentBody = memo(function MessageContentBody({
   const upstreamSummary = upstreamGuidance?.summary ?? null;
   const displayContent = upstreamSummary ?? content;
   const contentBlocks = useMemo(() => {
-    const blocks = parseMessageContentBlocks(displayContent, isOwnMessage);
+    const blocks = parseMessageContentBlocks(displayContent, isOwnMessage, isReplyDraft);
     if (!isReplyDraft) return blocks;
     const list = blocks.at(-2);
     const tail = blocks.at(-1);
