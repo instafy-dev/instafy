@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { fetchWithControllerAuth } from "./controller-fetch.js";
+import { cleanUrl, fetchWithControllerAuth } from "./controller-fetch.js";
 import { resolveActiveProfileName, resolveConfiguredAccessToken, type AccessTokenSource } from "./config.js";
 import { checkRuntimeUpdate, currentRuntimeRevision, type RuntimeUpdateSource } from "./runtime-update-source.js";
 
@@ -54,7 +54,7 @@ export function runtimeOwnerToken(account: RuntimeUpdateAccount): string {
 
 async function changeDrain(account: RuntimeUpdateAccount, action: "drain-if-idle" | "resume") {
   const { controllerUrl, projectId, runtimeId, tokenSource, profile, cwd } = account;
-  const url = `${controllerUrl.replace(/\/+$/, "")}/projects/${encodeURIComponent(projectId)}/runtime/${encodeURIComponent(runtimeId)}/${action}`;
+  const url = `${cleanUrl(controllerUrl)}/projects/${encodeURIComponent(projectId)}/runtime/${encodeURIComponent(runtimeId)}/${action}`;
   const { response } = await fetchWithControllerAuth({
     url, profile, cwd, tokenSource, accessToken: runtimeOwnerToken(account),
     init: { method: "POST", signal: AbortSignal.timeout(10_000) },

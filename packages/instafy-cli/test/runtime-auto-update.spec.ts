@@ -25,7 +25,7 @@ function mockActivity(status = {}, onDrain?: () => void) {
     expect(init.redirect).toBe("error");
     expect(new Headers(init.headers).get("authorization")).toBe("Bearer test-owner");
     calls.push(url);
-    const drain = url === base + "/drain-if-idle";
+    const drain = url.endsWith("/drain-if-idle");
     if (drain) onDrain?.();
     return Response.json({
       ok: true, runtimeId: account.runtimeId, contractVersion: 1, activeJobCount: 0,
@@ -54,6 +54,17 @@ afterEach(() => {
 });
 
 describe("idle runtime updates", () => {
+  it("preserves the controller path prefix and removes trailing slashes for drain and resume", async () => {
+    const calls = mockActivity({ activeJobCount: 1 });
+    const prefixed = { ...account, controllerUrl: controllerUrl + "/api///" };
+    const prefix = `${controllerUrl}/api/projects/${account.projectId}/runtime/${account.runtimeId}`;
+    expect(await tryRuntimeUpdate({
+      source, account: prefixed, revision: "earlier", replace, enabled: () => true,
+    })).toBe("deferred");
+    expect(calls).toEqual([prefix + "/drain-if-idle", prefix + "/resume"]);
+    expect(replace).not.toHaveBeenCalled();
+  });
+
   it.each([409, 404])("leaves a busy runtime or older controller alone (HTTP %i)", async status => {
     const fetch = vi.fn(async () => new Response(null, { status }));
     vi.stubGlobal("fetch", fetch);

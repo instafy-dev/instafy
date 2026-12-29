@@ -9,6 +9,13 @@ import {
 import { extractControllerErrorMessage } from "./errors.js";
 import { refreshStoredSupabaseSession } from "./supabase-session.js";
 
+/** Strip trailing slashes in one backward pass and preserve any controller path prefix. */
+export function cleanUrl(raw: string): string {
+  let end = raw.length;
+  while (end > 0 && raw[end - 1] === "/") end -= 1;
+  return raw.slice(0, end);
+}
+
 function shouldAttemptRefresh(status: number, body: string): boolean {
   if (status !== 401) {
     return false;
