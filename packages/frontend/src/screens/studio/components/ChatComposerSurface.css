@@ -96,6 +96,23 @@
   max-height: clamp(4rem, calc(var(--chat-composer-viewport-height, 100dvh) / 4), 6rem);
 }
 
+/* Keep the two lines reserved for sent rows. Center a single line and
+   both sets of controls only when they share the row with the editor. */
+@container chat-composer (width > 26rem) {
+  .chat-composer-text-row--inline #studio-chat-input[data-continuous] {
+    align-content: safe center;
+  }
+
+  .chat-composer-text-row--inline:has(#studio-chat-input[data-continuous]) [data-chat-placeholder] {
+    top: 50%;
+    translate: 0 -50%;
+  }
+
+  .chat-composer-text-row--inline:has(#studio-chat-input[data-continuous]) > :is(.chat-composer-leading-controls, .chat-composer-trailing-controls) {
+    min-block-size: 2.5rem;
+  }
+}
+
 /* Keep the compact single line. Once text wraps, give the draft the full
    width and keep its controls on the line below, as in expanded drafts. */
 @container chat-composer (17rem < width <= 26rem) {

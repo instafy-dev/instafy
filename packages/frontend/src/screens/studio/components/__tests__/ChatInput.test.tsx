@@ -686,6 +686,38 @@ describe("ChatInput", () => {
     expect(input?.textContent).toBe("Suggested next step");
   });
 
+  it("keeps an Auto completion outside sent and editable text until it is visible and accepted", async () => {
+    const ref = createRef<ChatInputHandle>();
+    const onChange = vi.fn();
+    const value = "explain how";
+    await act(async () => {
+      root.render(<ChatInput ref={ref} value={value} continuousTyping editorState={null} agentHandles={[]}
+        placeholder="Ask" ghostSuggestionRemainder=" to cache" onChange={onChange} onKeyDown={vi.fn()} />);
+    });
+    const input = container.querySelector<HTMLElement>('[data-testid="chat-input"]')!;
+    const ghost = container.querySelector<HTMLElement>('[data-testid="chat-input-ghost-suggestion"]')!;
+    expect(input.textContent).toBe(value);
+    expect(ghost.textContent).toContain("to cache");
+    await act(async () => { input.firstElementChild!.setAttribute("data-sent-text", "sent "); });
+    expect(ghost.textContent).toBe("sent " + value + "\u00A0to cache");
+    expect(input.textContent).toBe(value);
+    await act(async () => { input.focus(); });
+    const text = input.querySelector("[data-lexical-text]")!.firstChild!;
+    const rect = new DOMRect(0, 0, 150, 20);
+    vi.spyOn(ghost, "getBoundingClientRect").mockReturnValue(rect);
+    const lines = vi.spyOn(ghost.lastElementChild!, "getClientRects").mockReturnValue([rect] as unknown as DOMRectList);
+    window.getSelection()!.collapse(text, 1);
+    expect(ref.current!.canAcceptGhostSuggestion!()).toBe(false);
+    window.getSelection()!.collapse(text, value.length);
+    lines.mockReturnValueOnce([rect, new DOMRect(0, 20, 90, 20)] as unknown as DOMRectList);
+    expect(ref.current!.canAcceptGhostSuggestion!()).toBe(false);
+    expect(ghost.style.visibility).toBe("hidden");
+    expect(ref.current!.canAcceptGhostSuggestion!()).toBe(true);
+    await act(async () => { ref.current!.acceptGhostSuggestion(" to cache"); });
+    expect(input.textContent).toBe("explain how to cache");
+    expect(onChange).toHaveBeenLastCalledWith("explain how to cache", expect.any(String));
+  });
+
   it("keeps a multiline suggestion separate from the editable draft", async () => {
     await act(async () => {
       root.render(

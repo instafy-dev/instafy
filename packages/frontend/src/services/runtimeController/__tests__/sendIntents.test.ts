@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const resolveControllerAccessTokenMock = vi.hoisted(() => vi.fn());
+const senderChangedMock = vi.hoisted(() => vi.fn());
 const readControllerErrorMock = vi.hoisted(() =>
   vi.fn(async (_response: unknown, fallback: string) => ({
     status: 400,
@@ -18,6 +19,7 @@ vi.mock("../core", () => ({
     }
   },
   readControllerApiError: readControllerErrorMock,
+  controllerSenderChanged: senderChangedMock,
   resolveControllerRequestContext: async (desired: string | null) => ({
     baseUrl: "http://controller.test",
     accessToken: await resolveControllerAccessTokenMock(desired),
@@ -31,12 +33,14 @@ vi.mock("../core", () => ({
 import {
   createConversationSendIntentAttemptKey,
   sendConversationIntent,
+  steerQueuedMessage,
 } from "../sendIntents";
 
 const CONVERSATION_ID = "22222222-2222-2222-2222-222222222222";
 
 describe("send intents controller client", () => {
   beforeEach(() => {
+    senderChangedMock.mockReset().mockReturnValue(false);
     resolveControllerAccessTokenMock.mockReset();
     resolveControllerAccessTokenMock.mockResolvedValue("token-123");
   });
@@ -149,6 +153,70 @@ describe("send intents controller client", () => {
       commandId: "command-1",
       jobId: "job-1",
       runId: "run-1",
+    });
+  });
+
+  describe("steering a queued message", () => {
+    const body = {
+      clientSendId: "steer-1",
+      expectedActiveJobId: "job-1",
+      expectedUpdatedAt: "2026-10-23T12:00:00.123456Z",
+      targetAgentHandle: "octo",
+    };
+    const params = { conversationId: "chat/1", entryId: "entry/1", expectedUserId: "sender-1", ...body };
+    const receipt = {
+      clientSendId: body.clientSendId,
+      jobId: body.expectedActiveJobId,
+      commandId: "command-1",
+      requestedMode: "steer",
+      appliedMode: "steer",
+      state: "pending",
+    };
+
+    it("posts only the identifiers and exact queue revision, returning the normalized receipt", async () => {
+      const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => receipt });
+      vi.stubGlobal("fetch", fetchMock);
+      await expect(steerQueuedMessage(params)).resolves.toEqual({
+        ...receipt, deduplicated: false, queueEntry: null, runId: null, messageId: null, sequence: null,
+      });
+      expect(senderChangedMock).toHaveBeenCalledWith(expect.objectContaining({ accessToken: "token-123" }), params.expectedUserId);
+      expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+        "http://controller.test/conversations/chat%2F1/send-queue/entry%2F1/steer",
+        expect.objectContaining({
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: "Bearer token-123" },
+          signal: expect.any(AbortSignal),
+        }),
+      );
+      expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual(body);
+    });
+
+    it.each([
+      { clientSendId: "different" }, { jobId: "replacement" }, { jobId: null }, { commandId: " " },
+      { requestedMode: "queue" }, { appliedMode: "queue" }, { state: "queued" },
+    ])("rejects a mismatched receipt without replaying the POST (%j)", async (override) => {
+      const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ...receipt, ...override }) });
+      vi.stubGlobal("fetch", fetchMock);
+      await expect(steerQueuedMessage(params)).rejects.toThrow("invalid send intent response");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("never posts for a missing or changed sender", async () => {
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+      await expect(steerQueuedMessage({ ...params, expectedUserId: "" })).resolves.toBeNull();
+      senderChangedMock.mockReturnValue(true);
+      await expect(steerQueuedMessage(params)).resolves.toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("propagates cancellation and controller conflicts without retrying", async () => {
+      const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 409 });
+      vi.stubGlobal("fetch", fetchMock);
+      await expect(steerQueuedMessage({ ...params, signal: AbortSignal.abort() })).rejects.toMatchObject({ name: "AbortError" });
+      expect(fetchMock).not.toHaveBeenCalled();
+      await expect(steerQueuedMessage(params)).rejects.toThrow("send intent failed");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     });
   });
 

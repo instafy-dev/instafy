@@ -16,6 +16,7 @@ interface Destination {
   userId: string;
   jobId: string | null;
   refreshQueue: () => void;
+  refreshMessages: () => void;
 }
 
 export type FollowUpStatus = "accepted" | "pending" | "unavailable" | "unknown";
@@ -24,7 +25,7 @@ export type FollowUpStatus = "accepted" | "pending" | "unavailable" | "unknown";
 // Reconciliation always uses the same client ID, target, job and wording.
 export async function sendContinuousFollowUp(
   input: ContinuousFollowUp,
-  { userId, jobId, refreshQueue }: Destination,
+  { userId, jobId, refreshQueue, refreshMessages }: Destination,
 ): Promise<FollowUpStatus> {
   const { mode, content, conversationId, clientMessageId, targetAgentHandle, expectedRunId } = input;
   if (input.signal.aborted || !userId || !targetAgentHandle || !conversationId ||
@@ -51,8 +52,12 @@ export async function sendContinuousFollowUp(
     }
     if (result.jobId !== jobId || result.runId !== expectedRunId) return "unknown";
     if (result.state === "rejected") return "unavailable";
-    if (result.state === "applied") return result.messageId ? "accepted" : "unknown";
-    return "pending";
+    if (result.state !== "applied") return "pending";
+    if (!result.messageId) return "unknown";
+    // The applied receipt can beat the transcript event for the same bubble.
+    // Reconcile in the background without delaying the next draft check.
+    refreshMessages();
+    return "accepted";
   } catch (error) {
     if (error instanceof ControllerApiError) {
       if (error.status < 500 && error.status !== 408) return "unavailable";

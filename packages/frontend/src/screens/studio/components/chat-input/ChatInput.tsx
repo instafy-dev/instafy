@@ -63,6 +63,7 @@ export type ChatInputHandle = {
   prependQuote: (quote: string) => void;
   appendDraftText: (text: string) => void;
   acceptGhostSuggestion: (remainder: string) => void;
+  canAcceptGhostSuggestion?: () => boolean;
   canSendPrefix: (prefix: string) => boolean;
   consumePrefix: (prefix: string) => boolean;
   clear: () => void;
@@ -190,36 +191,73 @@ function ChatInputEditor(
   const maxHeightPx = expanded || compact ? null : compactTextHeight ?? (continuousTyping
     ? resolveChatInputMaxLines({ compactViewport }) * CHAT_INPUT_LINE_HEIGHT_PX
     : resolveChatInputMaxHeightPx({ compactViewport, coarsePointer }));
-  const showGhostSuggestion = !continuousTyping && !showRecordingIndicator && Boolean(ghostSuggestionRemainder && ghostSuggestionRemainder.length > 0);
+  const showGhostSuggestion = !pendingPrefix && !readOnly && !showRecordingIndicator && Boolean(ghostSuggestionRemainder);
   const displayedGhostSuggestionRemainder = showGhostSuggestion
     ? formatGhostSuggestionRemainderForDisplay(ghostSuggestionRemainder ?? "")
     : "";
 
   const ghostViewportRef = useRef<HTMLDivElement>(null);
+  const ghostSentRef = useRef<HTMLSpanElement>(null);
   const syncGhostViewport = useCallback(() => {
     const input = editor.getRootElement();
     const preview = ghostViewportRef.current;
     if (!input || !preview) return;
 
+    // The muted prefix in a mixed Auto row is a pseudo-element. Mirror
+    // its width in the overlay only, never in the editable text.
+    const sent = input.firstElementChild?.getAttribute("data-sent-text") ?? "";
+    if (ghostSentRef.current && ghostSentRef.current.textContent !== sent) {
+      ghostSentRef.current.textContent = sent;
+    }
     // Keep the fractional layout width: rounding it to clientWidth can
     // wrap a long prefix differently. Subtract only a classic scrollbar.
     const scrollbarWidth = input.offsetWidth - input.clientWidth;
     preview.style.width = scrollbarWidth ? `calc(100% - ${scrollbarWidth}px)` : "";
+    // The inline Auto composer centers a single line in a two-line field.
+    // Follow the editable paragraph, even when the suggestion itself wraps.
+    const paragraph = input.firstElementChild;
+    if (continuousTyping && paragraph) {
+      const top = paragraph.getBoundingClientRect().top - input.getBoundingClientRect().top + input.scrollTop;
+      preview.style.paddingBlockStart = `${Math.max(0, top)}px`;
+    } else {
+      preview.style.paddingBlockStart = "";
+    }
     preview.scrollTop = input.scrollTop;
     // Suggestions belong at the end of the draft. Scrolling back to read
     // earlier lines must not paint a fragment against the bottom edge.
-    preview.style.visibility = input.scrollHeight - input.clientHeight - input.scrollTop > 1 ? "hidden" : "";
-  }, [editor]);
+    const selection = input.ownerDocument.getSelection();
+    const caretMoved = input.ownerDocument.activeElement === input && (
+      !selection?.isCollapsed || !input.contains(selection.anchorNode) ||
+      selection.anchorNode !== input.firstElementChild?.lastElementChild?.lastChild ||
+      selection.anchorOffset !== selection.anchorNode?.textContent?.length
+    );
+    // Tab accepts the entire insertion. Never offer a clipped ending whose
+    // hidden words could then become part of an Auto request.
+    const bounds = preview.getBoundingClientRect();
+    const lines = Array.from(preview.lastElementChild?.getClientRects() ?? []).filter(rect => rect.width > 0);
+    const clipped = !lines.length || lines.some(rect => rect.top < bounds.top - 1 || rect.bottom > bounds.bottom + 1 ||
+      rect.left < bounds.left - 1 || rect.right > bounds.right + 1);
+    preview.style.visibility = clipped || caretMoved || composingRef.current ||
+      input.firstElementChild?.hasAttribute("data-clearing-text") ||
+      input.scrollHeight - input.clientHeight - input.scrollTop > 1 ? "hidden" : "";
+  }, [continuousTyping, editor]);
 
   useLayoutEffect(() => {
     if (!showGhostSuggestion) return;
     syncGhostViewport();
     const input = editor.getRootElement();
-    if (!input || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(syncGhostViewport);
-    observer.observe(input);
-    return () => observer.disconnect();
-  }, [editor, showGhostSuggestion, syncGhostViewport]);
+    if (!input) return;
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(syncGhostViewport);
+    observer?.observe(input);
+    input.ownerDocument.addEventListener("selectionchange", syncGhostViewport);
+    const rows = continuousTyping ? new MutationObserver(syncGhostViewport) : null;
+    rows?.observe(input, { subtree: true, attributeFilter: ["data-sent-text", "data-clearing-text"] });
+    return () => {
+      observer?.disconnect();
+      rows?.disconnect();
+      input.ownerDocument.removeEventListener("selectionchange", syncGhostViewport);
+    };
+  }, [editor, showGhostSuggestion, syncGhostViewport, continuousTyping, displayedGhostSuggestionRemainder, value]);
 
   useEffect(() => {
     if (Capacitor.getPlatform() !== "android") return;
@@ -394,6 +432,12 @@ function ChatInputEditor(
           root.selectEnd();
         });
       },
+      canAcceptGhostSuggestion: () => {
+        const preview = ghostViewportRef.current;
+        if (!preview || composingRef.current || editor.isComposing()) return false;
+        syncGhostViewport();
+        return getComputedStyle(preview).visibility !== "hidden";
+      },
       acceptGhostSuggestion: (remainder: string) => {
         if (!remainder) {
           editor.update(() => {
@@ -426,7 +470,7 @@ function ChatInputEditor(
         });
       },
     }),
-    [continuousTyping, editor]
+    [continuousTyping, editor, syncGhostViewport]
   );
 
   useEffect(() => {
@@ -527,7 +571,7 @@ function ChatInputEditor(
       {showGhostSuggestion ? (
         <div
           aria-hidden="true"
-          className={`pointer-events-none absolute inset-0 z-10 ${textPaddingClass}`}
+          className={`pointer-events-none absolute inset-0 z-10 ${continuousTyping ? "" : textPaddingClass}`}
         >
           {/* Use only whole lines of the editor's text area, including when
               the expanded composer has a fractional line of space left. */}
@@ -536,8 +580,8 @@ function ChatInputEditor(
             data-testid="chat-input-ghost-suggestion"
             className={`h-full max-h-[round(down,100%,1lh)] overflow-hidden whitespace-pre-wrap break-words ${CHAT_INPUT_TYPOGRAPHY_CLASS} ${textTones.subtle}`}
           >
-            <span className="invisible">{value}</span>
-            <span className="opacity-70 dark:opacity-45">{displayedGhostSuggestionRemainder}</span>
+            <span className="invisible"><span ref={ghostSentRef} />{value}</span>
+            <span className="chat-autocomplete-tail opacity-70 dark:opacity-55">{displayedGhostSuggestionRemainder}</span>
           </div>
         </div>
       ) : null}
@@ -593,10 +637,12 @@ function ChatInputEditor(
             onPaste={onPaste}
             onCompositionStartCapture={(event) => {
               composingRef.current = true;
+              syncGhostViewport();
               onCompositionStart?.(event);
             }}
             onCompositionEndCapture={(event) => {
               composingRef.current = false;
+              syncGhostViewport();
               onCompositionEnd?.(event);
             }}
             onInputCapture={(event) => {

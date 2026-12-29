@@ -42,6 +42,8 @@ type ComposerActionMenuView = "main" | "commands" | "connect";
 
 const continuousTypingDescription =
   "Personal AI reads your draft and sends requests automatically. May use credits or quota.";
+const tabAutocompleteDescription =
+  "Personal AI reads your draft to suggest text. Press Tab to accept. May use credits or quota.";
 
 const NO_INSTALLED_SKILLS: ReadonlySet<string> = new Set();
 
@@ -127,6 +129,7 @@ export function ComposerActionMenu({
   mutationDisabled = false,
   inviteActionLabel = "Invite teammates",
   continuousTyping,
+  tabAutocomplete,
 }: {
   disabled?: boolean;
   showBrowserAction?: boolean;
@@ -180,11 +183,13 @@ export function ComposerActionMenu({
   mutationDisabled?: boolean;
   inviteActionLabel?: string;
   continuousTyping?: Pick<ContinuousTypingControl, "enabled" | "onToggle" | "disabledReason" | "onCorrectLast"> & Partial<Pick<ContinuousTypingControl, "phase">> | null;
+  tabAutocomplete?: { enabled: boolean; onChange: (enabled: boolean) => void };
 }) {
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<ComposerActionMenuView>("main");
 
   const typingDescriptionId = useId();
+  const autocompleteDescriptionId = useId();
   const typingDescription = continuousTyping?.disabledReason || continuousTypingDescription;
 
   const trigger = useRef<HTMLButtonElement>(null);
@@ -397,6 +402,23 @@ export function ComposerActionMenu({
                     continuousTyping.onToggle();
                   }}
                   data-testid="composer-action-menu-continuous-typing"
+                  className="w-full justify-between"
+                />
+              </div>
+            ) : null}
+            {tabAutocomplete && !mutationDisabled ? (
+              <div className="px-2.5 py-1.5" title={tabAutocompleteDescription}>
+                <Toggle
+                  label="Tab autocomplete"
+                  aria-label="Tab autocomplete"
+                  aria-describedby={autocompleteDescriptionId}
+                  description={<span id={autocompleteDescriptionId}>{tabAutocompleteDescription}</span>}
+                  isSelected={tabAutocomplete.enabled}
+                  onChange={enabled => {
+                    closeMenu();
+                    tabAutocomplete.onChange(enabled);
+                  }}
+                  data-testid="composer-action-menu-tab-autocomplete"
                   className="w-full justify-between"
                 />
               </div>

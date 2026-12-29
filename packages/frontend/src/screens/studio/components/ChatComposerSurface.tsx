@@ -113,6 +113,8 @@ type ChatComposerSurfaceProps = {
   compactBrowserViewport: boolean;
   onSubmit: FormEventHandler<HTMLFormElement>;
   queueSurfaceProps: ComponentProps<typeof ChatSendQueueSurface>;
+  /** In the main conversation the waiting bubbles open the queue. */
+  queuePreviewRef?: RefObject<HTMLButtonElement | null>;
   stashTrayProps?: ComponentProps<typeof ChatMessageStashTray> | null;
   activeGoal: ConversationGoal | null;
   activeGoalHealth: ConversationGoalHealth | null;
@@ -328,6 +330,7 @@ export function ChatComposerSurface({
   compactBrowserViewport,
   onSubmit,
   queueSurfaceProps,
+  queuePreviewRef,
   stashTrayProps = null,
   activeGoal,
   activeGoalHealth,
@@ -606,7 +609,8 @@ export function ChatComposerSurface({
   );
   const [queueDragActive, setQueueDragActive] = useState(false);
   const stashTrayTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const queueTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const toolbarQueueRef = useRef<HTMLButtonElement | null>(null);
+  const queueTriggerRef = queuePreviewRef ?? toolbarQueueRef;
   const joinedToolbarRef = useRef<HTMLDivElement | null>(null);
   const savedMessageDialogRef = useRef<HTMLDivElement | null>(null);
   const savedMessagePopoverContentRef = useRef<HTMLDivElement | null>(null);
@@ -629,7 +633,8 @@ export function ChatComposerSurface({
     (!artifactPicker.selected || (artifactPicker.awareness?.mode === "auto" && !artifactPicker.selected.detail));
   const picker = artifactPicker && <ComposerArtifactPicker key={artifactPicker.scope} {...artifactPicker} compact={inlinePicker} />;
   const artifactControl = inlinePicker ? null : picker ?? restoredArtifactNotice;
-  const showSavedMessageControls = Boolean(stashTrayProps?.stashes.length || queuedMessageCount > 0 || queueEditingItem);
+  const showQueueIcon = !queuePreviewRef && queuedMessageCount > 0 && !queueEditingItem;
+  const showSavedMessageControls = Boolean(stashTrayProps?.stashes.length || showQueueIcon || queueEditingItem);
   const compactLayout = useCompactComposerLayout(
     formRef, composerOverlayRef, compactBrowserViewport && composerInlineControlsInTextRow && !draftExpanded, visibleViewport.height,
   );
@@ -829,7 +834,7 @@ export function ChatComposerSurface({
         restoreFocusAfterSavedMessagePanel(() => trigger.focus(), closedContent);
       }
     },
-    [handleSavedMessagePopoverOpenChange, openSavedMessagePanel, queueDragActive],
+    [handleSavedMessagePopoverOpenChange, openSavedMessagePanel, queueDragActive, queueTriggerRef],
   );
 
   const handleEditQueuedMessageFromPopover = useCallback(
@@ -873,6 +878,7 @@ export function ChatComposerSurface({
     handleSavedMessagePopoverOpenChange,
     openSavedMessagePanel,
     queueDragActive,
+    queueTriggerRef,
     savedMessagePopoverTriggerRef,
   ]);
 
@@ -1484,7 +1490,7 @@ export function ChatComposerSurface({
                           />
                         </div>
                       ) : null}
-                      {queuedMessageCount > 0 && !queueEditingItem ? (
+                      {showQueueIcon ? (
                         <div className="contents" data-testid="chat-send-queue">
                           <ChatSendQueueTrigger
                             totalQueuedCount={queuedMessageCount}
@@ -1512,64 +1518,6 @@ export function ChatComposerSurface({
                             triggerRef={queueTriggerRef}
                           />
                         </div>
-                      ) : queuedMessageCount > 0 && openSavedMessagePanel !== "queue" ? (
-                        <span id={CHAT_SEND_QUEUE_ITEMS_ID} hidden />
-                      ) : null}
-                      {openSavedMessagePanel !== null && !queueEditingItem ? (
-                        <ComposerMessagePopover
-                          key={openSavedMessagePanel}
-                          triggerRef={openSavedMessagePanel === "queue" ? joinedToolbarRef : savedMessagePopoverTriggerRef}
-                          isOpen
-                          onOpenChange={handleSavedMessagePopoverOpenChange}
-                          isNonModal
-                          presentation={openSavedMessagePanel === "queue" ? "bubbles" : "list"}
-                          isKeyboardDismissDisabled={queueDragActive}
-                          data-testid="chat-saved-message-popover"
-                        >
-                          <div
-                            ref={savedMessageDialogRef}
-                            role="dialog"
-                            aria-label={
-                              openSavedMessagePanel === "stash" ? "Stashed drafts" : "Queued messages"
-                            }
-                            tabIndex={-1}
-                            className="outline-none"
-                            onFocusCapture={() => {
-                              savedMessagePopoverHadFocusRef.current = true;
-                            }}
-                          >
-                            <div
-                              ref={savedMessagePopoverContentRef}
-                              onKeyDown={handleSavedMessagePopoverKeyDown}
-                            >
-                              {openSavedMessagePanel === "stash" && stashTrayProps ? (
-                                <ChatMessageStashPanel
-                                  stashes={stashTrayProps.stashes}
-                                  restoredStashId={stashTrayProps.restoredStashId}
-                                  busy={stashTrayProps.busy}
-                                  onRestore={(stash) => {
-                                    stashTrayProps.onRestore(stash);
-                                    handleStashTrayExpandedChange(false);
-                                  }}
-                                  onDelete={stashTrayProps.onDelete}
-                                />
-                              ) : (
-                                <ChatSendQueuePanel
-                                  {...queueSurfaceProps}
-                                  chatSendQueueExpanded
-                                  mutationDisabled={mutationDisabled || queueSurfaceProps.mutationDisabled}
-                                  reorderDisabled={
-                                    mutationDisabled || queueSurfaceProps.mutationDisabled || queueSurfaceProps.reorderDisabled
-                                  }
-                                  onDraggingChange={setQueueDragActive}
-                                  onToggleExpanded={handleQueuePanelToggle}
-                                  onEditQueuedMessage={handleEditQueuedMessageFromPopover}
-                                  triggerRef={queueTriggerRef}
-                                />
-                              )}
-                            </div>
-                          </div>
-                        </ComposerMessagePopover>
                       ) : null}
                     </div>
                   ) : null}
@@ -1706,13 +1654,13 @@ export function ChatComposerSurface({
               <div
                 className={`relative ${draftExpanded ? "grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)_auto] grid-rows-[minmax(0,1fr)_auto] gap-1" : `flex items-end ${composerInlineControlsInTextRow ? "chat-composer-text-row--inline" : ""} ${compactNavigationLayout ? "gap-1" : "gap-2"}`}`}
                 data-testid="chat-composer-text-row"
-                data-multiline={compactLayout.multiline || undefined}
+                data-multiline={compactLayout.multiline || continuousTyping?.enabled || undefined}
                 onDragOver={onDragOver}
                 onDrop={onDrop}
               >
                 {composerInlineControlsInTextRow ? (
                   <div
-                    className={`flex flex-none items-center gap-0.5 ${draftExpanded ? "col-start-1 row-start-2" : ""}`}
+                    className={`chat-composer-leading-controls flex flex-none items-center gap-0.5 ${draftExpanded ? "col-start-1 row-start-2" : ""}`}
                     data-testid="chat-composer-leading-controls"
                   >
                     {navigationButtonNode}
@@ -1755,7 +1703,6 @@ export function ChatComposerSurface({
                       <ContinuousTypingStatus
                         {...continuousTyping}
                         buttonClassName={composerActionClass}
-                        reserveRecipient={chatInputProps.agentHandles.length > 1}
                       />
                     )}
                     {inlinePicker ? picker : null}
@@ -1830,6 +1777,65 @@ export function ChatComposerSurface({
           </div>
         </form>
         </div>
+        {queuedMessageCount > 0 && !queueEditingItem && openSavedMessagePanel !== "queue" ? (
+          <span id={CHAT_SEND_QUEUE_ITEMS_ID} hidden />
+        ) : null}
+        {openSavedMessagePanel !== null && !queueEditingItem ? (
+          <ComposerMessagePopover
+            key={openSavedMessagePanel}
+            triggerRef={openSavedMessagePanel === "stash" ? stashTrayTriggerRef : queuePreviewRef ? formRef : joinedToolbarRef}
+            isOpen
+            onOpenChange={handleSavedMessagePopoverOpenChange}
+            isNonModal
+            presentation={openSavedMessagePanel === "queue" ? "bubbles" : "list"}
+            isKeyboardDismissDisabled={queueDragActive}
+            data-testid="chat-saved-message-popover"
+          >
+            <div
+              ref={savedMessageDialogRef}
+              role="dialog"
+              aria-label={
+                openSavedMessagePanel === "stash" ? "Stashed drafts" : "Queued messages"
+              }
+              tabIndex={-1}
+              className="outline-none"
+              onFocusCapture={() => {
+                savedMessagePopoverHadFocusRef.current = true;
+              }}
+            >
+              <div
+                ref={savedMessagePopoverContentRef}
+                onKeyDown={handleSavedMessagePopoverKeyDown}
+              >
+                {openSavedMessagePanel === "stash" && stashTrayProps ? (
+                  <ChatMessageStashPanel
+                    stashes={stashTrayProps.stashes}
+                    restoredStashId={stashTrayProps.restoredStashId}
+                    busy={stashTrayProps.busy}
+                    onRestore={(stash) => {
+                      stashTrayProps.onRestore(stash);
+                      handleStashTrayExpandedChange(false);
+                    }}
+                    onDelete={stashTrayProps.onDelete}
+                  />
+                ) : (
+                  <ChatSendQueuePanel
+                    {...queueSurfaceProps}
+                    chatSendQueueExpanded
+                    mutationDisabled={mutationDisabled || queueSurfaceProps.mutationDisabled}
+                    reorderDisabled={
+                      mutationDisabled || queueSurfaceProps.mutationDisabled || queueSurfaceProps.reorderDisabled
+                    }
+                    onDraggingChange={setQueueDragActive}
+                    onToggleExpanded={handleQueuePanelToggle}
+                    onEditQueuedMessage={handleEditQueuedMessageFromPopover}
+                    triggerRef={queueTriggerRef}
+                  />
+                )}
+              </div>
+            </div>
+          </ComposerMessagePopover>
+        ) : null}
         <ComposerInviteModal {...inviteModalProps} />
         {touchSendModePicker.overlay}
       </div>

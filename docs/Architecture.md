@@ -505,28 +505,156 @@ This does **not** require a dedicated public file server. Private storage stays 
 
 ## Continuous typing
 
-Studio resolves one enabled agent and isolates the first request before
-asking `POST /projects/:project_id/composer/decision` to check a plain-text
-draft. A check can include a short continuation and the last acknowledged
-request for that recipient. It never needs a transcript. The controller checks
-project write access and the user's selected personal connection, then calls
-the configured proxy. The controller allows one check at a time and up to 30
-checks per user per minute. A missing connection or exhausted budget cannot
-fall back to managed AI.
+Studio respects explicit recipient boundaries before asking
+`POST /projects/:project_id/composer/decision` to check a plain-text draft.
+An explicit address, a clear follow-up or a unique local specialty match
+fixes the recipient. These checks can include a short continuation and the
+last acknowledged request for that recipient. Studio can reuse up to 400
+UTF-16 code units from that request within a continuous stream or for ten
+seconds after delivery, regardless of phrasing. For a group recipient with
+a matching active turn, it can also use the shorter topic excerpt below.
+These checks never need a transcript.
 
-The model may wait or identify an end position in the supplied text. When
-Studio has already isolated one request at a recipient boundary, it sets
+Auto sets `classifyIntent: true` on every check, including speculative ones.
+The model identifies the intent of the approved prefix for the chosen agent
+in the same response as the readiness, boundary and optional routing decision.
+A `revision` changes requested work. A `request` needs a separate answer,
+even when it concerns the same topic. Missing or invalid intent leaves the
+draft unsent. There is no phrase-based delivery fallback. Controllers still
+accept older clients that omit this flag and preserve their response shape.
+
+For group requests, Studio can include `candidates` (2–12 short labels, up
+to 160 characters each) and `defaultCandidate` (the zero-based index of the
+enabled main assistant). Studio derives specialty labels locally. If the
+first specialist is already known, a joint check can still identify later
+tasks. Its first recipient must agree, and any prior context is limited
+to that agent.
+
+For unresolved group requests the optional `recent` field pairs roster
+indices with excerpts of confirmed Auto sends in this chat. Studio keeps
+the latest request per recipient in memory for up to five minutes, taking
+at most 100 UTF-16 code units each.
+It includes the last recipient and up to two others whose acknowledged
+run or queued message now matches a running turn. Pausing, holding or
+changing scope clears these hints. The check omits private profile
+instructions, agent replies and messages from chat history.
+The same model call judges completeness and suggests a specialist by index
+or identifies general conversation. Only the controller maps a general
+decision to the supplied default. Missing defaults and uncertain recipients
+can return `clarify`. An invalid result cannot authorize delivery.
+
+With candidates, an empty suffix and an explicit `wholeRequest: false`, the
+same check can choose the last numbered word of the first independent
+request and its recipient. The controller returns a prefix sliced from the
+original text. Omitting the flag or setting it to true preserves whole-draft
+routing. Studio rejects cuts inside words, cuts that separate a detected
+correction, and prefixes with conflicting recipients. A draft matching
+multiple specialties needs a valid split before it can be delivered.
+Studio rechecks the proposal against the current draft, roster, runtime and
+turn. Only the approved prefix goes to the agent.
+
+With `classifyIntent` and `multiRequest` enabled, a joint check can also
+return up to two `additional` independent requests. Each is an exact
+consecutive slice of the draft with its own recipient index. Revisions
+need a separate decision. The controller and Studio both reject malformed
+sequences. Studio previews each request separately, only after the previous
+receipt and editor update. It verifies the remaining text, roster and
+recipient's turn again. New text invalidates an approval at the end of the
+snapshot. A stale continuation falls back to checking the editable draft.
+An older controller rejecting the new field at deserialization can still
+serve a single decision.
+
+While typing continues, Studio can sample a group draft at a word break,
+including when it already knows the recipient.
+A sentence boundary with some follow-on text allows an earlier check.
+Otherwise the first group check is eligible after 4.2 seconds, with a
+usual interval of 2.1 seconds. With autocomplete on, a plain draft in a
+single-agent or group chat can start its first prediction after 1.5 seconds
+at a word break with at least three words. The usual prediction interval
+is also 1.5 seconds. These intervals start when the previous check
+begins. If a second request is already being typed, the time spent waiting
+for inference, preview and delivery counts toward that interval. During long
+streams Studio spreads the remaining background checks over the rolling
+minute to reserve capacity for pauses and clear boundaries. When a whole-draft
+approval expires because the user kept typing, a word break can trigger
+a fresh check. With prediction on, if the user types past a proposed ending,
+Studio can request just one boundary and recipient for the actual draft.
+For unpunctuated text it waits for three more words or a pause before
+checking again. If a slow check misses an entire sampling interval, the
+next moving check also focuses on one cut. A pause after sampling allows
+a suggestion alongside the first cut. The earlier ending cannot authorize a send. The model
+chooses the boundary anew and can identify a clear second request before
+it is finished. When the draft grows during inference, Studio can use an earlier
+cut only if the checked words supply enough context. A new topic after that
+cut cannot change the recipient of the first request. Studio suspends
+delivery while the remainder has an unresolved route.
+The preview still lasts at least 400 ms. A revision of unsent text stays
+with its request regardless of the separator.
+
+A separate request can enter the queue behind an identified run before
+that run starts. A revision must still wait for the run to start before steering.
+If the previous queued request starts during routing or preview, Studio
+can continue a new question only when the agent and client message ID
+match that exact queue receipt. If the last confirmed run finishes during
+the check, an independent question can proceed for the same agent once its
+queue is empty. A steer stays bound to its original run.
+The controller checks project write access and the user's selected personal
+connection, then calls the configured proxy. The controller allows one check
+at a time and up to 30 checks per user per minute. A missing connection or
+exhausted budget cannot fall back to managed AI.
+
+The model may wait or identify an end position in the supplied text. A known
+recipient can receive two independent questions in succession. Studio accepts
+an earlier model boundary when the checked words support it and the first
+request still resolves to that recipient. Later keystrokes cannot authorize
+the split. In an unaddressed group request, a second verb after “and” can
+describe the same task. The joint check sees both clauses in that case.
+When Studio has already isolated one request at a recipient boundary, it sets
 `wholeRequest`. The only allowed cut then includes the entire request, so
 the model cannot drop a trailing constraint. The controller slices the
 original string and Studio verifies the prefix, route,
 editor state and turn again before sending. A decision cannot authorize a
-tool, choose a recipient or submit rewritten text. Ordinary dispatch requires
-an idle lane. Independent follow-ups use a queue intent and revisions use an
-exact-job steer. Only the same pending steer ID can be reconciled automatically.
+tool, add recipients or submit rewritten text. Ordinary dispatch requires
+an idle lane. For a busy agent, independent requests join the queue and
+revisions steer the exact job. Neither may jump ahead of an earlier queued
+message for that agent. Confirmed removal retires the matching queue receipt
+and clears the canceled request from routing context. Steering a queued
+message binds that context to the turn that accepted it. Only the same
+pending steer ID can be reconciled automatically.
 An uncertain receipt pauses the draft for review. A queue receipt confirms
 acceptance into the queue, while a steer needs an applied message on the
 expected job. See [the live benchmark](Onboarding-Benchmarking.md#live-continuous-typing)
 for checks against persisted turns and final answers.
+
+## Chat autocomplete
+
+Tab autocomplete is a separate device preference. In manual mode the editor
+completion endpoint recognizes the virtual path `.instafy/chat/<id>.md` and requires
+the selected personal credential. It screens both the plain-text draft
+and the proposed insertion, with one in-flight request per user and a
+separate limit of 30 per minute. The tool-free request uses the configured
+Instafy proxy. Studio displays the suggestion outside the editor.
+
+Auto uses the composer decision endpoint alone. On eligible plain drafts
+it sets `predict: true` together with `classifyIntent`, an empty suffix and
+either a single recipient or joint routing. The response can include a
+`prediction` on a wait or after approved requests with an unfinished tail.
+It contains a short insertion, optionally with `intent: "request"` and
+the proposed roster index in a group. The insertion is outside all
+numbered cuts. Predictions cannot authorize revisions. The controller
+rejects malformed plans. If a valid suggestion repeats a word unique to
+routing context, the controller suppresses the suggestion while preserving
+any independently validated cuts in the typed text.
+
+After earlier receipts, Studio shows only the portion of the suggestion
+that still matches the live draft. It can reuse a proposed route only when
+an edit produces exactly the predicted text and the roster, turn and
+editor checks still pass. When the user finishes typing before the previous
+receipt, only the exact removal of the acknowledged prefix can preserve
+that final keystroke. A final request still needs 1.55 seconds of quiet
+after the last real edit, including Tab. A different ending or a suggestion
+without a prepared route takes the usual decision path. An older controller that explicitly
+rejects the new field can still run Auto without predictions.
 
 ## Conversation delivery intents
 
@@ -552,6 +680,12 @@ The controller is authoritative for explicit composer delivery intent:
   midway, ends after ten minutes: the message goes back in the queue, and out by itself.
   A message Studio cannot hand over waits in the browser's storage, by person and chat. Each try to
   send it from there carries the same client message id, so the controller stores it once.
+- **Steer now** on a queued message uses the queue entry ID, its version, the intended agent
+  and the expected active job. The controller offers `canSteer` for eligible single-agent
+  messages and rechecks them under lock. It records the saved text as a steer and retires
+  the queue entry in one transaction. Retrying the same command returns the receipt.
+  Migration `20261228144310_queue_steer_lease_end.sql` returns a rejected steer to the
+  queue for manual review, including when a job loses its lease.
 - A **steer** intent is bound to one expected active job. The controller persists an ordered job
   input and the owning runtime acknowledges it only after submitting the input to that same active
   model turn. Steering never aliases to conversation-wide cancellation. Only the person whose

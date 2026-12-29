@@ -28,7 +28,7 @@ const timeline = query.has("timeline");
 const multiTyping = query.get("typing") === "multi";
 const working = query.get("state") === "working" || (!timeline && query.get("state") !== "completed");
 const busy = query.get("status") === "busy";
-const statusLabel = busy ? "Octo’s workspace is busy with another task. Your message is kept and will continue when the workspace is available." : "Checking the opening hours…";
+const statusLabel = multiTyping ? "2 working" : busy ? "Octo’s workspace is busy with another task. Your message is kept and will continue when the workspace is available." : "Checking the opening hours…";
 const theme = query.get("theme") === "dark" ? "dark" : "light";
 document.documentElement.classList.toggle("dark", theme === "dark");
 document.documentElement.style.colorScheme = theme;
@@ -91,7 +91,7 @@ function Review() {
         {working ? <StoppedTurnRow text="Your earlier turn was stopped. The draft is still here."/> : null}
         <BrowserApprovalRow agentDisplayName="Octo" approval={approval} frame={row=><ChatBubbleRow avatar={placeholder}>{row}</ChatBubbleRow>}/>
         {query.has("warning") ? <WorkspaceStartStalledRow agentDisplayName="Octo" retryPending={false} onRetry={() => setEvent("Workspace retry requested")}/> : null}
-        <ChatTypingRows peerTypingLabel={multiTyping ? "Alex is typing…" : null} isAssistantTyping={working} {...{identityLayout:group ? "participants" as const : "solo" as const}} isAssistantTypingCoveredByJobThreadPreview={false} typingAgents={multiTyping ? [{handle:"octo",displayName:"Octo",avatarSeed:"octo",isThinking:true},{handle:"route-planner",displayName:"route-planner",avatarSeed:"review-planner",id:"review-agent-planner",isThinking:false}] : []} hasMultipleTypingAgents={multiTyping} typingAgentHandle="octo" typingAgentAvatarSeed="octo" typingIndicatorState={{phase:busy ? "waiting" : "thinking",label:statusLabel}} typingStatusLabel={statusLabel} typingStatusAriaLabel={statusLabel} typingStatusWraps={busy} isThinkingLabelExpanded={false} onToggleThinkingLabel={noop} latestDisplayedMessageId="latest-assistant" renderAssistantAvatar={renderAvatar}/>
+        <ChatTypingRows peerTypingLabel={multiTyping ? "Alex is typing…" : null} isAssistantTyping={working} {...{identityLayout:group ? "participants" as const : "solo" as const}} isAssistantTypingCoveredByJobThreadPreview={false} typingAgents={multiTyping ? [{handle:"octo",displayName:"Octo",avatarSeed:"octo",isThinking:true},{handle:"route-planner",displayName:"route-planner",avatarSeed:"review-planner",id:"review-agent-planner",isThinking:true}] : []} hasMultipleTypingAgents={multiTyping} typingAgentHandle="octo" typingAgentAvatarSeed="octo" typingIndicatorState={{phase:busy ? "waiting" : "thinking",label:statusLabel}} typingStatusLabel={statusLabel} typingStatusAriaLabel={multiTyping ? "Octo, route-planner are working" : statusLabel} typingStatusWraps={busy} isThinkingLabelExpanded={false} onToggleThinkingLabel={noop} latestDisplayedMessageId="latest-assistant" renderAssistantAvatar={renderAvatar}/>
       </ChatColumn>
     </ChatTranscriptViewport>
     <Composer controller={controller} readOnly={false} recording={false} fullPage scrollbarInset={scrollbarInset} queueReview={{count:0,initialDraft:"Keep the riverside route."}}

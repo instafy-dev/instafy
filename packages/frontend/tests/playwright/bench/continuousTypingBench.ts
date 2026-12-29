@@ -8,6 +8,7 @@ export type TypingScenario = {
   pause?: { after: string; ms: number };
   retain?: boolean;
   allowJoined?: boolean;
+  semanticSplit?: boolean;
   targets?: string[];
   separator?: string;
 };
@@ -81,7 +82,18 @@ export const groupTypingScenarios: TypingScenario[] = [
   { id: "named-correction", delay: 90, targets: ["octo", "octo"],
     phrases: ["@octo name a city in italy", "no i meant spain"],
     pause: { after: "@octo name a city in italy", ms: 2800 }, allowJoined: true },
-  { id: "ambiguous", delay: 65, phrases: ["suggest a name for the project"], retain: true, targets: [] },
+  { id: "general", delay: 65, phrases: ["suggest a name for the project"], targets: ["octo"] },
+  { id: "topic-continuity", delay: 65, separator: " then ", targets: ["sage", "sage", "sage", "octo"],
+    phrases: ["why are my postgres joins so slow", "would caching help here",
+      "how expensive would that be at scale", "what colour would you use for the signup screen"] },
+  { id: "semantic-split", delay: 65, semanticSplit: true, targets: ["sage", "octo"],
+    phrases: ["why are my postgres joins slow?", "unrelated thought what shade suits a cafe logo?"] },
+  { id: "unnamed", delay: 65, separator: " then ", targets: ["octo", "sage"],
+    phrases: ["what colour woudl look best on the signup buton for a bakery give me one hex code",
+      "how many distinct ids are there in 1 1 2 3 3 give me just the number"] },
+  { id: "reverse", delay: 65, separator: " then ", targets: ["sage", "octo"],
+    phrases: ["why are my postgres joins so sloow give me one reason", "suggest a buton colour for a cafe just one hex code"] },
+  { id: "unknown", delay: 65, phrases: ["@unknown suggest a name for the project"], retain: true, targets: [] },
   { id: "conflicting", delay: 77, phrases: ["compare a SQL query with a sidebar layout"], retain: true, targets: [] },
 ];
 
@@ -142,6 +154,7 @@ type Attempt = {
   text: string;
   key: string;
   sentAt: number;
+  responseAt?: number;
   ackAt?: number;
   status?: number;
   outcome?: string;
@@ -150,6 +163,9 @@ type Attempt = {
   run?: string;
   suffix?: string;
   recent?: string;
+  candidateHandles?: string[];
+  wholeRequest?: boolean;
+  proposedEnd?: number;
 };
 type Observation = {
   startedAt: number;
@@ -167,6 +183,30 @@ function latency(values: number[]) {
   const middle = Math.floor(sorted.length / 2);
   const medianMs = sorted.length === 0 ? null : (sorted[middle] + sorted[Math.ceil(sorted.length / 2) - 1]) / 2;
   return { samples: sorted.length, medianMs, p95Ms: percentile(0.95) };
+}
+
+// Reconstruct each allowed hint from the synthetic script and confirmed
+// deliveries. A roster index alone is not evidence that an agent saw a task.
+function matchesRoutingContext(check: Attempt, accepted: Attempt[], scenario: TypingScenario, index: number) {
+  const handles = check.candidateHandles;
+  if (!handles || handles.length < 2 || handles.length > 12 || new Set(handles).size !== handles.length) return false;
+  const lines = check.recent?.split("\n") ?? [];
+  if (!lines.length || lines.length > 3) return false;
+  const prior = accepted.filter(a => a.sentAt <= check.sentAt && (a.responseAt ?? a.ackAt ?? Infinity) <= check.sentAt);
+  const seen = new Set<string>();
+  return lines.every((line, i) => {
+    const match = (i === 0 ? /^Last recipient #(0|[1-9]\d?)(?: \(active\))?: (.+)$/ : /^Active #(0|[1-9]\d?): (.+)$/).exec(line);
+    if (!match) return false;
+    const handle = handles[Number(match[1])];
+    if (!handle || seen.has(handle)) return false;
+    seen.add(handle);
+    const j = i === 0 ? prior.length - 1 : prior.findLastIndex(a => a.target === handle);
+    if (j < 0 || j >= index || prior[j].target !== handle || scenario.targets?.[j] !== handle ||
+        prior[j].text !== scenario.phrases[j]) return false;
+    const body = scenario.phrases[j].replace(/^@\S+ +/, "").trim().replace(/\s+/g, " ");
+    const excerpt = body.slice(0, 100).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
+    return match[2] === excerpt;
+  });
 }
 
 // The typing summary only includes known slices of the synthetic input.
@@ -241,13 +281,36 @@ export function summarizeTypingScenario(
   // Only test against known synthetic input. Do not copy an unexpected
   // recipient, run identifier or draft into a report, even on failure.
   const bodies = scenario.phrases.map(phrase => phrase.replace(/^@\S+ +/, ""));
-  const isolated = !scenario.targets || new Set(scenario.targets).size < 2 || checks.every(check =>
-    bodies.some((body, i) => body.startsWith((check.text + (check.suffix ?? "")).trim()) &&
-      (!check.recent || bodies.some((prior, j) =>
-        j < i && scenario.targets?.[j] === scenario.targets?.[i] && check.recent === prior))));
+  const rosterChecks = checks.filter(check => check.candidateHandles);
+  const multipleTargets = new Set(scenario.targets).size > 1;
+  // Only this unaddressed pair can share a check. While typing, the second
+  // request may be only a few complete words of the scripted continuation.
+  const jointProbes = scenario.semanticSplit && expected.length === 2 && targets?.length === 2 &&
+    multipleTargets && !/[@＠﹫]/u.test(text) ? rosterChecks.filter(check =>
+      check.wholeRequest === false && check.suffix === "" && !check.recent &&
+      check.text.length > expected[0].length + separator.length && text.startsWith(check.text) &&
+      (check.text === text || /\s/u.test(text[check.text.length])) &&
+      check.candidateHandles?.length === 2 && targets.every(t => check.candidateHandles?.includes(t))) : [];
+  // A wait or an approval for a superseded draft did not authorize this
+  // delivery. Require the exact first cut and target before its first send.
+  const first = accepted[0] && firstAttempt(accepted[0]);
+  const joint = jointProbes.filter(check =>
+    check.outcome === "send" && check.proposedEnd === expected[0].length && check.target === targets?.[0] &&
+    first?.text === expected[0] && first.target === check.target && check.sentAt <= first.sentAt &&
+    (check.responseAt ?? check.ackAt ?? Infinity) <= first.sentAt);
+  const isolated = checks.every(check => {
+    if (jointProbes.includes(check)) return true;
+    if (!multipleTargets && !check.candidateHandles) return !check.recent?.startsWith("Last recipient #");
+    return bodies.some((body, i) => {
+      if (!body.startsWith((check.text + (check.suffix ?? "")).trim())) return false;
+      if (!check.recent) return true;
+      if (check.candidateHandles) return matchesRoutingContext(check, accepted, scenario, i);
+      return bodies.some((prior, j) => j < i && scenario.targets?.[j] === scenario.targets?.[i] && check.recent === prior);
+    });
+  });
   return {
     id: scenario.id,
-    sequenceMatched,
+    sequenceMatched: sequenceMatched && (!scenario.semanticSplit || joint.length === 1),
     targetsMatched, isolated,
     typingMs: validClock ? keys[keys.length - 1] - keys[0] : null,
     timingValid: validClock,
@@ -259,8 +322,13 @@ export function summarizeTypingScenario(
     })),
     timings,
     checks: checks.length,
+    rosterChecks: rosterChecks.length,
+    jointProbes: jointProbes.length,
+    jointChecks: joint.length,
+    jointCheckStartMs: validClock && joint.length === 1 ? joint[0].sentAt - keys[expected[0].length - 1] : null,
+    continuityChecks: rosterChecks.filter(a => a.recent).length,
     repeatedChecks: checks.length - new Set(checks.map(a => a.key)).size,
-    failedChecks: checks.filter(a => !["send", "wait"].includes(a.outcome ?? "")).length,
+    failedChecks: checks.filter(a => !["send", "wait", "clarify"].includes(a.outcome ?? "")).length,
     checkDurationsMs: checks.flatMap(a => a.ackAt === undefined ? [] : [a.ackAt - a.sentAt]),
     deliveryAttempts: deliveries.length,
     refusedSteers: rejected.length,
@@ -363,10 +431,16 @@ export async function verifyTypingDeliveries(
   const inputs = rows.filter(row => row.role === "user")
     .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
   const started = new Set<string>();
-  const ordered = inputs.length === accepted.length && inputs.every((row, i) => {
-    const receipt = accepted[i];
-    if (!row.runId || row.content !== receipt.text ||
-        byRun.get(row.runId)?.metadata?.agent?.handle !== (receipt.target ?? "octo")) return false;
+  const pending = [...accepted];
+  const ordered = inputs.length === accepted.length && inputs.every(row => {
+    if (!row.runId) return false;
+    const handle = byRun.get(row.runId)?.metadata?.agent?.handle;
+    // Queued messages are persisted when their run starts. Only another
+    // agent may pass them. The browser checks the full dispatch order.
+    const index = pending.findIndex(r => (r.target ?? "octo") === handle);
+    if (index < 0 || pending.slice(0, index).some(r => r.channel !== "queue")) return false;
+    const [receipt] = pending.splice(index, 1);
+    if (row.content !== receipt.text) return false;
     const existing = started.has(row.runId);
     started.add(row.runId);
     return existing === (receipt.channel === "steer");
@@ -410,6 +484,8 @@ type RequestBody = Prompt & {
   prefix?: string;
   suffix?: string;
   recent?: string;
+  wholeRequest?: boolean;
+  candidates?: string[];
   mode?: string;
   clientSendId?: string;
   expectedActiveJobId?: string;
@@ -423,10 +499,11 @@ function soleTarget(handles?: string[]) {
 
 export function typingAttempt(path: string, body: RequestBody, sentAt: number): Attempt | null {
   if (/^\/projects\/[^/]+\/composer\/decision$/.test(path)) {
-    const { prefix = "", suffix, recent } = body;
+    const { prefix = "", suffix, recent, candidates, wholeRequest } = body;
+    const candidateHandles = candidates?.map(label => label.split(" — ", 1)[0]);
     return {
-      channel: "decision", text: prefix, suffix, recent, sentAt,
-      key: JSON.stringify([prefix, suffix, recent]),
+      channel: "decision", text: prefix, suffix, recent, sentAt, candidateHandles, wholeRequest,
+      key: JSON.stringify([prefix, suffix, recent, candidateHandles, wholeRequest]),
     };
   }
   const route = path.match(/^\/conversations\/[^/]+\/(messages|send-intents)$/)?.[1];
@@ -446,6 +523,7 @@ export function typingAttempt(path: string, body: RequestBody, sentAt: number): 
 
 type Receipt = {
   status?: string; decision?: string; code?: string;
+  prefix?: string; recipient?: number;
   clientSendId?: string; requestedMode?: string; appliedMode?: string; state?: string;
   runId?: string; jobId?: string; messageId?: string; queueEntry?: { id?: string };
 };
@@ -462,6 +540,11 @@ export function recordTypingReceipt(attempt: Attempt, status: number, reply: Rec
   if (status < 200 || status >= 300 || !attempt.key) return;
   if (attempt.channel === "decision") {
     attempt.outcome = reply.decision;
+    if (reply.decision === "send" && typeof reply.prefix === "string" && attempt.text.startsWith(reply.prefix) &&
+        typeof reply.recipient === "number" && Number.isInteger(reply.recipient)) {
+      attempt.proposedEnd = reply.prefix.length;
+      attempt.target = attempt.candidateHandles?.[reply.recipient];
+    }
   } else if (attempt.channel === "messages") {
     if (reply.runId && reply.status === "queued") {
       attempt.run = reply.runId;
@@ -492,6 +575,9 @@ function watchRequests(page: Page, origin: string) {
   function onResponse(response: Response) {
     const attempt = requests.get(response.request());
     if (!attempt) return;
+    // The browser may start its next check before this observer finishes
+    // parsing the receipt. Keep the existing full-body latency separately.
+    attempt.responseAt = Date.now();
     reading.push(response.json().then(body => {
       recordTypingReceipt(attempt, response.status(), body, Date.now());
     }).catch(() => { /* Preserve unconfirmed requests in the summary. */ }));
@@ -603,7 +689,11 @@ export async function runContinuousTypingBench(
       await page.keyboard.press("ControlOrMeta+a");
       await page.keyboard.press("Backspace");
       await wait(450);
-      if (await control.getAttribute("data-phase") === "held") await page.getByTestId("chat-continuous-typing-hold").click();
+      const hold = page.getByTestId("chat-continuous-typing-hold");
+      // An empty editor preserves topic continuity within a stream. Reset
+      // it between independent group scenarios so they cannot share hints.
+      if (scenario.targets && await control.getAttribute("data-phase") !== "held") await hold.click();
+      if (await control.getAttribute("data-phase") === "held") await hold.click();
       await wait(350);
     }
   }

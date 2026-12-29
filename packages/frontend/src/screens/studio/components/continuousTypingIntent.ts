@@ -60,34 +60,32 @@ export function continuousTypingIntent(value: string): Intent {
 }
 
 const introduction = /^(?:(?:and|then|also|next|now|please|(?:can|could|would|will) you)[ ,]+)+/i;
-const revisions = ["change", "make", "keep", "set", "turn", "fix", "update", "rewrite", "revise", "shorten", "move"];
-const additions = ["use", "check", "explain", "show", "summarize", "compare", "apply", "run", "do", "what about", "how about"];
 
-// Only an early reference links a request to the last confirmed recipient.
-// A pronoun later on can refer to an object introduced in this very draft.
-export function continuousTypingFollowup(body: string): "revision" | "addition" | null {
-  const text = body.toLowerCase().replace(introduction, "").replace(/^actually[ ,]+/, "").replace(introduction, "");
-  if (/^(?:no[ ,]+)?i +meant +\S/.test(text) ||
-      /^(?:it|that|this|they|those|these) +(?:should|needs? to|has to|still)\b/.test(text)) return "revision";
-  if (/^(?:continue|go on|try again|show me more)[.!?…]*$/.test(text) ||
-      /^explain +(?:how|why) +(?:it|they|that|this|those|these)\b/.test(text)) return "addition";
-  const action = /^([a-z]+|what about|how about) +(it|its|them|their|that|this|those|these|the same)\b/.exec(text);
-  if (!action) return null;
-  if (revisions.includes(action[1])) return action[2] === "the same" ? "addition" : "revision";
-  return additions.includes(action[1]) ? "addition" : null;
+function withoutIntroduction(value: string) {
+  return value.trim().replace(introduction, "").replace(/^actually[ ,]+/i, "").replace(introduction, "");
 }
 
-// A follow-up can have the same recipient but ask for a separate result.
-// Only steer an approved request when it changes the work already underway.
-// In particular a correction *inside* a new request belongs to that request.
-export function shouldSteerContinuousTyping(value: string): boolean {
-  const text = value.trim().replace(/^@[\w-]+ +/, "").replace(introduction, "");
-  const intent = continuousTypingIntent(text);
-  if (intent === "cancel") return false;
-  if (/^actually\b/i.test(text)) return intent === "correction";
-  return /^instead[ ,]+\S/i.test(text) ||
-    /^(?:use|make|set|change) +.+ +instead[.!?…]*$/i.test(text) ||
-    continuousTypingFollowup(text) === "revision";
+const subjectReference = /^(?:it|that|this|they|those|these) +(?:should|needs? to|has to|still)\b/i;
+
+// Only veto cuts in editable text. Keep a pending modifier with its
+// subject even before the next word arrives ("then make it …"). A new
+// object ("design this button") can belong to a different recipient.
+export function dependsOnDraft(value: string): boolean {
+  const text = withoutIntroduction(value).toLowerCase();
+  if (subjectReference.test(text) || /(?:^instead[ ,]+| +instead[.!?…]*$)/.test(text)) return true;
+  const reference = /^([\p{L}-]+) +(?:it|its|that)\b/u.exec(text);
+  return !!reference && !mention.test(reference[1]) && !qualifiers.includes(reference[1]);
+}
+
+// Recipient continuity only. Keep the existing set of direct references
+// narrow so new topics like "design this button" still get their own route.
+// Both revisions and independent questions can address the same recipient.
+export function continuousTypingFollowup(body: string): boolean {
+  const text = withoutIntroduction(body).toLowerCase();
+  return /^(?:no[ ,]+)?i +meant +\S/.test(text) || subjectReference.test(text) ||
+    /^(?:continue|go on|try again|show me more)[.!?…]*$/.test(text) ||
+    /^explain +(?:how|why) +(?:it|they|that|this|those|these)\b/.test(text) ||
+    /^(?:apply|change|check|compare|do|explain|fix|how about|keep|make|move|revise|rewrite|run|set|shorten|show|summarize|turn|update|use|what about) +(?:it|its|them|their|that|this|those|these|the same)\b/.test(text);
 }
 
 // An ambiguous ending invalidates this preview only. A complete replacement

@@ -102,6 +102,15 @@ describe("useChatServerSendQueue", () => {
     return resultRef;
   }
 
+  it("only presents queued messages from the visible conversation", async () => {
+    listSendQueueMock.mockResolvedValue([
+      createEntry(),
+      createEntry({ id: "another-chat", conversationId: "controller-conversation-2" }),
+    ]);
+    const result = await renderHook("controller-conversation-1");
+    expect(result.current?.serverSendQueueItems.map(item => item.id)).toEqual(["entry-1"]);
+  });
+
   it("restores an edited server row between its existing neighbours without enqueueing or reordering", async () => {
     const first = createEntry({ id: "first", queuePosition: 10 });
     const last = createEntry({ id: "last", queuePosition: 30 });
@@ -132,7 +141,8 @@ describe("useChatServerSendQueue", () => {
   });
 
   it("hydrates the server queue with the initial GET", async () => {
-    listSendQueueMock.mockResolvedValue([createEntry()]);
+    const updatedAt = "2026-10-23T12:00:00.123456Z";
+    listSendQueueMock.mockResolvedValue([createEntry({ updatedAt, canSteer: true })]);
 
     const resultRef = await renderHook("controller-conversation-1");
 
@@ -145,6 +155,8 @@ describe("useChatServerSendQueue", () => {
         message: "Follow up on the codec lane",
         source: "server",
         status: "queued",
+        updatedAt,
+        canSteer: true,
       }),
     ]);
     expect(resultRef.current?.serverQueueHydrated).toBe(true);

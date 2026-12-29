@@ -71,6 +71,7 @@ describe("ComposerActionMenu", () => {
     showInviteAction = true,
     sendActions: {
       continuousTyping?: ComponentProps<typeof ComposerActionMenu>["continuousTyping"];
+      tabAutocomplete?: ComponentProps<typeof ComposerActionMenu>["tabAutocomplete"];
       onQueueMessage?: () => void;
       onStashDraft?: () => void;
       queueDisabled?: boolean;
@@ -114,6 +115,22 @@ describe("ComposerActionMenu", () => {
       );
     });
   }
+
+  it("offers a separate opt-in for Tab autocomplete and explains draft access", async () => {
+    const onChange = vi.fn();
+    const tabAutocomplete = { enabled: false, onChange };
+    await renderMenu(true, true, { tabAutocomplete });
+    const toggle = container.querySelector<HTMLInputElement>('input[role="switch"]')!;
+    expect(toggle.checked).toBe(false);
+    expect(toggle.getAttribute("aria-label")).toBe("Tab autocomplete");
+    const description = document.getElementById(toggle.getAttribute("aria-describedby")!);
+    expect(description?.textContent).toContain("Personal AI reads your draft");
+    expect(description?.textContent).toContain("Press Tab to accept");
+    await act(async () => toggle.click());
+    expect(onChange).toHaveBeenCalledWith(true);
+    await renderMenu(true, true, { tabAutocomplete, mutationDisabled: true });
+    expect(container.querySelector('input[role="switch"]')).toBeNull();
+  });
 
   it("explains automatic sending and credit use before continuous typing is enabled", async () => {
     const onToggle = vi.fn();

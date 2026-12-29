@@ -18,7 +18,8 @@ const session = {
 };
 const fetchMock = vi.fn<typeof fetch>();
 const refreshQueue = vi.fn();
-const destination = { userId, jobId: "job", refreshQueue };
+const refreshMessages = vi.fn();
+const destination = { userId, jobId: "job", refreshQueue, refreshMessages };
 const applied = {
   clientSendId: "thought", requestedMode: "steer", appliedMode: "steer",
   state: "applied", jobId: "job", runId: "run", messageId: "message",
@@ -67,6 +68,7 @@ describe("continuous typing delivery", () => {
       }),
     });
     expect(refreshQueue).toHaveBeenCalledTimes(mode === "queue" ? 1 : 0);
+    expect(refreshMessages).toHaveBeenCalledTimes(mode === "steer" ? 1 : 0);
   });
 
   it("never posts when canceled during credential resolution, even if the session arrives later", async () => {
@@ -101,9 +103,11 @@ describe("continuous typing delivery", () => {
     fetchMock.mockResolvedValueOnce(Response.json({ ...applied, state, messageId: null }))
       .mockResolvedValueOnce(Response.json({ ...applied, deduplicated: true }));
     await expect(sendContinuousFollowUp(input, destination)).resolves.toBe("pending");
+    expect(refreshMessages).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledOnce();
     await expect(sendContinuousFollowUp(input, destination)).resolves.toBe("accepted");
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(refreshMessages).toHaveBeenCalledOnce();
     expect(fetchMock.mock.calls[1][1]?.body).toBe(fetchMock.mock.calls[0][1]?.body);
   });
 
@@ -112,6 +116,7 @@ describe("continuous typing delivery", () => {
   ])("holds a mismatched or incomplete steer receipt %j", async mismatch => {
     fetchMock.mockResolvedValueOnce(Response.json({ ...applied, ...mismatch }));
     await expect(sendContinuousFollowUp(followUp(), destination)).resolves.toBe("unknown");
+    expect(refreshMessages).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 

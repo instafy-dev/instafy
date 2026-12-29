@@ -1,28 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { blocksContinuousSplit, continuousTypingIntent, shouldSteerContinuousTyping } from "../continuousTypingIntent";
+import { blocksContinuousSplit, continuousTypingIntent, dependsOnDraft } from "../continuousTypingIntent";
 
 const first = "Make the title red.";
 
-describe("continuous typing delivery to a busy agent", () => {
-  it.each([
-    "make it two words", "  @Sage   then make it two words", "Can you keep that shorter?",
-    "No, I meant Tokyo", "actually use a blue title", "please change its color to red",
-    "instead use five pages", "it should fit in one line", "rewrite it without the header",
-    "use five pages instead", "keep it under ten words", "then make that one sentnce",
-  ])("steers revisions like '%s' into the current answer", value => {
-    expect(shouldSteerContinuousTyping(value)).toBe(true);
-  });
+describe("dependent clauses in an unsent draft", () => {
+  it.each(["then make it", "then shorten it", "then make it smaller", "could you condense that further", "use five pages instead", "it should fit in one line"])(
+    "keeps '%s' with the editable instruction", value => expect(dependsOnDraft(value)).toBe(true),
+  );
 
-  it.each([
-    "give me a headline for Rome", "then give me teh hex value for black hex only",
-    "@octo what is the hex code for black", "do the same with 5 pages",
-    "then do the same wiht 5 pagse digits only", "also show me another option",
-    "explain how that woudl keep teh composer compact in one sentnce",
-    "make a table of colors and explain it", "what did I actually say?",
-    "give me a headline for Rome no I meant Paris", "actually wait", "scratch that", "",
-  ])("keeps '%s' from superseding an earlier request", value => {
-    expect(shouldSteerContinuousTyping(value)).toBe(false);
-  });
+  it.each(["then compare them", "then design this button", "also show me another option", "make a table of colors and explain it"])(
+    "allows the model to consider a cut before '%s'", value => expect(dependsOnDraft(value)).toBe(false),
+  );
 });
 
 describe("continuous typing intent", () => {

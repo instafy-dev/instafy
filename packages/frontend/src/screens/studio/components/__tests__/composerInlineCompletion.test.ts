@@ -47,6 +47,23 @@ describe("composerInlineCompletion", () => {
     expect(buildComposerInlineSuggestion("can you exp", "")).toBeNull();
   });
 
+  it("completes at a word break without duplicating spacing or accepting unexpected content", () => {
+    const input = "why would you use ";
+    expect(buildComposerInlineSuggestion(input, " a composite key")).toBe(input + "a composite key");
+    for (const tail of ["", "  ", input + "a composite key", "a\nsecond message", "@someone", "a\u202ehidden word"]) {
+      expect(buildComposerInlineSuggestion(input, tail)).toBeNull();
+    }
+  });
+
+  it.each(["/tools", "ask @sage", "second\nline", "api_key=example", "x".repeat(2001)])(
+    "keeps ineligible text out of personal inline completions", inputValue => {
+      expect(shouldRequestComposerInlineCompletion({
+        projectId: "project-1", inputValue, anyAgentsEnabled: true, credentialsReady: true,
+        hasImageAttachments: false, onboardingInputLocked: false, sendingAttachment: false,
+        inlineCompletionEnabled: true,
+      })).toBe(false);
+    });
+
   it("inserts a bridge space after sentence punctuation when the tail starts with a word", () => {
     expect(buildComposerInlineSuggestion("hello how are you?", "I can help")).toBe(
       "hello how are you? I can help",

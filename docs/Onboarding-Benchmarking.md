@@ -230,7 +230,7 @@ with `PLAYWRIGHT_CONTINUOUS_TYPING_PROFILE`.
 | --- | --- |
 | `standard` (default) | Eight short streams at several speeds including a typo, a delayed qualifier, cancellation, corrections and unfinished text. |
 | `sustained` | 24 unpunctuated thoughts at 102 ms per key with one 1.15 s pause for a qualifier, then a short burst, cancellation, a late correction and an unfinished thought. |
-| `group` | A design and SQL task, an explicit override and follow-up, a named correction and two ambiguous drafts. |
+| `group` | Unnamed specialist requests in both orders, two questions split and routed in one check, conversational follow-ups and a topic switch, typos, a general request, an explicit override and follow-up, a named correction, an unknown handle and a conflicting draft. |
 | `five-minute` | 24 graded questions in one continuous stream of 1,898 keys at 160 ms per key. Includes a misspelled Rome headline, a count with nulls, two contextual follow-ups and a switch to an unnamed specialist. |
 
 Both group profiles use two Luna agents sharing the disposable user's sign-in.
@@ -254,8 +254,22 @@ with a message ID. `refusedSteers` counts explicit `no_active_job` and
 Medians use the midpoint and p95 uses nearest rank. Canceled checks can count
 as failed checks. Check counts include observation time and do not measure quota.
 
+In the group profile, `semantic-split` counts checks containing the first
+question and one or more complete words of the second (`jointProbes`).
+Exactly one check must select the first question and its correct recipient
+before delivery (`jointChecks`). A wait or superseded whole-draft approval
+doesn't count as a successful split. `jointCheckStartMs` measures the time
+from the first question's last key to the start of that successful check.
+If the same decision contains the complete second question and its
+recipient, Studio can preview it after the first receipt. If the second
+question is still being typed it needs a fresh check. Both deliveries must
+match the original wording, order and intended recipients.
+
 The final `verification` checks durable user messages against completed runs and
-recipients. Each direct or queued request must start a run. A steer must reuse
+recipients. The browser checks dispatch order. Another agent can start a run
+while a prior request is still queued, so verification allows that agent's
+message to be recorded first. The order within each queue must match.
+Each direct or queued request must start a run. A steer must reuse
 one. The five-minute profile also grades the final assistant reply on each run,
 excluding commentary, hidden messages and tool output. It requires a four-word
 headline mentioning Rome, one short sentence explaining the changed count and

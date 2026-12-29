@@ -240,6 +240,14 @@ if (version === "after") {
     const heading=page.locator(".chat-typing-speaker-header");
     await expect(heading).toContainText("Octo");
     await expect(heading).toContainText("route-planner");
+    const status = page.getByTestId("assistant-typing-indicator");
+    await expect(status.locator(".chat-typing-count")).toBeHidden();
+    await expect(status.locator("[data-sweep-text]")).toHaveText("working", { useInnerText: true });
+    await expect(status.locator(".sr-only")).toHaveText("Octo, route-planner are working");
+    const names = (await heading.boundingBox())!;
+    const activity = (await status.boundingBox())!;
+    expect(Math.abs(names.y + names.height / 2 - activity.y - activity.height / 2)).toBeLessThan(2);
+    expect(activity.x).toBeGreaterThan(names.x + names.width);
     await heading.getByTestId("chat-speaker-agent-profile").filter({hasText:"route-planner"}).press("Enter");
     await expect(page.getByTestId("review-event")).toContainText('"agentId":"review-agent-planner"');
     const warning=page.getByTestId("chat-workspace-start-stalled");

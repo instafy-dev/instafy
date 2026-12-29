@@ -15,7 +15,7 @@ const settledBoxShadow = (locator: Locator) => locator.evaluate(async node => {
   return getComputedStyle(node).boxShadow;
 });
 
-async function openFixture(page: Page, options: { width: number; theme?: string; count?: number; draft?: string; readonly?: boolean; stash?: boolean; utilities?: boolean; attachments?: number; sending?: boolean; messages?: boolean; reopen?: "studio" | "workspace" }) {
+async function openFixture(page: Page, options: { width: number; theme?: string; count?: number; draft?: string; readonly?: boolean; stash?: boolean; utilities?: boolean; attachments?: number; sending?: boolean; messages?: boolean; reopen?: "studio" | "workspace"; transcriptQueue?: boolean; steerQueue?: boolean }) {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   for (const [path, body] of Object.entries(RUN_STOP_FIXTURE_STUBS)) {
@@ -25,7 +25,12 @@ async function openFixture(page: Page, options: { width: number; theme?: string;
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: options.width < 640, maxTouchPoints: 1 });
   const params = new URLSearchParams({ queue: String(options.count ?? 3), theme: options.theme ?? "light" });
-  if (options.width >= 1024) params.set("placement", "header");
+  if (options.width >= 1024 || options.transcriptQueue) params.set("placement", "header");
+  if (options.transcriptQueue) {
+    params.set("transcriptQueue", "1");
+    params.set("continuous", "");
+  }
+  if (options.steerQueue) params.set("steerQueue", "1");
   if (options.draft) params.set("draft", options.draft);
   if (options.readonly) params.set("readonly", "1");
   if (options.stash) params.set("stash", "1");
@@ -40,6 +45,97 @@ async function openFixture(page: Page, options: { width: number; theme?: string;
   else await expect(trigger(page)).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
   return { errors, cdp };
+}
+
+for (const [width, theme] of [[390, "dark"], [1280, "light"]] as const) {
+  test.describe(`Transcript queue in ${theme} at ${width}px`, () => {
+    test.use({ hasTouch: width < 640 });
+    test("previews open queue actions and drain without resizing the composer or replacing the draft", async ({ page }) => {
+      const draft = "Keep this draft";
+      const { errors } = await openFixture(page, { width, theme, count: 2, draft, transcriptQueue: true });
+      const surface = page.getByTestId("chat-composer-surface");
+      const queue = trigger(page);
+      const previews = page.getByTestId("chat-queue-preview-message");
+      const dialog = page.getByRole("dialog", { name: "Queued messages", exact: true });
+      await expect(editor(page)).toHaveText(draft);
+      await expect(surface.getByTestId("chat-composer-joined-toolbar")).toHaveCount(0);
+      await expect(surface.getByTestId("chat-send-queue-agent-summary")).toHaveCount(0);
+      await expect(previews).toHaveCount(2);
+      await expect(previews.first()).toContainText("Compare the pricing");
+      await expect(previews.last()).toContainText("Then check keyboard accessibility");
+      await expect(queue).toBeInViewport({ ratio: 1 });
+      const before = (await surface.boundingBox())!;
+      const bounds = (await queue.boundingBox())!;
+      expect(bounds.y + bounds.height).toBeLessThanOrEqual(before.y);
+      if (width < 640) await queue.tap(); else await queue.click();
+      await expect(dialog).toBeVisible();
+      await expect(queue).toHaveAttribute("aria-expanded", "true");
+      await expect(page.getByTestId("chat-send-queue-steer-now")).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(queue).toBeFocused();
+      await queue.press("Enter");
+      await dialog.getByTestId("chat-send-queue-remove").first().click();
+      await expect(previews).toHaveCount(1);
+      await expect(previews).toContainText("Then check keyboard accessibility");
+      await dialog.getByTestId("chat-send-queue-remove").click();
+      await expect(dialog).toHaveCount(0);
+      await expect(queue).toHaveCount(0);
+      await expect(editor(page)).toHaveText(draft);
+      expect((await surface.boundingBox())!.height).toBe(before.height);
+      expect(errors).toEqual([]);
+    });
+
+    test("Steer now targets only the chosen preview and preserves the draft and queue editor", async ({ page }) => {
+      const draft = "Keep this draft";
+      const { errors } = await openFixture(page, { width, theme, count: 2, draft, transcriptQueue: true, steerQueue: true });
+      const previews = page.getByTestId("chat-queue-preview-message");
+      const dialog = page.getByRole("dialog", { name: "Queued messages", exact: true });
+      const steered = page.getByTestId("steered-items");
+      await expect(previews).toHaveCount(2);
+      const steer = page.getByTestId("chat-queue-preview-steer").last();
+      await expect(steer).toHaveAccessibleName(/Steer now/i);
+      await expect(steer).toBeInViewport({ ratio: 1 });
+      await expect(steer).toHaveCSS("text-decoration-line", "underline");
+      await expect(steer.locator("svg")).toHaveCount(0);
+      const status = (await trigger(page).boundingBox())!;
+      const action = (await steer.boundingBox())!;
+      expect(action.x).toBeGreaterThan(status.x + status.width);
+      expect(Math.abs(status.y - action.y)).toBeLessThan(2);
+      if (width < 640) {
+        await previews.last().tap();
+        await expect(dialog).toBeVisible();
+        const dialogSteer = dialog.getByTestId("chat-send-queue-steer-now");
+        await expect(dialogSteer).toHaveCount(2);
+        await expect(dialogSteer.last()).toHaveAccessibleName(/Steer now/i);
+        await expect(steered).toHaveText("[]");
+        await dialogSteer.last().tap();
+      } else {
+        await expect(dialog).toHaveCount(0);
+        await expect(steered).toHaveText("[]");
+        await steer.click();
+        await expect(dialog).toHaveCount(0);
+      }
+      await expect(steered).toHaveText('["queue-2"]');
+      await expect.poll(() => order(page)).toEqual(["queue-1"]);
+      if (await dialog.isVisible()) await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(editor(page)).toHaveText(draft);
+      await expect(page.getByTestId("sent-messages")).toHaveText("[]");
+
+      // Start a normal edit only after explicitly clearing the unrelated draft.
+      await editor(page).press("ControlOrMeta+A");
+      await editor(page).press("Backspace");
+      await expect(editor(page)).toHaveText("");
+      await trigger(page).press("Enter");
+      await dialog.getByRole("button", { name: /^Edit queued message 1/ }).click();
+      await expect(editor(page)).toContainText("Compare the pricing");
+      await page.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect.poll(() => order(page)).toEqual(["queue-1"]);
+      await expect(steered).toHaveText('["queue-2"]');
+      expect(errors).toEqual([]);
+    });
+  });
 }
 
 for (const reopen of ["studio", "workspace"] as const) {

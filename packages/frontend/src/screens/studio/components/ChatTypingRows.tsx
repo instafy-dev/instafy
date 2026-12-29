@@ -50,11 +50,13 @@ function usesCanonicalOctoAvatar({
 function AssistantTypingStatusLine({
   snapshot,
   lineClassName,
+  namedAgentCount,
   hidden = false,
   onToggleThinkingLabel,
 }: {
   snapshot: AssistantTypingStatusSnapshot;
   lineClassName: string;
+  namedAgentCount: number;
   hidden?: boolean;
   onToggleThinkingLabel: () => void;
 }) {
@@ -71,6 +73,9 @@ function AssistantTypingStatusLine({
     if (key !== label && key !== snapshot.label) ariaLabels.current.delete(key);
   }
   const ariaLabel = ariaLabels.current.get(label) ?? snapshot.ariaLabel;
+  // Only shorten the plain count when every working agent is already named.
+  // Keep the full label for mixed states, extra turns and waiting details.
+  const sharedWork = namedAgentCount > 1 && label === `${namedAgentCount} working`;
   // One line in a fixed box, whatever the label: a multi-agent count or a
   // fallback that wrapped at phone width changed the row's height each time
   // the runs changed. Only the runtime-busy notice, a sentence to read, wraps.
@@ -107,10 +112,11 @@ function AssistantTypingStatusLine({
       <span
         className={["instafy-status-sweep min-w-0 max-w-full text-xs", labelClassName].join(" ")}
         data-sweep-text={label}
+        data-named-status={sharedWork ? "working" : undefined}
         title={snapshot.wraps ? undefined : label}
         aria-hidden="true"
       >
-        {label}
+        {sharedWork ? <><span className="chat-typing-count">{namedAgentCount} </span>working</> : label}
       </span>
     </div>
   );
@@ -460,6 +466,7 @@ export function ChatTypingRows({
           <AssistantTypingStatusLine
             snapshot={assistantStatusToRender}
             lineClassName={lineClassName}
+            namedAgentCount={hasMultipleTypingAgents ? typingAgents.length : 0}
             hidden={!showAssistantStatus}
             onToggleThinkingLabel={onToggleThinkingLabel}
           />

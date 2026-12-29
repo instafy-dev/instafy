@@ -33,11 +33,17 @@ const NOT_READY: MachineState = {
 
 let presentation: ReturnType<typeof useChatSendQueuePresentation> | null = null;
 
-function Probe({ machine, item = QUEUED }: { machine: MachineState; item?: QueuedChatSendItem }) {
+function Probe({ machine, item = QUEUED, items, recentMessages }: {
+  machine: MachineState;
+  item?: QueuedChatSendItem;
+  items?: QueuedChatSendItem[];
+  recentMessages?: PresentationInput["recentMessages"];
+}) {
   presentation = useChatSendQueuePresentation({
     activeConversationControllerId: "controller-1",
     activeConversationRun: null,
-    chatSendQueue: [item],
+    chatSendQueue: items ?? [item],
+    recentMessages,
     heldMessageRetry: { waitReason: null },
     aiMissing: false,
     currentRuntime: null,
@@ -73,6 +79,23 @@ describe("a queued message while the space's machine isn't ready", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
+  it("shows each pending send once and replaces it by delivery ID even if the queue refresh lags", async () => {
+    const server = { ...QUEUED, id: "server-1", source: "server", clientMessageId: "local-1" };
+    const manual = { ...QUEUED, id: "server-2", source: "server" };
+    const copy = { ...QUEUED, id: "local-1" };
+    const items = [server, manual, copy, QUEUED];
+    const visible = () => presentation?.queuePreviewItems.map(item => item.id);
+    await act(async () => root.render(<Probe machine={NOT_READY} items={items} />));
+    expect(visible()).toEqual(["server-1", "server-2", "queued-1"]);
+    await act(async () => root.render(<Probe machine={NOT_READY} items={items} recentMessages={[
+      { role: "user", metadata: { clientMessageId: "local-1" } },
+      { role: "user", metadata: { client_message_id: "send-queue:server-2" } },
+      { role: "assistant", metadata: { clientMessageId: "queued-1" } },
+    ]} />));
+    expect(visible()).toEqual(["queued-1"]);
+    expect(presentation?.chatSendQueueDisplay).toHaveLength(4);
+  });
+
   it("shows a queued request without exposing or editing the confirmed setup command", async () => {
     const text = "Open my room scan";
     const tool = SKILL_CONNECTORS.find(c => c.skillName === "instafy-spatial")!;
@@ -80,6 +103,7 @@ describe("a queued message while the space's machine isn't ready", () => {
     const item = { ...QUEUED, message, metadata: { displayContent: text, dispatchContent: message } };
     await act(async () => root.render(<Probe machine={NOT_READY} item={item} />));
     expect(presentation?.chatSendQueueDisplay[0]).toMatchObject({ message: text, editable: false });
+    expect(presentation?.queuePreviewItems[0].message).toBe(text);
     expect(item.message).toBe(message);
     const changed = { ...item, message: "Other message" };
     await act(async () => root.render(<Probe machine={NOT_READY} item={changed} />));

@@ -22,6 +22,7 @@ import { readQueuedComposerMetadata, withQueuedComposerMetadata } from "./chatSe
 
 export type ServerQueuedChatSendItem = QueuedChatSendItem & {
   source: "server";
+  canSteer?: boolean;
   status: ControllerSendQueueEntryStatus;
   errorMessage: string | null;
   updatedAt?: string;
@@ -177,6 +178,7 @@ export function mapServerSendQueueEntryToQueuedItem(
     status: entry.status,
     errorMessage: entry.errorMessage,
     ...(entry.updatedAt ? { updatedAt: entry.updatedAt } : {}),
+    ...(entry.canSteer ? { canSteer: true } : {}),
     ...(typeof entry.message.intent === "string" ? { intent: entry.message.intent } : {}),
   };
 }
@@ -501,9 +503,11 @@ export function useChatServerSendQueue({
   const serverSendQueueItems = useMemo(
     () =>
       serverSendQueueEntries
+        // The previous chat's entries can survive until the reset effect runs.
+        .filter(entry => entry.conversationId === conversationControllerId)
         .map(mapServerSendQueueEntryToQueuedItem)
         .filter((item): item is ServerQueuedChatSendItem => Boolean(item)),
-    [serverSendQueueEntries],
+    [conversationControllerId, serverSendQueueEntries],
   );
 
   return {

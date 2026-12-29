@@ -20,6 +20,7 @@ export type ControllerSendQueueEntryStatus = "queued" | "failed";
 
 export interface ControllerSendQueueEntry {
   clientSendId?: string;
+  canSteer?: boolean;
   id: string;
   conversationId: string;
   status: ControllerSendQueueEntryStatus;
@@ -77,6 +78,7 @@ function normalizeSendQueueEntry(value: unknown): ControllerSendQueueEntry | nul
   return {
     id,
     conversationId,
+    ...(record.status === "queued" && record.canSteer === true ? { canSteer: true } : {}),
     ...(typeof record.clientSendId === "string" ? { clientSendId: record.clientSendId } : {}),
     status: record.status === "failed" ? "failed" : "queued",
     queuePosition:

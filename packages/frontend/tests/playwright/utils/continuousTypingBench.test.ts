@@ -25,6 +25,86 @@ describe("continuous typing benchmark", () => {
   const first = "give me three colors in hex for a landing page";
   const second = "then pick the best one for a button";
 
+  it("exercises unaddressed requests in both directions and the enabled main assistant", () => {
+    const group = typingProfile("group");
+    const unnamed = group.filter(s => s.id === "unnamed" || s.id === "reverse");
+    expect(unnamed.map(s => s.targets)).toEqual([["octo", "sage"], ["sage", "octo"]]);
+    for (const scenario of unnamed) {
+      expect(scenario.phrases.join(scenario.separator)).not.toMatch(/[@.!?]/);
+      const attempts = scenario.phrases.flatMap((phrase, i) => [
+        typingAttempt("/projects/project/composer/decision", {
+          prefix: phrase.slice(0, phrase.lastIndexOf(" ")), suffix: "", candidates: ["octo", "sage"], wholeRequest: false,
+        }, 1500)!,
+        { ...receipt(phrase, String(i)), target: scenario.targets![i] },
+      ]);
+      expect(summarize(scenario, attempts)).toMatchObject({
+        isolated: true, sequenceMatched: true, targetsMatched: true, jointProbes: 0, jointChecks: 0, jointCheckStartMs: null,
+      });
+    }
+    expect(group.find(s => s.id === "general")?.targets).toEqual(["octo"]);
+    expect(summarize("colors", [{ channel: "decision", key: "a", sentAt: 1200, text: "help", outcome: "clarify" }]).failedChecks).toBe(0);
+  });
+
+  it("allows only exact word boundaries in a scripted joint check", () => {
+    const scenario = typingProfile("group").find(s => s.semanticSplit)!;
+    const [db, design] = scenario.phrases;
+    const text = scenario.phrases.join(" ");
+    const body = { prefix: text, suffix: "", candidates: ["octo — UI", "sage — Database"], wholeRequest: false };
+    const reply = { decision: "send", prefix: db, recipient: 1 };
+    const check = (input: Partial<Parameters<typeof typingAttempt>[1]> = {}, result = reply) => {
+      const attempt = typingAttempt("/projects/project/composer/decision", { ...body, ...input }, 1600)!;
+      recordTypingReceipt(attempt, 200, result, 2400);
+      return attempt;
+    };
+    const deliveries = [{ ...receipt(db, "a"), target: "sage" }, { ...receipt(design, "b"), target: "octo" }];
+    const result = summarize(scenario, [check(), ...deliveries]);
+    expect(result).toMatchObject({ sequenceMatched: true, targetsMatched: true, isolated: true, jointChecks: 1 });
+    for (const change of [
+      { wholeRequest: true }, { wholeRequest: undefined }, { candidates: undefined }, { candidates: ["octo"] },
+      { prefix: db, suffix: " " + design }, { suffix: " private" }, { recent: "private" }, { prefix: text.slice(0, -1) },
+      { prefix: db + " unrelated thou" }, { prefix: db + " private thought" }, { prefix: text + " private" },
+    ]) {
+      const invalid = summarize(scenario, [check(change), ...deliveries]);
+      expect(invalid).toMatchObject({ isolated: false, sequenceMatched: false });
+      expect(JSON.stringify(invalid)).not.toContain("private");
+    }
+    expect(summarize({ ...scenario, semanticSplit: false }, [check()]).isolated).toBe(false);
+    const named = { ...scenario, phrases: [db, "@octo " + design] };
+    expect(summarize(named, [check({ prefix: named.phrases.join(" ") })]).isolated).toBe(false);
+    for (const attempts of [
+      deliveries, [check(), check(), ...deliveries], [check(), ...deliveries.toReversed()],
+      [check(), receipt(text, "joined")], [check({}, { ...reply, prefix: text }), ...deliveries],
+      [check({}, { ...reply, recipient: 0 }), ...deliveries],
+    ]) expect(summarize(scenario, attempts).sequenceMatched).toBe(false);
+  });
+
+  it("times the delivered joint cut separately from waits and superseded whole approvals", () => {
+    const scenario = typingProfile("group").find(s => s.semanticSplit)!;
+    const [db, design] = scenario.phrases;
+    const probe = (words: number, sentAt: number, decision?: "whole" | "cut") => {
+      const prefix = db + " " + design.split(" ").slice(0, words).join(" ");
+      const attempt = typingAttempt("/projects/project/composer/decision", {
+        prefix, suffix: "", candidates: ["octo", "sage"], wholeRequest: false,
+      }, sentAt)!;
+      recordTypingReceipt(attempt, 200, decision
+        ? { decision: "send", recipient: 1, prefix: decision === "whole" ? prefix : db }
+        : { decision: "wait" }, sentAt + 200);
+      return attempt;
+    };
+    const stale = [probe(1, 1500), probe(2, 1800, "whole")];
+    const cut = probe(4, 2100, "cut");
+    const deliveries = [{ ...receipt(db, "a"), target: "sage" }, { ...receipt(design, "b"), target: "octo" }];
+    expect(summarize(scenario, [...stale, cut, ...deliveries])).toMatchObject({
+      sequenceMatched: true, isolated: true, jointProbes: 3, jointChecks: 1, jointCheckStartMs: 1100 - db.length * 10,
+    });
+    for (const attempts of [
+      [...stale, ...deliveries], [cut], [{ ...cut, ackAt: 3500 }, ...deliveries],
+      [cut, { ...deliveries[0], target: "octo" }, deliveries[1]],
+    ]) expect(summarize(scenario, attempts)).toMatchObject({
+      sequenceMatched: false, jointChecks: 0, jointCheckStartMs: null,
+    });
+  });
+
   it("types two specialists' requests for five minutes without pauses or editing typos", () => {
     const [stream] = typingProfile("five-minute");
     const input = stream.phrases.join(stream.separator);
@@ -253,6 +333,51 @@ describe("continuous typing benchmark", () => {
     }
   });
 
+  it("checks roster hints against confirmed recipients and counts them without reporting private text", () => {
+    const phrases = ["@octo pick red", "@octo pick   blue", "@sage why are   joins slow", "would caching help here"];
+    const targets = ["octo", "octo", "sage", "sage"];
+    const scenario = { id: "continuity", delay: 10, phrases, targets };
+    const candidates = ["octo — private-profile", "sage — Database"];
+    const earlier = phrases.slice(0, 2).map((text, i) => ({ ...receipt(text, String(i)), target: "octo" }));
+    const latest = { ...receipt(phrases[2], "2"), target: "sage", responseAt: 3550, ackAt: 3650 };
+    const observe = (recent?: string, changes: Partial<Attempt> = {}, roster = candidates) => summarize(scenario, [
+      ...earlier, { ...latest, ...changes }, typingAttempt("/projects/project/composer/decision", {
+        prefix: phrases[3], candidates: roster, recent,
+      }, 3600)!,
+    ]);
+    const last = "Last recipient #1: why are joins slow";
+    const both = "Last recipient #1 (active): why are joins slow\nActive #0: pick blue";
+    expect(observe()).toMatchObject({ isolated: true, rosterChecks: 1, continuityChecks: 0 });
+    expect(observe(last).isolated).toBe(true);
+    expect(observe(both)).toMatchObject({ isolated: true, rosterChecks: 1, continuityChecks: 1 });
+    expect(observe(last, {}, [...candidates].reverse()).isolated).toBe(false);
+    expect(observe(last, { responseAt: 3700 }).isolated).toBe(false);
+    expect(observe(last, { outcome: "pending" }).isolated).toBe(false);
+    expect(observe(last, { target: "octo" }).isolated).toBe(false);
+    for (const invalid of [
+      "Last recipient #0: pick blue", "Last recipient #1: @sage why are joins slow",
+      last + "\nActive #0: pick red", both + "\nActive #0: pick blue", last + "\nprivate-data",
+    ]) {
+      const result = observe(invalid);
+      expect(result.isolated).toBe(false);
+      expect(JSON.stringify(result)).not.toContain("private-");
+    }
+  });
+
+  it("allows only roster decisions to use bounded topic excerpts without splitting a surrogate pair", () => {
+    const excerpt = "x".repeat(99);
+    const phrases = ["@sage " + excerpt + "🐙rest", "explain that"];
+    const scenario = { id: "long", delay: 10, phrases, targets: ["sage", "sage"] };
+    const recent = "Last recipient #0: " + excerpt;
+    const check = (hint: string, candidates?: string[]) => summarize(scenario, [
+      { ...receipt(phrases[0], "1"), target: "sage" },
+      typingAttempt("/projects/project/composer/decision", { prefix: phrases[1], candidates, recent: hint }, 3600)!,
+    ]).isolated;
+    expect(check(recent, ["sage", "octo"])).toBe(true);
+    expect(check(recent + "🐙", ["sage", "octo"])).toBe(false);
+    expect(check(recent)).toBe(false);
+  });
+
   it("measures a joined correction against the whole original preview", () => {
     const raw = "write a trvael guide";
     const correction = "no i meant a blog";
@@ -317,6 +442,26 @@ describe("continuous typing benchmark", () => {
     expect(await verifyTypingDeliveries(api, "chat", accepted)).toEqual({ total: 2, completed: 2, ordered: true });
     expect((await verifyTypingDeliveries(api, "chat", accepted.toReversed())).ordered).toBe(false);
     expect((await verifyTypingDeliveries(api, "chat", [accepted[0], { text: "two", target: "octo" }])).ordered).toBe(false);
+  });
+
+  it("allows another agent to start ahead of a queue while checking each queue in order", async () => {
+    const accepted = [
+      { text: "joins", target: "sage", channel: "messages" },
+      { text: "cache", target: "sage", channel: "queue" },
+      { text: "cost", target: "sage", channel: "queue" },
+      { text: "colour", target: "octo", channel: "messages" },
+    ];
+    const read = (order: number[]) => verifyTypingDeliveries(async <T,>(path: string) => {
+      if (path.endsWith("/runs")) return accepted.map(({ target }, id) => ({
+        id: String(id), status: "success", metadata: { agent: { handle: target } },
+      })) as T;
+      return { nextCursor: null, messages: order.map((id, i) => ({
+        role: "user", runId: String(id), content: accepted[id].text, createdAt: "2026-01-0" + (i + 1),
+      })) } as T;
+    }, "chat", accepted);
+    expect((await read([0, 3, 1, 2])).ordered).toBe(true);
+    expect((await read([0, 3, 2, 1])).ordered).toBe(false);
+    expect((await read([3, 0, 1, 2])).ordered).toBe(false);
   });
 
   it("measures each thought from its own final keystroke and counts retry receipts once", () => {

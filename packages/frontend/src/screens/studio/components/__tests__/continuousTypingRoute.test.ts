@@ -6,6 +6,155 @@ const mention = { kind: "hold", reason: "mention" };
 const ambiguous = { kind: "hold", reason: "ambiguous" };
 const target = { kind: "hold", reason: "target" };
 
+describe("assisted continuous typing routing", () => {
+  const team = [
+    { handle: "sage", description: "Database engineer. Private connection instructions." },
+    { handle: "octo", displayName: "Octo", isDefault: true, bio: "Illustration" },
+  ];
+
+  it("keeps a new task with a demonstrative separate from the previous topic", () => {
+    const next = "design this button";
+    expect(resolve(next, team, "sage", "assisted")).toMatchObject({ kind: "consult" });
+    const first = "why are my postgres joins slow";
+    const draft = first + " then " + next;
+    expect(resolve(draft, team, "sage", "assisted")).toMatchObject({
+      kind: "consult", end: first.length, nextStart: draft.indexOf(next),
+    });
+  });
+
+  it("lets the same model check decide whether joined actions belong together", () => {
+    const request = "suggest twenty mobile menu layouts for a cafe and describe each in two sentences";
+    expect(resolve(request, team, null, "assisted")).toMatchObject({
+      kind: "consult", start: 0, end: request.length, nextStart: null,
+    });
+    const task = "explain a postgres query";
+    const mixed = task + " and design a button";
+    expect(resolve(mixed, team, null, "assisted")).toMatchObject({
+      kind: "consult", end: mixed.length, nextStart: null, requiresSplit: true,
+    });
+    for (const address of ["@octo design a button", "octo can you design a button"]) {
+      expect(resolve(task + " and " + address, team, null, "assisted")).toMatchObject({
+        kind: "route", agentHandle: "sage", end: task.length, nextStart: task.length + 5,
+      });
+    }
+  });
+
+  it("isolates a casual question before the next task and preserves the explicit default", () => {
+    const first = "what colour woudl work on the signup buton";
+    const second = "how many records are duplicates";
+    const value = "  " + first + " then " + second;
+    const plan = resolve(value, team, null, "assisted");
+    if (plan.kind !== "consult") throw new Error("Missing proposal");
+    expect(value.slice(plan.start, plan.end)).toBe(first);
+    expect(value.slice(plan.nextStart!)).toBe(second);
+    expect(plan.defaultCandidate).toBe(1);
+    expect(plan.candidates[0]).toContain("Databases");
+    expect(plan.candidates[0]).not.toContain("Private");
+    expect(plan.candidates[1]).toBe("octo — Illustration");
+    expect(resolve(first, [...team].reverse(), null, "assisted")).toMatchObject({ defaultCandidate: 0 });
+    expect(resolve(first, [{ handle: "other", bio: "Art" }, team[0]], null, "assisted")).toMatchObject({
+      kind: "consult", defaultCandidate: undefined,
+    });
+  });
+
+  it.each(["hey how are you", "my site looks cluttered and i need some ideas", "woudl you help me with my joins"])(
+    "allows an unaddressed conversational draft %s", value => {
+      expect(resolve(value, team, null, "assisted")).toMatchObject({ kind: "consult", end: value.length });
+    },
+  );
+
+  it.each([
+    "can you tell me what the weather is?  I think I need help figuring out what to wear",
+    "help me choose a route. I prefer the scenic one",
+    "my site looks busy! I would love a calmer look",
+    "which trail would be best? I like rivers. We have two hours",
+  ])("checks a question and its supporting sentences together in %s", value => {
+    expect(resolve(value, team)).toEqual(ambiguous);
+    expect(resolve(value, team, null, "assisted")).toMatchObject({
+      kind: "consult", start: 0, end: value.length, nextStart: null, defaultCandidate: 1,
+    });
+  });
+
+  it("isolates a later request even after a supporting sentence", () => {
+    const first = "how is the weather? I need help choosing clothes.";
+    const value = first + "  write a SQL query";
+    expect(resolve(value, team, null, "assisted")).toMatchObject({
+      kind: "consult", end: first.length, nextStart: first.length + 2, defaultCandidate: 1,
+    });
+  });
+
+  it.each(["Btw what is 2+3?", "Cambio de tema, ¿cuántas filas hay?", "Something else entirely, which shade?",
+    "I prefer the blue option.", "unrelated thought what shade suits a cafe logo?"])(
+    "leaves an uncertain boundary for the same recipient check (%s)", next => {
+      const first = "but but I want a nice oen, can you help me pick one?";
+      const value = first + "  " + next + " ";
+      const plan = resolve(value, team, "octo", "assisted");
+      expect(plan).toMatchObject({ kind: "consult", end: value.trimEnd().length, nextStart: null });
+    },
+  );
+
+  it.each(["Btw I prefer chocolate", "by the way, only if it's open", "Btw make it smaller",
+    "Btw what", "Btw, actually wait", "By the way, could you make it smaller?"])(
+    "does not split off an aside, incomplete question or revision (%s)", next => {
+      const value = "can you help me pick one? " + next;
+      const plan = resolve(value, team, "octo", "assisted");
+      if (plan.kind === "consult" || plan.kind === "route") expect(plan.nextStart).toBeNull();
+    },
+  );
+
+  it.each(["would caching help here", "how expensive would that be", "what colour would you pick",
+    "why am i getting duplicates", "could a missing condition cause this"])(
+    "keeps the previous topic separate before a conversational question starting with then %s", next => {
+      const first = "why are my postgres joins so slow";
+      expect(resolve(first + " then " + next, team, null, "assisted")).toMatchObject({
+        kind: "consult", end: first.length, nextStart: first.length + " then ".length,
+      });
+    },
+  );
+
+  it.each(["would", "would caching", "why am", "if it works", "maybe the database"])(
+    "waits for a clear question after then %s", next => {
+      const plan = resolve("why are my joins slow then " + next, team, null, "assisted");
+      expect(["hold", "wait"]).toContain(plan.kind);
+    },
+  );
+
+  it("does not include a second agent's name in a prose check as it is being typed", () => {
+    const first = "how is the weather? I need help choosing clothes.";
+    const next = "Sage, can you check my query";
+    for (let i = 1; i <= next.length; i++) {
+      const plan = resolve(first + " " + next.slice(0, i), team, null, "assisted");
+      if (plan.kind === "consult" || plan.kind === "route") expect(plan.end).toBe(first.length);
+    }
+  });
+
+  it.each(["is this SQL or UI", "review the database and button", "which UI? I have a SQL question",
+    "why is my postgres slow? unrelated thought which button looks better?"])(
+    "never offers a mixed draft for whole delivery (%s)", value => {
+      expect(resolve(value, team, null, "assisted")).toMatchObject({ kind: "consult", requiresSplit: true });
+    },
+  );
+
+  it.each(["@unknown check the screen", "ask @octo for me", "make it blue",
+    "please look at this then @sa", "change the order sage can you check my cart",
+    "which train? I wonder, sage can you help",
+    "is it ready? I mean @unknown", "make it blue. I prefer navy", "what time is it? I wonder then maybe the database"])(
+    "does not ask the model to resolve unsafe or conflicting routing for %s", value => {
+      expect(["wait", "hold"]).toContain(resolve(value, team, null, "assisted").kind);
+    },
+  );
+
+  it("withholds unsafe profile fields and never silently truncates a roster", () => {
+    const unsafe = { handle: "editor", displayName: "contact@example.com", bio: "password: fixture" };
+    const value = "what about a catchy headline for my site";
+    expect(resolve(value, [team[1], unsafe], null, "assisted")).toMatchObject({
+      kind: "consult", candidates: ["octo — Illustration", "editor"],
+    });
+    const many = Array.from({ length: 13 }, (_, i) => ({ handle: "writer" + i, bio: "Writing" }));
+    expect(resolve(value, many, null, "assisted")).toEqual(target);
+  });
+});
+
 describe("continuous typing routing", () => {
   it("keeps a single enabled agent as the implicit target", () => {
     expect(resolve("show logs", ["Octo"])).toEqual({

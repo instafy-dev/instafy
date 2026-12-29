@@ -359,7 +359,7 @@ describe("ChatComposerSurface", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  it("keeps the Auto-send switch beside the editor and announces the preview without a second visible copy", async () => {
+  it("keeps the Auto-send button beside the editor and announces the preview without a second visible copy", async () => {
     const onToggleHold = vi.fn();
     const onToggle = vi.fn();
     const prefix = "Switch to navy.";
@@ -373,7 +373,7 @@ describe("ChatComposerSurface", () => {
     };
     const status = () => container.querySelector('[data-testid="chat-continuous-typing"]');
     const input = () => container.querySelector('[data-testid="chat-input"]');
-    const hold = () => container.querySelector<HTMLInputElement>('input[role="switch"][aria-label="Auto-send"]')!;
+    const hold = () => container.querySelector<HTMLButtonElement>('button[data-testid="chat-continuous-typing-hold"]')!;
     const preview = () => container.querySelector('[data-testid="chat-continuous-typing-prefix"]');
     await renderMode({ enabled: false });
     const editor = input();
@@ -384,22 +384,29 @@ describe("ChatComposerSurface", () => {
     expect(editor!.compareDocumentPosition(status()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(status()?.closest('[data-testid="chat-composer-trailing-controls"]')).not.toBeNull();
     expect(status()?.textContent).not.toContain("Also check");
-    expect(hold().checked).toBe(true);
+    expect(hold().textContent).toBe("Auto");
+    expect(hold().type).toBe("button");
+    expect(hold().getAttribute("aria-label")).toBe("Pause auto-send");
+    await renderMode({ recipient: "sage" });
+    expect(hold().textContent).toBe("@sage");
+    expect(hold().getAttribute("aria-label")).toBe("Pause auto-send to @sage");
+    expect(status()?.querySelector('[role="status"]')?.textContent).toContain("@sage");
     await act(async () => hold().click());
     expect(onToggleHold).toHaveBeenCalledTimes(1);
     await renderMode({ phase: "held", disabledReason: "Waiting for a connection." });
     expect(container.textContent).toContain("Waiting for a connection.");
     expect(preview()).toBeNull();
-    expect(hold().checked).toBe(false);
+    expect(hold().textContent).toBe("Auto");
+    expect(hold().getAttribute("aria-label")).toBe("Resume auto-send");
     await act(async () => hold().click());
     expect(onToggleHold).toHaveBeenCalledTimes(2);
     await renderMode({ phase: "sending" });
-    expect(hold().checked).toBe(true);
+    expect(hold().getAttribute("aria-disabled")).toBe("true");
     await act(async () => hold().click());
     expect(onToggleHold).toHaveBeenCalledTimes(2);
     await renderMode({ phase: "sent" });
     expect(preview()).toBeNull();
-    expect(hold().disabled).toBe(false);
+    expect(hold().getAttribute("aria-disabled")).toBe("false");
     await renderMode({ phase: "held", message: "Review this request before sending." });
     expect(container.textContent).toContain("Review this request before sending.");
     expect(preview()).toBeNull();
