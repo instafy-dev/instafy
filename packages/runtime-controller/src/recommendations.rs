@@ -161,19 +161,40 @@ fn normalize_submission(mut body: SubmitRecommendation) -> ApiResult<SubmitRecom
     body.title = normalize_text(&body.title, "title", 160)?;
     body.reason = normalize_text(&body.reason, "reason", 2000)?;
     body.prompt = normalize_text(&body.prompt, "prompt", 4000)?;
+    // These fields outlive the opener. A later reminder can reuse the title.
+    if [&body.title, &body.reason, &body.prompt]
+        .into_iter()
+        .any(|text| text.contains(crate::reply_references::TIME_PREFIX))
+    {
+        return Err(bad_request(
+            "Only the recommendation message supports time references",
+        ));
+    }
+    if crate::reply_references::has_chat_reference(&body.title) {
+        return Err(bad_request("Supply chat references in evidence only"));
+    }
     body.message = body
         .message
         .as_deref()
-        .map(|value| normalize_text(value, "message", 4000))
+        .map(|value| {
+            let message = normalize_text(value, "message", 4000)?;
+            let rendered =
+                crate::reply_references::opener(&message, Utc::now()).map_err(bad_request)?;
+            normalize_text(&rendered, "message", 4000)
+        })
         .transpose()?;
     if body.evidence.is_empty() || body.evidence.len() > 8 {
         return Err(bad_request(
             "evidence must contain 1-8 conversation or message references",
         ));
     }
-    let mut seen = HashSet::new();
-    body.evidence.retain(|entry| seen.insert(entry.clone()));
+    deduplicate_evidence(&mut body.evidence);
     Ok(body)
+}
+
+fn deduplicate_evidence(evidence: &mut Vec<Evidence>) {
+    let mut seen = HashSet::new();
+    evidence.retain(|entry| seen.insert(entry.clone()));
 }
 
 async fn authorize(
@@ -414,7 +435,7 @@ async fn submit_recommendation(
     Json(body): Json<SubmitRecommendation>,
 ) -> ApiResult<Json<Recommendation>> {
     let context = authenticate_request(&state.config, &headers).await?;
-    let body = normalize_submission(body)?;
+    let mut body = normalize_submission(body)?;
     let mut connection = state
         .pool
         .get()
@@ -438,7 +459,22 @@ async fn submit_recommendation(
         ));
     }
     if let Some(job) = &reader.active_job {
-        crate::space_connections::require_review_coverage(&transaction, job).await?;
+        let ids: Vec<_> = body
+            .evidence
+            .iter()
+            .filter(|e| e.project_id.is_none() && e.message_id.is_none())
+            .map(|e| e.conversation_id)
+            .collect();
+        let projects = crate::space_connections::review_sources(&transaction, job, &ids).await?;
+        if !projects.is_empty() {
+            for entry in &mut body.evidence {
+                if entry.project_id.is_none() && entry.message_id.is_none() {
+                    entry.project_id = projects.get(&entry.conversation_id).copied();
+                }
+            }
+            // The same chat may have appeared with and without a space.
+            deduplicate_evidence(&mut body.evidence);
+        }
     }
     validate_evidence(&transaction, &reader, &project_id, &body.evidence).await?;
     let source_conversation_id = reader
@@ -558,7 +594,7 @@ async fn submit_recommendation(
     Ok(Json(record))
 }
 
-fn source_chat_label(metadata: Option<&serde_json::Value>) -> String {
+pub(crate) fn source_chat_label(metadata: Option<&serde_json::Value>) -> String {
     let title = metadata
         .and_then(|value| value.get("title"))
         .and_then(serde_json::Value::as_str)
@@ -586,6 +622,11 @@ fn source_chat_label(metadata: Option<&serde_json::Value>) -> String {
     }
 }
 
+pub(crate) fn source_chip(space: Option<Uuid>, chat: Uuid, label: &str) -> String {
+    let prefix = space.map(|id| format!("{id}/")).unwrap_or_default();
+    format!("[[conversation:{prefix}{chat}|{label}]]")
+}
+
 async fn message_with_evidence(
     transaction: &Transaction<'_>,
     reader: &Reader,
@@ -603,11 +644,7 @@ async fn message_with_evidence(
         // model's suggested title. Exact message evidence stays on the record.
         let source = evidence_chat(transaction, reader, project_id, entry).await?;
         let label = source_chat_label(source.metadata.as_ref());
-        let prefix = entry
-            .project_id
-            .map(|id| format!("{id}/"))
-            .unwrap_or_default();
-        sources.push(format!("[[conversation:{prefix}{}|{label}]]", source.id));
+        sources.push(source_chip(entry.project_id, source.id, &label));
     }
     Ok(format!("{message}\n\n{}", sources.join(" · ")))
 }

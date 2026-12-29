@@ -839,7 +839,7 @@ from trusted data only, in this order:
    with a past form for Details ("opened a preview", "checked the page"); `instafy preview close`
    is "stopped the preview" once it exits 0 (Studio names the later of the two: a preview opened
    only when no other step of the turn finished, one stopped when the turn made nothing else); `instafy bind init|serve`,
-   `instafy tunnel start` and `instafy conversation search|grep|show` have their own words;
+   `instafy tunnel start` and `instafy conversation list|search|grep|show` have their own words;
    `instafy secrets …` and `instafy agents context …` are quiet.
 3. **A few common tools**: package installs (`pnpm`/`npm`/`yarn` `install|i|add`), test runners
    (`pnpm test`, `npm run test`, `cargo test`, `pytest`, `vitest`), builds (`pnpm build`,

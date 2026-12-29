@@ -13,6 +13,7 @@ import { REPLY_DRAFT_ID_PREFIX } from "../../../conversations/replyDrafts";
 import type { ChatMessage } from "../types";
 import type { AiCredentialsGateState } from "./AiCredentialsStatusBubble";
 import { chatScrollSnapshotKey, chatTranscriptPrefix, type ChatArrivalHistory, type ChatScrollHistoryVisit } from "./chatScrollHistory";
+import { conversationLayoutKey } from "../../../workspace/workspaceTabPersistence";
 import { desktopChatPosition } from "./desktopChatPosition";
 
 const AUTO_SCROLL_BOTTOM_THRESHOLD_PX = 24;
@@ -622,20 +623,29 @@ export function useChatScrollController({
   // notice. A step from a still-running job must keep following the draft.
   const readVisitSnapshot = useCallback((node: HTMLDivElement | null) => {
     const snapshot = anchorSnapshotKey ? conversationScrollSnapshots.get(anchorSnapshotKey) : null;
-    if (!node || anchorSnapshotKey === scrollSnapshotKey || !snapshot?.followedDraft) return snapshot;
-    const { jobId, height, characters } = snapshot.followedDraft;
-    const reply = messages.findLast(message => message.role === "assistant");
-    if (reply?.metadata?.jobId !== jobId ||
-        (historyVisit?.resume !== "reply" && reply.metadata.outcome !== "succeeded")) return snapshot;
+    const draft = snapshot ? snapshot.followedDraft : desktop?.draft;
+    if (!node || !draft || (snapshot && anchorSnapshotKey === scrollSnapshotKey)) return snapshot;
+    const latest = messages.findLast(message => message.role === "assistant");
+    const jobId = latest?.metadata?.jobId;
+    if (typeof jobId !== "string") return snapshot;
+    if ("jobId" in draft ? draft.jobId !== jobId : draft.draftKey !== conversationLayoutKey(jobId)) return snapshot;
+    // On cold load a progress update can sort after the answer from the same job.
+    const reply = messages.findLast(message =>
+      message.role === "assistant" && message.metadata?.jobId === jobId && message.metadata.outcome === "succeeded")
+      ?? (snapshot && historyVisit?.resume === "reply" ? latest : undefined);
+    if (!reply) return snapshot;
     const row = findOpenedMessageRow(node, reply.id);
     const messageId = row?.dataset.chatScrollMessageId;
     if (!row || !messageId) return snapshot;
     const body = row.querySelector("[data-chat-reply-body]");
     const inset = body ? body.getBoundingClientRect().top - row.getBoundingClientRect().top : 0;
-    const end = readDraftEnd(body, characters) ?? height;
+    const end = readDraftEnd(body, draft.characters) ?? draft.height;
     const offset = readTranscriptTopInset(node) - inset - Math.max(0, end - node.clientHeight / 3);
-    return { ...snapshot, wasAtBottom: false, anchor: { messageId, offset } };
-  }, [anchorSnapshotKey, scrollSnapshotKey, historyVisit?.resume, messages]);
+    return {
+      ...(snapshot ?? { clientWidth: node.clientWidth, scrollTop: 0, arrivals: {}, revealedMessageId: null }),
+      wasAtBottom: false, anchor: { messageId, offset },
+    };
+  }, [anchorSnapshotKey, scrollSnapshotKey, historyVisit?.resume, messages, desktop]);
 
   // The selected tab mounts before Router publishes its push. Its composer
   // can reflow on another commit with the same messages. Position each such
@@ -988,6 +998,9 @@ export function useChatScrollController({
         shouldAutoScrollRef.current = false;
         startHistoryScrollAnchor(node, snapshot.anchor);
         applyHistoryScrollAnchor(true);
+      } else if (historyScrollAnchorRef.current.messageAnchor) {
+        // Rows above a restored reply can grow before its first paint.
+        applyHistoryScrollAnchor();
       }
       // Pin before paint in either direction. On rotation WebKit can leave
       // scrollTop beyond the new bottom for a frame after text reflows.

@@ -1,13 +1,15 @@
 //! Directional, owner-approved reads of shared chat excerpts. There is no
 //! transitive access, project credential or change to normal chat permissions.
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{delete, get},
     Json, Router,
 };
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use tokio_postgres::Transaction;
 use uuid::Uuid;
 
@@ -31,6 +33,14 @@ pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .route("/projects/:project_id/connections", get(list).post(grant))
         .route("/projects/:project_id/connections/briefing", get(briefing))
+        .route(
+            "/projects/:project_id/connections/conversations",
+            get(conversations),
+        )
+        .route(
+            "/projects/:project_id/connections/:target_project_id/chats/:conversation_id/messages",
+            get(messages),
+        )
         .route(
             "/projects/:project_id/connections/:connection_id",
             delete(revoke),
@@ -300,15 +310,37 @@ async fn check_chat(
     chat: Uuid,
     review: bool,
 ) -> Result<(), Error> {
+    if source_chats(tx, owner, source, Some(target), &[chat], review)
+        .await?
+        .is_empty()
+    {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
+// A link names an exact pair. Replies and reviews may resolve a bare chat
+// ID across eligible grants. Only interactive replies need titles here.
+async fn source_chats(
+    tx: &Transaction<'_>,
+    owner: Uuid,
+    source: Uuid,
+    target: Option<Uuid>,
+    chats: &[Uuid],
+    review: bool,
+) -> Result<Vec<tokio_postgres::Row>, Error> {
     owned_project(tx, owner, source).await?;
-    tx.query_opt(
+    tx.query(
         &format!(
-            "select c.id from space_connections g
+            "select c.id, c.project_id,
+                    case when $4::uuid is null and not $6::boolean then jsonb_build_object('title', c.metadata->'title') end
+             from space_connections g
              join projects p on p.id = g.target_project_id
              join conversations c on c.project_id = p.id
-             where g.owner_user_id = $1 and g.source_project_id = $3 and g.target_project_id = $4
+             where g.owner_user_id = $1 and g.source_project_id = $3
+               and ($4 is null or g.target_project_id = $4)
                and g.revoked_at is null and (not $6::boolean or g.include_reviews)
-               and c.id = $5 and {OWNED} and {VISIBLE_ROOT} and {SHARED_CHAT}
+               and c.id = any($5::uuid[]) and {OWNED} and {VISIBLE_ROOT} and {SHARED_CHAT}
              for share of p,g,c"
         ),
         &[
@@ -316,36 +348,111 @@ async fn check_chat(
             &LIFECYCLE_WHITESPACE,
             &source,
             &target,
-            &chat,
+            &chats,
             &review,
         ],
     )
     .await
-    .map_err(storage)?
-    .ok_or_else(unavailable)?;
-    Ok(())
+    .map_err(storage)
 }
 
-// Called only after active_job_auth has established the job's live lease and
-// subject. Reuse the same audience lock as Home: a private chat with another
-// participant is not an owner-only destination.
+/// Resolve visible references in an interactive reply while its runtime
+/// still holds the job. A review supplies its sources through evidence.
+pub(crate) async fn reply_sources(
+    tx: &Transaction<'_>,
+    job: Uuid,
+    project: Uuid,
+    runtime: Uuid,
+    chat_ids: &[Uuid],
+) -> Result<HashMap<Uuid, (Uuid, String)>, Error> {
+    if chat_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let turn = connected_turn(tx, job, project, runtime, true).await?;
+    if turn.review {
+        return Ok(HashMap::new());
+    }
+    let rows = source_chats(tx, turn.owner, project, None, chat_ids, false).await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let label = crate::recommendations::source_chat_label(Some(&row.get(2)));
+            (row.get(0), (row.get(1), label))
+        })
+        .collect())
+}
+
+struct ConnectedTurn {
+    owner: Uuid,
+    chat: Uuid,
+    attempt: i32,
+    review: bool,
+}
+
+fn denied() -> Error {
+    forbidden("Connected spaces require an owner-only private chat or review")
+}
+
+// Scoped CLI reads also have to match the subject and lease established
+// by active_job_auth. Message publication uses a runtime token instead.
 async fn job_is_review(tx: &Transaction<'_>, job: &ActiveJobAuthorization) -> Result<bool, Error> {
-    let denied = || forbidden("Connected spaces require an owner-only private chat or review");
     if job.subject_context().is_service_role || job.root_conversation_id != job.conversation_id {
         return Err(denied());
     }
-    let chat = crate::recommendations::validate_private_root(
-        tx,
-        &job.project_id,
-        &job.subject_user_id,
-        &job.conversation_id,
-    )
-    .await
-    .map_err(|error| match error.0 {
-        StatusCode::CONFLICT => denied(),
-        _ => error,
-    })?;
-    if !chat.is_active_for(job.subject_user_id) {
+    let lease = job.lease();
+    let turn = connected_turn(tx, job.job_id, job.project_id, lease.runtime_id, false).await?;
+    if turn.owner != job.subject_user_id
+        || turn.chat != job.conversation_id
+        || turn.attempt != lease.attempt
+    {
+        return Err(denied());
+    }
+    Ok(turn.review)
+}
+
+async fn connected_turn(
+    tx: &Transaction<'_>,
+    job: Uuid,
+    project: Uuid,
+    runtime: Uuid,
+    publishing: bool,
+) -> Result<ConnectedTurn, Error> {
+    // Progress writes lock the job before inserting messages, which need
+    // a key-share lock on the conversation. Take locks in that same order.
+    // Completion must not upgrade a shared job lock while a concurrent
+    // reader holding a shared lock waits on the private conversation.
+    let lock = if publishing {
+        "for update"
+    } else {
+        "for share"
+    };
+    let row = tx
+        .query_opt(
+            &format!(
+                "select conversation_id, lease_attempts, payload->>'user_id' as owner
+         from agent_jobs where id = $1 and project_id = $2 and leased_by_runtime_id = $3
+           and engine is null and status = 'leased' {lock}"
+            ),
+            &[&job, &project, &runtime],
+        )
+        .await
+        .map_err(storage)?
+        .ok_or_else(denied)?;
+    let owner = row
+        .get::<_, Option<String>>("owner")
+        .and_then(|id| Uuid::parse_str(id.trim()).ok())
+        .ok_or_else(denied)?;
+    let conversation = row
+        .get::<_, Option<Uuid>>("conversation_id")
+        .ok_or_else(denied)?;
+    let attempt = row.get("lease_attempts");
+    let chat = crate::recommendations::validate_private_root(tx, &project, &owner, &conversation)
+        .await
+        .map_err(|error| match error.0 {
+            StatusCode::CONFLICT => denied(),
+            _ => error,
+        })?;
+    if !chat.is_active_for(owner) {
         return Err(denied());
     }
     // conversation_goals::bind_dispatch stamps userTurn on a send from
@@ -355,9 +462,9 @@ async fn job_is_review(tx: &Transaction<'_>, job: &ActiveJobAuthorization) -> Re
     // A real review has both a controller-stamped dispatch and the owner's
     // matching managed schedule. A once-only schedule can already be paused
     // while the turn runs. Its deletion invalidates the association.
-    let lease = job.lease();
-    tx.query_opt(
-        "select case
+    let review = tx
+        .query_opt(
+            "select case
             when c.thread_kind is null and c.internal_purpose is null
               and j.payload #> '{metadata,_controllerGoal,userTurn}' = 'true'::jsonb
               and j.payload #>> '{metadata,_controllerGoal,ownerUserId}' = c.created_by::text
@@ -382,14 +489,19 @@ async fn job_is_review(tx: &Transaction<'_>, job: &ActiveJobAuthorization) -> Re
          where j.id = $1 and c.id = $2 and j.project_id = c.project_id
            and j.grant_ids is null and j.parent_job_id is null and j.plan_group_id is null
            and j.leased_by_runtime_id = $3 and j.lease_attempts = $4
-           and j.status = 'leased' and j.lease_expires_at > clock_timestamp()
-         for share of j",
-        &[&job.job_id, &chat.id, &lease.runtime_id, &lease.attempt],
-    )
-    .await
-    .map_err(storage)?
-    .and_then(|row| row.get::<_, Option<bool>>(0))
-    .ok_or_else(denied)
+           and j.status = 'leased' and j.lease_expires_at > clock_timestamp()",
+            &[&job, &chat.id, &runtime, &attempt],
+        )
+        .await
+        .map_err(storage)?
+        .and_then(|row| row.get::<_, Option<bool>>(0))
+        .ok_or_else(denied)?;
+    Ok(ConnectedTurn {
+        owner,
+        chat: chat.id,
+        attempt,
+        review,
+    })
 }
 
 pub(crate) async fn require_review(
@@ -406,10 +518,12 @@ pub(crate) async fn require_review(
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Briefing {
+struct ConversationList {
     // Omit on interactive reads. An empty array means the review did check this space.
     #[serde(skip_serializing_if = "Option::is_none")]
     local_chats: Option<Vec<Chat>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_next_cursor: Option<String>,
     spaces: Vec<Space>,
 }
 
@@ -419,6 +533,8 @@ struct Space {
     project_id: Uuid,
     name: String,
     chats: Vec<Chat>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_cursor: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -429,11 +545,19 @@ struct Chat {
     updated_at: DateTime<Utc>,
     last_run_status: Option<String>,
     messages: Vec<Message>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    messages_truncated: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_cursor: Option<String>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Message {
+    #[serde(skip)]
+    id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    truncated: Option<bool>,
     role: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     speaker: Option<String>,
@@ -441,16 +565,135 @@ struct Message {
     created_at: DateTime<Utc>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PageQuery {
+    target_project_id: Option<Uuid>,
+    limit: Option<i64>,
+    cursor: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Cursor {
+    project: Uuid,
+    chat: Option<Uuid>,
+    at: DateTime<Utc>,
+    id: Uuid,
+}
+
+impl Cursor {
+    fn encode(project: Uuid, chat: Option<Uuid>, at: DateTime<Utc>, id: Uuid) -> String {
+        let cursor = Self {
+            project,
+            chat,
+            at,
+            id,
+        };
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor).expect("serializable cursor"))
+    }
+
+    fn decode(value: &str, project: Option<Uuid>, chat: Option<Uuid>) -> Result<Self, Error> {
+        if value.len() > 256 || project.is_none() {
+            return Err(bad_request(
+                "Cursor requires a target and at most 256 characters",
+            ));
+        }
+        URL_SAFE_NO_PAD
+            .decode(value)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
+            .filter(|cursor| Some(cursor.project) == project && cursor.chat == chat)
+            .ok_or_else(|| bad_request("Invalid cursor for this space or chat"))
+    }
+}
+
+// A cursor is only an exclusive position. Every read locks the current grants
+// and rechecks the caller, chat audience and message visibility from scratch.
+struct Page {
+    target: Option<Uuid>,
+    chat: Option<Uuid>,
+    cursor: Option<Cursor>,
+    chat_limit: i64,
+    message_limit: i64,
+    legacy: bool,
+}
+
+impl Page {
+    fn new(query: PageQuery, chat: Option<Uuid>) -> Result<Self, Error> {
+        let target = query.target_project_id;
+        let limit = query.limit.unwrap_or(if chat.is_some() { 12 } else { 8 });
+        if !(1..=25).contains(&limit) {
+            return Err(bad_request("Limit must be between 1 and 25"));
+        }
+        let cursor = query
+            .cursor
+            .as_deref()
+            .map(|value| Cursor::decode(value, target, chat))
+            .transpose()?;
+        Ok(Self {
+            target,
+            chat,
+            cursor,
+            chat_limit: if chat.is_some() { 1 } else { limit },
+            message_limit: if chat.is_some() { limit } else { 3 },
+            legacy: false,
+        })
+    }
+}
+
 async fn briefing(
     State(state): State<AppState>,
     Path(source): Path<Uuid>,
     headers: HeaderMap,
-) -> Response<Briefing> {
-    let context = authenticate_request(&state.config, &headers).await?;
+) -> Response<ConversationList> {
+    let page = Page {
+        target: None,
+        chat: None,
+        cursor: None,
+        chat_limit: 4,
+        message_limit: 3,
+        legacy: true,
+    };
+    read_page(&state, source, &headers, page).await
+}
+
+async fn conversations(
+    State(state): State<AppState>,
+    Path(source): Path<Uuid>,
+    headers: HeaderMap,
+    Query(query): Query<PageQuery>,
+) -> Response<ConversationList> {
+    read_page(&state, source, &headers, Page::new(query, None)?).await
+}
+
+async fn messages(
+    State(state): State<AppState>,
+    Path((source, target, chat)): Path<(Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+    Query(mut query): Query<PageQuery>,
+) -> Response<Chat> {
+    if query.target_project_id.replace(target).is_some() {
+        return Err(bad_request("The space is specified in the chat path"));
+    }
+    let Json(mut list) = read_page(&state, source, &headers, Page::new(query, Some(chat))?).await?;
+    list.local_chats
+        .or_else(|| list.spaces.pop().map(|space| space.chats))
+        .and_then(|mut chats| chats.pop())
+        .map(Json)
+        .ok_or_else(unavailable)
+}
+
+async fn read_page(
+    state: &AppState,
+    source: Uuid,
+    headers: &HeaderMap,
+    page: Page,
+) -> Response<ConversationList> {
+    let context = authenticate_request(&state.config, headers).await?;
     let mut db = state.pool.get().await.map_err(storage)?;
     let tx = db.transaction().await.map_err(storage)?;
     let job =
-        authorize_active_job_if_scoped(&tx, &state, &context, ActiveJobProjectAccess::Read).await?;
+        authorize_active_job_if_scoped(&tx, state, &context, ActiveJobProjectAccess::Read).await?;
     let (owner, review) = match job.as_ref() {
         Some(job) => {
             job.ensure_project_id(&source)?;
@@ -466,6 +709,7 @@ async fn briefing(
             project_id: connection.target_project_id,
             name: connection.target_name.clone(),
             chats: Vec::new(),
+            next_cursor: None,
         })
         .collect();
     // Give scheduled reviews the same bounded view of local shared roots in
@@ -475,15 +719,23 @@ async fn briefing(
             project_id: source,
             name: source_name,
             chats: Vec::new(),
+            next_cursor: None,
         });
     }
-    read_chats(&tx, owner, &mut spaces).await?;
-    let local_chats = if review {
-        spaces.pop().map(|space| space.chats)
-    } else {
-        None
+    if let Some(target) = page.target {
+        spaces.retain(|space| space.project_id == target);
+        if spaces.is_empty() {
+            return Err(unavailable());
+        }
+    }
+    read_chats(&tx, owner, &mut spaces, &page).await?;
+    let (local_chats, local_next_cursor) = match spaces.pop_if(|space| space.project_id == source) {
+        Some(local) => (Some(local.chats), local.next_cursor),
+        None => (None, None),
     };
-    if let Some(job) = job.filter(|_| review) {
+    // A targeted read can investigate an earlier lead but cannot establish
+    // that the review checked every enabled connection on this lease.
+    if let Some(job) = job.filter(|_| review && page.target.is_none()) {
         let ids: Vec<_> = connections.iter().map(|g| g.id).collect();
         tx.execute(
             "insert into space_review_briefings(job_id, lease_attempt, connection_ids)
@@ -495,8 +747,9 @@ async fn briefing(
         .map_err(storage)?;
     }
     tx.commit().await.map_err(storage)?;
-    Ok(Json(Briefing {
+    Ok(Json(ConversationList {
         local_chats,
+        local_next_cursor,
         spaces,
     }))
 }
@@ -535,12 +788,16 @@ pub(crate) async fn review_covered(
         .is_some())
 }
 
-pub(crate) async fn require_review_coverage(
+// A managed review may omit the space for chat-only evidence. Resolve it
+// under the same lease and grants as coverage, then use the normal exact
+// pair validation on submission, delivery and every later read.
+pub(crate) async fn review_sources(
     tx: &Transaction<'_>,
     job: &ActiveJobAuthorization,
-) -> Result<(), Error> {
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, Uuid>, Error> {
     if !job.space_review {
-        return Ok(());
+        return Ok(HashMap::new());
     }
     require_review(tx, job).await?;
     if !review_covered(
@@ -553,10 +810,22 @@ pub(crate) async fn require_review_coverage(
     .await?
     {
         return Err((StatusCode::CONFLICT, Json(ApiError::new(
-            "Check the connected spaces with instafy connections briefing --json before submitting a finding.",
+            "Check the connected spaces with instafy conversation list --connected --json before submitting a finding.",
         ))));
     }
-    Ok(())
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = match source_chats(tx, job.subject_user_id, job.project_id, None, ids, true).await {
+        Ok(rows) => rows,
+        // A write member can still review local chats.
+        Err((StatusCode::FORBIDDEN, _)) => return Ok(HashMap::new()),
+        Err(error) => return Err(error),
+    };
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect())
 }
 
 // Only ordinary visible text, including the final agent_message adapter
@@ -588,7 +857,12 @@ const TEXT_MESSAGE: &str = "
          or (m.role = 'assistant' and coalesce(m.metadata->>'messageType',m.metadata->>'message_type') = 'status'
              and m.metadata #>> '{details,kind}' = 'agent_message'))";
 
-async fn read_chats(tx: &Transaction<'_>, owner: Uuid, spaces: &mut [Space]) -> Result<(), Error> {
+async fn read_chats(
+    tx: &Transaction<'_>,
+    owner: Uuid,
+    spaces: &mut [Space],
+    page: &Page,
+) -> Result<(), Error> {
     if spaces.is_empty() {
         return Ok(());
     }
@@ -596,11 +870,16 @@ async fn read_chats(tx: &Transaction<'_>, owner: Uuid, spaces: &mut [Space]) -> 
         .iter()
         .map(|space| space.project_id)
         .collect::<Vec<_>>();
+    // Fetch one extra record only on pageable reads to detect the end.
+    let chat_limit = page.chat_limit + i64::from(!page.legacy && page.chat.is_none());
+    let message_limit = page.message_limit + i64::from(!page.legacy);
+    let at = page.cursor.as_ref().map(|cursor| cursor.at);
+    let id = page.cursor.as_ref().map(|cursor| cursor.id);
     // One bounded query across all targets. Select roots first, then text.
     // Preserve empty spaces and chats and return messages oldest first.
     let rows = tx.query(
         &format!(
-            "select s.ord, c.id, c.title, c.at, r.status, m.role, m.speaker, m.words, m.created_at
+            "select s.ord, c.id, c.title, c.at, r.status, m.role, m.speaker, m.words, m.created_at, m.id as message_id
              from unnest($3::uuid[]) with ordinality as s(project_id,ord)
              cross join lateral (
                 select c.id, c.project_id, coalesce(c.last_message_at,c.created_at) as at,
@@ -608,7 +887,10 @@ async fn read_chats(tx: &Transaction<'_>, owner: Uuid, spaces: &mut [Space]) -> 
                             then left(c.metadata->>'title', 160) end as title
                 from conversations c
                 where c.project_id = s.project_id and {VISIBLE_ROOT} and {SHARED_CHAT}
-                order by at desc,c.id desc limit 4 for share of c
+                  and ($4::uuid is null or c.id = $4)
+                  and ($4 is not null or $5::timestamptz is null
+                       or (coalesce(c.last_message_at,c.created_at),c.id) < ($5,$6::uuid))
+                order by at desc,c.id desc limit $7 for share of c
              ) c
              left join lateral (
                 select status from runs
@@ -617,18 +899,19 @@ async fn read_chats(tx: &Transaction<'_>, owner: Uuid, spaces: &mut [Space]) -> 
              ) r on true
              left join lateral (
                 select m.id, m.role, {MESSAGE_SPEAKER_SQL} as speaker,
-                       left(shown.content,500) as words, m.created_at
+                       left(shown.content,501) as words, m.created_at
                 from conversation_messages m
                 cross join lateral (
                     select case m.role when 'user' then {SHOWN_CONTENT_SQL} else m.content end as content
                 ) shown
                 where m.project_id = c.project_id and m.conversation_id = c.id
                   and {NOT_HELD_BACK_SQL} and {TEXT_MESSAGE} and btrim(shown.content) <> ''
-                order by m.created_at desc,m.id desc limit 3
+                  and ($4 is null or $5 is null or (m.created_at,m.id) < ($5,$6))
+                order by m.created_at desc,m.id desc limit $8
              ) m on true
-             order by s.ord, c.at desc, c.id desc, m.created_at, m.id"
+             order by s.ord, c.at desc, c.id desc, m.created_at desc, m.id desc"
         ),
-        &[&owner, &LIFECYCLE_WHITESPACE, &ids],
+        &[&owner, &LIFECYCLE_WHITESPACE, &ids, &page.chat, &at, &id, &chat_limit, &message_limit],
     ).await.map_err(storage)?;
     for row in rows {
         let chats = &mut spaces[row.get::<_, i64>("ord") as usize - 1].chats;
@@ -643,15 +926,52 @@ async fn read_chats(tx: &Transaction<'_>, owner: Uuid, spaces: &mut [Space]) -> 
                 updated_at: row.get("at"),
                 last_run_status: row.get("status"),
                 messages: Vec::new(),
+                messages_truncated: (!page.legacy).then_some(false),
+                next_cursor: None,
             });
         }
         if let (Some(chat), Some(role)) = (chats.last_mut(), row.get::<_, Option<String>>("role")) {
+            let mut content: String = row.get("words");
+            let clipped = content.char_indices().nth(500);
+            if let Some((end, _)) = clipped {
+                content.truncate(end);
+            }
             chat.messages.push(Message {
+                id: row.get("message_id"),
+                truncated: (!page.legacy && clipped.is_some()).then_some(true),
                 role,
                 speaker: row.get("speaker"),
-                content: row.get("words"),
+                content,
                 created_at: row.get("created_at"),
             });
+        }
+    }
+    for space in spaces {
+        if space.chats.len() > page.chat_limit as usize {
+            space.chats.pop();
+            let last = space.chats.last().expect("nonempty conversation page");
+            space.next_cursor = Some(Cursor::encode(
+                space.project_id,
+                None,
+                last.updated_at,
+                last.conversation_id,
+            ));
+        }
+        for chat in &mut space.chats {
+            if chat.messages.len() > page.message_limit as usize {
+                chat.messages.pop();
+                chat.messages_truncated = Some(true);
+                if page.chat.is_some() {
+                    let last = chat.messages.last().expect("nonempty message page");
+                    chat.next_cursor = Some(Cursor::encode(
+                        space.project_id,
+                        page.chat,
+                        last.created_at,
+                        last.id,
+                    ));
+                }
+            }
+            chat.messages.reverse();
         }
     }
     Ok(())

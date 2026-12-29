@@ -96,6 +96,7 @@ mod rate_limit;
 mod recommendations;
 mod redaction;
 mod redis_bus;
+mod reply_references;
 mod research_budget;
 mod research_settings;
 mod runs;

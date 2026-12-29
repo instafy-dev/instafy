@@ -85,11 +85,14 @@ export const ADDED_BUILD_CONTRACT_TESTS = [
 export const addedBuildContractTestLine = (file) => `            ${file} \\\n`;
 
 export function withoutAddedBuildContractTests(source, { keepCli = false } = {}) {
-  // The CLI inventory checks the expanded command. Whole-workflow baselines
-  // predate these two suites and must still match every other byte.
+  // The CLI inventory checks the expanded commands. Whole-workflow baselines
+  // predate the research and runtime update suites and must still match every other byte.
   const cli = "test/chat.e2e.spec.ts test/research.e2e.spec.ts test/research-plan.spec.ts test/conversation.e2e.spec.ts";
   assert.equal(source.split(cli).length, 2, "research suites must run once with CLI chat");
   if (!keepCli) source = source.replace(cli, "test/chat.e2e.spec.ts test/conversation.e2e.spec.ts");
+  const runtimeUpdates = "      - name: Test CLI runtime updates\n        run: pnpm --filter @instafy/cli exec vitest run test/runtime-update-source.spec.ts test/runtime-auto-update.spec.ts test/runtime-auto-update.e2e.spec.ts\n\n";
+  assert.equal(source.split(runtimeUpdates).length, 2, "runtime updates must run once in the CLI job");
+  if (!keepCli) source = source.replace(runtimeUpdates, "");
   for (const file of ADDED_BUILD_CONTRACT_TESTS) {
     const line = addedBuildContractTestLine(file);
     assert.equal(source.split(line).length, 2, `${file} must run exactly once in build.yml`);

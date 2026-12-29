@@ -10,7 +10,7 @@ import { resolveHumanAvatarColors } from "../../../../utils/humanAvatar";
 const mocks = vi.hoisted(() => ({
   metadata: null as AppReleaseMetadata | null,
   desktop: true, native: false, large: false,
-  refresh: vi.fn(), download: vi.fn(), install: vi.fn(), check: vi.fn(),
+  refresh: vi.fn(), download: vi.fn(), install: vi.fn(), check: vi.fn(), setAutomatic: vi.fn(),
   otaInstall: vi.fn(), otaCheck: vi.fn(), showStatus: vi.fn(), nativeBack: vi.fn(),
   copyTunnel: vi.fn(), clearLogs: vi.fn(), onSupport: vi.fn(),
 }));
@@ -27,13 +27,17 @@ vi.mock("../../../../runtime/useRuntimeMenu", () => ({ useRuntimeMenuOptions: ()
 vi.mock("../../../../status/useStatus", () => ({ useStatus: () => ({ showStatus: mocks.showStatus }) }));
 vi.mock("../../../../debug/useAppLogs", () => ({ useAppLogs: () => ({ logs: [], hasLogs: true, hasErrors: true, clearLogs: mocks.clearLogs }) }));
 vi.mock("../../../../native/useNativeBackButtonAction", () => ({ useNativeBackButtonAction: mocks.nativeBack }));
-vi.mock("../../../../updates/useAppUpdateMetadata", () => ({ useAppUpdateMetadata: () => ({ metadata: mocks.metadata, refresh: mocks.refresh }) }));
+vi.mock("../../../../updates/releaseMetadata", async importOriginal => ({
+  ...await importOriginal<typeof import("../../../../updates/releaseMetadata")>(),
+  collectAppReleaseMetadata: mocks.refresh,
+}));
 vi.mock("../../../../updates/useDesktopReleaseLookup", () => ({ useDesktopReleaseLookup: () => ({ lookup: { status: "idle" } }) }));
 vi.mock("../../../../updates/desktopAcquisition", () => ({ getAppAcquisitionTarget: () => null }));
 vi.mock("../../../../desktop/updates/client", () => ({
   desktopUpdaterBridgeAvailable: () => mocks.desktop,
   downloadDesktopUpdaterNow: mocks.download, installDesktopUpdaterNow: mocks.install,
   checkDesktopUpdaterNow: mocks.check,
+  setAutomaticDesktopUpdates: mocks.setAutomatic,
 }));
 vi.mock("../../../../mobile/ota/shared", () => ({ otaIsSupportedOnThisClient: () => mocks.native }));
 vi.mock("../../../../mobile/ota/bootstrap", () => ({ applyStagedNativeOtaUpdate: mocks.otaInstall, triggerNativeOtaCheck: mocks.otaCheck }));
@@ -95,12 +99,109 @@ describe("shared Studio account controller", () => {
     mocks.download.mockResolvedValue({ phase: "error", lastError: "Network unavailable" });
     await render();
     await openUpdates();
+    expect(document.querySelector('[role="switch"]')).toBeNull();
     expect(mocks.refresh).toHaveBeenCalled();
     await clickText("Download update");
     expect(mocks.download).toHaveBeenCalledOnce();
     expect(mocks.showStatus).toHaveBeenCalledWith("Network unavailable", "error", 3500);
     expect(mocks.install).not.toHaveBeenCalled();
     expect(mocks.nativeBack).toHaveBeenCalledWith(true, expect.any(Function), 260);
+  });
+
+  it("saves automatic updates from App updates and leaves manual restart available", async () => {
+    mocks.metadata = metadata("desktop", "install");
+    mocks.metadata.updates.automatic_updates = false;
+    let finish!: () => void;
+    mocks.setAutomatic.mockImplementation((enabled: boolean) => new Promise(resolve => {
+      finish = () => {
+        mocks.metadata = metadata("desktop", "install");
+        mocks.metadata.updates.automatic_updates = enabled;
+        resolve({ automaticUpdates: enabled });
+      };
+    }));
+    await render();
+    await click("topbar-profile-button");
+    expect(document.querySelector('[data-testid="profile-updates-button"]')?.textContent).toContain("App updates");
+    await click("profile-updates-button");
+    const toggle = document.querySelector<HTMLInputElement>('[role="switch"]')!;
+    expect(toggle.checked).toBe(false);
+    expect(toggle.closest("label")?.textContent).toContain("5 minutes");
+    mocks.refresh.mockClear();
+    await act(async () => toggle.click());
+    expect(mocks.setAutomatic).toHaveBeenCalledExactlyOnceWith(true);
+    expect(toggle.disabled).toBe(true);
+    await act(async () => finish());
+    expect(mocks.refresh).toHaveBeenCalledWith({ forUpdateUI: true });
+    expect(toggle.checked).toBe(true);
+    expect(toggle.disabled).toBe(false);
+    expect(mocks.install).not.toHaveBeenCalled();
+
+    mocks.setAutomatic.mockRejectedValueOnce(new Error("Cannot save"));
+    await act(async () => toggle.click());
+    expect(mocks.setAutomatic).toHaveBeenLastCalledWith(false);
+    expect(toggle.checked).toBe(true);
+    expect(mocks.showStatus).toHaveBeenCalledWith(expect.stringContaining("Couldn’t save"), "error", 4000);
+    await act(async () => toggle.click());
+    await act(async () => finish());
+    expect(toggle.checked).toBe(false);
+    await clickText("Restart to update");
+    expect(mocks.install).toHaveBeenCalledOnce();
+  });
+
+  it("can close the dialog and stop polling during an ongoing download", async () => {
+    let finish!: (value: { phase: string }) => void;
+    mocks.download.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    await render();
+    await openUpdates();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await clickText("Download update");
+      await clickText("Close");
+      expect(document.querySelector('[aria-label="App updates"]')).toBeNull();
+      mocks.refresh.mockClear();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      expect(mocks.refresh).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+    await act(async () => finish({ phase: "downloaded" }));
+    expect(mocks.download).toHaveBeenCalledOnce();
+    expect(mocks.install).not.toHaveBeenCalled();
+  });
+
+  it("shows a download immediately, polls the live percentage and waits for staging", async () => {
+    let finish!: (value: { phase: string }) => void;
+    mocks.download.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    await render();
+    await openUpdates();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await clickText("Download update");
+      const progress = () => document.querySelector('[role="progressbar"]');
+      expect(progress()?.getAttribute("aria-label")).toBe("Downloading update");
+      expect(progress()?.hasAttribute("aria-valuenow")).toBe(false);
+      mocks.metadata = metadata("desktop", null);
+      mocks.metadata.updates.phase = "downloading";
+      mocks.metadata.updates.download_percent = 36.2;
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(progress()?.getAttribute("aria-valuenow")).toBe("36.2");
+      expect(document.body.textContent).toContain("36.2%");
+      await act(async () => finish({ phase: "downloading" }));
+
+      mocks.metadata = { ...mocks.metadata, updates: { ...mocks.metadata.updates, download_percent: 100 } };
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(progress()?.getAttribute("aria-label")).toBe("Preparing update");
+      expect(document.body.textContent).not.toContain("Restart to update");
+      mocks.metadata = metadata("desktop", "install");
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(progress()).toBeNull();
+      expect(document.body.textContent).toContain("Restart to update");
+      mocks.refresh.mockClear();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      expect(mocks.refresh).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("uses the authenticated user ID for the same header and account-menu avatar", async () => {

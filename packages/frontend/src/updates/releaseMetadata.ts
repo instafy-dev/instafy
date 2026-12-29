@@ -33,6 +33,8 @@ export interface AppReleaseMetadata {
   updates: {
     supported: boolean;
     is_enabled: boolean;
+    automatic_updates?: boolean;
+    download_percent?: number;
     primary_action: AppUpdateAction;
     channel: string | null;
     phase: string | null;
@@ -60,6 +62,11 @@ export interface DesktopDownloadFeedback {
   message: string;
 }
 
+export function isDesktopDownloadActive(metadata: AppReleaseMetadata | null, actionPending: boolean) {
+  return metadata?.runtime_surface === "desktop" &&
+    (metadata.updates.phase === "downloading" || (actionPending && metadata.updates.primary_action === "download"));
+}
+
 export function resolveDesktopDownloadFeedback(
   status: DesktopUpdaterBridgeStatus | null,
   metadata: AppReleaseMetadata | null,
@@ -68,7 +75,9 @@ export function resolveDesktopDownloadFeedback(
   if (status?.phase === "downloaded" || refreshedPhase === "downloaded") {
     return {
       intent: "success",
-      message: "Desktop update downloaded. Restart Instafy to install it.",
+      message: metadata?.updates.automatic_updates
+        ? "Update ready. Instafy will restart when idle."
+        : "Desktop update downloaded. Restart Instafy to install it.",
     };
   }
   if (status?.phase === "error" || refreshedPhase === "error") {
@@ -83,7 +92,9 @@ export function resolveDesktopDownloadFeedback(
   if (status?.phase === "downloading" || refreshedPhase === "downloading") {
     return {
       intent: "info",
-      message: "Desktop update is downloading in the background.",
+      message: metadata?.updates.download_percent === 100
+        ? "Instafy is preparing the update."
+        : "Desktop update is downloading in the background.",
     };
   }
   return {
@@ -335,13 +346,25 @@ function buildWebMetadata(): AppReleaseMetadata {
   };
 }
 
-export async function collectAppReleaseMetadata(): Promise<AppReleaseMetadata> {
+export async function collectAppReleaseMetadata(options: { forUpdateUI?: boolean } = {}): Promise<AppReleaseMetadata> {
   const desktopBridgeAvailable = desktopUpdaterBridgeAvailable();
   const desktopStatus = desktopBridgeAvailable
     ? await readDesktopUpdaterStatus().catch(() => null)
     : null;
   if (desktopStatus || desktopBridgeAvailable) {
-    return buildDesktopMetadata(desktopStatus);
+    const metadata = buildDesktopMetadata(desktopStatus);
+    // Keep live controls and progress out of support diagnostics and cached snapshots.
+    if (options.forUpdateUI && desktopStatus?.isEnabled) {
+      if (typeof desktopStatus.automaticUpdates === "boolean" &&
+          typeof window.instafyDesktop?.desktopUpdaterSetAutomatic === "function") {
+        metadata.updates.automatic_updates = desktopStatus.automaticUpdates;
+      }
+      const percent = desktopStatus.downloadProgress?.percent;
+      if (typeof percent === "number" && Number.isFinite(percent)) {
+        metadata.updates.download_percent = Math.min(100, Math.max(0, percent));
+      }
+    }
+    return metadata;
   }
   if (otaIsSupportedOnThisClient()) {
     return await buildNativeMetadata();
@@ -361,6 +384,14 @@ export function summarizeAppUpdateState(metadata: AppReleaseMetadata): AppUpdate
   }
 
   if (updates.phase === "downloaded") {
+    if (updates.automatic_updates) {
+      return {
+        title: "Update ready",
+        detail: "Restarts when idle",
+        emphasis: "neutral",
+        show: true,
+      };
+    }
     return {
       title: "Restart to update",
       detail: "Ready",
@@ -380,8 +411,9 @@ export function summarizeAppUpdateState(metadata: AppReleaseMetadata): AppUpdate
 
   if (updates.phase === "downloading") {
     return {
-      title: "Downloading update",
-      detail: "In progress",
+      title: updates.download_percent === 100 ? "Preparing update" : "Downloading update",
+      detail: updates.download_percent === 100 ? "Preparing"
+        : updates.download_percent === undefined ? "In progress" : `${updates.download_percent}%`,
       emphasis: "neutral",
       show: true,
     };

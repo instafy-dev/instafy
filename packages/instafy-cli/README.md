@@ -23,6 +23,7 @@ Run Instafy spaces locally and connect them back to Instafy Studio — from any 
 
 - `instafy runtime start` — start a local runtime (agent + origin).
   - A private local start receives a controller-assigned runtime/origin ID, registers without the hosted allocator, and requests its tunnel after registration with no runtime lease.
+- `instafy runtime auto-update on` — opt in before starting a runtime. The CLI follows an explicitly tagged registry image or picks up a locally replaced image or executable once the controller confirms there are no active jobs. This works in the foreground and with `--detach`. Use `instafy runtime auto-update status` to check the setting or `instafy runtime auto-update off` to turn it off. Digest pins stay pinned. See [Automatic runtime updates](https://github.com/instafy-dev/instafy/blob/main/docs/CLI.md#automatic-runtime-updates).
 - `instafy runtime status` — show health of the last started runtime.
 - `instafy runtime stop` — stop the last started runtime.
 - `instafy space invite <email>` — invite a teammate to the linked space by email.
@@ -31,6 +32,8 @@ Run Instafy spaces locally and connect them back to Instafy Studio — from any 
   - Works for existing members and pending invites.
   - `builder` means read & write.
   - Fallbacks: `--space <id>` or `--team-id <uuid>` when the folder is not linked yet
+- `instafy conversation list --connected --json` — list shared chats from connected spaces, with three recent excerpts per chat. Pass `--from-space <projectId> --cursor <nextCursor>` for older chats in that space.
+- `instafy conversation show <conversationId> --from-space <projectId> --json` — read recent shared messages without switching spaces. Use the chat’s `nextCursor` with `--cursor` for older messages. Excerpts are limited to 500 characters each.
 - `instafy conversation search "<keywords>"` — search recent titles/previews and recent messages in at most 12 conversations. Use `grep` for persisted message content beyond those recent pages.
 - `instafy conversation grep "<text>" --json` — search authorized persisted user/assistant messages in the linked space, with snippets and exact message IDs.
 - `instafy conversation context <conversationId> <messageId> --json` — read a bounded window around an exact message, including old messages outside the latest history page.
@@ -250,6 +253,39 @@ study. The first capacity decision stays with that study so a busy machine
 does not cause a second send on resume. Use a fresh `--study` for an independent
 attempt. Ordinary chat, `/learn`
 and web research do not use these records.
+
+## Compare time windows
+
+`instafy time compare` reads one JSON object from standard input. It runs locally
+without a login, network access or a clock lookup. Use a single observation time
+for all windows, such as the `readAt` from `instafy conversation list --connected --json`.
+
+```sh
+instafy time compare --json <<'JSON'
+{
+  "asOf": "2026-03-10T09:00:00Z",
+  "windows": [
+    {"key":"A","start":"2026-03-10T08:50:00Z","minutes":40,"workMinutes":15},
+    {"key":"B","start":"2026-03-10T10:20:00+01:00","minutes":0}
+  ]
+}
+JSON
+```
+
+Use RFC3339 timestamps with an offset or `Z`. The cutoff is `start` plus `minutes`.
+Set `minutes` to zero for an absolute deadline. The latest start (`startBy`) is
+the cutoff minus `workMinutes`, which defaults to zero. Both durations accept
+whole minutes from 0 to 4,294,967,295. Input is limited to 64 KiB and 256 windows.
+An empty `windows` array returns three empty groups. This makes it safe to pass
+the result of filtering out candidates without a stated deadline.
+Use unique keys of 1–64 ASCII letters, digits, underscores or hyphens, beginning
+with a letter or digit.
+
+The JSON result echoes `asOf`. Open windows where work can still start appear in
+`feasible`. A missed start with an open cutoff goes in `atRisk`. A cutoff at or
+before `asOf` goes in `elapsed`. Each group sorts by earliest `startBy`, then key.
+Each row includes UTC `cutoff` and `startBy` timestamps, with signed milliseconds
+from `asOf` as `remainingMs` and `slackMs`, respectively. Omit `--json` for text.
 
 ## Search conversation context
 

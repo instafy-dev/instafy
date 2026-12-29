@@ -381,11 +381,17 @@ const CONVERSATION_HISTORY_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/assets/instafy/.agents/skills/instafy-conversation-history/SKILL.md"
 ));
+const LEGACY_CONVERSATION_HISTORY_SHA256: &[&str] = &[
+    "c5344f5fce45544bcd3bc9f4d7bc2152bf1a6a158c59595cab1a045edb40bacc",
+    "c61b750b7158c3d1e3d4d677f3887cc508cc85a72b64ec89021383c35a604f2d",
+    "eea4ec95f68b7df75d9e2a3e88d7ac0aa7654e1f9e20922ab1e16d0850d29a1c",
+    "c33c4b86fc1e78795974e049cd454f57b0bdfe00e9c88cbc9196a7d4efbbb6c2",
+];
 const DIAGNOSTICS_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/assets/instafy/.agents/skills/instafy-diagnostics/SKILL.md"
 ));
-const SPACE_REVIEW_TEMPLATE: &str = include_str!(concat!(
+pub(super) const SPACE_REVIEW_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/assets/instafy/.agents/skills/instafy-space-review/SKILL.md"
 ));
@@ -399,6 +405,8 @@ const LEGACY_SPACE_REVIEW_SHA256: &[&str] = &[
     "429d120eb04d8496a4a4f8895250feb31e2cde4176582eb0583b17614c1288ee", // v4
     // Before scheduled reviews could consider connected chats.
     "8062916ad3e050d080f44f1655af91129f13a5e827e811f7a6c0539fb13ee933", // v5
+    "209aae69152d09646978101519ffa19bd4a9a469f4629b8bb8043fa0f6a13660", // v6
+    "c917ddf46e87e354992763d1fa936c3ddcc6b57a046ae16b544d47ff8483a37e", // v7
 ];
 const DIAGNOSTICS_OPENAI_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -1289,9 +1297,10 @@ pub fn ensure_project_memory_scaffold_in(workspace_dir: &Path, scope: ScaffoldSc
         wrote_any = true;
     }
 
-    if write_file_if_changed(
+    if upgrade_bundled_skill(
         workspace_dir,
         &conversation_history_path,
+        LEGACY_CONVERSATION_HISTORY_SHA256,
         CONVERSATION_HISTORY_TEMPLATE,
     ) {
         wrote_any = true;
@@ -3445,6 +3454,11 @@ mod tests {
             INTEGRATION_ONBOARDING_TEMPLATE,
         ),
         (
+            "conversation history",
+            LEGACY_CONVERSATION_HISTORY_SHA256,
+            CONVERSATION_HISTORY_TEMPLATE,
+        ),
+        (
             "space review",
             LEGACY_SPACE_REVIEW_SHA256,
             SPACE_REVIEW_TEMPLATE,
@@ -4562,16 +4576,19 @@ mod tests {
         assert!(
             snapshot
                 .text
-                .contains("instafy connections briefing --json")
+                .contains("instafy conversation list --connected --json")
         );
         assert!(snapshot.text.contains("For connected evidence use"));
         assert!(SPACE_REVIEW_TEMPLATE.len() <= super::super::PROJECT_MEMORY_MAX_FILE_BYTES);
+        let history = workspace.path().join(CONVERSATION_HISTORY_RELATIVE_PATH);
+        fs::write(&history, "custom history").expect("custom history skill");
         fs::write(&skill, "project-specific review guidance").expect("customized review skill");
         ensure_project_memory_scaffold(workspace.path());
         assert_eq!(
             fs::read_to_string(&skill).expect("preserved skill"),
             "project-specific review guidance"
         );
+        assert_eq!(fs::read_to_string(history).unwrap(), "custom history");
     }
 
     #[test]
@@ -5143,7 +5160,7 @@ mod tests {
     }
 
     #[test]
-    fn questions_across_spaces_use_history_without_scheduling_a_review() {
+    fn questions_across_spaces_share_the_review_skill_without_scheduling() {
         let workspace = tempdir().expect("workspace");
         ensure_project_memory_scaffold(workspace.path());
         for request in [
@@ -5154,13 +5171,13 @@ mod tests {
             let snapshot = super::super::format_project_memory_snapshot(workspace.path(), request)
                 .expect("connected chat memory snapshot");
             assert!(
-                snapshot.text.contains(CONVERSATION_HISTORY_TEMPLATE.trim()),
+                snapshot.text.contains(SPACE_REVIEW_TEMPLATE.trim()),
                 "{request}"
             );
             assert!(
                 snapshot
                     .text
-                    .contains("instafy connections briefing --json"),
+                    .contains("instafy conversation list --connected --json"),
                 "{request}"
             );
             assert!(
@@ -5168,7 +5185,7 @@ mod tests {
                 "{request}"
             );
             assert!(
-                !snapshot.text.contains(SPACE_REVIEW_TEMPLATE.trim()),
+                !snapshot.text.contains(CONVERSATION_HISTORY_TEMPLATE.trim()),
                 "{request}"
             );
         }

@@ -1,9 +1,12 @@
+import { useId } from "react";
 import { Button } from "../../../components/Button";
 import { Text } from "../../../components/Text";
+import { Toggle } from "../../../components/Toggle";
 import { StudioDialogBody, StudioDialogHeader } from "../../../components/aria/StudioDialogLayout";
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import {
   buildReleaseMetadataDetailRows,
+  isDesktopDownloadActive,
   nativeUpdateUnavailableMessage,
   summarizeAppUpdateState,
   type AppReleaseMetadata,
@@ -17,6 +20,8 @@ interface UpdateStatusDialogProps {
   onShowDetailsChange: (next: boolean) => void;
   onPrimaryAction: () => void;
   actionPending?: boolean;
+  onAutomaticUpdatesChange?: (enabled: boolean) => void;
+  savingAutomaticUpdates?: boolean;
 }
 
 function primaryActionLabel(metadata: AppReleaseMetadata | null): string {
@@ -85,6 +90,8 @@ export function UpdateStatusDialog({
   onShowDetailsChange,
   onPrimaryAction,
   actionPending = false,
+  onAutomaticUpdatesChange,
+  savingAutomaticUpdates = false,
 }: UpdateStatusDialogProps) {
   const summary = metadata ? summarizeAppUpdateState(metadata) : null;
   const detailRows = metadata ? buildReleaseMetadataDetailRows(metadata) : [];
@@ -92,24 +99,31 @@ export function UpdateStatusDialog({
   const availableVersion = metadata ? formatAvailableUpdateVersion(metadata) : null;
   const nativeCheckPending = actionPending && metadata?.runtime_surface === "native-ota" &&
     metadata.updates.primary_action === "check";
+  const downloading = isDesktopDownloadActive(metadata, actionPending);
+  const percent = metadata?.updates.download_percent;
+  const preparing = percent === 100;
+  const progressLabel = preparing ? "Preparing update" : "Downloading update";
+  const blockClose = actionPending && !downloading;
+  const automaticUpdatesDescription = useId();
 
   return (
     <StudioDialogModal
       isOpen={isOpen}
       onOpenChange={onOpenChange}
       dialogAriaLabel="App updates"
-      isDismissable={!actionPending}
+      isDismissable={!blockClose}
+      layout="editor"
       modalClassName="max-w-md overflow-hidden p-0"
     >
       <StudioDialogHeader
         title="App updates"
-        description={nativeCheckPending ? "Checking updates" : summary?.title ?? "Updates"}
+        description={downloading ? progressLabel : nativeCheckPending ? "Checking updates" : summary?.title ?? "Updates"}
         onClose={() => onOpenChange(false)}
         closeLabel="Close updates dialog"
-        closeButtonDisabled={actionPending}
+        closeButtonDisabled={blockClose}
       />
 
-      <StudioDialogBody className="space-y-4">
+      <StudioDialogBody scrollable className="space-y-4">
         {metadata ? (
           <div className="space-y-2 rounded-2xl border border-slate-200 bg-slate-50/70 px-4 py-3 dark:border-slate-800 dark:bg-slate-900/60">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
@@ -132,6 +146,28 @@ export function UpdateStatusDialog({
                 </Text>
               ) : null}
             </div>
+            {downloading ? (
+              <div className="space-y-2 pt-1">
+                <div
+                  role="progressbar"
+                  aria-label={progressLabel}
+                  aria-valuenow={preparing ? undefined : percent}
+                  className="h-1.5 overflow-hidden rounded-full bg-slate-950/10 dark:bg-white/10"
+                >
+                  {percent === undefined || preparing ? (
+                    <div className={`h-full bg-primary-500 motion-safe:animate-pulse ${preparing ? "w-full" : "w-1/3"}`} />
+                  ) : (
+                    <div className="h-full bg-primary-500 motion-safe:transition-[width]" style={{ width: `${percent}%` }} />
+                  )}
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <Text variant="caption" tone="secondary" role="status">
+                    {preparing ? "Preparing the update for installation…" : "You can close this dialog while the update downloads."}
+                  </Text>
+                  {percent !== undefined ? <Text variant="captionStrong" className="tabular-nums">{percent}%</Text> : null}
+                </div>
+              </div>
+            ) : null}
             {showDetails ? (
               <dl className="space-y-2 border-t border-slate-200 pt-3 text-sm dark:border-slate-800">
                 {detailRows.map((row) => (
@@ -161,13 +197,31 @@ export function UpdateStatusDialog({
           </Text>
         )}
 
+        {metadata?.runtime_surface === "desktop" &&
+        typeof metadata.updates.automatic_updates === "boolean" && onAutomaticUpdatesChange ? (
+          <Toggle
+            layout="row"
+            label="Automatic updates"
+            aria-label="Automatic updates"
+            aria-describedby={automaticUpdatesDescription}
+            description={
+              <Text as="span" variant="caption" tone="secondary" id={automaticUpdatesDescription}>
+                Instafy downloads updates in the background and restarts when this computer has been idle for 5 minutes and local jobs have finished.
+              </Text>
+            }
+            isSelected={metadata.updates.automatic_updates}
+            isDisabled={actionPending || savingAutomaticUpdates}
+            onChange={onAutomaticUpdatesChange}
+          />
+        ) : null}
+
         {!actionPending && metadata?.runtime_surface === "native-ota" && metadata.updates.phase === "unavailable" ? (
           <Text variant="caption" tone="secondary" role="status">
             {nativeUpdateUnavailableMessage(metadata.updates.last_check_reason)}
           </Text>
         ) : null}
 
-        {actionPending && metadata?.updates.primary_action === "download" ? (
+        {!downloading && actionPending && metadata?.updates.primary_action === "download" ? (
           <Text variant="caption" tone="secondary">
             Downloading the update in the background. This can take a minute on slower connections.
           </Text>
@@ -194,19 +248,21 @@ export function UpdateStatusDialog({
               variant="ghost"
               size="sm"
               radius="full"
-              isDisabled={actionPending}
+              isDisabled={blockClose}
             >
               Close
             </Button>
-            <Button
-              onPress={onPrimaryAction}
-              variant="primary"
-              size="sm"
-              radius="full"
-              isDisabled={isPrimaryActionDisabled(metadata, actionPending)}
-            >
-              {actionPending ? pendingPrimaryActionLabel(metadata) : primaryActionLabel(metadata)}
-            </Button>
+            {!downloading ? (
+              <Button
+                onPress={onPrimaryAction}
+                variant="primary"
+                size="sm"
+                radius="full"
+                isDisabled={savingAutomaticUpdates || isPrimaryActionDisabled(metadata, actionPending)}
+              >
+                {actionPending ? pendingPrimaryActionLabel(metadata) : primaryActionLabel(metadata)}
+              </Button>
+            ) : null}
           </div>
         </div>
       </StudioDialogBody>

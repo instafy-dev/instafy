@@ -1838,6 +1838,71 @@
       "why": "The person explicitly wants a durable plan and checkpoint, even with one worker."
     },
     {
+      "id": "connected-spaces-pending",
+      "message": "What needs my attention across my spaces today?",
+      "expect": {
+        "route": "cross_chat_lookup",
+        "requiresContextLookup": true
+      },
+      "why": "The parent can read the connected spaces in Instafy. It needs their current conversations."
+    },
+    {
+      "id": "connected-spaces-recheck",
+      "history": [
+        {
+          "role": "user",
+          "content": "What changed across my spaces?"
+        },
+        {
+          "role": "assistant",
+          "content": "The studio is waiting for your decision on the lighting plan. Logistics has booked the van."
+        }
+      ],
+      "message": "Check my spaces again. Is there anything still waiting on me?",
+      "expect": {
+        "route": "cross_chat_lookup",
+        "requiresContextLookup": true
+      },
+      "why": "The earlier report cannot establish which decisions are still open. Another read of Instafy chats is needed."
+    },
+    {
+      "id": "connected-spaces-recap",
+      "history": [
+        {
+          "role": "user",
+          "content": "What changed across my spaces?"
+        },
+        {
+          "role": "assistant",
+          "content": "The studio is waiting for your decision on the lighting plan. Logistics has booked the van."
+        }
+      ],
+      "message": "In your last update, what had Logistics already booked?",
+      "expect": {
+        "route": "direct",
+        "requiresContextLookup": false
+      },
+      "why": "The person asks what the report said. This chat already contains the answer."
+    },
+    {
+      "id": "connected-spaces-external-account",
+      "history": [
+        {
+          "role": "user",
+          "content": "What changed across my spaces?"
+        },
+        {
+          "role": "assistant",
+          "content": "The studio is waiting for your decision on the lighting plan. Logistics has booked the van."
+        }
+      ],
+      "message": "Open my account on the rental website in your browser and check whether the van booking is confirmed.",
+      "expect": {
+        "route": "browser"
+      },
+      "why": "The request asks to check an external account, even though the last update was about the connected spaces."
+    },
+    {
       "id": "plugin-setup-swedish",
       "message": "Kan du koppla mitt FreeFinance-konto till den här arbetsytan?",
       "pluginSetupCatalog": ["notion", "freefinance"],

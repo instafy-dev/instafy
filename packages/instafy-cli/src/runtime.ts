@@ -1,6 +1,7 @@
-import { spawn, spawnSync, type SpawnOptions, type StdioOptions } from "node:child_process";
+import { fork, spawn, spawnSync, type StdioOptions } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import kleur from "kleur";
 import { fileURLToPath } from "node:url";
@@ -18,6 +19,8 @@ import { formatAuthRejectedError } from "./errors.js";
 import { findProjectManifest, type ProjectManifest } from "./project-manifest.js";
 import { resolveSpaceId } from "./space-id.js";
 import { fetchWithControllerAuth, refuseDotSegments } from "./controller-fetch.js";
+import { canUpdateRuntimeImage, currentRuntimeRevision, type RuntimeUpdateSource } from "./runtime-update-source.js";
+import { runtimeUpdatesEnabled, runtimeOwnerToken, tryRuntimeUpdate, type RuntimeUpdateAccount } from "./runtime-auto-update.js";
 
 export interface RuntimeStartOptions {
   project?: string;
@@ -57,6 +60,8 @@ interface RuntimeState {
   detached?: boolean;
   containerId?: string | null;
   containerName?: string | null;
+  supervisorId?: string;
+  supervisorPid?: number;
 }
 
 const INSTAFY_DIR = path.join(os.homedir(), ".instafy");
@@ -147,6 +152,7 @@ function dockerContainerRunning(containerId: string): boolean {
   }
   try {
     const result = spawnSync("docker", ["inspect", "-f", "{{.State.Running}}", id], {
+      timeout: 5_000,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     });
@@ -185,7 +191,9 @@ function ensureLogDir() {
 
 function writeState(state: RuntimeState) {
   ensureStateDir();
-  writeFileSync(STATE_FILE, JSON.stringify(state, null, 2));
+  const temp = `${STATE_FILE}.${randomUUID()}`;
+  writeFileSync(temp, JSON.stringify(state, null, 2), { mode: 0o600, flag: "wx" });
+  renameSync(temp, STATE_FILE);
 }
 
 function readState(): RuntimeState | null {
@@ -706,6 +714,9 @@ export async function runtimeStart(options: RuntimeStartOptions) {
   const cwd = process.cwd();
   const existing = readState();
   if (existing) {
+    if (existing.supervisorId && isProcessAlive(existing.supervisorPid)) {
+      throw new Error("A runtime is already supervised. Stop it first.");
+    }
     if (existing.runner === "docker" && existing.containerId && dockerContainerRunning(existing.containerId)) {
       throw new Error(
         `Runtime already running (docker container ${existing.containerId}) for space ${existing.projectId}. Stop it first.`,
@@ -894,6 +905,7 @@ export async function runtimeStart(options: RuntimeStartOptions) {
     normalizeToken(options.originToken) ??
     normalizeToken(env["ORIGIN_ACCESS_TOKEN"]) ??
     normalizeToken(env["ORIGIN_INTERNAL_TOKEN"]);
+  const customOriginToken = Boolean(originToken);
   if (!originToken && runtimeAccessToken) {
     // Use the owner-bound runtime token to register and publish the private
     // origin. The runtime agent requests its tunnel only after registration,
@@ -957,31 +969,6 @@ export async function runtimeStart(options: RuntimeStartOptions) {
       }
     }
 
-    const bin = runtimeBin ?? resolveRuntimeBinary();
-    printStatus("Starting runtime-agent:", bin);
-    printStatus("Space:", projectId);
-    printStatus("Workspace:", workspace);
-    printStatus("Origin:", originId);
-    const detached = Boolean(options.detach);
-    const logFile = options.logFile?.trim()
-      ? path.resolve(options.logFile)
-      : detached
-        ? path.join(LOG_DIR, `runtime-${Date.now()}.log`)
-        : undefined;
-
-    if (logFile) {
-      ensureLogDir();
-    }
-
-    let stdio: StdioOptions;
-    if (!logFile && !detached) {
-      stdio = "inherit";
-    } else {
-      const out = logFile ? openSync(logFile, "a") : "ignore";
-      stdio = ["ignore", out, out];
-    }
-
-    const childEnvironment = buildRuntimeChildEnvironment(env);
     // Only a local process can read a file under this HOME; a container cannot.
     const sessionFile = runtimeAgentSessionFile({
       env,
@@ -990,11 +977,93 @@ export async function runtimeStart(options: RuntimeStartOptions) {
       tokenSource: controllerAccessTokenSource,
       runtimeTokenGiven: Boolean(givenRuntimeToken),
     });
-    if (sessionFile) {
-      childEnvironment["INSTAFY_CLI_CONFIG"] = sessionFile;
-    }
-    const spawnOptions: SpawnOptions = { env: childEnvironment, stdio, detached };
-    const child = spawn(bin, spawnOptions);
+    if (sessionFile) env["INSTAFY_CLI_CONFIG"] = sessionFile;
+  }
+
+  const source: RuntimeUpdateSource = useDocker
+    ? { runner: "docker", image: resolveRuntimeAgentImage() }
+    : { runner: "process", bin: runtimeBin ?? resolveRuntimeBinary() };
+  const detached = Boolean(options.detach);
+  const supervised = runtimeUpdatesEnabled() && Boolean(controllerAccessToken) &&
+    !givenRuntimeToken && !customOriginToken && !env["RUNTIME_LEASE_ID"] &&
+    (source.runner === "process" || canUpdateRuntimeImage(source.image));
+  const logFile = source.runner === "docker" && !supervised ? undefined
+    : options.logFile?.trim() ? path.resolve(options.logFile)
+    : detached ? path.join(LOG_DIR, `runtime-${Date.now()}.log`) : undefined;
+  if (logFile) ensureLogDir();
+  const launch: RuntimeLaunch = {
+    source, environment: buildRuntimeChildEnvironment(env),
+    hostBindHost: options.bindHost ?? "127.0.0.1",
+    state: {
+      runner: source.runner, pid: -1, projectId, workspace, controllerUrl: env["CONTROLLER_BASE_URL"],
+      originId, runtimeId, displayName: env["RUNTIME_DISPLAY_NAME"], startedAt: "", detached, logFile,
+    },
+  };
+  printStatus(source.runner === "docker" ? "Starting runtime-agent (docker):" : "Starting runtime-agent:",
+    source.runner === "docker" ? source.image : source.bin);
+  printStatus("Space:", projectId);
+  printStatus("Workspace:", workspace);
+  printStatus("Origin:", originId);
+  if (supervised) {
+    const account: RuntimeUpdateAccount = {
+      controllerUrl: env["CONTROLLER_BASE_URL"], projectId, runtimeId,
+      tokenSource: controllerAccessTokenSource, controllerAccessToken: controllerAccessToken!, profile, cwd,
+    };
+    if (detached) await startDetachedSupervisor({ launch, account });
+    else await superviseRuntime({ launch, account });
+    printStatus("Automatic updates:", "on (when idle)");
+    if (logFile) printStatus("Log:", logFile);
+    return;
+  }
+
+  if (runtimeUpdatesEnabled()) {
+    console.warn("Automatic updates are unavailable for this runtime. Use a user session and a local binary or explicitly tagged Docker image.");
+  } else if (process.stdout.isTTY) {
+    console.log("To enable automatic updates on future starts, run instafy runtime auto-update on.");
+  }
+  const instance = await launchRuntime(launch);
+  const { state } = instance;
+  writeState(state);
+  if (state.runner === "process") {
+    instance.exited?.then(() => {
+      if (readState()?.pid === state.pid) clearState();
+    });
+  } else if (detached) {
+    printStatus("Container:", state.containerId!);
+    console.log(kleur.gray(`Use: docker logs -f ${state.containerId}`));
+  } else {
+    const logs = spawn("docker", ["logs", "-f", state.containerId!], { stdio: "inherit" });
+    const handleExit = () => {
+      stopDockerContainer(state.containerId!);
+      if (readState()?.containerId === state.containerId) clearState();
+    };
+    process.once("SIGINT", handleExit);
+    process.once("SIGTERM", handleExit);
+    logs.once("exit", handleExit);
+  }
+}
+
+interface RuntimeLaunch {
+  source: RuntimeUpdateSource;
+  environment: NodeJS.ProcessEnv;
+  hostBindHost: string;
+  state: RuntimeState;
+}
+
+interface RuntimeInstance {
+  state: RuntimeState;
+  exited?: Promise<boolean>;
+  stop: () => Promise<void>;
+}
+
+async function launchRuntime(launch: RuntimeLaunch, revision?: string): Promise<RuntimeInstance> {
+  const { source, environment, state } = launch;
+  const { logFile, detached, workspace, originId, supervisorId } = state;
+  if (source.runner === "process") {
+    const out = logFile ? openSync(logFile, "a", 0o600) : undefined;
+    const stdio: StdioOptions = out === undefined ? "inherit" : ["ignore", out, out];
+    const child = spawn(source.bin, { env: environment, stdio, detached: detached && !supervisorId });
+    if (out !== undefined) closeSync(out);
     const { pid } = child;
     if (!isProcessId(pid)) {
       // It did not start, so there is nothing to record. Its `error` event says why.
@@ -1002,70 +1071,38 @@ export async function runtimeStart(options: RuntimeStartOptions) {
       throw new Error(`runtime-agent did not start: ${error.message}`);
     }
 
-    if (detached) {
-      child.unref();
-    }
-
-    const startedAt = new Date().toISOString();
-    writeState({
-      runner: "process",
-      pid,
-      projectId,
-      workspace,
-      controllerUrl: env["CONTROLLER_BASE_URL"],
-      originId,
-      runtimeId: env["RUNTIME_ID"] ?? null,
-      displayName: env["RUNTIME_DISPLAY_NAME"],
-      startedAt,
-      logFile,
-      detached,
+    if (detached && !supervisorId) child.unref();
+    const exited = new Promise<boolean>((resolve) => {
+      child.once("exit", (code, signal) => {
+        const msg = code !== null ? `code ${code}` : `signal ${signal}`;
+        console.log(kleur.yellow(`runtime-agent exited (${msg})`));
+        resolve(code === 0);
+      });
     });
-
-    child.on("exit", (code, signal) => {
-      const msg = code !== null ? `code ${code}` : `signal ${signal}`;
-      console.log(kleur.yellow(`runtime-agent exited (${msg})`));
-      const current = readState();
-      if (current && current.pid === pid) {
-        clearState();
-      }
-    });
-    return;
+    return {
+      state: { ...state, pid, startedAt: new Date().toISOString() },
+      exited,
+      stop: async () => {
+        if (!child.kill("SIGINT")) throw new Error("Runtime already exited.");
+      },
+    };
   }
 
-  const image = resolveRuntimeAgentImage();
+  const image = revision ?? source.image;
   const containerName = `instafy-runtime-${originId}`;
-  const hostPort = String(options.bindPort ?? env["ORIGIN_BIND_PORT"] ?? 54332);
-  const hostBindHost = options.bindHost ?? "127.0.0.1";
-
-  const dockerEnv = buildRuntimeChildEnvironment(env);
-  dockerEnv["WORKSPACE_DIR"] = "/workspace";
-  dockerEnv["CODEX_HOME"] = "/workspace/.codex";
-  dockerEnv["TMPDIR"] = "/tmp";
-  dockerEnv["TMP"] = "/tmp";
-  dockerEnv["TEMP"] = "/tmp";
-  dockerEnv["ORIGIN_BIND_HOST"] = "0.0.0.0";
-  dockerEnv["CONTROLLER_BASE_URL"] = normalizeControllerUrlForDocker(env["CONTROLLER_BASE_URL"] ?? "");
-
-  const envArgs: string[] = [];
-  for (const [key, value] of Object.entries(dockerEnv)) {
-    if (typeof value !== "string" || value.length === 0) continue;
-    envArgs.push("-e", `${key}=${value}`);
-  }
-
+  const dockerEnv: NodeJS.ProcessEnv = {
+    ...environment,
+    WORKSPACE_DIR: "/workspace", CODEX_HOME: "/workspace/.codex", TMPDIR: "/tmp", TMP: "/tmp", TEMP: "/tmp",
+    ORIGIN_BIND_HOST: "0.0.0.0", CONTROLLER_BASE_URL: normalizeControllerUrlForDocker(state.controllerUrl!),
+  };
+  // Pass only names on the command line. In particular a freshly minted
+  // runtime token must stay out of process listings and spawn diagnostics.
+  const envArgs = Object.keys(dockerEnv).filter((key) => dockerEnv[key]).flatMap((key) => ["-e", key]);
   const runArgs = buildRuntimeDockerRunArgs({
-    containerName,
-    hostBindHost,
-    hostPort,
-    workspace,
-    envArgs,
-    image,
+    containerName, hostBindHost: launch.hostBindHost, hostPort: environment["ORIGIN_BIND_PORT"]!,
+    workspace, envArgs, image,
   });
-
-  printStatus("Starting runtime-agent (docker):", image);
-  printStatus("Space:", projectId);
-  printStatus("Workspace:", workspace);
-  printStatus("Origin:", originId);
-  const started = spawnSync("docker", runArgs, { encoding: "utf8" });
+  const started = spawnSync("docker", runArgs, { encoding: "utf8", env: { ...process.env, ...dockerEnv } });
   if (started.status !== 0) {
     const stderr = String(started.stderr ?? "").trim();
     const normalized = (stderr || "").toLowerCase();
@@ -1082,52 +1119,203 @@ export async function runtimeStart(options: RuntimeStartOptions) {
     throw new Error("docker run did not return a container id");
   }
 
-  const startedAt = new Date().toISOString();
-  writeState({
-    runner: "docker",
-    pid: -1,
-    projectId,
-    workspace,
-    controllerUrl: env["CONTROLLER_BASE_URL"],
-    originId,
-    runtimeId: env["RUNTIME_ID"] ?? null,
-    displayName: env["RUNTIME_DISPLAY_NAME"],
-    startedAt,
-    detached: Boolean(options.detach),
-    containerId,
-    containerName,
-  });
+  const instance: RuntimeInstance = {
+    state: { ...state, containerId, containerName, startedAt: new Date().toISOString() },
+    stop: async () => {
+      // Bound the client, not the agent. Docker's default timeout force-kills.
+      const stop = spawn("docker", ["stop", "--time", "-1", containerId], { stdio: "ignore", timeout: 30_000 });
+      const [code, signal] = await once(stop, "close");
+      // A timed-out client can leave the daemon flushing a workspace. The
+      // independent docker wait below still owns the actual exit result.
+      if (code !== 0 && !stop.killed && !signal) throw new Error("Could not request Docker shutdown.");
+    },
+  };
+  if (supervisorId) {
+    if (!detached) spawn("docker", ["logs", "-f", containerId], { stdio: "inherit" })
+      .on("error", () => console.warn("Could not follow runtime logs."));
+    const wait = spawn("docker", ["wait", containerId], { stdio: ["ignore", "pipe", "ignore"] });
+    let exitCode = "";
+    wait.stdout.on("data", (chunk) => { exitCode += chunk; });
+    instance.exited = once(wait, "close").then(([code]) => {
+      if (code !== 0) throw new Error("Lost contact with Docker.");
+      const removed = spawnSync("docker", ["rm", containerId], { stdio: "ignore", timeout: 10_000 });
+      return exitCode.trim() === "0" && removed.status === 0;
+    });
+  }
+  return instance;
+}
 
-  if (options.detach) {
-    printStatus("Container:", containerId);
-    console.log(kleur.gray(`Use: docker logs -f ${containerId}`));
-    return;
+interface SupervisorOptions {
+  launch: RuntimeLaunch;
+  account: RuntimeUpdateAccount;
+}
+
+// Hand the prepared launch to the same installed CLI over private parent-child
+// IPC. Never serialize the launch environment or login to a file or arguments.
+async function startDetachedSupervisor(options: SupervisorOptions) {
+  const log = openSync(options.launch.state.logFile!, "a", 0o600);
+  const entry = new URL(import.meta.url.endsWith(".ts") ? "./index.ts" : "./cli.js", import.meta.url);
+  const worker = fork(entry, ["--runtime-supervisor"], {
+    detached: true, stdio: ["ignore", log, log, "ipc"],
+  });
+  closeSync(log);
+  try {
+    const ready = Promise.race([once(worker, "message"), once(worker, "exit")]);
+    worker.send(options);
+    if ((await ready)[0] !== "started") throw new Error("Runtime did not start. Check the runtime log.");
+  } finally {
+    if (worker.connected) worker.disconnect();
+    worker.unref();
+  }
+}
+
+export async function receiveRuntimeLaunch() {
+  const [options] = await once(process, "message");
+  try {
+    await superviseRuntime(options);
+    process.send!("started");
+  } catch {
+    console.error("Could not start the supervised runtime.");
+    process.exitCode = 1;
+    process.disconnect();
+  }
+}
+
+function stopRequestPath(id: string) {
+  if (!UUID_PATTERN.test(id)) throw new Error("Invalid runtime supervisor id.");
+  return path.join(INSTAFY_DIR, `stop-runtime-${id}`);
+}
+
+async function superviseRuntime({ launch, account }: SupervisorOptions) {
+  const { source } = launch;
+  const supervisorId = randomUUID();
+  const stopRequest = stopRequestPath(supervisorId);
+  launch.state.supervisorId = supervisorId;
+  launch.state.supervisorPid = process.pid;
+  let revision = source.runner === "process" ? await currentRuntimeRevision(source) : "";
+  let instance = await launchRuntime(launch);
+  let stopping = false;
+  let replacing = false;
+  let finished = false;
+  let timer: NodeJS.Timeout;
+  const ownsState = () => readState()?.supervisorId === supervisorId;
+  const cancelled = () => stopping || finished || existsSync(stopRequest) || !ownsState();
+
+  function finish(clear: boolean) {
+    finished = true;
+    clearTimeout(timer);
+    clearInterval(stopPoll);
+    process.off("SIGTERM", stop);
+    process.off("SIGINT", stop);
+    if (ownsState()) {
+      if (clear) clearState();
+      else writeState({ ...instance.state, supervisorPid: undefined, supervisorId: undefined });
+    }
+    rmSync(stopRequest, { force: true });
+  }
+  function stop() {
+    if (stopping) return;
+    stopping = true;
+    if (!replacing) void instance.stop().catch(() => {
+      console.warn("Could not confirm shutdown. Check instafy runtime status.");
+      stopping = false;
+    });
+  }
+  function observe() {
+    instance.exited!.then(() => {
+      if (!replacing) finish(true);
+    }, () => {
+      // If Docker itself disappears, keep the container record for manual
+      // inspection. Losing the wait command is not proof of an exit.
+      console.warn("Lost contact with Docker. Check instafy runtime status.");
+      finish(false);
+    });
+    writeState(instance.state);
+    if (stopping || existsSync(stopRequest)) {
+      stopping = false;
+      stop();
+    }
   }
 
-  const logs = spawn("docker", ["logs", "-f", containerId], { stdio: "inherit" });
-  const handleExit = async () => {
-    stopDockerContainer(containerId);
-    const current = readState();
-    if (current?.containerId === containerId) {
-      clearState();
+  async function replace(next: string) {
+    const { containerId, pid } = instance.state;
+    if (!(containerId ? dockerContainerRunning(containerId) : isProcessAlive(pid)) ||
+        cancelled() || !runtimeUpdatesEnabled()) throw new Error("Runtime changed.");
+    replacing = true;
+    let cleanExit: boolean;
+    try {
+      // The agent can take longer than the CLI's stop acknowledgment timeout
+      // to flush its workspace and browser. Keep the pending replacement
+      // until the original process (or docker wait) reports its actual exit.
+      [cleanExit] = await Promise.all([instance.exited!, instance.stop()]);
+    } catch {
+      replacing = false;
+      if (containerId ? !dockerContainerRunning(containerId) : !isProcessAlive(pid)) finish(false);
+      if (stopping && !finished) {
+        stopping = false;
+        stop();
+      }
+      // Shutdown may already be under way. Let the controller's lease expire
+      // rather than explicitly opening this machine to new work.
+      console.warn("Update paused. Runtime shutdown could not be confirmed.");
+      return;
     }
-  };
+    // An explicit stop wins even during a replacement. Minting for an existing
+    // runtime rotates its generation, so wait for the old agent to finish its
+    // own shutdown with the previous generation before asking for a successor.
+    if (!cleanExit || cancelled()) {
+      finish(true);
+      return;
+    }
+    try {
+      const identity = await mintPrivateRuntimeIdentity({
+        ...account, controllerAccessToken: runtimeOwnerToken(account),
+      });
+      if (identity.runtimeId !== account.runtimeId) throw new Error("Runtime identity changed.");
+      if (source.runner === "process" && await currentRuntimeRevision(source) !== next) {
+        throw new Error("Binary changed during restart.");
+      }
+      if (cancelled()) return finish(true);
+      launch.environment.RUNTIME_ACCESS_TOKEN = identity.token;
+      launch.environment.ORIGIN_ACCESS_TOKEN = identity.token;
+      launch.environment.ORIGIN_INTERNAL_TOKEN = identity.token;
+      instance = await launchRuntime(launch, next);
+      revision = next;
+      replacing = false;
+      observe();
+      console.log("Runtime updated.");
+    } catch {
+      console.warn("Runtime stopped but could not restart. Check your login and run instafy runtime start.");
+      finish(true);
+    }
+  }
 
-  process.once("SIGINT", () => {
-    void handleExit();
-  });
-  process.once("SIGTERM", () => {
-    void handleExit();
-  });
+  async function check() {
+    let delay = 30 * 60_000;
+    try {
+      if (!revision) revision = await currentRuntimeRevision(source, instance.state.containerId!);
+      const result = await tryRuntimeUpdate({
+        account, source, revision, enabled: () => !cancelled() && runtimeUpdatesEnabled(), replace,
+      });
+      if (result === "deferred") delay = 60_000;
+    } catch {
+      console.warn("Runtime update deferred. Could not confirm the update or runtime activity.");
+      delay = 5 * 60_000;
+    }
+    if (!finished && !stopping) timer = setTimeout(check, delay);
+  }
 
-  logs.on("exit", () => {
-    void handleExit();
-  });
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+  const stopPoll = setInterval(() => { if (existsSync(stopRequest)) stop(); }, 500);
+  observe();
+  timer = setTimeout(check, 1_000);
 }
 
 function formatStatus(state: RuntimeState, running: boolean) {
   return {
     running,
+    automaticUpdates: Boolean(state.supervisorId && runtimeUpdatesEnabled() && isProcessAlive(state.supervisorPid)),
     runner: state.runner ?? "process",
     pid: state.pid,
     containerId: state.containerId ?? null,
@@ -1260,6 +1448,7 @@ export async function runtimeStatus(options?: { json?: boolean }) {
   }
 
   console.log(alive ? kleur.green("Runtime is running") : kleur.red("Runtime is not running"));
+  printStatus("Automatic updates:", payload.automaticUpdates ? "on" : "off");
   printStatus("Runner:", state.runner ?? "process");
   if (state.runner === "docker") {
     if (state.containerId) printStatus("Container:", state.containerId);
@@ -1294,6 +1483,24 @@ export async function runtimeStop(options?: { json?: boolean }) {
     } else {
       console.log(kleur.yellow("Runtime not running."));
     }
+    return;
+  }
+
+  if (state.supervisorId && isProcessAlive(state.supervisorPid)) {
+    // Ask this launch's supervisor, including in the gap between agents. Do
+    // not signal a stale PID, or rotate a token for the replacement agent.
+    const request = stopRequestPath(state.supervisorId);
+    if (!existsSync(request)) writeFileSync(request, "", { flag: "wx", mode: 0o600 });
+    const deadline = Date.now() + 30_000;
+    while (readState()?.supervisorId === state.supervisorId && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    const remaining = readState();
+    const stopped = !remaining || (remaining.supervisorId !== state.supervisorId &&
+      (state.containerId ? remaining.containerId !== state.containerId : remaining.pid !== state.pid));
+    const target = state.containerId ? { containerId: state.containerId } : { pid: state.pid };
+    if (options?.json) console.log(JSON.stringify({ stopped, ...target }));
+    else console.log(stopped ? "Runtime stopped." : "Shutdown not confirmed. Check instafy runtime status.");
     return;
   }
 

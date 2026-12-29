@@ -15,21 +15,30 @@ const { outputText } = ts.transpileModule(fs.readFileSync(new URL("../src/update
 });
 // Exercise the real quit coordinator without starting the Electron main process.
 const main = ts.createSourceFile("main.ts", fs.readFileSync(new URL("../src/main.ts", import.meta.url), "utf8"), ts.ScriptTarget.ES2022);
-const coordinator = main.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "coordinateDesktopQuit");
-const quitCode = ts.transpileModule(coordinator.getText(main), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+const coordinator = main.statements.filter((node) => ts.isFunctionDeclaration(node) &&
+  ["canRestartDesktopAutomatically", "coordinateDesktopQuit", "requestCoordinatedDesktopQuit"].includes(node.name?.text));
+const quitCode = ts.transpileModule(coordinator.map(node => node.getText(main)).join("\n"), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022 },
+}).outputText;
 
 // Use the pinned MacUpdater's own event wiring and quitAndInstall. Only the ZIP
 // transfer, Electron native side, runtime, and dialogs are stand-ins.
-function fixture(t, { platform = "darwin", restartNow = false, quit: quits = true } = {}) {
-  const app = Object.assign(new EventEmitter(), { isPackaged: true, getVersion: () => "1.0.0" });
+function fixture(t, { platform = "darwin", restartNow = false, quit: quits = true,
+  automaticUpdates, checkboxChecked = false, packaged = true } = {}) {
+  const app = Object.assign(new EventEmitter(), { isPackaged: packaged, getVersion: () => "1.0.0" });
   const calls = [];
   const prompts = [];
+  const preferences = [];
+  let config = {};
+  const progress = [];
+  const timers = new Map();
   const native = Object.assign(new EventEmitter(), {
     setFeedURL: ({ url }) => { native.feed = url; },
     getFeedURL: () => native.feed,
     ready: (feed = native.feed) => native.emit("update-downloaded", {}, "", "", new Date(), feed + "/bundle.zip"),
     checkForUpdates: () => calls.push("native-check"),
-    quitAndInstall: () => {
+    quitAndInstall: (...args) => {
+      native.installArgs = args;
       calls.push("install");
       if (quits) app.emit("will-quit");
     },
@@ -38,7 +47,7 @@ function fixture(t, { platform = "darwin", restartNow = false, quit: quits = tru
     app, autoUpdater: native,
     dialog: { async showMessageBox(...args) {
       prompts.push(args.at(-1).title);
-      return { response: restartNow ? 0 : 1 };
+      return { response: restartNow ? 0 : 1, checkboxChecked };
     } },
   };
   const id = require.resolve("electron");
@@ -76,15 +85,23 @@ function fixture(t, { platform = "darwin", restartNow = false, quit: quits = tru
     exports: shell,
     process: { env: {}, platform },
     require: (name) => deps[name] ?? require("../dist/" + name),
-    setInterval: () => ({ unref() {} }),
+    setInterval: (callback, ms) => { timers.set(ms, callback); return { unref() {} }; },
     setTimeout: (callback) => { timeout = callback; return { unref() {} }; },
     clearTimeout: () => { timeout = undefined; },
   });
   const quit = {
-    app, process: { platform }, desktopRuntime: null,
-    pendingDesktopUpdateInstall: true, desktopQuitApproved: false,
+    process: { platform }, desktopRuntime: null,
+    readConfig: () => config, writeConfig: next => { config = next; },
+    pendingDesktopUpdateInstall: false, desktopQuitApproved: false, desktopQuitCoordination: null,
+    desktopQuitWaitState: null, desktopLog: () => {}, focusMainWindow: () => {},
+    app: Object.assign(app, { isReady: () => false }), URL,
+    getStudioWindow: () => null, getStudioWindows: () => [], personalBrowserHost: null,
+    studioRendererGenerations: new Map(), getAllowedOrigin: () => "https://studio.example",
+    powerMonitor: { getSystemIdleTime: () => 300 },
+    isDesktopUpdaterReadyToInstall: shell.isDesktopUpdaterReadyToInstall,
+    desktopUpdaterStatus: shell.desktopUpdaterStatus,
     serializeDesktopRuntimeMutation: (operation) => operation(),
-    refreshDesktopRuntimeControllerAccess: async () => {},
+    refreshDesktopRuntimeControllerAccess: async () => true,
     fenceDesktopRuntimeForDrain: async (runtime) => runtime.jobs,
     confirmDesktopRuntimeQuit: async (jobs) => jobs ? "cancel" : "drain",
     resumeDesktopRuntimeAfterCanceledQuit: async () => {},
@@ -93,16 +110,205 @@ function fixture(t, { platform = "darwin", restartNow = false, quit: quits = tru
     performDesktopUpdaterInstallAfterQuitApproved: shell.performDesktopUpdaterInstallAfterQuitApproved,
   };
   vm.runInNewContext(quitCode, quit);
-  shell.startDesktopUpdater({ requestInstall: ({ source }) => {
-    calls.push("drain-" + source);
-    return quit.coordinateDesktopQuit(true);
-  } });
+  shell.startDesktopUpdater({
+    automaticUpdates,
+    saveAutomaticUpdates: (enabled) => preferences.push(enabled),
+    showDownloadProgress: () => {
+      progress.push("opened");
+      return { update: data => progress.push(data.percent), close: () => progress.push("closed") };
+    },
+    requestInstall: ({ source }) => {
+      calls.push("drain-" + source);
+      return quit.requestCoordinatedDesktopQuit({ installUpdate: true, automatic: source === "automatic" });
+    },
+  });
   return {
-    shell, calls, prompts, native, wrapper, quit,
-    setJobs: (jobs) => { quit.desktopRuntime = { jobs }; },
+    shell, calls, prompts, native, wrapper, quit, preferences, progress,
+    poll: async () => { timers.get(60_000)?.(); await tick(); },
+    setJobs: (jobs) => {
+      quit.desktopRuntime = {
+        jobs, projectId: "11111111-2222-4333-8444-555555555555",
+        controllerCredentialProvenance: { kind: "ambient", userId: "owner" },
+        restartOptions: { controllerAccessToken: "test-only" },
+      };
+    },
     expire: () => timeout(),
   };
 }
+
+test("the first upgrade offers a choice once, remembers either answer and lets settings change it", async t => {
+  for (const accept of [true, false]) {
+    const { shell, prompts, preferences } = fixture(t, { restartNow: accept });
+    assert.equal(shell.desktopUpdaterStatus.automaticUpdates, false);
+    await shell.offerAutomaticDesktopUpdates();
+    await shell.offerAutomaticDesktopUpdates();
+    assert.deepEqual(prompts, ["Instafy updated"]);
+    assert.deepEqual(preferences, [accept]);
+    assert.equal(shell.desktopUpdaterStatus.automaticUpdates, accept);
+    shell.setAutomaticDesktopUpdates(!accept);
+    assert.deepEqual(preferences, [accept, !accept]);
+    const next = fixture(t, { automaticUpdates: preferences.at(-1) });
+    await next.shell.offerAutomaticDesktopUpdates();
+    assert.deepEqual(next.prompts, []);
+    assert.equal(next.shell.desktopUpdaterStatus.automaticUpdates, !accept);
+  }
+  const dev = fixture(t, { automaticUpdates: true, packaged: false });
+  assert.throws(() => dev.shell.setAutomaticDesktopUpdates(true));
+  assert.equal(dev.shell.desktopUpdaterStatus.automaticUpdates, false);
+});
+
+test("the native Download button shows progress before bytes, through staging and until ready", async t => {
+  const { wrapper, native, shell, prompts, progress, preferences } = fixture(t, { restartNow: true });
+  await tick();
+  let release;
+  const download = wrapper.downloadUpdate;
+  wrapper.downloadUpdate = () => new Promise(resolve => { release = resolve; }).then(download);
+  wrapper.emit("update-available", { version: "1.0.1" });
+  await tick();
+  assert.deepEqual(progress, ["opened"]);
+  assert.deepEqual(preferences, [false]);
+  wrapper.emit("download-progress", { percent: 45, transferred: 450, total: 1000 });
+  assert.deepEqual(progress, ["opened", 45]);
+  release();
+  await tick();
+  assert.equal(shell.desktopUpdaterStatus.downloadProgress.percent, 100);
+  assert.deepEqual(progress, ["opened", 45, 100]);
+  assert.deepEqual(prompts, ["Update available"]);
+  native.ready();
+  await tick();
+  assert.equal(shell.desktopUpdaterStatus.downloadProgress, undefined);
+  assert.deepEqual(progress, ["opened", 45, 100, "closed"]);
+  assert.deepEqual(prompts, ["Update available", "Update ready"]);
+});
+
+test("a failed native download clears progress and gives an actionable error", async t => {
+  const { wrapper, shell, prompts, progress } = fixture(t, { restartNow: true });
+  await tick();
+  wrapper.downloadUpdate = async () => { throw new Error("offline"); };
+  wrapper.emit("update-available", { version: "1.0.1" });
+  await tick();
+  assert.deepEqual(progress, ["opened", "closed"]);
+  assert.deepEqual(prompts, ["Update available", "Download failed"]);
+  assert.equal(shell.desktopUpdaterStatus.phase, "error");
+});
+
+test("opting in on download shows progress and waits for an idle restart without another prompt", async t => {
+  const { wrapper, native, preferences, poll, prompts, progress, calls } =
+    fixture(t, { restartNow: true, checkboxChecked: true });
+  await tick();
+  wrapper.emit("update-available", { version: "1.0.1" });
+  await tick();
+  assert.deepEqual(preferences, [true]);
+  await poll();
+  assert.deepEqual(calls, ["zip", "native-check"]);
+  native.ready();
+  await tick();
+  assert.deepEqual(progress, ["opened", 100, "closed"]);
+  assert.deepEqual(prompts, ["Update available"]);
+  await poll();
+  assert.deepEqual(calls.slice(2), ["drain-automatic", "install"]);
+});
+
+test("unattended updates wait for every Studio, user input and a confirmed idle runtime", async t => {
+  const { wrapper, native, quit, poll, prompts, progress, calls, setJobs } =
+    fixture(t, { automaticUpdates: true });
+  await tick();
+  wrapper.emit("update-available", { version: "1.0.1" });
+  await tick();
+  native.ready();
+  await tick();
+  assert.deepEqual(progress, []);
+  assert.deepEqual(prompts, []);
+  const contents = { isLoadingMainFrame: () => false, isCurrentlyAudible: () => false,
+    isBeingCaptured: () => false, getURL: () => "https://studio.example/studio" };
+  quit.getStudioWindows = () => [1, 2].map(id => ({ webContents: { ...contents, id } }));
+  quit.studioRendererGenerations.set(1, { acceptsIpc: true, restartBlocked: false });
+  setJobs(1);
+  let idle = 300, fenced = 0, resumed = 0;
+  quit.powerMonitor.getSystemIdleTime = () => idle;
+  quit.fenceDesktopRuntimeForDrain = async (runtime, idleOnly) => {
+    assert.equal(idleOnly, true);
+    fenced++;
+    return runtime.jobs;
+  };
+  quit.resumeDesktopRuntimeAfterCanceledQuit = async (_runtime, attempted, silent) => {
+    assert.ok(attempted && silent);
+    resumed++;
+  };
+  await poll(); // Second window has not yet reported draft state.
+  quit.studioRendererGenerations.set(2, { acceptsIpc: true, restartBlocked: true });
+  await poll();
+  quit.studioRendererGenerations.set(2, { acceptsIpc: true, restartBlocked: false });
+  idle = 299;
+  await poll();
+  idle = NaN;
+  await poll();
+  assert.equal(fenced, 0);
+  idle = 300;
+  await poll();
+  assert.equal(fenced, 1);
+  assert.equal(resumed, 1);
+  quit.fenceDesktopRuntimeForDrain = async () => { throw new Error("offline"); };
+  await poll();
+  assert.equal(resumed, 1); // No fence was granted, so don't try to resume.
+  quit.fenceDesktopRuntimeForDrain = async () => { idle = 0; return 0; };
+  await poll();
+  assert.equal(resumed, 2);
+  assert.equal(calls.includes("install"), false);
+  assert.deepEqual(prompts, []);
+  assert.equal(quit.readConfig().resumeAfterUpdate, undefined);
+  idle = 300;
+  quit.desktopRuntime.personalBrowser = {};
+  assert.equal(quit.canRestartDesktopAutomatically(), false);
+  delete quit.desktopRuntime.personalBrowser;
+  quit.desktopRuntime.controllerCredentialProvenance = { kind: "fixed" };
+  assert.equal(quit.canRestartDesktopAutomatically(), false);
+  setJobs(0);
+  quit.fenceDesktopRuntimeForDrain = async () => 0;
+  await poll();
+  assert.equal(calls.at(-1), "install");
+  assert.deepEqual({ ...quit.readConfig().resumeAfterUpdate, createdAt: 0 }, {
+    projectId: "11111111-2222-4333-8444-555555555555", userId: "owner", version: "1.0.1", createdAt: 0,
+  });
+});
+
+test("leave the local runtime online if its owner is gone or its restart cannot be saved", async t => {
+  const { wrapper, quit, setJobs, calls, poll } =
+    fixture(t, { platform: "win32", automaticUpdates: true });
+  await tick();
+  wrapper.emit("update-available", { version: "1.0.1" });
+  await tick();
+  setJobs(0);
+  quit.refreshDesktopRuntimeControllerAccess = async () => false;
+  quit.fenceDesktopRuntimeForDrain = async () => { calls.push("fence"); return 0; };
+  quit.stopDesktopServicesForQuit = async () => calls.push("stop");
+  quit.resumeDesktopRuntimeAfterCanceledQuit = async () => calls.push("resume");
+  await poll();
+  assert.deepEqual(calls, ["zip", "drain-automatic"]);
+  quit.refreshDesktopRuntimeControllerAccess = async () => true;
+  quit.writeConfig = () => { throw new Error("disk full"); };
+  await poll();
+  assert.deepEqual(calls.slice(2), ["drain-automatic", "fence", "resume"]);
+});
+
+test("turning automatic updates off during the job check resumes work and cancels future attempts", async t => {
+  const { wrapper, shell, poll, calls, setJobs, quit, native } =
+    fixture(t, { platform: "win32", automaticUpdates: true });
+  await tick();
+  wrapper.emit("update-available", { version: "1.0.1" });
+  await tick();
+  setJobs(0);
+  quit.fenceDesktopRuntimeForDrain = async () => { shell.setAutomaticDesktopUpdates(false); return 0; };
+  quit.resumeDesktopRuntimeAfterCanceledQuit = async () => calls.push("resume");
+  await poll();
+  await poll();
+  assert.deepEqual(calls, ["zip", "drain-automatic", "resume"]);
+  assert.equal(shell.isDesktopUpdaterReadyToInstall(), true);
+  quit.fenceDesktopRuntimeForDrain = async () => 0;
+  shell.setAutomaticDesktopUpdates(true);
+  await poll();
+  assert.deepEqual(native.installArgs, [true, true], "silent install with relaunch");
+});
 
 test("macOS retries native staging after failure and honors a new job before installing", async (t) => {
   const { shell, calls, prompts, native, wrapper, setJobs } = fixture(t);

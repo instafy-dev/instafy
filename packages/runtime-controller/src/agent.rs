@@ -1368,6 +1368,12 @@ pub(crate) async fn agent_lease(
         {
             Some(mut job) => {
                 crate::chat_attachments::strip_attachment_downloads(&mut job.payload);
+                // Advertise rendering only on the lease. Older controllers leave
+                // the runtime's plain-text time guidance in place.
+                if let Some(payload) = job.payload.as_object_mut() {
+                    payload.insert("timeReferences".into(), JsonValue::Bool(true));
+                    payload.insert("connectedChatReferences".into(), JsonValue::Bool(true));
+                }
                 let is_read_only_job = job_has_read_only_write_scope(&job);
                 let is_exact_write_scoped_job = job_has_exact_owned_write_scope(&job);
                 let is_runtime_spread_job = job_requests_runtime_spread(&job);
@@ -3053,7 +3059,17 @@ pub(crate) async fn agent_message(
         }
     }
 
-    let message_content = sanitize_postgres_text(content_trimmed);
+    let mut message_content = sanitize_postgres_text(content_trimmed);
+    if speaks {
+        message_content = crate::reply_references::reply(
+            &transaction,
+            job_uuid,
+            project_id,
+            runtime_uuid,
+            message_content,
+        )
+        .await?;
+    }
     let message_row = if evaluating && !answers {
         // Such a turn may still end with nothing to say. Until it answers, its
         // steps and its words along the way are no reply in Home, and the
@@ -4116,6 +4132,16 @@ pub(crate) async fn agent_complete(
     // its usage is billed. Its delete canceled every other job, so this only
     // answers what the job update below would refuse anyway.
     ensure_project_not_deleted(&transaction, &project_id, false, StatusCode::GONE).await?;
+
+    // Resolve before marking the lease complete. The run snapshot, reply,
+    // preview and notification must all use the same verified text.
+    let summary = match summary {
+        Some(text) if job_status == "completed" => Some(
+            crate::reply_references::reply(&transaction, job_uuid, project_id, runtime_uuid, text)
+                .await?,
+        ),
+        value => value,
+    };
 
     let row = transaction
         .query_opt(

@@ -987,19 +987,7 @@ struct SubscriptionLease {
     event: Uuid,
 }
 
-async fn lease_subscription_job(
-    case: &SupportAutomation,
-    selected: Uuid,
-) -> anyhow::Result<SubscriptionLease> {
-    let job: Uuid = sql_one(
-        &case.pool,
-        "select j.id from agent_jobs j join runs r on r.id=j.run_id
-            where j.conversation_id=$1 and j.credential_id=$2 and j.engine is null
-              and j.payload->'support_subscription_only'='true'::jsonb
-              and r.metadata->>'aiAccessMode'='byoc' and r.metadata->>'managedAiUsed'='false'",
-        &[&case.conversation_id, &selected],
-    )
-    .await?;
+async fn subscription_runtime(case: &SupportAutomation) -> anyhow::Result<(Uuid, Uuid, String)> {
     let runtime = Uuid::new_v4();
     sql(
         &case.pool,
@@ -1032,6 +1020,95 @@ async fn lease_subscription_job(
     )
     .map_err(|e| controller_error("support runtime", e))?
     .token;
+    Ok((runtime, active_lease, machine))
+}
+
+#[tokio::test]
+async fn support_subscription_rechecks_limits_at_lease_and_renewal() -> anyhow::Result<()> {
+    with_fixture("support-quota", async |case| {
+        let selected = case.pin_for_shared_steps().await?;
+        case.report_with_shared_steps().await?;
+        case.tick().await?;
+        assert_eq!(case.jobs().await?, 1);
+        let (_, _, machine) = subscription_runtime(case).await?;
+        let lease = async || {
+            automation_json_request(
+                &case.app,
+                "POST",
+                "/agent/lease",
+                &machine,
+                json!({"max":1, "supports_workspace_token":true}),
+            )
+            .await
+        };
+        // A limit learned while the hosted machine starts must leave this
+        // same job queued, without consuming a lease attempt.
+        sql(
+            &case.pool,
+            "update user_credentials set limit_resets_at=now()+interval '1 hour' where id=$1",
+            &[&selected],
+        )
+        .await?;
+        assert_eq!(lease().await?.0, StatusCode::FORBIDDEN);
+        let job: Uuid = sql_one(
+            &case.pool,
+            "select id from agent_jobs where conversation_id=$1 and credential_id=$2
+               and status='queued' and lease_attempts=0 and leased_by_runtime_id is null",
+            &[&case.conversation_id, &selected],
+        )
+        .await?;
+        sql(
+            &case.pool,
+            "update user_credentials set limit_resets_at=now()-interval '1 second' where id=$1",
+            &[&selected],
+        )
+        .await?;
+        let (status, leased) = lease().await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(leased["jobs"][0]["id"], json!(job));
+
+        // The proxy can also report a full usage window without a rate-limit error.
+        let renew = async || {
+            automation_json_request(
+                &case.app,
+                "POST",
+                &format!("/agent/jobs/{job}/proxy-token"),
+                &machine,
+                json!({"lease_attempt":1}),
+            )
+            .await
+        };
+        for (offset, expected) in [(3600, StatusCode::FORBIDDEN), (-1, StatusCode::OK)] {
+            let usage =
+                json!({"windows":[{"usedPercent":100,"resetAt":Utc::now().timestamp()+offset}]});
+            sql(
+                &case.pool,
+                "update user_credentials set subscription_usage=$2 where id=$1",
+                &[&selected, &usage],
+            )
+            .await?;
+            assert_eq!(renew().await?.0, expected);
+        }
+        assert_eq!(case.jobs().await?, 1);
+        Ok(())
+    })
+    .await
+}
+
+async fn lease_subscription_job(
+    case: &SupportAutomation,
+    selected: Uuid,
+) -> anyhow::Result<SubscriptionLease> {
+    let job: Uuid = sql_one(
+        &case.pool,
+        "select j.id from agent_jobs j join runs r on r.id=j.run_id
+            where j.conversation_id=$1 and j.credential_id=$2 and j.engine is null
+              and j.payload->'support_subscription_only'='true'::jsonb
+              and r.metadata->>'aiAccessMode'='byoc' and r.metadata->>'managedAiUsed'='false'",
+        &[&case.conversation_id, &selected],
+    )
+    .await?;
+    let (runtime, active_lease, machine) = subscription_runtime(case).await?;
     let (status, lease) = automation_json_request(
         &case.app,
         "POST",

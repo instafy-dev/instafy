@@ -5,6 +5,7 @@ import {
   customerControllerJsonRequest,
   type CustomerControllerAuthOptions,
 } from "./customer-controller.js";
+import { isRfc3339 } from "./time.js";
 import { findProjectManifest } from "./project-manifest.js";
 import { fetchWithControllerAuth } from "./controller-fetch.js";
 import { resolveRuntimeControllerCredential } from "./runtime-controller-binding.js";
@@ -21,8 +22,6 @@ const MAX_SCREENSHOT_TOTAL_BYTES = 12 * 1024 * 1024;
 const MAX_MESSAGE_CHARS = 4_000;
 const MAX_MESSAGE_BYTES = 16 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
-const RFC3339 =
-  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|([+-])(\d{2}):(\d{2}))$/u;
 
 type SupportAuthOptions = CustomerControllerAuthOptions;
 
@@ -102,38 +101,6 @@ type SafeSupportMessageCursor = {
 
 function cleanText(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
-}
-
-function isRfc3339(value: string): boolean {
-  const match = RFC3339.exec(value);
-  if (!match) return false;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const hour = Number(match[4]);
-  const minute = Number(match[5]);
-  const second = Number(match[6]);
-  const offsetHour = match[8] === undefined ? 0 : Number(match[8]);
-  const offsetMinute = match[9] === undefined ? 0 : Number(match[9]);
-  if (
-    month < 1 ||
-    month > 12 ||
-    day < 1 ||
-    hour > 23 ||
-    minute > 59 ||
-    second > 59 ||
-    offsetHour > 23 ||
-    offsetMinute > 59
-  ) {
-    return false;
-  }
-  const calendar = new Date(Date.UTC(year, month - 1, day));
-  return (
-    calendar.getUTCFullYear() === year &&
-    calendar.getUTCMonth() === month - 1 &&
-    calendar.getUTCDate() === day &&
-    !Number.isNaN(Date.parse(value))
-  );
 }
 
 function requiredCursorTimestamp(value: unknown, flag: string): string {

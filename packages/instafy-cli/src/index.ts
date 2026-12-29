@@ -3,6 +3,7 @@ import { pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 import kleur from "kleur";
 import {
+  receiveRuntimeLaunch,
   runtimeStart,
   runtimeStatus,
   runtimeStop,
@@ -10,6 +11,7 @@ import {
   mintRuntimeAccessToken,
   findProjectManifest,
 } from "./runtime.js";
+import { runtimeAutoUpdate } from "./runtime-auto-update.js";
 import { login, logout } from "./auth.js";
 import { runGitCredentialHelper } from "./git-credential.js";
 import { projectInit, projectProfile, refreshProjectDefaults } from "./project.js";
@@ -64,6 +66,7 @@ import {
 } from "./agents.js";
 import { chatPrompt } from "./chat.js";
 import { connectionsBriefing } from "./connections.js";
+import { compareTime } from "./time.js";
 import { recommendationsCurrent, recommendationsDismiss, recommendationsList, recommendationsRemind, recommendationsSubmit } from "./recommendations.js";
 import { grepConversationMessages, showConversationContext } from "./conversation-grep.js";
 import {
@@ -771,6 +774,22 @@ briefingCommand.action(async (opts) => {
     process.exit(1);
   }
 });
+
+const timeCommand = program.command("time").description("Compare time windows locally");
+failWithGroupHelp(timeCommand);
+timeCommand.command("compare")
+  .description("Compare cutoffs and latest starts from stdin JSON (64 KiB maximum)")
+  .allowExcessArguments(false)
+  .option("--json", "Output feasible, atRisk and elapsed windows as JSON")
+  .addHelpText("after", '\nInput example\n  {"asOf":"2026-03-10T09:00:00Z","windows":[{"key":"A","start":"2026-03-10T08:50:00Z","minutes":40,"workMinutes":15}]}')
+  .action(async (opts) => {
+    try {
+      await compareTime(opts);
+    } catch (error) {
+      console.error(kleur.red(String(error)));
+      process.exitCode = 1;
+    }
+  });
 
 const recommendationsCommand = program
   .command("recommendations")
@@ -1710,6 +1729,20 @@ const runtimeCommand = program
   .description("Start/stop the local Instafy runtime");
 
 failWithGroupHelp(runtimeCommand);
+
+runtimeCommand
+  .command("auto-update")
+  .description("Update idle runtimes from their tagged Docker image or local binary on this computer")
+  .argument("[choice]", "on, off or status", "status")
+  .option("--json", "Output the saved setting as JSON")
+  .action((choice, opts) => {
+    try {
+      runtimeAutoUpdate(choice, opts.json);
+    } catch (error) {
+      console.error(kleur.red(String(error)));
+      process.exitCode = 1;
+    }
+  });
 
 const runtimeStartCommand = runtimeCommand
   .command("start")
@@ -2739,12 +2772,24 @@ conversationCreateCommand.action(async (opts) => {
   }
 });
 
+function conversationLimit(opts: { limit?: string; connected?: boolean; fromSpace?: string }): number | undefined {
+  if (opts.limit === undefined) return undefined;
+  if (opts.connected || opts.fromSpace !== undefined) {
+    if (!/^\d+$/.test(opts.limit)) throw new Error("--limit must be an integer for connected reads.");
+  }
+  return Number.parseInt(opts.limit);
+}
+
 const conversationListCommand = conversationCommand
   .command("list")
   .description("List recent conversations for a space")
+  .allowExcessArguments(false)
+  .option("--connected", "List shared chats in connected spaces")
+  .option("--from-space <id>", "Read one connected space by UUID")
+  .option("--cursor <cursor>", "Continue older chats in the same --from-space")
   .option("--space <id>", "Space UUID (defaults to SPACE_ID or .instafy/space.json)")
   .option("--include-threads", "Include child threads in addition to root conversations")
-  .option("--limit <n>", "Max conversations to return (1-200, default: 50)", Number.parseInt)
+  .option("--limit <n>", "Max chats per space (local 1-200, default 50, connected 1-25, default 8)")
   .option("--json", "Output JSON");
 addServerUrlOptions(conversationListCommand);
 addAccessTokenOptions(conversationListCommand, "Instafy access token");
@@ -2753,7 +2798,10 @@ conversationListCommand.action(async (opts) => {
     await listConversations({
       project: opts.space,
       includeThreads: opts.includeThreads,
-      limit: opts.limit,
+      connected: opts.connected,
+      fromSpace: opts.fromSpace,
+      cursor: opts.cursor,
+      limit: conversationLimit(opts),
       controllerUrl: opts.serverUrl,
       accessToken: opts.accessToken,
       json: opts.json,
@@ -2847,10 +2895,11 @@ const conversationShowCommand = conversationCommand
   .description("Show messages from a conversation by id or title/search text")
   .argument("[conversation...]", "Conversation id or title/search text (defaults to INSTAFY_CONVERSATION_ID)")
   .option("--space <id>", "Space UUID (defaults to SPACE_ID or .instafy/space.json)")
+  .option("--from-space <id>", "Read shared excerpts by conversation UUID from a connected space")
   .option("--include-threads", "Include child threads in addition to root conversations")
-  .option("--limit <n>", "Max messages to return (1-200, default: 80)", Number.parseInt)
+  .option("--limit <n>", "Max messages (local 1-200, default 80, connected 1-25, default 12)")
   .option("--transcript", "Read user/assistant text without runtime events or metadata (scans up to 2,000 rows)")
-  .option("--cursor <messageId>", "Continue older transcript rows from nextCursor (requires --transcript)")
+  .option("--cursor <cursor>", "Continue older messages with --transcript or --from-space")
   .option("--json", "Output JSON");
 addServerUrlOptions(conversationShowCommand);
 addAccessTokenOptions(conversationShowCommand, "Instafy access token");
@@ -2862,7 +2911,8 @@ conversationShowCommand.action(async (targetParts, opts) => {
         Array.isArray(targetParts) && targetParts.length > 0 ? targetParts.join(" ") : undefined,
       project: opts.space,
       includeThreads: opts.includeThreads,
-      limit: opts.limit,
+      fromSpace: opts.fromSpace,
+      limit: conversationLimit(opts),
       transcript: opts.transcript,
       cursor: opts.cursor,
       controllerUrl: opts.serverUrl,
@@ -2887,6 +2937,7 @@ export async function runCli(argv: string[] = process.argv) {
     return;
   }
   const args = argv.slice(2);
+  if (args[0] === "--runtime-supervisor" && process.send) return receiveRuntimeLaunch();
   if (args[0] === "mcp") {
     // The MCP server owns stdout for JSON-RPC framing, so it is dispatched before commander, which
     // would otherwise be free to write help or a version banner there.

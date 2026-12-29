@@ -72,6 +72,40 @@ fn recommendations_submission_is_bounded_and_requires_evidence() {
 }
 
 #[test]
+fn recommendations_allow_time_references_only_in_the_opener() {
+    let mut body = proposal(Uuid::new_v4());
+    let marker = "[[time:2026-03-14T08:30:00Z|45|Europe/Paris]]";
+    for field in ["title", "reason", "prompt"] {
+        let mut invalid = body.clone();
+        invalid[field] = json!(marker);
+        let error = normalize_submission(serde_json::from_value(invalid).unwrap()).unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+    }
+    body["message"] = json!(format!("Please check by {marker}."));
+    let normalized = normalize_submission(serde_json::from_value(body).unwrap()).unwrap();
+    let opener = normalized.message.unwrap();
+    assert!(opener.starts_with("Please check by "));
+    assert!(opener.contains("10:15") && opener.contains("Europe/Paris"));
+    assert!(!opener.contains(crate::reply_references::TIME_PREFIX));
+}
+
+#[test]
+fn recommendations_only_append_their_validated_source_links() {
+    let chat = Uuid::new_v4();
+    for field in ["title", "message"] {
+        for kind in ["Conversation", "thread", "MESSAGE"] {
+            let mut input = proposal(chat);
+            input[field] = json!(format!("See [[ {kind} : {chat}|Example]]"));
+            let error = normalize_submission(serde_json::from_value(input).unwrap()).unwrap_err();
+            assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        }
+    }
+    let mut unclosed = proposal(chat);
+    unclosed["message"] = json!("Open code fence\n```text");
+    assert!(normalize_submission(serde_json::from_value(unclosed).unwrap()).is_err());
+}
+
+#[test]
 fn recommendations_source_labels_are_plain_bounded_and_cannot_close_reference_tokens() {
     assert_eq!(source_chat_label(None), "Source chat");
     assert_eq!(source_chat_label(Some(&json!({"title":"Plan]"}))), "Plan] ");
@@ -96,6 +130,48 @@ fn recommendations_source_labels_are_plain_bounded_and_cannot_close_reference_to
             .count(),
         160
     );
+}
+
+#[tokio::test]
+async fn recommendations_validate_time_before_delivery() -> anyhow::Result<()> {
+    let f = Fixture::new().await?;
+    let mut body = proposal(f.public);
+    body["message"] = json!("Please review [[conversation:other/chat|Invented]].");
+    let (status, _) = f
+        .request(&f.tokens[0], "POST", &f.path(), body.clone())
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(f.list(&f.tokens[0]).await?.is_empty());
+    body["message"] = json!("Check by [[time:2026-03-14T08:30:00Z|45|Bad/Zone]].");
+    let (status, _) = f
+        .request(&f.tokens[0], "POST", &f.path(), body.clone())
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(f.list(&f.tokens[0]).await?.is_empty());
+
+    body["message"] = json!("Check by [[time:2026-03-14T08:30:00Z|45|Europe/Paris]].");
+    let delivered = f.submit(0, body.clone()).await?;
+    assert_eq!(f.submit(0, body).await?, delivered);
+    let chat = Uuid::parse_str(
+        delivered["deliveredConversationId"]
+            .as_str()
+            .context("delivery")?,
+    )?;
+    let content: String = f
+        .state
+        .pool
+        .get()
+        .await?
+        .query_one(
+            "select content from conversation_messages where conversation_id=$1",
+            &[&chat],
+        )
+        .await?
+        .get(0);
+    assert!(content.contains("10:15") && content.contains("Europe/Paris"));
+    assert!(!content.contains(crate::reply_references::TIME_PREFIX));
+    assert!(content.ends_with(&format!("\n\n[[conversation:{}|Source chat]]", f.public)));
+    f.cleanup().await
 }
 
 #[tokio::test]

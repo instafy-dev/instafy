@@ -8,7 +8,7 @@ import kleur from "kleur";
 import { resolveRatholeBinaryForCli } from "./runtime.js";
 import { loadCredentialFreeEnv, pageCardWaits } from "./bind.js";
 import { conversationIdFromEnvironment } from "./conversations.js";
-import { fetchWithControllerAuth } from "./controller-fetch.js";
+import { cleanUrl, fetchWithControllerAuth } from "./controller-fetch.js";
 import { extractControllerErrorMessage, formatAuthRejectedError } from "./errors.js";
 import {
   PREVIEW_EXIT_NOT_LISTENING,
@@ -31,7 +31,6 @@ import { resolveRuntimeControllerCredential } from "./runtime-controller-binding
 import { pageFolder, pageFolderAge, recordPage, recordedServer, serverOf, type PageFolderAge } from "./space-pages.js";
 import {
   buildRatholeConfig,
-  cleanUrl,
   isProcessAlive,
   isRatholeClientFor,
   readEnv,

@@ -63,6 +63,7 @@
     "files": [
       "dist/**",
       "assets/browser-tab-video.html",
+      "assets/desktop-update.html",
       "assets/mac-computer-use-setup.html",
       "package.json",
       "!**/node_modules/**/*.test.ts",
