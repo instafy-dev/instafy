@@ -76,12 +76,16 @@ test("a resting chat stops measuring and fast scrolling only measures nearby row
       const bounds = row.getBoundingClientRect();
       return bounds.bottom > viewport.top && bounds.top < viewport.bottom;
     });
-    const fixedRows = rows.filter(row => getComputedStyle(row).backgroundAttachment === "fixed");
+    const finePointer = matchMedia("(any-pointer: fine)").matches;
     return {
       rows: visible.length,
       deferred: visible.some(row => row.hasAttribute("data-chat-row-deferred")),
-      finePointer: matchMedia("(any-pointer: fine)").matches,
-      fixedRows: fixedRows.length,
+      // Protect jumps into deferred rows without repainting every visible message.
+      wrongBackgrounds: rows.filter((row, index) => {
+        const expected = finePointer && (index === 0 || row.hasAttribute("data-chat-row-deferred"));
+        const style = getComputedStyle(row);
+        return (style.backgroundAttachment === "fixed" && style.backgroundImage !== "none") !== expected;
+      }).length,
       visibleRounded: visible.every(row => parseFloat(getComputedStyle(row).borderTopLeftRadius) > 0),
       placeholderRadius: getComputedStyle(scroller.querySelector('[data-chat-row-deferred="true"]')!).borderTopLeftRadius,
     };
@@ -90,6 +94,5 @@ test("a resting chat stops measuring and fast scrolling only measures nearby row
   expect(destination.deferred).toBe(false);
   expect(destination.visibleRounded).toBe(true);
   expect(destination.placeholderRadius).toBe("0px");
-  // Keep the desktop scrollbar jump safeguard without repainting every row.
-  expect(destination.fixedRows).toBe(destination.finePointer ? 1 : 0);
+  expect(destination.wrongBackgrounds).toBe(0);
 });
