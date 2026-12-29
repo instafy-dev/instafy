@@ -288,9 +288,14 @@ test("npm artifact installs and runs without workspace dependencies", () => {
       assert.match(eventHelp, /--json/);
       assert.doesNotMatch(eventHelp, /--access-token|--server-url|--profile/);
     }
+    assert.match(run(process.execPath, [installedCli, "time", "compare", "--help"], installDirectory), /--json/);
     const transcriptHelp = run(process.execPath, [installedCli, "conversation", "show", "--help"], installDirectory);
     assert.match(transcriptHelp, /--transcript/);
-    assert.match(transcriptHelp, /--cursor <messageId>/);
+    assert.match(transcriptHelp, /--cursor <cursor>/);
+    assert.match(transcriptHelp, /--from-space <id>/);
+    const listHelp = run(process.execPath, [installedCli, "conversation", "list", "--help"], installDirectory);
+    assert.match(listHelp, /--connected/);
+    assert.match(listHelp, /--from-space <id>/);
     for (const command of ["grep", "context"]) {
       assert.match(
         run(process.execPath, [installedCli, "conversation", command, "--help"], installDirectory),

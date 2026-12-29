@@ -1,4 +1,5 @@
 import kleur from "kleur";
+import { listConnectedConversations, showConnectedConversation } from "./connections.js";
 import { requestControllerApiJson } from "./api.js";
 import { messageSpeaker, type MessageSpeaker } from "./message-speaker.js";
 import { resolveSpaceId } from "./space-id.js";
@@ -9,18 +10,25 @@ type ConversationCommonOptions = {
   pretty?: boolean;
 };
 
-export type ConversationListOptions = ConversationCommonOptions & {
+type LocalListOptions = ConversationCommonOptions & {
   project?: string;
   limit?: number;
   includeThreads?: boolean;
   json?: boolean;
 };
 
-export type ConversationSearchOptions = ConversationListOptions & {
+export type ConversationListOptions = LocalListOptions & {
+  connected?: boolean;
+  fromSpace?: string;
+  cursor?: string;
+};
+
+export type ConversationSearchOptions = LocalListOptions & {
   query: string;
 };
 
 export type ConversationShowOptions = ConversationCommonOptions & {
+  fromSpace?: string;
   project?: string;
   // Undefined means no target was given, which reads the current conversation.
   target?: string;
@@ -580,6 +588,9 @@ export async function createConversation(options: ConversationCreateOptions): Pr
 
 export async function listConversations(options: ConversationListOptions): Promise<void> {
   const projectId = resolveProjectId(options.project);
+  if (options.connected || options.fromSpace !== undefined || options.cursor !== undefined) {
+    return listConnectedConversations(projectId, options);
+  }
   const limit = clampLimit(options.limit, DEFAULT_CONVERSATION_LIMIT);
   const conversations = await fetchProjectConversations({
     project: projectId,
@@ -693,6 +704,7 @@ function resolveShowTarget(rawTarget: string | undefined): string {
 
 export async function showConversation(options: ConversationShowOptions): Promise<void> {
   const projectId = resolveProjectId(options.project);
+  if (options.fromSpace !== undefined) return showConnectedConversation(projectId, options);
   const target = resolveShowTarget(options.target);
   if (options.cursor !== undefined && (!options.transcript || !isUuid(options.cursor))) {
     throw new Error("--cursor requires --transcript and a message UUID returned as nextCursor.");

@@ -74,7 +74,7 @@ pub(super) async fn check(
     let prompt = payload["prompt_text"].as_str().unwrap_or_default();
     let changes = json!({
         (RETRY): {"usage": extract_turn_usage_from_artifacts(artifacts)},
-        "prompt_text": format!("{prompt}\nThe previous attempt missed the connected spaces. Start with `instafy connections briefing --json` and review the results before deciding.")
+        "prompt_text": format!("{prompt}\nThe previous attempt missed the connected spaces. Start with `instafy conversation list --connected --json` and review the results before deciding.")
     });
     crate::runtime::requeue_failed_job(tx, project, job, REASON, &changes)
         .await

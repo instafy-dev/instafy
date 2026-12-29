@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { requestControllerApiJson } from "./api.js";
 import { conversationIdFromEnvironment } from "./conversations.js";
+import { jsonObject, parseJson, readStdinBytes } from "./json-input.js";
 import { findProjectManifest } from "./project-manifest.js";
 
 type CommonOptions = {
@@ -54,13 +55,6 @@ function projectId(explicit?: string): string {
   return uuid(value, "Space ID");
 }
 
-function object(value: unknown, fields: string[], label: string): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${label} must be an object.`);
-  const record = value as Record<string, unknown>;
-  if (Object.keys(record).some((key) => !fields.includes(key))) throw new Error(`${label} contains an unsupported field.`);
-  return record;
-}
-
 function text(value: unknown, label: string, max: number): string {
   if (typeof value !== "string" || !value.trim() || [...value.trim()].length > max) {
     throw new Error(`${label} must contain 1–${max} characters.`);
@@ -95,23 +89,9 @@ function readProposalFile(file: string): Buffer {
 }
 
 async function readProposal(file: string): Promise<Proposal> {
-  let bytes: Buffer;
-  if (file === "-") {
-    const chunks: Buffer[] = [];
-    let length = 0;
-    for await (const value of process.stdin) {
-      const chunk = typeof value === "string" ? Buffer.from(value) : value as Buffer;
-      length += chunk.length;
-      if (length > MAX_FILE_BYTES) throw new Error(`Recommendation input must be ${MAX_FILE_BYTES} bytes or smaller.`);
-      chunks.push(chunk);
-    }
-    bytes = Buffer.concat(chunks);
-  } else {
-    bytes = readProposalFile(file);
-  }
-  let parsed: unknown;
-  try { parsed = JSON.parse(bytes.toString("utf8")); } catch { throw new Error("Recommendation file must contain valid JSON."); }
-  const input = object(parsed, ["key", "title", "reason", "prompt", "message", "evidence"], "Recommendation");
+  const bytes = file === "-" ? await readStdinBytes(MAX_FILE_BYTES, "Recommendation input") : readProposalFile(file);
+  const parsed = parseJson(bytes, "Recommendation file");
+  const input = jsonObject(parsed, ["key", "title", "reason", "prompt", "message", "evidence"], "Recommendation");
   const key = text(input.key, "Recommendation key", 120);
   if (!/^[a-z0-9][a-z0-9_-]{0,119}$/.test(key)) throw new Error("Recommendation key must be a lowercase slug using letters, digits, hyphens or underscores.");
   if (!Array.isArray(input.evidence) || input.evidence.length < 1 || input.evidence.length > 8) {
@@ -124,9 +104,9 @@ async function readProposal(file: string): Promise<Proposal> {
     prompt: text(input.prompt, "Recommendation prompt", 4000),
     ...(input.message === undefined ? {} : { message: text(input.message, "Recommendation message", 4000) }),
     evidence: input.evidence.map((value) => {
-      const entry = object(value, ["conversationId", "messageId", "projectId"], "Evidence");
+      const entry = jsonObject(value, ["conversationId", "messageId", "projectId"], "Evidence");
       if (entry.projectId !== undefined && entry.messageId !== undefined) {
-        throw new Error("Connected chat evidence requires projectId and conversationId only.");
+        throw new Error("Connected evidence cannot include a messageId.");
       }
       return {
         conversationId: uuid(entry.conversationId, "Evidence conversationId"),

@@ -68,7 +68,7 @@ impl Plan {
         receipts: &RoutingEvidenceReceipts,
     ) -> String {
         let lookup = if self.missing.context_retrieval {
-            "- Obtain the missing prior-conversation/context evidence with a focused read-only Instafy CLI lookup. Use connections briefing across spaces, or conversation search/show or agents context list here; do not substitute raw runtime/session logs.\n"
+            "- Obtain the missing prior-conversation/context evidence with a focused read-only Instafy CLI lookup. For connected spaces run `instafy conversation list --connected --json`. For this space use conversation search/show or agents context list. Never use raw runtime/session logs.\n"
         } else {
             ""
         };
@@ -179,6 +179,7 @@ mod tests {
             recovery.feedback("Original read-only request and scope.", observed, &receipts);
         assert!(prompt.starts_with("Original read-only request and scope."));
         assert!(prompt.contains("Tools may already have run"));
+        assert!(prompt.contains("instafy conversation list --connected --json"));
         assert!(prompt.contains("\"noProvenReadCommands\":1"));
         assert!(prompt.contains("separate tool invocations"));
         assert!(prompt.contains("Preserve existing files and completed work"));

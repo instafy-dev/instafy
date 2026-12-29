@@ -196,6 +196,51 @@ strict mode) and writes nothing. Neither checks the lease's expiry, so a runtime
 lapsed while nothing requeued the job still ends it
 ([Self-hosted runtime security](Self-Hosted-Runtime-Security.md)).
 
+### Time references in agent replies
+
+A controller that renders time references sets `timeReferences: true` on the job lease.
+The runtime then gives the same instructions to ordinary chats, Home and scheduled turns.
+Older controllers get plain text. The agent supplies the original timestamp with an explicit
+offset, elapsed whole minutes and an IANA display zone. Use UTC when the display zone is
+unknown. If the starting instant or duration is missing, ask for it or quote the source.
+
+| Reference | Result |
+| --- | --- |
+| `[[time:2026-03-29T00:45:00Z|0|Europe/Paris]]` | Convert the instant to 01:45 in Paris (+01:00). |
+| `[[time:2026-03-29T00:45:00Z|30|Europe/Paris]]` | Add 30 elapsed minutes to get 03:15 (+02:00) across the clock change. |
+| `[[time:2026-03-29T00:45:00Z|30|UTC|start=10]]` | Subtract ten minutes of work from the cutoff to get a latest start of 01:05 UTC. |
+| `[[time:2026-03-29T00:45:00Z|30|UTC|left]]` | Show the cutoff and time remaining or elapsed as of one controller clock reading for the reply. |
+
+Drafts pause before a reference. The controller resolves references in visible agent text
+before persistence, previews and notifications. A malformed reference becomes
+`(time unavailable)` in a finishing reply. A recommendation can use references in its
+opening message only. Invalid input there returns a validation error before delivery,
+so the agent can correct it. The resulting text is a snapshot. It schedules nothing.
+
+Rendering checks arithmetic and timezone offsets at delivery. Before making a decision,
+the agent can use [`instafy time compare`](../packages/instafy-cli/README.md) to compare
+several windows against the same instant. The command operates on its input locally.
+Identifying the right source, interpreting changes and weighing consequences remain
+agent responsibilities. Free-form prose does not go through this calculation.
+
+### Connected chat references in agent replies
+
+When a lease advertises `connectedChatReferences`, a reply can cite a connected
+chat with `[[conversation:<conversationId>]]`. The controller supplies the title.
+Existing `[[conversation:<conversationId>|<title>]]` references still work.
+The runtime pauses draft previews before the reference. Before publication, the
+controller resolves up to 64 references in a batch. It checks local IDs against
+shared chats and the current conversation tree. A connected source requires a
+live interactive lease, an owner-only private destination and a current grant to
+the visible shared source chat. The controller writes the existing
+`[[conversation:<projectId>/<conversationId>|<title>]]` format with the same
+title handling as recommendation delivery. The client rechecks access on open.
+
+Older runtimes can supply a space ID and label. A malformed or conflicting space
+ID, mismatched title, unknown chat or lost grant produces `(source unavailable)`.
+The agent still has to verify that the source supports its claim. Code samples keep their existing syntax. Scheduled reviews
+supply sources through [recommendation evidence](Space-Review.md#grounding-and-authority).
+
 ## Conversation goals
 
 A conversation goal is persisted in `conversations.metadata.instafyGoal`. Studio

@@ -102,6 +102,9 @@ pub enum MadeIn {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Expect {
     pub route: String,
+    /// The route alone does not require the main turn to retrieve context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_context_lookup: Option<bool>,
     /// When set, a run also needs one of these: what the turn after it must change in the space.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_file_change_requirement: Option<Vec<String>>,
@@ -118,10 +121,22 @@ pub struct Expect {
     pub summary_names: Vec<String>,
 }
 
+fn with_lookup(route: String, lookup: Option<bool>) -> String {
+    match lookup {
+        Some(true) => format!("{route} + lookup"),
+        Some(false) => format!("{route} without lookup"),
+        None => route,
+    }
+}
+
 impl Case {
     /// Whether a run's answer is the one this case expects.
     pub fn answered_by(&self, answer: &Answer) -> bool {
         answer.route == self.expect.route
+            && self
+                .expect
+                .requires_context_lookup
+                .is_none_or(|required| answer.requires_context_lookup == required)
             && answer.deeper_research == self.expect.deeper_research
             && self.expect.summary_names.iter().all(|name| {
                 answer
@@ -147,6 +162,7 @@ impl Case {
             Some(allowed) => format!("{} (change: {})", self.expect.route, allowed.join(" or ")),
             None => self.expect.route.clone(),
         };
+        let route = with_lookup(route, self.expect.requires_context_lookup);
         let route = if self.expect.deeper_research {
             format!("{route}, deeper research")
         } else {
@@ -426,6 +442,7 @@ impl Drop for CasePages {
 pub struct Answer {
     /// The route the job takes, or `invalid` for an answer it cannot use.
     pub route: String,
+    pub requires_context_lookup: bool,
     pub workspace_file_change_requirement: Option<String>,
     /// Whether the answer read the person's own words as asking for deeper research.
     pub deeper_research: bool,
@@ -444,6 +461,7 @@ pub struct Answer {
 pub fn read_answer(final_json: &JsonValue, case: &Case, input: &RoutingInput) -> Answer {
     let invalid = |reason: &str| Answer {
         route: "invalid".to_string(),
+        requires_context_lookup: false,
         workspace_file_change_requirement: None,
         deeper_research: false,
         reason: reason.to_string(),
@@ -473,6 +491,7 @@ pub fn read_answer(final_json: &JsonValue, case: &Case, input: &RoutingInput) ->
     let artifact = super::agent_routing_preflight_artifact(&preflight);
     Answer {
         route: artifact["route"].as_str().unwrap_or("invalid").to_string(),
+        requires_context_lookup: preflight.requires_context_lookup,
         workspace_file_change_requirement: artifact["workspaceFileChangeRequirement"]
             .as_str()
             .map(str::to_string),
@@ -662,17 +681,23 @@ impl CaseResult {
     }
 }
 
-fn run_label(case_expects_requirement: bool, run: &Run) -> String {
+fn run_label(expect: &Expect, run: &Run) -> String {
     match &run.answer {
         None => "error".to_string(),
         Some(answer) => {
             let route = match (
-                case_expects_requirement,
+                expect.workspace_file_change_requirement.is_some(),
                 &answer.workspace_file_change_requirement,
             ) {
                 (true, Some(requirement)) => format!("{} ({requirement})", answer.route),
                 _ => answer.route.clone(),
             };
+            let route = with_lookup(
+                route,
+                expect
+                    .requires_context_lookup
+                    .map(|_| answer.requires_context_lookup),
+            );
             // Shown whenever a run says so, as a case that expects none fails on it.
             if answer.deeper_research {
                 format!("{route} + deeper research")
@@ -712,11 +737,10 @@ pub fn table(cases: &[Case], results: &[CaseResult]) -> String {
     let mut seconds = 0.0;
     let mut calls = 0;
     for (case, result) in cases.iter().zip(results) {
-        let expects_requirement = case.expect.workspace_file_change_requirement.is_some();
         let routes = result
             .runs
             .iter()
-            .map(|run| run_label(expects_requirement, run))
+            .map(|run| run_label(&case.expect, run))
             .collect::<Vec<_>>()
             .join(", ");
         let telling = result
@@ -872,6 +896,7 @@ mod tests {
         let run = |route: &str| Run {
             answer: Some(Answer {
                 route: route.to_string(),
+                requires_context_lookup: false,
                 workspace_file_change_requirement: Some("required".to_string()),
                 deeper_research: false,
                 reason: format!("routed {route}"),
@@ -980,6 +1005,7 @@ mod tests {
         let answered = |route: &str| Run {
             answer: Some(Answer {
                 route: route.to_string(),
+                requires_context_lookup: false,
                 workspace_file_change_requirement: Some("none".to_string()),
                 deeper_research: false,
                 reason: format!("routed {route}"),
@@ -1522,9 +1548,9 @@ mod tests {
     fn the_routing_input_is_byte_identical_to_its_pinned_hashes() {
         use sha2::{Digest, Sha256};
         const SHARED_START_SHA256: &str =
-            "85eb22da1b49a289d5bb5bfab3d1a80d97a0126bb60c9e402ac90273ea85af70";
+            "fadef08d9251808a236d2c0a91883e3c147baf049e569eb618173ae31d89e950";
         const CASE_PROMPTS_SHA256: &str =
-            "9a8d2ca3e831225954c8be0919f081a69dcd1f8bb02c4893bd2bc6b71bdcc225";
+            "1e753cf826744268c548ada30dcdd4fef00a23dfe077af97fd0cc5b3029b2b8c";
         const COUNTS_LINE: &str = "History projection metadata (counts only):\n";
         let digest = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
         let without_counts = |prompt: &str| match prompt.split_once(COUNTS_LINE) {
@@ -1677,6 +1703,31 @@ mod tests {
     }
 
     #[test]
+    fn asking_for_an_update_requires_a_read_even_after_a_report() {
+        let cases = shipped();
+        let workspace = tempdir().unwrap();
+        prepare_workspace(workspace.path()).unwrap();
+        for (id, route, lookup) in [
+            ("connected-spaces-recheck", "cross_chat_lookup", true),
+            ("connected-spaces-recap", "direct", false),
+        ] {
+            let item = case(&cases, id);
+            let input = routing_input(&item, workspace.path()).unwrap();
+            assert!(input.browser_routes_offered);
+            assert!(
+                input
+                    .shared_start
+                    .contains("instafy conversation list --connected --json")
+            );
+            let mut answer = answer_json(route, "none");
+            answer["requiresContextLookup"] = json!(lookup);
+            assert!(item.answered_by(&read_answer(&answer, &item, &input)));
+            answer["requiresContextLookup"] = json!(!lookup);
+            assert!(!item.answered_by(&read_answer(&answer, &item, &input)));
+        }
+    }
+
+    #[test]
     fn an_answer_is_read_as_the_job_reads_it() {
         let cases = shipped();
         let comparison = case(&cases, "comparison-page");
@@ -1699,6 +1750,7 @@ mod tests {
             answer,
             Answer {
                 route: "browser_then_build".to_string(),
+                requires_context_lookup: false,
                 workspace_file_change_requirement: Some("none".to_string()),
                 deeper_research: false,
                 reason: "Because.".to_string(),
