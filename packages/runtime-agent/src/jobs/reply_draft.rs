@@ -46,6 +46,8 @@ pub struct ReplyDraft {
     /// instead of extending it.
     pub segment: u64,
     pub text: String,
+    /// A temporary status shown in place of Thinking until answer text arrives.
+    pub progress_note: Option<String>,
 }
 
 /// Where a job's drafts go. The dispatcher sends the latest value at its own
@@ -219,6 +221,7 @@ impl ReplyDraftStream {
             self.sender.send_modify(|draft| {
                 draft.segment += 1;
                 draft.text.clear();
+                draft.progress_note = None;
             });
         }
     }
@@ -267,6 +270,7 @@ impl ReplyDraftStream {
             if replaces {
                 draft.segment += 1;
                 draft.text.clear();
+                draft.progress_note = None;
             }
             draft.text.push_str(added);
         });
@@ -710,6 +714,19 @@ mod tests {
     }
 
     #[test]
+    fn first_answer_replaces_a_progress_note_without_copying_it() {
+        let (sender, receiver) = watch::channel(ReplyDraft {
+            progress_note: Some("I’ll compare the two joins.".into()),
+            ..ReplyDraft::default()
+        });
+        let mut stream = ReplyDraftStream::start(sender, false, false);
+        assert!(receiver.borrow().text.is_empty());
+        stream.observe(&update("a", r#"{"summary":"An inner join"#));
+        assert_eq!(receiver.borrow().text, "An inner join");
+        assert!(receiver.borrow().progress_note.is_none());
+    }
+
+    #[test]
     fn a_stream_drafts_the_growing_summary_and_restarts_on_another_item() {
         let (sender, receiver) = watch::channel(ReplyDraft::default());
         let mut stream = ReplyDraftStream::start(sender, false, false);
@@ -730,6 +747,7 @@ mod tests {
         assert_eq!(
             *receiver.borrow(),
             ReplyDraft {
+                progress_note: None,
                 segment: first_segment,
                 text: "NOT now, later.".to_string(),
             }
@@ -739,6 +757,7 @@ mod tests {
         assert_eq!(
             *receiver.borrow(),
             ReplyDraft {
+                progress_note: None,
                 segment: first_segment + 1,
                 text: "Second".to_string(),
             }
@@ -751,6 +770,7 @@ mod tests {
         assert_eq!(
             *receiver.borrow(),
             ReplyDraft {
+                progress_note: None,
                 segment: first_segment + 1,
                 text: "Second".to_string(),
             }
@@ -761,6 +781,7 @@ mod tests {
         assert_eq!(
             *receiver.borrow(),
             ReplyDraft {
+                progress_note: None,
                 segment: first_segment + 2,
                 text: "Third".to_string(),
             }
@@ -801,6 +822,7 @@ mod tests {
         assert_eq!(
             *receiver.borrow_and_update(),
             ReplyDraft {
+                progress_note: None,
                 segment: shown.segment + 1,
                 text: "I can't edit".to_string(),
             }
@@ -821,6 +843,7 @@ mod tests {
             assert_eq!(
                 *receiver.borrow_and_update(),
                 ReplyDraft {
+                    progress_note: None,
                     segment: before.segment + 1,
                     text: "Again.".to_string(),
                 },
@@ -866,6 +889,7 @@ mod tests {
         assert_eq!(
             *receiver.borrow_and_update(),
             ReplyDraft {
+                progress_note: None,
                 segment: 1,
                 text: "Tails".to_string(),
             }
@@ -888,6 +912,7 @@ mod tests {
         assert_eq!(
             *receiver.borrow(),
             ReplyDraft {
+                progress_note: None,
                 segment: shown.segment + 1,
                 text: "Tails again".to_string(),
             }
@@ -912,6 +937,7 @@ mod tests {
         assert_eq!(
             *receiver.borrow_and_update(),
             ReplyDraft {
+                progress_note: None,
                 segment: shown.segment + 1,
                 text: String::new(),
             }
@@ -927,6 +953,7 @@ mod tests {
         assert_eq!(
             *receiver.borrow(),
             ReplyDraft {
+                progress_note: None,
                 segment: shown.segment + 1,
                 text: "The home side won 3 to 1.".to_string(),
             }
@@ -1129,6 +1156,7 @@ mod tests {
         assert_eq!(
             *receiver.borrow(),
             ReplyDraft {
+                progress_note: None,
                 segment: segment + 1,
                 text: String::new(),
             }
@@ -1178,6 +1206,7 @@ mod tests {
         // cleared; the subagent's words never drafted, nor did thinking; the reply drafted with
         // its paths made relative.
         let draft = |segment: u64, text: &str| ReplyDraft {
+            progress_note: None,
             segment,
             text: text.to_string(),
         };

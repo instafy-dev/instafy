@@ -48,7 +48,11 @@ pub(super) fn spawn(
             }
             loop {
                 let draft = receiver.borrow_and_update().clone();
-                if draft == sent || (draft.text.is_empty() && sent.text.is_empty()) {
+                if draft == sent
+                    || (draft.text.is_empty()
+                        && sent.text.is_empty()
+                        && draft.progress_note == sent.progress_note)
+                {
                     break;
                 }
                 seq += 1;

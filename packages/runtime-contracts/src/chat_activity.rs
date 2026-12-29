@@ -56,6 +56,14 @@ pub fn is_plain_label_text(text: &str) -> bool {
     !dotted_word && !text.to_lowercase().contains("www")
 }
 
+/// A model can offer a short, provisional sentence on a reply draft. It
+/// never becomes a trusted activity label or part of the durable message.
+pub fn is_progress_note(text: &str) -> bool {
+    text.chars().count() <= 160
+        && text.chars().any(char::is_alphabetic)
+        && is_plain_label_text(text)
+}
+
 fn without_placeholder(text: &str, placeholder: &str, allowed: bool) -> Option<String> {
     let found = text.matches(placeholder).count();
     match (found, allowed) {
