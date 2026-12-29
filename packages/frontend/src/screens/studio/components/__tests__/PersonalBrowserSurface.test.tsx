@@ -1511,6 +1511,7 @@ describe("PersonalBrowserSurface", () => {
     model.ownerId = null;
     model.status = { ...model.status!, agentControlEnabled: false, humanControlReady: true,
       humanInputRequest: { version: 1, handoffId: "previous-conversation", origin: "https://example.com", createdAtMs: Date.now(), expiresAtMs: Date.now() + 600_000, fields: [{ label: "Highlighted field 1" }] } };
+    model.pendingHandoff = model.status.humanInputRequest!;
     const onContinue = vi.fn(async () => true);
     const render = async () => act(async () => root.render(
       <PersonalBrowserSurface active model={model} humanInputIdentityKey="conversation-b" onContinueAfterHumanInput={onContinue} />,
@@ -1519,10 +1520,49 @@ describe("PersonalBrowserSurface", () => {
     expect(container.textContent).not.toContain("Let Octo continue");
     expect(container.textContent).not.toContain("highlighted field");
     model.ownerId = "replacement-owner";
+    model.pendingHandoff = null;
     model.status = { ...model.status!, ownerId: "replacement-owner", humanInputRequest: undefined };
     await render();
     expect(container.textContent).not.toContain("Let Octo continue");
     expect(onContinue).not.toHaveBeenCalled();
+  });
+
+  it("keeps the explicit continuation when a sign-in redirect beats the first render", async () => {
+    const model = createModel();
+    model.pendingHandoff = { handoffId: "sign-in", expiresAtMs: Date.now() + 600_000 };
+    model.status = { ...model.status!, agentControlEnabled: false, humanControlReady: false };
+    const onContinue = vi.fn(async () => true);
+    const render = () => act(async () => root.render(
+      <PersonalBrowserSurface active model={model} humanInputIdentityKey="conversation-a" onContinueAfterHumanInput={onContinue} />,
+    ));
+    const button = () => container.querySelector<HTMLButtonElement>('[data-testid="browser-human-input-continue"]');
+    await render();
+    expect(button()).toBeNull();
+    model.status = { ...model.status!, humanControlReady: true };
+    await render();
+    const row = container.querySelector('[data-testid="browser-human-input-row"]');
+    expect(row?.textContent).toContain("Octo will wait");
+    expect(row?.contains(button())).toBe(true);
+    expect(container.querySelectorAll('[data-testid="browser-human-input-continue"]')).toHaveLength(1);
+    expect(container.textContent).not.toContain("highlighted field");
+    expect(container.querySelector('[aria-label="Resume agent control"]')).toBeNull();
+    expect(model.setAgentControlEnabled).not.toHaveBeenCalled();
+    expect(onContinue).not.toHaveBeenCalled();
+    await act(async () => button()!.click());
+    expect(onContinue).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Take a fresh snapshot"), "ask");
+    expect(button()).toBeNull();
+
+    // A late status carrying the old fields cannot revive a retired handoff.
+    const retired = model.pendingHandoff;
+    await act(async () => root.render(null));
+    model.pendingHandoff = null;
+    model.status = { ...model.status!, humanInputRequest: { ...retired, version: 1,
+      origin: "https://example.com", createdAtMs: Date.now(), fields: [{ label: "Highlighted field 1" }] } };
+    await render();
+    expect(button()).toBeNull();
+    model.pendingHandoff = { ...retired, expiresAtMs: 1 };
+    await render();
+    expect(button()).toBeNull();
   });
 
   it("describes participant control without claiming an agent operation is still stopping", async () => {
@@ -1587,7 +1627,7 @@ describe("PersonalBrowserSurface", () => {
     expect(document.querySelector('[aria-label="Resume agent control"]')).toBeNull();
     expect(document.querySelector('[aria-label="Retry agent control"]')).toBeNull();
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Browser settings"]')!.click());
-    expect(document.body.textContent).toContain("choose Let Octo continue in the browser toolbar");
+    expect(document.body.textContent).toContain("choose Let Octo continue");
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Browser settings"]')!.click());
     expect(container.textContent).not.toContain("Choose before Resume");
     await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="browser-human-input-continue"]')?.click());
@@ -1601,6 +1641,7 @@ describe("PersonalBrowserSurface", () => {
     model.agentError = "The previous continuation could not start";
     model.status = { ...model.status!, agentControlEnabled: false, humanControlReady: true,
       humanInputRequest: { version: 1, handoffId: "pending-manual-step", origin: "https://example.com", createdAtMs: Date.now(), expiresAtMs: Date.now() + 600_000, fields: [{ label: "Highlighted field 1" }] } };
+    model.pendingHandoff = model.status.humanInputRequest!;
     let finish!: (sent: boolean) => void;
     const onContinue = vi.fn().mockResolvedValueOnce(false).mockImplementationOnce(() => new Promise<boolean>((resolve) => { finish = resolve; }));
     const render = async () => act(async () => root.render(
@@ -1616,6 +1657,7 @@ describe("PersonalBrowserSurface", () => {
     expect(model.setAgentControlEnabled).not.toHaveBeenCalled();
     expect(model.retryAgentControl).not.toHaveBeenCalled();
     await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="browser-human-input-continue"]')?.click());
+    model.pendingHandoff = null; // Desktop consumed the one-use handoff.
     model.status = { ...model.status!, agentControlEnabled: true, humanControlReady: false };
     await render();
     expect(document.querySelector('[aria-label="Retry agent control"]')).toBeNull();
@@ -1623,7 +1665,13 @@ describe("PersonalBrowserSurface", () => {
     expect(pause).not.toBeNull();
     await act(async () => pause?.click());
     expect(model.setAgentControlEnabled).toHaveBeenCalledExactlyOnceWith(false, undefined);
+    model.status = { ...model.status!, agentControlEnabled: false, humanControlReady: true, humanInputRequest: undefined };
+    await render();
     await act(async () => finish(false));
+    expect(container.textContent).toContain("browser task was not sent");
+    expect(container.textContent).toContain("Let Octo continue");
+    expect(container.textContent).not.toContain("highlighted field");
+    expect(document.querySelector('[aria-label="Resume agent control"]')).toBeNull();
     expect(onContinue).toHaveBeenCalledTimes(2);
   });
 });

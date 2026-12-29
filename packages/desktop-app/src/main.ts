@@ -3527,13 +3527,8 @@ app.whenReady().then(() => {
       const restore = "restoreWorkspace" in request;
       const resume = restore || "resumeAfterUpdate" in request;
       const resumeLease = resume ? captureStudioRendererGeneration(event) : null;
-      const handoffCurrent = () => {
-        if (!restore || !request.handoffId) return true;
-        const browser = personalBrowserHost?.getStatus();
-        return browser?.projectId === request.projectId && !browser.agentControlEnabled &&
-          browser.humanInputRequest?.handoffId === request.handoffId &&
-          browser.humanInputRequest.expiresAtMs > Date.now();
-      };
+      const handoffCurrent = () => !restore || !request.handoffId ||
+        personalBrowserHost?.hasPendingHandoff(request.projectId, request.handoffId);
       const personalBrowserRendererLease = !resume && request.enablePersonalBrowser === true
         ? captureStudioRendererGeneration(event)
         : null;

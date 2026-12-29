@@ -883,6 +883,12 @@ export function usePersonalBrowserBridge({
         ) {
           return null;
         }
+        // A person can choose “Ask me each step” in Desktop's confirmation
+        // even when Studio proposed routine browsing. Honor that choice on
+        // continuation instead of asking for broader access a second time.
+        if (enabled && approvalMode === "routine" && next.agentControlEnabled && next.approvalMode === "ask") {
+          setPreferredApprovalMode("ask");
+        }
         setAgentError(null);
         updateStatus(next);
         return next;

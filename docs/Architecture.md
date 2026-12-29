@@ -51,7 +51,9 @@ they can compose optional modules without losing styles.
 
 ### Desktop Working Copies
 - If a regular workspace was running when you quit Desktop cleanly, the next launch
-  can start it again when Studio opens that same writable space. Choose **Stop**
+  can start it again when Studio opens that same writable space. This also applies
+  if Personal Browser temporarily took the workspace’s place. Only the ordinary
+  workspace restarts. Browser control always stays off. Choose **Stop**
   in Machines before quitting to leave it offline. A forced quit creates no request.
 - Desktop remembers only the space, controller origin, user and app version for
   one launch. It checks the current session and resolves a fresh start. It never

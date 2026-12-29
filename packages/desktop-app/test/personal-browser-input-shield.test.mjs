@@ -143,6 +143,7 @@ test("native Personal Browser shield sits above the page and blocks human input 
   await Promise.resolve();
   assert.equal(escapeCount, 1);
   assert.equal(createdView.visible, false);
+  assert.deepEqual(owner.children, [protectedView], "the paused control leaves the native accessibility tree");
   assert.equal(protectedContents.focusCount, 1, "human focus returns only after revocation");
 
   const resumedHumanKey = inputEvent(protectedContents, {});
@@ -171,8 +172,13 @@ test("granting control under a menu defers native shield attachment without unlo
   assert.equal(view.webContents.focusCount, 1);
   shield.sync(true, false, bounds);
   assert.equal(view.visible, false);
+  assert.equal(owner.children.length, 0, "a hidden shield cannot announce stale control");
+  assert.equal(inputEvent(contents, {}).prevented, true, "the covered page remains locked");
   assert.equal(view.webContents.focusCount, 1);
   assert.equal(contents.focusCount, 0);
+  shield.sync(true, true, bounds);
+  assert.equal(owner.children.at(-1), view);
+  assert.equal(view.webContents.focusCount, 2);
   shield.destroy();
 });
 
@@ -208,7 +214,9 @@ test("surface clicks request confirmation, activity does not steal focus, and hi
   assert.doesNotMatch(view.webContents.scripts.at(-1), /AI/);
   assert.equal(view.webContents.focusCount, 1, "controller identity changes must not steal focus");
   shield.sync(false, true, bounds);
+  assert.equal(owner.children.length, 0);
   shield.sync(true, true, bounds);
+  assert.equal(owner.children.at(-1), view);
   assert.equal(view.webContents.focusCount, 2, "resuming control restores shield focus");
   inputEvent(view.webContents, { key: "Enter" });
   assert.equal(requests, 2, "keyboard activation also requests the popup");

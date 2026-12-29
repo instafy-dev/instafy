@@ -57,6 +57,11 @@ test("only a regular session-bound workspace leaves a credential-free restore hi
     projectId: workspace.projectId, controllerUrl: workspace.controllerUrl,
     userId: "owner", version: "1",
   });
+  const guided = { ...workspace, personalBrowser: {}, launchGrantUserId: null, displacedWorkspace: hint };
+  assert.deepEqual(workspaceResumeHint(guided, "1"), hint);
+  assert.equal(workspaceResumeHint(guided, "2"), undefined);
+  assert.equal(workspaceResumeHint({ ...guided, projectId: "another" }, "1"), undefined);
+  assert.equal(workspaceResumeHint({ ...guided, controllerUrl: "https://other.example.test" }, "1"), undefined);
   assert.equal(projectToResume(hint, "owner", "1", workspace), workspace.projectId);
   assert.equal(projectToResume(hint, "another", "1", workspace), null);
   assert.equal(projectToResume(hint, "owner", "1", { ...workspace, controllerUrl: "https://other.example.test" }), null);

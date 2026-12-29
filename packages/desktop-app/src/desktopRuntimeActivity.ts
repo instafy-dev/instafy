@@ -38,13 +38,27 @@ export type DesktopWorkspaceResume = Omit<DesktopRuntimeUpdateResume, "createdAt
 // A normal workspace can be restored only for the signed-in person who
 // started it. Never serialize start options, browser capabilities or grants.
 export function workspaceResumeHint(
-  runtime: { projectId: string; controllerUrl: string; launchGrantUserId: string | null; personalBrowser?: unknown },
+  runtime: {
+    projectId: string;
+    controllerUrl: string;
+    launchGrantUserId: string | null;
+    personalBrowser?: unknown;
+    displacedWorkspace?: DesktopWorkspaceResume;
+  },
   version: string,
 ): DesktopWorkspaceResume | undefined {
-  if (!runtime.launchGrantUserId || runtime.personalBrowser) return undefined;
+  // A browser turn may still own the worker at quit. Only the ordinary
+  // workspace it replaced has a user-bound restore request.
+  let userId = runtime.launchGrantUserId;
+  if (runtime.personalBrowser) {
+    const prior = runtime.displacedWorkspace;
+    if (!prior || !projectToResume(prior, prior.userId, version, runtime)) return undefined;
+    userId = prior.userId;
+  }
+  if (!userId) return undefined;
   return {
     projectId: runtime.projectId, controllerUrl: runtime.controllerUrl,
-    userId: runtime.launchGrantUserId, version,
+    userId, version,
   };
 }
 
