@@ -295,6 +295,8 @@ install the catalog version in this space. If it is already installed, choose
 **Continue setup** to verify its files against the catalog and run setup on
 that copy. Studio leaves changed files alone. You can always open **Connect a
 tool** yourself.
+If the first reply fails, **Retry** can suggest the same plugins that are
+still available for that request. It does not approve installation or browser access.
 
 Setup checks for an existing connection first. When a plugin needs a key from a known site,
 **Yes, guide me** opens Instafy's browser to help find the settings. Sign in yourself and keep

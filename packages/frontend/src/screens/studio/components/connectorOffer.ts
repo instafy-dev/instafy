@@ -23,6 +23,13 @@ export type ConnectorRequest = {
   recipient: string;
 };
 
+// Only public IDs. Routing may propose one, never authorize access or choose a source.
+export function pluginSetupCatalog(text: string, included?: readonly { name: string }[]) {
+  const plain = text.trim();
+  if (!plain || plain.startsWith("/") || plain.includes("@") || plain.includes("://") || plain.includes("\n")) return [];
+  return SKILL_CONNECTORS.filter(c => !included?.some(pack => pack.name === c.skillName)).map(c => c.id);
+}
+
 // Only the preview changes. The server keeps its original command and the
 // person's matching, approved task together until dispatched or removed.
 export function queuedConnectorRequest(

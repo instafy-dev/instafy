@@ -1,6 +1,5 @@
 import { useLayoutEffect, useRef } from "react";
-import { suggestedConnector, type ConnectorRequest } from "./connectorOffer";
-import { SKILL_CONNECTORS } from "./connectors";
+import { pluginSetupCatalog, suggestedConnector, type ConnectorRequest } from "./connectorOffer";
 import type { ConnectSheetController } from "./useConnectSheetState";
 import type { useInstalledSkillNames } from "./useInstalledSkillNames";
 import type { useSkillsImportFlow } from "./useSkillsImportFlow";
@@ -41,12 +40,8 @@ export function useConnectorOffer({ draft, disabled, checkingPeers, sheet, insta
     if (disabled || sending.current || !draft || draft.text !== text.trim()) return false;
     const target = suggestedConnector(text);
     if (!target) {
-      // Only public IDs. The normal routing turn can propose one, never
-      // choose its source, send the command or authorize access.
-      if (!draft.text || draft.text.startsWith("/") || draft.text.includes("@") ||
-          draft.text.includes("://") || draft.text.includes("\n")) return false;
-      const pluginSetupCatalog = SKILL_CONNECTORS.filter(c => !includedHere(c.skillName)).map(c => c.id);
-      return pluginSetupCatalog.length ? { pluginSetupCatalog } : false;
+      const catalog = pluginSetupCatalog(draft.text, included);
+      return catalog.length ? { pluginSetupCatalog: catalog } : false;
     }
     if (checkingPeers || includedHere(target.skillName)) return false;
     // The first lookup can fail while a space wakes up. Opening Connect

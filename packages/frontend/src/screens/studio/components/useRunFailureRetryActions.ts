@@ -35,6 +35,7 @@ import type { ChatMessage } from "../types";
 import { readBrowserHandBackOf } from "./browserHandBack";
 import { extractAgentIdentityFromMetadata, extractRunIdFromMetadata } from "./chatAssistantIdentity";
 import { readBrowserRequestOf } from "./browserRequest";
+import { pluginSetupCatalog } from "./connectorOffer";
 import { installedSkillRetry } from "./skillSetupProgress";
 import { isLetOctoContinuePrompt } from "./useBrowserHumanInput";
 import type { ChatSubmitOverride } from "./chatSubmitPlanning";
@@ -53,6 +54,7 @@ const HAND_BACK_NOT_SENT_AGAIN = "Octo can't try this again from here. Ask Octo 
 
 /** How a resend asks the panel's submit to behave. */
 export type RunFailureResendOptions = {
+  pluginSetupCatalog?: readonly string[];
   /**
    * Set on the automatic resend: the send leaves the composer, its staged
    * attachments, focus, the scroll position and browser targeting alone.
@@ -88,6 +90,7 @@ export function useRunFailureRetryActions({
   queuedSends = NO_QUEUED_SENDS,
   conversationKey,
   currentUserId,
+  includedSkillPacks,
   chatClientSessionId,
   isAssistantTyping,
   autoRetryEnabled = true,
@@ -107,6 +110,7 @@ export function useRunFailureRetryActions({
   queuedSends?: ReadonlyArray<{ metadata?: Record<string, unknown> | null }>;
   conversationKey: string | null;
   currentUserId: string | null;
+  includedSkillPacks?: readonly { name: string }[];
   chatClientSessionId: string | null;
   isAssistantTyping: boolean;
   /**
@@ -306,8 +310,16 @@ export function useRunFailureRetryActions({
       const sourceId = readReviewSourceId(promptMessage.metadata);
       // Reuse the original resource, including its file revision or model transform.
       // The current composer and its open browser belong to a different message.
-      const { artifactContext, artifactAwareness } = promptMetadataRecords(promptMessage.metadata)
+      const records = promptMetadataRecords(promptMessage.metadata);
+      const { artifactContext, artifactAwareness } = records
         .find(record => record.artifactContext != null || record.artifactAwareness != null) ?? {};
+      // Only repeat the original hint on the same plain request. Rebuild it
+      // from today's catalog and let submit check the current conversation.
+      const offered = records.find(record => Array.isArray(record.pluginSetupCatalog))?.pluginSetupCatalog;
+      const catalog = Array.isArray(offered) && currentUserId && promptMessage.authorId === currentUserId &&
+        promptText === promptMessage.content && promptTargetAgentHandles(promptMessage).size === 1 &&
+        !plan.review && !sourceId && !isChoiceAnswer(promptMessage.metadata)
+        ? pluginSetupCatalog(promptText, includedSkillPacks).filter(id => offered.includes(id)) : [];
       const submitted = await submit(
         {
           message: promptText,
@@ -324,6 +336,7 @@ export function useRunFailureRetryActions({
         },
         {
           automatic,
+          ...(catalog.length ? { pluginSetupCatalog: catalog } : {}),
           onQueued: () => {
             queued = true;
           },
@@ -347,7 +360,7 @@ export function useRunFailureRetryActions({
       markRetried(failureMessage.id);
       return outcome === "started_run";
     },
-    [markNotRetried, markRetried, submit],
+    [currentUserId, includedSkillPacks, markNotRetried, markRetried, submit],
   );
 
   const isRetrySuperseded = useCallback(
