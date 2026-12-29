@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeStoredDesktopUpdaterSnapshot } from "../../desktop/updates/state";
-import { collectAppReleaseMetadata } from "../releaseMetadata";
+import { collectAppReleaseMetadata, summarizeAppUpdateState } from "../releaseMetadata";
 
 describe("collectAppReleaseMetadata desktop fallback", () => {
   beforeEach(() => {
@@ -15,6 +15,62 @@ describe("collectAppReleaseMetadata desktop fallback", () => {
       configurable: true,
       value: undefined,
     });
+  });
+
+  it("only exposes automatic updates to the UI with a live, writable Desktop setting", async () => {
+    const status = {
+      isEnabled: true,
+      channel: "stable",
+      currentVersion: "1.2.3",
+      feedUrl: "https://downloads.instafy.dev/desktop-app/stable",
+      phase: "downloaded",
+      automaticUpdates: true,
+    };
+    const bridge = {
+      desktopUpdaterStatus: vi.fn().mockResolvedValue(status),
+      desktopUpdaterSetAutomatic: vi.fn(),
+    };
+    Object.defineProperty(window, "instafyDesktop", { configurable: true, value: bridge });
+
+    const collect = () => collectAppReleaseMetadata({ forUpdateUI: true });
+    const metadata = await collect();
+    expect(metadata.updates.automatic_updates).toBe(true);
+    expect(metadata.updates.primary_action).toBe("install");
+    expect(summarizeAppUpdateState(metadata)).toMatchObject({
+      detail: "Restarts when idle",
+      emphasis: "neutral",
+    });
+    expect((await collectAppReleaseMetadata()).updates).not.toHaveProperty("automatic_updates");
+
+    bridge.desktopUpdaterStatus.mockResolvedValueOnce({ ...status, automaticUpdates: "false" });
+    expect((await collect()).updates.automatic_updates).toBeUndefined();
+    Object.defineProperty(window, "instafyDesktop", {
+      configurable: true,
+      value: { desktopUpdaterStatus: bridge.desktopUpdaterStatus },
+    });
+    expect((await collect()).updates.automatic_updates).toBeUndefined();
+  });
+
+  it("only shows live progress during a download, including preparation at 100%", async () => {
+    const status = {
+      isEnabled: true,
+      channel: "stable",
+      currentVersion: "1.2.3",
+      feedUrl: "https://downloads.instafy.dev/desktop-app/stable",
+      phase: "downloading",
+      downloadProgress: { percent: 42.6 },
+    };
+    Object.defineProperty(window, "instafyDesktop", {
+      configurable: true,
+      value: { desktopUpdaterStatus: vi.fn().mockResolvedValue(status) },
+    });
+    const collect = () => collectAppReleaseMetadata({ forUpdateUI: true });
+    expect((await collect()).updates.download_percent).toBe(42.6);
+    expect((await collectAppReleaseMetadata()).updates).not.toHaveProperty("download_percent");
+    status.downloadProgress.percent = 100;
+    expect(summarizeAppUpdateState(await collect()).title).toBe("Preparing update");
+    status.phase = "downloaded";
+    expect((await collect()).updates.download_percent).toBeUndefined();
   });
 
   it("keeps the last verified desktop snapshot when the live IPC read fails", async () => {

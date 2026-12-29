@@ -170,6 +170,9 @@ async fn desktop_owner_can_fence_and_resume_exact_private_runtime() -> anyhow::R
     let state = build_test_state(pool.clone(), config);
     let app = super::router().with_state(state.clone());
     let drain_path = format!("/projects/{project_id}/runtime/{runtime_id}/drain");
+    let idle_path = format!("{drain_path}-if-idle");
+    let (status, _) = post_with_bearer(&app, &idle_path, &teammate_token).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 
     let unauthorized_response = app
         .clone()
@@ -247,6 +250,7 @@ async fn desktop_owner_can_fence_and_resume_exact_private_runtime() -> anyhow::R
     drop(connection);
 
     let resume_response = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -265,6 +269,45 @@ async fn desktop_owner_can_fence_and_resume_exact_private_runtime() -> anyhow::R
         .await?
         .get(0);
     assert_eq!(status, "ready");
+
+    // Unlike a manual quit, an unattended update must leave the runtime
+    // available to finish both a leased turn and a queued placement.
+    let (status, _) = post_with_bearer(&app, &idle_path, &owner_token).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "a leased turn");
+    connection
+        .execute(
+            "update agent_jobs
+             set status = 'queued', leased_by_runtime_id = null, leased_at = null,
+                 lease_expires_at = null, target_runtime_id = $2,
+                 payload = payload || jsonb_build_object('required_runtime_id', $2::uuid)
+             where id = $1",
+            &[&job_id, &runtime_id],
+        )
+        .await?;
+    let (status, _) = post_with_bearer(&app, &idle_path, &owner_token).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "a queued turn");
+    let still_ready: bool = connection
+        .query_one(
+            "select status = 'ready' and drain_expires_at is null from runtimes where id = $1",
+            &[&runtime_id],
+        )
+        .await?
+        .get(0);
+    assert!(still_ready, "busy checks must leave no fence");
+    connection
+        .execute("delete from agent_jobs where id = $1", &[&job_id])
+        .await?;
+    let (status, payload) = post_with_bearer(&app, &idle_path, &owner_token).await?;
+    assert_eq!(status, StatusCode::OK, "{payload}");
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["contractVersion"], 1);
+    assert_eq!(payload["runtimeId"], runtime_id.to_string());
+    assert_eq!(payload["status"], "draining");
+    assert_eq!(payload["activeJobCount"], 0);
+    assert!(payload["drainExpiresAt"].as_str().is_some());
+    let (status, _) = post_with_bearer(&app, &idle_path, &owner_token).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "do not take over a drain");
+
     // A dead runtime whose last heartbeat predates the final drain renewal
     // must not become schedulable merely because the renewable fence expires.
     connection
@@ -682,6 +725,9 @@ async fn desktop_owner_can_quit_after_its_space_was_deleted() -> anyhow::Result<
 
     let (status, _) = post_with_bearer(&app, &drain_path, &teammate_token).await?;
     assert_eq!(status, StatusCode::NOT_FOUND, "a teammate cannot drain it");
+    let (status, _) =
+        post_with_bearer(&app, &format!("{drain_path}-if-idle"), &owner_token).await?;
+    assert_eq!(status, StatusCode::GONE, "a deleted space cannot restart");
     let (status, _) = post_with_bearer(
         &app,
         &format!("/projects/{project_id}/runtime/{}/drain", Uuid::new_v4()),

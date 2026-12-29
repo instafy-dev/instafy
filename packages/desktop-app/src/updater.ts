@@ -21,6 +21,7 @@ export type DesktopUpdaterPhase =
 
 export type DesktopUpdaterStatus = {
   isEnabled: boolean;
+  automaticUpdates: boolean;
   channel: string;
   currentVersion: string;
   feedUrl: string;
@@ -34,7 +35,7 @@ export type DesktopUpdaterStatus = {
 };
 
 export type DesktopUpdaterInstallRequest = {
-  source: "native_prompt" | "renderer";
+  source: "native_prompt" | "renderer" | "automatic";
   availableVersion?: string;
 };
 
@@ -44,7 +45,21 @@ export type DesktopUpdaterInstallRequestHandler = (
 
 export type StartDesktopUpdaterOptions = {
   requestInstall?: DesktopUpdaterInstallRequestHandler;
+  automaticUpdates?: boolean;
+  saveAutomaticUpdates?: (enabled: boolean) => void;
+  showDownloadProgress?: (onClose: () => void) => DownloadProgressWindow;
 };
+
+type DownloadProgressWindow = {
+  update: (progress: DesktopUpdaterDownloadProgress) => void;
+  close: () => void;
+};
+
+let saveAutomaticUpdates: StartDesktopUpdaterOptions["saveAutomaticUpdates"];
+let preferenceChosen = false;
+let showDownloadProgress: StartDesktopUpdaterOptions["showDownloadProgress"];
+let progressWindow: DownloadProgressWindow | undefined;
+const AUTOMATIC_RESTART_POLL_MS = 60_000;
 
 const DEFAULT_DESKTOP_UPDATE_FEED_BASE_URL = "https://downloads.instafy.dev/desktop-app";
 const DEFAULT_DESKTOP_UPDATE_CHANNEL = "stable";
@@ -63,7 +78,7 @@ let lastCheckStartedAtMs = 0;
 let declinedVersion: string | null = null;
 
 let promptInFlight = false;
-let macUpdateInFlight = false;
+let nativeUpdateInFlight = false;
 let pendingDownloadedPromptVersion: string | null = null;
 let suppressAvailablePrompt = false;
 let installRequestHandler: DesktopUpdaterInstallRequestHandler | null = null;
@@ -86,6 +101,7 @@ function buildDesktopUpdaterStatus(): DesktopUpdaterStatus {
   const channel = resolveDesktopUpdateChannel();
   return {
     isEnabled: app.isPackaged,
+    automaticUpdates: false,
     channel,
     currentVersion: app.getVersion(),
     feedUrl: resolveDesktopUpdateFeedUrl(channel),
@@ -98,8 +114,53 @@ function showUpdaterMessageBox(options: Electron.MessageBoxOptions) {
   return window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options);
 }
 
+export function setAutomaticDesktopUpdates(enabled: boolean) {
+  if (!app.isPackaged || !saveAutomaticUpdates) {
+    throw new Error("Automatic updates are unavailable.");
+  }
+  saveAutomaticUpdates(enabled);
+  preferenceChosen = true;
+  desktopUpdaterStatus.automaticUpdates = enabled;
+  if (enabled && desktopUpdaterStatus.phase === "update_available" && !promptInFlight) {
+    void downloadDesktopUpdateNow();
+  }
+  return desktopUpdaterStatus;
+}
+
+function finishUpdaterPrompt() {
+  promptInFlight = false;
+  const pendingVersion = pendingDownloadedPromptVersion;
+  pendingDownloadedPromptVersion = null;
+  if (pendingVersion && !desktopUpdaterStatus.automaticUpdates) {
+    void showDownloadedDesktopUpdatePrompt(pendingVersion);
+  }
+}
+
+// Only ask on a version change, and remember either answer on this computer.
+export async function offerAutomaticDesktopUpdates() {
+  if (!app.isPackaged || preferenceChosen || promptInFlight || !saveAutomaticUpdates) return;
+  promptInFlight = true;
+  try {
+    const result = await showUpdaterMessageBox({
+      type: "question",
+      buttons: ["Turn on automatic updates", "Keep asking"],
+      defaultId: 1,
+      cancelId: 1,
+      title: "Instafy updated",
+      message: "Install future updates automatically?",
+      detail: "Instafy will download updates in the background and restart after 5 minutes without input, once local jobs finish. You can change this in App updates.",
+    });
+    if (!preferenceChosen) setAutomaticDesktopUpdates(result.response === 0);
+  } finally {
+    finishUpdaterPrompt();
+    if (desktopUpdaterStatus.automaticUpdates && desktopUpdaterStatus.phase === "update_available") {
+      void downloadDesktopUpdateNow();
+    }
+  }
+}
+
 async function runDesktopUpdateCheck(options: { suppressPrompts?: boolean; throttleMs?: number } = {}) {
-  if (desktopUpdaterStatus.phase === "downloading") {
+  if (desktopUpdaterStatus.phase === "downloading" || desktopUpdaterStatus.phase === "downloaded") {
     return desktopUpdaterStatus;
   }
   if (options.throttleMs && Date.now() - lastCheckStartedAtMs < options.throttleMs) {
@@ -114,11 +175,8 @@ async function runDesktopUpdateCheck(options: { suppressPrompts?: boolean; throt
   if (options.suppressPrompts) {
     suppressAvailablePrompt = true;
   }
-  const updateWasDownloaded = desktopUpdaterStatus.phase === "downloaded";
   try {
-    if (!updateWasDownloaded) {
-      desktopUpdaterStatus.phase = "checking";
-    }
+    desktopUpdaterStatus.phase = "checking";
     desktopUpdaterStatus.lastCheckedAt = new Date().toISOString();
     desktopUpdaterStatus.lastError = undefined;
     await autoUpdater.checkForUpdates();
@@ -127,9 +185,7 @@ async function runDesktopUpdateCheck(options: { suppressPrompts?: boolean; throt
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (!updateWasDownloaded) {
-      desktopUpdaterStatus.phase = "error";
-    }
+    desktopUpdaterStatus.phase = "error";
     desktopUpdaterStatus.lastError = message;
     desktopLog("warn", "[instafy-desktop] updater check failed", {
       feedUrl: desktopUpdaterStatus.feedUrl,
@@ -138,8 +194,7 @@ async function runDesktopUpdateCheck(options: { suppressPrompts?: boolean; throt
   } finally {
     if (
       desktopUpdaterStatus.phase === "up_to_date" ||
-      desktopUpdaterStatus.phase === "error" ||
-      desktopUpdaterStatus.phase === "idle"
+      desktopUpdaterStatus.phase === "error"
     ) {
       suppressAvailablePrompt = false;
     }
@@ -147,7 +202,22 @@ async function runDesktopUpdateCheck(options: { suppressPrompts?: boolean; throt
   return desktopUpdaterStatus;
 }
 
-async function downloadDesktopUpdateNow() {
+function showCurrentDownload() {
+  try {
+    progressWindow ??= showDownloadProgress?.(() => { progressWindow = undefined; });
+    if (desktopUpdaterStatus.downloadProgress) progressWindow?.update(desktopUpdaterStatus.downloadProgress);
+  } catch {
+    desktopLog("warn", "[instafy-desktop] unable to open update progress");
+  }
+}
+
+function finishDownloadProgress() {
+  progressWindow?.close();
+  progressWindow = undefined;
+  setWindowDownloadIndicator(clearDesktopUpdaterDownloadProgress(desktopUpdaterStatus));
+}
+
+async function downloadDesktopUpdateNow(interactive = false) {
   if (desktopUpdaterStatus.phase === "downloading" || desktopUpdaterStatus.phase === "downloaded") {
     return desktopUpdaterStatus;
   }
@@ -156,10 +226,21 @@ async function downloadDesktopUpdateNow() {
     desktopUpdaterStatus.lastError = "Desktop updates are only available in packaged builds.";
     return desktopUpdaterStatus;
   }
+  // Show activity before the first byte arrives, including cached downloads
+  // that never emit a progress event. Values above 1 are indeterminate.
+  setWindowDownloadIndicator(2);
+  if (interactive) showCurrentDownload();
   await settleDesktopUpdaterDownload(
     desktopUpdaterStatus,
     () => autoUpdater.downloadUpdate(),
     (message) => {
+      finishDownloadProgress();
+      if (interactive) {
+        void showUpdaterMessageBox({
+          type: "warning", buttons: ["OK"], title: "Download failed",
+          message: "Instafy couldn’t download the update. Try again in App updates.",
+        }).catch(() => undefined);
+      }
       desktopLog("warn", "[instafy-desktop] updater download failed", {
         feedUrl: desktopUpdaterStatus.feedUrl,
         message,
@@ -173,16 +254,20 @@ async function downloadDesktopUpdateNow() {
 // means its authenticated loopback feed is listening. Normally quitAndInstall
 // would start Squirrel's asynchronous staging after we already stopped the
 // runtime and approved quit. Finish that work before offering a restart.
-function runMacUpdateStep(step: "stage" | "install"): Promise<boolean> {
+function runNativeUpdateStep(step: "stage" | "install"): Promise<boolean> {
   return new Promise((resolve) => {
+    const mac = process.platform === "darwin";
+    const installer = mac ? nativeUpdater : autoUpdater;
     let feed = "";
     const finish = (ready: boolean) => {
       clearTimeout(timer);
       app.removeListener("will-quit", onReady);
-      nativeUpdater.removeListener("update-downloaded", onStaged);
-      nativeUpdater.removeListener("update-not-available", onFailure);
-      nativeUpdater.removeListener("error", onFailure);
-      macUpdateInFlight = false;
+      if (step === "stage") {
+        nativeUpdater.removeListener("update-downloaded", onStaged);
+        nativeUpdater.removeListener("update-not-available", onFailure);
+      }
+      installer.removeListener("error", onFailure);
+      nativeUpdateInFlight = false;
       resolve(ready);
     };
     const onReady = () => finish(true);
@@ -194,8 +279,8 @@ function runMacUpdateStep(step: "stage" | "install"): Promise<boolean> {
     const onFailure = () => finish(false);
     const timer = setTimeout(onFailure, step === "stage" ? 120_000 : 30_000);
     timer.unref();
-    macUpdateInFlight = true;
-    nativeUpdater.once("error", onFailure);
+    nativeUpdateInFlight = true;
+    installer.once("error", onFailure);
     try {
       if (step === "stage") {
         feed = nativeUpdater.getFeedURL().replace(/\/+$/, "");
@@ -206,7 +291,8 @@ function runMacUpdateStep(step: "stage" | "install"): Promise<boolean> {
       } else {
         // quitAndInstall returns void even if the native restart stalls.
         app.once("will-quit", onReady);
-        autoUpdater.quitAndInstall();
+        if (mac) autoUpdater.quitAndInstall();
+        else autoUpdater.quitAndInstall(true, true); // Silent installer, then relaunch.
       }
     } catch {
       onFailure();
@@ -269,17 +355,17 @@ export function isDesktopUpdaterReadyToInstall(): boolean {
  * Performs the native installer handoff after the main process has approved an
  * update restart. Callers must complete runtime/job shutdown coordination first.
  */
-export async function performDesktopUpdaterInstallAfterQuitApproved(): Promise<boolean> {
+export async function performDesktopUpdaterInstallAfterQuitApproved(automatic = false): Promise<boolean> {
   if (!isDesktopUpdaterReadyToInstall()) {
     return false;
   }
-  if (process.platform !== "darwin") {
+  if (process.platform !== "darwin" && !automatic) {
     autoUpdater.quitAndInstall();
     return true;
   }
-  if (await runMacUpdateStep("install")) return true;
+  if (await runNativeUpdateStep("install")) return true;
   desktopUpdaterStatus.phase = "error";
-  desktopUpdaterStatus.lastError = "macOS could not restart Instafy. Reopen the app or use the signed installer.";
+  desktopUpdaterStatus.lastError = "Instafy could not restart. Reopen the app or use the installer.";
   return false;
 }
 
@@ -294,7 +380,11 @@ function setWindowDownloadIndicator(value: number) {
 // prompt flow; "already current" and failures get told to the user's face.
 export async function checkForDesktopUpdatesInteractively() {
   const status = await runDesktopUpdateCheck();
-  if (status.phase === "up_to_date") {
+  if (status.phase === "downloaded" && status.availableVersion) {
+    await showDownloadedDesktopUpdatePrompt(status.availableVersion);
+  } else if (status.phase === "downloading") {
+    showCurrentDownload();
+  } else if (status.phase === "up_to_date") {
     await showUpdaterMessageBox({
       type: "info",
       buttons: ["OK"],
@@ -349,18 +439,17 @@ async function showDownloadedDesktopUpdatePrompt(version: string) {
     const message = error instanceof Error ? error.message : String(error);
     desktopLog("warn", "[instafy-desktop] updater restart prompt failed", { message });
   } finally {
-    promptInFlight = false;
-    const pendingVersion = pendingDownloadedPromptVersion;
-    pendingDownloadedPromptVersion = null;
-    if (pendingVersion) {
-      void showDownloadedDesktopUpdatePrompt(pendingVersion);
-    }
+    finishUpdaterPrompt();
   }
 }
 
 export function startDesktopUpdater(options: StartDesktopUpdaterOptions = {}) {
   desktopUpdaterStatus.isEnabled = app.isPackaged;
   installRequestHandler = options.requestInstall ?? null;
+  saveAutomaticUpdates = options.saveAutomaticUpdates;
+  preferenceChosen = typeof options.automaticUpdates === "boolean";
+  desktopUpdaterStatus.automaticUpdates = app.isPackaged && options.automaticUpdates === true;
+  showDownloadProgress = options.showDownloadProgress;
   if (!app.isPackaged) {
     return;
   }
@@ -387,31 +476,36 @@ export function startDesktopUpdater(options: StartDesktopUpdaterOptions = {}) {
   autoUpdater.on("error", (error) => {
     // MacUpdater re-emits Squirrel errors. The native step handles these
     // without passing native paths or the local feed URL to the renderer.
-    if (macUpdateInFlight) return;
+    if (nativeUpdateInFlight) return;
     const message = error instanceof Error ? error.message : String(error);
     if (desktopUpdaterStatus.phase !== "downloaded") {
       desktopUpdaterStatus.phase = "error";
     }
     desktopUpdaterStatus.lastError = message;
-    setWindowDownloadIndicator(clearDesktopUpdaterDownloadProgress(desktopUpdaterStatus));
+    finishDownloadProgress();
     desktopLog("warn", "[instafy-desktop] updater error", { feedUrl, message });
   });
 
-  // The update download is large and previously gave no feedback at all
-  // between "Download update" and the ready-to-install prompt. Progress now
-  // reaches both surfaces users actually see: the dock icon (native progress
-  // bar) and the renderer status the sidebar dialog polls.
-  autoUpdater.on("download-progress", (event) => {
+  function reportProgress(event: Parameters<typeof applyDesktopUpdaterDownloadProgress>[1]) {
     setWindowDownloadIndicator(applyDesktopUpdaterDownloadProgress(desktopUpdaterStatus, event));
+    if (desktopUpdaterStatus.downloadProgress) progressWindow?.update(desktopUpdaterStatus.downloadProgress);
+  }
+  autoUpdater.on("download-progress", (event) => {
+    if (desktopUpdaterStatus.phase === "downloading" && !nativeUpdateInFlight) reportProgress(event);
   });
 
   autoUpdater.on("update-available", async (info) => {
-    if (desktopUpdaterStatus.phase === "downloaded") {
+    if (desktopUpdaterStatus.phase === "downloaded" || desktopUpdaterStatus.phase === "downloading") {
       suppressAvailablePrompt = false;
       return;
     }
     desktopUpdaterStatus.phase = "update_available";
     desktopUpdaterStatus.availableVersion = info.version;
+    if (desktopUpdaterStatus.automaticUpdates) {
+      suppressAvailablePrompt = false;
+      void downloadDesktopUpdateNow();
+      return;
+    }
     // The status above still reports the update regardless, so the in-app
     // surface and the menu item can offer it whenever the user goes looking.
     const mayPrompt = shouldPromptForUpdate(info.version, {
@@ -437,24 +531,26 @@ export function startDesktopUpdater(options: StartDesktopUpdaterOptions = {}) {
         title: "Update available",
         message: `Instafy ${info.version} is available.`,
         detail: "Download it now, then choose when to restart and install it.",
+        ...(!preferenceChosen && saveAutomaticUpdates ? {
+          checkboxLabel: "Update automatically and restart after 5 minutes idle, once local jobs finish",
+          checkboxChecked: false,
+        } : {}),
       });
       shouldDownload = result.response === 0;
       declinedVersion = nextDeclinedVersion(info.version, shouldDownload, declinedVersion);
+      if (shouldDownload && !preferenceChosen && saveAutomaticUpdates) {
+        setAutomaticDesktopUpdates(result.checkboxChecked === true);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       desktopLog("warn", "[instafy-desktop] updater prompt failed", { message });
     } finally {
-      promptInFlight = false;
-      const pendingVersion = pendingDownloadedPromptVersion;
-      pendingDownloadedPromptVersion = null;
-      if (pendingVersion) {
-        void showDownloadedDesktopUpdatePrompt(pendingVersion);
-      }
+      finishUpdaterPrompt();
     }
     if (shouldDownload) {
       // EventEmitter does not observe rejected async-listener promises. The
       // download helper records failures into updater state and always settles.
-      void downloadDesktopUpdateNow();
+      void downloadDesktopUpdateNow(true);
     }
   });
 
@@ -470,12 +566,17 @@ export function startDesktopUpdater(options: StartDesktopUpdaterOptions = {}) {
   });
 
   autoUpdater.on("update-downloaded", async (info) => {
-    setWindowDownloadIndicator(clearDesktopUpdaterDownloadProgress(desktopUpdaterStatus));
-    if (process.platform === "darwin" && !(await runMacUpdateStep("stage"))) {
+    if (process.platform === "darwin") {
+      const total = desktopUpdaterStatus.downloadProgress?.totalBytes ?? 0;
+      reportProgress({ percent: 100, transferred: total, total });
+    }
+    if (process.platform === "darwin" && !(await runNativeUpdateStep("stage"))) {
+      finishDownloadProgress();
       const message = "macOS could not prepare the update. Try downloading it again or use the signed installer.";
       desktopUpdaterStatus.phase = "error";
       desktopUpdaterStatus.lastError = message;
       desktopLog("warn", "[instafy-desktop] macOS update staging failed");
+      if (desktopUpdaterStatus.automaticUpdates) return;
       await showUpdaterMessageBox({
         type: "warning",
         buttons: ["OK"],
@@ -484,10 +585,11 @@ export function startDesktopUpdater(options: StartDesktopUpdaterOptions = {}) {
       }).catch(() => undefined);
       return;
     }
+    finishDownloadProgress();
     desktopUpdaterStatus.phase = "downloaded";
     desktopUpdaterStatus.availableVersion = info.version;
     desktopUpdaterStatus.lastDownloadedAt = new Date().toISOString();
-    await showDownloadedDesktopUpdatePrompt(info.version);
+    if (!desktopUpdaterStatus.automaticUpdates) await showDownloadedDesktopUpdatePrompt(info.version);
   });
 
   // Coming back to the app is when learning about an update costs least.
@@ -502,6 +604,12 @@ export function startDesktopUpdater(options: StartDesktopUpdaterOptions = {}) {
   setInterval(() => {
     void runDesktopUpdateCheck();
   }, UPDATE_CHECK_INTERVAL_MS).unref();
+  setInterval(() => {
+    if (desktopUpdaterStatus.automaticUpdates && isDesktopUpdaterReadyToInstall() &&
+        !installRequestInFlight && !promptInFlight) {
+      void requestDownloadedDesktopUpdateInstall("automatic");
+    }
+  }, AUTOMATIC_RESTART_POLL_MS).unref();
 }
 
 export const desktopUpdaterStatus = buildDesktopUpdaterStatus();

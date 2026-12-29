@@ -12,7 +12,7 @@ import {
   type AccessTokenSource,
 } from "./config.js";
 import { formatAuthRejectedError, formatAuthRequiredError } from "./errors.js";
-import { fetchWithControllerAuth } from "./controller-fetch.js";
+import { cleanUrl, fetchWithControllerAuth } from "./controller-fetch.js";
 import {
   resolveRuntimeBoundControllerUrl,
   resolveRuntimeControllerCredential,
@@ -128,13 +128,6 @@ export function buildRatholeEnvironment(
     }
   }
   return environment;
-}
-
-/** `raw` without trailing slashes. A loop, not a regex, so a long run of slashes stays linear. */
-export function cleanUrl(raw: string): string {
-  let end = raw.length;
-  while (end > 0 && raw[end - 1] === "/") end -= 1;
-  return raw.slice(0, end);
 }
 
 function normalizeTunnelPurpose(raw: string): string | null {

@@ -24,6 +24,7 @@ describe("Studio draft navigation", () => {
   let guardAccountChange: ReturnType<typeof useStudioGuardedAccountChange>;
   let stageAttachment: (sending: boolean) => void;
   let finish: () => void;
+  const reportRestartBlocked = vi.fn<(_blocked: boolean) => Promise<void>>().mockResolvedValue(undefined);
 
   function Editor() {
     const [name, setName] = useStudioDraftState("profile:user:name", "Alex");
@@ -61,6 +62,10 @@ describe("Studio draft navigation", () => {
   };
   const dialog = () => container.querySelector('[role="dialog"]');
   beforeEach(async () => {
+    reportRestartBlocked.mockClear();
+    Object.defineProperty(window, "instafyDesktop", {
+      configurable: true, value: { desktopUpdaterSetRestartBlocked: reportRestartBlocked },
+    });
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     busy = false;
     discarded.mockClear();
@@ -70,7 +75,23 @@ describe("Studio draft navigation", () => {
   });
   afterEach(async () => {
     await act(async () => root.unmount()); router.dispose(); container.remove();
+    Reflect.deleteProperty(window, "instafyDesktop");
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  it("defers automatic restarts for drafts, protected editors and unsent chat attachments", async () => {
+    expect(reportRestartBlocked).toHaveBeenLastCalledWith(false);
+    await act(async () => edit("Draft"));
+    expect(reportRestartBlocked).toHaveBeenLastCalledWith(true);
+    await navigate("/elsewhere"); await click("Discard and leave");
+    await navigate("/studio?panel=settings");
+    expect(reportRestartBlocked).toHaveBeenLastCalledWith(false);
+    await act(async () => startFlow());
+    expect(reportRestartBlocked).toHaveBeenLastCalledWith(true);
+    await act(async () => finish());
+    expect(reportRestartBlocked).toHaveBeenLastCalledWith(false);
+    await act(async () => stageAttachment(false));
+    expect(reportRestartBlocked).toHaveBeenLastCalledWith(true);
   });
 
   it("retains ordinary edits across panels and Back/Forward without a dialog", async () => {

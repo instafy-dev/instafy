@@ -1,5 +1,5 @@
 import { useNativeBackButtonAction } from "../native/useNativeBackButtonAction";
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useBlocker } from "react-router-dom";
 import { Button } from "../components/Button";
 import { StudioDialogModal } from "../components/aria/StudioModal";
@@ -69,6 +69,15 @@ export function StudioDraftNavigationGuard({ children, canChangeAccount }: {
   // In the Desktop app a blocked unload silently cancels closing the window or
   // quitting (no dialog is shown there), so kept file buffers never block it.
   const blocksUnload = hasWork && !(onlyFileBuffers && isDesktopShell());
+  // An unattended restart must also preserve in-memory files and quoted
+  // replies, even when the person could choose to close the window manually.
+  const blocksRestart = blocksUnload || Boolean(attachments);
+  useLayoutEffect(() => {
+    const report = window.instafyDesktop?.desktopUpdaterSetRestartBlocked;
+    if (!report) return;
+    void report(blocksRestart).catch(() => undefined);
+    return () => { void report(true).catch(() => undefined); };
+  }, [blocksRestart]);
   useEffect(() => {
     if (!blocksUnload) return;
     const beforeUnload = (event: BeforeUnloadEvent) => {

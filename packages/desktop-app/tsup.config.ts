@@ -31,6 +31,7 @@ export default defineConfig({
   entry: {
     main: "src/main.ts",
     preload: "src/preload.ts",
+    desktopUpdatePreload: "src/desktopUpdatePreload.ts",
     logging: "src/logging.ts",
     deepLinks: "src/deepLinks.ts",
     desktopNotifications: "src/desktopNotifications.ts",
