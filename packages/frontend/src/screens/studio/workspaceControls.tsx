@@ -39,6 +39,7 @@ export interface WorkspaceControlsContextValue {
     onKeep: (id: string) => void;
   };
   onOpenHome?: () => void;
+  onManageSpaceConnections?: () => void;
   onOpenTeamSwitcher?: () => void;
   onNavigateBack?: () => void;
   onOpenOrgSettings?: (organizationId?: string | null, category?: "profile" | "members") => void;

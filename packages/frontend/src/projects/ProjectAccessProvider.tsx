@@ -107,6 +107,7 @@ export interface ProjectAccessContextValue {
   canWriteProject: boolean;
   canShareProject: boolean;
   canManageProject: boolean;
+  canManageConnections: boolean;
   /**
    * `none` when this server cannot store chat attachments (no Supabase
    * Storage), null while unknown. Clients turn uploads off only for `none`.
@@ -731,7 +732,7 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
         }
 
         const resolvedCapabilities = mintedProject
-          ? ownerProjectCapabilities()
+          ? { ...ownerProjectCapabilities(), canManageConnections: true }
           : resolveProjectCapabilities(projectSummary, user?.id ?? null);
         setProjectCapabilities({ projectId: targetProjectId, value: resolvedCapabilities });
 
@@ -1248,6 +1249,7 @@ export function ProjectAccessProvider({ children }: { children: ReactNode }) {
       canWriteProject: activeCapabilities?.canWrite ?? !hasSupabaseConfig,
       canShareProject: activeCapabilities?.canShare ?? !hasSupabaseConfig,
       canManageProject: activeCapabilities?.canManage ?? !hasSupabaseConfig,
+      canManageConnections: activeCapabilities?.canManageConnections ?? false,
       chatAttachments: resolveChatAttachmentsMode(hasSupabaseConfig, activeCapabilities),
     }),
     [

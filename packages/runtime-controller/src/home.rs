@@ -1,5 +1,5 @@
-//! Home is an account's shortcut to one ordinary private chat. Neither the
-//! shortcut nor the title confers permission to read another space.
+//! Home owns one ordinary personal project per account. Its default private
+//! chat can be replaced without losing the space or granting any new access.
 use axum::{
     extract::State,
     http::{HeaderMap, StatusCode},
@@ -13,7 +13,10 @@ use uuid::Uuid;
 use crate::{
     auth::{authenticate_request, require_user_session, RequestContext},
     database_unavailable, forbidden,
-    projects::{ensure_project_write_access, load_project_record},
+    projects::{
+        check_org_capacity, ensure_project_write_access, insert_org_project, load_project_record,
+        upsert_org, OrgUpsertOutcome,
+    },
     recommendations::{conversation_event_payload, create_private_root, validate_private_root},
     ApiError, AppState,
 };
@@ -28,20 +31,27 @@ pub(crate) fn router() -> Router<AppState> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct OpenHome {
     user_id: Uuid,
-    project_id: Uuid,
+    // Older clients explicitly choose a host. Never redirect such a request
+    // into a different project with different files and billing.
+    project_id: Option<Uuid>,
+    #[serde(default)]
+    confirm_last_slot: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Home {
     user_id: Uuid,
     project_id: Uuid,
     conversation_id: Uuid,
+    is_personal_home: bool,
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Selection {
     home: Option<Home>,
+    personal_space: bool,
 }
 
 fn storage(error: impl std::fmt::Display) -> Error {
@@ -65,12 +75,19 @@ async fn current_home(
     context: &RequestContext,
     user_id: Uuid,
 ) -> Result<Option<Home>, Error> {
-    let Some(row) = tx.query_opt(
-        "select c.project_id, c.id from home_chats h join conversations c on c.id=h.conversation_id
+    let Some(row) = tx
+        .query_opt(
+            "select c.project_id, c.id, exists (
+             select 1 from home_spaces s where s.user_id=h.user_id and s.project_id=c.project_id
+         ) as personal
+         from home_chats h join conversations c on c.id=h.conversation_id
          where h.user_id=$1 and c.thread_kind is distinct from 'automation'
            and not public.is_internal_conversation(c.id)",
-        &[&user_id],
-    ).await.map_err(storage)? else {
+            &[&user_id],
+        )
+        .await
+        .map_err(storage)?
+    else {
         return Ok(None);
     };
     let project_id = row.get("project_id");
@@ -87,6 +104,7 @@ async fn current_home(
             user_id,
             project_id,
             conversation_id,
+            is_personal_home: row.get("personal"),
         })),
         Ok(_) | Err((StatusCode::FORBIDDEN | StatusCode::NOT_FOUND | StatusCode::CONFLICT, _)) => {
             Ok(None)
@@ -107,8 +125,67 @@ async fn get_home(
     tx.commit().await.map_err(storage)?;
     Ok((
         [(axum::http::header::CACHE_CONTROL, "no-store")],
-        Json(Selection { home }),
+        Json(Selection {
+            home,
+            personal_space: true,
+        }),
     ))
+}
+
+// Called only under the caller's per-account Home lock. Never resolve a
+// project or billing owner by a display name or a client-supplied slug.
+async fn personal_project(
+    tx: &Transaction<'_>,
+    user_id: Uuid,
+    org_limit: i64,
+    confirm_last_slot: bool,
+) -> Result<Uuid, Error> {
+    let existing = tx
+        .query_opt(
+            "select s.project_id, s.org_id, p.status, p.org_id = s.org_id as same_org
+         from home_spaces s join projects p on p.id=s.project_id
+         where s.user_id=$1 for update of s, p",
+            &[&user_id],
+        )
+        .await
+        .map_err(storage)?;
+    let org_id = if let Some(row) = existing {
+        if row.get::<_, Option<bool>>("same_org") != Some(true) {
+            return Err(forbidden("Home space is no longer available"));
+        }
+        if row.get::<_, &str>("status") != "deleted" {
+            return Ok(row.get("project_id"));
+        }
+        // A space deletion tombstones the project. Reuse its billing scope
+        // without reviving any of its content, connections or schedules.
+        row.get("org_id")
+    } else {
+        if check_org_capacity(tx, user_id, org_limit).await? == Some(1) && !confirm_last_slot {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(ApiError::with_details(
+                    "Home would use the last organization slot",
+                    "home_last_organization_slot",
+                    serde_json::json!({"limit": org_limit}),
+                )),
+            ));
+        }
+        let slug = format!("home-{}", Uuid::new_v4().simple());
+        match upsert_org(tx, &slug, "Home", Some(user_id)).await? {
+            OrgUpsertOutcome::Created(id, _) => id,
+            _ => return Err(storage("could not allocate personal space")),
+        }
+    };
+    let project_id =
+        insert_org_project(tx, org_id, Some(user_id), None, "customer", Some("Home")).await?;
+    tx.execute(
+        "insert into home_spaces(user_id, project_id, org_id) values ($1,$2,$3)
+         on conflict(user_id) do update set project_id=excluded.project_id",
+        &[&user_id, &project_id, &org_id],
+    )
+    .await
+    .map_err(storage)?;
+    Ok(project_id)
 }
 
 async fn open_home(
@@ -130,17 +207,42 @@ async fn open_home(
     )
     .await
     .map_err(storage)?;
-    if let Some(home) = current_home(&tx, &context, user_id).await? {
-        if home.project_id != body.project_id {
+    let current = current_home(&tx, &context, user_id).await?;
+    if let Some(home) = current.as_ref().filter(|home| {
+        body.project_id
+            .map_or(home.is_personal_home, |id| id == home.project_id)
+    }) {
+        tx.commit().await.map_err(storage)?;
+        return Ok(Json(*home));
+    }
+    let (project_id, is_personal_home) = if let Some(project_id) = body.project_id {
+        let personal = tx
+            .query_opt(
+                "select project_id from home_spaces where user_id=$1",
+                &[&user_id],
+            )
+            .await
+            .map_err(storage)?
+            .map(|row| row.get::<_, Uuid>(0));
+        if current.is_some() || personal.is_some_and(|id| id != project_id) {
             return Err((
                 StatusCode::CONFLICT,
                 Json(ApiError::new("Home chat already has a space")),
             ));
         }
-        tx.commit().await.map_err(storage)?;
-        return Ok(Json(home));
-    }
-    let project_id = body.project_id;
+        (project_id, personal.is_some())
+    } else {
+        (
+            personal_project(
+                &tx,
+                user_id,
+                state.config.max_orgs_per_user,
+                body.confirm_last_slot,
+            )
+            .await?,
+            true,
+        )
+    };
     require_host(&tx, &context, user_id, project_id).await?;
     let conversation_id = create_private_root(&tx, &project_id, &user_id, "Home").await?;
     tx.execute(
@@ -166,5 +268,6 @@ async fn open_home(
         user_id,
         project_id,
         conversation_id,
+        is_personal_home,
     }))
 }

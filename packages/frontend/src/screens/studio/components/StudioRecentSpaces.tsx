@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type RefObject } from "react";
 import { DialogTrigger, Heading } from "react-aria-components";
-import { Check, Folder, Plus } from "iconoir-react";
+import { Check, Folder, Link, Plus } from "iconoir-react";
 import { AttentionBadge } from "../../../components/AttentionBadge";
 import { Button } from "../../../components/Button";
 import { ControlChevron } from "../../../components/ControlChevron";
@@ -17,6 +17,7 @@ export const SIDEBAR_RECENT_SPACE_LIMIT = 6;
 export interface RecentSpace {
   id: string;
   name: string;
+  isPersonalHome?: boolean;
   icon?: string | null;
   color?: string | null;
   avatarUrl?: string | null;
@@ -54,6 +55,7 @@ export interface StudioRecentSpacesProps {
   attentionCounts?: Readonly<Record<string, number>>;
   onSelectSpace: (id: string) => void;
   onBrowseAll: () => void;
+  onManageConnections?: () => void;
   /** Opens the "Create a new space" dialog; the last item of the list when given. */
   onNewSpace?: () => void;
   collapsed: boolean;
@@ -75,6 +77,7 @@ export function StudioRecentSpaces({
   attentionCounts,
   onSelectSpace,
   onBrowseAll,
+  onManageConnections,
   onNewSpace,
   collapsed,
   expanded,
@@ -105,7 +108,7 @@ export function StudioRecentSpaces({
     currentSpace ? `Choose space: ${spaceName(currentSpace)}` : "Choose space",
     currentAttention > 0 ? unreadDescription(currentAttention) : null,
   ].filter(Boolean).join(", ");
-  const spacesLabel = teamName ? `Spaces in ${teamName}` : "Spaces";
+  const spacesLabel = currentSpace?.isPersonalHome ? "Personal Home" : teamName ? `Spaces in ${teamName}` : "Spaces";
   const showSearch = usePopover && spaces.length > SIDEBAR_RECENT_SPACE_LIMIT;
   const normalizedQuery = showSearch ? query.trim().toLocaleLowerCase() : "";
   // Breadcrumbs are space switchers, including on a browser with no visit history.
@@ -121,7 +124,7 @@ export function StudioRecentSpaces({
         <SearchInput id={searchId} label="Find a space" placeholder="Find a space"
           inputTestId="sidebar-space-search" value={query} onChange={event => setQuery(event.target.value)} />
       </div> : null}
-      {visibleSpaces.length > 0 ? (
+      {currentSpace?.isPersonalHome ? null : visibleSpaces.length > 0 ? (
         <ul aria-label={usePopover ? spacesLabel : "Recent spaces"} className="flex flex-col gap-1">
           {visibleSpaces.map((space) => {
             const selected = space.id === activeProjectId;
@@ -179,6 +182,18 @@ export function StudioRecentSpaces({
           <ControlChevron direction="right" />
         </span>
       </Button>
+      {onManageConnections && currentSpace ? (
+        <Button variant="ghost" size="sm" radius="lg" fullWidth
+          data-testid="sidebar-space-connections"
+          className="min-h-11 !justify-start gap-2 px-2.5 text-sm font-normal text-slate-600 dark:text-slate-400"
+          onPress={() => {
+            setPopoverOpen(false);
+            onManageConnections();
+          }}>
+          <Link className="h-4 w-4 shrink-0" aria-hidden="true" />
+          Connected spaces
+        </Button>
+      ) : null}
       {onNewSpace ? (
         <Button
           variant="ghost"
@@ -219,7 +234,7 @@ export function StudioRecentSpaces({
     >
       {pathPresentation && currentSpace ? <SpaceIdentity
         name={spaceName(currentSpace)} icon={currentSpace.icon} color={currentSpace.color} avatarUrl={currentSpace.avatarUrl}
-        showInitial={!compactPath} className="!h-5 !w-5 !rounded-md !text-xs"
+        showInitial={!compactPath && !currentSpace.isPersonalHome} className="!h-5 !w-5 !rounded-md !text-xs"
       /> : null}
       {!pathPresentation ? <span className={`relative ${iconClassName}`}>
         {currentSpace ? <SpaceIdentity name={spaceName(currentSpace)} icon={currentSpace.icon} color={currentSpace.color} avatarUrl={currentSpace.avatarUrl}

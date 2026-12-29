@@ -244,8 +244,8 @@ title. Desktop panels and standalone panels keep their own headings. The mobile 
 provides a semantic page heading for assistive technology.
 
 Navigation uses a solid warm off-white surface in light mode and the dark rail
-surface in dark mode. On desktop, the selected team's icon connects to its inner
-navigation with a curved neutral bridge. The outer organization rail is slightly
+surface in dark mode. On desktop, the selected Home or team icon connects to
+the inner navigation with the same soft curve. The outer organization rail is slightly
 recessed and the inner controls use the lighter rail surface; organization color stays
 in the identity icons and organization label. Activity and Search omit this connection.
 The desktop context header and inner rail share a flat surface without a divider
@@ -368,8 +368,8 @@ Browse teams and the account controls below it. Browse teams shows the signed-in
 account's accessible teams and spaces; it is not a public team directory.
 Invitation links continue to use the existing invitation acceptance flow.
 Home uses the static Instafy mark with an **Open Home chat** label and tooltip,
-in dark ink on light surfaces and white on dark surfaces. The selected Home or
-team has a persistent side marker as well as its background highlight.
+in dark ink on light surfaces and white on dark surfaces. A curved background
+connects the selected Home or team icon to its sidebar.
 
 The team chip opens an anchored menu for Switch team, Team overview and Team settings.
 The space chip beside it changes the working space. The expanded sidebar keeps
@@ -481,10 +481,11 @@ the saved message ID and the offset within the turn. Desktop stores no reply tex
 
 ## Conversation views
 
-**Home** opens the current account’s [private Home chat](Space-Connections.md).
-The first visit asks which owned space should host it. Subsequent visits open
-the existing transcript in the regular workspace. Back returns directly to the
-previous page. Opening the chat does not visit the activity feed.
+**Home** opens the current account’s [personal space](Space-Connections.md)
+directly in its default private chat. The first Home press creates the space.
+Accounts with a previous Home shortcut can open the original chat or create
+a personal Home. Back returns to the previous page. Each eligible space
+has its own **Connected spaces** settings.
 
 **More → Activity** has a global header with its title and Search, without the
 last space's breadcrumb. When reached from elsewhere in the signed-in session, a back arrow

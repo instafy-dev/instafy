@@ -89,6 +89,17 @@ describe("useStudioSearchRecords", () => {
     expect(options.onActivate).not.toHaveBeenCalled();
   });
 
+  it("keeps Home chats searchable without exposing a team for Home", async () => {
+    discover.mockResolvedValue({ status: "success", projects: [
+      { ...project("space-a"), projectName: "Home", isPersonalHome: true },
+      { ...project("space-b", "team-b"), projectName: "Home" },
+    ] });
+    await render({ scope: "all" });
+    expect(current.records.find(record => record.group === "Chats" && record.spaceId === "space-a")?.description).toBe("Home");
+    expect(current.records.find(record => record.group === "Chats" && record.spaceId === "space-b")?.description).toBe("team-b / Home");
+    expect(current.records.filter(record => record.title === "Team settings").map(record => record.orgId)).toEqual(["team-b"]);
+  });
+
   it("searches a space for someone who is not in its team", async () => {
     discover.mockImplementation(async ({ orgId }) => orgId
       ? { status: "error" }

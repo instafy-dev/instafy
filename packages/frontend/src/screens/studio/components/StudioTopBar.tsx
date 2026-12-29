@@ -7,6 +7,7 @@ import {
   ChatLines,
   Cube,
   Clock,
+  Link,
   MoreHoriz,
   NavArrowLeft,
   NavArrowRight,
@@ -74,6 +75,7 @@ export interface StudioTopBarProps {
   newChatInSidebar?: boolean;
   contextHeaderAbove?: boolean;
   inlineDesktop?: boolean;
+  history?: StudioHistory;
   mobilePageHeader?: MobilePageHeader;
   compactMobileContext?: {
     onSearch: () => void;
@@ -88,7 +90,7 @@ export interface StudioTopBarProps {
   };
 }
 
-export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobileContext, newChatInSidebar = false, contextHeaderAbove = false, inlineDesktop = false }: StudioTopBarProps = {}) {
+export function StudioTopBar({ history, mobileNavigation, mobilePageHeader, compactMobileContext, newChatInSidebar = false, contextHeaderAbove = false, inlineDesktop = false }: StudioTopBarProps = {}) {
   const {
     activeProjectName,
     onStartNewConversation,
@@ -98,6 +100,7 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
     onOpenProjectSettings,
     onOpenProfileSettings,
     onOpenHome,
+    onManageSpaceConnections,
     onOpenTeamSwitcher,
     onNavigateBack,
     navigationPage = "workspace",
@@ -178,6 +181,7 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
     }
     return conversations.find((conversation) => conversation.controllerId === parentId || conversation.localId === parentId) ?? null;
   }, [activeConversation?.parentConversationId, conversations]);
+  const personalHome = projectList.some(project => project.id === activeProjectId && project.isPersonalHome);
   const resolvedProjectName = activeProjectId ? spaceDisplayName(activeProjectName) : NO_SPACE_OPEN_NAME;
   const workConversation = conversationWorkspace && activeWorkspaceTab?.workspaceOwner
     ? conversations.find(conversation => conversation.localId === activeWorkspaceTab.workspaceOwner?.conversationId) : null;
@@ -526,7 +530,7 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
         <WorkspaceTabs
           titleBarInset={!inlineDesktop}
           flushStart={!inlineDesktop}
-          leading={<><StudioHistoryControls />{desktopParentConversationButton}</>}
+          leading={<><StudioHistoryControls history={history ?? mobileNavigation?.history} />{desktopParentConversationButton}</>}
           className="bg-transparent pr-0 pt-0 dark:bg-transparent"
           emptyStateContent={!hasDesktopTabs ? desktopEmptyStateTab : undefined}
           tabStripActions={
@@ -568,7 +572,7 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
         </div>
       ) : isLargeScreen ? (
         <div className={`flex items-center gap-2 px-4 sm:px-5 ${inlineDesktop ? "h-12" : "py-2"}`}>
-          <StudioHistoryControls />
+          <StudioHistoryControls history={history ?? mobileNavigation?.history} />
           {parentConversationButton}
           <div className="min-w-0 flex-1">{showConversationQuickTabs ? (
             <>
@@ -697,11 +701,12 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
               ...(onOpenHome ? [{ label: "Open Home chat", icon: <span aria-hidden="true"><OctoMark className="h-5 w-5" /></span>, onPress: onOpenHome }] : []),
               { label: "Search", icon: <Search className="h-5 w-5" aria-hidden="true" />, onPress: compactMobileContext.onSearch, testId: "mobile-header-search" },
             ] : []),
+            ...(onManageSpaceConnections ? [{ label: "Connected spaces", icon: <Link className="h-5 w-5" aria-hidden="true" />, onPress: onManageSpaceConnections, testId: "mobile-header-connections" }] : []),
             ...(mobilePageHeader?.menuActions ?? []),
           ]}
           spaceName={resolvedProjectName}
-          teamName={compactMobileContext ? resolvedTeamName : undefined}
-          showSpaceName={!contextHeaderAbove}
+          teamName={compactMobileContext && !personalHome ? resolvedTeamName : undefined}
+          showSpaceName={!contextHeaderAbove && !(personalHome && (mobilePageHeader?.title ?? chatTitle) === resolvedProjectName)}
           moreButtonRef={compactMobileContext?.searchTriggerRef}
           sidebarOpen={sidebarOpen}
           onOpenSettings={onOpenProjectSettings}
@@ -767,7 +772,7 @@ export function StudioTopBar({ mobileNavigation, mobilePageHeader, compactMobile
       )}
       {!isLargeScreen && !showTouchBottomDock && (!hasCompactNavigation || isGlobalPage) && studioHistoryControlsAvailable() ? (
         <div className={`flex items-center border-t border-slate-200/70 px-3 ${DARK_DIVIDER_BORDER_CLASS}`} data-testid="studio-mobile-history-bar">
-          <StudioHistoryControls />
+          <StudioHistoryControls history={history ?? mobileNavigation?.history} />
         </div>
       ) : null}
     </Header>

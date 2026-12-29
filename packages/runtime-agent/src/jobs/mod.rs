@@ -13246,10 +13246,7 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
                 &mut prompt_section_metrics,
                 "contextRecoveryObservation",
                 "\nCross-chat lookup observation requirement:\n\
-                - Routing identified missing prior evidence. Make a bounded read-only Instafy CLI lookup before answering; this requirement is independent of current workspace observation.\n\
-                - For this space start with `instafy conversation search \"<topic>\" --include-threads --json` using the topic/path terms from the latest request.\n\
-                - For local chats, if the search result is enough, answer from it. If not, inspect only the clearest match with `instafy conversation show <conversation-id> --transcript --json`.\n\
-                - Do not substitute shell searches over raw runtime/session artifacts such as `.codex-runtime*`, `.codex-runtime-fallback`, `.codex/sessions`, or runtime logs. Those are debugging traces, not the conversation memory contract.\n\
+                - Make the required bounded read-only Instafy CLI lookup in the requested scope. This is independent of current workspace observation.\n\
                 - If no command tool is callable or lookup returns no match, state the concrete blocker or ambiguity in the required final response format. Do not end with reasoning only.\n",
             );
         }
@@ -13504,7 +13501,7 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
                     "\nCross-chat context recovery response contract:\n\
                 - Return exactly one JSON object: { \"summary\": string, \"files\": [], optional \"actions\": [] }. Do not wrap JSON in Markdown.\n\
                 - Keep `summary` concise. Put each useful source (chat, thread, agent, lane or context card) beside the point it supports. Skip routine citations and trailing source lists unless requested.\n\
-                - If relevant context cards are already included, answer from them only when they are sufficient. Otherwise run the bounded Instafy CLI lookup described above before the final response.\n\
+                - Complete any required lookup before answering. Context cards and earlier reports cannot establish fresh activity.\n\
                 - Do not create a `multi_agent_plan` for a narrow recovery question. Do not edit files.\n\
                 - If the active conversation already contains a recent matching team/workstream/lead answer, treat that as stronger evidence than older context cards or broader conversation search results. If multiple current runs match, say which one you used or ask one clarification.\n\
                 - Do not answer from raw runtime/session logs or `.codex-runtime*` artifacts unless the user explicitly asked to inspect runtime debug logs.\n\
@@ -22998,7 +22995,7 @@ fn format_context_recovery_lookup_section(job: &LeaseJob, prompt_text: &str) -> 
     if is_home_chat(job) {
         let policy = markdown_section(learn::SPACE_REVIEW_TEMPLATE, "## Connected spaces")?;
         return Some(format!(
-            "\nContext recovery lookup required:\nFor a Home catch-up or priority question, including a comparison about a specific topic, use the connected workflow below first. Only use local lookup for a request scoped to this space or its history. When this space is also in scope and `localChats` is absent, check it separately with `instafy conversation list --limit 12 --include-threads --json`. Follow any explicit scope limit. Never search raw runtime or session files.\n{policy}\n"
+            "\nContext recovery lookup required:\nFor a Home catch-up or priority question, including a comparison about a specific topic, use the connected workflow below first. Start locally only for requests limited to this space or its history. Follow any explicit scope limit. Never search raw runtime or session files.\n{policy}\n"
         ));
     }
     Some(context_recovery_lookup_section())
@@ -23006,8 +23003,8 @@ fn format_context_recovery_lookup_section(job: &LeaseJob, prompt_text: &str) -> 
 
 fn context_recovery_lookup_section() -> String {
     let mut guidance = "\nContext recovery lookup required:\n\
-        - The latest request refers to another/earlier chat, previous discussion, or an unknown focused agent/thread.\n\
-        - Routing identified required prior evidence that was not supplied. Use the connected spaces workflow below for cross-space questions. For a lookup within this space only, start with `instafy agents context list --json --query \"<topic>\"` for compact cards and `instafy conversation search \"<topic>\" --include-threads --json` for prior chat/thread evidence.\n\
+        - For a question across spaces or a follow-up to one, use the connected spaces workflow below.\n\
+        - For a lookup within this space only, start with `instafy agents context list --json --query \"<topic>\"` for compact cards and `instafy conversation search \"<topic>\" --include-threads --json` for prior chat/thread evidence.\n\
         - For local results inspect only the clearest match with `instafy conversation show <conversation-id> --transcript --json` when search results are not enough.\n\
         - If an older CLI explicitly rejects `--transcript` as unknown, retry without that flag; truncated output is incomplete evidence.\n\
         - Do not substitute shell searches over raw runtime/session files such as `.codex-runtime*`, `.codex-runtime-fallback`, `.codex/sessions`, or runtime logs. Those files are debugging traces, not the user-facing conversation memory contract.\n\
@@ -43543,8 +43540,11 @@ pub(crate) mod tests {
         assert!(prompt.contains("Cross-chat context recovery response contract"));
         assert!(prompt.contains("active conversation already contains a recent matching"));
         assert!(prompt.contains("instafy agents context list --json --query"));
+        let local = "instafy conversation search \"<topic>\" --include-threads --json";
+        assert_eq!(prompt.matches(local).count(), 1);
         assert!(
-            prompt.contains("instafy conversation search \"<topic>\" --include-threads --json")
+            prompt.find("For a lookup within this space only").unwrap()
+                < prompt.find(local).unwrap()
         );
         assert!(prompt.contains("instafy conversation show <conversation-id> --transcript --json"));
         assert!(!prompt.contains("instafy conversation show <conversation-id> --json"));
@@ -44158,6 +44158,16 @@ pub(crate) mod tests {
             .expect("shared read policy");
         let guidance = context_recovery_lookup_section();
         assert!(guidance.contains(&section));
+        assert!(section.contains("Elsewhere default to this space"));
+        assert!(section.contains("instafy conversation list --limit 12 --include-threads --json"));
+        let retry = codex_missing_final_recovery_prompt(
+            "What is new here and in the connected spaces?",
+            tempdir().unwrap().path(),
+            &[],
+            true,
+        );
+        assert_eq!(retry.matches(&section).count(), 1);
+        assert!(!retry.contains("recommendations submit"));
         let delivery = markdown_section(&section, "### Write the answer or opener")
             .expect("focused answers and scheduled openers share presentation and grounding");
         assert!(delivery.contains("only to an explicit source"));

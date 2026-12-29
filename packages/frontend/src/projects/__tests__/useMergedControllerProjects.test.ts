@@ -18,6 +18,15 @@ function createLocalProject(overrides: Partial<ProjectListItem>): ProjectListIte
 }
 
 describe("mergeControllerProjects", () => {
+  it("uses the controller Home identity independently of the space title", () => {
+    const local = createLocalProject({ name: "Home" });
+    const projects = mergeControllerProjects([local], [
+      { projectId: local.id, projectName: "Home", orgId: local.orgId },
+      { projectId: "private", projectName: "Home", orgId: "internal", isPersonalHome: true },
+    ]);
+    expect(projects.filter(project => project.isPersonalHome).map(project => project.id)).toEqual(["private"]);
+  });
+
   it("uses saved controller identity including explicit clears for cached spaces", () => {
     const local = createLocalProject({ projectIcon: "🚀", projectColor: "blue" });
     expect(mergeControllerProjects([local], [{ projectId: local.id, orgId: local.orgId, projectIcon: null, projectColor: "green" }])[0]).toMatchObject({ projectIcon: null, projectColor: "green" });

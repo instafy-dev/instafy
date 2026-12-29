@@ -25,6 +25,7 @@ const fixture = vi.hoisted(() => ({
   showChatActions: true,
   newChatAvailable: true,
   navigationPage: "workspace" as "home" | "team" | "account" | "workspace",
+  manageConnections: vi.fn(),
   onStartNewConversation: vi.fn(),
   onStartPrivateConversation: vi.fn(),
   privateChatAvailable: false,
@@ -65,6 +66,7 @@ vi.mock("../../workspaceControls", () => ({ useWorkspaceControls: () => ({
   homeAttentionByProject: fixture.homeAttentionByProject,
   onOpenOrgSettings: fixture.settingsAvailable ? fixture.onSettings : undefined, onStartNewProject: fixture.onNewSpace,
   onToggleSidebar: fixture.onToggleSidebar,
+  onManageSpaceConnections: fixture.manageConnections,
   showChatActions: fixture.showChatActions,
   navigationPage: fixture.navigationPage,
   onStartNewConversation: fixture.newChatAvailable ? fixture.onStartNewConversation : undefined,
@@ -292,6 +294,35 @@ describe("StudioSidebar organization navigation", () => {
     fixture.discoveryError = "Couldn't refresh spaces.";
     await act(async () => window.dispatchEvent(new Event("focus")));
     expect(container.querySelector('[data-testid="sidebar-team-org-c"]')).toBeNull();
+  });
+
+  it("keeps personal Home selected outside the team rail even before the directory refreshes", async () => {
+    const home = { id: "home", name: "Atlas", orgId: "internal", orgName: "Hidden team", state: null, isRemoteOnly: false, isPersonalHome: true };
+    fixture.projects.push(home);
+    fixture.activeProjectId = home.id;
+    fixture.discoveredProjects = [];
+    await render({ navigationHeaderPortalTarget: headerPortal, navigationPresentation: "path" });
+    expect(container.querySelector('[data-testid="sidebar-home-button"]')?.getAttribute("aria-current")).toBe("page");
+    expect(container.querySelector('[data-testid="sidebar-team-internal"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-team-org-a"]')).not.toBeNull();
+    expect(headerPortal.textContent).toBe("Atlas");
+    expect(fixture.retry).not.toHaveBeenCalled();
+    await click("sidebar-space-button");
+    expect(document.body.textContent).not.toContain("Hidden team");
+    await click("sidebar-space-connections");
+    expect(fixture.manageConnections).toHaveBeenCalledOnce();
+  });
+
+  it("keeps switching spaces within one tap from the Home chat sheet", async () => {
+    fixture.desktop = false;
+    const home = { id: "home", name: "Atlas", orgId: "internal", orgName: "Hidden team", state: null, isRemoteOnly: false, isPersonalHome: true };
+    fixture.projects.push(home);
+    fixture.activeProjectId = home.id;
+    await render({ navigationHeaderPortalTarget: headerPortal, navigationPresentation: "path", mobileSheet: true, mobileOverlay: true });
+    expect(headerPortal.textContent).toBe("Switch space");
+    await click("sidebar-switch-space");
+    expect(document.body.textContent).not.toContain("Hidden team");
+    expect(document.body.textContent).toContain("Alpha");
   });
 
   it("names a first space created here before either directory lists it or its new team", async () => {

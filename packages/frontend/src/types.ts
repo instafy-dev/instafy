@@ -68,6 +68,7 @@ export interface BillingState {
 }
 
 export interface ProjectMetadata extends ProjectIdentity {
+  isPersonalHome?: boolean;
   projectType: ProjectType;
   projectName: string;
   prompt: string;

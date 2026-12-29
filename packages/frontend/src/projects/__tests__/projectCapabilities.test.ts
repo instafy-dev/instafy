@@ -11,6 +11,16 @@ const baseSummary = {
 };
 
 describe("resolveProjectCapabilities", () => {
+  it("only lets the owner of an active customer space manage connections, independently of sharing", () => {
+    const home = { ...baseSummary, isPersonalHome: true, ownerUserId: "owner", projectType: "customer", status: "active",
+      effectiveRole: "owner", canShare: false, canManage: false };
+    expect(resolveProjectCapabilities(home, "owner")?.canManageConnections).toBe(true);
+    expect(resolveProjectCapabilities({ ...home, isPersonalHome: false }, "owner")?.canManageConnections).toBe(true);
+    expect(resolveProjectCapabilities(home, "team-owner")?.canManageConnections).toBe(false);
+    expect(resolveProjectCapabilities({ ...home, status: "archived" }, "owner")?.canManageConnections).toBe(false);
+    expect(resolveProjectCapabilities({ ...home, projectType: "sandbox" }, "owner")?.canManageConnections).toBe(false);
+  });
+
   it("keeps viewers read-only when the controller returns explicit capabilities", () => {
     expect(
       resolveProjectCapabilities(
@@ -28,6 +38,7 @@ describe("resolveProjectCapabilities", () => {
       canWrite: false,
       canShare: false,
       canManage: false,
+      canManageConnections: false,
       chatAttachments: null,
     });
   });
@@ -49,6 +60,7 @@ describe("resolveProjectCapabilities", () => {
       canWrite: true,
       canShare: false,
       canManage: false,
+      canManageConnections: false,
       chatAttachments: null,
     });
   });
@@ -64,6 +76,7 @@ describe("resolveProjectCapabilities", () => {
       canWrite: true,
       canShare: true,
       canManage: true,
+      canManageConnections: false,
       chatAttachments: null,
     });
   });

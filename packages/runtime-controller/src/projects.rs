@@ -768,6 +768,8 @@ struct CreateOrgResponse {
 #[serde(rename_all = "camelCase")]
 struct ProjectSummary {
     project_id: Uuid,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    is_personal_home: bool,
     org_id: Option<Uuid>,
     org_slug: Option<String>,
     org_name: Option<String>,
@@ -804,8 +806,8 @@ impl ProjectSummary {
     fn with_access(mut self, access: ProjectAccess) -> Self {
         self.effective_role = Some(access.role.as_str().to_string());
         self.can_write = Some(access.can_write());
-        self.can_share = Some(access.can_share);
-        self.can_manage = Some(access.can_manage);
+        self.can_share = Some(access.can_share && !self.is_personal_home);
+        self.can_manage = Some(access.can_manage && !self.is_personal_home);
         self
     }
 }
@@ -1532,7 +1534,8 @@ async fn list_organizations(
                         to_jsonb(o) ->> 'accent_color' as accent_color
                  from organizations o
                  join org_memberships m on m.org_id = o.id
-                 where m.user_id = $1",
+                 where m.user_id = $1
+                   and not exists (select 1 from home_spaces h where h.org_id = o.id)",
                 &[&user_id],
             )
             .await
@@ -1570,6 +1573,51 @@ async fn list_organizations(
         .collect();
 
     Ok(Json(OrgListResponse { orgs }))
+}
+
+/// Under the owner lock, return the remaining slots (None for unlimited).
+pub(crate) async fn check_org_capacity(
+    transaction: &tokio_postgres::Transaction<'_>,
+    owner: Uuid,
+    limit: i64,
+) -> Result<Option<i64>, (StatusCode, Json<ApiError>)> {
+    if limit <= 0 {
+        return Ok(None);
+    }
+    // A concurrent team and first Home must not both claim the last slot.
+    transaction
+        .query_one(
+            "select pg_advisory_xact_lock(hashtextextended('org-count:' || $1::uuid::text,0))",
+            &[&owner],
+        )
+        .await
+        .map_err(|error| database_unavailable("Organization limit", error))?;
+    // Count only orgs the user MINTED, not ones they were invited
+    // into as owner: upsert_org leaves invited_by NULL for the
+    // creator, while the add-member/invite-accept paths set it to
+    // the inviter. Without this, a user invited as owner into many
+    // orgs would be wrongly blocked from creating their own first
+    // workspace with a "delete an org" message they can't act on.
+    let owned_count: i64 = transaction
+        .query_one(
+            "select count(*) from org_memberships
+             where user_id = $1 and role = 'owner' and invited_by is null",
+            &[&owner],
+        )
+        .await
+        .map_err(|error| internal_error(format!("failed to count owned orgs: {error}")))?
+        .get(0);
+    if owned_count >= limit {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(ApiError::with_details(
+                format!("Organization limit reached ({limit}). Personal Home counts as one organization. Ask your administrator about raising the limit."),
+                "organization_limit_reached",
+                serde_json::json!({"limit": limit}),
+            )),
+        ));
+    }
+    Ok(Some(limit - owned_count))
 }
 
 async fn create_organization(
@@ -1705,29 +1753,7 @@ async fn create_organization(
                 })?
                 .get(0);
             if !already_owns_slug {
-                // Count only orgs the user MINTED, not ones they were invited
-                // into as owner: upsert_org leaves invited_by NULL for the
-                // creator, while the add-member/invite-accept paths set it to
-                // the inviter. Without this, a user invited as owner into many
-                // orgs would be wrongly blocked from creating their own first
-                // workspace with a "delete an org" message they can't act on.
-                let owned_count: i64 = transaction
-                    .query_one(
-                        "select count(*) from org_memberships
-                         where user_id = $1 and role = 'owner' and invited_by is null",
-                        &[&owner],
-                    )
-                    .await
-                    .map_err(|error| {
-                        internal_error(format!("failed to count owned orgs: {error}"))
-                    })?
-                    .get(0);
-                if owned_count >= state.config.max_orgs_per_user {
-                    return Err(forbidden(format!(
-                        "Organization limit reached ({}). Delete an existing organization before creating another.",
-                        state.config.max_orgs_per_user
-                    )));
-                }
+                check_org_capacity(&transaction, owner, state.config.max_orgs_per_user).await?;
             }
         }
     }
@@ -2058,6 +2084,7 @@ async fn get_project_summary(
     let row = transaction
         .query_opt(
             "select p.id, p.org_id, p.name, p.icon, p.color, to_jsonb(p) ->> 'avatar_url' as avatar_url, p.owner_user_id, p.project_type, p.status,
+                    exists (select 1 from home_spaces h where h.project_id = p.id) as is_personal_home,
                     o.slug as org_slug, o.name as org_name
              from projects p
              left join organizations o on o.id = p.org_id
@@ -2233,6 +2260,7 @@ async fn update_project(
     let row = transaction
         .query_one(
             "select p.id, p.org_id, p.name, p.icon, p.color, to_jsonb(p) ->> 'avatar_url' as avatar_url, p.owner_user_id, p.project_type, p.status,
+                    exists (select 1 from home_spaces h where h.project_id = p.id) as is_personal_home,
                     o.slug as org_slug, o.name as org_name
              from projects p
              left join organizations o on o.id = p.org_id
@@ -2768,6 +2796,7 @@ async fn list_org_projects(
     let rows = transaction
         .query(
             "select p.id, p.org_id, p.name, p.icon, p.color, to_jsonb(p) ->> 'avatar_url' as avatar_url, p.owner_user_id, p.project_type, p.status,
+                    exists (select 1 from home_spaces h where h.project_id = p.id) as is_personal_home,
                     o.slug as org_slug, o.name as org_name,
                     access_pm.role as project_member_role,
                     access_om.role as org_member_role
@@ -2826,6 +2855,7 @@ async fn list_accessible_projects(
         transaction
             .query(
                 "select p.id, p.org_id, p.name, p.icon, p.color, to_jsonb(p) ->> 'avatar_url' as avatar_url, p.owner_user_id, p.project_type, p.status,
+                        exists (select 1 from home_spaces h where h.project_id = p.id) as is_personal_home,
                         o.slug as org_slug, o.name as org_name,
                         null::text as project_member_role,
                         null::text as org_member_role,
@@ -2860,6 +2890,7 @@ async fn list_accessible_projects(
                    where om.user_id = $1
                  )
                  select p.id, p.org_id, p.name, p.icon, p.color, to_jsonb(p) ->> 'avatar_url' as avatar_url, p.owner_user_id, p.project_type, p.status,
+                        exists (select 1 from home_spaces h where h.project_id = p.id) as is_personal_home,
                         o.slug as org_slug, o.name as org_name,
                         access_pm.role as project_member_role,
                         access_om.role as org_member_role,
@@ -4985,16 +5016,30 @@ pub(crate) async fn require_organization_deleter(
     Ok(())
 }
 
+// Personal billing uses the normal org machinery but must not be used to
+// create a second space or grant project/team access by an invitation.
+async fn require_team_org(
+    tx: &tokio_postgres::Transaction<'_>,
+    org_id: &Uuid,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    if tx
+        .query_opt("select 1 from home_spaces where org_id=$1", &[org_id])
+        .await
+        .map_err(|error| database_unavailable("Home space", error))?
+        .is_some()
+    {
+        return Err(forbidden("Home is private to its owner"));
+    }
+    Ok(())
+}
+
 async fn require_org_project_sharer(
     transaction: &tokio_postgres::Transaction<'_>,
     org_id: &Uuid,
     context: &RequestContext,
 ) -> Result<Option<String>, (StatusCode, Json<ApiError>)> {
-    if context.is_service_role {
-        return Ok(None);
-    }
-
     let role = require_org_access(transaction, org_id, context).await?;
+    require_team_org(transaction, org_id).await?;
     if let Some(ref value) = role {
         if !role_can_share_projects(value) {
             return Err(forbidden(
@@ -5241,18 +5286,18 @@ async fn require_project_sharer(
             "Scoped access tokens cannot manage project sharing",
         ));
     }
-    if context.is_service_role {
+    if context.is_service_role
+        || context.user_id.is_some() && context.user_id == project.owner_user_id
+    {
+        if let Some(org_id) = project.org_id {
+            require_team_org(transaction, &org_id).await?;
+        }
         return Ok(());
     }
-
-    let user_id = context
-        .user_id
-        .ok_or_else(|| unauthorized("authentication required to manage project access"))?;
-
-    if let Some(owner_id) = project.owner_user_id {
-        if owner_id == user_id {
-            return Ok(());
-        }
+    if context.user_id.is_none() {
+        return Err(unauthorized(
+            "authentication required to manage project access",
+        ));
     }
 
     let Some(org_id) = project.org_id else {
@@ -5294,11 +5339,8 @@ async fn require_org_manager(
     org_id: &Uuid,
     context: &RequestContext,
 ) -> Result<Option<String>, (StatusCode, Json<ApiError>)> {
-    if context.is_service_role {
-        return Ok(None);
-    }
-
     let role = require_org_access(transaction, org_id, context).await?;
+    require_team_org(transaction, org_id).await?;
     if let Some(ref value) = role {
         if !role_can_manage_members(value) {
             return Err(forbidden(
@@ -5876,6 +5918,7 @@ fn project_access_from_list_row(
 fn map_project_summary(row: tokio_postgres::Row) -> ProjectSummary {
     ProjectSummary {
         project_id: row.get("id"),
+        is_personal_home: row.get("is_personal_home"),
         org_id: row.get("org_id"),
         org_slug: row.get("org_slug"),
         org_name: row.get("org_name"),
@@ -6484,19 +6527,7 @@ async fn create_org_project(
         .map_err(|error| internal_error(format!("failed to start transaction: {error}")))?;
 
     let org = load_org_record(&transaction, &org_id).await?;
-    if !context.is_service_role {
-        require_org_project_sharer(&transaction, &org_id, &context).await?;
-    }
-
-    if let Err(error) =
-        crate::billing::service::ensure_default_org_subscription(&transaction, &org_id).await
-    {
-        tracing::warn!(
-            org_id = %org_id,
-            error = %error,
-            "ensure_default_org_subscription failed",
-        );
-    }
+    require_org_project_sharer(&transaction, &org_id, &context).await?;
 
     let sandbox_session_id =
         parse_optional_uuid_param(body.sandbox_session_id, "sandboxSessionId")?;
@@ -6516,6 +6547,47 @@ async fn create_org_project(
         _ => "customer",
     };
 
+    let project_id = insert_org_project(
+        &transaction,
+        org_id,
+        owner_user_id,
+        sandbox_session_id,
+        project_type,
+        project_name.as_deref(),
+    )
+    .await?;
+
+    transaction
+        .commit()
+        .await
+        .map_err(|error| internal_error(format!("failed to finalize project creation: {error}")))?;
+
+    Ok(Json(CreateProjectResponse {
+        project_id,
+        project_name,
+        org_id: Some(org.id),
+        org_name: Some(org.name),
+    }))
+}
+
+pub(crate) async fn insert_org_project(
+    transaction: &tokio_postgres::Transaction<'_>,
+    org_id: Uuid,
+    owner_user_id: Option<Uuid>,
+    sandbox_session_id: Option<Uuid>,
+    project_type: &str,
+    project_name: Option<&str>,
+) -> Result<Uuid, (StatusCode, Json<ApiError>)> {
+    if let Err(error) =
+        crate::billing::service::ensure_default_org_subscription(transaction, &org_id).await
+    {
+        tracing::warn!(
+            org_id = %org_id,
+            error = %error,
+            "ensure_default_org_subscription failed",
+        );
+    }
+
     let row = transaction
         .query_one(
             "insert into projects (org_id, owner_user_id, sandbox_session_id, project_type, name)
@@ -6532,19 +6604,7 @@ async fn create_org_project(
         .await
         .map_err(|error| internal_error(format!("failed to insert project: {error}")))?;
 
-    let project_id: Uuid = row.get("id");
-
-    transaction
-        .commit()
-        .await
-        .map_err(|error| internal_error(format!("failed to finalize project creation: {error}")))?;
-
-    Ok(Json(CreateProjectResponse {
-        project_id,
-        project_name,
-        org_id: Some(org.id),
-        org_name: Some(org.name),
-    }))
+    Ok(row.get("id"))
 }
 
 #[cfg_attr(test, derive(Debug))]

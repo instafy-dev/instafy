@@ -20,16 +20,17 @@ export function StudioSearchContext({ scope, context, onBroaden }: {
   context: StudioNavigationContext;
   onBroaden: (scope: StudioSearchScope, focusInput?: boolean) => void;
 }) {
+  const broadenSpaceLabel = context.team ? `Search within ${context.teamName}` : "Search all teams";
   return <span className="studio-search-context" data-testid="studio-search-context" onClick={event => event.stopPropagation()}>
-    {scope !== "all" ? <StudioSearchScopeChip className="studio-scope-picker-chip">
+    {scope !== "all" ? context.team && <StudioSearchScopeChip className="studio-scope-picker-chip">
       {context.team}
       <IconButton variant="ghost" tone="muted" size="xs" className="studio-scope-remove" aria-label="Search all teams" title="Search all teams" onPress={() => onBroaden("all", true)}><Xmark aria-hidden="true" /></IconButton>
     </StudioSearchScopeChip> : <Button variant="secondary" size="xs" radius="lg" elevation="none" className="studio-all-scope-picker" aria-label="Choose team or space" onPress={context.onBrowseTeams}>All teams<NavArrowDown aria-hidden="true" /></Button>}
     {scope === "space" ? <>
-      <Text as="span" variant="caption" tone="subtle" className="studio-search-separator" aria-hidden="true">/</Text>
+      {context.team ? <Text as="span" variant="caption" tone="subtle" className="studio-search-separator" aria-hidden="true">/</Text> : null}
       <StudioSearchScopeChip className="studio-scope-picker-chip">
         {context.space}
-        <IconButton variant="ghost" tone="muted" size="xs" className="studio-scope-remove" aria-label={`Search within ${context.teamName}`} title={`Search within ${context.teamName}`} onPress={() => onBroaden("org", true)}><Xmark aria-hidden="true" /></IconButton>
+        <IconButton variant="ghost" tone="muted" size="xs" className="studio-scope-remove" aria-label={broadenSpaceLabel} title={broadenSpaceLabel} onPress={() => onBroaden(context.team ? "org" : "all", true)}><Xmark aria-hidden="true" /></IconButton>
       </StudioSearchScopeChip>
     </> : null}
   </span>;

@@ -9,6 +9,7 @@ export interface ProjectCapabilities {
   canWrite: boolean;
   canShare: boolean;
   canManage: boolean;
+  canManageConnections: boolean;
   /** Null until a single-space summary has said; only `none` turns uploads off. */
   chatAttachments: ChatAttachmentsMode | null;
 }
@@ -38,6 +39,10 @@ function normalizeEffectiveRole(value: string | null | undefined): EffectiveProj
     normalized === "owner"
     ? normalized
     : null;
+}
+
+export function canManageSpaceConnections(summary: ControllerProjectSummary, userId: string | null | undefined): boolean {
+  return Boolean(userId) && summary.ownerUserId === userId && summary.projectType === "customer" && summary.status === "active";
 }
 
 export function resolveProjectCapabilities(
@@ -72,6 +77,7 @@ export function resolveProjectCapabilities(
       summary.canShare ?? (effectiveRole === "admin" || effectiveRole === "owner"),
     canManage:
       summary.canManage ?? (effectiveRole === "admin" || effectiveRole === "owner"),
+    canManageConnections: canManageSpaceConnections(summary, userId),
     chatAttachments: normalizeChatAttachmentsMode(summary.attachments),
   };
 }
@@ -82,6 +88,7 @@ export function ownerProjectCapabilities(): ProjectCapabilities {
     canWrite: true,
     canShare: true,
     canManage: true,
+    canManageConnections: false,
     chatAttachments: null,
   };
 }

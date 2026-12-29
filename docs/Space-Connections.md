@@ -1,29 +1,37 @@
 # Home chat and connected spaces
 
-Choose **Home** on desktop or mobile to open the current account’s private
-conversation. On a phone you can also tap the chats icon beside the composer,
-then **Home**. Back returns to the previous conversation or page.
+Choose **Home** on desktop or mobile to open your private default chat. On a
+phone you can also tap the chats icon beside the composer, then **Home**.
+Back returns to the previous conversation or page. Switching accounts switches
+which Home you open.
 
-On first use, choose an active space you own and confirm **Create Home chat**.
-That space supplies the agent, files, runtime and billing. Studio remembers one
-ordinary private chat per account. If it is archived, hidden, deleted, shared with
-someone else or no longer yours, Home offers setup again. Dismissing setup
-creates nothing. **New chat** in the sidebar still starts a regular space chat.
+The first time you choose Home, Instafy creates a personal space and its
+default chat. It has its own files, agent settings, runtime and billing.
+You can start other chats there with **New chat**. If the default chat is
+archived, hidden or deleted, opening Home creates a new private chat in the
+same space. Visiting Activity or following a bookmark alone creates nothing.
+
+If you already used Home inside another space, you can still open that chat
+or choose **Create personal Home**. This changes the shortcut. Your old
+conversation, files, connections and scheduled reviews stay in the original
+space. You can reopen the old conversation from that space’s chat list.
 
 Open **More → Activity** for unread updates, recent activity and team filters.
-Opening Home chat leaves other updates unread.
+Opening Home leaves other updates unread.
 
 ## Ask about recent changes
 
-Choose **Connect a space** during setup, or use **Manage connected spaces**
-beside **Home chat** in **Activity** later. Check which space will receive the information, select
-another space you own and confirm **Connect space**. This saves the connection
-immediately. It applies to your one-on-one chats in the receiving space,
-including Home if you put it there. A space can have up to eight connections.
+In Home or another active space you own, open **Connected spaces** from the
+space menu or **More** on mobile. You can also use **Manage connected spaces**
+in Activity. Check the receiving space, choose another space you own and
+confirm **Connect space**. This saves the connection immediately. It applies to
+your one-on-one chats in the receiving space. Each space can have up to eight
+connections. A new Home starts with none.
 
 Ask “What changed across my spaces, and what needs my attention next?”
 In Home, a broad catch-up such as “What needs my attention?” covers shared
-chats in the space you chose for Home and any spaces you connected.
+chats in Home and any spaces you connected. In an ordinary space, ask
+explicitly about connected spaces to include them.
 Name a specific space or chat to narrow the request.
 Octo can answer in the same conversation with links back to the source chats.
 Links in the current space show just the chat title. For another connected
@@ -87,10 +95,25 @@ runtime and credit requirements apply even if there is no finding. See
 
 ## Controller and compatibility
 
-Apply the public migrations through `20261228105938_space_review_briefings.sql`, then
-update the controller, Studio, CLI and runtime agent together. Older controllers
-show Activity when you choose Home. No connection or review
-schedule is created by the upgrade.
+Apply the public migrations through `20261229220000_personal_home_spaces.sql`
+before updating the controller. Update Studio, CLI and the runtime agent
+together. Studio can still open an existing shortcut on an older controller.
+If that controller cannot serve Home, Studio falls back to Activity.
+
+The controller records one customer project per user in `home_spaces` and
+the default chat in `home_chats`. Its owner-only organization isolates team
+membership and usage. It counts toward `MAX_ORGS_PER_USER` and uses the same
+initial subscription and resource limits as a new organization. It is omitted
+from the team picker. Studio asks before Home takes the last slot. At the
+limit, creation fails without changing the prior shortcut. Allow at least
+two slots for users who need both Home and a team. Deleting a chat or the
+space keeps its billing organization for reuse. An administrator can raise
+the limit without deleting data. No connection or review schedule is created
+by the upgrade.
+
+If `POST /me/home` returns HTTP 409 with `home_last_organization_slot`, explain
+the effect on team creation and retry with `confirmLastSlot: true` only after
+confirmation. HTTP 403 with `organization_limit_reached` means no slot is free.
 
 For an interactive turn in the owner's current private Home chat the controller
 sets `homeChat: true` on the lease. This guides how the agent interprets the
@@ -100,8 +123,8 @@ Without this hint, ask about connected spaces explicitly.
 
 | Request | Purpose |
 | --- | --- |
-| `GET /me/home` | Read the current account's shortcut or a null selection. |
-| `POST /me/home` | Resolve or create it using the expected user and chosen project IDs. |
+| `GET /me/home` | Read the shortcut or null. `personalSpace: true` signals support and `home.isPersonalHome` identifies an existing personal binding. |
+| `POST /me/home` | Send `userId` to resolve or create the personal space and default chat. An explicit `projectId` retains legacy selection semantics and cannot displace an existing binding. |
 | `GET /projects/:source/connections` | List the owner's active grants. |
 | `POST /projects/:source/connections` | Connect `targetProjectId` with optional `includeReviews`. |
 | `DELETE /projects/:source/connections/:id` | Revoke this exact grant. |

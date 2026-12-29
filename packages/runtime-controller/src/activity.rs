@@ -955,6 +955,7 @@ async fn list_my_activity(
          from activity_events e
          left join accessible ap on ap.id = e.project_id
          left join organizations o on o.id = coalesce(e.org_id, ap.org_id)
+             and not exists (select 1 from home_spaces h where h.org_id = o.id)
          left join conversations c on c.id = e.conversation_id
          left join conversation_participants cp
            on cp.conversation_id = e.conversation_id and cp.user_id = $1

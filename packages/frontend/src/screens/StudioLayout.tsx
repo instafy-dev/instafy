@@ -112,7 +112,7 @@ import {
   SkillsPanel,
   SourceControlDrawer,
 } from "./studio/StudioLazyPanels";
-import { HomeChatActions } from "./studio/components/HomeChatActions";
+import { HomeChatActions, ManageSpaceConnections } from "./studio/components/HomeChatActions";
 import { HomePanel } from "./studio/components/HomePanel";
 import { useStudioBugReportController } from "./studio/components/useStudioBugReportController";
 import { StudioDiagnostics } from "./studio/components/StudioDiagnostics";
@@ -255,7 +255,7 @@ function StudioLayoutInner() {
     trackPreviewKeyboard: touchLikeInput,
   });
   // Keep one chronological history owner across responsive header changes.
-  const mobileHistory = useStudioHistory();
+  const studioHistory = useStudioHistory();
   const viewportHeightStyle = useMemo(
     () => buildStudioViewportStyle(viewportHeightPx, keyboardOpen),
     [keyboardOpen, viewportHeightPx],
@@ -334,6 +334,7 @@ function StudioLayoutInner() {
     activeProjectName: storedProjectName,
     activeProjectId: storedProjectId,
     canWriteProject,
+    canManageConnections,
   } = useProject();
   const { billing: creditBilling, controllerEnabled: creditsControllerEnabled } = useCredits();
   const { runtime, runtimeReady, effectiveRuntimeId, runtimeStatuses, showDesktopRuntimeHelp, localWorkspace, desktopOrigin, runs } =
@@ -367,6 +368,9 @@ function StudioLayoutInner() {
     getStudioWorkspaceOwnerKey({ effectiveRuntimeId, localWorkspace, desktopOrigin }));
   const activeProjectOrgKey = activeProjectSummary?.orgId ?? "personal";
   const navigationScope = resolveTeamNavigationScope(location.search, activeProjectOrgKey);
+  const homeContext = activeProjectSummary?.isPersonalHome === true && navigationScope.orgKey === activeProjectOrgKey;
+  const personalHomeActive = homeContext && navigationScope.page === "workspace";
+  const orgContext = !personalHomeActive && (navigationScope.page === "workspace" || navigationScope.page === "team");
   const homeOverview = conversationWorkspace && navigationScope.page === "home";
   const homeReturn = useHomeReturn(currentUserId, homeOverview);
   const searchRoute = new URLSearchParams(location.search);
@@ -536,8 +540,12 @@ function StudioLayoutInner() {
   }, [navigate, showChatTranscript]);
   const guardAccountChange = useStudioGuardedAccountChange();
   const [homeRequest, setHomeRequest] = useState(0);
+  const [connectionsProjectId, setConnectionsProjectId] = useState<string | null>(null);
+  const manageConnections = canUseCurrentSpace && canManageConnections && navigationScope.page === "workspace"
+    ? () => setConnectionsProjectId(activeProjectId) : undefined;
   useLayoutEffect(() => {
     setHomeRequest(0);
+    setConnectionsProjectId(null);
     return invalidateAccountNavigation;
   }, [location.key, currentUserId]);
   const clickActions = useRef({ navigateFromNotification, guardAccountChange });
@@ -815,7 +823,7 @@ function StudioLayoutInner() {
   const routeOwnedMobileWorkspaceDrawer = !isLargeScreen && leftDrawer === "workspaces" && !mobileSidebarOpen;
   const { dismiss: dismissRouteOwnedWorkspaceDrawer } = useRouteOwnedWorkspaceDrawer({
     enabled: routeOwnedMobileWorkspaceDrawer,
-    history: mobileHistory,
+    history: studioHistory,
   });
   const {
     settingsTab,
@@ -1166,8 +1174,8 @@ function StudioLayoutInner() {
     runStudioNavigation(() => setHomeRequest(request => request + 1));
   }, [runStudioNavigation]);
   const openActivity = useCallback((replace = false) => {
-    navigateToDestination({ kind: "panel", panel: "home", homeView: "activity", teamId: navigationScope.orgKey }, { replace });
-  }, [navigateToDestination, navigationScope.orgKey]);
+    navigateToDestination({ kind: "panel", panel: "home", homeView: "activity", teamId: homeContext ? null : navigationScope.orgKey }, { replace });
+  }, [homeContext, navigateToDestination, navigationScope.orgKey]);
   const handleNavigationPanelSelect = useCallback((panel: StudioPanel) => {
     if (panel === "home") openActivity();
     else if (panel === "team") handleOpenTeam(navigationScope.orgKey);
@@ -1175,9 +1183,10 @@ function StudioLayoutInner() {
   }, [handleOpenTeam, handlePanelSelect, openActivity, navigationScope.orgKey, runStudioNavigation]);
   const handleNavigateBack = useCallback(() => {
     consumeUrlNavigation();
-    if (mobileHistory.canGoBack) mobileHistory.goBack();
+    if (studioHistory.canGoBack) studioHistory.goBack();
+    else if (homeContext) handleOpenHome();
     else handleOpenTeam(navigationScope.orgKey);
-  }, [consumeUrlNavigation, handleOpenTeam, mobileHistory, navigationScope.orgKey]);
+  }, [consumeUrlNavigation, handleOpenHome, handleOpenTeam, homeContext, studioHistory, navigationScope.orgKey]);
 
   const handleOpenChatNavigation = useCallback(() => {
     if (isLargeScreen) {
@@ -1347,6 +1356,7 @@ function StudioLayoutInner() {
 
   const handleOpenOrgSettings = useCallback((organizationId?: string | null, category: "profile" | "members" = "profile") => {
     const orgId = organizationId ?? activeProjectSummary?.orgId ?? null;
+    if (activeProjectSummary?.isPersonalHome && orgId === activeProjectSummary.orgId) return;
     runStudioNavigation(() => {
       setPanelTabMeta("settings", {
         title: orgId === activeProjectSummary?.orgId ? orgSettingsTitle : "Team settings",
@@ -1354,7 +1364,7 @@ function StudioLayoutInner() {
       });
       navigateToDestination({ kind: "panel", panel: "settings", settingsTab: "org", settingsOrgId: orgId, settingsCategory: category });
     });
-  }, [activeProjectSummary?.orgId, navigateToDestination, orgSettingsTitle, runStudioNavigation, setPanelTabMeta]);
+  }, [activeProjectSummary?.isPersonalHome, activeProjectSummary?.orgId, navigateToDestination, orgSettingsTitle, runStudioNavigation, setPanelTabMeta]);
 
   // ChatPanel's read-only notice cannot open a workspace tab itself:
   // WorkspaceTabsProvider is mounted below the providers that panel runs in, so
@@ -1385,9 +1395,9 @@ function StudioLayoutInner() {
         title: "Your settings",
         icon: <User className="text-[16px]" aria-hidden="true" />
       });
-      navigateToDestination({ kind: "panel", panel: "settings", settingsTab: "profile", teamId: navigationScope.orgKey });
+      navigateToDestination({ kind: "panel", panel: "settings", settingsTab: "profile", teamId: homeContext ? null : navigationScope.orgKey });
     });
-  }, [navigateToDestination, navigationScope.orgKey, runStudioNavigation, setPanelTabMeta]);
+  }, [homeContext, navigateToDestination, navigationScope.orgKey, runStudioNavigation, setPanelTabMeta]);
 
   const handleNewProject = (preferredOrgId?: string | null) => {
     setProjectLauncherPreferredOrgId(preferredOrgId ?? null);
@@ -1730,9 +1740,9 @@ function StudioLayoutInner() {
     // Opening navigation adds history entries within the same page visit.
     // Keep its trigger mounted so the modal can restore keyboard focus on close.
     visitKey: getStudioVisitKey(location),
-    history: mobileHistory,
+    history: studioHistory,
     onOpenPicker: handleToggleSidebar,
-    onSwitchSpace: () => openMobileContextDirectory("spaces"),
+    onSwitchSpace: () => openMobileContextDirectory(homeContext ? "teams-and-spaces" : "spaces"),
   } : undefined;
   const hideMobileContextWhileTyping = shouldHideContextWhileTyping({
     isTouchConversation: touchLikeInput && isChatSurfaceVisible && !showMobileLeftDrawerOverlay,
@@ -1816,7 +1826,7 @@ function StudioLayoutInner() {
     onActivate: searchNavigation.activateTarget,
   });
   const search = useStudioSearch({
-    scopeKey: searchKey, org: searchOrg, space: searchSpace, records: searchData.records,
+    scopeKey: searchKey, org: personalHomeActive ? null : searchOrg, space: searchSpace, records: searchData.records,
     loading: searchData.loading, error: searchData.error, onRetry: searchData.retry, notice: searchData.notice,
     remainingSpaces: searchData.remainingSpaces, onLoadMoreSpaces: searchData.loadMoreSpaces, spacePageCount: searchData.spacePageCount,
     hasMoreMessages: searchData.hasMoreMessages, loadingMoreMessages: searchData.loadingMoreMessages,
@@ -1832,14 +1842,14 @@ function StudioLayoutInner() {
   const workspaceToastArea = useToastAreaRef<HTMLDivElement>(true);
   const searchToastArea = useToastAreaRef<HTMLDivElement>(true);
   useNativeBackButtonAction(search.open, () => search.closeSearch(), 200);
-  const contextHomeActive = navigationScope.page === "home";
+  const contextHomeActive = personalHomeActive || navigationScope.page === "home";
   const accountOverview = navigationScope.page === "account";
   // Settings can open before space access resolves. A space link reserves
   // the sidebar's width without exposing its controls during that check.
   const reserveContext = accountOverview && !projectInitialized && Boolean(routeParams.get("projectId")?.trim());
   const railOnly = globalNavigationContext && !reserveContext;
   const handleAccountReturn = () => runStudioNavigation(() => {
-    if (mobileHistory.canGoBack) mobileHistory.goBack();
+    if (studioHistory.canGoBack) studioHistory.goBack();
     else handleOpenHome();
   });
   const compactMobileSettingsHeader = conversationWorkspace && visiblePanel === "settings";
@@ -1851,7 +1861,7 @@ function StudioLayoutInner() {
   const mobileContextHeader = (overlay = false) => <StudioMobileContextHeader
     teamName={activeTeamName} teamAvatarUrl={activeTeamAvatarUrl} accentColor={selectedTeamMetadata?.accentColor} teamId={navigationScope.orgKey}
     projects={projectList} activeProjectId={activeProjectId} attentionCounts={homeAttentionByProject}
-    orgContext={navigationScope.page === "workspace" || navigationScope.page === "team"}
+    orgContext={orgContext}
     accountOverview={accountOverview && !overlay} onAccountReturn={handleAccountReturn}
     homeActive={contextHomeActive} homeOverview={homeOverview && !overlay} onHomeReturn={handleHomeReturn} homeAttentionCount={homeAttentionCount} searchRef={overlay ? overlaySearchTriggerRef : mobileSearchTriggerRef}
     onHome={handleOpenHome} onSearch={search.openSearch} onProfile={handleOpenProfileSettings}
@@ -1860,8 +1870,9 @@ function StudioLayoutInner() {
     onTeam={() => handleOpenTeam(navigationScope.orgKey)}
     onSettings={navigationScope.orgKey === "personal" ? undefined : () => handleOpenOrgSettings(navigationScope.orgKey)}
     onSwitchTeam={() => openMobileContextDirectory("teams-and-spaces")}
-    onBrowseSpaces={() => openMobileContextDirectory("spaces")}
-    onNewSpace={() => runStudioNavigation(() => handleNewProject(navigationScope.orgKey === "personal" ? null : navigationScope.orgKey))}
+    onBrowseSpaces={() => openMobileContextDirectory(homeContext ? "teams-and-spaces" : "spaces")}
+    onManageConnections={manageConnections}
+    onNewSpace={() => runStudioNavigation(() => handleNewProject(homeContext || navigationScope.orgKey === "personal" ? null : navigationScope.orgKey))}
     onSpace={id => handleActivateProject(id, navigationScope.orgKey)}
   />;
 
@@ -1924,6 +1935,7 @@ function StudioLayoutInner() {
             activeTeamAvatarUrl,
             organizationChatTabs: organizationTabActions,
             onOpenHome: handleOpenHome,
+            onManageSpaceConnections: manageConnections,
             onOpenTeamSwitcher: () => handleWorkspaceSwitcherOpenChange(true),
             onNavigateBack: handleNavigateBack,
             onToggleSidebar: handleToggleSidebar,
@@ -1950,8 +1962,12 @@ function StudioLayoutInner() {
             shakeToReportStatus: bugReportController.shakeToReportStatus,
           }}
         >
+          {manageConnections && activeProjectId === connectionsProjectId ? (
+            <ManageSpaceConnections key={`${currentUserId}:${activeProjectId}`} projectId={activeProjectId} onClose={() => setConnectionsProjectId(null)} />
+          ) : null}
           {homeRequest || homeLink ? <HomeChatActions key={`${location.key}:${homeRequest}`} activeProjectId={canUseCurrentSpace ? activeProjectId : null}
             shortcut={{
+              allowCreate: Boolean(homeRequest),
               cancel: () => homeLink ? openActivity(true) : setHomeRequest(0),
               unavailable: () => { setHomeRequest(0); openActivity(homeLink); },
             }}
@@ -1977,11 +1993,11 @@ function StudioLayoutInner() {
             />
           ) : null}
           {isLargeScreen ? <StudioDesktopHeader contextRef={setDesktopContextTarget} searchTriggerRef={desktopSearchTriggerRef}
-            searchOpen={search.open} onSearch={search.openSearch} orgContext={navigationScope.page === "workspace" || navigationScope.page === "team"} orgName={activeTeamName} accentColor={selectedTeamMetadata?.accentColor}
+            searchOpen={search.open} onSearch={search.openSearch} orgContext={orgContext} orgName={activeTeamName} accentColor={selectedTeamMetadata?.accentColor}
             drawerHeaderRef={setDesktopDrawerHeaderTarget} drawerWidth={leftDrawer ? leftDrawerWidth : 0}
             navigationCollapsed={sidebarCollapsed} onToggleSidebar={handleToggleSidebar} navigationHidden={railOnly && !homeShortcuts} homeOverview={homeOverview} onHomeReturn={handleHomeReturn}
             accountOverview={accountOverview} onAccountReturn={handleAccountReturn}>
-            <StudioTopBar newChatInSidebar inlineDesktop />
+            <StudioTopBar newChatInSidebar inlineDesktop history={studioHistory} />
           </StudioDesktopHeader> : null}
           {isLargeScreen ? (
               <StudioSidebar
@@ -2077,8 +2093,8 @@ function StudioLayoutInner() {
 
           {search.open ? <div ref={searchToastArea} className="studio-context-search-screen">
             {!isLargeScreen ? <header className="studio-context-search-mobile" aria-label="Search">{search.renderControl()}</header> : null}
-            {isLargeScreen ? <StudioHistoryControls history={mobileHistory} className="self-start px-1" />
-              : <div className="px-1"><MobileStudioHistoryControls history={mobileHistory} returnToSearch={false} /></div>}
+            {isLargeScreen ? <StudioHistoryControls history={studioHistory} className="self-start px-1" />
+              : <div className="px-1"><MobileStudioHistoryControls history={studioHistory} returnToSearch={false} /></div>}
             <main className="flex min-h-0 min-w-0 flex-1" aria-label="Search results" data-testid="studio-search-screen">{search.results}</main>
           </div> : null}
           <div
@@ -2093,7 +2109,7 @@ function StudioLayoutInner() {
             {!isLargeScreen && !hideMobileContextWhileTyping && (accountOverview || !conversationWorkspace || navigationScope.page !== "workspace" && !compactMobileSettingsHeader) ? mobileContextHeader() : null}
             {!isLargeScreen && !shortPreview && !homeOverview && !accountOverview ? compactMobileSettingsHeader ? renderMobileWorkspaceHeader({ title: mobilePageTitle, actions: null }) : navigationScope.page === "workspace" ? shouldShowFilesWorkspace && filesMobileView === "tree" ? null : renderMobileWorkspaceHeader(!showMobileLeftDrawerOverlay && filesMobileView === "tree" ? mobileDrawerPageHeader : undefined) : <div className={`flex min-h-14 shrink-0 items-center gap-2 border-b border-slate-200/70 bg-slate-50 px-1 py-1 ${DARK_RAIL_SURFACE_CLASS}`}>
               <IconButton variant="ghost" aria-label="Open navigation" data-testid="topbar-sidebar-toggle" onPress={handleToggleSidebar} className="!min-h-12 !min-w-12"><SidebarExpand className="h-[18px] w-[18px]" aria-hidden="true" /></IconButton>
-              <MobileStudioHistoryControls history={mobileHistory} />
+              <MobileStudioHistoryControls history={studioHistory} />
               <h1 className="min-w-0 flex-1 truncate text-sm font-semibold text-slate-700 dark:text-slate-200">{mobilePageTitle}</h1>
             </div> : null}
             {!showSpaceRecovery && !showMobileLeftDrawerOverlay && !(!isLargeScreen && shouldShowFilesWorkspace && filesMobileView === "tree") ? <ProjectAccessRecoveryBanner>

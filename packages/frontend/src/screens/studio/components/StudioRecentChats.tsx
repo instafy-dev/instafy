@@ -146,7 +146,8 @@ export function StudioRecentChats({ userId, feed, mobile, activeProjectId, visib
         const selected = tab ? tab.id === picker?.activeId : here && activeProjectId === chat?.projectId && visibleConversationId === chat?.conversationId;
         const account = !chat || here ? null : chat.account.email || "Other account";
         const title = tab?.title || chat?.title || "New chat";
-        const space = tab?.spaceName || chat?.projectName;
+        const spaceName = tab?.spaceName || chat?.projectName;
+        const space = chat?.isPersonalHome && title === spaceName ? null : spaceName;
         // The feed can lag the open chat by a read batch. Keep picker badges intact.
         const unread = Boolean(tab?.badge || (chat?.unread && (mobile || !selected)));
         const running = tab?.running && !tab.attention;
@@ -160,10 +161,11 @@ export function StudioRecentChats({ userId, feed, mobile, activeProjectId, visib
             className={`!min-h-12 !justify-start !gap-2 !px-2 !py-1.5 text-left focus-visible:ring-inset ${selected || pending === key ? "!bg-slate-200/60 dark:!bg-white/10" : ""}`}>
             <span className="min-w-0 flex-1">
               <span className={`block truncate text-sm leading-5 text-slate-800 dark:text-slate-100 ${unread ? "font-semibold" : "font-normal"}`}>{title}</span>
-              <span className="flex items-center gap-1 text-xs font-normal leading-4 text-slate-600 dark:text-slate-400">
-                <span className="truncate">{space}</span>
-                {account ? <><span aria-hidden="true">·</span><span className="max-w-[60%] shrink-0 truncate">{account}</span></> : null}
-              </span>
+              {space || account ? <span className="flex items-center gap-1 text-xs font-normal leading-4 text-slate-600 dark:text-slate-400">
+                {space ? <span className="truncate">{space}</span> : null}
+                {space && account ? <span aria-hidden="true">·</span> : null}
+                {account ? <span className={space ? "max-w-[60%] shrink-0 truncate" : "truncate"}>{account}</span> : null}
+              </span> : null}
             </span>
             {tab?.attention ? <span className="text-xs text-amber-600" data-testid={`mobile-navigation-chat-approve-${tab.id}`}>Approve</span> : null}
             {tab?.dirty ? <span className="text-xs text-slate-500 dark:text-slate-400">Draft</span> : null}

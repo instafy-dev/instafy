@@ -176,6 +176,7 @@ export function StudioSidebar({
     onStartNewProject,
     onStartNewConversation,
     onOpenHome,
+    onManageSpaceConnections,
     showChatActions = false,
     navigationPage = "workspace",
     onOpenProjectSettings,
@@ -568,7 +569,9 @@ export function StudioSidebar({
   const activeProjectOrgKey = activeProject?.orgId ?? "personal";
   const activeOrgKey = selectedOrgKey ?? activeProjectOrgKey;
   const selectedTeamHasActiveSpace = activeOrgKey === activeProjectOrgKey && Boolean(activeProject);
-  const canBrowseAllWorkspaceOrgs = activeProject?.orgId == null && controllerOrgs.length > 0;
+  const personalHome = selectedTeamHasActiveSpace && activeProject?.isPersonalHome === true;
+  const homeActive = activePanel === "home" || (personalHome && navigationPage === "workspace");
+  const canBrowseAllWorkspaceOrgs = personalHome || (activeProject?.orgId == null && controllerOrgs.length > 0);
   const workspaceOrgFilterId =
     workspaceOrgKey === "all" || workspaceOrgKey === "personal" ? null : workspaceOrgKey;
   const {
@@ -606,9 +609,10 @@ export function StudioSidebar({
     return map;
   }, [controllerOrgs]);
   const mergedProjects = useMemo(() => {
-    const projects = allRemoteProjects == null
+    // Home has its own rail entry. Its internal organization is never a team.
+    const projects = (allRemoteProjects == null
       ? cachedMergedProjects
-      : mergeControllerProjects(projectList, allRemoteProjects);
+      : mergeControllerProjects(projectList, allRemoteProjects)).filter(project => !project.isPersonalHome);
     if (!runtimeControllerEnabled || allRemoteProjects == null
       || !resolvedOrgUser || resolvedOrgUser !== normalizeSidebarOrgUser(userEmail)) {
       return projects;
@@ -628,7 +632,7 @@ export function StudioSidebar({
   const directoryRecheckedProjectRef = useRef<string | null>(null);
   useEffect(() => {
     const orgId = activeProject?.orgId;
-    if (!runtimeControllerEnabled || !activeProject || !orgId || allRemoteProjects == null || orgsFetchState !== "ready"
+    if (!runtimeControllerEnabled || !activeProject || activeProject.isPersonalHome || !orgId || allRemoteProjects == null || orgsFetchState !== "ready"
       || directoryRecheckedProjectRef.current === activeProject.id
       || controllerOrgInfoById.has(orgId)
       || allRemoteProjects.some((project) => project.projectId === activeProject.id)) {
@@ -683,7 +687,7 @@ export function StudioSidebar({
     });
     const list = Array.from(options.values());
     const base =
-      list.length === 0
+      list.length === 0 && !personalHome
         ? [{ key: "personal", name: getOrgDisplayName(null), label: getOrgDisplayName(null), slug: null, count: 0, avatarUrl: null }]
         : list;
     if (canBrowseAllWorkspaceOrgs) {
@@ -710,7 +714,7 @@ export function StudioSidebar({
       }
       return a.name.localeCompare(b.name);
     });
-  }, [canBrowseAllWorkspaceOrgs, controllerOrgInfoById, controllerOrgs, mergedProjects]);
+  }, [canBrowseAllWorkspaceOrgs, controllerOrgInfoById, controllerOrgs, mergedProjects, personalHome]);
   const activeOrgName = useMemo(() => {
     const match = orgOptions.find((org) => org.key === activeOrgKey);
     if (match?.name) {
@@ -769,7 +773,7 @@ export function StudioSidebar({
       ...(activeProject && selectedTeamHasActiveSpace && !mergedProjects.some((project) => project.id === activeProject.id)
         ? [activeProject] : []),
     ];
-    return teamProjects.map((project) => ({ id: project.id, name: project.name, icon: project.projectIcon, color: project.projectColor, avatarUrl: project.projectAvatarUrl }));
+    return teamProjects.map((project) => ({ id: project.id, name: project.name, isPersonalHome: project.isPersonalHome, icon: project.projectIcon, color: project.projectColor, avatarUrl: project.projectAvatarUrl }));
   }, [activeOrgKey, activeProject, activeTeamMetadataReady, mergedProjects, selectedTeamHasActiveSpace]);
   const filteredOrgProjects = useMemo(() => {
     const needle = workspaceProjectQuery.trim().toLowerCase();
@@ -1151,7 +1155,7 @@ export function StudioSidebar({
   </>;
   // A selected-team/account/page change discards any open menu, including
   // changes that retain the same loaded project behind a global panel.
-  const teamMenu = <StudioSidebarTeamMenu
+  const teamMenu = personalHome ? null : <StudioSidebarTeamMenu
     key={JSON.stringify([activeTeamUserKey, activeOrgKey, activeProjectId, activePanel, desktopRail, externalHeader || showLabels, navigationPresentation, externalHeader])}
     teamName={activeOrgName} teamAvatarUrl={activeOrgAvatarUrl} accentColor={activeOrgAccentColor}
     presentation={pathControls && (compactContextHeader || !externalHeader || !desktopRail) ? "path" : "standard"} compact={!externalHeader && !showLabels}
@@ -1181,7 +1185,8 @@ export function StudioSidebar({
         resetWorkspaceSwitcher();
         runDestination(() => performProjectSwitch(id));
       }}
-      onBrowseAll={() => { onNavigationHeaderAction?.(); openWorkspaceSwitcher("spaces"); }}
+      onBrowseAll={() => { onNavigationHeaderAction?.(); openWorkspaceSwitcher(personalHome ? "teams-and-spaces" : "spaces"); }}
+      onManageConnections={onManageSpaceConnections}
       // The same "Create a new space" dialog as Browse all spaces → New space.
       // It suggests this team when this person can add spaces to it.
       onNewSpace={onStartNewProject ? () => {
@@ -1199,7 +1204,10 @@ export function StudioSidebar({
       triggerRef={spaceTriggerRef}
     />
   );
-  const navigationPath = <div
+  const navigationPath = personalHome ? mobileSheet ? (
+    <Button variant="ghost" size="sm" className="!min-h-12" data-testid="sidebar-switch-space"
+      onPress={() => openWorkspaceSwitcher("teams-and-spaces", "team")}>Switch space</Button>
+  ) : spaceControl : <div
     className={`sidebar-navigation-path flex min-w-0 flex-1 items-center ${desktopRail ? "gap-0.5" : "gap-[3px]"}`}
     role="group" aria-label="Team and space" data-testid="sidebar-navigation-path"
     inert={externalHeader && mobileDrillInOpen || undefined} aria-hidden={externalHeader && mobileDrillInOpen || undefined}>
@@ -1223,7 +1231,7 @@ export function StudioSidebar({
       projectsLoading={mergedProjectsLoading}
       onRetryProjects={retryWorkspaceProjects}
       onWorkspaceOrgChange={handleWorkspaceOrgChange}
-      onOpenOrgOverview={() => openTeamOverview(workspaceOrgKey === "all" ? activeOrgKey : workspaceOrgKey)}
+      onOpenOrgOverview={personalHome && workspaceOrgKey === "all" ? undefined : () => openTeamOverview(workspaceOrgKey === "all" ? activeOrgKey : workspaceOrgKey)}
       onCreateOrg={
         runtimeControllerEnabled
           ? () => {
@@ -1304,7 +1312,7 @@ export function StudioSidebar({
       {desktopRail ? <StudioOrganizationRail
         userId={userId} organizations={orgDeckTeams} selectedOrgKey={activeOrgKey}
         pendingOrgKey={mergedProjectsError ? null : pendingOrgSwitchKey}
-        homeActive={activePanel === "home"} homeAttentionCount={homeAttentionCount}
+        homeActive={homeActive} homeAttentionCount={homeAttentionCount}
         orgAttentionCounts={homeAttentionByOrg} titleBarFree={titleBarFree}
         onHome={openHome}
         onSelectOrganization={handleWorkspaceOrgChange}
@@ -1381,7 +1389,7 @@ export function StudioSidebar({
           {externalHeader && navigationToggleExternal ? <Button variant="ghost" size="sm" radius="lg"
             onPress={openHome}
             data-testid="sidebar-home-button"
-            aria-current={activePanel === "home" ? "page" : undefined}
+            aria-current={homeActive ? "page" : undefined}
             aria-label="Open Home chat" title="Open Home chat"
             className={`!min-h-12 shrink-0 gap-2 px-3 aria-[current=page]:bg-primary-50 dark:aria-[current=page]:bg-primary-500/10 ${mobileTools ? "w-full !justify-start" : ""}`}>
             <span aria-hidden="true"><OctoMark className="h-6 w-6 text-brand-ink dark:text-brand-paper" /></span>
@@ -1392,7 +1400,7 @@ export function StudioSidebar({
           <IconButton variant="ghost" size="sm" radius="lg"
             onPress={openHome}
             data-testid="sidebar-home-button"
-            aria-current={activePanel === "home" ? "page" : undefined}
+            aria-current={homeActive ? "page" : undefined}
             aria-label="Open Home chat" title="Open Home chat"
             className="relative !min-h-12 !min-w-12 shrink-0 aria-[current=page]:bg-primary-50 dark:aria-[current=page]:bg-primary-500/10">
             <span aria-hidden="true"><OctoMark className="h-6 w-6 text-brand-ink dark:text-brand-paper" /></span>

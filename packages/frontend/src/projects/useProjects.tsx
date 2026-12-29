@@ -8,6 +8,7 @@ import { writePendingProjectSwitch } from "../screens/pendingProjectSwitch";
 import { spaceDisplayName } from "./spaceName";
 
 export interface ProjectListItem extends ProjectIdentity {
+  isPersonalHome?: boolean;
   id: string;
   name: string;
   orgId: string | null;
@@ -31,6 +32,7 @@ export function useProjects() {
     return Object.entries(projects).map(([id, state]) => ({
       id,
       name: spaceDisplayName(state.metadata.projectName),
+      isPersonalHome: state.metadata.isPersonalHome,
       projectIcon: state.metadata.projectIcon,
       projectColor: state.metadata.projectColor,
       projectAvatarUrl: state.metadata.projectAvatarUrl,

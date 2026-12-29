@@ -19,10 +19,9 @@ import { connectionNamesKey } from "./ConnectedSpaceName";
 
 export type SpaceOption = { id: string; label: string };
 
-// The same grant applies whether or not this space also hosts Home.
-export function SpaceConnections({ account, source, spaces, busy, setSaving, children, defaultAction }: {
+// Home and ordinary spaces use the same directional grant.
+export function SpaceConnections({ account, source, spaces, busy, setSaving, children }: {
   children: ReactNode;
-  defaultAction?: ReactNode;
   account: HomeAccount;
   source: SpaceOption;
   spaces: SpaceOption[];
@@ -89,7 +88,7 @@ export function SpaceConnections({ account, source, spaces, busy, setSaving, chi
               return <li key={item.id} className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <Text as="p" className="break-words" variant="bodyStrong">{label}</Text>
-                  <Text as="p" variant="caption" tone="muted">{item.includeReviews ? "Private chats and space reviews" : "Private chats only"}</Text>
+                  <Text as="p" variant="caption" tone="muted">{item.includeReviews ? "Included in space reviews" : "Excluded from space reviews"}</Text>
                 </div>
                 <Button variant="ghost" preset="inline" tone="danger" isDisabled={busy}
                   aria-label={`Disconnect ${label}`} data-testid="space-disconnect" onPress={() => void change(item)}>Disconnect</Button>
@@ -110,13 +109,11 @@ export function SpaceConnections({ account, source, spaces, busy, setSaving, chi
             </div>}
         </>}
     </StudioDialogBody>
-    {(selected || defaultAction) && <StudioDialogFooter padding="default" divider className="flex justify-end gap-2">
-      {selected ? <>
-        <Button variant="ghost" preset="form" isDisabled={busy}
-          onPress={() => { setTarget(""); setReviews(false); }}>Cancel</Button>
-        <Button variant="primary" preset="form" isDisabled={busy} data-testid="space-connect"
-          onPress={() => void change()}>Connect space</Button>
-      </> : defaultAction}
+    {selected && <StudioDialogFooter padding="default" divider className="flex justify-end gap-2">
+      <Button variant="ghost" preset="form" isDisabled={busy}
+        onPress={() => { setTarget(""); setReviews(false); }}>Cancel</Button>
+      <Button variant="primary" preset="form" isDisabled={busy} data-testid="space-connect"
+        onPress={() => void change()}>Connect space</Button>
     </StudioDialogFooter>}
   </>;
 }

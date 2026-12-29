@@ -609,28 +609,37 @@ impl Fixture {
         conversation_id: Uuid,
         scopes: Vec<String>,
     ) -> anyhow::Result<(String, Uuid)> {
+        self.job_in(self.project, conversation_id, scopes).await
+    }
+
+    async fn job_in(
+        &self,
+        project_id: Uuid,
+        conversation_id: Uuid,
+        scopes: Vec<String>,
+    ) -> anyhow::Result<(String, Uuid)> {
         let runtime_id = Uuid::new_v4();
         let lease_id = Uuid::new_v4();
         let run_id = Uuid::new_v4();
         let job_id = Uuid::new_v4();
         {
             let db = self.state.pool.get().await?;
-            db.execute("insert into runtimes(id,project_id,provider,status) values($1,$2,'default','running')", &[&runtime_id,&self.project]).await?;
-            db.execute("insert into runtime_leases(id,project_id,runtime_id,status,launched_at) values($1,$2,$3,'active',now())", &[&lease_id,&self.project,&runtime_id]).await?;
+            db.execute("insert into runtimes(id,project_id,provider,status) values($1,$2,'default','running')", &[&runtime_id,&project_id]).await?;
+            db.execute("insert into runtime_leases(id,project_id,runtime_id,status,launched_at) values($1,$2,$3,'active',now())", &[&lease_id,&project_id,&runtime_id]).await?;
             db.execute(
                 "update runtimes set active_lease_id=$2 where id=$1",
                 &[&runtime_id, &lease_id],
             )
             .await?;
-            db.execute("insert into runs(id,project_id,conversation_id,run_type,status) values($1,$2,$3,'prompt','in_progress')", &[&run_id,&self.project,&conversation_id]).await?;
-            db.execute("insert into agent_jobs(id,project_id,run_id,conversation_id,status,payload,leased_by_runtime_id,leased_at,lease_expires_at) values($1,$2,$3,$4,'leased',$5,$6,now(),now()+interval '5 minutes')", &[&job_id,&self.project,&run_id,&conversation_id,&PgJson(json!({"user_id":self.users[0]})),&runtime_id]).await?;
+            db.execute("insert into runs(id,project_id,conversation_id,run_type,status) values($1,$2,$3,'prompt','in_progress')", &[&run_id,&project_id,&conversation_id]).await?;
+            db.execute("insert into agent_jobs(id,project_id,run_id,conversation_id,status,payload,leased_by_runtime_id,leased_at,lease_expires_at) values($1,$2,$3,$4,'leased',$5,$6,now(),now()+interval '5 minutes')", &[&job_id,&project_id,&run_id,&conversation_id,&PgJson(json!({"user_id":self.users[0]})),&runtime_id]).await?;
         }
         let token = mint_scoped_token(
             &self.state.config,
             ScopedTokenRequest {
                 audience: runtime_id.to_string(),
                 subject: self.users[0].to_string(),
-                project_id: self.project.to_string(),
+                project_id: project_id.to_string(),
                 origin_id: None,
                 runtime_id: Some(runtime_id.to_string()),
                 protocol: None,

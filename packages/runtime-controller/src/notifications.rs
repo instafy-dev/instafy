@@ -237,7 +237,7 @@ async fn list_my_notification_inbox(
                         c.last_message_at,
                         c.last_message_preview,
                         p.name as project_name,
-                        p.org_id as org_id,
+                        o.id as org_id,
                         o.name as org_name,
                         m.id as message_id,
                         m.role as message_role,
@@ -247,6 +247,7 @@ async fn list_my_notification_inbox(
                  from conversations c
                  join projects p on p.id = c.project_id
                  left join organizations o on o.id = p.org_id
+                     and not exists (select 1 from home_spaces h where h.org_id = o.id)
                  left join conversation_participants cp
                    on cp.conversation_id = c.id and cp.user_id = $1
                  join conversation_messages m on m.id = c.last_message_id

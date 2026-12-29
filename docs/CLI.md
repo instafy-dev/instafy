@@ -343,6 +343,10 @@ instafy conversation show <conversationId> --from-space <projectId> --cursor <ne
   other work needs attention. A denied read or an unsupported endpoint exits with an
   error.
 
+The same connected reads work in an owner’s private interactive chat in any
+eligible space. Each receiving space needs its own grants. Moving the Home
+shortcut to a personal space leaves earlier grants in the original space.
+
 In the owner's private Home chat or a scheduled review, `list --connected --json`
 also returns the source space's shared top-level chats in `localChats`, even
 with no connections. Use `--from-space <sourceId>` with `list` and
