@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "../../../../test-utils/deferred";
 import { useContinuousTyping } from "../useContinuousTyping";
 import type { ChatInputHandle } from "../chat-input/ChatInput";
 
@@ -119,7 +120,7 @@ describe("continuous typing", () => {
 
   it("submits the exact typed words after a slow draft check and the usual review time", async () => {
     const raw = "write a trvael guide";
-    const response = Promise.withResolvers<unknown>();
+    const response = deferred<unknown>();
     decide.mockReturnValueOnce(response.promise);
     await enable();
     await type(raw + " then suggest a name");
@@ -141,7 +142,7 @@ describe("continuous typing", () => {
   it("uses the typed words verbatim for a steer and its acknowledged follow-up context", async () => {
     const raw = "we shoud improve the button";
     const rest = "then explain why";
-    const receipt = Promise.withResolvers<string>();
+    const receipt = deferred<string>();
     await render({ targets: [{ handle: "octo", runId: "one" }] });
     steer.mockReturnValueOnce(receipt.promise);
     decide.mockResolvedValueOnce({ decision: "send", intent: "revision", prefix: raw }).mockResolvedValue({ decision: "wait" });
@@ -348,7 +349,7 @@ describe("continuous typing", () => {
     const first = "why are my postgres joins slow";
     const second = "which css unit scales with text";
     const third = "what does a primary key do";
-    const accepted = Promise.withResolvers<string>();
+    const accepted = deferred<string>();
     steer.mockReturnValueOnce(accepted.promise).mockResolvedValue("accepted");
     decide.mockResolvedValueOnce({ decision: "send", intent: "request", prefix: first, recipient: 0,
       additional: [{ prefix: second, recipient: 1, intent: "request" }, { prefix: third, recipient: 0, intent: "request" }] });
@@ -429,7 +430,7 @@ describe("continuous typing", () => {
   it.each(["fixed", "group", "while checking"])("uses a prepared exact match after a full quiet window (%s)", async mode => {
     const prefix = "what is the difference between a primary key and a";
     const insert = " foreign key?";
-    const response = Promise.withResolvers<unknown>();
+    const response = deferred<unknown>();
     await render({ predict: true, ...(mode !== "fixed" ? { targets: team } : {}) });
     decide.mockReturnValueOnce(response.promise);
     await enable();
@@ -486,7 +487,7 @@ describe("continuous typing", () => {
   it.each(["fixed", "group"])("starts a forecast at an early word break and waits after the last real key (%s)", async mode => {
     const prefix = "what makes a good";
     const full = prefix + " headline";
-    const response = Promise.withResolvers<unknown>();
+    const response = deferred<unknown>();
     decide.mockReturnValueOnce(response.promise);
     await render({ predict: true, ...(mode === "group" ? { targets: team } : {}) });
     await enable();
@@ -512,7 +513,7 @@ describe("continuous typing", () => {
     const b = "what css unit is relative to the";
     const insert = " root font size";
     const full = b + (mode === "divergence" ? " viewport width" : insert);
-    const response = Promise.withResolvers<unknown>();
+    const response = deferred<unknown>();
     await render({ predict: true, targets: team });
     await enable();
     decide.mockReturnValueOnce(response.promise).mockResolvedValue({ decision: "wait" });
@@ -543,7 +544,7 @@ describe("continuous typing", () => {
     const end = prefix + " value";
     await render({ predict: true, targets: team });
     await enable();
-    const response = Promise.withResolvers<unknown>();
+    const response = deferred<unknown>();
     decide.mockReturnValueOnce(response.promise).mockResolvedValue({ decision: "wait" });
     await type(prefix + " ");
     await advance(400);
@@ -574,7 +575,7 @@ describe("continuous typing", () => {
   it.each(["pause", "overrun"])("focuses a follow-up check on one boundary after a %s", async mode => {
     await render({ predict: true, targets: team });
     await enable();
-    const response = Promise.withResolvers<unknown>();
+    const response = deferred<unknown>();
     decide.mockReturnValueOnce(response.promise).mockResolvedValue({ decision: "wait" });
     const start = "how do css grids";
     await type(start + " ");
@@ -696,7 +697,7 @@ describe("continuous typing", () => {
 
   it("checks a known specialist at the first word break after 4.2s and rechecks a late constraint", async () => {
     const request = "explain how postgres uses composite indexes";
-    const response = Promise.withResolvers<unknown>();
+    const response = deferred<unknown>();
     decide.mockReturnValueOnce(response.promise).mockResolvedValue({ decision: "wait" });
     await render({ targets: team });
     await enable();
@@ -753,7 +754,7 @@ describe("continuous typing", () => {
 
   it.each(["explain how postgres uses indexes", "why do postgres indexes help"])(
     "keeps an isolated split when the next question gains a second specialty (%s)", async request => {
-      const response = Promise.withResolvers<unknown>();
+      const response = deferred<unknown>();
       decide.mockReturnValueOnce(response.promise).mockResolvedValue({ decision: "wait" });
       await render({ targets: team });
       await enable();
@@ -781,7 +782,7 @@ describe("continuous typing", () => {
     ["explain postgres", "what size should ", "a button be", "checking"],
     ["explain postgres", "what size should ", "a button be", "pending"],
   ])("rejects a short mixed-topic split after appending to %s %s%s during %s", async (prefix, rest, extra, phase) => {
-    const response = Promise.withResolvers<unknown>();
+    const response = deferred<unknown>();
     decide.mockReturnValueOnce(response.promise).mockResolvedValue({ decision: "wait" });
     await render({ targets: team });
     await enable();
@@ -805,7 +806,7 @@ describe("continuous typing", () => {
   it.each(["checking", "pending"])("suspends a split while the next thought is unresolved during %s", async phase => {
     const prefix = "which css unit is relative to the root element";
     const draft = prefix + " how many rows are in ";
-    const response = Promise.withResolvers<unknown>();
+    const response = deferred<unknown>();
     decide.mockReturnValueOnce(response.promise).mockResolvedValue({ decision: "wait" });
     await render({ targets: team });
     await enable();
@@ -828,7 +829,7 @@ describe("continuous typing", () => {
   it("uses a joint cut while typing keeps extending the second question without a pause", async () => {
     const a = "why are my postgres joins so painfully slow";
     const stream = a + " what colour would look best on the front of a bakery in a small village in the countryside";
-    const response = Promise.withResolvers<unknown>();
+    const response = deferred<unknown>();
     decide.mockResolvedValueOnce({ decision: "wait" }).mockReturnValueOnce(response.promise);
     await render({ targets: team });
     await enable();
@@ -854,7 +855,7 @@ describe("continuous typing", () => {
 
   it("checks a new sentence at a word break and keeps the full preview window while typing", async () => {
     const first = "why are my postgres joins slow?";
-    const response = Promise.withResolvers<unknown>();
+    const response = deferred<unknown>();
     decide.mockReturnValueOnce(response.promise);
     await render({ targets: team });
     await enable();
@@ -882,7 +883,7 @@ describe("continuous typing", () => {
 
   it("declines an early model cut on a short fragment followed by supporting detail", async () => {
     const first = "how could i improve the cafe?";
-    const response = Promise.withResolvers<unknown>();
+    const response = deferred<unknown>();
     decide.mockReturnValueOnce(response.promise).mockResolvedValue({ decision: "wait" });
     await render({ targets: team });
     await enable();
@@ -934,7 +935,7 @@ describe("continuous typing", () => {
   it.each(["checking", "pending"])("withdraws a split that turns into a revision while %s", async phase => {
     const a = "what colour would you use";
     const draft = a + " change the title ";
-    const response = Promise.withResolvers<unknown>();
+    const response = deferred<unknown>();
     decide.mockReturnValueOnce(response.promise).mockResolvedValue({ decision: "wait" });
     await render({ targets: team });
     await enable();
@@ -953,7 +954,7 @@ describe("continuous typing", () => {
 
   it("discards a whole-draft approval if the group question gained more context", async () => {
     const question = "could you suggest a colour?";
-    const response = Promise.withResolvers<unknown>();
+    const response = deferred<unknown>();
     decide.mockReturnValueOnce(response.promise).mockResolvedValue({ decision: "wait" });
     await render({ targets: team });
     await enable();
@@ -969,7 +970,7 @@ describe("continuous typing", () => {
 
   it.each(["why are my postgres joins slow", "explain why postgres joins are slow"])(
     "rechecks at a word break after a superseded approval for %s", async first => {
-      const response = Promise.withResolvers<unknown>();
+      const response = deferred<unknown>();
       decide.mockReturnValueOnce(response.promise).mockResolvedValue({ decision: "wait" });
       await render({ targets: team });
       await enable();
@@ -1112,7 +1113,7 @@ describe("continuous typing", () => {
     "keeps a group question when the previous confirmed answer finishes (%s)", async phase => {
       const question = "can you suggest a flavour?";
       const prefix = "but could you help me choose one?";
-      const response = Promise.withResolvers<unknown>();
+      const response = deferred<unknown>();
       decide.mockResolvedValueOnce({ decision: "send", intent: "request", prefix: question, recipient: 1 }).mockReturnValueOnce(response.promise);
       submit.mockResolvedValueOnce({ runId: "mine" });
       await render({ targets: team });
@@ -1149,7 +1150,7 @@ describe("continuous typing", () => {
     "keeps a group follow-up bound to the exact queued request as it starts (%s)", async phase => {
       const body = "would you cache the results";
       const prefix = "and how often would that need refreshing";
-      const response = Promise.withResolvers<unknown>();
+      const response = deferred<unknown>();
       decide.mockResolvedValueOnce({ decision: "send", intent: "request", prefix: body, recipient: 0 }).mockReturnValueOnce(response.promise);
       await render({ targets: team });
       await enable();
@@ -1214,7 +1215,7 @@ describe("continuous typing", () => {
   it.each(["edit", "cancel", "blur", "roster", "busy", "unavailable", "late turn"])(
     "keeps a model-routed draft local after %s", async change => {
       const prefix = "why is my join so slow";
-      const response = Promise.withResolvers<unknown>();
+      const response = deferred<unknown>();
       decide.mockReturnValueOnce(response.promise).mockResolvedValue({ decision: "wait" });
       await render({ targets: team });
       await enable();
@@ -1242,7 +1243,7 @@ describe("continuous typing", () => {
 
   it("asks for names only after an ambiguous decision and accepts an explicit override", async () => {
     const prefix = "can anybody here check my plan";
-    const response = Promise.withResolvers<unknown>();
+    const response = deferred<unknown>();
     decide.mockReturnValueOnce(response.promise).mockResolvedValueOnce({ decision: "send", intent: "request", prefix });
     await render({ targets: team });
     await enable();
@@ -1262,7 +1263,7 @@ describe("continuous typing", () => {
   });
 
   it("uses the time Luna spends deciding as part of the quiet window", async () => {
-    const reply = Promise.withResolvers<unknown>();
+    const reply = deferred<unknown>();
     const prefix = "name a seaside cafe";
     decide.mockReturnValueOnce(reply.promise);
     await enable();
@@ -1279,7 +1280,7 @@ describe("continuous typing", () => {
   });
 
   it("keeps a visible cancellation window even for a slow response", async () => {
-    const reply = Promise.withResolvers<unknown>();
+    const reply = deferred<unknown>();
     decide.mockReturnValueOnce(reply.promise);
     await enable();
     await type(first);
@@ -1315,7 +1316,7 @@ describe("continuous typing", () => {
   });
 
   it.each(["c", "give", "given", "cancel that"])("does not commit on an ambiguous next word (%s)", async word => {
-    const reply = Promise.withResolvers<unknown>();
+    const reply = deferred<unknown>();
     decide.mockReturnValueOnce(reply.promise).mockResolvedValue({ decision: "wait" });
     await enable();
     await type(first + " then ");
@@ -1440,8 +1441,8 @@ describe("continuous typing", () => {
   });
 
   it("keeps a stable decision through more typing and consumes only after acknowledgment", async () => {
-    const decision = Promise.withResolvers<unknown>();
-    const delivery = Promise.withResolvers<boolean>();
+    const decision = deferred<unknown>();
+    const delivery = deferred<boolean>();
     decide.mockReturnValueOnce(decision.promise);
     submit.mockReturnValueOnce(delivery.promise);
     await enable();
@@ -1500,7 +1501,7 @@ describe("continuous typing", () => {
   it.each(["the next day", "that is blue", "then given", "then give", "then give me"])(
     "only uses a speculative connector after a delimited new action (%s)", async continuation => {
       const next = "then write a caption for a picture";
-      const reply = Promise.withResolvers<unknown>();
+      const reply = deferred<unknown>();
       decide.mockResolvedValueOnce({ decision: "send", intent: "request", prefix: first }).mockReturnValueOnce(reply.promise)
         .mockResolvedValue({ decision: "wait" });
       await enable();
@@ -1572,7 +1573,7 @@ describe("continuous typing", () => {
   it.each([" on mobile only", " if the screen is narrow", " without changing the icon", " in dark mode"])(
     "rechecks an unpunctuated thought when more detail arrives during inference (%s)", async tail => {
       const prefix = "make the title blue";
-      const response = Promise.withResolvers<unknown>();
+      const response = deferred<unknown>();
       decide.mockReturnValueOnce(response.promise).mockResolvedValue({ decision: "wait" });
       await enable();
       await type(prefix);
@@ -1590,7 +1591,7 @@ describe("continuous typing", () => {
     ["suggest a button", " color", " for a bakery"],
     ["write a title", " and two", " subheadings"],
   ])("rejects a model cut inside a continuing phrase after %s", async (prefix, word, more) => {
-    const reply = Promise.withResolvers<unknown>();
+    const reply = deferred<unknown>();
     decide.mockReturnValueOnce(reply.promise).mockResolvedValue({ decision: "wait" });
     await enable();
     await type(prefix + word);
@@ -1604,8 +1605,8 @@ describe("continuous typing", () => {
   });
 
   it("uses time spent typing during a slow check and retries only a newer draft once", async () => {
-    const response = Promise.withResolvers<unknown>();
-    const retry = Promise.withResolvers<unknown>();
+    const response = deferred<unknown>();
+    const retry = deferred<unknown>();
     decide.mockReturnValueOnce(response.promise).mockReturnValueOnce(retry.promise);
     await enable();
     await type("suggest three");
@@ -1703,7 +1704,7 @@ describe("continuous typing", () => {
   });
 
   it("lets a draft check finish when the agent goes idle instead of racing another check", async () => {
-    const response = Promise.withResolvers<unknown>();
+    const response = deferred<unknown>();
     decide.mockReturnValueOnce(response.promise);
     await render({ targets: [{ handle: "octo", runId: "run" }] });
     await enable();
@@ -1734,7 +1735,7 @@ describe("continuous typing", () => {
   });
 
   it.each(["the", "then"])("checks if the next word was complete when the model saw '%s'", async word => {
-    const response = Promise.withResolvers<unknown>();
+    const response = deferred<unknown>();
     const prefix = "show the logs";
     decide.mockReturnValueOnce(response.promise);
     await enable();
@@ -1771,7 +1772,7 @@ describe("continuous typing", () => {
 
   it("checks a stable next thought during a slow steer, but waits for receipt and review", async () => {
     await render({ targets: [{ handle: "octo", runId: "run" }] });
-    const waiting = Promise.withResolvers<string>();
+    const waiting = deferred<string>();
     const next = "then give me a headline";
     steer.mockReturnValueOnce(waiting.promise);
     decide.mockResolvedValueOnce({ decision: "send", intent: "revision", prefix: first }).mockResolvedValue({ decision: "send", intent: "request", prefix: next });
@@ -1804,7 +1805,7 @@ describe("continuous typing", () => {
   it.each(["hold", "uncertain", "qualifier", "edit", "switch", "run changed"])(
     "discards a speculative check on %s and never sends it independently", async reason => {
       await render({ targets: [{ handle: "octo", runId: "run" }] });
-      const waiting = Promise.withResolvers<string>();
+      const waiting = deferred<string>();
       steer.mockReturnValueOnce(waiting.promise);
       const next = "then write a slogan";
       decide.mockResolvedValueOnce({ decision: "send", intent: "revision", prefix: first })
@@ -1835,7 +1836,7 @@ describe("continuous typing", () => {
   it.each([false, true])("holds a correction if the turn is replaced, including during delivery (%s)", async delivering => {
     await render({ targets: [{ handle: "octo", runId: "old" }] });
     await enable();
-    const waiting = Promise.withResolvers<string>();
+    const waiting = deferred<string>();
     const correction = "no i meant a red button";
     if (delivering) {
       steer.mockReturnValueOnce(waiting.promise);
@@ -1886,7 +1887,7 @@ describe("continuous typing", () => {
 
   it("reconciles immediately with the same ID after a long pending response", async () => {
     await render({ targets: [{ handle: "octo", runId: "run" }] });
-    const waiting = Promise.withResolvers<string>();
+    const waiting = deferred<string>();
     steer.mockReturnValueOnce(waiting.promise);
     await enable();
     await type(first);
@@ -1986,7 +1987,7 @@ describe("continuous typing", () => {
   });
 
   it("aborts outdated checks and ignores out-of-order decisions", async () => {
-    const response = Promise.withResolvers<unknown>();
+    const response = deferred<unknown>();
     decide.mockReturnValueOnce(response.promise);
     await enable();
     await type(first);
@@ -1999,7 +2000,7 @@ describe("continuous typing", () => {
   });
 
   it.each([null, "replacement"])("invalidates pending dispatch when a bound chat becomes %s", async controllerId => {
-    const delayed = Promise.withResolvers<boolean>();
+    const delayed = deferred<boolean>();
     submit.mockReturnValueOnce(delayed.promise);
     await enable();
     await type(first);
@@ -2015,7 +2016,7 @@ describe("continuous typing", () => {
 
   it("preserves the first delivery when a local chat gets its controller ID", async () => {
     await render({ controllerId: null });
-    const delayed = Promise.withResolvers<boolean>();
+    const delayed = deferred<boolean>();
     submit.mockReturnValueOnce(delayed.promise);
     await enable();
     await type(first);
@@ -2029,7 +2030,7 @@ describe("continuous typing", () => {
   });
 
   it("releases a stalled manual-send lock without consuming text on a late success", async () => {
-    const stalled = Promise.withResolvers<boolean>();
+    const stalled = deferred<boolean>();
     submit.mockReturnValueOnce(stalled.promise);
     await enable();
     await type(first);
@@ -2046,7 +2047,7 @@ describe("continuous typing", () => {
   });
 
   it("pauses pasted text even when the previous instruction is already sending", async () => {
-    const pending = Promise.withResolvers<boolean>();
+    const pending = deferred<boolean>();
     submit.mockReturnValueOnce(pending.promise);
     await enable();
     await type(first);
@@ -2090,7 +2091,7 @@ describe("continuous typing", () => {
   });
 
   it("never previews the first version if a correction arrived during the check", async () => {
-    const reply = Promise.withResolvers<unknown>();
+    const reply = deferred<unknown>();
     decide.mockReturnValueOnce(reply.promise);
     await enable();
     await type(first);
@@ -2107,7 +2108,7 @@ describe("continuous typing", () => {
   });
 
   it("pauses after delivery without swallowing a late cancellation or implying recall", async () => {
-    const delivery = Promise.withResolvers<boolean>();
+    const delivery = deferred<boolean>();
     submit.mockReturnValueOnce(delivery.promise);
     await enable();
     await type(first);
@@ -2231,7 +2232,7 @@ describe("continuous typing", () => {
     const text = prefix + " then make it two words wiht oslo still in teh title";
     const address = group ? "@octo " : "";
     if (group) await render({ targets: [{ handle: "octo", runId: null }, { handle: "sage", runId: null }] });
-    const slow = Promise.withResolvers<unknown>();
+    const slow = deferred<unknown>();
     decide.mockReturnValueOnce(slow.promise).mockResolvedValue({ decision: "send", intent: "request", prefix: text });
     await enable();
     await type(address + prefix + " then");
@@ -2247,7 +2248,7 @@ describe("continuous typing", () => {
   });
 
   it.each(["checking", "pending"])("never retargets a single-agent revision to an acknowledged replacement while %s", async phase => {
-    const response = Promise.withResolvers<unknown>();
+    const response = deferred<unknown>();
     decide.mockReturnValueOnce(response.promise);
     await render({ targets: [{ handle: "octo", runId: "original" }] });
     await enable();
@@ -2379,7 +2380,7 @@ describe("continuous typing", () => {
     await type("make it blue");
     await act(async () => { expect(hook.beforeManualSubmit()).toBe(false); });
     expect(hook.control.message).toMatch(/one request/);
-    const delivery = Promise.withResolvers<boolean>();
+    const delivery = deferred<boolean>();
     submit.mockReturnValueOnce(delivery.promise);
     await type("@octo " + first);
     await act(async () => hook.control.onToggleHold());

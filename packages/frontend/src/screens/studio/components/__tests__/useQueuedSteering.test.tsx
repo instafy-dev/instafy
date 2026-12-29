@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "../../../../test-utils/deferred";
 import type { QueuedChatPrompt } from "../ChatSendQueue";
 import type { ServerQueuedChatSendItem } from "../useChatServerSendQueue";
 import { useQueuedSteering } from "../useQueuedSteering";
@@ -155,7 +156,7 @@ describe("steering a server queue entry", () => {
   });
 
   it.each(["userId", "conversationId"])("aborts and ignores a late receipt after switching %s", async key => {
-    const response = Promise.withResolvers<unknown>();
+    const response = deferred<unknown>();
     steer.mockReturnValueOnce(response.promise);
     await act(async () => { hook.withSteering(display).steer!.onPress(); });
     expect(hook.steering).toBe(true);

@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { deferred } from "./deferred";
+import { deferred } from "../../../../test-utils/deferred";
 import { createInitialRuntimeStoreState, runtimeReducer } from "../../../../runtime/runtimeStore";
 import { ControllerApiError } from "../../../../services/runtimeController/core";
 import type { ControllerSitePreview } from "../../../../services/runtimeController/previews";

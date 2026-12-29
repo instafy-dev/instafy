@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "../../test-utils/deferred";
 import { createInitialConversation, type ConversationState } from "../conversationState";
 import type { SubmitConversationOptions } from "../conversationSubmitTypes";
 import type { ChatMessage } from "../../screens/studio/types";
@@ -172,7 +173,7 @@ describe("real submit flow and controller dispatch", () => {
     const onRunAccepted = vi.fn();
     const onWaitingMessageNotSent = vi.fn();
     const text = "give me teh CSS unit for root font size";
-    const pending = Promise.withResolvers<unknown>();
+    const pending = deferred<unknown>();
     sendMessage.mockReturnValueOnce(pending.promise);
     let sent!: Promise<void>;
     await act(async () => {

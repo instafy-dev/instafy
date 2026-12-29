@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "../../../../test-utils/deferred";
 
 import { sendContinuousFollowUp, type ContinuousFollowUp } from "../continuousTypingDelivery";
 
@@ -72,7 +73,7 @@ describe("continuous typing delivery", () => {
   });
 
   it("never posts when canceled during credential resolution, even if the session arrives later", async () => {
-    const credentials = Promise.withResolvers<typeof session>();
+    const credentials = deferred<typeof session>();
     resolveContext.mockReturnValueOnce(credentials.promise);
     const controller = new AbortController();
     const delivery = sendContinuousFollowUp({ ...followUp(), signal: controller.signal }, destination);
