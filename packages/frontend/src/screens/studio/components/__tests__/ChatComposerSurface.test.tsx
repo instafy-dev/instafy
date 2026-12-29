@@ -4,7 +4,7 @@ import { forwardRef, useState, type ComponentProps } from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ChatComposerSurface } from "../ChatComposerSurface";
+import { ChatComposerSurface, type ContinuousTypingControl } from "../ChatComposerSurface";
 import { ChatNewMessagesButton } from "../ChatNewMessagesButton";
 import type { ChatRunStopController } from "../useChatRunStop";
 import { ConversationSurfaceTabs } from "../../../../workspace/ConversationSurfaceLayout";
@@ -83,6 +83,7 @@ vi.mock("../chat-input/ChatInput", () => ({
         data-compact-viewport={String(_props.compactViewport === true)}
         data-expanded={String(_props.expanded === true)}
         data-read-only={String(_props.readOnly === true)}
+        data-pending-prefix={_props.pendingPrefix as string | undefined}
         data-testid="chat-input"
         onKeyDown={() => {
           if (_props.readOnly) (_props.onReadOnlyKeyDown as (() => void) | undefined)?.();
@@ -356,6 +357,92 @@ describe("ChatComposerSurface", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  it("keeps the Auto-send button beside the editor and announces the preview without a second visible copy", async () => {
+    const onToggleHold = vi.fn();
+    const onToggle = vi.fn();
+    const prefix = "Switch to navy.";
+    const props = createProps({ compactBrowserViewport: true, showVoicePrimaryAction: false });
+    props.chatInputProps.value = prefix + " Also check the";
+    const renderMode = async (overrides: Partial<ContinuousTypingControl>) => {
+      const continuousTyping: ContinuousTypingControl = {
+        enabled: true, phase: "pending", prefix, onToggle, onToggleHold, ...overrides,
+      };
+      await act(async () => root.render(<ChatComposerSurface {...props} continuousTyping={continuousTyping} />));
+    };
+    const status = () => container.querySelector('[data-testid="chat-continuous-typing"]');
+    const input = () => container.querySelector('[data-testid="chat-input"]');
+    const hold = () => container.querySelector<HTMLButtonElement>('button[data-testid="chat-continuous-typing-hold"]')!;
+    const preview = () => container.querySelector('[data-testid="chat-continuous-typing-prefix"]');
+    await renderMode({ enabled: false });
+    const editor = input();
+    expect(status()).toBeNull();
+    await renderMode({});
+    expect(preview()?.textContent?.trim()).toBe(prefix);
+    expect(preview()?.closest(".sr-only")).not.toBeNull();
+    expect(editor!.compareDocumentPosition(status()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(status()?.closest('[data-testid="chat-composer-trailing-controls"]')).not.toBeNull();
+    expect(status()?.textContent).not.toContain("Also check");
+    expect(hold().textContent).toBe("Auto");
+    expect(hold().type).toBe("button");
+    expect(hold().getAttribute("aria-label")).toBe("Pause auto-send");
+    await renderMode({ recipient: "sage" });
+    expect(hold().textContent).toBe("@sage");
+    expect(hold().getAttribute("aria-label")).toBe("Pause auto-send to @sage");
+    expect(status()?.querySelector('[role="status"]')?.textContent).toContain("@sage");
+    await act(async () => hold().click());
+    expect(onToggleHold).toHaveBeenCalledTimes(1);
+    await renderMode({ phase: "held", disabledReason: "Waiting for a connection." });
+    expect(container.textContent).toContain("Waiting for a connection.");
+    expect(preview()).toBeNull();
+    expect(hold().textContent).toBe("Auto");
+    expect(hold().getAttribute("aria-label")).toBe("Resume auto-send");
+    await act(async () => hold().click());
+    expect(onToggleHold).toHaveBeenCalledTimes(2);
+    await renderMode({ phase: "sending" });
+    expect(hold().getAttribute("aria-disabled")).toBe("true");
+    await act(async () => hold().click());
+    expect(onToggleHold).toHaveBeenCalledTimes(2);
+    await renderMode({ phase: "sent" });
+    expect(preview()).toBeNull();
+    expect(hold().getAttribute("aria-disabled")).toBe("false");
+    await renderMode({ phase: "held", message: "Review this request before sending." });
+    expect(container.textContent).toContain("Review this request before sending.");
+    expect(preview()).toBeNull();
+    await renderMode({ enabled: false });
+    expect(status()).toBeNull();
+    expect(input()).toBe(editor);
+  });
+
+  it("keeps the typed prefix in the editor and announces it only during review", async () => {
+    const prefix = "@sage make teh buton blue";
+    const props = createProps({ compactBrowserViewport: true, showVoicePrimaryAction: false });
+    props.chatInputProps.value = prefix + " then center";
+    const renderMode = async (phase: ContinuousTypingControl["phase"]) => {
+      const continuousTyping: ContinuousTypingControl = {
+        enabled: true, phase, prefix, onToggle: vi.fn(), onToggleHold: vi.fn(),
+      };
+      await act(async () => root.render(<ChatComposerSurface {...props} continuousTyping={continuousTyping} />));
+    };
+    const preview = () => container.querySelector('[data-testid="chat-continuous-typing-prefix"]');
+    await renderMode("checking");
+    const input = container.querySelector<HTMLElement>('[data-testid="chat-input"]')!;
+    expect(preview()).toBeNull();
+    expect(input.dataset.pendingPrefix).toBeUndefined();
+    await renderMode("pending");
+    expect(input.dataset.pendingPrefix).toBe(prefix);
+    expect(preview()?.textContent).toBe(prefix);
+    // jsdom also exercises the fallback for browsers without the Highlight API.
+    expect(container.textContent).toContain("Sending soon · " + prefix);
+    expect(container.textContent).not.toContain("then center");
+    await renderMode("sending");
+    expect(input.dataset.pendingPrefix).toBe(prefix);
+    expect(preview()).toBeNull();
+    expect(container.textContent).not.toContain("Sending soon");
+    await renderMode("sent");
+    expect(input.dataset.pendingPrefix).toBeUndefined();
+    expect(container.querySelector('[data-testid="chat-input"]')).toBe(input);
   });
 
   it("uses one icon Stop for an empty live composer without submitting, losing dictation, or remounting its editor", async () => {

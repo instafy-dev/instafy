@@ -16,6 +16,7 @@ export interface ControllerJsonRequestOptions {
   searchParams?: Record<string, ControllerSearchParamValue>;
   body?: unknown;
   headers?: HeadersInit;
+  signal?: AbortSignal;
   fallbackError: string;
   allowEmptyResponse?: boolean;
 }
@@ -106,6 +107,7 @@ export async function controllerJsonRequest<T>(
       method: options.method ?? (body ? "POST" : "GET"),
       headers,
       body,
+      ...(options.signal ? { signal: options.signal } : {}),
     });
 
     if (!response.ok) {

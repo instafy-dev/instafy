@@ -14,6 +14,7 @@ export * from "./providerBindingApproval";
 export * from "./workspace";
 export * from "./credentials";
 export * from "./completions";
+export * from "./composerDecision";
 export * from "./agents";
 export * from "./secrets";
 export * from "./integrations";

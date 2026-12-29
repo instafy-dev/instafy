@@ -24,7 +24,8 @@ use crate::conversations::{
     ConversationMessageRow, ConversationPromptBody,
 };
 use crate::dispatch::ensure_project_prompt_access;
-use crate::state::EventHub;
+use crate::send_queue::steer as queue_steer;
+use crate::state::{ControllerEvent, EventHub};
 use crate::{
     bad_request, ensure_project_write_access, internal_error,
     publish_controller_event_with_conversation, unauthorized, ApiError, AppState,
@@ -35,7 +36,7 @@ const BROWSER_TURN_STEER_FORBIDDEN_CODE: &str = "browser_turn_steer_forbidden";
 const MAX_CLIENT_SEND_ID_CHARS: usize = 200;
 const MAX_TARGET_AGENT_HANDLES: usize = 16;
 const MAX_TARGET_AGENT_HANDLE_CHARS: usize = 64;
-const MAX_STEER_PROMPT_CHARS: usize = 64_000;
+pub(crate) const MAX_STEER_PROMPT_CHARS: usize = 64_000;
 const CLAIM_NEXT_AGENT_JOB_INPUT_SQL: &str = "with candidate as (
          select id
          from agent_job_inputs
@@ -77,6 +78,10 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/conversations/:conversation_id/send-intents",
             post(post_conversation_send_intent),
+        )
+        .route(
+            "/conversations/:conversation_id/send-queue/:entry_id/steer",
+            post(steer_queued_message),
         )
         .route(
             "/agent/jobs/:job_id/inputs",
@@ -244,6 +249,7 @@ pub(crate) struct JobInputStateUpdate {
     state: String,
     error_message: Option<String>,
     message: Option<ConversationMessageRow>,
+    queue_event: Option<ControllerEvent>,
 }
 
 fn stored_job_input(row: &tokio_postgres::Row) -> StoredJobInput {
@@ -520,7 +526,7 @@ pub(crate) async fn post_conversation_send_intent(
 ) -> Result<Json<SendIntentResponse>, (StatusCode, Json<ApiError>)> {
     let mode = body.normalized_mode();
     match mode.as_str() {
-        "steer" => apply_steer_send_intent(&state, &headers, &conversation_id_raw, &body)
+        "steer" => apply_steer_send_intent(&state, &headers, &conversation_id_raw, &body, None)
             .await
             .map(Json),
         "queue" => {
@@ -558,16 +564,54 @@ pub(crate) async fn post_conversation_send_intent(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct QueueSteerRequest {
+    client_send_id: String,
+    expected_active_job_id: Uuid,
+    expected_updated_at: DateTime<Utc>,
+    target_agent_handle: String,
+}
+
+async fn steer_queued_message(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath((conversation_id, entry_id)): AxumPath<(String, Uuid)>,
+    Json(body): Json<QueueSteerRequest>,
+) -> Result<Json<SendIntentResponse>, (StatusCode, Json<ApiError>)> {
+    let target = crate::agent_write_scopes::normalize_agent_handle(&body.target_agent_handle)
+        .ok_or_else(|| bad_request("targetAgentHandle must be a single agent handle"))?;
+    let request = SendIntentRequest {
+        client_send_id: body.client_send_id,
+        expected_active_job_id: Some(body.expected_active_job_id),
+        target_agent_handles: vec![target],
+        mode: "steer".into(),
+        message: None,
+        request: None,
+    };
+    let source = queue_steer::Source {
+        entry_id,
+        expected_updated_at: body.expected_updated_at,
+    };
+    apply_steer_send_intent(&state, &headers, &conversation_id, &request, Some(source))
+        .await
+        .map(Json)
+}
+
 /// Genuine same-turn steering. This helper is intentionally separate from the
 /// route dispatcher so queue/stash modes can share the wire contract without
 /// coupling their persistence to the active-turn implementation.
-pub(crate) async fn apply_steer_send_intent(
+async fn apply_steer_send_intent(
     state: &AppState,
     headers: &HeaderMap,
     conversation_id_raw: &str,
     body: &SendIntentRequest,
+    source: Option<queue_steer::Source>,
 ) -> Result<SendIntentResponse, (StatusCode, Json<ApiError>)> {
     let context = authenticate_request(&state.config, headers).await?;
+    if source.is_some() {
+        crate::auth::require_user_session(&context)?;
+    }
     if context.scoped_claims.is_some() {
         return Err(unauthorized(
             "send intents require a user session or trusted service authorization",
@@ -577,7 +621,17 @@ pub(crate) async fn apply_steer_send_intent(
     let conversation_id = Uuid::from_str(conversation_id_raw.trim())
         .map_err(|_| bad_request("conversationId must be a valid UUID"))?;
     let job_id = require_expected_active_job_id(body.expected_active_job_id)?;
-    let attempt = |lease| try_steer(state, &context, conversation_id, job_id, body, lease);
+    let attempt = |lease| {
+        try_steer(
+            state,
+            &context,
+            conversation_id,
+            job_id,
+            body,
+            source,
+            lease,
+        )
+    };
     let result = attempt(None).await;
     if !matches!(&result, Err((_, Json(error))) if error.code.as_deref() == Some("active_job_conflict"))
     {
@@ -638,19 +692,11 @@ async fn wait_for_first_turn_input(
     }
 }
 
-async fn try_steer(
-    state: &AppState,
-    context: &crate::auth::RequestContext,
-    conversation_id: Uuid,
-    expected_active_job_id: Uuid,
-    body: &SendIntentRequest,
-    expected_lease: Option<i32>,
-) -> Result<SendIntentResponse, (StatusCode, Json<ApiError>)> {
-    let client_send_id = normalize_client_send_id(&body.client_send_id)?;
-    let target_agent_handles = normalize_target_agent_handles(&body.target_agent_handles)?;
-    let message_value = body.message_value()?.clone();
+fn parse_steer_message(
+    value: &JsonValue,
+) -> Result<(ConversationPromptBody, String), (StatusCode, Json<ApiError>)> {
     let message: ConversationPromptBody =
-        serde_json::from_value(message_value.clone()).map_err(|error| {
+        serde_json::from_value(value.clone()).map_err(|error| {
             send_intent_error(
                 StatusCode::BAD_REQUEST,
                 format!("request is not a valid conversation prompt: {error}"),
@@ -675,12 +721,35 @@ async fn try_steer(
             None,
         ));
     }
+    Ok((message, prompt_text))
+}
 
-    let envelope = normalized_steer_envelope(
-        &message_value,
+async fn try_steer(
+    state: &AppState,
+    context: &crate::auth::RequestContext,
+    conversation_id: Uuid,
+    expected_active_job_id: Uuid,
+    body: &SendIntentRequest,
+    source: Option<queue_steer::Source>,
+    expected_lease: Option<i32>,
+) -> Result<SendIntentResponse, (StatusCode, Json<ApiError>)> {
+    let client_send_id = normalize_client_send_id(&body.client_send_id)?;
+    let target_agent_handles = normalize_target_agent_handles(&body.target_agent_handles)?;
+    let mut envelope = normalized_steer_envelope(
+        if source.is_some() {
+            &JsonValue::Null
+        } else {
+            body.message_value()?
+        },
         Some(expected_active_job_id),
         &target_agent_handles,
     );
+    let parsed = if let Some(source) = source {
+        envelope["sourceQueue"] = json!(source);
+        None
+    } else {
+        Some(parse_steer_message(&envelope["message"])?)
+    };
 
     let mut connection = state
         .pool
@@ -729,6 +798,11 @@ async fn try_steer(
         })?
     {
         let existing = stored_job_input(&row);
+        if source.is_some() {
+            // The caller supplies only the immutable queue reference. A retry
+            // reads the original words, even after rejection or a later edit.
+            envelope["message"] = existing.request["message"].clone();
+        }
         if !idempotency_envelope_matches(&existing.request, &envelope) {
             return Err(send_intent_error(
                 StatusCode::CONFLICT,
@@ -877,6 +951,26 @@ async fn try_steer(
             Some(json!({ "jobId": target.id, "runtimeId": target.runtime_id })),
         ));
     }
+
+    let queue_event = if let Some(source) = source {
+        let (message, event) = queue_steer::claim(
+            &transaction,
+            source,
+            conversation_id,
+            crate::auth::require_user_session(context)?,
+            &target_agent_handles[0],
+            &client_send_id,
+        )
+        .await?;
+        envelope["message"] = message;
+        Some(event)
+    } else {
+        None
+    };
+    let (message, prompt_text) = match parsed {
+        Some(parsed) => parsed,
+        None => parse_steer_message(&envelope["message"])?,
+    };
 
     // The turn goes on with the steered words in place of what it was doing,
     // so a device call it is waiting on is no longer wanted. Canceled before
@@ -1041,6 +1135,9 @@ async fn try_steer(
         .map_err(|error| internal_error(format!("failed to commit steer send intent: {error}")))?;
     crate::provider_requests::publish_canceled_provider_requests(state, &steered_requests);
 
+    if let Some(event) = queue_event {
+        state.events.publish(event);
+    }
     publish_conversation_message_event(&state.events, &persisted_message);
     publish_job_input_event(
         state,
@@ -1122,6 +1219,9 @@ pub(crate) fn publish_job_input_state_updates(state: &AppState, updates: &[JobIn
 
 fn publish_job_input_state_updates_to_hub(events: &EventHub, updates: &[JobInputStateUpdate]) {
     for update in updates {
+        if let Some(event) = &update.queue_event {
+            events.publish(event.clone());
+        }
         if let Some(message) = update.message.as_ref() {
             // `conversation.message_created` is an idempotent upsert in the
             // frontend. Reusing it makes sendIntent metadata transitions
@@ -1282,6 +1382,7 @@ async fn claim_next_agent_job_input(
             state: row.get("status"),
             error_message: None,
             message,
+            queue_event: None,
         })
     } else {
         None
@@ -1554,6 +1655,19 @@ async fn acknowledge_agent_job_input(
             internal_error(format!("failed to acknowledge active-turn input: {error}"))
         })?;
     let command = stored_job_input(&row);
+    let queue_event = match command
+        .request
+        .pointer("/sourceQueue/entryId")
+        .and_then(JsonValue::as_str)
+    {
+        Some(id) if next_status == "rejected" || late_applied_ack => {
+            let entry_id =
+                Uuid::parse_str(id).map_err(|_| internal_error("Invalid source queue id"))?;
+            queue_steer::recovery_event(&transaction, command.id, entry_id, late_applied_ack)
+                .await?
+        }
+        _ => None,
+    };
     let updated_message = match command.message_id {
         Some(message_id) => {
             set_send_intent_message_state(
@@ -1575,6 +1689,9 @@ async fn acknowledge_agent_job_input(
         ))
     })?;
 
+    if let Some(event) = queue_event {
+        state.events.publish(event);
+    }
     if let Some(message) = updated_message.as_ref() {
         publish_conversation_message_event(&state.events, message);
     }
@@ -1631,7 +1748,8 @@ pub(crate) async fn reject_unacknowledged_inputs_for_job(
                        run_id,
                        message_id,
                        sequence,
-                       status",
+                       status,
+                       (request #>> '{sourceQueue,entryId}')::uuid as source_entry_id",
             &[job_id, &reason],
         )
         .await
@@ -1662,7 +1780,14 @@ pub(crate) async fn reject_unacknowledged_inputs_for_job(
                 internal_error(format!("failed to load job-input conversation: {error}"))
             })?
             .and_then(|row| row.get("session_id"));
+        let queue_event = match row.get::<_, Option<Uuid>>("source_entry_id") {
+            Some(entry_id) => {
+                queue_steer::recovery_event(transaction, row.get("id"), entry_id, false).await?
+            }
+            None => None,
+        };
         updates.push(JobInputStateUpdate {
+            queue_event,
             command_id: row.get("id"),
             project_id: row.get("project_id"),
             conversation_id,
@@ -1950,6 +2075,7 @@ mod tests {
             state: "rejected".to_string(),
             error_message: Some("turn ended".to_string()),
             message: Some(message),
+            queue_event: None,
         };
 
         publish_job_input_state_updates_to_hub(&events, &[update]);

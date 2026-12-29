@@ -1,4 +1,6 @@
 import { useCallback, useMemo } from "react";
+import { resolveClientMessageIdFromMetadata } from "../../../conversations/conversationMessageUtils";
+import type { ChatMessage } from "../types";
 import { goalTurnCommandText } from "../../../conversations/conversationGoals";
 import { queuedConnectorRequest } from "./connectorOffer";
 import type { QueuedChatPrompt } from "./ChatSendQueue";
@@ -22,6 +24,7 @@ export function useChatSendQueuePresentation({
   activeConversationRun,
   aiMissing,
   chatSendQueue,
+  recentMessages,
   currentRuntime,
   hostedRuntimeEnsuring,
   isAssistantTyping,
@@ -39,6 +42,7 @@ export function useChatSendQueuePresentation({
   /** No AI is connected, or none is the default. False while that is looked up, or could not be. */
   aiMissing: boolean;
   chatSendQueue: QueuedChatSendItem[];
+  recentMessages?: readonly Pick<ChatMessage, "role" | "metadata">[];
   currentRuntime: { isLikelyLocal?: boolean | null } | null;
   hostedRuntimeEnsuring: boolean;
   isAssistantTyping: boolean;
@@ -103,6 +107,27 @@ export function useChatSendQueuePresentation({
         ? { editable: false } : {}),
     }));
   }, [aiMissing, chatSendQueue, heldMessageRetry, outOfCredits, queuedTargetHandlesByItemId]);
+
+  // Delivery can reach the conversation before the refreshed queue, and a
+  // lost receipt can leave a local copy. Only collapse the same send, never
+  // two requests with identical words. Leave queue actions and storage alone.
+  const queuePreviewItems = useMemo(() => {
+    if (!chatSendQueueDisplay.length) return [];
+    const seen = new Set<string>();
+    for (const message of recentMessages ?? []) {
+      if (message.role !== "user") continue;
+      const id = resolveClientMessageIdFromMetadata(message.metadata ?? null);
+      if (id) seen.add(id);
+    }
+    return chatSendQueueDisplay.filter((_, index) => {
+      const item = chatSendQueue[index];
+      // The controller assigns this fallback ID on dispatch.
+      const id = item.clientMessageId ?? (isServerQueuedChatSendItem(item) ? `send-queue:${item.id}` : item.id);
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+  }, [chatSendQueue, chatSendQueueDisplay, recentMessages]);
 
   const queuedSummaryItems = useMemo<QueueSummaryItem[]>(() => {
     return Array.from(queuedByAgentHandle.entries())
@@ -189,6 +214,7 @@ export function useChatSendQueuePresentation({
 
   return {
     chatSendQueueDisplay,
+    queuePreviewItems,
     collapsedQueuedMessageSummary,
     queueQuickSendItem,
     queuedByAgentHandle,

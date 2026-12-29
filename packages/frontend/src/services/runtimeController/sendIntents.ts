@@ -1,3 +1,4 @@
+import { generateUUID } from "../../utils/uuid";
 import {
   ControllerApiError,
   controllerSenderChanged,
@@ -71,11 +72,13 @@ export function normalizeConversationSendIntentResult(
   };
 }
 
-export function createConversationClientSendId(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
+export function createConversationClientSendId(): string | null {
+  try {
+    return generateUUID();
+  } catch {
+    // Keep the draft or queue entry intact if the browser lacks Web Crypto.
+    return null;
   }
-  return `send-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
 export function createConversationSendIntentAttemptKey(params: {
@@ -94,31 +97,68 @@ export function createConversationSendIntentAttemptKey(params: {
   });
 }
 
-type SendIntentParams = {
+type SendIntentContext = {
+  signal?: AbortSignal;
   expectedUserId?: string | null;
   conversationId: string;
   clientSendId: string;
   mode: ConversationSendIntentMode;
-  request: ConversationSendIntentRequest;
-  expectedActiveJobId?: string | null;
-  targetAgentHandles?: string[];
   accessToken?: string | null;
 };
 
+type SendIntentParams = SendIntentContext & {
+  request: ConversationSendIntentRequest;
+  expectedActiveJobId?: string | null;
+  targetAgentHandles?: string[];
+};
+
 export async function sendConversationIntent(params: SendIntentParams): Promise<ConversationSendIntentResult | null> {
+  return sendIntent(params, "send-intents", {
+    clientSendId: params.clientSendId,
+    mode: params.mode,
+    request: safeJson(params.request) ?? {},
+    ...(params.expectedActiveJobId ? { expectedActiveJobId: params.expectedActiveJobId } : {}),
+    ...(params.targetAgentHandles ? { targetAgentHandles: params.targetAgentHandles } : {}),
+  });
+}
+
+export async function steerQueuedMessage(params: {
+  conversationId: string;
+  entryId: string;
+  expectedUserId: string;
+  clientSendId: string;
+  expectedActiveJobId: string;
+  expectedUpdatedAt: string;
+  targetAgentHandle: string;
+  signal?: AbortSignal;
+}): Promise<ConversationSendIntentResult | null> {
+  const { conversationId, entryId, expectedUserId, clientSendId, expectedActiveJobId, expectedUpdatedAt, targetAgentHandle, signal } = params;
+  if (!expectedUserId?.trim()) return null;
+  const result = await sendIntent(
+    { conversationId, expectedUserId, clientSendId, mode: "steer", signal },
+    `send-queue/${encodeURIComponent(entryId)}/steer`,
+    { clientSendId, expectedActiveJobId, expectedUpdatedAt, targetAgentHandle },
+  );
+  if (result && (result.jobId !== expectedActiveJobId || !result.commandId)) {
+    throw new Error("Controller returned an invalid send intent response.");
+  }
+  return result;
+}
+
+async function sendIntent(params: SendIntentContext, path: string, body: Record<string, unknown>) {
   if (!runtimeControllerEnabled) {
     return null;
   }
 
-  const budget = createControllerRequestBudget(30_000, "Message action timed out.");
+  const budget = createControllerRequestBudget(30_000, "Message action timed out.", params.signal);
   try {
-    return await budget.wait(() => postSendIntent(params, budget.signal));
+    return await budget.wait(() => postSendIntent(params, path, body, budget.signal));
   } finally {
     budget.dispose();
   }
 }
 
-async function postSendIntent(params: SendIntentParams, signal: AbortSignal) {
+async function postSendIntent(params: SendIntentContext, path: string, body: Record<string, unknown>, signal: AbortSignal) {
   const requestContext = await resolveControllerRequestContext(params.accessToken ?? null);
   signal.throwIfAborted();
   if (params.expectedUserId && controllerSenderChanged(requestContext, params.expectedUserId)) return null;
@@ -128,7 +168,7 @@ async function postSendIntent(params: SendIntentParams, signal: AbortSignal) {
   }
 
   const response = await fetch(
-    `${requestContext.baseUrl}/conversations/${encodeURIComponent(params.conversationId)}/send-intents`,
+    `${requestContext.baseUrl}/conversations/${encodeURIComponent(params.conversationId)}/${path}`,
     {
       method: "POST",
       signal,
@@ -136,17 +176,7 @@ async function postSendIntent(params: SendIntentParams, signal: AbortSignal) {
         "content-type": "application/json",
         authorization: `Bearer ${requestContext.accessToken}`,
       },
-      body: JSON.stringify({
-        clientSendId: params.clientSendId,
-        mode: params.mode,
-        request: safeJson(params.request) ?? {},
-        ...(params.expectedActiveJobId
-          ? { expectedActiveJobId: params.expectedActiveJobId }
-          : {}),
-        ...(params.targetAgentHandles
-          ? { targetAgentHandles: params.targetAgentHandles }
-          : {}),
-      }),
+      body: JSON.stringify(body),
     },
   );
 

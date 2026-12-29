@@ -38,4 +38,34 @@ describe("ChatPanel's composer", () => {
     expect(ghost).toContain("composerInlineSuggestion ? [composerInlineSuggestion] : []");
     expect(ghost).not.toContain("messages");
   });
+
+  it("uses only the combined decision for Auto and reserves editor completions for manual typing", () => {
+    const composer = section(chatPanel, "const completionEligible =", "onGithubImportSuccessRef.current = dismissGettingStarted");
+    expect(composer).toContain("inlineCompletionEnabled: tabAutocomplete && !workerQuestionReply.active && !projectWriteDisabled");
+    expect(composer).toContain("predict: completionEligible && !continuousDisabledReason");
+    expect(composer).toContain("prediction?.value === inputValue");
+    expect(composer).toContain("continuous.control.enabled ? autoCompletion : manualCompletion");
+    const guard = composer.indexOf("if (continuous.control.enabled || !completionEligible");
+    expect(guard).toBeGreaterThan(-1);
+    expect(composer.indexOf("await requestProjectEditorInlineCompletion(")).toBeGreaterThan(guard);
+    expect(composer).toContain("!continuousRef.current?.control.enabled");
+    expect(chatPanel).not.toContain("continuous.completionDraft");
+  });
+
+  it("accepts exactly the visible hint and treats it as typing without dismissing the prediction", () => {
+    const keyboard = section(chatPanel, "const handleInputKeyDown =", "const enterAction = resolveComposerEnterAction(");
+    expect(keyboard).toContain("continuousRef.current?.dismissPrediction()");
+    const tab = keyboard.slice(keyboard.indexOf("const remainder = visibleCompletion"));
+    expect(tab).toContain("input?.canAcceptGhostSuggestion?.()");
+    expect(tab).toContain("event.currentTarget.textContent === inputValue && input.canSendPrefix(inputValue)");
+    expect(tab).toContain("continuousRef.current?.onTyping()");
+    expect(tab).toContain("input.acceptGhostSuggestion(remainder)");
+    expect(tab).not.toContain("dismissPrediction");
+    const mobile = section(chatPanel, "const handleAcceptGhostSuggestion =", "}, [visibleCompletion");
+    expect(mobile).toContain("acceptGhostSuggestion(visibleCompletion)");
+    expect(mobile).not.toContain("dismissPrediction");
+    expect(chatPanel).toContain("ghostSuggestionRemainder: visibleCompletion");
+    expect(chatPanel).toContain("if (!enabled) continuousRef.current?.dismissPrediction()");
+    expect(chatPanel).toContain("subscribeComposerInlineCompletionPreference(applyTabAutocomplete)");
+  });
 });

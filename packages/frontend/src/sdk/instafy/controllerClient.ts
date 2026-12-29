@@ -102,6 +102,7 @@ import {
   requestOriginAccessToken,
   requestOriginAccessTokenResult,
   requestProjectConversationTitle,
+  requestComposerDecision,
   requestProjectEditorInlineCompletion,
   dispatchControllerProviderResourceRead,
   dispatchControllerProviderToolCall,
@@ -459,6 +460,7 @@ export const controllerClient = createControllerClient({
     fetchStatus: fetchSharedBrowserProfileStatus,
   }),
   completions: Object.freeze({
+    requestComposerDecision,
     requestProjectEditorInline: requestProjectEditorInlineCompletion,
   }),
   bugReports: Object.freeze({

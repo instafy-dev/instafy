@@ -35,6 +35,7 @@ export type QueuedChatPrompt = {
   manualSend?: { waitReason: string | null; checkAgain?: () => void };
   /** False when its words are not the person's own, so there is nothing to edit. */
   editable?: boolean;
+  steer?: { onPress: () => void; pending?: boolean; disabled?: boolean };
 };
 
 // React Aria positions overlays at z-index 100000. The drag preview is
@@ -186,6 +187,9 @@ export function ChatSendQueue({
             <SortableQueuedChatPrompt
               key={item.id}
               item={item}
+              onSteer={item.steer
+                ? () => preserveActionFocus(item.id, "chat-send-queue-steer-now", () => item.steer?.onPress())
+                : undefined}
               index={index}
               count={items.length}
               showReorderHandle={items.length > 1}
@@ -226,6 +230,7 @@ export function ChatSendQueue({
 
 function SortableQueuedChatPrompt({
   item,
+  onSteer,
   index,
   count,
   showReorderHandle,
@@ -238,6 +243,7 @@ function SortableQueuedChatPrompt({
   onRemove,
 }: {
   item: QueuedChatPrompt;
+  onSteer?: () => void;
   index: number;
   count: number;
   showReorderHandle: boolean;
@@ -274,7 +280,9 @@ function SortableQueuedChatPrompt({
     >
       <Surface tone="floating" radius="2xl" shadow="sm" className="p-3" title={item.errorMessage ?? undefined}>
         <div className="mb-1 flex items-center justify-between gap-2">
-          <Text variant="caption" tone="muted">Queued {index + 1} of {count}</Text>
+          <Text variant="caption" tone="muted" className="truncate">
+            Queued {index + 1} of {count}{item.steer ? ` · @${item.targetHandles[0]}` : ""}
+          </Text>
           {/* Keep refresh away from Send now. A second tap after a fast response must not send. */}
           {item.manualSend?.checkAgain ? (
             <Button variant="text" tone="accent" size="sm" onPress={item.manualSend.checkAgain}>
@@ -320,7 +328,19 @@ function SortableQueuedChatPrompt({
             </button>
           ) : null}
           <div className="contents">
-            {onSendNow && item.manualSend?.waitReason === null ? (
+            {item.steer ? (
+              <Button
+                variant="text"
+                preset="inline"
+                className="text-xs underline underline-offset-2"
+                aria-label={`Steer now, @${item.targetHandles[0]}: ${accessibleMessage}`}
+                isDisabled={item.steer.pending || item.steer.disabled || removeDisabled}
+                onPress={onSteer}
+                data-testid="chat-send-queue-steer-now"
+              >
+                {item.steer.pending ? "Steering…" : "Steer now"}
+              </Button>
+            ) : onSendNow && item.manualSend?.waitReason === null ? (
               <Button
                 aria-label={`Send now, queued message ${index + 1}: ${accessibleMessage}`}
                 variant="primary"

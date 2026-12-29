@@ -198,6 +198,87 @@ deployment. A hosted benchmark runner needs independently reviewed authenticatio
 cleanup, and safeguards that prevent global setup/teardown from mutating unrelated resources.
 Deployment-specific endpoints, identities, and invocation are maintained separately.
 
+## Live continuous typing
+
+This opt-in benchmark spends personal ChatGPT subscription quota. Use a disposable
+local Docker stack with the [BYOC defaults](../DEV_SETUP.md#42-self-hosted-supabase-docker)
+and a current local sign-in from `codex login`. Start in a shell without hosted
+endpoint, project or credential overrides. The fixture creates a guest, connects
+the subscription through the controller, requests a runtime and turns on
+**Continuous typing** in Studio. The browser only needs the guest session.
+
+```bash
+pnpm stack:up
+PLAYWRIGHT_RUN_BENCH=1 PLAYWRIGHT_LIVE_CONTINUOUS_TYPING=1 \
+PLAYWRIGHT_CONTINUOUS_TYPING_PROFILE=five-minute \
+PLAYWRIGHT_EXTERNAL_STACK=1 PLAYWRIGHT_FORCE_FRESH_SERVER=1 \
+PLAYWRIGHT_CODEX_SANDBOX_MODE=read-only \
+pnpm -C packages/frontend test:e2e -- \
+  tests/playwright/bench/continuous-typing-live.spec.ts \
+  --project=chromium --no-deps --reporter=list --trace=off --workers=1
+```
+
+`PLAYWRIGHT_EXTERNAL_STACK` here means the local services were started separately.
+Keep `--no-deps` and `--reporter=list` to avoid suite-wide account setup and runtime
+cleanup. The fixture removes the credential, project and guest after the test.
+Stop the disposable stack with `pnpm stack:down` when finished.
+
+Choose a [script](../packages/frontend/tests/playwright/bench/continuousTypingBench.ts)
+with `PLAYWRIGHT_CONTINUOUS_TYPING_PROFILE`.
+
+| Profile | What is typed |
+| --- | --- |
+| `standard` (default) | Eight short streams at several speeds including a typo, a delayed qualifier, cancellation, corrections and unfinished text. |
+| `sustained` | 24 unpunctuated thoughts at 102 ms per key with one 1.15 s pause for a qualifier, then a short burst, cancellation, a late correction and an unfinished thought. |
+| `group` | Unnamed specialist requests in both orders, two questions split and routed in one check, conversational follow-ups and a topic switch, typos, a general request, an explicit override and follow-up, a named correction, an unknown handle and a conflicting draft. |
+| `five-minute` | 24 graded questions in one continuous stream of 1,898 keys at 160 ms per key. Includes a misspelled Rome headline, a count with nulls, two contextual follow-ups and a switch to an unnamed specialist. |
+
+Both group profiles use two Luna agents sharing the disposable user's sign-in.
+The driver types through previews and acknowledgments, leaving natural typos
+unchanged. To vary speed, set `PLAYWRIGHT_CONTINUOUS_TYPING_DURATION_MS` to a
+target total typing time for the selected profile. It scales the per-key delays
+between 25 and 500 ms, rounded up to whole milliseconds. Pauses, browser
+overhead, setup and verification take additional time. After each stream the
+driver observes for 13.9 seconds and waits up to one more minute for any active
+check, preview or delivery to finish. It clears retained drafts between cases.
+
+Save `continuous-typing.json` from the Playwright output directory before another
+run. It reports exact sent and retained wording, order, duplicate or unconfirmed
+sends, focus, routing and separation of draft checks. A late correction may join
+the preceding request or arrive separately if that request already left. Preview,
+first dispatch and acknowledgment latencies start at each phrase's last key.
+Acknowledgment includes retries under the same ID. A queue
+entry confirms queuing. Steering requires an applied command on the expected job
+with a message ID. `refusedSteers` counts explicit `no_active_job` and
+`active_job_conflict` refusals. Both leave the draft for review.
+Medians use the midpoint and p95 uses nearest rank. Canceled checks can count
+as failed checks. Check counts include observation time and do not measure quota.
+
+In the group profile, `semantic-split` counts checks containing the first
+question and one or more complete words of the second (`jointProbes`).
+Exactly one check must select the first question and its correct recipient
+before delivery (`jointChecks`). A wait or superseded whole-draft approval
+doesn't count as a successful split. `jointCheckStartMs` measures the time
+from the first question's last key to the start of that successful check.
+If the same decision contains the complete second question and its
+recipient, Studio can preview it after the first receipt. If the second
+question is still being typed it needs a fresh check. Both deliveries must
+match the original wording, order and intended recipients.
+
+The final `verification` checks durable user messages against completed runs and
+recipients. The browser checks dispatch order. Another agent can start a run
+while a prior request is still queued, so verification allows that agent's
+message to be recorded first. The order within each queue must match.
+Each direct or queued request must start a run. A steer must reuse
+one. The five-minute profile also grades the final assistant reply on each run,
+excluding commentary, hidden messages and tool output. It requires a four-word
+headline mentioning Rome, one short sentence explaining the changed count and
+exact short answers for the other questions, ignoring case and simple Markdown
+wrappers. Inspect `verification.answers` for the expected answer, short observed
+answer and correctness per question. Unexpected free text and sensitive-looking
+values are withheld. Other profiles check delivery only. The report is saved
+before and during verification, so use the test exit status to confirm success.
+
 ## Credential reuse
 
 For local benches:

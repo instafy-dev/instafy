@@ -825,7 +825,9 @@ the seed it carries, on every surface that draws the row and on every reload. A 
 viewer's own saved agents from their current profile, so a newly picked face shows there at
 once; another member's agent keeps the face each of its rows was stamped with, and only its
 profile card shows a face picked since. A plan's workstream chips show each helper's face before
-its task label. Stacks of faces (the typing row, a thread's branch row and the header roster)
+its task label. In a narrow chat, agents working together share a single “working” label
+beside their names. If some are queued or waiting for approval, the status shows separate counts.
+Stacks of faces (the typing row, a thread's branch row and the header roster)
 never draw one face twice: a repeat folds into the stack's count, the typing row's "3 working"
 or a "+N". Two AIs that share a handle, such as two members' @pia, each show their own face in
 the transcript. Two members' Octos are two speakers in the same way: back to back, each one's
@@ -1069,9 +1071,89 @@ Send or Steer for a text or image draft. Recording and transcription keep the mi
 available until capture finishes. Use **Dictate message** in `+` to start voice input with
 an existing draft. Clients without voice input retain the Send control.
 
+### Tab autocomplete
+
+Choose **+ → Tab autocomplete** to opt in on this device. Pause while typing
+an unfinished message to see a suggested ending in gray. Press `Tab` at
+the end of the draft to insert it, `Esc` to dismiss it, or keep typing.
+With no visible suggestion, Tab keeps its normal keyboard behavior.
+Autocomplete sends the current plain-text draft to your personal AI through
+the Instafy proxy and uses subscription quota or credits. Suggestions stay
+outside the editable draft until accepted. Turning autocomplete off also
+dismisses suggestions in other Studio tabs in this browser.
+
+With Continuous typing on, the same check can split complete requests,
+pick recipients and suggest an ending for the unfinished part. When both
+features are on, Studio can start checking at a word break after about
+1.5 seconds of typing. You can keep typing without pressing Tab.
+If you type or accept exactly that ending, Studio can reuse the proposed recipient
+for an independent request. You still get the usual preview and time to
+add a qualifier. A different ending or an unconfirmed recipient needs
+a fresh check. Gray text alone can never send a message.
+
+### Continuous typing
+
+Choose **+ → Continuous typing** in a writable, top-level chat with agents only.
+This opts the current composer into **Auto-send**. A draft already in the box
+starts paused. Click **▶ Auto** to resume. Click **Ⅱ Auto** or press `Esc` to pause.
+When a recipient is selected, their handle replaces **Auto** on the same
+pause control. Turn off Continuous typing in **+** for normal manual sending.
+
+While Auto-send is on, your personal AI checks fragments of the plain-text
+draft through the Instafy proxy. These checks use subscription quota or
+credits. A connected ChatGPT subscription uses Luna for the checks, with no
+additional key to configure. Studio previews a complete request before sending
+the original wording, typos included. Keep typing during the preview. Editing
+the beginning invalidates the preview. Acknowledged words turn gray until the
+row can clear upward. Only the unsent part remains in the editable draft.
+
+In a group, type naturally. With a designer and a database engineer enabled,
+try `what colour would suit a bakery logo then why are my postgres joins slow`.
+Studio previews the recipient before sending. Start a request with a handle
+such as `@sage` to choose someone yourself. After a database question,
+`would caching help here` can stay with the database engineer even after
+the composer clears. Asking about a signup screen color can switch back to
+the designer. You can type independent questions in a row without
+punctuation or a special connecting word. The same check can identify up to
+three complete requests and choose a recipient for each one.
+Supporting details and corrections belong with the question they change.
+Studio can start checking at a word break while you keep typing. A sentence
+ending alone never triggers a send. After each confirmed send, Studio
+previews the next approved request if it still matches. If you edit it or
+add a constraint, the remaining text may need a fresh check.
+
+For routing or splitting group requests, the draft check can choose among
+up to 12 enabled agents. It receives short labels based on
+their handles, public names, bios and recognized specialties. For context,
+it can also receive short excerpts of requests already sent with Auto to
+the last recipient and up to two other agents still working. Those hints
+expire after five minutes and clear when you pause Auto or leave the chat.
+Private agent instructions stay local. Unrelated general requests go to
+the main assistant when enabled. If the recipients conflict or the choice
+is unclear, the draft stays in the composer. Name an agent to resolve it.
+
+The same AI check decides whether you are changing an answer in progress
+or asking for a separate answer. For example, after asking for a long list,
+`could you reduce the length to three bullet points` can steer the agent
+while it works. A separate question queues behind that agent's current
+answer. If the agent already has messages waiting, new messages keep their
+place in line. **+ → Correct last message** starts a follow-up when the
+editor is empty.
+
+If you cancel a worker reply or queue edit and text remains in the editor,
+Auto stays paused. Review the text and click **▶ Auto** to resume or clear
+the editor to start fresh.
+
+Pausing or typing a cancellation such as `actually wait` keeps unsent text in
+the editor. It cannot recall a message already sent. Use **Stop** when offered
+to interrupt the matching job. After an uncertain delivery, check the chat and
+queue before resuming. Use manual sending for attachments, commands, sensitive
+details and other drafts that require review. Turn the mode off **before**
+typing anything you do not want your personal AI to check.
+
 ### Delivery actions
 
-The composer exposes three one-shot actions instead of a persistent delivery mode:
+The composer exposes three one-shot delivery actions:
 
 - **Steer** adds the message to the matching agent's active turn. While that turn is active,
   `Enter` and the primary send control steer it. If the agent is starting up, the controller
@@ -1100,10 +1182,18 @@ and keeps the draft. Check the chat and queue before sending again.
 new turn. A queued message's edit action is named **Edit**, reserving **Steer** for genuine active-
 turn input.
 
-Queued messages start collapsed behind **Queued N** in the composer's top toolbar. Opening it
-shows pending message bubbles above the right side of the composer; long queues scroll within
-that overlay without moving the input. The existing Edit, Send now, Remove and drag/keyboard
-reorder controls remain available. These are pending messages, not sent transcript bubbles.
+In the main chat, queued messages appear as muted previews at the end of the conversation.
+A clock and **Queued** label distinguish them from delivered messages. A warning marks a queue
+that needs attention. Select a preview to edit, send now, remove or reorder messages by dragging
+or using the keyboard. Long previews show up to three lines. The queue opens above the composer
+without resizing it. Views without the live conversation keep the queue button in the toolbar.
+If a queued text message is for one agent who is still working, choose **Steer now**
+beside **Queued** to add it to that agent's current reply. The same action is
+available when you open the queue. Steering can redirect the current reply. Leave the
+message queued if you want the agent to finish its task first. Other agents keep working,
+and other queued messages keep their order. If the agent can't
+accept the steer, check the chat and queue before retrying.
+
 Each queued send has its own ID so repeating a prompt counts as a separate request even
 when Studio has to check whether the controller saved it.
 A message the controller could not queue waits on this device instead, for the person who wrote

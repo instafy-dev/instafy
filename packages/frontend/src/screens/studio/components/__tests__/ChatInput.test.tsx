@@ -40,6 +40,145 @@ describe("ChatInput", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
+  async function renderDraft(value: string) {
+    const ref = createRef<ChatInputHandle>();
+    const callbacks = {
+      onChange: vi.fn(),
+      onKeyDown: vi.fn(),
+      onTyping: vi.fn(),
+      onCompositionStart: vi.fn(),
+      onCompositionEnd: vi.fn(),
+    };
+    await act(async () => {
+      root.render(
+        <ChatInput
+          ref={ref}
+          continuousTyping
+          value={value}
+          editorState={null}
+          agentHandles={[]}
+          placeholder="Ask Octo"
+          {...callbacks}
+        />,
+      );
+    });
+    const input = container.querySelector<HTMLDivElement>('[data-testid="chat-input"]')!;
+    const select = (start: number, end = start) => {
+      const text = input.querySelector("[data-lexical-text]")!.firstChild!;
+      window.getSelection()!.setBaseAndExtent(text, start, text, end);
+    };
+    return { input, select, handle: ref.current!, ...callbacks };
+  }
+
+  it("respects a one-line compact viewport and restores normal growth when auto-send ends", async () => {
+    const renderMode = (enabled: boolean) => act(async () => {
+      root.render(<ChatInput value="" editorState={null} agentHandles={[]} placeholder="Write"
+        compactViewport compactTextHeight={CHAT_INPUT_LINE_HEIGHT_PX} continuousTyping={enabled}
+        onChange={vi.fn()} onKeyDown={vi.fn()} />);
+    });
+    await renderMode(true);
+    const input = container.querySelector<HTMLElement>('[data-testid="chat-input"]')!;
+    expect(input.style.minHeight).toBe(`min(2lh, ${CHAT_INPUT_LINE_HEIGHT_PX}px)`);
+    expect(input.style.maxHeight).toBe(`${CHAT_INPUT_LINE_HEIGHT_PX}px`);
+    await renderMode(false);
+    expect(input.style.minHeight).toBe("");
+    expect(input.hasAttribute("data-continuous")).toBe(false);
+  });
+
+  it("only sends from the end of a focused draft and consumes only the acknowledged text", async () => {
+    const prefix = "Change the theme.";
+    const suffix = "Keep the 🌙 icon";
+    const draft = prefix + " " + suffix;
+    const { handle, input, select, onChange } = await renderDraft(draft);
+    expect(handle.canSendPrefix(prefix)).toBe(false);
+    await act(async () => input.focus());
+    select(4);
+    expect(handle.canSendPrefix(prefix)).toBe(false);
+    select(4, draft.length);
+    expect(handle.canSendPrefix(prefix)).toBe(false);
+    select(draft.length);
+    expect(handle.canSendPrefix(prefix)).toBe(true);
+    expect(handle.canSendPrefix("Change the the")).toBe(false);
+    expect(handle.consumePrefix("Change the the")).toBe(false);
+    expect(handle.consumePrefix("Previous draft.")).toBe(false);
+    expect(input.textContent).toBe(draft);
+    await act(async () => {
+      expect(handle.consumePrefix(prefix)).toBe(true);
+    });
+    expect(onChange.mock.lastCall?.[0]).toBe(suffix);
+    expect(input.textContent).toBe(suffix);
+    expect(window.getSelection()?.anchorOffset).toBe(suffix.length);
+    expect(handle.canSendPrefix(suffix)).toBe(true);
+    await act(async () => {
+      expect(handle.consumePrefix(suffix)).toBe(true);
+    });
+    expect(input.textContent).toBe("");
+    expect(onChange.mock.lastCall?.[0]).toBe("");
+  });
+
+  it("preserves suffix selections and never steals focus back on a later acknowledgment", async () => {
+    const { input, handle, select } = await renderDraft("First. Second.  Third.");
+    await act(async () => input.focus());
+    select(13, 7);
+    await act(async () => {
+      expect(handle.consumePrefix("First.")).toBe(true);
+    });
+    expect(window.getSelection()?.anchorOffset).toBe(6);
+    expect(window.getSelection()?.focusOffset).toBe(0);
+    const button = container.appendChild(document.createElement("button"));
+    await act(async () => button.focus());
+    await act(async () => {
+      expect(handle.consumePrefix("Second.")).toBe(true);
+    });
+    expect(input.textContent).toBe(" Third.");
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("reports live edits from an initially empty composer and keeps sent text out of undo", async () => {
+    const { handle, input, onChange } = await renderDraft("");
+    vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(() => undefined);
+    await act(async () => handle.acceptGhostSuggestion("First. Next"));
+    onChange.mockClear();
+    await act(async () => {
+      expect(handle.consumePrefix("First.")).toBe(true);
+      expect(onChange.mock.lastCall?.[0]).toBe("Next");
+    });
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true }));
+    });
+    expect(input.textContent).toBe("Next");
+  });
+
+  it.each(["First.\nNext", "First. @octo"])("leaves non-plain drafts untouched (%s)", async (value) => {
+    const { handle, input } = await renderDraft(value);
+    expect(handle.consumePrefix("First.")).toBe(false);
+    expect(input.textContent).toContain("First.");
+  });
+
+  it("blocks composition and distinguishes typed edits from pasted, dropped or restored text", async () => {
+    const { handle, input, onCompositionStart, onCompositionEnd, onTyping } = await renderDraft("Hello.");
+    await act(async () => {
+      input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    });
+    expect(onCompositionStart).toHaveBeenCalledOnce();
+    expect(handle.canSendPrefix("Hello.")).toBe(false);
+    expect(handle.consumePrefix("Hello.")).toBe(false);
+    await act(async () => {
+      input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    });
+    expect(onCompositionEnd).toHaveBeenCalledOnce();
+    const edit = (inputType: string) => input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType }));
+    await act(async () => {
+      for (const kind of ["insertFromPaste", "insertFromDrop", "historyUndo", "historyRedo"]) edit(kind);
+    });
+    expect(onTyping).not.toHaveBeenCalled();
+    await act(async () => {
+      edit("insertText");
+      edit("deleteContentBackward");
+    });
+    expect(onTyping).toHaveBeenCalledTimes(2);
+  });
+
   it("installs the Browser Use virtual clipboard shim for dev automation", async () => {
     const onChange = vi.fn();
     const onKeyDown = vi.fn();
@@ -545,6 +684,38 @@ describe("ChatInput", () => {
     // authoritative (CTA, voice transcript, slash command, and similar flows).
     await renderInput("Suggested next step", null);
     expect(input?.textContent).toBe("Suggested next step");
+  });
+
+  it("keeps an Auto completion outside sent and editable text until it is visible and accepted", async () => {
+    const ref = createRef<ChatInputHandle>();
+    const onChange = vi.fn();
+    const value = "explain how";
+    await act(async () => {
+      root.render(<ChatInput ref={ref} value={value} continuousTyping editorState={null} agentHandles={[]}
+        placeholder="Ask" ghostSuggestionRemainder=" to cache" onChange={onChange} onKeyDown={vi.fn()} />);
+    });
+    const input = container.querySelector<HTMLElement>('[data-testid="chat-input"]')!;
+    const ghost = container.querySelector<HTMLElement>('[data-testid="chat-input-ghost-suggestion"]')!;
+    expect(input.textContent).toBe(value);
+    expect(ghost.textContent).toContain("to cache");
+    await act(async () => { input.firstElementChild!.setAttribute("data-sent-text", "sent "); });
+    expect(ghost.textContent).toBe("sent " + value + "\u00A0to cache");
+    expect(input.textContent).toBe(value);
+    await act(async () => { input.focus(); });
+    const text = input.querySelector("[data-lexical-text]")!.firstChild!;
+    const rect = new DOMRect(0, 0, 150, 20);
+    vi.spyOn(ghost, "getBoundingClientRect").mockReturnValue(rect);
+    const lines = vi.spyOn(ghost.lastElementChild!, "getClientRects").mockReturnValue([rect] as unknown as DOMRectList);
+    window.getSelection()!.collapse(text, 1);
+    expect(ref.current!.canAcceptGhostSuggestion!()).toBe(false);
+    window.getSelection()!.collapse(text, value.length);
+    lines.mockReturnValueOnce([rect, new DOMRect(0, 20, 90, 20)] as unknown as DOMRectList);
+    expect(ref.current!.canAcceptGhostSuggestion!()).toBe(false);
+    expect(ghost.style.visibility).toBe("hidden");
+    expect(ref.current!.canAcceptGhostSuggestion!()).toBe(true);
+    await act(async () => { ref.current!.acceptGhostSuggestion(" to cache"); });
+    expect(input.textContent).toBe("explain how to cache");
+    expect(onChange).toHaveBeenLastCalledWith("explain how to cache", expect.any(String));
   });
 
   it("keeps a multiline suggestion separate from the editable draft", async () => {
