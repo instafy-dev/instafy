@@ -1,4 +1,5 @@
 name: Publish runtime-agent multi-arch images
+run-name: Runtime multi-arch @ ${{ github.sha }} (update_channel_tags=${{ toJSON(inputs.update_channel_tags) }})
 
 # The best-effort arm64 lane of the runtime release. It never gates a backend
 # release: publish-runtime-agent.yml seals the production manifest from amd64
