@@ -753,6 +753,21 @@ The runtime-agent job requires a successful `scripts/fetch-rusty-v8.sh` before
 building the code-mode host. A failed transfer or checksum check stops the
 step even if a cached host is present.
 
+On GitHub-hosted runners, this job includes the verified Codex gitlink,
+[cache helper](../scripts/ci-codex-cache.mjs) and contents of the Codex Rust
+tree in the existing compiler and lockfile cache key. The key also includes
+the runner image identifiers when available. Only an exact hit with both
+image identifiers and a matching build record can reset the modification times of those
+sources and directories. This avoids rebuilding path dependencies when a
+fresh checkout changes timestamps, including directories watched by Cargo
+build scripts. A cold build or unidentified runner image retains checkout
+times. A missing or mismatched record on an exact hit stops the job. Cargo
+still checks its own build outputs. The helper also verifies the paths and
+bytes of package lockfiles before using a restore. Hosted main checks the
+sources and locks again after both test groups pass, before saving a new
+cache. Other refs only restore.
+The first run with a new key needs a cold build.
+
 After `--no-run` compiles all targets, the proxy group runs the default model,
 then `INSTAFY_TEST_CODEX_MODEL=own-ai-default` (`OWN_AI_DEFAULT_MODEL_ID`) and
 `INSTAFY_TEST_CODEX_MODEL=gpt-5.5` before the integration filters. Those tests
