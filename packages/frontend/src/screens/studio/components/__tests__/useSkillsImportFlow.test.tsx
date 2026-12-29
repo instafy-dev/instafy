@@ -290,17 +290,4 @@ describe("useSkillsImportFlow", () => {
     });
     expect(showStatus).toHaveBeenCalledWith("Connecting Slack.", "info", 3500, undefined);
   });
-  it("checks the installed copy and dispatches setup without importing or forwarding a second task", async () => {
-    const onSubmit = vi.fn();
-    const { resultRef } = await renderHook(baseOptions({ onSubmit }));
-    const verifyInstalled = vi.fn().mockRejectedValueOnce(new Error("Changed files")).mockResolvedValue(undefined);
-    const request = { text: "Connect my Notion", recipient: "octo", assertCurrent: vi.fn(), verifyInstalled };
-    const send = () => resultRef.current!.queueSkillImportTask({ source: SOURCE, skillName: "notion", request });
-    await act(async () => { expect(await send()).toBe(false); });
-    expect(onSubmit).not.toHaveBeenCalled();
-    await act(async () => { expect(await send()).toBe(true); });
-    expect(onSubmit).toHaveBeenCalledWith("conversation-1", request.text, expect.objectContaining({
-      dispatchInput: "/skills start notion", targetAgentHandles: ["octo"], assertDispatchCurrent: request.assertCurrent,
-    }));
-  });
 });

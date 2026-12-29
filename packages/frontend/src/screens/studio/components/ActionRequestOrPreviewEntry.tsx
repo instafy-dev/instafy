@@ -1,5 +1,6 @@
 import { useContext } from "react";
 import type { ChatMessage } from "../types";
+import { PluginSetupCard } from "./PluginSetupCard";
 import { ActionRequestEntry } from "./ActionRequestEntry";
 import { SitePreviewCard } from "./SitePreviewCard";
 import { declaresSitePreview, sitePreviewFromMessage } from "./sitePreviewRequest";
@@ -74,6 +75,9 @@ export function ActionRequestOrPreviewEntry({
   projectId: string | null;
 }) {
   const { runs } = useContext(MultiAgentRunsContext);
+  if (details && Object.hasOwn(details, "pluginSetup")) {
+    return <PluginSetupCard message={message} projectId={projectId} details={details} />;
+  }
   // Only a local navigation hint. A message cannot choose a space, repository or permission.
   if (details && Object.prototype.hasOwnProperty.call(details, "automationSetup")) {
     return message.role === "assistant" && details.automationSetup === true && Object.keys(details).length === 1

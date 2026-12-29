@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { SubmitConversationOptions } from "../../../conversations/conversationSubmitTypes";
 import {
   buildSkillImportMessage,
-  buildSkillStartMessage,
   buildSkillUpdateMessage,
   deriveSkillSourceLabel,
 } from "../../../conversations/skillCommands";
@@ -11,12 +10,7 @@ import { useStudioEditorDismissal } from "../../../navigation/useStudioEditorDis
 
 type ImportTaskParams = {
   source: string;
-  request?: {
-    text: string;
-    recipient: string;
-    assertCurrent: () => void;
-    verifyInstalled?: () => Promise<void>;
-  };
+  request?: { text: string; recipient: string; assertCurrent: () => void };
   skillName?: string | null;
   overwrite?: boolean;
   /**
@@ -98,13 +92,8 @@ export function useSkillsImportFlow(options: UseSkillsImportFlowParams) {
 
       setImportPending(true);
       try {
-        const request = params.request;
-        if (params.update || request?.verifyInstalled) {
-          if (params.update && !(await params.update())) return false;
-          if (request?.verifyInstalled) {
-            await request.verifyInstalled();
-            request.assertCurrent();
-          }
+        if (params.update) {
+          if (!(await params.update())) return false;
           // The file check can outlive either the chat or the permission to send.
           if (latest.current.activeConversationId !== activeConversationId || !latest.current.assistantEnabled) return false;
         }
@@ -116,11 +105,10 @@ export function useSkillsImportFlow(options: UseSkillsImportFlowParams) {
               overwrite: params.overwrite,
               start: true,
             });
+        const request = params.request;
         await onSubmit(activeConversationId, request?.text ?? text, {
           ...(request && {
-            dispatchInput: request.verifyInstalled
-              ? buildSkillStartMessage(params.skillName ?? "")
-              : text + " --request\n" + request.text,
+            dispatchInput: text + " --request\n" + request.text,
             targetAgentHandles: [request.recipient],
             assertDispatchCurrent: request.assertCurrent,
             // The consent sheet owns this draft until the controller accepts

@@ -288,10 +288,13 @@ If the machine reports adding one plugin and setup then fails, Studio waits for 
 It runs `/skills start <name>` on the installed copy, keeping your edits. For a pack with several plugins,
 check the names in **Skills** and run `/skills start <name>` for each one you want to set up.
 
-You can start with “Hey please connect with my Notion” in a one-to-one chat. If the plugin
-is missing, review the access it needs and choose **Connect and send**. **Send only** sends
-your message without installing it. For an installed integration, Studio checks that the
-files match the current catalog version before starting setup. It leaves your files in place.
+Try “Hey please connect with my Notion” in a one-to-one chat. The AI can
+suggest one of the plugins listed in Connect, in any language. A plugin needs
+no setup keywords. Check the name and access, then choose **Connect** to
+install the catalog version in this space. If it is already installed, choose
+**Continue setup** to verify its files against the catalog and run setup on
+that copy. Studio leaves changed files alone. You can always open **Connect a
+tool** yourself.
 
 Setup checks for an existing connection first. When a plugin needs a key from a known site,
 **Yes, guide me** opens Instafy's browser to help find the settings. Sign in yourself and keep

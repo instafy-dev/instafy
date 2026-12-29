@@ -85,7 +85,7 @@ export function skillSetupProgress(messages: readonly ChatMessage[]): string | n
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
     if (message.role === "user") {
-      const command = readSkillSetupOpener(message)?.command;
+      const command = readSkillSetupOpener(message);
       if (!command) return null;
       return imported ?? (IMPORT_COMMAND.test(command) ? "Adding skills…" : "Setting up skill…");
     }

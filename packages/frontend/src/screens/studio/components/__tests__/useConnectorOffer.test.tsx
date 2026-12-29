@@ -9,15 +9,15 @@ import type { ConnectorSkillState } from "../useInstalledSkillNames";
 
 const draft = { draftKey: "chat", text: "Open this room scan", recipient: "octo" };
 const spatial = suggestedConnector(draft.text)!;
-const check = vi.fn(), clearDraft = vi.fn(), sendOnly = vi.fn(), queue = vi.fn();
+const clearDraft = vi.fn(), sendOnly = vi.fn(), queue = vi.fn();
 let sheet: ReturnType<typeof useConnectSheetState>;
 let connector: ReturnType<typeof useConnectorOffer>;
 function Harness({ request = draft, state, loading = false, included, disabled }: {
   request?: typeof draft | null; state?: ConnectorSkillState; loading?: boolean; included?: { name: string }[]; disabled?: boolean;
 }) {
   sheet = useConnectSheetState();
-  const states = new Map(state ? [[suggestedConnector(request?.text ?? "")?.skillName ?? spatial.skillName, state]] : []);
-  connector = useConnectorOffer({ draft: request, installed: { states, loading, check }, included, disabled, sheet, queue, clearDraft, sendOnly });
+  const states = new Map(state ? [[spatial.skillName, state]] : []);
+  connector = useConnectorOffer({ draft: request, installed: { states, loading }, included, disabled, sheet, queue, clearDraft, sendOnly });
   return null;
 }
 
@@ -96,30 +96,6 @@ describe("Connect from a draft", () => {
       expect(queue).not.toHaveBeenCalled();
     });
 
-  it("starts a verified installed connection once and guards the original chat while checking", async () => {
-    const request = { ...draft, text: "Hey please connect with my Notion" };
-    await act(async () => root.render(<Harness request={request} state="installed" />));
-    let finish!: (ok: boolean) => void;
-    queue.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
-    expect(connector.offer(request.text)).toBe(true);
-    expect(connector.offer(request.text)).toBe(true);
-    expect(sheet.state).toBeNull();
-    expect(queue).toHaveBeenCalledOnce();
-    const pending = queue.mock.calls[0][0].request;
-    expect(pending).toMatchObject({ text: request.text, recipient: "octo" });
-    check.mockResolvedValueOnce("changed").mockResolvedValueOnce("update").mockResolvedValueOnce("installed");
-    await expect(pending.verifyInstalled()).rejects.toThrow("verify");
-    await expect(pending.verifyInstalled()).rejects.toThrow("verify");
-    await pending.verifyInstalled();
-    expect(check).toHaveBeenCalledWith(suggestedConnector(request.text));
-    await act(async () => root.render(<Harness request={{ ...request, draftKey: "other" }} />));
-    expect(pending.assertCurrent).toThrow();
-    await act(async () => { expect(connector.offer(request.text)).toBe(true); });
-    expect(sheet.state?.target?.skillName).toBe("notion");
-    finish(false);
-    expect(clearDraft).not.toHaveBeenCalled();
-  });
-
   it("rechecks a failed lookup in Connect and waits for a successful empty listing before setup", async () => {
     await act(async () => root.render(<Harness state="unavailable" />));
     await offer();
@@ -134,6 +110,20 @@ describe("Connect from a draft", () => {
     expect(queue).toHaveBeenCalledOnce();
     expect(queue.mock.calls[0][0].request.text).toBe(draft.text);
     expect(clearDraft).toHaveBeenCalledOnce();
+  });
+
+  it("offers the same public catalog for ordinary messages in any language, without interpreting them", async () => {
+    for (const text of ["Hey please connect with my Notion", "¿Me ayudas con mi cuenta?", "Don’t connect anything"]) {
+      await act(async () => root.render(<Harness request={{ ...draft, text }} included={[{ name: spatial.skillName }]} />));
+      expect(connector.offer(text)).toEqual({ pluginSetupCatalog: expect.arrayContaining(["notion", "freefinance"]) });
+      expect(connector.offer(text)).not.toEqual({ pluginSetupCatalog: expect.arrayContaining([spatial.skillName]) });
+      expect(sheet.state).toBeNull();
+    }
+    for (const text of ["/help", "@octo hello", "https://example.com", "quoted\nmessage"]) {
+      await act(async () => root.render(<Harness request={{ ...draft, text }} />));
+      expect(connector.offer(text)).toBe(false);
+    }
+    expect(queue).not.toHaveBeenCalled();
   });
 
   it("leaves a bundled plugin to the machine", async () => {

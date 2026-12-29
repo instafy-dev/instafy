@@ -2820,7 +2820,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   useEffect(() => subscribeComposerInlineCompletionPreference(applyTabAutocomplete), [applyTabAutocomplete]);
   const currentContinuousScope = useRef<string | null>(null);
   const submitMessageRef = useRef<SubmitMessageFn>(async () => false);
-  const offerConnectorRef = useRef<(text: string) => boolean>(() => false);
+  const offerConnectorRef = useRef<ReturnType<typeof useConnectorOffer>["offer"]>(() => false);
   const partnerPickerRef = useRef<PartnerPicker>(undefined);
   const queuedEditSubmitRef = useRef<(override?: Parameters<SubmitMessageFn>[0]) => Promise<boolean> | null>(() => null);
   const composerPrimaryActionRef = useRef<{
@@ -2911,8 +2911,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       ? partnerPickerRef.current : undefined;
     // The Send button and desktop Enter both carry an explicit send intent.
     // Send only comes back through the ordinary path without that intent.
-    if (!nextOverride && !metadata && options?.intent === "send" && !automatic && !picker?.choice &&
-        offerConnectorRef.current(candidateMessage)) return false;
+    if (!nextOverride && !metadata && options?.intent === "send" && !automatic && !picker?.choice) {
+      const offer = offerConnectorRef.current(candidateMessage);
+      if (offer === true) return false;
+      if (offer) nextOptions.metadata = offer;
+    }
     const submitted = await submitMessageRef.current(
       nextOverride,
       // A restored stash is the composer's own draft, sent as an override to
@@ -4973,9 +4976,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     runtimeId: effectiveRuntimeId ?? null,
     versioning: { mode: filesVersioningMode, originId: filesVersioningOriginId },
   });
-  const credentialSetupHost = useMemo(() => ({
-    projectId: activeProjectId, userId: currentUserId, check: installedSkills.check,
-  }), [activeProjectId, currentUserId, installedSkills.check]);
   const { modalProps: skillImportModal, handleOpenAddSkillModal: openAddSkillModal, queueSkillImportTask } = useSkillsImportFlow({
     activeConversationId,
     assistantEnabled,
@@ -6924,13 +6924,22 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   partnerPickerRef.current = partnerPicker;
   const singleRecipient = plainMessageHandles.length === 1 && composerTargetAgentHandles.length === 1 &&
     composerTargetAgentHandles[0] === plainMessageHandles[0] && !conversationHumanPeerContext.hasHumanPeer;
+  const setupAgent = !continuous.control.enabled && singleRecipient && spaceWritable && assistantEnabled &&
+    !plainMessageOnTurnEngine && !toolSetupBlocker ? plainMessageHandles[0] : null;
+  const credentialSetupHost = useMemo(() => ({
+    projectId: activeProjectId, userId: currentUserId, check: installedSkills.check,
+    offer: {
+      agent: setupAgent, states: installedSkills.states, loading: installedSkills.loading, refresh: installedSkills.refresh,
+      included: runtimeSkillPacks(runtimeStatuses ?? [], effectiveRuntimeId ?? null),
+    },
+  }), [activeProjectId, currentUserId, setupAgent, installedSkills.check, installedSkills.states,
+    installedSkills.loading, installedSkills.refresh, runtimeStatuses, effectiveRuntimeId]);
   const draftConnector = useConnectorOffer({
-    draft: !continuous.control.enabled && singleRecipient && spaceWritable && assistantEnabled && !plainMessageOnTurnEngine && !toolSetupBlocker
-      ? { draftKey: composerDraftKey, text: inputValue.trim(), recipient: plainMessageHandles[0] } : null,
+    draft: setupAgent ? { draftKey: composerDraftKey, text: inputValue.trim(), recipient: setupAgent } : null,
     disabled: plainDraftDisabled || !!partnerPicker?.choice || !credentialsReady || outOfCredits || submissionPending ||
       (!!activeConversationEntry?.controllerId && !conversationHumanPeerContext.resolved),
     sheet: connectSheet, installed: installedSkills, queue: queueSkillImportTask,
-    included: runtimeSkillPacks(runtimeStatuses ?? [], effectiveRuntimeId ?? null),
+    included: credentialSetupHost.offer.included,
     clearDraft: () => {
       if (activeConversationId) clearComposerIfUnchanged(activeConversationId, inputValue);
     },

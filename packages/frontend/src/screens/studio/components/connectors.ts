@@ -358,3 +358,15 @@ export function buildConnectorImportMessage(connector: SkillConnector): string {
     start: true,
   });
 }
+
+// Declared capabilities are informational, not an access boundary.
+export function accessLine({ plugin }: SkillConnector): string {
+  // The file lists them as "Add text to a page", "Create a page".
+  const writes = new Intl.ListFormat("en-GB").format(
+    plugin.writes.map((write) => write.charAt(0).toLowerCase() + write.slice(1)),
+  );
+  const outside = writes
+    ? `Outside this space, it can ${writes}. Its guide says to ask you first, but Instafy doesn\u2019t enforce that.`
+    : "It isn\u2019t meant to change anything outside this space.";
+  return `${outside} It runs with the same access as the agent that uses it, including every key saved for that agent.`;
+}

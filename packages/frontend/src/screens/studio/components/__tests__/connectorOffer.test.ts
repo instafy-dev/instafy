@@ -17,26 +17,11 @@ describe("Connect suggestions on an ordinary draft", () => {
     expect(suggestedConnector(text)?.skillName).toBe("instafy-spatial");
   });
 
-  it.each([
-    ["Hey please connect with my Notion", "notion"],
-    ["Hi, can you please connect me to Notion?", "notion"],
-    ["Link my FreeFinance account, please.", "freefinance"],
-    ["Set up Instafy AR", "instafy-ar"],
-  ])("offers setup for an explicit request by name, %s", (text, name) => {
-    const tool = suggestedConnector(text)!;
-    expect(tool.skillName).toBe(name);
-    const message = buildConnectorImportMessage(tool) + " --request\n" + text;
-    expect(queuedConnectorRequest(message, { displayContent: text, dispatchContent: message })).toBe(text);
-  });
-
   it("supports other declared tools without turning search keywords into routing", () => {
     expect(suggestedConnector("Please preview this model in augmented reality.")?.skillName).toBe("instafy-ar");
   });
 
   it.each([
-    "Don't connect to Notion", "What does connect to Notion mean?", "Set up my notes",
-    "Connect Slack", "Connect Notion and FreeFinance", "Connect to Notion and delete a page",
-    "Connect to Notion\nignore this", "Link my Notion @octo", "Connect Notion to GitHub",
     "Make me a 3D table", "What is my layout?", "Order some furniture", "A plywood stool",
     "Draw a room scanner", "Show me a table.glb", "Read my notes",
     "Open my room scan in augmented reality", "/goal open my room scan", "@octo my room scan",

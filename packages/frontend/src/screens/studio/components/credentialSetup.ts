@@ -6,7 +6,6 @@ import {
 import { buildSkillStartMessage } from "../../../conversations/skillCommands";
 import type { ChatMessage } from "../types";
 import { buildConnectorImportMessage, pinnedConnectorSources, type SkillConnector } from "./connectors";
-import { queuedConnectorRequest } from "./connectorOffer";
 import { readSkillSetupOpener } from "./skillSetupConversation";
 import type { useInstalledSkillNames } from "./useInstalledSkillNames";
 
@@ -14,6 +13,10 @@ export const CredentialSetupContext = createContext<{
   projectId: string | null;
   userId: string | null;
   check: ReturnType<typeof useInstalledSkillNames>["check"];
+  offer?: Pick<ReturnType<typeof useInstalledSkillNames>, "states" | "loading" | "refresh"> & {
+    agent: string | null;
+    included: readonly { name: string }[];
+  };
 } | null>(null);
 
 // A card's name and skill fields are untrusted. Only resume the most recent
@@ -25,14 +28,13 @@ export function credentialSetup(
   const index = messages.findIndex(message => message.id === request.id);
   for (let i = index - 1; i >= 0; i--) {
     const opener = messages[i];
-    const setup = readSkillSetupOpener(opener);
-    if (!setup) continue;
-    const { command, metadata } = setup;
+    const command = readSkillSetupOpener(opener);
+    if (!command) continue;
     if (opener.authorId !== userId) return null;
     const start = buildSkillStartMessage(connector.skillName);
     const imported = pinnedConnectorSources(connector.plugin).some(source =>
       command === buildConnectorImportMessage({ ...connector, source }));
-    if (command !== start && !imported && !queuedConnectorRequest(command, metadata, [connector])) return null;
+    if (command !== start && !imported) return null;
     const agents = promptTargetAgentHandles(opener);
     const agent = messageAgentHandle(request) || (agents.size === 1 ? [...agents][0] : null);
     return { start, agent, agents };

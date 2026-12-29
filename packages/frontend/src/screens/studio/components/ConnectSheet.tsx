@@ -9,6 +9,7 @@ import { Text } from "../../../components/Text";
 import { StudioDialogHeader } from "../../../components/aria/StudioDialogLayout";
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import {
+  accessLine,
   AVAILABLE_FEATURED_CONNECTORS,
   CONNECTOR_CATEGORIES,
   CUSTOM_SKILL_IMPORT,
@@ -113,17 +114,6 @@ function needsLine({ name, plugin }: SkillConnector): string {
   // Not how many: some are for one way of signing in, or have a default.
   const values = count === 1 ? `one value from ${name}` : `the values it needs from ${name}, one at a time`;
   return `Setup will ask you for ${values}, in a card you paste into. A value you paste there is saved in this space\u2019s Secrets and never goes into a chat message.`;
-}
-
-function accessLine({ plugin }: SkillConnector): string {
-  // The file lists them as "Add text to a page", "Create a page".
-  const writes = new Intl.ListFormat("en-GB").format(
-    plugin.writes.map((write) => write.charAt(0).toLowerCase() + write.slice(1)),
-  );
-  const outside = writes
-    ? `Outside this space, it can ${writes}. Its guide says to ask you first, but Instafy doesn\u2019t enforce that.`
-    : "It isn\u2019t meant to change anything outside this space.";
-  return `${outside} It runs with the same access as the agent that uses it, including every key saved for that agent.`;
 }
 
 // Phones must not pop the keyboard when the sheet opens; only a fine pointer

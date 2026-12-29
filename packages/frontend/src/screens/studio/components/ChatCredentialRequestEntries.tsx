@@ -598,7 +598,9 @@ export function SecretRequestEntry({
   const scope = setup && JSON.stringify([
     requestConversationId, message.id, setup.start, setup.agent, enabled, owner, handles,
   ]);
-  const setupScope = useMemo(() => ({ setupHost, scope }), [setupHost, scope]);
+  const setupScope = useMemo(() => ({
+    check: setupHost?.check, userId: setupHost?.userId, projectId, scope,
+  }), [setupHost?.check, setupHost?.userId, projectId, scope]);
   const liveSetup = useRef<typeof setupScope | null>(null);
   useLayoutEffect(() => {
     liveSetup.current = canContinueRun && !continueSubmitted && !askedAgainBelow ? setupScope : null;

@@ -978,15 +978,17 @@ row, a search, a Popular mark or a category row. The manual flow waits for **Con
 
 ### A tool suggested for a message
 
-In an ordinary one-to-one chat, pressing Send or Enter can offer a tool for a specific
-request, such as opening a room scan. You can also ask to set up a plugin by name,
-such as “Connect with my Notion.” This opens the same confirmation as
-**Connect a tool** if the plugin is missing. For plugins that need settings, only a
-direct setup request in English can trigger this offer. Other tools can also match
-reviewed phrases and file extensions. Matching happens locally. A direct connection
-request for a verified, installed integration starts its setup in chat. Ambiguous
-matches, directed replies, active views and busy conversations keep their usual behavior.
+In an ordinary one-to-one chat, ask to connect a plugin by name in your own words.
+Studio gives the agent's usual routing step the available plugin IDs. For a clear
+request to set up one plugin, the agent can suggest it in chat. Check the name
+and access before choosing **Connect**. Studio uses the version in its own
+catalog. For an installed plugin, **Continue setup** verifies its files first.
+Neither action repeats your original message. Starting setup does not authorize
+a browser session or a change to an external account. If the agent misunderstands
+the request or your machine lacks this feature, use **Connect a tool**.
 
+Some tasks, such as opening a room scan, also have local suggestions based on
+specific phrases and file extensions. These open a sheet before the draft is sent.
 **Connect and send** adds the tool and asks the agent to continue the original request in
 the same turn. The message in chat keeps the person's own words. **Send only** sends
 those words without an install. Closing the sheet leaves the draft alone. A stale

@@ -282,13 +282,7 @@ describe("SecretRequestEntry", () => {
   it("returns from browser help to the approved installed plugin without sending the value or source", async () => {
     const request = secretRequest();
     request.metadata = { ...request.metadata, jobId: "setup-job", agentHandle: "octo" };
-    const text = "Connect with my Notion";
-    mocks.activeMessages.push({
-      ...setupOpener(text),
-      metadata: { prompt_metadata: {
-        displayContent: text, dispatchContent: buildConnectorImportMessage(notion) + " --request\n" + text,
-      } },
-    }, request, {
+    mocks.activeMessages.push(setupOpener(buildConnectorImportMessage(notion)), request, {
       id: "walk", role: "user", timestamp: request.timestamp + 1, content: "Yes, guide me",
       metadata: { browserTransport: "shared", browserPageId: "sign-in" },
     });

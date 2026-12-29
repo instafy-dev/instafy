@@ -20,7 +20,7 @@ export function readSkillSetupOpener(message: SetupMessage) {
   if (message.role !== "user") return null;
   const metadata = promptMetadataRecords(message.metadata).find(record => record.dispatchContent != null);
   const command = metadata?.dispatchContent ?? message.content;
-  return typeof command === "string" && isSkillSetupOpener(command) ? { command, metadata } : null;
+  return typeof command === "string" && isSkillSetupOpener(command) ? command : null;
 }
 
 /**

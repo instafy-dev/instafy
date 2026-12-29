@@ -28,6 +28,7 @@ use crate::task_usage::{TaskUsage, UsagePhase};
 /// The routes a routing answer can give, as its schema names them.
 pub const ROUTES: &[&str] = &[
     "direct",
+    "plugin_setup",
     "multi_agent_candidate",
     "cross_chat_lookup",
     "write_coordination_required",
@@ -76,6 +77,9 @@ pub struct Case {
     /// another one, which the routing input then names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pages: Vec<Page>,
+    /// Plugin IDs Studio offers for setup on this turn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_setup_catalog: Vec<String>,
     pub expect: Expect,
     /// Why that route is right.
     pub why: String,
@@ -102,6 +106,9 @@ pub enum MadeIn {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Expect {
     pub route: String,
+    /// The one ID the setup card must offer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_setup: Option<String>,
     /// When set, a run also needs one of these: what the turn after it must change in the space.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_file_change_requirement: Option<Vec<String>>,
@@ -122,6 +129,7 @@ impl Case {
     /// Whether a run's answer is the one this case expects.
     pub fn answered_by(&self, answer: &Answer) -> bool {
         answer.route == self.expect.route
+            && answer.plugin_setup == self.expect.plugin_setup
             && answer.deeper_research == self.expect.deeper_research
             && self.expect.summary_names.iter().all(|name| {
                 answer
@@ -143,6 +151,9 @@ impl Case {
 
     /// The expected answer in a few words.
     pub fn expected(&self) -> String {
+        if let Some(id) = &self.expect.plugin_setup {
+            return format!("plugin_setup ({id})");
+        }
         let route = match &self.expect.workspace_file_change_requirement {
             Some(allowed) => format!("{} (change: {})", self.expect.route, allowed.join(" or ")),
             None => self.expect.route.clone(),
@@ -194,6 +205,14 @@ pub fn parse_cases(text: &str) -> Result<Vec<Case>> {
             "case {id}: {:?} is not a route (one of {})",
             case.expect.route,
             ROUTES.join(", ")
+        );
+        ensure!(
+            match (case.expect.route.as_str(), &case.expect.plugin_setup) {
+                ("plugin_setup", Some(plugin)) => case.plugin_setup_catalog.contains(plugin),
+                ("plugin_setup", None) | (_, Some(_)) => false,
+                (_, None) => true,
+            },
+            "case {id}: plugin_setup requires a pluginSetup ID from pluginSetupCatalog"
         );
         if let Some(allowed) = &case.expect.workspace_file_change_requirement {
             ensure!(
@@ -275,6 +294,9 @@ fn case_job(case: &Case) -> LeaseJob {
         "conversation_history": history,
         "metadata": {},
     });
+    if !case.plugin_setup_catalog.is_empty() {
+        payload["metadata"]["pluginSetupCatalog"] = json!(case.plugin_setup_catalog);
+    }
     if !case.pages.is_empty() {
         let pages: Vec<JsonValue> = case
             .pages
@@ -329,6 +351,7 @@ pub struct RoutingInput {
     pub shared_start: String,
     /// Whether the job offered the browser routes.
     pub browser_routes_offered: bool,
+    pub plugin_setup_catalog: Vec<String>,
     /// The history projection's counts.
     pub history_metrics: JsonValue,
 }
@@ -355,10 +378,16 @@ pub fn routing_input(case: &Case, workspace: &Path) -> Result<RoutingInput> {
         case.research_pages_search_first,
     );
     drop(pages);
+    ensure!(
+        request.plugin_setup_catalog == case.plugin_setup_catalog,
+        "case {}: the runtime did not offer the requested pluginSetupCatalog",
+        case.id
+    );
     Ok(RoutingInput {
         prompt: request.prompt,
         shared_start: request.shared_start,
         browser_routes_offered: request.browser_routes.is_some(),
+        plugin_setup_catalog: request.plugin_setup_catalog,
         history_metrics: request.history_metrics,
     })
 }
@@ -426,6 +455,8 @@ impl Drop for CasePages {
 pub struct Answer {
     /// The route the job takes, or `invalid` for an answer it cannot use.
     pub route: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin_setup: Option<String>,
     pub workspace_file_change_requirement: Option<String>,
     /// Whether the answer read the person's own words as asking for deeper research.
     pub deeper_research: bool,
@@ -444,6 +475,7 @@ pub struct Answer {
 pub fn read_answer(final_json: &JsonValue, case: &Case, input: &RoutingInput) -> Answer {
     let invalid = |reason: &str| Answer {
         route: "invalid".to_string(),
+        plugin_setup: None,
         workspace_file_change_requirement: None,
         deeper_research: false,
         reason: reason.to_string(),
@@ -452,7 +484,9 @@ pub fn read_answer(final_json: &JsonValue, case: &Case, input: &RoutingInput) ->
     if super::parse_workspace_file_change_requirement(final_json).is_err() {
         return invalid("the answer has no valid workspaceFileChangeRequirement");
     }
-    let Some(mut preflight) = super::parse_agent_routing_preflight(final_json) else {
+    let Some(mut preflight) =
+        super::parse_agent_routing_preflight_with_catalog(final_json, &input.plugin_setup_catalog)
+    else {
         return invalid("the answer names no route the runtime knows");
     };
     if let AgentRoutingPreflightRoute::Browser { continue_building } = preflight.route
@@ -473,6 +507,10 @@ pub fn read_answer(final_json: &JsonValue, case: &Case, input: &RoutingInput) ->
     let artifact = super::agent_routing_preflight_artifact(&preflight);
     Answer {
         route: artifact["route"].as_str().unwrap_or("invalid").to_string(),
+        plugin_setup: match preflight.route {
+            AgentRoutingPreflightRoute::PluginSetup(id) => Some(id),
+            _ => None,
+        },
         workspace_file_change_requirement: artifact["workspaceFileChangeRequirement"]
             .as_str()
             .map(str::to_string),
@@ -665,6 +703,10 @@ impl CaseResult {
 fn run_label(case_expects_requirement: bool, run: &Run) -> String {
     match &run.answer {
         None => "error".to_string(),
+        Some(Answer {
+            plugin_setup: Some(id),
+            ..
+        }) => format!("plugin_setup ({id})"),
         Some(answer) => {
             let route = match (
                 case_expects_requirement,
@@ -825,6 +867,11 @@ mod tests {
         assert_eq!(parse_cases(&file(good.clone())).unwrap().len(), 1);
         for (change, mistake) in [
             (json!({"route": "maybe"}), "is not a route"),
+            (json!({"route": "plugin_setup"}), "pluginSetup ID"),
+            (
+                json!({"expect": {"route": "plugin_setup", "pluginSetup": "absent"}}),
+                "pluginSetup ID",
+            ),
             (json!({"extra": true}), "unknown field"),
             (json!({"id": "A Case"}), "use lowercase"),
             (json!({"message": " "}), "message is empty"),
@@ -872,6 +919,7 @@ mod tests {
         let run = |route: &str| Run {
             answer: Some(Answer {
                 route: route.to_string(),
+                plugin_setup: None,
                 workspace_file_change_requirement: Some("required".to_string()),
                 deeper_research: false,
                 reason: format!("routed {route}"),
@@ -980,6 +1028,7 @@ mod tests {
         let answered = |route: &str| Run {
             answer: Some(Answer {
                 route: route.to_string(),
+                plugin_setup: None,
                 workspace_file_change_requirement: Some("none".to_string()),
                 deeper_research: false,
                 reason: format!("routed {route}"),
@@ -1524,7 +1573,7 @@ mod tests {
         const SHARED_START_SHA256: &str =
             "85eb22da1b49a289d5bb5bfab3d1a80d97a0126bb60c9e402ac90273ea85af70";
         const CASE_PROMPTS_SHA256: &str =
-            "9a8d2ca3e831225954c8be0919f081a69dcd1f8bb02c4893bd2bc6b71bdcc225";
+            "85d53b2bc79905898a295aef6e593ac20d12d8c22fa7c76bd802d1c0a5bfec57";
         const COUNTS_LINE: &str = "History projection metadata (counts only):\n";
         let digest = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
         let without_counts = |prompt: &str| match prompt.split_once(COUNTS_LINE) {
@@ -1683,11 +1732,15 @@ mod tests {
         let workspace = tempdir().unwrap();
         prepare_workspace(workspace.path()).unwrap();
         let input = routing_input(&comparison, workspace.path()).unwrap();
-        // Every route a case can expect is one the job's parser reads back by that name.
-        for route in ROUTES {
+        // This job has no catalog, so a setup proposal must fall back to direct.
+        for &route in ROUTES {
             assert_eq!(
-                &read_answer(&answer_json(route, "none"), &comparison, &input).route,
-                route
+                read_answer(&answer_json(route, "none"), &comparison, &input).route,
+                if route == "plugin_setup" {
+                    "direct"
+                } else {
+                    route
+                }
             );
         }
         let answer = read_answer(
@@ -1699,6 +1752,7 @@ mod tests {
             answer,
             Answer {
                 route: "browser_then_build".to_string(),
+                plugin_setup: None,
                 workspace_file_change_requirement: Some("none".to_string()),
                 deeper_research: false,
                 reason: "Because.".to_string(),
@@ -1760,6 +1814,22 @@ mod tests {
             read_answer(&answer_json("direct", "maybe"), &comparison, &input).route,
             "invalid"
         );
+    }
+
+    #[test]
+    fn setup_only_passes_for_the_requested_plugin() {
+        let setup = case(&shipped(), "plugin-setup-swedish");
+        let workspace = tempdir().unwrap();
+        prepare_workspace(workspace.path()).unwrap();
+        let input = routing_input(&setup, workspace.path()).unwrap();
+        let mut answer = answer_json("plugin_setup", "none");
+        answer["deeperResearch"] = json!(false);
+        answer["selectedSkills"] = json!(["freefinance"]);
+        assert!(setup.answered_by(&read_answer(&answer, &setup, &input)));
+        answer["selectedSkills"] = json!(["notion"]);
+        let wrong = read_answer(&answer, &setup, &input);
+        assert_eq!(wrong.route, "plugin_setup");
+        assert!(!setup.answered_by(&wrong));
     }
 
     #[test]
