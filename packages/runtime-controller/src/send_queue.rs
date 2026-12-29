@@ -33,6 +33,8 @@ use crate::state::ControllerEvent;
 use crate::typed_sql::typed;
 use crate::{bad_request, ensure_project_access, internal_error, not_found, ApiError, AppState};
 
+pub(crate) mod steer;
+
 const SEND_QUEUE_CLAIM_RECLAIM_AFTER: Duration = Duration::from_secs(10 * 60);
 const SEND_QUEUE_RECOVERY_BATCH_SIZE: i64 = 20;
 const SEND_QUEUE_RETRY_GRACE: Duration = Duration::from_millis(100);
@@ -193,7 +195,7 @@ fn normalize_client_send_id(raw: &str) -> Result<String, (StatusCode, Json<ApiEr
 fn entry_row_to_json(row: &tokio_postgres::Row) -> JsonValue {
     let request = row.get::<_, PgJson<JsonValue>>("request").0;
     let target_agent_handles = canonical_target_handles_from_value(&request).unwrap_or_default();
-    json!({
+    let mut entry = json!({
         "id": row.get::<_, Uuid>("id"),
         "conversationId": row.get::<_, Uuid>("conversation_id"),
         "clientSendId": row.get::<_, Option<String>>("client_send_id"),
@@ -205,12 +207,23 @@ fn entry_row_to_json(row: &tokio_postgres::Row) -> JsonValue {
         "createdAt": row.get::<_, chrono::DateTime<chrono::Utc>>("created_at"),
         "updatedAt": row.get::<_, chrono::DateTime<chrono::Utc>>("updated_at"),
         "dispatchedAt": row.get::<_, Option<chrono::DateTime<chrono::Utc>>>("dispatched_at"),
-    })
+    });
+    if row.get::<_, Option<Uuid>>("user_id").is_some()
+        && row.get::<_, Option<Uuid>>("dispatched_run_id").is_none()
+        && entry["status"] == "queued"
+        && entry["dispatchedAt"].is_null()
+        && entry["errorMessage"].is_null()
+        && target_agent_handles.len() == 1
+        && steer::plain_text(&request)
+    {
+        entry["canSteer"] = json!(true);
+    }
+    entry
 }
 
 const ENTRY_COLUMNS: &str = "id, conversation_id, user_id, client_send_id, status, \
                              target_agent_handles, request, error_message, created_at, \
-                             dispatched_at, queue_position, updated_at";
+                             dispatched_at, dispatched_run_id, queue_position, updated_at";
 
 /// Whether an entry's message is the turn a `/goal` command starts
 /// (`crate::conversation_goals::state::require_goal_command_snapshot`).
@@ -225,14 +238,34 @@ fn publish_send_queue_event(
     action: &str,
     entry: JsonValue,
 ) {
+    if let Some(event) = queue_event(
+        project_id,
+        session_id,
+        conversation_id,
+        target_user_id,
+        action,
+        entry,
+    ) {
+        state.events.publish(event);
+    }
+}
+
+fn queue_event(
+    project_id: Uuid,
+    session_id: Option<Uuid>,
+    conversation_id: Uuid,
+    target_user_id: Option<Uuid>,
+    action: &str,
+    entry: JsonValue,
+) -> Option<ControllerEvent> {
     if is_in_the_chat(&entry["message"]) {
-        return;
+        return None;
     }
     let Some(target_user_id) = target_user_id else {
         // Legacy service-authored entries have no human audience. Never turn
         // an absent owner into a project-wide leak of a private prompt.
         warn!(%conversation_id, action, "suppressing ownerless send-queue event");
-        return;
+        return None;
     };
     let session_channel = session_id.map(|value| format!("session:{value}"));
     let conversation_channel = format!("conversation:{conversation_id}");
@@ -241,7 +274,7 @@ fn publish_send_queue_event(
         channels.push(channel.clone());
     }
     channels.push(conversation_channel.clone());
-    state.events.publish(ControllerEvent {
+    Some(ControllerEvent {
         kind: "conversation.sendQueue".to_string(),
         project_id: Some(project_id),
         session_id,
@@ -256,7 +289,7 @@ fn publish_send_queue_event(
             "entry": entry,
         }),
         timestamp: Utc::now(),
-    });
+    })
 }
 
 struct ConversationAccess {

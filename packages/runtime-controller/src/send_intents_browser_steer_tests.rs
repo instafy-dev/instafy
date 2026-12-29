@@ -466,3 +466,226 @@ async fn steering_a_card_browser_turn_makes_it_the_senders() -> anyhow::Result<(
     })
     .await
 }
+
+impl Fixture {
+    async fn queue_post(
+        &self,
+        token: &str,
+        path: &str,
+        body: &JsonValue,
+    ) -> anyhow::Result<(StatusCode, JsonValue)> {
+        let response = self
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))?,
+            )
+            .await?;
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await?;
+        Ok((status, serde_json::from_slice(&bytes)?))
+    }
+
+    async fn owner_queue(&self) -> anyhow::Result<Vec<JsonValue>> {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            format!("Bearer {}", self.owner_token).parse()?,
+        );
+        Ok(crate::send_queue::list_send_queue(
+            State(self.state.clone()),
+            headers,
+            AxumPath(self.conversation.to_string()),
+        )
+        .await
+        .map_err(|(_, error)| anyhow::anyhow!(error.0.message))?
+        .0)
+    }
+
+    async fn queued_steer(&self, job: Uuid) -> anyhow::Result<(String, JsonValue)> {
+        let id = Uuid::new_v4();
+        let message = json!({
+            "promptText":"Use a two-column layout", "intent":"feature",
+            "metadata":{"agentSelection":{"active":["octo"],"mentions":["octo"]},
+                        "queuedComposer":{"version":1,"message":"Use a two-column layout","editorState":"private"}}
+        });
+        self.state.pool.get().await?.execute(
+            "insert into conversation_send_queue (id, project_id, conversation_id, user_id, target_agent_handles, request)
+             values ($1,$2,$3,$4,array['octo'],$5)",
+            &[&id,&self.project,&self.conversation,&self.owner,&PgJson(&message)],
+        ).await?;
+        let rows = self.owner_queue().await?;
+        let row = rows.iter().find(|r| r["id"] == json!(id)).unwrap();
+        assert_eq!(row["canSteer"], true);
+        Ok((
+            format!("/conversations/{}/send-queue/{id}/steer", self.conversation),
+            json!({"clientSendId":Uuid::new_v4(),"expectedActiveJobId":job,
+                "expectedUpdatedAt":row["updatedAt"], "targetAgentHandle":"octo"}),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn queue_steer_locks_owner_version_target_and_command_across_retries() -> anyhow::Result<()> {
+    let f = Fixture::new().await?;
+    f.run(async {
+        let job = f
+            .active_job(Some(f.owner), json!({"agent":{"handle":"octo"}}))
+            .await?;
+        let (path, body) = f.queued_steer(job).await?;
+        assert_eq!(
+            f.queue_post(&f.teammate_token, &path, &body).await?.0,
+            StatusCode::CONFLICT
+        );
+        for (key, wrong) in [
+            ("targetAgentHandle", json!("sage")),
+            ("expectedUpdatedAt", json!("2000-01-01T00:00:00Z")),
+            ("expectedActiveJobId", json!(Uuid::new_v4())),
+        ] {
+            let mut changed = body.clone();
+            changed[key] = wrong;
+            assert_eq!(
+                f.queue_post(&f.owner_token, &path, &changed).await?.0,
+                StatusCode::CONFLICT,
+                "{key}"
+            );
+        }
+        assert_eq!(f.job_input_count(job).await?, 0);
+        let mut competing = body.clone();
+        competing["clientSendId"] = json!(Uuid::new_v4());
+        let (a, b) = tokio::join!(
+            f.queue_post(&f.owner_token, &path, &body),
+            f.queue_post(&f.owner_token, &path, &competing)
+        );
+        let (a, b) = (a?, b?);
+        let (accepted, loser, retry) = if a.0 == StatusCode::OK {
+            (a, b, &body)
+        } else {
+            (b, a, &competing)
+        };
+        assert_eq!(accepted.0, StatusCode::OK, "{accepted:?}");
+        assert_eq!(loser.0, StatusCode::CONFLICT);
+        assert_eq!(accepted.1["state"], "pending");
+        assert_eq!(accepted.1["jobId"], json!(job));
+        assert_eq!(
+            f.queue_post(&f.owner_token, &path, retry).await?.1["commandId"],
+            accepted.1["commandId"]
+        );
+        assert!(f.owner_queue().await?.is_empty());
+        assert_eq!(f.job_input_count(job).await?, 1);
+        let mut db = f.state.pool.get().await?;
+        let tx = db.transaction().await?;
+        let updates = reject_unclaimed_inputs_for_completed_job(&tx, &job)
+            .await
+            .map_err(|(_, error)| anyhow::anyhow!(error.0.message))?;
+        assert_eq!(
+            updates[0].queue_event.as_ref().unwrap().target_user_id,
+            Some(f.owner)
+        );
+        tx.commit().await?;
+        f.finish_job(job).await?;
+        let rows = f.owner_queue().await?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["status"], "failed");
+        assert!(rows[0].get("canSteer").is_none());
+        assert_eq!(
+            rows[0]["message"]["metadata"]["queuedComposer"]["editorState"],
+            "private"
+        );
+        assert_eq!(
+            f.queue_post(&f.owner_token, &path, retry).await?.1["state"],
+            "rejected"
+        );
+        assert_eq!(f.transcript_rows_by(f.owner).await?.0, 1);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn queue_steer_is_reconciled_by_runtime_and_late_acknowledgements() -> anyhow::Result<()> {
+    let f = Fixture::new().await?;
+    f.run(async {
+        let token =
+            crate::auth::issue_agent_token(&f.state.config, &f.project, &f.runtime, None, None)
+                .map_err(|(_, error)| anyhow::anyhow!(error.0.message))?
+                .token;
+        let job = f
+            .active_job(Some(f.owner), json!({"agent":{"handle":"octo"}}))
+            .await?;
+        for (outcome, late) in [("applied", false), ("applied", true), ("rejected", false)] {
+            let (path, body) = f.queued_steer(job).await?;
+            let (status, response) = f.queue_post(&f.owner_token, &path, &body).await?;
+            assert_eq!(status, StatusCode::OK, "{response}");
+            let command = response["commandId"].as_str().unwrap();
+            let inputs = format!("/agent/jobs/{job}/inputs");
+            let (status, poll) = f
+                .queue_post(&token, &inputs, &json!({"activeTurnId":"turn-1"}))
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{poll}");
+            assert_eq!(poll["commands"][0]["content"], "Use a two-column layout");
+            assert_eq!(
+                f.queue_post(&f.owner_token, &path, &body).await?.1["state"],
+                "delivering"
+            );
+            if late {
+                let mut db = f.state.pool.get().await?;
+                let tx = db.transaction().await?;
+                reject_unclaimed_inputs_for_completed_job(&tx, &job)
+                    .await
+                    .map_err(|(_, error)| anyhow::anyhow!(error.0.message))?;
+                tx.commit().await?;
+                assert_eq!(f.owner_queue().await?[0]["status"], "failed");
+            }
+            let (status, ack) = f
+                .queue_post(
+                    &token,
+                    &format!("{inputs}/{command}/ack"),
+                    &json!({"outcome":outcome,"codexTurnId":"turn-1"}),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{ack}");
+            assert_eq!(
+                f.queue_post(&f.owner_token, &path, &body).await?.1["state"],
+                outcome
+            );
+            let queue = f.owner_queue().await?;
+            if outcome == "applied" {
+                assert!(queue.is_empty());
+            } else {
+                assert_eq!(queue[0]["status"], "failed");
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn queue_steer_survives_lease_end_without_a_controller_callback() -> anyhow::Result<()> {
+    let f = Fixture::new().await?;
+    f.run(async {
+        let job = f
+            .active_job(Some(f.owner), json!({"agent":{"handle":"octo"}}))
+            .await?;
+        let (path, body) = f.queued_steer(job).await?;
+        let (status, response) = f.queue_post(&f.owner_token, &path, &body).await?;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        f.finish_job(job).await?;
+        let queue = f.owner_queue().await?;
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0]["status"], "failed");
+        assert_eq!(queue[0]["message"]["promptText"], "Use a two-column layout");
+        let (status, retry) = f.queue_post(&f.owner_token, &path, &body).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(retry["state"], "rejected");
+        assert_eq!(retry["commandId"], response["commandId"]);
+        Ok(())
+    })
+    .await
+}
