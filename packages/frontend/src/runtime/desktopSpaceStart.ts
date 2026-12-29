@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
-import { controllerClient } from "../sdk/instafy";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { controllerClient, type ControllerRuntimeStatusEntry } from "../sdk/instafy";
 import { useStatus } from "../status/useStatus";
+import { runtimeEntryIsReady } from "./utils/runtimeEntry";
 
 /**
  * Starting a space on this computer: Instafy Desktop runs one runtime, for
@@ -36,29 +37,60 @@ function publishRestore(value: typeof workspaceRestore) {
   for (const listener of startListeners) listener();
 }
 
-export function useDesktopWorkspaceRestore(projectId: string | null) {
-  return useSyncExternalStore(
+export function useDesktopWorkspaceRestore(
+  projectId: string | null,
+  statuses: ControllerRuntimeStatusEntry[],
+  refresh: () => Promise<void>,
+) {
+  const restore = useSyncExternalStore(
     subscribeToStarts,
     () => workspaceRestore?.projectId === projectId ? workspaceRestore : null,
     () => null,
   );
+  // Desktop returns an id before the worker registers. A single status read
+  // can still show only the old machine. Stop checking once the new one has
+  // answered, even if it later goes offline.
+  const [checkedId, setCheckedId] = useState<string | null>(null);
+  const runtimeId = restore?.runtimeId;
+  const waitingId = runtimeId && runtimeId !== checkedId ? runtimeId : null;
+  const entry = waitingId ? statuses.find((item) => item.runtimeId === waitingId) : null;
+  const settled = runtimeEntryIsReady(entry) || entry?.status === "stopped" || entry?.status === "failed";
+  useEffect(() => {
+    if (!waitingId) return;
+    if (settled) {
+      setCheckedId(waitingId);
+      return;
+    }
+    let reading = false;
+    const check = () => {
+      if (reading) return;
+      reading = true;
+      void refresh().finally(() => { reading = false; });
+    };
+    check();
+    const retry = setInterval(check, 500);
+    const deadline = setTimeout(() => setCheckedId(waitingId), 2500);
+    return () => { clearInterval(retry); clearTimeout(deadline); };
+  }, [waitingId, settled, refresh]);
+  return { runtimeId, pending: restore?.pending || Boolean(waitingId && !settled) };
 }
 
 /**
  * Only Desktop knows whether a normal worker was running here. Ask it once
- * when this space opens and once per sign-in handoff. The host checks the
+ * when this space opens and when control returns to the person. The host checks the
  * visible session and consumes its own hint under the same lock as Stop.
  */
-export function useRestoreDesktopWorkspace(projectId: string | null, onStarted: () => Promise<void>) {
+export function useRestoreDesktopWorkspace(projectId: string | null) {
   const { showStatus } = useStatus();
-  const actions = useRef({ onStarted, showStatus });
-  useLayoutEffect(() => { actions.current = { onStarted, showStatus }; }, [onStarted, showStatus]);
+  const report = useRef(showStatus);
+  useLayoutEffect(() => { report.current = showStatus; }, [showStatus]);
   useEffect(() => {
     const desktop = window.instafyDesktop;
     const restore = desktop?.restoreDesktopWorkspace;
     if (!projectId || !restore) return;
     let active = true;
     let lastHandoff: string | undefined;
+    let hadBrowserWorker = false;
     let pending = 0;
     let runtimeId: string | null = null;
     const resume = async (handoffId?: string) => {
@@ -66,12 +98,9 @@ export function useRestoreDesktopWorkspace(projectId: string | null, onStarted: 
       publishRestore({ projectId, pending: true, runtimeId });
       try {
         const started = await restore(projectId, controllerClient.core.baseUrl, handoffId);
-        if (active && started) {
-          runtimeId = started;
-          await actions.current.onStarted();
-        }
+        if (active && started) runtimeId = started;
       } catch {
-        if (active) actions.current.showStatus("Couldn’t restart this space on your computer. Start it again in Machines.", "warning", 6000);
+        if (active) report.current("Couldn’t restart this space on your computer. Start it again in Machines.", "warning", 6000);
       } finally {
         pending--;
         if (active) publishRestore({ projectId, pending: pending > 0, runtimeId });
@@ -80,10 +109,21 @@ export function useRestoreDesktopWorkspace(projectId: string | null, onStarted: 
     // A discarded Strict Mode mount must not consume the one-shot host hint.
     queueMicrotask(() => { if (active) void resume(); });
     const observe = (status: InstafyDesktopPersonalBrowserStatus) => {
+      if (!active || status.projectId !== projectId) return;
+      if (status.agentControlEnabled) {
+        hadBrowserWorker = Boolean(status.runtimeId);
+        return;
+      }
       const id = status.humanInputRequest?.handoffId;
-      if (active && id && id !== lastHandoff && status.projectId === projectId && !status.agentControlEnabled) {
+      if (id && id !== lastHandoff) {
+        hadBrowserWorker = false;
         lastHandoff = id;
         void resume(id);
+      } else if (hadBrowserWorker && !status.runtimeId && !id) {
+        // A manual takeover has no sign-in card. Wait for the host to
+        // unbind the browser worker before asking for the workspace back.
+        hadBrowserWorker = false;
+        void resume();
       }
     };
     const unsubscribe = desktop.onPersonalBrowserStatus?.(observe);

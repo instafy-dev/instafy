@@ -12,7 +12,7 @@ vi.mock("../../sdk/instafy", () => ({
 }));
 vi.mock("../../status/useStatus", () => ({ useStatus: () => ({ showStatus }) }));
 
-import { startSpaceOnThisComputer, useRestoreDesktopWorkspace, useStartSpaceOnThisComputer } from "../desktopSpaceStart";
+import { startSpaceOnThisComputer, useDesktopWorkspaceRestore, useRestoreDesktopWorkspace, useStartSpaceOnThisComputer } from "../desktopSpaceStart";
 
 const SPACE = "11111111-2222-4333-8444-555555555555";
 const OTHER_SPACE = "22222222-2222-4333-8444-555555555555";
@@ -55,7 +55,8 @@ describe("a control that starts the open space on this computer", () => {
       startDesktopRuntime: start, restoreDesktopWorkspace: restore, onPersonalBrowserStatus: subscribe,
     });
     function Workspace() {
-      useRestoreDesktopWorkspace(SPACE, refresh);
+      useRestoreDesktopWorkspace(SPACE);
+      useDesktopWorkspaceRestore(SPACE, [], refresh);
       return null;
     }
     await act(async () => root.render(<StrictMode><Workspace /></StrictMode>));
@@ -73,6 +74,18 @@ describe("a control that starts the open space on this computer", () => {
     expect(restore).toHaveBeenCalledTimes(2);
     expect(restore).toHaveBeenLastCalledWith(SPACE, "https://controller.example.test", "one");
     expect(refresh).toHaveBeenCalledTimes(1);
+    // Taking over a working browser has no sign-in handoff. Wait for
+    // Desktop to revoke the binding, then recover the ordinary worker once.
+    const running = { projectId: SPACE, agentControlEnabled: true, runtimeId: "browser" };
+    const paused = { ...running, agentControlEnabled: false };
+    await act(async () => { notify(running); notify(paused); });
+    expect(restore).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      notify({ ...paused, runtimeId: undefined });
+      notify({ ...paused, runtimeId: undefined });
+    });
+    expect(restore).toHaveBeenCalledTimes(3);
+    expect(restore).toHaveBeenLastCalledWith(SPACE, "https://controller.example.test", undefined);
     expect(start).not.toHaveBeenCalled();
   });
 

@@ -139,9 +139,9 @@ export function useHostedRuntimePolicy({
 
   // Only identify the exact worker restored by this Desktop. This is display
   // state: a session, a manual pick and the controller's placement are intact.
-  const restore = useDesktopWorkspaceRestore(activeProjectId);
+  const restore = useDesktopWorkspaceRestore(activeProjectId, state.runtimeStatuses, refreshRuntimeStatuses);
   const restoredStandInId =
-    restore?.runtimeId && !state.sessionRuntimeId &&
+    restore.runtimeId && !state.sessionRuntimeId &&
     selection.preferredRuntimeEntry?.isPrivateSelfHosted &&
     selection.preferredRuntimeEntry.health === "offline" &&
     selection.effectiveRuntimeSource === "auto" && selection.effectiveRuntimeId === restore.runtimeId &&
@@ -159,7 +159,7 @@ export function useHostedRuntimePolicy({
     preferredPromptDismissed: selection.preferredPromptDismissed,
     setPreferredPromptDismissed: selection.setPreferredPromptDismissed,
     shouldPromptCloudFallback: selection.shouldPromptCloudFallback,
-    suppressOfflinePrompt: Boolean(restore?.pending || restoredStandInId),
+    suppressOfflinePrompt: Boolean(restore.pending || restoredStandInId),
     preferredRuntimeEntry: selection.preferredRuntimeEntry,
     refreshRuntimeStatuses,
     setPreferredRuntime,

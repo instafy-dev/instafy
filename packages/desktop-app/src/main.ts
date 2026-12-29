@@ -936,6 +936,7 @@ let pendingRuntimeResume: DesktopRuntimeUpdateResume | undefined;
 let reopenWorkspace: DesktopWorkspaceResume | undefined;
 let pausedPersonalBrowserRuntime: {
   displacedWorkspace?: DesktopWorkspaceResume;
+  handoffId?: string;
   projectId: string;
   controllerCredentialProvenance: DesktopRuntimeControllerCredentialProvenance;
   restartOptions: DesktopRuntimeRestartOptions;
@@ -1971,6 +1972,7 @@ async function suspendPersonalBrowserRuntime(projectId: string) {
   pausedPersonalBrowserRuntime = {
     projectId,
     displacedWorkspace: runtime.displacedWorkspace,
+    handoffId: personalBrowserHost?.getStatus().humanInputRequest?.handoffId,
     controllerCredentialProvenance: runtime.controllerCredentialProvenance,
     restartOptions: runtime.restartOptions,
   };
@@ -3523,13 +3525,16 @@ app.whenReady().then(() => {
           let hint: DesktopRuntimeUpdateResume | DesktopWorkspaceResume | undefined;
           if (restore) {
             if (desktopRuntime || desktopQuitCoordination) return null;
-            if (request.handoffId) {
-              if (!pausedPersonalBrowserRuntime || pausedPersonalBrowserRuntime.projectId !== request.projectId ||
-                  !handoffCurrent()) return null;
+            if (pausedPersonalBrowserRuntime) {
+              // Manual takeover has no handoff id. It cannot consume a
+              // sign-in handoff or start anything with browser authority.
+              if (pausedPersonalBrowserRuntime.projectId !== request.projectId ||
+                  pausedPersonalBrowserRuntime.handoffId !== request.handoffId ||
+                  personalBrowserHost?.getStatus().agentControlEnabled || !handoffCurrent()) return null;
               hint = pausedPersonalBrowserRuntime.displacedWorkspace;
               pausedPersonalBrowserRuntime.displacedWorkspace = undefined;
             } else {
-              if (pausedPersonalBrowserRuntime) return null;
+              if (request.handoffId) return null;
               hint = reopenWorkspace;
               reopenWorkspace = undefined;
             }

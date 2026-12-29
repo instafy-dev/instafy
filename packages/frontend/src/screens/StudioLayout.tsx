@@ -337,7 +337,7 @@ function StudioLayoutInner() {
     canWriteProject,
   } = useProject();
   const { billing: creditBilling, controllerEnabled: creditsControllerEnabled } = useCredits();
-  const { runtime, runtimeReady, effectiveRuntimeId, runtimeStatuses, refreshRuntimeStatuses, showDesktopRuntimeHelp, localWorkspace, desktopOrigin, runs } =
+  const { runtime, runtimeReady, effectiveRuntimeId, runtimeStatuses, showDesktopRuntimeHelp, localWorkspace, desktopOrigin, runs } =
     useRuntime();
 
   // A remembered space can still be awaiting verification on an account page.
@@ -352,7 +352,6 @@ function StudioLayoutInner() {
 
   useRestoreDesktopWorkspace(
     canUseCurrentSpace && canWriteProject && auth.user?.id && isAccountSwitchingAllowed() ? activeProjectId : null,
-    refreshRuntimeStatuses,
   );
   useAutoDesktopSpeechTunnel({
     enabled: projectReadyForWorkspace && !controllerProjectMissing && controllerBaseUrl.trim().length > 0,
