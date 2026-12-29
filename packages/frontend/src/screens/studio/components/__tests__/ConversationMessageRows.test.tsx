@@ -195,6 +195,50 @@ describe("ConversationMessageRows", () => {
     });
   }
 
+  it("keeps the same rows and keyboard focus across group boundaries when history grows", async () => {
+    const history = Array.from({ length: 133 }, (_, i) => createMessage({
+      id: "saved-" + i, timestamp: 100 + i, content: "Answer " + i,
+    }));
+    const target = history[63].id;
+    const shells = () => [...container.querySelectorAll<HTMLElement>("[data-chat-scroll-message-id]")];
+    await renderSpeakerBoundaryMessages(history, target);
+    const original = shells();
+    expect(container.querySelectorAll(".chat-row-group").length).toBeGreaterThan(1);
+    original[63].focus();
+    expect(document.activeElement).toBe(original[63]);
+
+    const earlier = createMessage({ id: "earlier", timestamp: 1, content: "Before" });
+    const inserted = createMessage({ id: "inserted", timestamp: 130, content: "Inserted" });
+    const latest = createMessage({ id: "latest", timestamp: 300, content: "Last" });
+    const changed = [earlier, ...history.slice(0, 30), inserted, ...history.slice(30), latest];
+    await renderSpeakerBoundaryMessages(changed, target);
+    const result = shells();
+    expect(result.map(node => node.dataset.chatScrollMessageId)).toEqual(changed.map(message => message.id));
+    expect(document.activeElement).toBe(original[63]);
+    original.forEach((node, i) => expect(result[i + (i < 30 ? 1 : 2)]).toBe(node));
+  });
+
+  it("preserves unrelated controls when a job moves ahead of an earlier group", async () => {
+    const history = Array.from({ length: 133 }, (_, i) => createMessage({
+      id: "saved-" + i, timestamp: 100 + i, content: "Answer " + i,
+    }));
+    const target = history[75].id;
+    const shells = () => [...container.querySelectorAll<HTMLElement>("[data-chat-scroll-message-id]")];
+    await renderSpeakerBoundaryMessages(history, target);
+    const original = shells();
+    original[75].focus();
+
+    const moved = { ...history[70], timestamp: 1 };
+    const changed = [moved, ...history.filter(message => message.id !== moved.id)];
+    await renderSpeakerBoundaryMessages(changed, target);
+    const result = shells();
+    expect(result.map(node => node.dataset.chatScrollMessageId)).toEqual(changed.map(message => message.id));
+    expect(document.activeElement).toBe(original[75]);
+    original.forEach((node, i) => {
+      if (i !== 70) expect(result[i < 70 ? i + 1 : i]).toBe(node);
+    });
+  });
+
   it("reuses unchanged transcript rows during composer updates and shows edited text", async () => {
     const renderAssistantAvatar = vi.fn(() => <span />);
     const props = {

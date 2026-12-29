@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import octoMarkGeometry from "../../assets/octo-mark.geometry.json";
 import { OctoMark, OctoScrollMotionScope } from "../OctoMark";
-import { OCTO_MOTION_PHASES } from "../octoMarkMotionGeometry";
+import * as geometry from "../octoMarkMotionGeometry";
 
 describe("OctoMark", () => {
   let container: HTMLDivElement;
@@ -63,6 +63,56 @@ describe("OctoMark", () => {
     } finally { frames.mockRestore(); }
   });
 
+  it("samples once per scrolling frame and shares the moving paths while settling", async () => {
+    let top = 0;
+    const readTop = vi.fn(() => top);
+    Object.defineProperty(container, "scrollTop", { configurable: true, get: readTop });
+    const frames = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 1);
+    const warp = vi.spyOn(geometry, "applyOctoScrollDeformationToPath");
+    const tick = (time: number) => act(() => frames.mock.calls.at(-1)![0](time));
+    try {
+      await act(async () => root.render(
+        <OctoScrollMotionScope sourceRef={{ current: container }}>
+          <OctoMark scrollReactive />
+          <OctoMark scrollReactive motion="thinking" />
+        </OctoScrollMotionScope>,
+      ));
+      const [idle, thinking] = container.querySelectorAll("svg");
+      const arm = (mark: SVGSVGElement) => mark.querySelector('[data-octo-part="tentacle"]')?.getAttribute("d");
+      const rest = arm(idle);
+      readTop.mockClear();
+      container.dispatchEvent(new Event("scroll"));
+      container.dispatchEvent(new Event("scroll"));
+      // Another scroll handler can pin the transcript before this frame.
+      top = 60;
+      const start = performance.now();
+      tick(start);
+      expect(readTop).toHaveBeenCalledOnce();
+      expect(warp).toHaveBeenCalledTimes(4);
+      const first = arm(idle);
+      expect(first).not.toBe(rest);
+      expect(arm(thinking)).toBe(first);
+      expect(thinking.dataset.octoLimbDriver).toBe("scroll");
+      tick(start + 16);
+      expect(readTop).toHaveBeenCalledOnce();
+      expect(warp).toHaveBeenCalledTimes(8);
+      expect(arm(idle)).not.toBe(first);
+      expect(arm(thinking)).toBe(arm(idle));
+
+      top = 2_000;
+      container.dispatchEvent(new Event("scroll"));
+      tick(start + 32);
+      expect(readTop).toHaveBeenCalledTimes(2);
+      expect(arm(idle)).toBe(rest);
+      expect(arm(thinking)).toBe(rest);
+      expect(thinking.dataset.octoLimbDriver).toBe("thinking");
+      expect(frames).toHaveBeenCalledTimes(3);
+    } finally {
+      warp.mockRestore();
+      frames.mockRestore();
+    }
+  });
+
   it("opts into thinking motion without changing the underlying paths", async () => {
     await act(async () => {
       root.render(<OctoMark motion="thinking" />);
@@ -90,10 +140,10 @@ describe("OctoMark", () => {
       const nodeAnimation = node?.querySelector("animateTransform");
       const pathFrames = pathAnimation?.getAttribute("values")?.split(";") ?? [];
       const nodeFrames = nodeAnimation?.getAttribute("values")?.split(";") ?? [];
-      expect(pathFrames).toHaveLength(OCTO_MOTION_PHASES.length + 2);
+      expect(pathFrames).toHaveLength(geometry.OCTO_MOTION_PHASES.length + 2);
       expect(pathFrames[0]).toBe(octoMarkGeometry.paths[arm]);
       expect(pathFrames.at(-1)).toBe(octoMarkGeometry.paths[arm]);
-      expect(nodeFrames).toHaveLength(OCTO_MOTION_PHASES.length + 2);
+      expect(nodeFrames).toHaveLength(geometry.OCTO_MOTION_PHASES.length + 2);
       expect(nodeFrames[0]).toBe("0 0");
       expect(nodeFrames.at(-1)).toBe("0 0");
       expect(nodeAnimation?.getAttribute("begin")).toBe(

@@ -7,6 +7,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MessageContent } from "../ChatMessageContent";
+import * as dialect from "../chatMessageDialect";
 import { AssistantMessageEntry, ChatRuntimeActivityContext, UserMessageBubble } from "../ChatMessageEntries";
 import type { ChatMessage } from "../../types";
 
@@ -58,12 +59,15 @@ vi.mock("../../../../conversations/ConversationsProvider", () => ({
   },
 }));
 
-vi.mock("../../../../conversations/ConversationMessageMetadata", () => ({
-  useConversationMessageMetadata: () => ({
-    resolveConversationLocalId: (id: string) => resolveConversationByController(id)?.localId ?? null,
-    extraAgentHandles: ["custom-agent"],
-  }),
-}));
+vi.mock("../../../../conversations/ConversationMessageMetadata", () => {
+  const extraAgentHandles = ["custom-agent"];
+  return {
+    useConversationMessageMetadata: () => ({
+      resolveConversationLocalId: (id: string) => resolveConversationByController(id)?.localId ?? null,
+      extraAgentHandles,
+    }),
+  };
+});
 
 vi.mock("../../../../conversations/useConversation", () => ({
   useConversation: () => {
@@ -1056,6 +1060,34 @@ describe("ChatMessageContent", () => {
     expect(container.textContent).not.toContain("```");
     expect(container.textContent).toContain("Before");
     expect(container.textContent).toContain("After");
+  });
+
+  it("reuses completed inline text only while the draft and mention rules allow it", async () => {
+    const tokenize = vi.spyOn(dialect, "tokenizeChatLine");
+    const start = "Ask @clarity for **help**";
+    const handles = ["clarity"];
+    const render = (content: string, mentions = handles) => act(async () => {
+      root.render(<MessageContent isReplyDraft content={content} mentionableAgentHandles={mentions} />);
+    });
+    try {
+      await render(start + "\n\n**Answer");
+      expect(container.querySelector('[data-testid="chat-agent-mention"]')?.textContent).toBe("@clarity");
+      expect(container.querySelector(".chat-reply-tail")?.textContent).toBe("Answer");
+      tokenize.mockClear();
+      await render(start + "\n\n**Answer grows**");
+      expect(tokenize.mock.calls.some(([line]) => line === start)).toBe(false);
+      expect(container.querySelector(".chat-reply-tail")?.textContent).toBe("Answer grows");
+      await render(start + "\n\nRevised", []);
+      expect(container.querySelector('[data-testid="chat-agent-mention"]')).toBeNull();
+      await render("Replaced\n\n" + start);
+      expect(container.textContent).not.toContain("Revised");
+      expect(container.querySelector(".chat-reply-tail")?.textContent).toBe("help");
+      await render("Name | Count\n--- | ---\nA | 1");
+      expect(container.querySelector("table")?.textContent).toContain("Count");
+      expect(container.querySelectorAll("p")).toHaveLength(0);
+    } finally {
+      tokenize.mockRestore();
+    }
   });
 
   it("keeps the previous line shimmering until a bold heading has text", async () => {

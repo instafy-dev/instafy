@@ -72,6 +72,10 @@ test("a resting chat stops measuring and fast scrolling only measures nearby row
   const destination = await page.getByTestId("chat-message-scroll").evaluate((scroller) => {
     const viewport = scroller.getBoundingClientRect();
     const rows = Array.from(scroller.querySelectorAll("[data-chat-scroll-message-id]"));
+    const groups = Array.from(scroller.querySelectorAll(".chat-row-group"));
+    const gaps = groups.slice(1).map((group, i) =>
+      group.firstElementChild!.getBoundingClientRect().top -
+      groups[i].lastElementChild!.getBoundingClientRect().bottom);
     const visible = rows.filter(row => {
       const bounds = row.getBoundingClientRect();
       return bounds.bottom > viewport.top && bounds.top < viewport.bottom;
@@ -86,11 +90,15 @@ test("a resting chat stops measuring and fast scrolling only measures nearby row
         const style = getComputedStyle(row);
         return (style.backgroundAttachment === "fixed" && style.backgroundImage !== "none") !== expected;
       }).length,
+      gaps,
+      expectedGap: parseFloat(getComputedStyle(document.documentElement).fontSize) * 0.625,
       visibleRounded: visible.every(row => parseFloat(getComputedStyle(row).borderTopLeftRadius) > 0),
       placeholderRadius: getComputedStyle(scroller.querySelector('[data-chat-row-deferred="true"]')!).borderTopLeftRadius,
     };
   });
   expect(destination.rows).toBeGreaterThan(0);
+  expect(destination.gaps.length).toBeGreaterThan(0);
+  for (const gap of destination.gaps) expect(gap).toBeCloseTo(destination.expectedGap, 1);
   expect(destination.deferred).toBe(false);
   expect(destination.visibleRounded).toBe(true);
   expect(destination.placeholderRadius).toBe("0px");

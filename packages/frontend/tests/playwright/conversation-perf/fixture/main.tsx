@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "../../../../src/styles/tailwind.css";
 import { useConversationHistoryState } from "../../../../src/conversations/useConversationHistoryState";
 import { createInitialConversation } from "../../../../src/conversations/conversationState";
+import { ChatColumn } from "../../../../src/screens/studio/components/ChatColumn";
 import { ConversationMessageRows } from "../../../../src/screens/studio/components/ConversationMessageRows";
 import { ChatHistoryPlaceholder, ChatTranscriptViewport } from "../../../../src/screens/studio/components/ChatTranscriptViewport";
 import { retainConversationHistoryCache } from "../../../../src/conversations/conversationHistoryCache";
@@ -82,7 +83,7 @@ function ScrollTranscript({ conversationId, history, children }: {
   return <div ref={rootRef} className="flex min-h-0 flex-1 flex-col">
     <ChatTranscriptViewport ariaLabel="Benchmark messages" scrollContainerRef={scroll.scrollContainerRef} onScroll={layout.handleScroll}>
       <OctoScrollMotionScope sourceRef={scroll.scrollContainerRef}>
-        <div ref={scroll.handleScrollContentRef}>{children}</div>
+        <div ref={scroll.handleScrollContentRef}><ChatColumn className="space-y-2.5">{children}</ChatColumn></div>
       </OctoScrollMotionScope>
     </ChatTranscriptViewport>
   </div>;

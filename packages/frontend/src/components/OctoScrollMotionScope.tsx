@@ -123,6 +123,7 @@ export function OctoScrollMotionScope({
 
     const reducedMotionQuery = window.matchMedia?.(REDUCED_MOTION_QUERY) ?? null;
     let animationFrame: number | null = null;
+    let scrollPending = false;
     let lastUnobservedPosition: number | null = null;
     let physicsState = resetOctoScrollPhysicsState({
       kind: "position",
@@ -139,6 +140,7 @@ export function OctoScrollMotionScope({
 
     const resetMotion = (reason: OctoScrollPhysicsResetReason | null = null) => {
       cancelAnimation();
+      scrollPending = false;
       lastUnobservedPosition = null;
       physicsState = resetOctoScrollPhysicsState({
         kind: "position",
@@ -155,10 +157,17 @@ export function OctoScrollMotionScope({
         return;
       }
 
+      // Sample after the scroll handlers have finished pinning the transcript.
+      // While the spring settles, another scrollTop read can force layout for
+      // every token even though the scroll position hasn't changed.
+      const position = scrollPending || physicsState.lastScrollPositionPx === null
+        ? source.scrollTop : physicsState.lastScrollPositionPx;
+      scrollPending = false;
+      lastUnobservedPosition = null;
       const frame = stepOctoScrollPhysics(physicsState, {
         kind: "position",
         timeMs,
-        scrollPositionPx: source.scrollTop,
+        scrollPositionPx: position,
       });
       physicsState = frame.state;
       store.publish({
@@ -180,6 +189,7 @@ export function OctoScrollMotionScope({
     };
 
     const requestTick = () => {
+      scrollPending = true;
       // An ordinary saved transcript has no scroll-reactive avatars. Keep
       // the starting position for a future avatar without running the spring.
       if (!store.hasSubscribers()) {

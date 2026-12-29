@@ -8,6 +8,7 @@ import {
   getOctoArmMotionGeometry,
 } from "./octoMarkMotionGeometry";
 import { useOctoScrollMotionSnapshot } from "./OctoScrollMotionScope";
+import type { OctoScrollDeformation } from "./octoScrollPhysics";
 
 export {
   OctoScrollMotionScope,
@@ -155,6 +156,20 @@ type OctoMotionValues = {
 };
 
 let cachedMotionValues: OctoMotionValues | null = null;
+const canonicalTentacles = octoMarkGeometry.paths.slice(1);
+// The same scroll frame can drive both the speaker label and the avatar.
+// Share the SVG strings only for the lifetime of that immutable frame.
+const scrollPaths = new WeakMap<OctoScrollDeformation, readonly string[]>();
+
+function getScrollPaths(deformation: OctoScrollDeformation): readonly string[] {
+  const cached = scrollPaths.get(deformation);
+  if (cached) return cached;
+  const paths = canonicalTentacles.map((path, index) =>
+    applyOctoScrollDeformationToPath(path, index, deformation.arms[index]),
+  );
+  scrollPaths.set(deformation, paths);
+  return paths;
+}
 
 function getOctoMotionValues(): OctoMotionValues {
   if (cachedMotionValues) {
@@ -162,9 +177,7 @@ function getOctoMotionValues(): OctoMotionValues {
   }
 
   const values = {
-    tentacles: octoMarkGeometry.paths
-      .slice(1)
-      .map((_, index) => getTentacleMotionValues(index)),
+    tentacles: canonicalTentacles.map((_, index) => getTentacleMotionValues(index)),
     nodes: octoMarkGeometry.circles.map((_, index) => getNodeMotionValues(index)),
   };
   cachedMotionValues = values;
@@ -208,15 +221,7 @@ export function OctoMark({
   const scrollMantleScale = `scale(${formatOctoMotionCoordinate(
     scrollMantle.scaleX,
   )} ${formatOctoMotionCoordinate(scrollMantle.scaleY)})`;
-  const tentaclePaths = octoMarkGeometry.paths.slice(1).map((path, armIndex) =>
-    scrollActive
-      ? applyOctoScrollDeformationToPath(
-          path,
-          armIndex,
-          scrollMotion.deformation.arms[armIndex],
-        )
-      : path,
-  );
+  const tentaclePaths = scrollActive ? getScrollPaths(scrollMotion.deformation) : canonicalTentacles;
 
   useLayoutEffect(() => {
     const svg = svgRef.current;

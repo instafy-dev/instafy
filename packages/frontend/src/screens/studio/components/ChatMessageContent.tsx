@@ -1392,6 +1392,26 @@ export type MessageContentProps = {
   mentionableAgentHandles?: string[] | null;
 };
 
+// A new snapshot can change block boundaries (e.g. a pipe table or a
+// previously unfinished list). Always parse the blocks and the live tail.
+// Reuse only exact, completed inline strings under the same mention rules.
+// Keep a single draft's cache bounded even if a retry rewrites the answer.
+function createDraftTokenizer(handles: ReadonlySet<string>) {
+  const complete = new Map<string, ChatLineTokenChunk[]>();
+  let characters = 0;
+  return (line: string, endsDraft: boolean) => {
+    if (endsDraft) return tokenizeChatLine(line, handles, true);
+    const cached = complete.get(line);
+    if (cached) return cached;
+    const tokens = tokenizeChatLine(line, handles);
+    if (complete.size < 512 && characters + line.length <= 128 * 1024) {
+      complete.set(line, tokens);
+      characters += line.length;
+    }
+    return tokens;
+  };
+}
+
 type MessageNavigationActions = Pick<ReturnType<typeof useWorkspaceTabs>, "openConversationTab" | "openPanelTab" | "requestUrlPush"> &
   Pick<ReturnType<typeof useStatus>, "showStatus">;
 
@@ -1472,6 +1492,10 @@ const MessageContentBody = memo(function MessageContentBody({
     }
     return handles;
   }, [extraAgentHandles, mentionableAgentHandles]);
+  const tokenize = useMemo(() => isReplyDraft
+    ? createDraftTokenizer(agentMentionHandles)
+    : (line: string, endsDraft: boolean) => tokenizeChatLine(line, agentMentionHandles, endsDraft),
+  [agentMentionHandles, isReplyDraft]);
   const agentMentionClass = getAssistantMentionClass(resolveAssistantMentionToken(getDefaultAssistantMentionToken()));
   const { openConversationTab, openPanelTab, requestUrlPush, showStatus } = navigation;
   const workspaceFilePreviewCacheRef = useRef<Map<string, WorkspaceFilePreviewCacheEntry>>(new Map());
@@ -1834,7 +1858,7 @@ const MessageContentBody = memo(function MessageContentBody({
   // punctuation, kept as a sibling outside the copyable code text.
   const renderInlineTokens = (
     line: string, keyPrefix: string,
-    { inQuote = false, endsDraft = false, groupSources = false, tokens = tokenizeChatLine(line, agentMentionHandles, endsDraft) } = {},
+    { inQuote = false, endsDraft = false, groupSources = false, tokens = tokenize(line, endsDraft) } = {},
   ): ReactNode[] => {
     const nodes: ReactNode[] = [];
     // A period after a bold word or a code span is its own text token.
@@ -2169,7 +2193,7 @@ const MessageContentBody = memo(function MessageContentBody({
 
         // A list of links delivered by the assistant can span soft breaks.
         // Keep ordinary prose, quotes, lists and punctuated references inline.
-        const tokens = tokenizeChatLine(block.line, agentMentionHandles, block === draftEnd);
+        const tokens = tokenize(block.line, block === draftEnd);
         if (block.kind === "paragraph" && isAssistantReply && !isOwnMessage) {
           const files = tokens.filter(token => token.type === "workspace-file");
           if (files.length && tokens.every(token => token.type === "workspace-file" ||

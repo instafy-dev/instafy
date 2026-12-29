@@ -1,3 +1,4 @@
+import { ChatRowGroups } from "./ChatRowGroups";
 import { ReplyRowText, useReplyRowLayout } from "./useReplyRowLayout";
 import { isAutomaticGoalStep } from "../../../conversations/conversationGoals";
 import { usePromptSendFailureVersion } from "../../../conversations/sentPromptRegistry";
@@ -728,7 +729,9 @@ const TranscriptRows = memo(function TranscriptRows({
       <ChatSiteSoFarContext.Provider value={site}>
         <ChatSiteSettledProvider historyReady={historyReady} chatKey={conversationLocalId}>
           <ChatLaterChangesContext.Provider value={laterChanges}>
-            <DeferredChatRows key={conversationLocalId} messageCount={messages.length}>{rows}</DeferredChatRows>
+            <DeferredChatRows key={conversationLocalId} messageCount={messages.length}>
+              <ChatRowGroups rows={rows} />
+            </DeferredChatRows>
           </ChatLaterChangesContext.Provider>
         </ChatSiteSettledProvider>
       </ChatSiteSoFarContext.Provider>
