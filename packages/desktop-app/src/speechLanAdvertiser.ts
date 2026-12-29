@@ -1,6 +1,8 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcessByStdio } from "node:child_process";
 import os from "node:os";
+import type { Readable } from "node:stream";
 
+export type DesktopSpeechChild = ChildProcessByStdio<null, Readable, Readable>;
 type SpawnImpl = typeof spawn;
 type DesktopVoiceHostLogLevel = "info" | "warn" | "error";
 
@@ -46,7 +48,7 @@ function defaultServiceName() {
 }
 
 function attachChildLogging(
-  child: ChildProcessWithoutNullStreams,
+  child: DesktopSpeechChild,
   logger: DesktopVoiceHostLogger,
 ) {
   child.stdout.on("data", (chunk) => {
@@ -70,7 +72,7 @@ export class DesktopSpeechLanAdvertiser {
   private readonly logger: DesktopVoiceHostLogger;
   private readonly platform: NodeJS.Platform;
   private readonly dnsSdBinary: string;
-  private child: ChildProcessWithoutNullStreams | null = null;
+  private child: DesktopSpeechChild | null = null;
   private currentKey: string | null = null;
   private status: DesktopSpeechLanAdvertiserStatus = {
     state: "idle",

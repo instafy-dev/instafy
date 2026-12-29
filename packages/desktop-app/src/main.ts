@@ -105,7 +105,7 @@ import {
   withDesktopRuntimeTimeout,
 } from "./desktopRuntimeActivity";
 import { createDesktopVoiceHostSupervisor } from "./speechHostSupervisor";
-import { createDesktopSpeechTunnelSupervisor } from "./speechTunnelSupervisor";
+import { createDesktopSpeechTunnelSupervisor, type DesktopSpeechTunnelStartOptions } from "./speechTunnelSupervisor";
 import {
   PersonalBrowserHost,
   type PersonalBrowserReleaseLease,
@@ -169,12 +169,7 @@ type DesktopRuntimeStartResponse = {
   runtimeId?: string;
 };
 
-type DesktopSpeechTunnelStartRequest = {
-  projectId: string;
-  controllerUrl: string;
-  controllerAccessToken: string;
-  controllerCredentialMode?: DesktopRuntimeControllerCredentialMode;
-  forceRestart?: boolean;
+type DesktopSpeechTunnelStartRequest = DesktopSpeechTunnelStartOptions & {
   waitForReady?: boolean;
 };
 
@@ -2130,26 +2125,16 @@ async function rebuildDesktopVoiceInfrastructure() {
   }
 }
 
-async function promptForRuntimeBinary(window: BrowserWindow | null): Promise<string | null> {
-  const result = await dialog.showOpenDialog(window ?? undefined, {
+async function promptForPath(window: BrowserWindow | null, options: Electron.OpenDialogOptions) {
+  const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
+  return result.canceled ? null : (result.filePaths[0] ?? null);
+}
+
+function promptForRuntimeBinary(window: BrowserWindow | null) {
+  return promptForPath(window, {
     title: "Select runtime-agent binary",
     properties: ["openFile"],
   });
-  if (result.canceled || result.filePaths.length === 0) {
-    return null;
-  }
-  return result.filePaths[0] ?? null;
-}
-
-async function promptForWorkspaceDir(window: BrowserWindow | null): Promise<string | null> {
-  const result = await dialog.showOpenDialog(window ?? undefined, {
-    title: "Select workspace directory",
-    properties: ["openDirectory", "createDirectory"],
-  });
-  if (result.canceled || result.filePaths.length === 0) {
-    return null;
-  }
-  return result.filePaths[0] ?? null;
 }
 
 // Mirrors the origin server's workspace_dir_empty rules: these entries do not
@@ -3133,7 +3118,10 @@ app.whenReady().then(() => {
   ipcMain.handle("instafy:selectWorkspaceDir", async (event) => {
     assertAllowedCaller(event);
     const window = BrowserWindow.fromWebContents(event.sender);
-    const selected = await promptForWorkspaceDir(window);
+    const selected = await promptForPath(window, {
+      title: "Select workspace directory",
+      properties: ["openDirectory", "createDirectory"],
+    });
     if (!selected) {
       return null;
     }
@@ -3152,18 +3140,12 @@ app.whenReady().then(() => {
         throw new Error("selectProjectWorkspaceFolder requires projectId.");
       }
       const window = BrowserWindow.fromWebContents(event.sender);
-      const dialogOptions = {
+      const selected = await promptForPath(window, {
         title: "Choose a folder for this space",
         buttonLabel: "Use this folder",
-        properties: ["openDirectory", "createDirectory"] as Array<"openDirectory" | "createDirectory">,
-      };
-      const result = window
-        ? await dialog.showOpenDialog(window, dialogOptions)
-        : await dialog.showOpenDialog(dialogOptions);
-      if (result.canceled || result.filePaths.length === 0) {
-        return null;
-      }
-      const selected = result.filePaths[0]!;
+        properties: ["openDirectory", "createDirectory"],
+      });
+      if (selected === null) return null;
       const validation = validateProjectWorkspaceFolder(selected, projectId);
       if (!validation.ok) {
         return { ok: false as const, path: selected, reason: validation.reason };
@@ -3460,7 +3442,7 @@ app.whenReady().then(() => {
         controllerAccessToken,
         visibleSession: visibleIdentity,
       });
-      const options = {
+      const options: DesktopSpeechTunnelStartOptions = {
         projectId: typeof payload?.projectId === "string" ? payload.projectId.trim() : "",
         controllerUrl,
         controllerAccessToken,

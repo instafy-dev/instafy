@@ -1,10 +1,10 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { createDesktopSpeechLanAdvertiser } from "./speechLanAdvertiser";
+import { createDesktopSpeechLanAdvertiser, type DesktopSpeechChild } from "./speechLanAdvertiser";
 
 export type DesktopVoiceHostServiceState =
   | "stopped"
@@ -170,7 +170,7 @@ type ManagedServiceRecord = {
   healthUrl: string;
   args: string[];
   env: NodeJS.ProcessEnv;
-  child: ChildProcessWithoutNullStreams | null;
+  child: DesktopSpeechChild | null;
   status: DesktopVoiceHostServiceStatus;
   restartTimer: TimerHandle | null;
 };
@@ -502,7 +502,7 @@ async function waitFor(predicate: () => Promise<boolean>, timeoutMs: number, int
 }
 
 function attachChildLogging(
-  child: ChildProcessWithoutNullStreams,
+  child: DesktopSpeechChild,
   serviceName: DesktopVoiceHostServiceName,
   logger: DesktopVoiceHostLogger,
 ) {
