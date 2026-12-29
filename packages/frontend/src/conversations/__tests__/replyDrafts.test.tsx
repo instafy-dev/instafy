@@ -228,6 +228,14 @@ describe("useReplyDraftMessages", () => {
     expect(rendered[0].messages[0].content).toBe(text);
   });
 
+  it.each(["#", "\n## "])("keeps the typing row until the first heading has text (%j)", async marker => {
+    await act(async () => root.render(<Transcript messages={[]} activeRunIds={activeRuns} />));
+    await act(async () => applyReplyDraftEvent(draftEvent({ seq: 1, text: marker })));
+    expect(rendered.at(-1)).toEqual({ messages: [], draftingRunActive: false });
+    await act(async () => applyReplyDraftEvent(draftEvent({ seq: 2, text: marker.trimEnd() + " Cycling" })));
+    expect(rendered.at(-1)?.messages[0]?.content).toBe(marker.trimEnd() + " Cycling");
+  });
+
   it("grows the draft and swaps it for the reply in the render that adds the reply", async () => {
     const user = message({ id: "ask", role: "user", content: "Say hello", timestamp: 500 });
     await act(async () => root.render(<Transcript messages={[user]} activeRunIds={activeRuns} />));

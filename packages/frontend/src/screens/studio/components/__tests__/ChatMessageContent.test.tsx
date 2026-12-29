@@ -1066,6 +1066,30 @@ describe("ChatMessageContent", () => {
     }
   });
 
+  it("waits for the heading text before moving the shimmer to its line", async () => {
+    for (const tail of ["#", "## ", "\n  ###### "]) {
+      await act(async () => root.render(<MessageContent isReplyDraft content={`Afternoon sky.\n${tail}`} />));
+      expect(container.textContent).toBe("Afternoon sky.");
+      expect(container.querySelector(".chat-reply-tail")?.textContent).toBe("Afternoon sky.");
+    }
+    await act(async () => root.render(<MessageContent isReplyDraft content={"Afternoon sky.\n## Cycling"} />));
+    expect(container.querySelector("h2 .chat-reply-tail")?.textContent).toBe("Cycling");
+  });
+
+  it.each([
+    ["#42", "#42"], ["Issue #", "Issue #"], ["#######", "#######"], ["#\n", "#"], ["```sh\n#", "#"],
+  ])("preserves literal hashes in a draft ending in %j", async (content, expected) => {
+    await act(async () => root.render(<MessageContent isReplyDraft content={content} />));
+    expect(container.textContent).toBe(expected);
+  });
+
+  it("preserves a lone hash when a reply stops or finishes", async () => {
+    for (const props of [{ isStoppedReply: true }, { isAssistantReply: true }]) {
+      await act(async () => root.render(<MessageContent {...props} content="#" />));
+      expect(container.textContent).toBe("#");
+    }
+  });
+
   it("keeps a live numbered title shimmering when WebKit treats digits as non-words", async () => {
     const segments = new Intl.Segmenter(undefined, { granularity: "word" }).segment("9.");
     const containing = segments.containing.bind(segments);
