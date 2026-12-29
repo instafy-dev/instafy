@@ -63,7 +63,7 @@ export const MANUAL_CI_BASELINES = {
   // request's or merge group's added migrations against its base, which its checkout
   // keeps by fetching two commits deep. Among Rust jobs, only runtime-agent
   // sets up pnpm, caches the store and installs workspace packages.
-  "build.yml": { sha256: "a225d315a59d44c285712d89bf2cf1aa1c1641297d3de673337c221cbdbb0293" },
+  "build.yml": { sha256: "65d35d9972fd4068b88c67023c64582cfdc0044b84ee0f964baddb2adfdd493d" },
   "browser-e2e.yml": { sha256: "5a227820568dfe71f344bd816f77fe41c4d1d8980041937792de09ab956c121b" },
   // The reviewed Auth and Controller DB baselines additionally trigger on the
   // GHCR image-mirror helper (and its lock/test for Auth, the serial-pull helper

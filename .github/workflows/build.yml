@@ -628,8 +628,8 @@ jobs:
         working-directory: packages/provider-contract
         run: npm pack --dry-run --ignore-scripts
 
-      - name: Test CLI automations
-        run: pnpm --filter @instafy/cli exec vitest run test/automations.e2e.spec.ts
+      - name: Test CLI automations and time comparisons
+        run: pnpm --filter @instafy/cli exec vitest run test/automations.e2e.spec.ts test/time.e2e.spec.ts
 
       - name: Test CLI git wrapper
         run: pnpm --filter @instafy/cli exec vitest run test/git-wrapper.e2e.spec.ts
