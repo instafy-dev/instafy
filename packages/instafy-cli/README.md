@@ -253,6 +253,39 @@ does not cause a second send on resume. Use a fresh `--study` for an independent
 attempt. Ordinary chat, `/learn`
 and web research do not use these records.
 
+## Compare time windows
+
+`instafy time compare` reads one JSON object from standard input. It runs locally
+without a login, network access or a clock lookup. Use a single observation time
+for all windows, such as the `readAt` from `instafy conversation list --connected --json`.
+
+```sh
+instafy time compare --json <<'JSON'
+{
+  "asOf": "2026-03-10T09:00:00Z",
+  "windows": [
+    {"key":"A","start":"2026-03-10T08:50:00Z","minutes":40,"workMinutes":15},
+    {"key":"B","start":"2026-03-10T10:20:00+01:00","minutes":0}
+  ]
+}
+JSON
+```
+
+Use RFC3339 timestamps with an offset or `Z`. The cutoff is `start` plus `minutes`.
+Set `minutes` to zero for an absolute deadline. The latest start (`startBy`) is
+the cutoff minus `workMinutes`, which defaults to zero. Both durations accept
+whole minutes from 0 to 4,294,967,295. Input is limited to 64 KiB and 256 windows.
+An empty `windows` array returns three empty groups. This makes it safe to pass
+the result of filtering out candidates without a stated deadline.
+Use unique keys of 1–64 ASCII letters, digits, underscores or hyphens, beginning
+with a letter or digit.
+
+The JSON result echoes `asOf`. Open windows where work can still start appear in
+`feasible`. A missed start with an open cutoff goes in `atRisk`. A cutoff at or
+before `asOf` goes in `elapsed`. Each group sorts by earliest `startBy`, then key.
+Each row includes UTC `cutoff` and `startBy` timestamps, with signed milliseconds
+from `asOf` as `remainingMs` and `slackMs`, respectively. Omit `--json` for text.
+
 ## Search conversation context
 
 After `instafy login`, local agents and terminal users can recover earlier chat evidence without

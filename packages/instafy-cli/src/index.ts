@@ -64,6 +64,7 @@ import {
 } from "./agents.js";
 import { chatPrompt } from "./chat.js";
 import { connectionsBriefing } from "./connections.js";
+import { compareTime } from "./time.js";
 import { recommendationsCurrent, recommendationsDismiss, recommendationsList, recommendationsRemind, recommendationsSubmit } from "./recommendations.js";
 import { grepConversationMessages, showConversationContext } from "./conversation-grep.js";
 import {
@@ -771,6 +772,22 @@ briefingCommand.action(async (opts) => {
     process.exit(1);
   }
 });
+
+const timeCommand = program.command("time").description("Compare time windows locally");
+failWithGroupHelp(timeCommand);
+timeCommand.command("compare")
+  .description("Compare cutoffs and latest starts from stdin JSON (64 KiB maximum)")
+  .allowExcessArguments(false)
+  .option("--json", "Output feasible, atRisk and elapsed windows as JSON")
+  .addHelpText("after", '\nInput example\n  {"asOf":"2026-03-10T09:00:00Z","windows":[{"key":"A","start":"2026-03-10T08:50:00Z","minutes":40,"workMinutes":15}]}')
+  .action(async (opts) => {
+    try {
+      await compareTime(opts);
+    } catch (error) {
+      console.error(kleur.red(String(error)));
+      process.exitCode = 1;
+    }
+  });
 
 const recommendationsCommand = program
   .command("recommendations")

@@ -405,6 +405,7 @@ const LEGACY_SPACE_REVIEW_SHA256: &[&str] = &[
     // Before scheduled reviews could consider connected chats.
     "8062916ad3e050d080f44f1655af91129f13a5e827e811f7a6c0539fb13ee933", // v5
     "209aae69152d09646978101519ffa19bd4a9a469f4629b8bb8043fa0f6a13660", // v6
+    "c917ddf46e87e354992763d1fa936c3ddcc6b57a046ae16b544d47ff8483a37e", // v7
 ];
 const DIAGNOSTICS_OPENAI_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),

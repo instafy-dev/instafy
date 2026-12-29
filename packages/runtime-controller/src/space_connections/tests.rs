@@ -71,6 +71,34 @@ impl Fixture {
         Ok(body["spaces"].clone())
     }
 
+    async fn home_chat(&self) -> anyhow::Result<Uuid> {
+        let s = &self.h.space;
+        let (status, home) = self
+            .h
+            .call(
+                "POST",
+                "/me/home",
+                Some(&self.token),
+                Some(json!({"userId":s.owner,"projectId":s.project_id})),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{home}");
+        Ok(Uuid::parse_str(home["conversationId"].as_str().unwrap())?)
+    }
+
+    async fn lookup(
+        &self,
+        job: Uuid,
+        runtime: Uuid,
+        chats: &[Uuid],
+    ) -> Result<HashMap<Uuid, (Uuid, String)>, StatusCode> {
+        let mut db = self.h.pool.get().await.expect("test connection");
+        let tx = db.transaction().await.expect("test transaction");
+        reply_sources(&tx, job, self.h.space.project_id, runtime, chats)
+            .await
+            .map_err(|(status, _)| status)
+    }
+
     async fn lease_review(&self) -> anyhow::Result<Value> {
         let h = &self.h;
         let path = format!("/projects/{}/automations", h.space.project_id);
@@ -138,13 +166,22 @@ impl Fixture {
     }
 
     async fn deliver(&self, lease: &Value) -> anyhow::Result<(StatusCode, Value)> {
+        self.deliver_with(lease, json!([{"conversationId": self.h.space.log}]))
+            .await
+    }
+
+    async fn deliver_with(
+        &self,
+        lease: &Value,
+        evidence: Value,
+    ) -> anyhow::Result<(StatusCode, Value)> {
         self.h.call("POST",
             format!("/projects/{}/recommendations", self.h.space.project_id),
             lease["controller_token"].as_str(),
             Some(json!({
                 "key":"release-date", "title":"Release date", "reason":"The release needs a date.",
                 "prompt":"Choose the release date.", "message":"When should the release go out?",
-                "evidence":[{"conversationId": self.h.space.log}]
+                "evidence":evidence
             }))).await
     }
 
@@ -496,24 +533,119 @@ async fn local_and_connected_speakers_follow_the_reader_and_exclude_delegated_tu
 }
 
 #[tokio::test]
+async fn completion_stores_only_authorized_connected_references() -> anyhow::Result<()> {
+    with_space("connection-completion", false, |h| async move {
+        let f = Fixture::new(h).await?;
+        let h = &f.h;
+        let s = &h.space;
+        let home = f.home_chat().await?;
+        f.connect(false).await?;
+        let source = Uuid::new_v4();
+        sql(
+            &h.pool,
+            "insert into conversations(id,project_id,created_by,visibility,metadata)
+             values($1,$2,$3,'public','{\"title\":\"Design review\"}')",
+            &[&source, &f.target, &s.owner],
+        ).await?;
+        let job = h.send(s.owner, home, person()).await?.id;
+        let lease = h.lease(s.runtime).await?;
+        assert_eq!(lease["payload"]["connectedChatReferences"], true);
+        let text = format!("See [[conversation:{source}|Design review]]. Here [[conversation:{home}|Home]]. Skip [[conversation:{}/{source}|Design review]].", Uuid::new_v4());
+        h.complete(s.runtime, job, json!({"outcome":"succeeded","summary":text})).await?;
+        let expected = format!("See [[conversation:{}/{source}|Design review]]. Here [[conversation:{home}|Home]]. Skip (source unavailable).",f.target);
+        let matches: bool = sql_one(
+            &h.pool,
+            "select j.summary=$2 and r.last_message=$2 and m.content=$2
+             from agent_jobs j join runs r on r.id=j.run_id
+             join conversations c on c.id=j.conversation_id
+             join conversation_messages m on m.id=c.last_message_id
+             where j.id=$1",
+            &[&job,&expected],
+        ).await?;
+        assert!(matches);
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+async fn reply_sources_recheck_visible_shared_chats_and_the_interactive_lease() -> anyhow::Result<()>
+{
+    with_space("connection-reply", false, |h| async move {
+        let f = Fixture::new(h).await?;
+        let h = &f.h;
+        let s = &h.space;
+        let chat = f.home_chat().await?;
+        let grant = f.connect(false).await?;
+        let [shared, private, hidden, untitled] = std::array::from_fn(|_| Uuid::new_v4());
+        let lifecycle = format!("instafy_conversation_lifecycle_v1_{}", s.owner);
+        sql(
+            &h.pool,
+            "insert into conversations(id,project_id,created_by,visibility,metadata)
+             values($1,$2,$3,'public','{\"title\":\"  Launch  ]] notes \"}'),
+                   ($4,$2,$3,'private','{\"title\":\"excluded\"}'),
+                   ($5,$2,$3,'public',jsonb_build_object($6::text,'hidden')),
+                   ($7,$2,$3,'public','{}')",
+            &[
+                &shared, &f.target, &s.owner, &private, &hidden, &lifecycle, &untitled,
+            ],
+        )
+        .await?;
+        let job = h.send(s.owner, chat, person()).await?.id;
+        h.lease(s.runtime).await?;
+        let ids = [shared, private, hidden, untitled, s.log, Uuid::new_v4()];
+        assert_eq!(
+            f.lookup(job, s.runtime, &ids).await,
+            Ok(HashMap::from([
+                (shared, (f.target, "Launch ] ] notes".to_owned())),
+                (untitled, (f.target, "Source chat".to_owned())),
+            ]))
+        );
+        assert_eq!(
+            f.lookup(job, Uuid::new_v4(), &ids).await,
+            Err(StatusCode::FORBIDDEN)
+        );
+        // The link endpoint still requires the exact pair, even for an accessible ID.
+        f.call(
+            &f.token,
+            "GET",
+            &format!("/{}/chats/{shared}", s.project_id),
+            None,
+            StatusCode::NOT_FOUND,
+        )
+        .await?;
+        f.call(
+            &f.token,
+            "DELETE",
+            &format!("/{}", grant["id"].as_str().unwrap()),
+            None,
+            StatusCode::OK,
+        )
+        .await?;
+        assert_eq!(f.lookup(job, s.runtime, &ids).await, Ok(HashMap::new()));
+        f.connect(false).await?;
+        sql(
+            &h.pool,
+            "update agent_jobs set lease_expires_at = now() - interval '1 minute' where id=$1",
+            &[&job],
+        )
+        .await?;
+        assert_eq!(
+            f.lookup(job, s.runtime, &ids).await,
+            Err(StatusCode::FORBIDDEN)
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn leased_home_turn_reads_only_while_private_and_cannot_manage_grants() -> anyhow::Result<()>
 {
     with_space("connection-home", false, |h| async move {
         let f = Fixture::new(h).await?;
         let h = &f.h;
         let s = &h.space;
-        let (status, home) = h
-            .call(
-                "POST",
-                "/me/home",
-                Some(&f.token),
-                Some(json!({
-                    "userId":s.owner,"projectId":s.project_id
-                })),
-            )
-            .await?;
-        assert_eq!(status, StatusCode::OK, "{home}");
-        let chat = Uuid::parse_str(home["conversationId"].as_str().unwrap())?;
+        let chat = f.home_chat().await?;
         let grant = f.connect(false).await?;
         let sent = h.send(s.owner, chat, person()).await?;
         let lease = h.lease(s.runtime).await?;
@@ -557,6 +689,7 @@ async fn leased_home_turn_reads_only_while_private_and_cannot_manage_grants() ->
         f.call(token, "GET", "/briefing", None, StatusCode::FORBIDDEN)
             .await?;
         f.call(token, "GET", "/conversations", None, StatusCode::FORBIDDEN).await?;
+        assert_eq!(f.lookup(sent.id, s.runtime, &[s.log]).await, Err(StatusCode::FORBIDDEN));
         sql(
             &h.pool,
             "delete from conversation_participants where conversation_id=$1 and user_id=$2",
@@ -590,6 +723,7 @@ async fn leased_home_turn_reads_only_while_private_and_cannot_manage_grants() ->
         .await?;
         f.call(token, "GET", "/briefing", None, StatusCode::FORBIDDEN)
             .await?;
+        assert_eq!(f.lookup(sent.id, s.runtime, &[s.log]).await, Err(StatusCode::FORBIDDEN));
         sql(
             &h.pool,
             "update agent_jobs set lease_expires_at = now() - interval '1 minute' where id=$1",
@@ -634,6 +768,9 @@ async fn leased_managed_review_reads_only_grants_with_explicit_review_consent() 
         ).await?;
         let leased = f.lease_review().await?;
         let token = leased["controller_token"].as_str().expect("review token");
+        // A managed review must submit evidence, even for a review-enabled grant.
+        let job = Uuid::parse_str(leased["id"].as_str().unwrap())?;
+        assert_eq!(f.lookup(job, s.runtime, &[remote]).await, Ok(HashMap::new()));
         let local_path = format!("/conversations?targetProjectId={}&limit=1", s.project_id);
         let local = f.read(token, &local_path).await?;
         assert_eq!(local["spaces"], json!([]));
@@ -680,6 +817,46 @@ async fn leased_managed_review_reads_only_grants_with_explicit_review_consent() 
         .await?;
         f.call(token, "GET", "/briefing", None, StatusCode::FORBIDDEN)
             .await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn review_resolves_only_unqualified_visible_chat_evidence_after_coverage(
+) -> anyhow::Result<()> {
+    with_space("review-chat-id", false, |h| async move {
+        let f = Fixture::new(h).await?;
+        let s = &f.h.space;
+        f.connect(true).await?;
+        let [remote, private] = std::array::from_fn(|_| Uuid::new_v4());
+        sql(
+            &f.h.pool,
+            "insert into conversations(id,project_id,created_by,visibility)
+             values($1,$2,$3,'public'),($4,$2,$3,'private')",
+            &[&remote, &f.target, &s.owner, &private],
+        )
+        .await?;
+        let lease = f.lease_review().await?;
+        let token = lease["controller_token"].as_str().unwrap();
+        let short = json!({"conversationId":remote});
+        let full = json!({"projectId":f.target,"conversationId":remote});
+        let (status, _) = f.deliver_with(&lease, json!([short])).await?;
+        assert_eq!(status, StatusCode::CONFLICT);
+        f.read(token, "/conversations").await?;
+        for bad in [
+            json!({"conversationId":private}),
+            json!({"conversationId":remote,"projectId":Uuid::new_v4()}),
+            json!({"conversationId":remote,"messageId":Uuid::new_v4()}),
+        ] {
+            let (status, _) = f.deliver_with(&lease, json!([bad])).await?;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+        }
+        let (status, saved) = f
+            .deliver_with(&lease, json!([short,full,{"conversationId":s.log}]))
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["evidence"], json!([full,{"conversationId":s.log}]));
         Ok(())
     })
     .await

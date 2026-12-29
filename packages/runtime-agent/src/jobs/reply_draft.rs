@@ -195,19 +195,16 @@ impl ReplyDraftStream {
             prefix_end -= 1;
         }
         self.previous = text[..prefix_end].to_owned();
-        let visible = if text.trim_start().starts_with('{') {
-            self.reader.summary().to_owned()
+        if text.trim_start().starts_with('{') {
+            self.publish(&self.reader.summary().to_owned());
         } else if self.allow_plain_text
             && phase == Some("final_answer")
             && !text.trim_start().starts_with('[')
             && !text.trim_start().starts_with("```")
             && !text.trim_start().chars().all(|ch| ch == '`')
         {
-            text.to_owned()
-        } else {
-            String::new()
-        };
-        self.publish(&visible);
+            self.publish(text);
+        }
     }
 
     /// Starts the text over: reading begins again, and the next words replace what the draft
@@ -227,11 +224,21 @@ impl ReplyDraftStream {
     }
 
     fn publish(&mut self, summary: &str) {
+        // A partial reference is always held back, so its opening bracket
+        // is in the unpublished suffix even when it spans several updates.
+        let summary = summary.trim_start();
+        let limit = summary.floor_char_boundary(MAX_DRAFT_BYTES);
+        let Some(pending) = summary.get(self.published..limit) else {
+            return;
+        };
+        let visible = &summary[..self.published + before_pending_reference(pending).len()];
+        if visible.len() <= self.published {
+            return;
+        }
         // A browser turn ends its reply with finding lines, which the runtime moves into a
         // Details note (`browser_hand_back::move_findings_into_details`): the draft ends before
         // the first of them, so none shows while it grows. Any other turn's reply may show a
         // line of code that opens with a brace.
-        let visible = summary.trim_start();
         let visible = if self.ends_at_finding_lines {
             before_a_json_line(visible)
         } else {
@@ -253,14 +260,7 @@ impl ReplyDraftStream {
         if visible.len() <= self.published || could_become_decline(visible) {
             return;
         }
-        let mut end = visible.len().min(MAX_DRAFT_BYTES);
-        while !visible.is_char_boundary(end) {
-            end -= 1;
-        }
-        if end <= self.published {
-            return;
-        }
-        let added = &visible[self.published..end];
+        let added = &visible[self.published..];
         // The first words after the text started over take the place of what the draft shows.
         let replaces = std::mem::take(&mut self.replaces_shown);
         self.sender.send_modify(|draft| {
@@ -270,8 +270,35 @@ impl ReplyDraftStream {
             }
             draft.text.push_str(added);
         });
-        self.published = end;
+        self.published = visible.len();
     }
+}
+
+/// A chat ID may be local or connected. Wait for the controller to
+/// resolve the destination and label before showing a chip.
+fn before_pending_reference(text: &str) -> &str {
+    const CHAT: &str = "conversation";
+    // Inspect just the opener. Ordinary bracketed prose can stream even
+    // without a closing delimiter. Check overlapping openers in runs of '['.
+    for (i, _) in text.match_indices('[') {
+        let Some(fields) = text[i..].strip_prefix("[[") else {
+            continue;
+        };
+        let fields = fields.trim_start();
+        if "time:".starts_with(fields) || fields.starts_with("time:") {
+            return &text[..i];
+        }
+        let n = fields.len().min(CHAT.len());
+        if let Some(kind) = fields.get(..n)
+            && kind.eq_ignore_ascii_case(&CHAT[..n])
+        {
+            let tail = fields[n..].trim_start();
+            if tail.is_empty() || tail.starts_with(':') {
+                return &text[..i];
+            }
+        }
+    }
+    text.strip_suffix('[').unwrap_or(text)
 }
 
 /// The text before its first line that opens a JSON object, after a list marker or backticks:
@@ -904,6 +931,74 @@ mod tests {
                 text: "The home side won 3 to 1.".to_string(),
             }
         );
+    }
+
+    #[test]
+    fn drafts_wait_for_the_authorized_chat_target_and_label() {
+        for marker in [
+            "[[conversation:a|Title]]",
+            "[[ Conversation : space/a|Heading ]]",
+        ] {
+            for end in 1..=marker.len() {
+                let draft = format!("Source {}", &marker[..end]);
+                assert_eq!(before_pending_reference(&draft), "Source ");
+            }
+        }
+        assert_eq!(
+            before_pending_reference("[[conversation:a|Local]] now [[time:"),
+            ""
+        );
+    }
+
+    #[test]
+    fn unrelated_brackets_keep_streaming_until_a_reference_opener() {
+        let (sender, receiver) = watch::channel(ReplyDraft::default());
+        let mut stream = ReplyDraftStream::start(sender, true, false);
+        stream.publish("Check [[con");
+        assert_eq!(receiver.borrow().text, "Check ");
+        let words = "Check [[config and [[timezones and [[東京 before ";
+        stream.publish(words);
+        assert_eq!(receiver.borrow().text, words);
+        for tail in [
+            "[",
+            "[[",
+            "[[ Con",
+            "[[ Conversation :",
+            "[[ Conversation : id|Title ]]",
+        ] {
+            stream.publish(&format!("{words}{tail}"));
+            assert_eq!(receiver.borrow().text, words);
+        }
+        assert_eq!(before_pending_reference("[[[time:now]]"), "[");
+    }
+
+    #[test]
+    fn a_plain_draft_holds_an_opener_across_the_display_limit() {
+        let (sender, receiver) = watch::channel(ReplyDraft::default());
+        let mut stream = ReplyDraftStream::start(sender, true, false);
+        let words = "x".repeat(MAX_DRAFT_BYTES - 1);
+        stream.publish(&format!("{words}[[time:now]]"));
+        assert_eq!(receiver.borrow().text, words);
+        stream.start_over(true);
+        stream.publish(&format!("{words}東京"));
+        assert_eq!(receiver.borrow().text, words);
+    }
+
+    #[test]
+    fn a_split_time_reference_waits_for_delivery_in_summary_and_plain_drafts() {
+        for prefix in [r#"{"summary":""#, ""] {
+            let (sender, receiver) = watch::channel(ReplyDraft::default());
+            let mut stream = ReplyDraftStream::start(sender, true, false);
+            let marker = "[[time:2026-01-03T08:10:00Z|45|Europe/Paris|left]] after";
+            for end in 1..=marker.len() {
+                let mut event = update("a", &format!("{prefix}Clôture {}", &marker[..end]));
+                event["item"]["phase"] = json!("final_answer");
+                stream.observe(&event);
+                assert_eq!(receiver.borrow().text, "Clôture ");
+            }
+            stream.observe(&update("b", r#"{"summary":"Read [[conversation:id|Plan]]"#));
+            assert_eq!(receiver.borrow().text, "Read ");
+        }
     }
 
     /// A browser turn ends its reply with finding lines, which the runtime moves into a Details

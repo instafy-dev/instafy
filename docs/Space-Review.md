@@ -71,8 +71,8 @@ connections.
 Reviews consider what changed, who can act and what waiting would cost. A speaker label
 is relative to the person receiving the review. It does not establish who owns an action.
 A useful opener names a concrete next step within the original request's limits.
-The controller adds the source links. Local references use `conversationId`
-alone. Connected references include the target `projectId` too.
+The controller adds the source links. Use the exact `conversationId` for each
+source. Only local evidence can also name a message.
 
 When at least one connection is enabled for review, the agent must run
 `instafy conversation list --connected --json` before submitting a finding or finishing
@@ -92,12 +92,12 @@ a finding, wrote files, started another job or used billed web searches are
 never replayed by this check. A review without
 eligible connections can finish locally as usual.
 
-A scheduled review can include an evidence item with `projectId` and
-`conversationId` for a connected shared chat. Only use IDs returned by the
-briefing. The controller checks the grant and audience again and supplies
-the source label. Connected evidence cannot name a message or expand
-the active job's access through normal conversation APIs. A direct
-cross-space question receives a reply in the current chat.
+After checking coverage, the controller resolves a chat-only reference against
+the review's current grants. It stores both `projectId` and `conversationId` for
+a connected shared chat. An explicit pair remains valid only if both IDs match.
+The controller rechecks the grant and audience and supplies the source label.
+Connected evidence cannot expand the job's access through normal conversation
+APIs. A direct cross-space question receives a reply in the current chat.
 
 ## Replying to a suggestion
 
@@ -138,6 +138,26 @@ it does not infer semantic equivalence between differently named topics.
 
 ## Grounding and authority
 
+- Home and scheduled reviews use the same skill to check what the person still
+  owns, what changed and what waiting would cost. Respect explicit preferences.
+  An acceptable fallback, a completed handoff or a withdrawn request can remove
+  the need for an interruption.
+- Compare only stated windows or deadlines. When the evidence gives no cutoff,
+  weigh the cost or blocked work directly. A message timestamp alone tells you
+  how old the message is. Pass applicable windows to `instafy time compare --json`
+  with one fresh `readAt` as `asOf`. Keep each key paired with its source. Use the
+  initiating message, any confirmed extension and the time needed to finish the
+  work. Among actions with comparable consequences, prefer the earliest feasible
+  start-by time. If that time has passed, check what can still be recovered.
+  A deadline alone cannot confirm availability. Skip alerts based solely on
+  unverified timing.
+- Use [time references](Architecture.md#time-references-in-agent-replies) to render
+  derived times from the original inputs. Distinguish the latest start from the
+  cutoff. Give a countdown only when asked and avoid countdowns in saved messages.
+- In an interactive answer put each [chat reference](Architecture.md#connected-chat-references-in-agent-replies)
+  beside the action it supports. Scheduled reviews submit evidence separately.
+  The controller rejects inline chat references in the opener and adds the source
+  chips from validated evidence.
 - Recommendations belong to the requesting user and project; they are not a space-wide feed.
 - Human recommendation-list reads require current project access and access to every source
   conversation. The exact-chat feedback endpoint exposes only the owner's saved preference and
@@ -264,6 +284,14 @@ and the person requests a follow-up draft for review. The opener should acknowle
 and a natural way to resume it, without re-asking permission or claiming that a follow-up draft
 already exists. Repeat a review after delivery,
 archive/deletion and legacy accepted/dismissed choices; none should resurface.
+
+For both Home and scheduled reviews, try a relative deadline followed by a reminder,
+then repeat with an explicit extension. Ask for priorities without prompting a calculation.
+Check any derived time against the actual start and read timestamps, and inspect the tool
+trace. Remove the start time and verify that urgency alone no longer triggers a ping.
+Test competing requests in different spaces. Vary their order, ownership, time to act
+and consequences independently. Grade the calculation, the first suggested action
+and its source separately. Repeat with a fresh Home to check consistency.
 
 The probe requires a completed model turn with positive token usage, checks count bounds, verifies
 unchanged delivered and terminal records, rejects exposed private delivery IDs and requires no

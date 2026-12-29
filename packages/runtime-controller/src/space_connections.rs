@@ -9,6 +9,7 @@ use axum::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use tokio_postgres::Transaction;
 use uuid::Uuid;
 
@@ -309,15 +310,37 @@ async fn check_chat(
     chat: Uuid,
     review: bool,
 ) -> Result<(), Error> {
+    if source_chats(tx, owner, source, Some(target), &[chat], review)
+        .await?
+        .is_empty()
+    {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
+// A link names an exact pair. Replies and reviews may resolve a bare chat
+// ID across eligible grants. Only interactive replies need titles here.
+async fn source_chats(
+    tx: &Transaction<'_>,
+    owner: Uuid,
+    source: Uuid,
+    target: Option<Uuid>,
+    chats: &[Uuid],
+    review: bool,
+) -> Result<Vec<tokio_postgres::Row>, Error> {
     owned_project(tx, owner, source).await?;
-    tx.query_opt(
+    tx.query(
         &format!(
-            "select c.id from space_connections g
+            "select c.id, c.project_id,
+                    case when $4::uuid is null and not $6::boolean then jsonb_build_object('title', c.metadata->'title') end
+             from space_connections g
              join projects p on p.id = g.target_project_id
              join conversations c on c.project_id = p.id
-             where g.owner_user_id = $1 and g.source_project_id = $3 and g.target_project_id = $4
+             where g.owner_user_id = $1 and g.source_project_id = $3
+               and ($4 is null or g.target_project_id = $4)
                and g.revoked_at is null and (not $6::boolean or g.include_reviews)
-               and c.id = $5 and {OWNED} and {VISIBLE_ROOT} and {SHARED_CHAT}
+               and c.id = any($5::uuid[]) and {OWNED} and {VISIBLE_ROOT} and {SHARED_CHAT}
              for share of p,g,c"
         ),
         &[
@@ -325,46 +348,111 @@ async fn check_chat(
             &LIFECYCLE_WHITESPACE,
             &source,
             &target,
-            &chat,
+            &chats,
             &review,
         ],
     )
     .await
-    .map_err(storage)?
-    .ok_or_else(unavailable)?;
-    Ok(())
+    .map_err(storage)
 }
 
-// Called only after active_job_auth has established the job's live lease and
-// subject. Reuse the same audience lock as Home: a private chat with another
-// participant is not an owner-only destination.
+/// Resolve visible references in an interactive reply while its runtime
+/// still holds the job. A review supplies its sources through evidence.
+pub(crate) async fn reply_sources(
+    tx: &Transaction<'_>,
+    job: Uuid,
+    project: Uuid,
+    runtime: Uuid,
+    chat_ids: &[Uuid],
+) -> Result<HashMap<Uuid, (Uuid, String)>, Error> {
+    if chat_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let turn = connected_turn(tx, job, project, runtime, true).await?;
+    if turn.review {
+        return Ok(HashMap::new());
+    }
+    let rows = source_chats(tx, turn.owner, project, None, chat_ids, false).await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let label = crate::recommendations::source_chat_label(Some(&row.get(2)));
+            (row.get(0), (row.get(1), label))
+        })
+        .collect())
+}
+
+struct ConnectedTurn {
+    owner: Uuid,
+    chat: Uuid,
+    attempt: i32,
+    review: bool,
+}
+
+fn denied() -> Error {
+    forbidden("Connected spaces require an owner-only private chat or review")
+}
+
+// Scoped CLI reads also have to match the subject and lease established
+// by active_job_auth. Message publication uses a runtime token instead.
 async fn job_is_review(tx: &Transaction<'_>, job: &ActiveJobAuthorization) -> Result<bool, Error> {
-    let denied = || forbidden("Connected spaces require an owner-only private chat or review");
     if job.subject_context().is_service_role || job.root_conversation_id != job.conversation_id {
         return Err(denied());
     }
+    let lease = job.lease();
+    let turn = connected_turn(tx, job.job_id, job.project_id, lease.runtime_id, false).await?;
+    if turn.owner != job.subject_user_id
+        || turn.chat != job.conversation_id
+        || turn.attempt != lease.attempt
+    {
+        return Err(denied());
+    }
+    Ok(turn.review)
+}
+
+async fn connected_turn(
+    tx: &Transaction<'_>,
+    job: Uuid,
+    project: Uuid,
+    runtime: Uuid,
+    publishing: bool,
+) -> Result<ConnectedTurn, Error> {
     // Progress writes lock the job before inserting messages, which need
     // a key-share lock on the conversation. Take locks in that same order.
-    // Recheck the live lease below after waiting for the audience lock.
-    tx.query_opt(
-        "select id from agent_jobs where id = $1 for share",
-        &[&job.job_id],
-    )
-    .await
-    .map_err(storage)?
-    .ok_or_else(denied)?;
-    let chat = crate::recommendations::validate_private_root(
-        tx,
-        &job.project_id,
-        &job.subject_user_id,
-        &job.conversation_id,
-    )
-    .await
-    .map_err(|error| match error.0 {
-        StatusCode::CONFLICT => denied(),
-        _ => error,
-    })?;
-    if !chat.is_active_for(job.subject_user_id) {
+    // Completion must not upgrade a shared job lock while a concurrent
+    // reader holding a shared lock waits on the private conversation.
+    let lock = if publishing {
+        "for update"
+    } else {
+        "for share"
+    };
+    let row = tx
+        .query_opt(
+            &format!(
+                "select conversation_id, lease_attempts, payload->>'user_id' as owner
+         from agent_jobs where id = $1 and project_id = $2 and leased_by_runtime_id = $3
+           and engine is null and status = 'leased' {lock}"
+            ),
+            &[&job, &project, &runtime],
+        )
+        .await
+        .map_err(storage)?
+        .ok_or_else(denied)?;
+    let owner = row
+        .get::<_, Option<String>>("owner")
+        .and_then(|id| Uuid::parse_str(id.trim()).ok())
+        .ok_or_else(denied)?;
+    let conversation = row
+        .get::<_, Option<Uuid>>("conversation_id")
+        .ok_or_else(denied)?;
+    let attempt = row.get("lease_attempts");
+    let chat = crate::recommendations::validate_private_root(tx, &project, &owner, &conversation)
+        .await
+        .map_err(|error| match error.0 {
+            StatusCode::CONFLICT => denied(),
+            _ => error,
+        })?;
+    if !chat.is_active_for(owner) {
         return Err(denied());
     }
     // conversation_goals::bind_dispatch stamps userTurn on a send from
@@ -374,9 +462,9 @@ async fn job_is_review(tx: &Transaction<'_>, job: &ActiveJobAuthorization) -> Re
     // A real review has both a controller-stamped dispatch and the owner's
     // matching managed schedule. A once-only schedule can already be paused
     // while the turn runs. Its deletion invalidates the association.
-    let lease = job.lease();
-    tx.query_opt(
-        "select case
+    let review = tx
+        .query_opt(
+            "select case
             when c.thread_kind is null and c.internal_purpose is null
               and j.payload #> '{metadata,_controllerGoal,userTurn}' = 'true'::jsonb
               and j.payload #>> '{metadata,_controllerGoal,ownerUserId}' = c.created_by::text
@@ -402,12 +490,18 @@ async fn job_is_review(tx: &Transaction<'_>, job: &ActiveJobAuthorization) -> Re
            and j.grant_ids is null and j.parent_job_id is null and j.plan_group_id is null
            and j.leased_by_runtime_id = $3 and j.lease_attempts = $4
            and j.status = 'leased' and j.lease_expires_at > clock_timestamp()",
-        &[&job.job_id, &chat.id, &lease.runtime_id, &lease.attempt],
-    )
-    .await
-    .map_err(storage)?
-    .and_then(|row| row.get::<_, Option<bool>>(0))
-    .ok_or_else(denied)
+            &[&job, &chat.id, &runtime, &attempt],
+        )
+        .await
+        .map_err(storage)?
+        .and_then(|row| row.get::<_, Option<bool>>(0))
+        .ok_or_else(denied)?;
+    Ok(ConnectedTurn {
+        owner,
+        chat: chat.id,
+        attempt,
+        review,
+    })
 }
 
 pub(crate) async fn require_review(
@@ -694,12 +788,16 @@ pub(crate) async fn review_covered(
         .is_some())
 }
 
-pub(crate) async fn require_review_coverage(
+// A managed review may omit the space for chat-only evidence. Resolve it
+// under the same lease and grants as coverage, then use the normal exact
+// pair validation on submission, delivery and every later read.
+pub(crate) async fn review_sources(
     tx: &Transaction<'_>,
     job: &ActiveJobAuthorization,
-) -> Result<(), Error> {
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, Uuid>, Error> {
     if !job.space_review {
-        return Ok(());
+        return Ok(HashMap::new());
     }
     require_review(tx, job).await?;
     if !review_covered(
@@ -715,7 +813,19 @@ pub(crate) async fn require_review_coverage(
             "Check the connected spaces with instafy conversation list --connected --json before submitting a finding.",
         ))));
     }
-    Ok(())
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = match source_chats(tx, job.subject_user_id, job.project_id, None, ids, true).await {
+        Ok(rows) => rows,
+        // A write member can still review local chats.
+        Err((StatusCode::FORBIDDEN, _)) => return Ok(HashMap::new()),
+        Err(error) => return Err(error),
+    };
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect())
 }
 
 // Only ordinary visible text, including the final agent_message adapter

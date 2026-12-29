@@ -283,8 +283,8 @@ impl AutomationRecord {
          If there is a timely reason to interrupt, use `instafy recommendations submit --file - --json` \
          as in the skill for the strongest finding only. Write the message so the owner can act from it: \
          state the change, why now and exactly what they can do next, preserving any limits. \
-         Give plain text only. The controller adds links. In evidence use conversationId for localChats, \
-         projectId and conversationId for connected chats. Otherwise submit nothing. Finish with exactly NO_RESPONSE."
+         Give plain text only. The controller adds links. Use conversationId alone for connected \
+         evidence. Otherwise submit nothing. Finish with exactly NO_RESPONSE."
     }
 }
 
@@ -294,7 +294,7 @@ fn normalize_timezone(raw: Option<String>) -> String {
         .unwrap_or_else(|| DEFAULT_TIMEZONE.to_string())
 }
 
-fn parse_tz(raw: &str) -> Option<Tz> {
+pub(crate) fn parse_tz(raw: &str) -> Option<Tz> {
     Tz::from_str(raw.trim()).ok()
 }
 

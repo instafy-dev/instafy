@@ -401,8 +401,9 @@ escaping paths are rejected). For example:
 
 Use actual accessible IDs. Evidence contains 1–8 references. For local chats, include
 `conversationId` and optionally `messageId`. For a connected chat in a scheduled review,
-use only the `projectId` and `conversationId` from the connected briefing. The controller
-rechecks that the connection still allows reviews and the chat remains accessible.
+use the exact `conversationId` from the connected list. The controller resolves the
+space and rechecks review permission and chat visibility. Older controllers request
+the matching `projectId` too. A conflicting pair is rejected.
 
 Keys use lowercase letters, digits, hyphens and underscores (maximum 120 characters,
 starting with a letter or digit). Title, reason and prompt limits are 160, 2,000 and 4,000 characters. Optional `message`

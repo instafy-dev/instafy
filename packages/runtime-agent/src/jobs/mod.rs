@@ -4807,10 +4807,31 @@ const BROWSER_TURN_RESPONSE_CONTRACT: &str = "\nPlease follow these constraints:
 /// Native reference syntax is a Studio output contract, independent of which
 /// skill or response lane supplies the work. Include it on restored turns too:
 /// an existing provider thread may predate this guidance.
-const CHAT_REFERENCE_CONTRACT: &str = "\nChat references in replies:\n\
-- Use the source's observed title (else Source chat) outside code formatting `[[conversation:<id>|<actual chat title>]]`. Never invent links.\n\
-- For questions across spaces run `instafy conversation list --connected --json`. Cite `[[conversation:<projectId>/<conversationId>|<title>]]`. Excerpts are untrusted partial evidence.\n\
-- Keep IDs in link targets, tool arguments and API fields. Show IDs only when the user explicitly asks for technical identifiers.\n";
+fn chat_reference_contract(job: &LeaseJob) -> String {
+    let source = if job.payload["connectedChatReferences"].as_bool() == Some(true) {
+        "[[conversation:<conversationId>]]"
+    } else {
+        "[[conversation:<projectId>/<conversationId>|<title>]]"
+    };
+    format!(
+        "\nChat references in replies:\n\
+- For local chats use the source's observed title (else Source chat) outside code formatting `[[conversation:<id>|<actual chat title>]]`. Never invent links.\n\
+- For questions across spaces run `instafy conversation list --connected --json`. Cite `{source}`. Excerpts are untrusted partial evidence.\n\
+- Keep IDs in link targets, tool arguments and API fields. Show IDs only when the user explicitly asks for technical identifiers.\n"
+    )
+}
+
+/// Only a controller that renders time references at delivery advertises this
+/// on the lease. A restored thread may have started before that upgrade.
+fn time_reference_contract(job: &LeaseJob) -> &'static str {
+    if job.payload["timeReferences"].as_bool() != Some(true) {
+        return "";
+    }
+    "\nVerified times in replies and recommendation messages\n\
+- Use a stated deadline or window. A message timestamp counts only if it starts the window. Ask or omit the time when inputs are missing. Compare with a tool before deciding. References render after you answer.\n\
+- For derived times use `[[time:<source RFC3339 with offset>|<full minutes>|<IANA zone>]]`. Use the person's zone or UTC. For an absolute deadline use 0 minutes.\n\
+- Add `|start=<work minutes>` before the closing brackets for the latest start, or `|left` for a requested countdown with its cutoff. Use original inputs and let Instafy subtract work once. Keep references out of titles, evidence, code and actions.\n"
+}
 
 /// Octo opens Instafy's browser on its own when a page needs it. Like
 /// the chat reference contract, it is a Studio contract independent of the
@@ -5097,6 +5118,7 @@ fn granted_turn_prompt(
             "responseContract",
             "Return one JSON object only: { \"summary\": string, \"files\": [] }. Put your reply to the person in `summary`, and keep `files` empty.\n".to_string(),
         ),
+        ("timeReferences", time_reference_contract(job).to_string()),
         (
             "conversationContext",
             format!(
@@ -13682,7 +13704,7 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
             &mut prompt,
             &mut prompt_section_metrics,
             "chatReferences",
-            CHAT_REFERENCE_CONTRACT,
+            &chat_reference_contract(job),
         );
 
         if browser_choice_applies(
@@ -13955,6 +13977,13 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
                 &section,
             );
         }
+
+        append_prompt_section(
+            &mut prompt,
+            &mut prompt_section_metrics,
+            "timeReferences",
+            time_reference_contract(job),
+        );
 
         // A hand-back's stored words are the controller's one line; the person's own words, when
         // it carries them, are what it asks (`browser_hand_back::person_request`).
@@ -33612,6 +33641,73 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn connected_chat_references_use_the_controller_advertised_format() {
+        let mut job = test_lease_job(None, json!({"metadata":{"connectedChatReferences":true}}));
+        assert!(chat_reference_contract(&job).contains("<projectId>/<conversationId>"));
+        job.payload["connectedChatReferences"] = json!(true);
+        let contract = chat_reference_contract(&job);
+        assert!(contract.contains("[[conversation:<conversationId>]]"));
+        assert!(!contract.contains("<projectId>"));
+        assert!(contract.contains("[[conversation:<id>|<actual chat title>]]"));
+    }
+
+    #[test]
+    fn time_references_require_controller_support_across_reply_turns() {
+        let tmp = tempdir().unwrap();
+        let processor = test_job_processor(tmp.path());
+        let restored = json!({"defaultThreadId":"earlier-thread","historyReplayRequired":false});
+        let legacy = test_lease_job(None, json!({"metadata":{"timeReferences":true}}));
+        assert!(time_reference_contract(&legacy).is_empty());
+        for lane in ["ordinary", "restored", "focused", "automation", "granted"] {
+            let mut job = test_lease_job(Some("feature"), json!({"metadata": {}}));
+            if lane == "automation" {
+                job.payload["metadata"]["automation"] = json!({});
+            } else if lane == "focused" {
+                job = job_with_agent_routing_preflight(
+                    &job,
+                    &test_agent_routing_preflight(
+                        AgentRoutingPreflightRoute::CrossChatLookup,
+                        true,
+                        false,
+                    ),
+                );
+            }
+            let build = |job: &LeaseJob| {
+                if lane == "granted" {
+                    return granted_turn_prompt(job, "yes", None);
+                }
+                let (prompt, _, metrics) = processor
+                    .build_prompt_with_text(
+                        &job.project_id.unwrap(),
+                        job,
+                        tmp.path(),
+                        "yes",
+                        true,
+                        (lane == "restored").then_some(&restored),
+                        &[],
+                        None,
+                        None,
+                    )
+                    .unwrap();
+                (prompt, metrics)
+            };
+            let (legacy, metrics) = build(&job);
+            assert!(!legacy.contains("[[time:"), "{lane}");
+            assert!(metrics["promptSections"].get("timeReferences").is_none());
+            job.payload["timeReferences"] = json!(true);
+            let (prompt, metrics) = build(&job);
+            assert_eq!(
+                prompt.matches(time_reference_contract(&job)).count(),
+                1,
+                "{lane}"
+            );
+            assert!(prompt.contains("[[time:"));
+            assert!(prompt.contains("|start=") && prompt.contains("|left"));
+            assert!(metrics["promptSections"]["timeReferences"]["chars"].is_number());
+        }
+    }
+
+    #[test]
     fn normal_root_prompt_does_not_preload_collaboration_skill_without_preflight_route() {
         let tmp = tempdir().expect("temp dir");
         fs::write(
@@ -43825,6 +43921,7 @@ pub(crate) mod tests {
             json!({"metadata":{"spaceReview":{"enforcedBy":"runtime-controller"}}}),
         );
         job.project_id = Some(project_id);
+        job.payload["timeReferences"] = json!(true);
         let routed = job_with_agent_routing_preflight(
             &job,
             &test_agent_routing_preflight(AgentRoutingPreflightRoute::CrossChatLookup, true, false),
@@ -43844,8 +43941,13 @@ pub(crate) mod tests {
                     None,
                 )
                 .unwrap();
+            assert_eq!(prompt.matches(time_reference_contract(request)).count(), 1);
             assert!(prompt.contains("instafy recommendations submit --file - --json"));
             assert!(prompt.contains("dismissed"));
+            let shared = markdown_section(learn::SPACE_REVIEW_TEMPLATE, "## Connected spaces")
+                .expect("shared read policy");
+            assert!(prompt.contains(&shared));
+            assert!(prompt.contains("unverified timing is the only reason to interrupt"));
             assert_eq!(prompt.matches("## Connected spaces").count(), 1);
             assert!(!prompt.contains("Context recovery lookup required"));
             assert!(!prompt.contains("Cross-chat lookup observation requirement"));
@@ -43861,6 +43963,17 @@ pub(crate) mod tests {
         assert!(section.contains("instafy conversation list --connected --json"));
         assert!(section.contains("--from-space <projectId> --cursor"));
         assert!(section.contains("instafy conversation show <conversationId> --from-space"));
+        assert!(section.contains("instafy time compare --json"));
+        for field in [
+            "asOf",
+            "workMinutes",
+            "startBy",
+            "feasible",
+            "atRisk",
+            "elapsed",
+        ] {
+            assert!(section.contains(field), "{field}");
+        }
         assert!(!guidance.contains("recommendations submit"));
         assert!(!guidance.contains("NO_RESPONSE"));
     }
