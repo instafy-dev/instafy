@@ -307,8 +307,9 @@ export function useChatServerSendQueue({
         return false;
       }
       const conversationId = conversationControllerId;
-      const mutation = beginQueueMutation(conversationId);
       const clientSendId = createConversationClientSendId();
+      if (!clientSendId) return false;
+      const mutation = beginQueueMutation(conversationId);
       try {
         const entry = await enqueueSendQueueEntry({
           expectedUserId: payload.expectedUserId,

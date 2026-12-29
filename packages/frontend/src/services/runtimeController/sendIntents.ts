@@ -1,3 +1,4 @@
+import { generateUUID } from "../../utils/uuid";
 import {
   ControllerApiError,
   controllerSenderChanged,
@@ -71,11 +72,13 @@ export function normalizeConversationSendIntentResult(
   };
 }
 
-export function createConversationClientSendId(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
+export function createConversationClientSendId(): string | null {
+  try {
+    return generateUUID();
+  } catch {
+    // Keep the draft or queue entry intact if the browser lacks Web Crypto.
+    return null;
   }
-  return `send-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
 export function createConversationSendIntentAttemptKey(params: {

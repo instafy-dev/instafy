@@ -65,12 +65,17 @@ export function useQueuedSteering(options: Options) {
 
     const onPress = async () => {
       if (sending.current || !options.canWrite()) return;
+      const clientSendId = createConversationClientSendId();
+      if (!clientSendId) {
+        options.warn("This browser couldn’t create a secure message ID. The message is still queued.");
+        return;
+      }
       const abort = new AbortController();
       sending.current = abort;
       setPendingId(display.id);
       const status = await applySteer({
         conversationId, expectedUserId: userId, entryId: display.id,
-        clientSendId: createConversationClientSendId(), expectedUpdatedAt: updatedAt,
+        clientSendId, expectedUpdatedAt: updatedAt,
         expectedActiveJobId: jobId, targetAgentHandle: handle, signal: abort.signal,
       }, runId).catch(() => "unknown");
       if (abort.signal.aborted) return;

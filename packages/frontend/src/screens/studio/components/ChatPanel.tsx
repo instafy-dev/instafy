@@ -5414,6 +5414,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         sendIntentAttemptRef.current?.key === attemptKey
           ? sendIntentAttemptRef.current.clientSendId
           : createConversationClientSendId();
+      if (!clientSendId) {
+        showStatus("This browser couldn’t create a secure message ID. Your message wasn’t sent.", "warning", 5500);
+        return false;
+      }
       sendIntentAttemptRef.current = { key: attemptKey, clientSendId };
       try {
         const result = await sendConversationIntent({

@@ -84,6 +84,15 @@ describe("steering a server queue entry", () => {
     expect(hook.steering).toBe(false);
   });
 
+  it("leaves the message queued and retryable when it cannot create a send ID", async () => {
+    createId.mockReturnValueOnce(null);
+    await act(async () => { hook.withSteering(display).steer!.onPress(); });
+    expect(steer).not.toHaveBeenCalled();
+    expect(options.warn).toHaveBeenCalledWith(expect.stringContaining("still queued"));
+    expect(hook.steering).toBe(false);
+    expect(hook.withSteering(display).steer!.disabled).toBeFalsy();
+  });
+
   it("steers the intended active agent once through duplicate clicks and pending receipts, preserving the draft", async () => {
     steer.mockResolvedValueOnce(pending).mockResolvedValueOnce({ ...pending, state: "delivering" });
     const action = hook.withSteering(display).steer!;

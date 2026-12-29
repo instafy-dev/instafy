@@ -31,6 +31,7 @@ vi.mock("../core", () => ({
 }));
 
 import {
+  createConversationClientSendId,
   createConversationSendIntentAttemptKey,
   sendConversationIntent,
   steerQueuedMessage,
@@ -48,6 +49,18 @@ describe("send intents controller client", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it("uses Web Crypto for send IDs even when randomUUID is unavailable", () => {
+    const getRandomValues = vi.fn((bytes: Uint8Array) => bytes.fill(0xab));
+    vi.stubGlobal("crypto", { getRandomValues });
+    expect(createConversationClientSendId()).toBe("abababab-abab-4bab-abab-abababababab");
+    expect(getRandomValues).toHaveBeenCalledOnce();
+  });
+
+  it("declines to create a send ID without Web Crypto", () => {
+    vi.stubGlobal("crypto", undefined);
+    expect(createConversationClientSendId()).toBeNull();
   });
 
   it.each(["auth", "post", "body"])("bounds an intent stalled at %s without replaying it", async (step) => {
