@@ -111,6 +111,8 @@ export function useStudioViewportState({
           if (prediction && "keyboardHeight" in prediction) {
             const target = closedHeight - offsetTop - prediction.keyboardHeight;
             if (target > 0) height = Math.min(height, target);
+            // did-hide can arrive after the width changes, too late to remember this size.
+            if (target === innerHeight) keyboardViewports.set(innerWidth, target);
           } else if (prediction) {
             // Give the composer its room back before the descending keyboard
             // uncovers it. The first web view resize ends the prediction.
@@ -173,7 +175,9 @@ export function useStudioViewportState({
       const widthChanged = innerWidth !== turnFromWidth;
       if (turnFromWidth !== null && hasFocusedTextEditor() &&
           (widthChanged || window.screen.orientation?.type.startsWith("portrait"))) {
-        rotating = widthChanged;
+        // On return the portrait keyboard is already in place. Animating
+        // from the landscape height leaves a gap beneath the composer.
+        rotating = innerWidth > turnFromWidth;
         // iOS can report just 13px or the full screen before it reannounces
         // the keyboard. Use the last open size or share the screen on first turn.
         if (!keyboard) {
@@ -220,7 +224,10 @@ export function useStudioViewportState({
       // If the opening event was missed, the web view is already shrunk.
       if (keyboardOpen && keyboard?.key !== key) return;
       // Preserve the first height across keyboard changes and interrupted hides.
-      const fullHeight = keyboard?.key === key ? keyboard.fullHeight : window.innerHeight;
+      // During a turn WebKit can announce the new keyboard while the window
+      // is still growing. Use the closed height for the returning orientation.
+      const prior = turnFromWidth !== null && window.innerWidth < turnFromWidth ? closedHeights.get(key) : undefined;
+      const fullHeight = keyboard?.key === key ? keyboard.fullHeight : prior ?? window.innerHeight;
       announce({ key, fullHeight, keyboardHeight: height });
     };
     const onKeyboardSettled = (event: Event) => {
