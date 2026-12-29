@@ -224,6 +224,163 @@ describe("continuous typing", () => {
     { handle: "octo", bio: "Product design", runId: null, isDefault: true },
   ];
 
+  const question = "why are my postgres joins slow";
+  const continuation = question + " what colour would ";
+  async function beginConfirmation() {
+    const firstCheck = deferred<unknown>();
+    const verdict = deferred<unknown>();
+    decide.mockReturnValueOnce(firstCheck.promise).mockReturnValueOnce(verdict.promise)
+      .mockResolvedValue({ decision: "wait" });
+    await render({ targets: team, predict: true });
+    await enable();
+    await type(question + " ");
+    await advance(1200);
+    await type(continuation);
+    await act(async () => firstCheck.resolve({
+      decision: "send", intent: "request", prefix: question, recipient: 0,
+    }));
+    await advance(1);
+    expect(hook.control).toMatchObject({ phase: "pending", prefix: question, recipient: "sage" });
+    expect(decide).toHaveBeenCalledTimes(2);
+    const [input] = decide.mock.calls[1];
+    expect(input).toMatchObject({
+      confirmPrefix: question, confirmRecipient: 0, prefix: continuation.trimEnd(),
+      classifyIntent: true, suffix: "", wholeRequest: false,
+    });
+    expect(input.predict).toBeFalsy();
+    expect(input.multiRequest).toBeFalsy();
+    return verdict;
+  }
+
+  it.each([80, 1200])("overlaps a %ims confirmation with the same visible preview", async delay => {
+    const verdict = await beginConfirmation();
+    await type(continuation + "suit a signup screen");
+    await advance(delay);
+    expect(steer).not.toHaveBeenCalled();
+    expect(consumePrefix).not.toHaveBeenCalled();
+    await act(async () => verdict.resolve({ decision: "send", intent: "request", prefix: question, recipient: 0 }));
+    if (delay < 400) {
+      await advance(310);
+      expect(steer).not.toHaveBeenCalled();
+    }
+    await advance(15);
+    expect(steer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      mode: "queue", targetAgentHandle: "sage", content: question, expectedRunId: "active",
+    }));
+    expect(submit).not.toHaveBeenCalled();
+    expect(decide).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["wait", "other agent", "revision", "edit", "pause", "turn", "cancel", "scope"])(
+    "never delivers a provisional preview after %s", async reason => {
+      const verdict = await beginConfirmation();
+      if (reason === "turn") await render({ targets: [{ ...team[0], runId: "new" }, team[1]] });
+      if (reason === "edit") await type("rephrase my question");
+      if (reason === "pause") await act(async () => hook.hold());
+      if (reason === "cancel") await type(continuation + "actually cancel that");
+      if (reason === "scope") await render({ scope: "different" });
+      await advance(600);
+      await act(async () => verdict.resolve(reason === "wait" ? { decision: "wait" } : {
+        decision: "send", intent: reason === "revision" ? "revision" : "request",
+        prefix: question, recipient: reason === "other agent" ? 1 : 0,
+      }));
+      await advance(2000);
+      expect(steer).not.toHaveBeenCalled();
+      expect(submit).not.toHaveBeenCalled();
+      expect(consumePrefix).not.toHaveBeenCalled();
+    });
+
+  it.each(["confirmed", "edit", "wait", "shorter"])(
+    "keeps a single-agent confirmation bound to its checked words (%s)", async mode => {
+      const request = "can you suggest a colour";
+      const wait = mode === "wait" || mode === "shorter";
+      const draft = request + (wait ? " matching my brand" : " explain the plan");
+      const response = deferred<unknown>();
+      const verdict = deferred<unknown>();
+      decide.mockReturnValueOnce(response.promise).mockReturnValueOnce(verdict.promise)
+        .mockResolvedValueOnce(wait ? { decision: "send", prefix: mode === "wait" ? draft : request, intent: "request" } : { decision: "wait" })
+        .mockResolvedValue({ decision: "wait" });
+      await render({ predict: true });
+      await enable();
+      await type(request + " ");
+      await advance(400);
+      await type(draft);
+      await act(async () => response.resolve({ decision: "send", prefix: request, intent: "request" }));
+      await advance(800);
+      expect(decide.mock.calls[1][0]).toMatchObject({ confirmPrefix: request, prefix: draft });
+      expect(decide.mock.calls[1][0].confirmRecipient).toBeUndefined();
+      if (mode === "edit") await type(draft + "ning process");
+      await advance(500);
+      expect(submit).not.toHaveBeenCalled();
+      await act(async () => verdict.resolve(wait ? { decision: "wait" } :
+        { decision: "send", intent: "request", prefix: request }));
+      await advance(800);
+      await advance(2000);
+      if (wait) {
+        expect(decide).toHaveBeenCalledTimes(3);
+        expect(decide.mock.calls[2][0].prefix).toBe(draft);
+        expect(decide.mock.calls[2][0].confirmPrefix).toBeUndefined();
+      }
+      if (mode === "shorter" || mode === "edit") expect(submit).not.toHaveBeenCalled();
+      else expect(submit).toHaveBeenCalledExactlyOnceWith(wait ? draft : request, "octo", expect.anything());
+    },
+  );
+
+  it("can recover a different split when the provisional cut included part of the next question", async () => {
+    const first = "what is the difference between a primary key and a foreign key";
+    const second = "what is the difference between padding and margin in css";
+    const proposed = first + " what is the difference";
+    const draft = first + " " + second;
+    const response = deferred<unknown>();
+    decide.mockReturnValueOnce(response.promise).mockResolvedValueOnce({ decision: "wait" })
+      .mockResolvedValueOnce({ decision: "send", prefix: first, recipient: 0, intent: "request" })
+      .mockResolvedValue({ decision: "wait" });
+    await render({ targets: team, predict: true });
+    await enable();
+    await type(proposed + " ");
+    await advance(400);
+    await type(draft);
+    await act(async () => response.resolve({ decision: "send", prefix: proposed, recipient: 0, intent: "request" }));
+    await advance(800);
+    expect(decide.mock.calls[1][0].confirmPrefix).toBe(proposed);
+    expect(steer).not.toHaveBeenCalled();
+    await advance(800);
+    expect(decide.mock.calls[2][0]).toMatchObject({ wholeRequest: false, prefix: draft });
+    expect(hook.control).toMatchObject({ phase: "pending", prefix: first });
+    await advance(399);
+    expect(steer).not.toHaveBeenCalled();
+    await advance(2);
+    expect(steer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: first, targetAgentHandle: "sage" }));
+  });
+
+  it("uses the first eligible word break to verify an exact typed forecast", async () => {
+    const start = "what is the difference between a primary key and a foreign";
+    const text = start + " key";
+    const prediction = deferred<unknown>();
+    const verdict = deferred<unknown>();
+    decide.mockReturnValueOnce(prediction.promise).mockReturnValueOnce(verdict.promise);
+    await render({ targets: team, predict: true });
+    await enable();
+    await type(start + " ");
+    await advance(400);
+    await advance(800);
+    await type(text + " what ");
+    await act(async () => prediction.resolve({ decision: "wait", prediction: {
+      insert: " key", recipient: 0, intent: "request",
+    } }));
+    await advance(50);
+    expect(decide).toHaveBeenCalledTimes(1);
+    await type(text + " what is ");
+    await advance(5);
+    expect(decide.mock.calls[1][0]).toMatchObject({ confirmPrefix: text, confirmRecipient: 0, prefix: text + " what is" });
+    expect(hook.control.prefix).toBe(text);
+    await advance(700);
+    expect(steer).not.toHaveBeenCalled();
+    await act(async () => verdict.resolve({ decision: "send", prefix: text, recipient: 0, intent: "request" }));
+    await advance(10);
+    expect(steer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: text, targetAgentHandle: "sage" }));
+  });
+
   it("uses the model's boundary between two unpunctuated questions for the same specialist", async () => {
     const first = "explain common postgres indexing mistakes with an example for each";
     const second = "how can i back up a postgres database";
@@ -562,10 +719,14 @@ describe("continuous typing", () => {
     await type(draft);
     await advance(10);
     expect(decide).toHaveBeenCalledTimes(2);
-    expect(decide).toHaveBeenLastCalledWith(expect.objectContaining({
-      prefix: draft.trimEnd(), suffix: "", wholeRequest: false, classifyIntent: true,
-      candidates: expect.any(Array), predict: undefined, multiRequest: undefined,
-    }));
+    const check = decide.mock.calls[1][0];
+    expect(check).toMatchObject({
+      prefix: draft.trimEnd(), suffix: "", wholeRequest: false, classifyIntent: true, candidates: expect.any(Array),
+    });
+    expect(check.predict).toBeUndefined();
+    expect(check.multiRequest).toBeUndefined();
+    if (tail === "what css unit ") expect(check).toMatchObject({ confirmPrefix: end, confirmRecipient: 0 });
+    else expect(check.confirmPrefix).toBeUndefined();
     await advance(2000);
     expect(steer).not.toHaveBeenCalled();
     expect(submit).not.toHaveBeenCalled();
@@ -985,8 +1146,16 @@ describe("continuous typing", () => {
       await type(first + " what colour would ");
       await advance(10);
       expect(decide.mock.calls.map(([r]) => r.prefix)).toEqual([first, first + " what colour would"]);
+      expect(decide.mock.calls[1][0].confirmPrefix).toBe(first);
       await advance(4000);
-      expect(decide).toHaveBeenCalledTimes(2);
+      // The boundary was rejected. Allow one check of the settled draft.
+      expect(decide).toHaveBeenCalledTimes(3);
+      const whole = decide.mock.calls[2][0];
+      expect(whole).toMatchObject({ wholeRequest: false, prefix: first + " what colour would" });
+      expect(whole.confirmPrefix).toBeUndefined();
+      expect(whole.multiRequest).toBeUndefined();
+      await advance(4000);
+      expect(decide).toHaveBeenCalledTimes(3);
       expect(steer).not.toHaveBeenCalled();
       expect(consumePrefix).not.toHaveBeenCalled();
     });
@@ -1143,6 +1312,42 @@ describe("continuous typing", () => {
         expect(hook.control.phase).toBe("held");
         expect(submit).toHaveBeenCalledTimes(1);
       }
+    },
+  );
+
+  it.each(["request", "revision", "backlog", "replaced"])(
+    "returns to an earlier agent whose acknowledged turn ended while routing (%s)", async mode => {
+      const idleSage = { ...team[0], runId: null };
+      await render({ targets: [idleSage, team[1]] });
+      await enable();
+      const database = "why are my postgres joins slow";
+      const design = "which colour would suit a signup screen";
+      const followUp = "how many rows would the result contain";
+      const response = deferred<unknown>();
+      decide.mockResolvedValueOnce({ decision: "send", prefix: database, recipient: 0, intent: "request" })
+        .mockResolvedValueOnce({ decision: "send", prefix: design, recipient: 1, intent: "request" })
+        .mockReturnValueOnce(response.promise);
+      submit.mockResolvedValueOnce({ runId: "active" }).mockResolvedValueOnce({ runId: "design" });
+      for (const prefix of [database, design]) {
+        await type(prefix);
+        await advance(400);
+        await advance(1400);
+        await render({ value: "", targets: team });
+        await advance(550);
+      }
+      expect(submit).toHaveBeenCalledTimes(2);
+      await type(followUp);
+      await advance(400);
+      expect(decide.mock.calls[2][0].recent).toContain("Active #0: " + database);
+      await render({ targets: [{ ...idleSage, backlog: mode === "backlog", runId: mode === "replaced" ? "other" : null }, team[1]] });
+      await act(async () => response.resolve({
+        decision: "send", prefix: followUp, recipient: 0, intent: mode === "revision" ? "revision" : "request",
+      }));
+      await advance(1700);
+      expect(steer).not.toHaveBeenCalled();
+      expect(submit).toHaveBeenCalledTimes(mode === "request" ? 3 : 2);
+      if (mode === "request") expect(submit).toHaveBeenLastCalledWith(followUp, "sage", expect.anything());
+      else expect(hook.control.phase).toBe("held");
     },
   );
 

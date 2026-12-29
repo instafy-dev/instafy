@@ -1095,6 +1095,12 @@ for an independent request. You still get the usual preview and time to
 add a qualifier. A different ending or an unconfirmed recipient needs
 a fresh check. Gray text alone can never send a message.
 
+If you keep typing past a complete request, Studio can highlight it while
+your personal AI checks whether the following words start a new question.
+That check takes priority over suggesting more text. If the words add a
+detail to the current request, the preview can disappear without sending.
+You can pause with `Esc` throughout.
+
 ### Continuous typing
 
 Choose **+ → Continuous typing** in a writable, top-level chat with agents only.
