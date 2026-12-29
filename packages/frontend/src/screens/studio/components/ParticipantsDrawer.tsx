@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { useFreshnessClock } from "../../../extensions/useFreshnessClock";
 import { HumanAvatar } from "../../../components/HumanAvatar";
 import { HumanProfilePopover } from "../../../profile/HumanProfilePopover";
 import { Cpu, Cube, NavArrowRight, Xmark } from "iconoir-react";
@@ -36,9 +37,9 @@ import {
   type ParticipantAgent,
   type ParticipantEditingContext,
   type ParticipantRuntimeInfo,
-  type ParticipantSubscriptionUsage,
 } from "./chatParticipantsStore";
-import { formatReset, windowLabel } from "./subscriptionUsageFormat";
+import { currentUsageWindows, usageTone } from "./subscriptionUsageFormat";
+import { UsageWindowRows } from "./UsageWindowRows";
 import { useToastEdgePanelRef } from "../../../status/toastClearance";
 
 /**
@@ -98,99 +99,6 @@ function notableCredentialLine(
     default:
       return null;
   }
-}
-
-const USAGE_LOW_THRESHOLD = 25;
-
-function windowRemaining(
-  window: ParticipantSubscriptionUsage["windows"][number],
-  nowMs: number,
-): number {
-  // A window whose reset time has passed (with no fresher snapshot) has rolled
-  // over — the stale "used" figure would wrongly read as drained.
-  const lapsed = window.resetAt > 0 && window.resetAt * 1000 <= nowMs;
-  return lapsed ? 100 : Math.max(0, 100 - window.usedPercent);
-}
-
-// Only the windows actually running low. Their detail (reset times) appears
-// only then — but the headline % rides every row so agents' headroom can be
-// compared at a glance even when everyone is healthy.
-function lowUsageWindows(
-  usage: ParticipantSubscriptionUsage,
-  nowMs: number,
-): ParticipantSubscriptionUsage["windows"] {
-  return usage.windows.filter(
-    (window) => windowRemaining(window, nowMs) <= USAGE_LOW_THRESHOLD,
-  );
-}
-
-// The tightest window's remaining % — the number that answers "how much can I
-// still lean on this agent". Null when the credential reports no windows.
-function lowestRemaining(
-  usage: ParticipantSubscriptionUsage,
-  nowMs: number,
-): number | null {
-  if (usage.windows.length === 0) return null;
-  return Math.min(
-    ...usage.windows.map((window) => windowRemaining(window, nowMs)),
-  );
-}
-
-// One compact line per low window: "<label> · <reset>" left, "<n>% left" right.
-function UsageWindowRow({
-  window,
-  nowMs,
-}: {
-  window: ParticipantSubscriptionUsage["windows"][number];
-  nowMs: number;
-}) {
-  const label = windowLabel(window.windowMinutes);
-  const remaining = windowRemaining(window, nowMs);
-  const remainingTone: "warning" | "danger" =
-    remaining <= 10 ? "danger" : "warning";
-  const reset = formatReset(window.resetAt, nowMs);
-  return (
-    <div
-      className="flex items-baseline justify-between gap-2 pt-0.5"
-      data-testid="participants-usage-window"
-    >
-      <Text
-        as="span"
-        variant="caption"
-        tone="muted"
-        className="min-w-0 truncate text-xxs max-[899px]:text-xs pointer-coarse:text-xs"
-      >
-        {label}
-        {reset ? ` · ${reset}` : ""}
-      </Text>
-      <Text
-        as="span"
-        variant="caption"
-        tone={remainingTone}
-        className="shrink-0 text-xxs max-[899px]:text-xs pointer-coarse:text-xs tabular-nums"
-      >
-        {remaining}% left
-      </Text>
-    </div>
-  );
-}
-
-function LowUsageRows({
-  windows,
-  nowMs,
-}: {
-  windows: ParticipantSubscriptionUsage["windows"];
-  nowMs: number;
-}) {
-  // Short rolling window first, longer window second.
-  const sorted = [...windows].sort((a, b) => a.windowMinutes - b.windowMinutes);
-  return (
-    <div className="mt-0.5" data-testid="participants-usage">
-      {sorted.map((window) => (
-        <UsageWindowRow key={window.kind} window={window} nowMs={nowMs} />
-      ))}
-    </div>
-  );
 }
 
 const DEFAULT_MENU_KEY = "__default__";
@@ -568,14 +476,7 @@ export function ParticipantsDrawer({
   const snapshot = useChatParticipantsSnapshot();
   // It lies over the workspace's right edge: toasts sit left of it.
   const toastEdgePanel = useToastEdgePanelRef<HTMLElement>(true);
-  // Relative reset times ("resets in 2h 10m") go stale between snapshots, so
-  // re-tick every 30s while the drawer is open. Cheap: a single interval, no
-  // network. Seeded lazily so tests can render deterministically at mount.
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
-    return () => window.clearInterval(id);
-  }, []);
+  const nowMs = useFreshnessClock();
 
   // Escape closes; the panel is docked-style (no backdrop), so this is the
   // keyboard exit alongside the header close button and the facepile toggle.
@@ -795,30 +696,13 @@ export function ParticipantsDrawer({
                     ]
                       .filter(Boolean)
                       .join(" · ");
-                    const usageLive =
-                      agent.subscriptionUsage != null &&
-                      (agent.credentialState === "default" ||
-                        agent.credentialState === "pinned");
-                    // Headline headroom rides EVERY row (no dedup) so agents can
-                    // be compared at a glance — and a sibling on a shared, drained
-                    // credential can't look deceptively fine.
-                    const remaining = usageLive
-                      ? lowestRemaining(
-                          agent.subscriptionUsage as ParticipantSubscriptionUsage,
-                          nowMs,
-                        )
-                      : null;
-                    // The reset-time detail rows appear only when low — and once
-                    // per shared credential, on the first agent that uses it.
-                    const lowWindows =
-                      usageLive &&
-                      agent.credentialId != null &&
-                      !usageShownFor.has(agent.credentialId)
-                        ? lowUsageWindows(
-                            agent.subscriptionUsage as ParticipantSubscriptionUsage,
-                            nowMs,
-                          )
-                        : [];
+                    const windows = agent.credentialState === "default" || agent.credentialState === "pinned"
+                      ? currentUsageWindows(agent.subscriptionUsage, nowMs) : [];
+                    // All agents show their tightest allowance. Low-window details
+                    // appear once per shared login.
+                    const remaining = windows.length ? Math.min(...windows.map(w => w.remaining)) : null;
+                    const lowWindows = agent.credentialId && !usageShownFor.has(agent.credentialId)
+                      ? windows.filter(w => usageTone(w.remaining) !== "muted") : [];
                     if (lowWindows.length > 0 && agent.credentialId) {
                       usageShownFor.add(agent.credentialId);
                     }
@@ -911,13 +795,7 @@ export function ParticipantsDrawer({
                               <Text
                                 as="span"
                                 variant="caption"
-                                tone={
-                                  remaining <= 10
-                                    ? "danger"
-                                    : remaining <= USAGE_LOW_THRESHOLD
-                                      ? "warning"
-                                      : "muted"
-                                }
+                                tone={usageTone(remaining)}
                                 className="shrink-0 text-xxs max-[899px]:text-xs pointer-coarse:text-xs tabular-nums"
                                 data-testid="participants-agent-headroom"
                               >
@@ -936,7 +814,9 @@ export function ParticipantsDrawer({
                             </Text>
                           ) : null}
                           {lowWindows.length > 0 ? (
-                            <LowUsageRows windows={lowWindows} nowMs={nowMs} />
+                            <div className="mt-0.5" data-testid="participants-usage">
+                              <UsageWindowRows windows={lowWindows} testId="participants-usage-window" />
+                            </div>
                           ) : null}
                         </div>
                         {runningSet.has(agent.handle) ? (

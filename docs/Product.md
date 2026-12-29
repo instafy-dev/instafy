@@ -409,6 +409,17 @@ editing uses the existing permission to write to the space.
 
 **Your AI** identifies account-owned connections and agent profiles. The Team view shows their
 visible work; it does not expose or transfer another person's provider credentials.
+In **Your AI → Connections**, a personal ChatGPT account shows the remaining percentage
+for each usage window, its reset time when known and when the provider last reported
+usage. **Conversation members** shows the tightest current limit beside the agent.
+A window drops out once it resets. If there is no current reading, Connections shows
+**Usage unavailable**. The next provider report refreshes the figures.
+
+During browser login for ChatGPT, a connection failure or timeout while Studio checks
+for approval leaves the current device code pending until its deadline. Keep the dialog
+open. Studio continues checking without asking for another code. If the account
+is already at its usage limit, Studio keeps the connection and lets you know
+you can switch accounts or wait for the reset.
 
 ## Switching teams and chats
 

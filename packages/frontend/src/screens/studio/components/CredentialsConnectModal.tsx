@@ -1,10 +1,8 @@
 import {
   useCallback,
   useEffect,
-  useMemo,
   useState,
   type ChangeEvent,
-  type CSSProperties,
   type RefObject,
 } from "react";
 import { NavArrowLeft } from "iconoir-react";
@@ -38,6 +36,7 @@ import {
 } from "./desktopCodexAuthJson";
 import { isChatGptDeviceCodeLoginDisabledError } from "./device-auth/deviceAuthErrors";
 import type { DeviceAuthSession } from "./device-auth/useDeviceAuthFlow";
+import { secretInputProps } from "./secretInputProps";
 
 export type CredentialsConnectModalStep =
   | "picker"
@@ -205,30 +204,6 @@ export function CredentialsConnectModal({
   const [showDesktopDeviceCodePrerequisite, setShowDesktopDeviceCodePrerequisite] =
     useState(false);
   const [engineBusy, setEngineBusy] = useState(false);
-  const canMaskWithTextSecurity = useMemo(() => {
-    if (typeof window === "undefined") {
-      return false;
-    }
-
-    const style = window.document?.documentElement?.style;
-    if (style && ("WebkitTextSecurity" in style || "webkitTextSecurity" in style)) {
-      return true;
-    }
-
-    const cssSupports = (
-      window as unknown as { CSS?: { supports?: (property: string, value: string) => boolean } }
-    ).CSS?.supports;
-    if (typeof cssSupports !== "function") {
-      return false;
-    }
-
-    return cssSupports("-webkit-text-security", "disc");
-  }, []);
-
-  const apiKeyInputType = canMaskWithTextSecurity ? "text" : "password";
-  const apiKeyInputStyle: CSSProperties | undefined = canMaskWithTextSecurity
-    ? ({ WebkitTextSecurity: "disc" } as unknown as CSSProperties)
-    : undefined;
 
   const shouldPromptForAuthJsonUpload = shouldPromptForCodexAuthJsonUpload(
     desktopCodexAuthJsonStatus,
@@ -516,15 +491,7 @@ export function CredentialsConnectModal({
                 placeholder="Paste key"
                 size="sm"
                 radius="xl"
-                type={apiKeyInputType}
-                style={apiKeyInputStyle}
-                autoComplete="off"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                data-lpignore="true"
-                data-bwignore="true"
-                data-1p-ignore="true"
+                {...secretInputProps()}
                 data-testid="credentials-openai-api-key-input"
                 disabled={
                   !canManageAiConnections ||
@@ -576,15 +543,7 @@ export function CredentialsConnectModal({
                 placeholder="Paste key"
                 size="sm"
                 radius="xl"
-                type={apiKeyInputType}
-                style={apiKeyInputStyle}
-                autoComplete="off"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                data-lpignore="true"
-                data-bwignore="true"
-                data-1p-ignore="true"
+                {...secretInputProps()}
                 data-testid="credentials-deepseek-api-key-input"
                 disabled={!canManageAiConnections || connectPending || apiKeyPendingProvider !== null}
               />
@@ -628,15 +587,7 @@ export function CredentialsConnectModal({
                 placeholder="Paste key"
                 size="sm"
                 radius="xl"
-                type={apiKeyInputType}
-                style={apiKeyInputStyle}
-                autoComplete="off"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                data-lpignore="true"
-                data-bwignore="true"
-                data-1p-ignore="true"
+                {...secretInputProps()}
                 data-testid="credentials-zai-api-key-input"
                 disabled={!canManageAiConnections || connectPending || apiKeyPendingProvider !== null}
               />
@@ -678,15 +629,7 @@ export function CredentialsConnectModal({
                 placeholder="Paste key"
                 size="sm"
                 radius="xl"
-                type={apiKeyInputType}
-                style={apiKeyInputStyle}
-                autoComplete="off"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                data-lpignore="true"
-                data-bwignore="true"
-                data-1p-ignore="true"
+                {...secretInputProps()}
                 data-testid="credentials-gemini-api-key-input"
                 disabled={
                   !canManageAiConnections ||

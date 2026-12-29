@@ -50,6 +50,8 @@ export type BrowserHumanInputOptions = {
   identityKey: string;
   /** Caller must validate exact user/runtime/page/origin before passing a request. */
   request: BrowserHumanInputRequest | null;
+  /** Personal Browser tracks the pause across redirects separately from the page's field hints. */
+  pendingHandoff?: Pick<BrowserHumanInputRequest, "handoffId" | "expiresAtMs"> | null;
   /**
    * The pause whose turn a Stop ended (the chat's record of the Stop, never a
    * run's canceled status alone: a take-over cancels its run too, and its
@@ -128,14 +130,16 @@ export function useBrowserHumanInput(options: BrowserHumanInputOptions) {
     setDismissedId(stoppedHandoffId);
     setStartedIdentity(null);
   }
-  const liveRequest = request && request.expiresAtMs > now && request.handoffId !== dismissedId ? request : null;
-  // Keep only the manual-step UI across a user-driven login/navigation. The
-  // origin-bound field guidance may disappear, but continuation still starts a fresh
-  // exact-page turn once authoritative human ownership is confirmed.
+  // The Personal bridge sees every pause, even if a redirect clears the
+  // fields before React renders. Only Shared needs to remember it here.
+  const { pendingHandoff } = options;
+  const handoff = pendingHandoff === undefined ? request : pendingHandoff;
+  const liveHandoff = handoff && handoff.expiresAtMs > now && handoff.handoffId !== dismissedId ? handoff : null;
+  const liveRequest = request && request.handoffId === liveHandoff?.handoffId && request.expiresAtMs > now ? request : null;
   useEffect(() => {
-    if (liveRequest) setStartedIdentity(identityKey);
-  }, [identityKey, liveRequest]);
-  const active = Boolean(liveRequest) || startedIdentity === identityKey;
+    if (pendingHandoff === undefined && liveRequest) setStartedIdentity(identityKey);
+  }, [identityKey, liveRequest, pendingHandoff]);
+  const active = Boolean(liveHandoff) || startedIdentity === identityKey;
 
   const takeOver = useCallback(async () => {
     if (!canTakeOver || busyRef.current) return;
@@ -157,23 +161,28 @@ export function useBrowserHumanInput(options: BrowserHumanInputOptions) {
   const sendContinuation = useCallback(async () => {
     const epoch = generation.current;
     busyRef.current = true;
+    // Desktop consumes the handoff before sending. Keep the person's
+    // explicit retry available if startup or dispatch fails, without
+    // retaining any field guidance or control grant.
+    if (pendingHandoff) setStartedIdentity(identityKey);
     setBusy("continue");
     setError(null);
     try {
       const sent = await onContinue(BROWSER_HUMAN_INPUT_CONTINUE_PROMPT);
       if (generation.current !== epoch) return;
       if (!sent) throw new Error("The browser task was not sent. Your manual input remains on the page; try again when ready.");
-      setDismissedId(request?.handoffId ?? null);
+      setDismissedId(handoff?.handoffId ?? null);
       setStartedIdentity(null);
     } catch (cause) {
       if (generation.current === epoch) setError(cause instanceof Error ? cause.message : "Unable to continue.");
     } finally {
       if (generation.current === epoch) { busyRef.current = false; setBusy(null); }
     }
-  }, [onContinue, request?.handoffId]);
+  }, [onContinue, handoff?.handoffId, pendingHandoff, identityKey]);
 
   const continueTask = useCallback(async () => {
     if (!active || !canContinue || busyRef.current) return;
+    if (pendingHandoff && Date.now() >= pendingHandoff.expiresAtMs) return;
     if (humanControlConfirmed) return sendContinuation();
     if (!takeControl) return;
     // Nobody holds the browser: take it, as Take control does, then go on.
@@ -187,7 +196,7 @@ export function useBrowserHumanInput(options: BrowserHumanInputOptions) {
       return;
     }
     setContinueOnControl(identityKey);
-  }, [active, canContinue, humanControlConfirmed, identityKey, sendContinuation, takeControl]);
+  }, [active, canContinue, humanControlConfirmed, identityKey, pendingHandoff, sendContinuation, takeControl]);
   const continueTaskRef = useRef(continueTask);
   continueTaskRef.current = continueTask;
   const controlFree = Boolean(takeControl);

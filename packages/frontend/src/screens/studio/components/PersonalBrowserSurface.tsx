@@ -42,7 +42,7 @@ import { useStudioModalNativeOcclusion } from "../../../components/aria/studioMo
 import { BrowserToolsOverlayContext, BrowserToolsPopover } from "./BrowserToolsPopover";
 import { BrowserExpandButton } from "./BrowserExpandButton";
 import { SendPageToOctoButton } from "./SendPageToOctoButton";
-import { BrowserHumanInputStatus } from "./BrowserHumanInputControls";
+import { BrowserHumanInputContinue, BrowserHumanInputStatus, canLetOctoContinue } from "./BrowserHumanInputControls";
 import { useBrowserHumanInput } from "./useBrowserHumanInput";
 import { BrowserStateBadge } from "./BrowserStateBadge";
 import { BrowserReadingRow } from "./BrowserReadingRow";
@@ -363,6 +363,9 @@ export function PersonalBrowserSurface({
     let disposed = false;
     let frame: number | null = null;
     const reportNow = () => {
+      if (disposed) return;
+      if (frame !== null) window.cancelAnimationFrame(frame);
+      frame = null;
       const rect = viewport.getBoundingClientRect();
       const viewportWidth = window.visualViewport?.width ?? window.innerWidth;
       const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
@@ -409,18 +412,16 @@ export function PersonalBrowserSurface({
       }).catch(() => undefined);
     };
     const report = () => {
-      if (frame !== null) window.cancelAnimationFrame(frame);
-      frame = window.requestAnimationFrame(() => {
-        frame = null;
-        reportNow();
-      });
+      if (frame === null) frame = window.requestAnimationFrame(reportNow);
     };
 
     reportBoundsRef.current = reportNow;
     // Visibility is a handoff, not a resize: send it in this layout pass so
     // switching back does not insert an extra hidden native frame.
     reportNow();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(report);
+    // The pane can start at zero height. ResizeObserver already runs after
+    // layout, so publish its first usable bounds even if frames are paused.
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reportNow);
     observer?.observe(viewport);
     window.addEventListener("resize", report);
     window.addEventListener("scroll", report, true);
@@ -520,6 +521,7 @@ export function PersonalBrowserSurface({
   }
   const humanInputOptions = {
     identityKey: `${humanInputIdentityKey ?? ""}:${ownerId}`,
+    pendingHandoff: ownsNativeStatus && model.status?.agentControlEnabled === false ? model.pendingHandoff : null,
     request: ownsNativeStatus && personalHumanInputRequest && personalHumanInputRequest.origin === browserPageOrigin(model.status?.url) ? personalHumanInputRequest : null,
     canTakeOver: active && ownsNativeStatus && model.status?.agentControlEnabled === true && typeof model.status?.humanControlReady === "boolean",
     humanControlConfirmed: ownsNativeStatus && ready && model.status?.humanControlReady === true,
@@ -552,6 +554,9 @@ export function PersonalBrowserSurface({
       model.status?.agentControlEnabled === true && !model.status?.tabControlActive,
     agentPageIds: personalPages.filter((page) => page.isActive).map((page) => page.id),
   });
+  const humanInputControls = { ...humanInputOptions, state: humanInputState };
+  const showHandoff = humanInputAvailable && !model.status?.tabControlActive &&
+    canLetOctoContinue(humanInputControls);
   const canOfferResume = !setup && ready && !model.status?.agentControlEnabled && !humanInputState.active;
   const resumeFromStatus = canOfferResume && browserStatus.state === "paused" && model.agentPhase !== "unavailable";
   const clearDataMessage =
@@ -652,7 +657,7 @@ export function PersonalBrowserSurface({
             }
           />
         }
-        status={setup && (browserStatus.state === "ready" || browserStatus.state === "paused") ? null :
+        status={showHandoff || (setup && (browserStatus.state === "ready" || browserStatus.state === "paused")) ? null :
           <BrowserStatusPill
             compact={compactChrome}
             detail={ready ? browserStatus.detail : undefined}
@@ -667,7 +672,7 @@ export function PersonalBrowserSurface({
         }
         actions={
           <>
-          {humanInputAvailable && !model.status?.tabControlActive ? <BrowserHumanInputStatus {...humanInputOptions} state={humanInputState} /> : null}
+          {humanInputAvailable && !model.status?.tabControlActive ? <BrowserHumanInputStatus {...humanInputControls} continueInRow={showHandoff} /> : null}
           {canOfferResume && model.agentPhase === "unavailable" ? (
             <IconButton
               aria-label="Retry agent control"
@@ -759,7 +764,7 @@ export function PersonalBrowserSurface({
                   {model.status?.tabControlActive
                     ? "Take back control before continuing the AI task."
                     : humanInputState.active
-                    ? "When ready, choose Let Octo continue in the browser toolbar."
+                    ? "When ready, choose Let Octo continue."
                     : humanInputLocked
                     ? "Take over to change approvals."
                     : ownerTierApproval
@@ -824,6 +829,16 @@ export function PersonalBrowserSurface({
         }
         testId="personal-browser-chrome"
       />
+      {showHandoff ? (
+        <InlineNotice
+          appearance="bar"
+          className="shrink-0"
+          data-testid="browser-human-input-row"
+          actions={<BrowserHumanInputContinue {...humanInputControls} />}
+        >
+          Finish this step on the page. Octo will wait until you choose to continue.
+        </InlineNotice>
+      ) : null}
       {setup ? (
         <InlineNotice
           appearance="bar"

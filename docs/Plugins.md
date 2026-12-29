@@ -295,6 +295,8 @@ install the catalog version in this space. If it is already installed, choose
 **Continue setup** to verify its files against the catalog and run setup on
 that copy. Studio leaves changed files alone. You can always open **Connect a
 tool** yourself.
+If the first reply fails, **Retry** can suggest the same plugins that are
+still available for that request. It does not approve installation or browser access.
 
 Setup checks for an existing connection first. When a plugin needs a key from a known site,
 **Yes, guide me** opens Instafy's browser to help find the settings. Sign in yourself and keep
@@ -302,6 +304,8 @@ the key hidden there. People watching the shared browser can see its pages, and 
 page snapshots. Reveal the key in your own private tab and paste it into the masked field in
 Studio. **I’ll provide it myself** moves focus to the masked field or **Add secret**.
 You can also use the field directly. Never paste a key into chat.
+Sensitive fields use the browser’s native password control. Even if Studio warns
+that a pasted value includes extra words, it stays hidden until you choose to show it.
 
 Review which agents can use the key before choosing **Save and continue**. A new key
 defaults to Octo. Replacing a key keeps its existing access unless the card names a

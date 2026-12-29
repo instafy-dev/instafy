@@ -10,6 +10,7 @@ import { Spinner } from "../../../components/Spinner";
 import { controllerClient } from "../../../sdk/instafy";
 import { useStatus } from "../../../status/useStatus";
 import { grantCaption, saveRecipients, secretGrants, type SecretGrants } from "./secretGrants";
+import { secretInputProps } from "./secretInputProps";
 import { describeSecretValueProblem } from "./secretValueShape";
 
 // The field group for one or more project secrets: an input per value, the
@@ -57,10 +58,6 @@ type SecretValueDraft = {
 function normalizeSecretName(value: string): string | null {
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
-}
-
-function createDefaultDraft(sensitive = true): SecretValueDraft {
-  return { value: "", visible: !sensitive };
 }
 
 export function InlineSecretsForm({
@@ -141,13 +138,7 @@ export function InlineSecretsForm({
     return out;
   }, [secrets]);
 
-  const [drafts, setDrafts] = useState<Record<string, SecretValueDraft>>(() => {
-    const initial: Record<string, SecretValueDraft> = {};
-    for (const secret of normalizedSecrets) {
-      initial[secret.name] = createDefaultDraft(secret.sensitive !== false);
-    }
-    return initial;
-  });
+  const [drafts, setDrafts] = useState(() => new Map<string, SecretValueDraft>());
   const [saving, setSaving] = useState(false);
   const [savedAtByName, setSavedAtByName] = useState<Record<string, number>>({});
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -168,7 +159,7 @@ export function InlineSecretsForm({
   const missingNames = useMemo(() => {
     const missing: string[] = [];
     for (const secret of normalizedSecrets) {
-      const draft = drafts[secret.name];
+      const draft = drafts.get(secret.name);
       if (!draft?.value.trim()) {
         missing.push(secret.name);
       }
@@ -177,14 +168,14 @@ export function InlineSecretsForm({
   }, [drafts, normalizedSecrets]);
 
   const problemsByName = useMemo(() => {
-    const problems: Record<string, string> = {};
+    const problems = new Map<string, string>();
     for (const secret of normalizedSecrets) {
       if (!secret.sensitive) {
         continue;
       }
-      const problem = describeSecretValueProblem(drafts[secret.name]?.value ?? "");
+      const problem = describeSecretValueProblem(drafts.get(secret.name)?.value ?? "");
       if (problem) {
-        problems[secret.name] = problem;
+        problems.set(secret.name, problem);
       }
     }
     return problems;
@@ -194,43 +185,14 @@ export function InlineSecretsForm({
     Boolean(projectId) &&
     normalizedSecrets.length > 0 &&
     missingNames.length === 0 &&
-    Object.keys(problemsByName).length === 0 &&
+    problemsByName.size === 0 &&
     !saving;
 
-  const sensitiveByName = useMemo(
-    () => new Map(normalizedSecrets.map((secret) => [secret.name, secret.sensitive])),
-    [normalizedSecrets],
-  );
-
-  const setDraftValue = useCallback(
-    (name: string, value: string) => {
-      // Words in place of the value are named as they land, and the field
-      // unmasks so they can be read: a masked sentence looks like a token.
-      const unmask =
-        sensitiveByName.get(name) !== false && describeSecretValueProblem(value) !== null;
-      setDrafts((current) => {
-        const existing = current[name] ?? createDefaultDraft();
-        return {
-          ...current,
-          [name]: { ...existing, value, visible: unmask ? true : existing.visible },
-        };
-      });
-    },
-    [sensitiveByName],
-  );
-
-  const toggleDraftVisible = useCallback((name: string) => {
-    setDrafts((current) => {
-      const existing = current[name] ?? createDefaultDraft();
-      return {
-        ...current,
-        [name]: {
-          ...existing,
-          visible: !existing.visible,
-        },
-      };
-    });
-  }, []);
+  // Only an explicit toggle can reveal a sensitive value. Even an invalid
+  // paste can include a real key beside the extra words.
+  function updateDraft(name: string, draft: SecretValueDraft) {
+    setDrafts((current) => new Map(current).set(name, draft));
+  }
 
   const handleSave = useCallback(async () => {
     if (!projectId) {
@@ -253,7 +215,7 @@ export function InlineSecretsForm({
       if (!secret.sensitive) {
         continue;
       }
-      const problem = describeSecretValueProblem(drafts[secret.name]?.value ?? "");
+      const problem = describeSecretValueProblem(drafts.get(secret.name)?.value ?? "");
       if (problem) {
         failSave(problem);
         return;
@@ -288,7 +250,7 @@ export function InlineSecretsForm({
       const savedNames: string[] = [];
 
       for (const secret of normalizedSecrets) {
-        const draft = drafts[secret.name];
+        const draft = drafts.get(secret.name);
         const value = draft?.value ?? "";
         const trimmedValue = value.trim();
         if (!trimmedValue) {
@@ -356,10 +318,8 @@ export function InlineSecretsForm({
         return next;
       });
       setDrafts((current) => {
-        const next: Record<string, SecretValueDraft> = { ...current };
-        for (const name of savedNames) {
-          next[name] = { ...createDefaultDraft(), visible: next[name]?.visible ?? false };
-        }
+        const next = new Map(current);
+        for (const name of savedNames) next.delete(name);
         return next;
       });
     } finally {
@@ -388,12 +348,12 @@ export function InlineSecretsForm({
     <div className="mt-2 space-y-2">
       <div className="space-y-2">
         {normalizedSecrets.map((secret, index) => {
-          const draft = drafts[secret.name] ?? createDefaultDraft(secret.sensitive !== false);
+          const draft = drafts.get(secret.name) ?? { value: "", visible: secret.sensitive === false };
           // The badge stays for as long as the card is on screen: a state that
           // erased itself after a minute left the person with no answer to
           // "did that save?".
           const saved = typeof savedAtByName[secret.name] === "number";
-          const problem = problemsByName[secret.name] ?? null;
+          const problem = problemsByName.get(secret.name);
           return (
             <Field key={secret.name} label={namesShownByHost ? undefined : secret.name}
               htmlFor={`${fieldId}-${index}`} size="xs" labelClassName="font-mono"
@@ -407,28 +367,19 @@ export function InlineSecretsForm({
               <div className="relative">
                 <Input id={`${fieldId}-${index}`}
                   value={draft.value}
-                  onChange={(event) => setDraftValue(secret.name, event.target.value)}
+                  onChange={(event) => updateDraft(secret.name, { ...draft, value: event.target.value })}
                   placeholder={secret.valueHint ? `${secret.valueHint}…` : "Paste it here"}
                   data-credential-target={draft.visible || saved ? undefined : ""}
                   aria-label={`${secret.valueLabel ?? secret.name} value`}
-                  type="text"
+                  {...secretInputProps(draft.visible)}
                   size="sm"
                   radius="xl"
                   disabled={!projectId || saving}
                   {...(valueTestIdPrefix
                     ? { "data-testid": `${valueTestIdPrefix}-${secret.name.toUpperCase()}` }
                     : {})}
-                  // Keep this as text input + CSS masking so password managers
-                  // don't treat tokens like login forms.
-                  className={`pr-12 ${draft.visible ? "" : "[-webkit-text-security:disc]"}`}
+                  className="pr-12"
                   name={`secret-${secret.name}`}
-                  autoComplete="off"
-                  data-1p-ignore="true"
-                  data-lpignore="true"
-                  data-bwignore="true"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
                 />
                 <ToggleIconButton
                   appearance="bare"
@@ -436,7 +387,7 @@ export function InlineSecretsForm({
                   size="sm"
                   radius="full"
                   aria-label={draft.visible ? "Hide value" : "Show value"}
-                  onPress={() => toggleDraftVisible(secret.name)}
+                  onPress={() => updateDraft(secret.name, { ...draft, visible: !draft.visible })}
                   isDisabled={!projectId || saving}
                   // Centred with auto margins, not a translate: the Button presses
                   // in with a translate that would replace -50% and drop the eye.

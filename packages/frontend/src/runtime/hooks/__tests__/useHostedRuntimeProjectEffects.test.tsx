@@ -95,7 +95,6 @@ describe("opening a space does not start its machine", () => {
     } | null>(null);
     const latestReadyHostedRuntimeRef = useRef<{ projectId: string; runtimeId: string } | null>(null);
     const previousPreferredRuntimeIdRef = useRef<string | null>(null);
-    const runtimeOfflineAlertRef = useRef<string | null>(null);
     const previousRuntimeProjectIdRef = useRef<string | null>(null);
     const lastPreferredRuntimeIdRef = useRef<string | null>(null);
     const preferenceClearRequestedRef = useRef(false);
@@ -138,13 +137,13 @@ describe("opening a space does not start its machine", () => {
       preferredPromptDismissed: false,
       setPreferredPromptDismissed: noop,
       shouldPromptCloudFallback: false,
-      resolvedPreferredRuntimeId: preferredEntry?.runtimeId ?? null,
+      suppressOfflinePrompt: false,
       preferredRuntimeEntry: preferredEntry,
       refreshRuntimeStatuses,
-      setPreferredRuntime,
-      showStatus,
+      setPreferredRuntime: (id) => setPreferredRuntime(id),
+      showStatus: (...args) => showStatus(...args),
+      hideStatus: () => {},
       previousPreferredRuntimeIdRef,
-      runtimeOfflineAlertRef,
       autoEnsureHostedRef,
       previousRuntimeProjectIdRef,
       lastPreferredRuntimeIdRef,

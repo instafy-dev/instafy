@@ -3066,8 +3066,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       conversationParticipants,
     });
   }, [conversationParticipants, mentionableUsers]);
+  const includedSkillPacks = useMemo(() => runtimeSkillPacks(runtimeStatuses ?? [], effectiveRuntimeId ?? null),
+    [runtimeStatuses, effectiveRuntimeId]);
   const failureRetryActions = useRunFailureRetryActions({
     messages,
+    includedSkillPacks,
     mentionableAgentHandles,
     resolvePromptAgentTargets,
     onStartNewMessage: (handle, originalText) => {
@@ -4938,7 +4941,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const connectSheet = useConnectSheetState();
   const connectSheetOpen = connectSheet.state !== null;
   const installedSkills = useInstalledSkillNames({
-    runtimePacks: connectSheetOpen ? runtimeSkillPacks(runtimeStatuses ?? [], effectiveRuntimeId ?? null) : undefined,
+    runtimePacks: connectSheetOpen ? includedSkillPacks : undefined,
     projectId: activeProjectId,
     runtimeId: effectiveRuntimeId ?? null,
     versioning: { mode: filesVersioningMode, originId: filesVersioningOriginId },
@@ -6945,10 +6948,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     projectId: activeProjectId, userId: currentUserId, check: installedSkills.check,
     offer: {
       agent: setupAgent, states: installedSkills.states, loading: installedSkills.loading, refresh: installedSkills.refresh,
-      included: runtimeSkillPacks(runtimeStatuses ?? [], effectiveRuntimeId ?? null),
+      included: includedSkillPacks,
     },
   }), [activeProjectId, currentUserId, setupAgent, installedSkills.check, installedSkills.states,
-    installedSkills.loading, installedSkills.refresh, runtimeStatuses, effectiveRuntimeId]);
+    installedSkills.loading, installedSkills.refresh, includedSkillPacks]);
   const draftConnector = useConnectorOffer({
     draft: setupAgent ? { draftKey: composerDraftKey, text: inputValue.trim(), recipient: setupAgent } : null,
     disabled: plainDraftDisabled || !!partnerPicker?.choice || !credentialsReady || outOfCredits || submissionPending,

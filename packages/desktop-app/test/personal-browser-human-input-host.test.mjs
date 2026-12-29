@@ -75,8 +75,8 @@ async function fixture(highlight = async () => true, options = {}) {
   const hostClearTimeout = options.fakeTimers ? (timer) => { timer.canceled = true; } : clearTimeout;
   vm.runInNewContext(hostCode, { module, exports: module.exports, URL, setTimeout: hostSetTimeout, clearTimeout: hostClearTimeout,
     require: (specifier) => dependencies[specifier] ?? require(specifier) });
-  const host = new module.exports.PersonalBrowserHost({ enabled: true, onReleaseExpiry() {}, onEmergencyPause(projectId) {
-    pauses.push({ projectId, paused: !host.getStatus().agentControlEnabled, credentials: host.getControlCredentials(projectId) });
+  const host = new module.exports.PersonalBrowserHost({ enabled: true, onReleaseExpiry() {}, onEmergencyPause(projectId, handoffId) {
+    pauses.push({ projectId, handoffId, paused: !host.getStatus().agentControlEnabled, credentials: host.getControlCredentials(projectId) });
   } });
   host.ownerWindow = { isDestroyed: () => false, isVisible: () => true, webContents: { focus() {} }, getContentBounds: () => ({ width: 800, height: 600 }) };
   host.view = { setVisible() {}, webContents: { isDestroyed: () => false, getURL: () => "https://example.test/", getTitle: () => "Disposable fixture", isLoading: () => false, stop() {},
@@ -96,8 +96,8 @@ test("Personal host handoff revokes credentials before requesting runtime stop a
   assert.equal(result.humanInputRequired, true);
   assert.equal(highlights.length, 1);
   assert.equal(highlights[0][0].expectation.identity, "fixture-document:1");
-  assert.deepEqual(pauses, [{ projectId: "project-fixture", paused: true, credentials: null }]);
   const status = host.getStatus();
+  assert.deepEqual(pauses, [{ projectId: "project-fixture", handoffId: status.humanInputRequest.handoffId, paused: true, credentials: null }]);
   assert.equal(status.agentControlEnabled, false);
   assert.equal(status.humanControlReady, true);
   assert.equal(status.humanInputRequest.origin, "https://example.test");
@@ -295,7 +295,17 @@ test("a Studio that names the handoff binds the kept mode to it", async () => {
   const { host, dialogs } = await fixture(undefined, { mode: "routine" });
   await host.handleControlOperation("request_human_input", { indices: [0] });
   const handoffId = host.getStatus().humanInputRequest.handoffId;
+  // A sign-in redirect clears the old page's guidance while the ordinary
+  // workspace is starting. Both startup checks must leave the handoff intact.
+  assert.equal(host.hasPendingHandoff("project-fixture", handoffId), true);
+  host.clearHumanInputGuidance();
+  assert.equal(host.getStatus().humanInputRequest, undefined);
+  assert.equal(host.hasPendingHandoff("other-project", handoffId), false);
+  assert.equal(host.hasPendingHandoff("project-fixture", "other-handoff"), false);
+  assert.equal(host.hasPendingHandoff("project-fixture", handoffId), true);
+  assert.equal(host.getControlCredentials("project-fixture"), null);
   host.enablePreparedAgentControl(await host.prepareAgentControl("routine", [], handoffId));
+  assert.equal(host.hasPendingHandoff("project-fixture", handoffId), false);
   assert.equal(routineStarts(dialogs), 1);
 });
 
@@ -304,6 +314,7 @@ for (const { name, cancel } of [
   { name: "Pause", cancel: (host) => host.pauseAgentControl() },
   { name: "the emergency pause", cancel: (host) => host.emergencyPauseAgentControl() },
   { name: "an owner change", cancel: (host) => { host.currentOwnerId = "another-owner"; } },
+  { name: "a profile change", cancel: (host) => { host.currentPartition = security.derivePersonalBrowserPartition("other-profile"); } },
   { name: "Clear data", cancel: async (host) => {
     Object.assign(host.view.webContents, {
       loadURL: async () => {},
@@ -316,7 +327,9 @@ for (const { name, cancel } of [
   test(`${name} cancels the kept mode of a handoff`, async () => {
     const { host, dialogs } = await fixture(undefined, { mode: "routine" });
     await host.handleControlOperation("request_human_input", { indices: [0] });
+    const handoffId = host.getStatus().humanInputRequest.handoffId;
     await cancel(host);
+    assert.equal(host.hasPendingHandoff("project-fixture", handoffId), false);
     host.enablePreparedAgentControl(await host.prepareAgentControl("routine"));
     assert.equal(routineStarts(dialogs), 2);
   });

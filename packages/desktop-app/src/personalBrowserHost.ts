@@ -179,7 +179,7 @@ type PersonalBrowserHostOptions = {
   // The main process puts expiry back through the same mutation lane as open
   // and navigation. That makes the lease check and close atomic with reclaim.
   onReleaseExpiry: (lease: PersonalBrowserReleaseLease) => void;
-  onEmergencyPause?: (projectId: string) => void;
+  onEmergencyPause?: (projectId: string, handoffId?: string) => void;
   onStatus?: (status: PersonalBrowserStatus) => void;
   /** Where teammate activity in a profile is kept; in memory when absent. */
   teammateActivity?: PersonalBrowserTeammateActivityStore;
@@ -1015,7 +1015,7 @@ export class PersonalBrowserHost {
     // dialog shows the dialog again.
     const handoff = this.agentControlEnabled
       ? null
-      : this.takeHandoffResume(projectId, partition, ownerId, requestedHandoffId);
+      : this.takeHandoffResume(projectId, requestedHandoffId);
     const resumesHandoff = handoff !== null && handoff.approvalMode === approvalMode &&
       requestedHosts.every((host) => handoff.knownHosts.includes(host));
     const knownHosts = this.agentControlEnabled
@@ -1096,25 +1096,20 @@ export class PersonalBrowserHost {
     };
   }
 
-  private takeHandoffResume(
-    projectId: string,
-    partition: string,
-    ownerId: string,
-    handoffId: unknown,
-  ): PersonalBrowserHandoffResume | null {
+  // A redirect clears the old page's field guidance. A workspace start can
+  // still check the handoff without consuming the person's right to continue.
+  hasPendingHandoff(projectId: string, handoffId: unknown): boolean {
     const handoff = this.handoffResume;
+    return !!handoff && !this.agentControlEnabled &&
+      handoff.handoffId === handoffId &&
+      handoff.projectId === projectId && this.currentProjectId === projectId &&
+      handoff.partition === this.currentPartition && handoff.ownerId === this.currentOwnerId &&
+      Date.now() < handoff.expiresAtMs;
+  }
+
+  private takeHandoffResume(projectId: string, handoffId: unknown = this.handoffResume?.handoffId) {
+    const handoff = this.hasPendingHandoff(projectId, handoffId) ? this.handoffResume : null;
     this.handoffResume = null;
-    if (
-      !handoff ||
-      // A Studio that names the handoff it continues binds the resume to it.
-      (handoffId !== undefined && handoffId !== handoff.handoffId) ||
-      handoff.projectId !== projectId ||
-      handoff.partition !== partition ||
-      handoff.ownerId !== ownerId ||
-      Date.now() >= handoff.expiresAtMs
-    ) {
-      return null;
-    }
     return handoff;
   }
 
@@ -2822,7 +2817,9 @@ export class PersonalBrowserHost {
           expiresAtMs: this.humanInputRequest.expiresAtMs,
         };
       }
-      if (this.currentProjectId) this.onEmergencyPause(this.currentProjectId);
+      // Capture the id synchronously. A redirect can clear the field hints
+      // while Desktop is still waiting to stop the browser worker.
+      if (this.currentProjectId) this.onEmergencyPause(this.currentProjectId, this.humanInputRequest.handoffId);
       this.emitStatus();
       return { humanInputRequired: true, message: "Control has been revoked. The user will fill the highlighted fields directly and explicitly start a fresh browser turn. Do not request or repeat their values." };
     }

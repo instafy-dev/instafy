@@ -55,6 +55,8 @@ describe("RuntimeMenuPanel", () => {
     hostedRuntimeTakeoverInProgress = false,
     runtimeOptions = [],
     selectedRuntimeId = null,
+    restoredStandInId,
+    onSelectOption = vi.fn(),
     onStartRuntime,
     onShowSelfHostHelp,
     interactionMode,
@@ -67,6 +69,8 @@ describe("RuntimeMenuPanel", () => {
     hostedRuntimeTakeoverInProgress?: boolean;
     runtimeOptions?: RuntimeMenuOption[];
     selectedRuntimeId?: string | null;
+    restoredStandInId?: string;
+    onSelectOption?: (id: string | null) => void;
     onStartRuntime?: (runtimeId: string | null) => void;
     onShowSelfHostHelp?: () => void;
     interactionMode?: "picker" | "manage";
@@ -83,7 +87,8 @@ describe("RuntimeMenuPanel", () => {
           hostedRuntimeTakeoverInProgress={hostedRuntimeTakeoverInProgress}
           runtimeOptions={runtimeOptions}
           selectedRuntimeId={selectedRuntimeId}
-          onSelectOption={vi.fn()}
+          restoredStandInId={restoredStandInId}
+          onSelectOption={onSelectOption}
           onStartRuntime={onStartRuntime}
           onShowSelfHostHelp={onShowSelfHostHelp}
           emptyStateMessage="No machine is connected to this space yet."
@@ -156,6 +161,25 @@ describe("RuntimeMenuPanel", () => {
     expect(container.textContent).toContain("Selected machine: Instafy Cloud");
     expect(container.textContent).toContain("Use best available");
     expect(container.textContent).not.toMatch(/pinned/i);
+  });
+
+  it("keeps a saved choice distinct from the restored computer until the person changes it", async () => {
+    const onSelectOption = vi.fn();
+    const saved = runtimeOption({ id: "saved", label: "Desktop", isLikelyLocal: true });
+    await renderPanel({
+      interactionMode: "manage", selectedRuntimeId: "saved", restoredStandInId: "restored",
+      runtimeOptions: [saved, { ...saved, id: "restored", state: "online" }], onSelectOption,
+    });
+    const row = (id: string) => container.querySelector<HTMLElement>(`[data-runtime-option-id="${id}"]`)!;
+    expect(row("saved").textContent).toContain("Saved");
+    expect(row("restored").textContent).toContain("In use");
+    expect(container.textContent).not.toContain("Selected machine");
+    await act(async () => row("restored").querySelector<HTMLElement>('[role="button"]')!.click());
+    expect(onSelectOption).not.toHaveBeenCalled();
+    const button = (label: string) => Array.from(container.querySelectorAll("button")).find((el) => el.textContent === label)!;
+    await act(async () => button("Make preferred").click());
+    await act(async () => button("Clear choice").click());
+    expect(onSelectOption.mock.calls).toEqual([["restored"], [null]]);
   });
 
   it("promotes reconnect over the empty action after a hosted runtime failure", async () => {

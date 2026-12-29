@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   ensure: vi.fn(),
   fetchStatus: vi.fn(),
   showStatus: vi.fn(),
+  hideStatus: vi.fn(),
 }));
 
 vi.mock("../../sdk/instafy", async () => {
@@ -31,9 +32,10 @@ vi.mock("../../sdk/instafy", async () => {
 vi.mock("../../projects/useProject", () => ({
   useProject: () => ({ activeProjectId: "space", projectInitialized: true, canWriteProject: true }),
 }));
-vi.mock("../../status/useStatus", () => ({ useStatus: () => ({ showStatus: mocks.showStatus }) }));
+vi.mock("../../status/useStatus", () => ({ useStatus: () => ({ showStatus: mocks.showStatus, hideStatus: mocks.hideStatus }) }));
 vi.mock("../hooks/useRuntimeControllerSync", () => ({ useRuntimeControllerSync: () => {} }));
 
+import { useRestoreDesktopWorkspace } from "../desktopSpaceStart";
 import { clearRestoredAwaitingIntent, markRestoredAwaitingIntent } from "../idlePauseRegistry";
 import { RuntimeOperationsProvider, useRuntimeOperations } from "../RuntimeOperationsProvider";
 import { RuntimeStateProvider } from "../RuntimeStateProvider";
@@ -59,12 +61,25 @@ function machine(runtimeId: string, status: "stopped" | "requested") {
 
 let operations: ReturnType<typeof useRuntimeOperations> | null = null;
 
-function Machines() {
+function Machines({ desktop }: { desktop: boolean }) {
   operations = useRuntimeOperations();
+  useRestoreDesktopWorkspace(desktop ? "space" : null);
   return null;
 }
 
 let root: Root;
+
+async function renderMachines(desktop: boolean) {
+  await act(async () => {
+    root.render(
+      <RuntimeStateProvider>
+        <RuntimeOperationsProvider>
+          <Machines desktop={desktop} />
+        </RuntimeOperationsProvider>
+      </RuntimeStateProvider>,
+    );
+  });
+}
 
 beforeEach(async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -80,15 +95,7 @@ beforeEach(async () => {
   // As in a space that was just opened: nothing starts until the person asks.
   markRestoredAwaitingIntent("space");
   root = createRoot(document.createElement("div"));
-  await act(async () => {
-    root.render(
-      <RuntimeStateProvider>
-        <RuntimeOperationsProvider>
-          <Machines />
-        </RuntimeOperationsProvider>
-      </RuntimeStateProvider>,
-    );
-  });
+  await renderMachines(false);
   await act(async () => {
     await operations!.refreshRuntimeStatuses();
   });
@@ -99,8 +106,76 @@ afterEach(async () => {
     root.unmount();
   });
   clearRestoredAwaitingIntent("space");
+  vi.useRealTimers();
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
   delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+});
+
+it("shows only the ordinary worker Desktop restored while a saved computer is offline", async () => {
+  let finishRestore!: (id: string) => void;
+  vi.stubGlobal("instafyDesktop", {
+    restoreDesktopWorkspace: () => new Promise<string>((resolve) => { finishRestore = resolve; }),
+  });
+  const picked = {
+    ...machine("picked", "stopped"), provider: "self-hosted", displayName: "Desktop",
+    isLocal: true, isPrivateSelfHosted: true, isPickedByPerson: true,
+  };
+  const ready: ControllerRuntimeStatusEntry = {
+    ...picked, isPreferred: false, isPickedByPerson: false, runtimeId: "restored",
+    status: "ready", health: "online", lastSeenAt: new Date().toISOString(),
+  };
+  let runtimes: ControllerRuntimeStatusEntry[] = [picked];
+  mocks.fetchStatus.mockImplementation(async () => ({ runtimes, preferredRuntimeId: "picked" }));
+  await renderMachines(true);
+  await act(async () => { await operations!.refreshRuntimeStatuses(); });
+  expect(mocks.showStatus).not.toHaveBeenCalled();
+
+  // The host has an id, but its process hasn't registered at the first read.
+  vi.useFakeTimers();
+  await act(async () => finishRestore("restored"));
+  expect(operations!.restoredStandInId).toBeNull();
+  expect(mocks.showStatus).not.toHaveBeenCalled();
+  runtimes = [picked, ready];
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(operations!.restoredStandInId).toBe("restored");
+  // The registration deadline must not revive the stale prompt.
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(mocks.showStatus).not.toHaveBeenCalled();
+
+  // Session placement and a Personal Browser worker with the same label
+  // are not evidence of an ordinary workspace restore.
+  await act(async () => operations!.setSessionRuntimeOverride("restored"));
+  expect(operations!.restoredStandInId).toBeNull();
+  expect(mocks.showStatus).toHaveBeenCalledTimes(1);
+  await act(async () => operations!.clearSessionRuntimeOverride());
+  expect(mocks.hideStatus).toHaveBeenCalledWith("offline-machine-picked");
+  runtimes = [picked, { ...ready, runtimeId: "browser" }];
+  await act(async () => { await operations!.refreshRuntimeStatuses(); });
+  expect(operations!.restoredStandInId).toBeNull();
+  runtimes = [picked, ready, {
+    ...ready, runtimeId: "cloud", provider: "instafy-cloud", isLocal: false, isPrivateSelfHosted: false,
+  }];
+  await act(async () => { await operations!.refreshRuntimeStatuses(); });
+  expect(operations!.effectiveRuntimeId).toBe("cloud");
+  expect(operations!.restoredStandInId).toBeNull();
+  expect(mocks.showStatus).toHaveBeenCalledTimes(2);
+});
+
+it.each(["missing", "stopped"])("warns once if the restored worker is %s", async (status) => {
+  vi.useFakeTimers();
+  vi.stubGlobal("instafyDesktop", { restoreDesktopWorkspace: async () => "restored" });
+  const picked = { ...machine("picked", "stopped"), provider: "self-hosted", isLocal: true, isPrivateSelfHosted: true };
+  const runtimes = [picked];
+  if (status === "stopped") runtimes.push({ ...picked, isPreferred: false, runtimeId: "restored" });
+  mocks.fetchStatus.mockResolvedValue({ runtimes, preferredRuntimeId: "picked" });
+  await renderMachines(true);
+  expect(mocks.showStatus).toHaveBeenCalledTimes(status === "stopped" ? 1 : 0);
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(mocks.showStatus).toHaveBeenCalledTimes(1);
+  const reads = mocks.fetchStatus.mock.calls.length;
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(mocks.fetchStatus).toHaveBeenCalledTimes(reads);
 });
 
 it("asks for another hosted machine, not again for the picked one, when its start fails", async () => {

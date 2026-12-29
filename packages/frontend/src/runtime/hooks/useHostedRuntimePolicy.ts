@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, type Dispatch, type MutableRefObject } from "react";
 import { controllerClient } from "../../sdk/instafy";
+import type { StatusContextValue } from "../../status/StatusProvider";
 import type { RuntimeAction, RuntimeStoreState } from "../runtimeStore";
 import {
   hasPendingRunInProject,
   type HostedRuntimeLifecycleEventKind,
 } from "../unexpectedHostedRuntimeRecovery";
 import type { HostedRuntimeLimitErrorDetails } from "../hostedRuntimeLimitError";
+import { useDesktopWorkspaceRestore } from "../desktopSpaceStart";
 import { useHostedRuntimeProjectEffects } from "./useHostedRuntimeProjectEffects";
 import { useHostedRuntimeRecoveryEffects } from "./useHostedRuntimeRecoveryEffects";
 import { useHostedRuntimeSelectionState } from "./useHostedRuntimeSelectionState";
@@ -30,15 +32,8 @@ interface UseHostedRuntimePolicyArgs {
   hostedRuntimeEnsuring: boolean;
   runtimeEnsureError: string | null;
   runtimeEnsureLimit: HostedRuntimeLimitErrorDetails | null;
-  showStatus: (
-    message: string,
-    intent: "info" | "success" | "warning" | "error",
-    durationMs?: number,
-    options?: {
-      actionLabel?: string;
-      onAction?: () => void;
-    },
-  ) => void;
+  showStatus: StatusContextValue["showStatus"];
+  hideStatus: StatusContextValue["hideStatus"];
   setPreferredRuntime: (runtimeId: string | null) => Promise<boolean>;
   debugLog: (message: string, data?: unknown) => void;
   lastPreferredRuntimeIdRef: MutableRefObject<string | null>;
@@ -65,6 +60,7 @@ export function useHostedRuntimePolicy({
   runtimeEnsureError,
   runtimeEnsureLimit,
   showStatus,
+  hideStatus,
   setPreferredRuntime,
   debugLog,
   lastPreferredRuntimeIdRef,
@@ -74,7 +70,6 @@ export function useHostedRuntimePolicy({
   runtimeMutationEnabled,
 }: UseHostedRuntimePolicyArgs) {
   const previousPreferredRuntimeIdRef = useRef<string | null>(state.preferredRuntimeId);
-  const runtimeOfflineAlertRef = useRef<string | null>(null);
   const autoEnsureHostedRef = useRef(false);
   const previousRuntimeProjectIdRef = useRef<string | null>(null);
   const pendingHostedPollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -142,6 +137,17 @@ export function useHostedRuntimePolicy({
     latestReadyHostedRuntimeRef: lastReadyHostedRuntimeRef,
   });
 
+  // Only identify the exact worker restored by this Desktop. This is display
+  // state: a session, a manual pick and the controller's placement are intact.
+  const restore = useDesktopWorkspaceRestore(activeProjectId, state.runtimeStatuses, refreshRuntimeStatuses);
+  const restoredStandInId =
+    restore.runtimeId && !state.sessionRuntimeId &&
+    selection.preferredRuntimeEntry?.isPrivateSelfHosted &&
+    selection.preferredRuntimeEntry.health === "offline" &&
+    selection.effectiveRuntimeSource === "auto" && selection.effectiveRuntimeId === restore.runtimeId &&
+    selection.readyRuntimeEntries.some((entry) => entry.runtimeId === restore.runtimeId && entry.isPrivateSelfHosted)
+    ? restore.runtimeId
+    : null;
   useHostedRuntimeProjectEffects({
     activeProjectId,
     projectAccessResolved,
@@ -153,13 +159,13 @@ export function useHostedRuntimePolicy({
     preferredPromptDismissed: selection.preferredPromptDismissed,
     setPreferredPromptDismissed: selection.setPreferredPromptDismissed,
     shouldPromptCloudFallback: selection.shouldPromptCloudFallback,
-    resolvedPreferredRuntimeId: selection.resolvedPreferredRuntimeId,
+    suppressOfflinePrompt: Boolean(restore.pending || restoredStandInId),
     preferredRuntimeEntry: selection.preferredRuntimeEntry,
     refreshRuntimeStatuses,
     setPreferredRuntime,
     showStatus,
+    hideStatus,
     previousPreferredRuntimeIdRef,
-    runtimeOfflineAlertRef,
     autoEnsureHostedRef,
     previousRuntimeProjectIdRef,
     lastPreferredRuntimeIdRef,
@@ -178,6 +184,7 @@ export function useHostedRuntimePolicy({
     clearSessionRuntimeOverride: selection.clearSessionRuntimeOverride,
     dismissPreferredRuntimePrompt: selection.dismissPreferredRuntimePrompt,
     takeOverHostedRuntimeLimit: selection.takeOverHostedRuntimeLimit,
+    restoredStandInId,
     effectiveRuntimeId: selection.effectiveRuntimeId,
     effectiveRuntimeSource: selection.effectiveRuntimeSource,
     runtimeReady: selection.runtimeReady,

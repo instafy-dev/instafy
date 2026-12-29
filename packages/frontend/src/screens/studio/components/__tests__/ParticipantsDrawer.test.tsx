@@ -342,7 +342,8 @@ describe("ParticipantsDrawer", () => {
       publishChatParticipants(snapshot({ agents, runningAgentHandles: [], totalQueuedCount: 0 }));
     });
     await render();
-    // Rolled over → full allowance again → silent, not "10% left".
+    // No new observation after reset. Neither a warning nor a claimed refill.
+    expect(container.querySelector('[data-testid="participants-agent-headroom"]')).toBeNull();
     expect(container.querySelector('[data-testid="participants-usage"]')).toBeNull();
   });
 

@@ -87,7 +87,7 @@ export class PersonalBrowserInputShield {
       protectedContents.on("before-input-event", this.handleProtectedInput);
     }
     if (this.owner !== owner) {
-      if (this.owner && this.shieldView) {
+      if (this.showing && this.owner && this.shieldView) {
         this.owner.removeChildView(this.shieldView);
       }
       this.owner = owner;
@@ -108,7 +108,6 @@ export class PersonalBrowserInputShield {
   destroy() {
     this.active = false;
     this.visible = false;
-    this.showing = false;
     this.protectedContents?.removeListener("before-input-event", this.handleProtectedInput);
     this.protectedContents = null;
     const view = this.shieldView;
@@ -119,7 +118,8 @@ export class PersonalBrowserInputShield {
       this.owner = null;
       return;
     }
-    this.owner?.removeChildView(view);
+    if (this.showing) this.owner?.removeChildView(view);
+    this.showing = false;
     view.webContents.removeListener("before-input-event", this.handleShieldInput);
     view.webContents.removeListener("before-mouse-event", this.handleMouseInput);
     if (!view.webContents.isDestroyed()) {
@@ -198,26 +198,21 @@ export class PersonalBrowserInputShield {
   }
 
   private syncView() {
-    if (!this.active) {
-      const wasShowing = this.showing;
+    if (!this.active || !this.visible) {
+      if (!this.showing) return;
       this.showing = false;
+      // On macOS an invisible child can still announce its control button.
+      // Detach it until visible again. The page's keyboard guard stays bound.
       if (this.shieldView) {
         this.shieldView.setVisible(false);
+        this.owner?.removeChildView(this.shieldView);
       }
       // Return focus when handing control back, not on every bounds update.
       // Resizing the browser while typing (including collapsing a draft) must
       // leave the composer's current selection and keyboard focus alone.
-      if (wasShowing && this.visible && this.protectedContents && !this.protectedContents.isDestroyed()) {
+      if (this.visible && this.protectedContents && !this.protectedContents.isDestroyed()) {
         this.protectedContents.focus();
       }
-      return;
-    }
-    // Attaching even a hidden native view can steal focus from a DOM menu.
-    // Keep keyboard interception active, but defer mounting the shield until
-    // the protected page is visible again.
-    if (!this.visible) {
-      this.showing = false;
-      this.shieldView?.setVisible(false);
       return;
     }
     const view = this.ensureView();
@@ -229,10 +224,10 @@ export class PersonalBrowserInputShield {
     // so pointer, wheel, and drag input cannot race the agent's isolated DOM
     // mutation. Keyboard input is independently intercepted on both contents.
     this.owner.addChildView(view);
-    view.setVisible(this.visible);
-    if (this.visible && !this.showing && !view.webContents.isDestroyed()) {
+    view.setVisible(true);
+    if (!this.showing && !view.webContents.isDestroyed()) {
       view.webContents.focus();
     }
-    this.showing = this.visible;
+    this.showing = true;
   }
 }

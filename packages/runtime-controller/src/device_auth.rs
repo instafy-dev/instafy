@@ -1947,33 +1947,28 @@ async fn poll_codex_device_auth(state: AppState, session_id: Uuid) {
     };
 
     let mut interval = Duration::from_secs(session.poll_interval_seconds.max(1));
-    let deadline = session.expires_at;
-
-    loop {
-        let Some(latest) = state.device_auth_sessions.get(&session_id).await else {
-            return;
-        };
-        match latest.status {
-            DeviceAuthStatus::Pending => {}
-            _ => return,
-        }
-
-        if Utc::now() >= deadline {
-            let _ = state
-                .device_auth_sessions
-                .update_status(
-                    &session_id,
-                    DeviceAuthStatus::Failed {
-                        error: "Device login timed out.".to_string(),
-                    },
-                )
-                .await;
+    // Reading the registry also expires stale challenges. A response may
+    // arrive after cancellation or expiry, even on a retry.
+    let pending = || async {
+        state
+            .device_auth_sessions
+            .get(&session_id)
+            .await
+            .is_some_and(|session| matches!(session.status, DeviceAuthStatus::Pending))
+    };
+    while pending().await {
+        let result = poll_codex_token(&state, &issuer, &device_auth_id, &session.user_code).await;
+        if !pending().await {
             return;
         }
-
-        match poll_codex_token(&state, &issuer, &device_auth_id, &session.user_code).await {
+        match result {
             Ok(Some(code)) => {
-                match exchange_codex_code_for_tokens(&state, &issuer, &client_id, &code).await {
+                let exchange =
+                    exchange_codex_code_for_tokens(&state, &issuer, &client_id, &code).await;
+                if !pending().await {
+                    return;
+                }
+                match exchange {
                     Ok(tokens) => {
                         let account_id = extract_chatgpt_account_id(&tokens.id_token);
                         let auth_json = build_codex_auth_json(tokens, account_id.as_deref());
@@ -2825,18 +2820,21 @@ async fn poll_codex_token(
             user_code: user_code.to_string(),
         });
 
-    let response = match timeout(Duration::from_secs(8), request.send()).await {
-        Ok(Ok(response)) => response,
-        Ok(Err(error)) => return Err(format!("device auth poll failed: {error}")),
-        Err(_) => return Err("device auth poll timed out".to_string()),
+    // A missed poll says nothing about approval. Keep the same challenge
+    // and let the existing loop pace retries. Never retry a token exchange.
+    let response = match request.timeout(Duration::from_secs(8)).send().await {
+        Ok(response) => response,
+        Err(error) if error.is_timeout() || error.is_connect() => return Ok(None),
+        Err(error) => return Err(format!("device auth poll failed: {error}")),
     };
 
     let status = response.status();
     if status.is_success() {
-        let payload = response
-            .json::<JsonValue>()
-            .await
-            .map_err(|error| format!("device auth poll response invalid: {error}"))?;
+        let payload = match response.json::<JsonValue>().await {
+            Ok(payload) => payload,
+            Err(error) if error.is_timeout() => return Ok(None),
+            Err(error) => return Err(format!("device auth poll response invalid: {error}")),
+        };
 
         let authorization_code =
             extract_json_string(&payload, &["authorization_code", "authorizationCode"]);
@@ -3403,6 +3401,68 @@ mod device_auth_session_tests {
             "codex-device-auth-test",
         );
         crate::tests::build_test_state(pool, config)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_codex_poll_keeps_the_challenge_pending() {
+        // Accept connections without answering. Only the poll may time out.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let issuer = format!("http://{}", listener.local_addr().unwrap());
+        let state = codex_http_test_state();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            poll_codex_token(&state, &issuer, "test-device-auth", "ABCD-EFGH"),
+        )
+        .await
+        .expect("bounded poll");
+        assert!(matches!(result, Ok(None)));
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_codex_exchange_discards_the_response() {
+        use axum::{routing::post, Json, Router};
+
+        let state = codex_http_test_state();
+        let registry = state.device_auth_sessions.clone();
+        let (id, user) = (Uuid::new_v4(), Uuid::new_v4());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut session = test_session(
+            id,
+            user,
+            Utc::now() + ChronoDuration::minutes(1),
+            DeviceAuthStatus::Pending,
+            None,
+        );
+        let DeviceAuthProviderState::Codex { issuer, .. } = &mut session.provider_state else {
+            unreachable!()
+        };
+        *issuer = format!("http://{}", listener.local_addr().unwrap());
+        registry.insert(session).await;
+
+        let poll = post(|| async {
+            Json(json!({"authorization_code": "code", "code_verifier": "verifier"}))
+        });
+        let sessions = registry.clone();
+        let exchange = post(move || async move {
+            // Cancel after approval but before the controller receives the tokens.
+            sessions.cancel(&id, &user).await;
+            Json(json!({"id_token": "id", "access_token": "access", "refresh_token": "refresh"}))
+        });
+        let app = Router::new()
+            .route("/api/accounts/deviceauth/token", poll)
+            .route("/oauth/token", exchange);
+        let _server = crate::tests::spawn_aborting(async move { axum::serve(listener, app).await });
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            super::poll_codex_device_auth(state, id),
+        )
+        .await
+        .expect("cancelled exchange should stop before credential storage");
+        assert!(matches!(
+            registry.get(&id).await.unwrap().status,
+            DeviceAuthStatus::Cancelled
+        ));
     }
 
     #[tokio::test]

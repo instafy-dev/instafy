@@ -91,6 +91,7 @@ type Submit = (override: ChatSubmitOverride, options?: RunFailureResendOptions) 
 
 type HarnessProps = {
   messages: ChatMessage[];
+  includedSkillPacks?: readonly { name: string }[];
   mentionableAgentHandles?: string[];
   resolvePromptAgentTargets?: Parameters<typeof useRunFailureRetryActions>[0]["resolvePromptAgentTargets"];
   queuedSends?: Array<{ metadata?: Record<string, unknown> | null }>;
@@ -106,6 +107,7 @@ let latest: RunFailureRetryContextValue | null = null;
 
 function Harness({
   messages,
+  includedSkillPacks,
   mentionableAgentHandles,
   resolvePromptAgentTargets,
   queuedSends,
@@ -118,6 +120,7 @@ function Harness({
 }: HarnessProps) {
   latest = useRunFailureRetryActions({
     messages,
+    includedSkillPacks,
     mentionableAgentHandles,
     resolvePromptAgentTargets,
     queuedSends,
@@ -257,6 +260,23 @@ describe("useRunFailureRetryActions", () => {
     expect(latest?.pendingRetryKey).toBeNull();
     // Accepted, though the resent message is not listed yet: no second Try again.
     expect(latest?.isRetrySuperseded?.(failed)).toBe(true);
+  });
+
+  it("rechecks the original setup IDs on Retry, leaving commands and unknown IDs behind", async () => {
+    const prompt = { ...PROMPT, content: "Hey please connect with my Notion", metadata: {
+      ...PROMPT.metadata, prompt_metadata: {
+        agentSelection: { active: ["octo"] },
+        pluginSetupCatalog: ["notion", "freefinance", "unknown", "notion", "/skills import ./other"],
+      },
+    } };
+    const failed = failure("failure-1", "AI busy", 2);
+    const submit = sendingSubmit();
+    await render({ messages: [prompt, failed], submit, includedSkillPacks: [{ name: "freefinance" }] });
+    await act(async () => latest?.requestRetry(failed));
+    expect(submit).toHaveBeenCalledExactlyOnceWith({
+      message: prompt.content, targetAgentHandles: ["octo"], editorState: null,
+      metadata: { retryOfMessageId: failed.id },
+    }, expect.objectContaining({ pluginSetupCatalog: ["notion"] }));
   });
 
   describe("an import followed by setup", () => {

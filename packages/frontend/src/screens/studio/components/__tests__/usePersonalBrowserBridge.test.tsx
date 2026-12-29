@@ -878,6 +878,18 @@ describe("usePersonalBrowserBridge sign-in handoff", () => {
     vi.restoreAllMocks();
   });
 
+  it("keeps the owner's native Ask me each step choice through sign-in", async () => {
+    await push({ approvalModes: ["ask", "routine"], approvalPolicyVersion: 2, approvalMode: "ask" });
+    expect(resultRef.current?.preferredApprovalMode).toBe("routine");
+    await enable(true, "routine");
+    await handoff("login");
+    await navigate("https://app.example.test/dashboard");
+    expect(resultRef.current?.preferredApprovalMode).toBe("ask");
+    expect(await enable(true, resultRef.current?.preferredApprovalMode)).toMatchObject({
+      handoffId: "login", approvalMode: "ask",
+    });
+  });
+
   it("names the handoff on a plain Resume after the sign-in redirect cleared the request", async () => {
     await handoff("handoff-1");
     expect(resultRef.current?.pendingHandoff).toMatchObject({ handoffId: "handoff-1" });

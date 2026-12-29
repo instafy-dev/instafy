@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, type Dispatch, type MutableRefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, type Dispatch, type MutableRefObject } from "react";
+import type { ControllerRuntimeStatusEntry } from "../../sdk/instafy";
+import type { StatusContextValue } from "../../status/StatusProvider";
 import type { HostedRuntimeLimitErrorDetails } from "../hostedRuntimeLimitError";
 import { markRestoredAwaitingIntent } from "../idlePauseRegistry";
 import type { RuntimeAction, RuntimeStoreState } from "../runtimeStore";
@@ -16,21 +18,13 @@ interface UseHostedRuntimeProjectEffectsArgs {
   preferredPromptDismissed: boolean;
   setPreferredPromptDismissed: (value: boolean) => void;
   shouldPromptCloudFallback: boolean;
-  resolvedPreferredRuntimeId: string | null;
-  preferredRuntimeEntry: { health: string } | null;
+  suppressOfflinePrompt: boolean;
+  preferredRuntimeEntry: ControllerRuntimeStatusEntry | null;
   refreshRuntimeStatuses: () => Promise<void>;
   setPreferredRuntime: (runtimeId: string | null) => Promise<boolean>;
-  showStatus: (
-    message: string,
-    intent: "info" | "success" | "warning" | "error",
-    durationMs?: number,
-    options?: {
-      actionLabel?: string;
-      onAction?: () => void;
-    },
-  ) => void;
+  showStatus: StatusContextValue["showStatus"];
+  hideStatus: StatusContextValue["hideStatus"];
   previousPreferredRuntimeIdRef: MutableRefObject<string | null>;
-  runtimeOfflineAlertRef: MutableRefObject<string | null>;
   autoEnsureHostedRef: MutableRefObject<boolean>;
   previousRuntimeProjectIdRef: MutableRefObject<string | null>;
   lastPreferredRuntimeIdRef: MutableRefObject<string | null>;
@@ -53,13 +47,13 @@ export function useHostedRuntimeProjectEffects({
   preferredPromptDismissed,
   setPreferredPromptDismissed,
   shouldPromptCloudFallback,
-  resolvedPreferredRuntimeId,
+  suppressOfflinePrompt,
   preferredRuntimeEntry,
   refreshRuntimeStatuses,
   setPreferredRuntime,
   showStatus,
+  hideStatus,
   previousPreferredRuntimeIdRef,
-  runtimeOfflineAlertRef,
   autoEnsureHostedRef,
   previousRuntimeProjectIdRef,
   lastPreferredRuntimeIdRef,
@@ -191,55 +185,37 @@ export function useHostedRuntimeProjectEffects({
     setRuntimeStatusesResolved,
   ]);
 
+  // Hosted machines start on demand. A computer that only connected was
+  // never picked by a person. A private stand-in already covers ordinary
+  // messages, and Machines still offers to change the saved preference.
+  const alertActions = useRef({ showStatus, hideStatus, setPreferredRuntime });
+  useLayoutEffect(() => {
+    alertActions.current = { showStatus, hideStatus, setPreferredRuntime };
+  }, [showStatus, hideStatus, setPreferredRuntime]);
+  const offlinePickId =
+    runtimeControllerEnabled && !suppressOfflinePrompt &&
+    preferredRuntimeEntry?.health === "offline" &&
+    !isHostedRuntime(preferredRuntimeEntry) &&
+    preferredRuntimeEntry.isPickedByPerson !== false
+    ? preferredRuntimeEntry.runtimeId
+    : null;
   useEffect(() => {
-    if (!runtimeControllerEnabled) {
-      runtimeOfflineAlertRef.current = null;
-      return;
-    }
-    const preferredRuntimeId = resolvedPreferredRuntimeId;
-    if (!preferredRuntimeId) {
-      runtimeOfflineAlertRef.current = null;
-      return;
-    }
-    const entry = state.runtimeStatuses.find(
-      (runtime) => runtime.runtimeId === preferredRuntimeId,
+    if (!offlinePickId) return;
+    const id = `offline-machine-${offlinePickId}`;
+    const { showStatus, hideStatus, setPreferredRuntime } = alertActions.current;
+    showStatus(
+      "The selected machine is offline. Use the best available one instead?",
+      "warning",
+      8000,
+      {
+        id,
+        actionLabel: "Use best available",
+        onAction: () => { void setPreferredRuntime(null); },
+      },
     );
-    if (!entry) {
-      return;
-    }
-    // A hosted one that is off needs no answer: the next message starts it.
-    // Nor does a computer nobody picked, which had only connected: it has a
-    // new machine id with each start of the Desktop app, so the one it had is
-    // off every time the app was closed.
-    if (entry.health === "offline" && !isHostedRuntime(entry) && entry.isPickedByPerson !== false) {
-      if (runtimeOfflineAlertRef.current !== preferredRuntimeId) {
-        runtimeOfflineAlertRef.current = preferredRuntimeId;
-        // Only someone who can change the space gets here (the policy passes
-        // runtimeControllerEnabled with write access), so the offer is theirs.
-        // It may also be offline when the space opens, so "is", not "went".
-        showStatus(
-          "The selected machine is offline. Use the best available one instead?",
-          "warning",
-          8000,
-          {
-            actionLabel: "Use best available",
-            onAction: () => {
-              void setPreferredRuntime(null);
-            },
-          },
-        );
-      }
-    } else if (runtimeOfflineAlertRef.current === preferredRuntimeId) {
-      runtimeOfflineAlertRef.current = null;
-    }
-  }, [
-    resolvedPreferredRuntimeId,
-    runtimeControllerEnabled,
-    runtimeOfflineAlertRef,
-    setPreferredRuntime,
-    showStatus,
-    state.runtimeStatuses,
-  ]);
+    // Desktop can finish restoring after the first status read.
+    return () => hideStatus(id);
+  }, [offlinePickId]);
 
   useEffect(() => {
     if (!runtimeReady) {

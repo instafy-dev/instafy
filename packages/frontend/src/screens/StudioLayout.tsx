@@ -151,6 +151,7 @@ import {
   canStartSpaceOnThisComputer,
   describeDesktopSpaceStartOutcome,
   startSpaceOnThisComputer,
+  useRestoreDesktopWorkspace,
 } from "../runtime/desktopSpaceStart";
 import { INSTAFY_CLI_URL } from "../config/externalLinks";
 import { isWorkspaceLoadingChats, resolveMobileOverviewSection, resolveTopbarLocation, resolveWorkspaceEmptyState, useStudioNavigationPosture, type TopbarLocation } from "./studio/useStudioNavigationPosture";
@@ -350,6 +351,9 @@ function StudioLayoutInner() {
     projectCapabilitiesResolved && !projectAccessUnavailable;
   const { createProject, projectList } = useProjects();
 
+  useRestoreDesktopWorkspace(
+    canUseCurrentSpace && canWriteProject && auth.user?.id && isAccountSwitchingAllowed() ? activeProjectId : null,
+  );
   useAutoDesktopSpeechTunnel({
     enabled: projectReadyForWorkspace && !controllerProjectMissing && controllerBaseUrl.trim().length > 0,
     projectId: activeProjectId,

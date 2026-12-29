@@ -77,7 +77,7 @@ for (const touch of [false, true]) {
         expect(await page.evaluate(() => (window as unknown as { __credentialActions: string[] }).__credentialActions)).toEqual(["secrets", "connect-github"]);
         await page.getByTestId("secret-request-replace").click();
         await expect(page.getByTestId("secret-request-value-NOTION_API_KEY")).toHaveValue("");
-        await expect(page.getByTestId("secret-request-value-NOTION_API_KEY")).toHaveCSS("-webkit-text-security", "disc");
+        await expect(page.getByTestId("secret-request-value-NOTION_API_KEY")).toHaveAttribute("type", "password");
         await expect(page.getByTestId("secret-request-save")).toBeDisabled();
 
         await page.setViewportSize({ width: 1280, height: 900 });

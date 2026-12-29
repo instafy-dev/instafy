@@ -44,7 +44,7 @@ type DesktopSpeechTunnelSupervisorOptions = {
   startTunnelImpl?: (options: StartSpeechTunnelOptions) => Promise<DesktopSpeechTunnelHandle>;
 };
 
-type DesktopSpeechTunnelStartOptions = {
+export type DesktopSpeechTunnelStartOptions = {
   projectId: string;
   controllerUrl: string;
   controllerAccessToken: string;
@@ -126,7 +126,7 @@ export class DesktopSpeechTunnelSupervisor {
     return { ...this.currentStatus };
   }
 
-  async ensureRunning(options: DesktopSpeechTunnelStartOptions) {
+  async ensureRunning(options: DesktopSpeechTunnelStartOptions): Promise<DesktopSpeechTunnelStatus> {
     if (!this.enabled) {
       return { ...this.currentStatus };
     }

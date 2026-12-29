@@ -1214,6 +1214,7 @@ describe("CredentialsConnectModal", () => {
       '[data-testid="credentials-openai-api-key-input"]',
     );
     expect(apiKeyInput).toBeInstanceOf(HTMLInputElement);
+    expect(apiKeyInput?.type).toBe("password");
     expect(apiKeyInput?.autocomplete).toBe("off");
     expect(apiKeyInput?.getAttribute("data-1p-ignore")).toBe("true");
 

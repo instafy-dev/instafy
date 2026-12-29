@@ -286,6 +286,43 @@ describe("CredentialsSettingsCard", () => {
     expect(row()).toContain("9 of 20");
   });
 
+  it("shows each login’s reported windows and retires old figures without polling", async () => {
+    vi.useFakeTimers();
+    try {
+      const now = Math.floor(Date.now() / 1000);
+      const short = { kind: "primary", usedPercent: 92, windowMinutes: 300, resetAt: now + 15 };
+      const weekly = { kind: "secondary", usedPercent: 30, windowMinutes: 10080, resetAt: 0 };
+      const subscriptionUsage = { capturedAt: now - 120, windows: [weekly, short] };
+      const another = { ...oldCredential, id: "another", label: "Work", isDefault: false };
+      mocks.listCredentials.mockResolvedValue({ success: true, credentials: [
+        { ...oldCredential, label: "Home", subscriptionUsage },
+        { ...another, subscriptionUsage: { capturedAt: now, windows: [{ ...short, usedPercent: 50 }] } },
+        { ...another, id: "key", kind: "openai_api_key", subscriptionUsage },
+        { ...another, id: "empty" },
+      ] });
+      await act(async () => { root.render(<CredentialsSettingsCard />); await flush(); });
+      const home = container.querySelector('[aria-label="Usage for Home"]');
+      const work = container.querySelector('[data-testid="credentials-connection-row-another"]');
+      expect(home?.textContent).toContain("5h · resets in <1m");
+      expect(home?.textContent).toContain("8% left");
+      expect(home?.textContent).toContain("Weekly");
+      expect(home?.textContent).toContain("70% left");
+      expect(home?.textContent).toContain("Last reported 2m ago");
+      expect(work?.textContent).toContain("50% left");
+      expect(container.querySelector('[data-testid="credentials-connection-row-key"]')?.textContent).not.toContain("% left");
+      expect(container.querySelector('[data-testid="credentials-connection-row-empty"]')?.textContent).toContain("Usage unavailable");
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(home?.textContent).not.toContain("8% left");
+      expect(home?.textContent).toContain("70% left");
+      expect(work?.textContent).toContain("Usage unavailable");
+      expect(work?.textContent).not.toContain("% left");
+      expect(mocks.listCredentials).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("refreshes the stated next opportunity while Connections stays open", async () => {
     vi.useFakeTimers();
     try {

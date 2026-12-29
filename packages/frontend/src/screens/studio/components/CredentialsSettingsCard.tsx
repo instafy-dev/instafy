@@ -86,6 +86,7 @@ import {
   type TurnEngineAgentAiRequestFields,
 } from "../../../features/frontendFeatureModule";
 import { useOptionalActiveProjectId } from "../../../projects/ProjectStateProvider";
+import { ConnectionUsage } from "./UsageWindowRows";
 import { suggestCreatedReviewer } from "./reviewerPreference";
 import type { FetchRuntimeStatusParams, FetchRuntimeStatusResult } from "../../../services/runtimeController/runtimes";
 import type { AgentBackupAi } from "@instafy/sdk/agents";
@@ -2135,6 +2136,9 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
                           <>
                             {kindLabel}
                             {accountHint ? <> · <span className="whitespace-nowrap">{accountHint}</span></> : ""}
+                            {credential.kind === "codex_auth_json" ? (
+                              <ConnectionUsage label={label} usage={credential.subscriptionUsage} />
+                            ) : null}
                             {!renaming ? accountAgents(
                               label, agents.filter((agent) => agent.credentialId === credential.id),
                               () => openCreateBotModal(credential.id),

@@ -50,6 +50,15 @@ they can compose optional modules without losing styles.
 - Desktop/Web handoff dogfood scenarios are tracked in `packages/frontend/tests/playwright/journeys/desktop-web-project-handoff.md`.
 
 ### Desktop Working Copies
+- If a regular workspace was running when you quit Desktop cleanly, the next launch
+  can start it again when Studio opens that same writable space. This also applies
+  if Personal Browser temporarily took the workspace’s place. Only the ordinary
+  workspace restarts. Browser control always stays off. Choose **Stop**
+  in Machines before quitting to leave it offline. A forced quit creates no request.
+- Desktop remembers only the space, controller origin, user and app version for
+  one launch. It checks the current session and resolves a fresh start. It never
+  replaces a running worker this way or resumes browser control. Workers with
+  local extension launch grants keep their own start rules.
 - The Desktop runtime supervisor (`@instafy/desktop-runtime-agent`) registers a **local workspace presence** with the controller (`PUT /projects/:id/workspaces/local`, 60s heartbeats, unregister on stop) so Studio can show where a project's files live on a device. Presence is in-memory in the controller and TTL-pruned (120s).
 - The per-project working copy defaults to `<workspace root>/<project_id>`. A user-chosen folder can be bound per project (Desktop app `projectWorkspaceDirs` config → `WORKSPACE_PROJECT_DIR` env → `Config::project_workspace_dir` in the runtime-agent), in which case the runtime works directly in that folder.
 - Folder binding validates before accepting: empty folders onboard by checkout; folders carrying a matching `.instafy/space.json` are adopted; anything else is rejected — the origin server also hard-fails on non-empty non-clone roots, so nothing is overwritten.

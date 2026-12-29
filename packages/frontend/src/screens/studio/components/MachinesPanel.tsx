@@ -453,6 +453,7 @@ export function MachinesPanel() {
         hostedRuntimeTakeoverInProgress={hostedRuntimeTakeoverInProgress}
         runtimeOptions={runtimeOptions}
         selectedRuntimeId={preferredRuntimeId}
+        restoredStandInId={ops.restoredStandInId}
         onSelectOption={(runtimeId) => void setPreferredRuntime(runtimeId)}
         onTerminateRuntime={(runtimeId) => void terminateRuntime(runtimeId)}
         onRemoveRuntime={(runtimeId) => void removeRuntime(runtimeId)}

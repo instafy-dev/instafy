@@ -785,17 +785,29 @@ finish; revocation alone is not sufficient. Until then, manual input and Resume
 remain blocked. A 15-second drain timeout reports an error but keeps the shield
 locked rather than falsely claiming control has returned.
 
-**Let Octo continue** is an explicit new browser turn, not resumption of a suspended
-tool call. During a manual step, it is the only resume-and-send action: ordinary
-toolbar Resume and Retry agent control are hidden, including after a failed
-continuation. Retrying waits for the fresh runtime's readiness rather than reusing
-the previous attempt's error; startup remains bounded to 30 seconds and
-never dispatches through a stale runtime. The toolbar Pause control remains
-available during continuation startup; Escape can always revoke native agent
-control. If startup fails before a fresh runtime can be identified,
-use Pause to return manual control before retrying continuation.
-Continuation clears highlights and creates fresh control authority; the new
-turn observes the page again instead of replaying old indices.
+When a sign-in handoff pauses a browser that replaced the normal workspace on
+this computer, Desktop can start that workspace again while the person signs in.
+The agent still needs **Let Octo continue** to regain browser control. This lets
+Studio check installed files after saving a key while the browser remains paused.
+Opening a browser by itself creates no request to start a workspace.
+
+After a request for manual input, finish the whole step on the page, including
+any verification. The bar under the address field keeps **Let Octo continue**
+visible through redirects while the request is valid. Desktop listens for
+navigation to clear highlights on the old page. It does not infer a successful
+sign-in or give the agent control when the page loads. If you chose **Ask me
+each step** in Desktop's confirmation, Studio keeps that choice. Desktop can
+still ask before letting the agent read the signed-in site.
+
+**Let Octo continue** starts a fresh browser turn. During a manual step, it
+is the only button that resumes control and sends a message. The toolbar hides
+Resume and Retry agent control, even if the request fails. Retrying waits up
+to 30 seconds for a fresh runtime. Studio never sends through a stale runtime.
+You can still use Pause during startup or press Escape to revoke control.
+If startup fails before Studio can identify a fresh runtime, use Pause to
+return to manual control before retrying. When control resumes, the agent
+takes a fresh snapshot of the page and the old highlights disappear.
+
 A handoff keeps the run's approval mode: **Let Octo continue** within the
 request's 10-minute window, for the same project, browser profile and owner,
 and in the same mode, does not show the routine start confirmation again, and

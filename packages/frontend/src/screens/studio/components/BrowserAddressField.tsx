@@ -153,7 +153,12 @@ const AddressControls = forwardRef<HTMLInputElement, Pick<BrowserAddressFieldPro
   const [, dialogRef] = useContextProps({}, null, PopoverContext);
   const registerOverlay = useContext(BrowserToolsOverlayContext);
   const menuAnchor = useContext(BrowserAddressMenuAnchorContext);
-  const open = Boolean(state?.isOpen && entries.length && !inputProps.disabled);
+  // Focus and submission can share a render. If blur beat the menu opening,
+  // React Aria still has a queued open. Don't cover the newly loaded page.
+  useLayoutEffect(() => {
+    if (!mobile && state?.isOpen && !state.isFocused) state.close();
+  }, [mobile, state]);
+  const open = Boolean(state?.isOpen && state.isFocused && entries.length && !inputProps.disabled);
   const overlayOpen = Boolean(state && (mobile || open));
   useLayoutEffect(() => overlayOpen ? registerOverlay?.() : undefined, [overlayOpen, registerOverlay]);
   useEffect(() => {

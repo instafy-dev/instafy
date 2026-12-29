@@ -80,6 +80,7 @@ interface RuntimeMenuPanelProps {
   hostedRuntimeTakeoverInProgress?: boolean;
   runtimeOptions: RuntimeMenuOption[];
   selectedRuntimeId: string | null;
+  restoredStandInId?: string | null;
   onSelectOption: (runtimeId: string | null) => void;
   /**
    * Before the space's chosen machine, above the list. It is the machine a
@@ -122,6 +123,7 @@ export function RuntimeMenuPanel({
   hostedRuntimeTakeoverInProgress = false,
   runtimeOptions,
   selectedRuntimeId,
+  restoredStandInId,
   onSelectOption,
   selectionPinnedPrefix = "Selected machine:",
   onTerminateRuntime,
@@ -485,7 +487,7 @@ export function RuntimeMenuPanel({
       {pinnedRuntimeLabel ? (
         <div className="mt-2 flex items-center justify-between gap-2 px-1">
           <Text as="div" variant="caption" tone="muted" className="min-w-0 truncate">
-            {selectionPinnedPrefix} {pinnedRuntimeLabel}
+            {restoredStandInId ? "Saved machine offline:" : selectionPinnedPrefix} {pinnedRuntimeLabel}
           </Text>
           <Button
             onPress={() => onSelectOption(null)}
@@ -494,7 +496,7 @@ export function RuntimeMenuPanel({
             preset="inline"
             className="shrink-0"
           >
-            Use best available
+            {restoredStandInId ? "Clear choice" : "Use best available"}
           </Button>
         </div>
       ) : null}
@@ -517,6 +519,7 @@ export function RuntimeMenuPanel({
         <RuntimeMenuOptionsList
           options={displayedRuntimeOptions}
           selectedRuntimeId={selectedRuntimeId}
+          restoredStandInId={restoredStandInId}
           onSelectOption={onSelectOption}
           onTerminateRuntime={onTerminateRuntime}
           onRemoveRuntime={onRemoveRuntime}

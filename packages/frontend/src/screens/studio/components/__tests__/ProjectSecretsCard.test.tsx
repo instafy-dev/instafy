@@ -117,6 +117,7 @@ describe("project secrets panel", () => {
     await act(async () => row.querySelector<HTMLButtonElement>('[data-testid="project-secret-edit-secret-1"]')!.click());
     expect(field("project-secret-name-input")?.value).toBe("EXAMPLE_KEY");
     expect(field("project-secret-name-input")?.disabled).toBe(true);
+    expect(field("project-secret-value-input")?.type).toBe("password");
     expect(field("project-secret-value-input")?.value).toBe("");
     expect(field("project-secret-value-input")?.placeholder).toBe("Leave blank to keep current value");
   });
