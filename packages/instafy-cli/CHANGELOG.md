@@ -1,5 +1,16 @@
 # @instafy/cli
 
+## 0.7.1
+
+### Patch Changes
+
+- 5b4ccd0: Show paused event drafts in `instafy automations list` without suggesting that they run every 24 hours.
+- d51f94b: Show whether you or someone else wrote a user message in JSON transcripts and connected space briefings when the controller supplies a speaker label.
+  
+  Include recent shared chats from the current space in `connections briefing --json` when the controller supplies `localChats` for a scheduled space review.
+  
+  Use displayed user text in transcripts when an Instafy command expands to a longer agent instruction.
+
 ## 0.7.0
 
 ### Minor Changes
