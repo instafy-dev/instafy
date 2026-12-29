@@ -39,11 +39,12 @@
   }
 }
 
-/* A scrollbar drag can move beyond the compositor's rasterized tiles in one
-   frame. A fixed, transparent background keeps desktop scroll and row paint
-   on the same thread, so a jump can reveal its destination before paint. */
+/* A scrollbar drag can jump beyond the compositor's rasterized tiles.
+   One full-sized row with a fixed background keeps scrolling and paint on
+   the same thread. Putting it on every row repaints the visible messages
+   during ordinary scrolling. The first shell stays sized even when deferred. */
 @media (any-pointer: fine) {
-  .chat-message-row {
+  .chat-message-row:not(.chat-message-row ~ .chat-message-row) {
     background-image: linear-gradient(transparent, transparent);
     background-attachment: fixed;
   }

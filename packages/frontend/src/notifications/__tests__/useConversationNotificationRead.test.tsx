@@ -94,6 +94,23 @@ describe("reading only visible persisted conversation messages", () => {
     expect(read.mock.calls[1][0].messageIds).toEqual([id(2)]);
   });
 
+  it("skips geometry and hit tests for acknowledged rows while scrolling", async () => {
+    await render({ grouped: [id(2), id(3)] });
+    await emit();
+    await advance();
+    expect(read).toHaveBeenCalledOnce();
+    vi.mocked(document.elementFromPoint).mockClear();
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockClear();
+    const transcript = container.querySelector('[data-testid="transcript"]')!;
+    for (let i = 0; i < 60; i++) transcript.dispatchEvent(new Event("scroll"));
+    expect(HTMLElement.prototype.getBoundingClientRect).not.toHaveBeenCalled();
+    expect(document.elementFromPoint).not.toHaveBeenCalled();
+    await render({ grouped: [id(2), id(3), id(4)] });
+    await emit();
+    await advance();
+    expect(read.mock.calls[1][0].messageIds).toEqual([id(4)]);
+  });
+
   it("requires fresh viewport observation after a hidden document becomes visible", async () => {
     visibility = "hidden"; await render(); await emit(); await advance(); expect(read).not.toHaveBeenCalled();
     visibility = "visible";

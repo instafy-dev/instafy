@@ -60,7 +60,6 @@ function Harness({ requestOlderMessages, loading, failed, openedWindow = null, m
     lastScrollHeightRef: lastHeight,
     pinnedScrollTopRef: pinned,
     queuedSummaryItemCount: 0,
-    recordScrollPosition: () => {},
     // As ChatPanel has it, a new function whenever loading changes.
     requestOlderMessages: () => requestOlderMessages?.(),
     rootRef,

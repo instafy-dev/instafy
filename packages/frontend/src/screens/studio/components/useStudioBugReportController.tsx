@@ -1,5 +1,7 @@
 import { Capacitor } from "@capacitor/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import { createStore, useStore, type StoreApi } from "zustand";
+import { Text } from "../../../components/Text";
 import { logAppInfo, logAppWarn } from "../../../debug/appLogs";
 import { useAppLogs } from "../../../debug/useAppLogs";
 import { useStatus } from "../../../status/useStatus";
@@ -19,7 +21,7 @@ import { buildHomeSupportReports, type HomeSupportReport } from "../homeSupportR
 import { NOTIFICATION_RECEIVED_EVENT } from "../../../notifications/notificationPresentation";
 import { NOTIFICATION_FEED_CHANGED_EVENT } from "../../../notifications/notificationFeedEvents";
 import { getStoredShakeReportEnabled, setStoredShakeReportEnabled } from "./shakeReportPreference";
-import { NATIVE_SHAKE_REPORT_EVENT, useShakeToReport } from "./useShakeToReport";
+import { NATIVE_SHAKE_REPORT_EVENT, useShakeToReport, type ShakeDetectorSnapshot } from "./useShakeToReport";
 import { useGatedInterval } from "../../../runtime/pollingGate";
 
 const SHAKE_SCREENSHOT_TIMEOUT_MS = 3_000;
@@ -35,6 +37,37 @@ const EMPTY_SUPPORT_REPORTS: HomeSupportReport[] = [];
 function LiveBugReportDialog(props: Omit<ComponentProps<typeof BugReportDialog>, "appLogs">) {
   const { logs: appLogs } = useAppLogs();
   return <BugReportDialog {...props} appLogs={appLogs} />;
+}
+
+// Keep the latest sample even while Diagnostics is closed. Only the visible
+// readout subscribes, and only a change to the displayed text needs a render.
+function LiveShakeStatus({ samples, detectedAt, source }: {
+  samples: StoreApi<ShakeDetectorSnapshot | null>;
+  detectedAt: number | null;
+  source: string | null;
+}) {
+  const clock = useMemo(() => new Intl.DateTimeFormat([], {
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+  }), []);
+  const detail = useStore(samples, sample => {
+    if (sample?.lastSampleAt == null) return null;
+    const parts = [`Last sample ${clock.format(sample.lastSampleAt)}`];
+    if (sample.lastSource) parts.push(sample.lastSource);
+    if (typeof sample.lastMagnitude === "number") parts.push(`mag ${sample.lastMagnitude.toFixed(1)}`);
+    parts.push(`peaks ${sample.peakCount}`);
+    return parts.join(" · ");
+  });
+  const status = detectedAt != null
+    ? `Last detected ${clock.format(detectedAt)}${source ? ` (${source})` : ""}`
+    : detail ? "Monitoring motion" : "Waiting for motion samples";
+  return (
+    <>
+      <Text as="p" variant="caption" tone="muted">{status}</Text>
+      <Text as="p" variant="caption" tone="muted" className="mt-1">
+        {detail ?? "Move or shake the phone once to confirm samples are arriving."}
+      </Text>
+    </>
+  );
 }
 
 interface UseStudioBugReportControllerOptions {
@@ -85,10 +118,7 @@ export function useStudioBugReportController({
   const [shakeReportEnabled, setShakeReportEnabled] = useState(() => getStoredShakeReportEnabled());
   const [lastShakeDetectedAt, setLastShakeDetectedAt] = useState<number | null>(null);
   const [lastShakeSource, setLastShakeSource] = useState<string | null>(null);
-  const [lastShakeSampleAt, setLastShakeSampleAt] = useState<number | null>(null);
-  const [lastShakeSampleMagnitude, setLastShakeSampleMagnitude] = useState<number | null>(null);
-  const [lastShakePeakCount, setLastShakePeakCount] = useState(0);
-  const [lastShakeSampleSource, setLastShakeSampleSource] = useState<string | null>(null);
+  const [shakeSamples] = useState(() => createStore<ShakeDetectorSnapshot | null>(() => null));
   const reportRequestRef = useRef(0);
 
   useEffect(() => {
@@ -288,10 +318,7 @@ export function useStudioBugReportController({
     async (enabled: boolean) => {
       setLastShakeDetectedAt(null);
       setLastShakeSource(null);
-      setLastShakeSampleAt(null);
-      setLastShakeSampleMagnitude(null);
-      setLastShakePeakCount(0);
-      setLastShakeSampleSource(null);
+      shakeSamples.setState(null, true);
       if (!enabled) {
         setShakeReportEnabled(false);
         setStoredShakeReportEnabled(false);
@@ -316,7 +343,7 @@ export function useStudioBugReportController({
       }
       logAppInfo("Shake to report enabled.");
     },
-    [showStatus],
+    [showStatus, shakeSamples],
   );
 
   const handleSimulateShakeReport = useCallback(() => {
@@ -386,66 +413,8 @@ export function useStudioBugReportController({
       setLastShakeSource(source);
       logAppInfo(source ? `Shake gesture detected (${source}).` : "Shake gesture detected.");
     },
-    onDetectorStateChange: (snapshot) => {
-      setLastShakeSampleAt(snapshot.lastSampleAt);
-      setLastShakeSampleMagnitude(snapshot.lastMagnitude);
-      setLastShakePeakCount(snapshot.peakCount);
-      setLastShakeSampleSource(snapshot.lastSource);
-    },
+    onDetectorStateChange: snapshot => shakeSamples.setState(snapshot, true),
   });
-
-  const shakeToReportStatus = useMemo(() => {
-    if (!Capacitor.isNativePlatform()) {
-      return "Available on mobile app only";
-    }
-    if (!shakeReportEnabled) {
-      return "Off";
-    }
-    if (lastShakeDetectedAt != null) {
-      const detectedAt = new Date(lastShakeDetectedAt).toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      });
-      return lastShakeSource
-        ? `Last detected ${detectedAt} (${lastShakeSource})`
-        : `Last detected ${detectedAt}`;
-    }
-    if (lastShakeSampleAt != null) {
-      return "Monitoring motion";
-    }
-    return "Waiting for motion samples";
-  }, [lastShakeDetectedAt, lastShakeSampleAt, lastShakeSource, shakeReportEnabled]);
-
-  const shakeToReportDetail = useMemo(() => {
-    if (!Capacitor.isNativePlatform() || !shakeReportEnabled) {
-      return null;
-    }
-    if (lastShakeSampleAt == null) {
-      return "Move or shake the phone once to confirm samples are arriving.";
-    }
-    const parts = [
-      `Last sample ${new Date(lastShakeSampleAt).toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      })}`,
-    ];
-    if (lastShakeSampleSource) {
-      parts.push(lastShakeSampleSource);
-    }
-    if (typeof lastShakeSampleMagnitude === "number") {
-      parts.push(`mag ${lastShakeSampleMagnitude.toFixed(1)}`);
-    }
-    parts.push(`peaks ${lastShakePeakCount}`);
-    return parts.join(" · ");
-  }, [
-    lastShakePeakCount,
-    lastShakeSampleAt,
-    lastShakeSampleMagnitude,
-    lastShakeSampleSource,
-    shakeReportEnabled,
-  ]);
 
   const dialogs = (
     <>
@@ -498,8 +467,9 @@ export function useStudioBugReportController({
     onToggleShakeToReport: handleToggleShakeReport,
     onSimulateShakeToReport: shakeReportEnabled ? handleSimulateShakeReport : undefined,
     onTestShakeToReport: handleTestShakeReport,
-    shakeToReportStatus,
-    shakeToReportDetail,
+    shakeToReportStatus: shakeReportEnabled ? (
+      <LiveShakeStatus samples={shakeSamples} detectedAt={lastShakeDetectedAt} source={lastShakeSource} />
+    ) : null,
     onOpenBugReport: () => void handleOpenManualBugReport(),
     onOpenBugReportInbox: handleOpenBugReportInbox,
     supportUnreadCount,

@@ -27,6 +27,14 @@ The surrounding Studio providers and navigation controls are substituted. This l
 network latency on a hosted system, or runtime streaming behavior; use the full application
 journey for those boundaries.
 
+- Rest midway through 400 messages for 1.1 seconds, then scroll 90 times by 64 pixels
+  and jump 16 times by 850 pixels. This case also mounts the chat scroll controller,
+  composer layout logic and avatar motion scope. It counts message row bounds reads and
+  transcript row queries, requiring zero of each at rest and bounding work per scroll
+  event. The last jump must leave visible messages fully rendered. With a fine pointer,
+  only the first message shell should keep the fixed background used for scrollbar jumps.
+  The report includes p95 frame intervals for diagnosis. Machine load and refresh rate
+  affect these timings, so the checks use work counts.
 - Load two chats to 400 messages, then measure 24 warm switches through two animation frames.
   Warm switches must show no initial loading placeholder and must not replay older pages.
   The repeated-sample p95 must stay below 1 second and no sample may exceed 2 seconds. These

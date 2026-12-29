@@ -7,6 +7,9 @@ import { createInitialConversation } from "../../../../src/conversations/convers
 import { ConversationMessageRows } from "../../../../src/screens/studio/components/ConversationMessageRows";
 import { ChatHistoryPlaceholder, ChatTranscriptViewport } from "../../../../src/screens/studio/components/ChatTranscriptViewport";
 import { retainConversationHistoryCache } from "../../../../src/conversations/conversationHistoryCache";
+import { useChatScrollController } from "../../../../src/screens/studio/components/useChatScrollOrchestration";
+import { useChatComposerLayoutState } from "../../../../src/screens/studio/components/useChatComposerLayoutState";
+import { OctoScrollMotionScope } from "../../../../src/components/OctoScrollMotionScope";
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 30_000 } } });
 retainConversationHistoryCache(queryClient);
@@ -52,6 +55,39 @@ declare global {
 }
 window.__CONVERSATION_PERF__ = { snapshot: cacheSnapshot, navigation, clearNavigation: () => { navigation.length = 0; } };
 
+// Exercise both scroll handlers with a real reading position. Keep the
+// navigation and cache soak independent of scroll restoration.
+function ScrollTranscript({ conversationId, history, children }: {
+  conversationId: string;
+  history: ReturnType<typeof useConversationHistoryState>;
+  children: React.ReactNode;
+}) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const composerOverlayRef = useRef<HTMLDivElement>(null);
+  const options = { activeConversationId: conversationId, hasMoreHistory: false, isHistoryLoading: history.isHistoryLoading };
+  const scroll = useChatScrollController({
+    ...options, messages: history.messages, isInitialHistoryLoading: history.isInitialHistoryLoading,
+    historyVisit: { conversationId, key: "scroll", userId: "perf-user", projectId: "fixture-project" },
+    loadOlderMessages: noop,
+  });
+  const touch = navigator.maxTouchPoints > 0;
+  const layout = useChatComposerLayoutState({
+    ...options, ...scroll, rootRef, composerOverlayRef, inputValue: "", isChatInputFocused: () => false,
+    compactBrowserViewport: touch, touchLikeInput: touch, browserModeActive: false, browserSessionOpen: false,
+    chatSendQueueExpanded: false, editingQueuedItemActive: false, queuedSummaryItemCount: 0, totalQueuedCount: 0,
+    imageAttachmentCount: 0, sendingAttachment: false, composerGhostSuggestionRemainder: null,
+    voiceHoldActive: false, voiceInputListening: false, olderHistoryFailed: false, openedWindowKey: null,
+    newerHistoryFailed: false, newerHistoryLoading: false,
+  });
+  return <div ref={rootRef} className="flex min-h-0 flex-1 flex-col">
+    <ChatTranscriptViewport ariaLabel="Benchmark messages" scrollContainerRef={scroll.scrollContainerRef} onScroll={layout.handleScroll}>
+      <OctoScrollMotionScope sourceRef={scroll.scrollContainerRef}>
+        <div ref={scroll.handleScrollContentRef}>{children}</div>
+      </OctoScrollMotionScope>
+    </ChatTranscriptViewport>
+  </div>;
+}
+
 function Fixture() {
   const [scope, setScope] = useState({ org: 1, space: 1, chat: 1 });
   const [mounted, setMounted] = useState(true);
@@ -59,7 +95,7 @@ function Fixture() {
   const conversationId = idFor(scope.org, scope.space, scope.chat);
   const conversation = useMemo(() => ({ ...createInitialConversation({ localId: conversationId }), controllerId: conversationId }), [conversationId]);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const history = useConversationHistoryState({ activeConversation: mounted ? conversation : null, currentUserId: "perf-user", runs: {}, setConversationControllerId: noop, replaceMessages: noop });
+  const history = useConversationHistoryState({ activeConversation: mounted ? conversation : null, projectId: idFor(scope.org, scope.space, 0), currentUserId: "perf-user", runs: {}, setConversationControllerId: noop });
   const navigate = (next: typeof scope, kind: string) => {
     pending = { kind, startedAt: performance.now(), loadingShown: false };
     setScope(next);
@@ -78,6 +114,14 @@ function Fixture() {
     return () => cancelAnimationFrame(frame);
   }, [conversationId, history.messages, history.isInitialHistoryLoading, history.initialHistoryError]);
   useEffect(() => setCount(history.messages.length), [history.messages.length]);
+  const rows = <>
+      {history.isInitialHistoryLoading ? <div data-testid="loading"><ChatHistoryPlaceholder /></div> : null}
+      <ConversationMessageRows key={conversationId} messages={history.messages} currentUserId="perf-user" chatClientSessionId="fixture"
+        projectId={idFor(scope.org, scope.space, 0)} runtimeId={null} conversationLocalId={conversationId} conversationControllerId={conversationId}
+        firstPlanMessageId={null} humanLabelByUserId={empty} runAgentIdentityByRunId={empty} runAgentHandleByRunId={empty}
+        renderAssistantAvatar={() => <span>O</span>} assistantAvatarPlaceholder={<span />} onRequestActions={noop} onRequestActionsAtPoint={noop}
+        onCancelTerminalCommand={null} onMessageContextMenu={noop} />
+  </>;
   return <main className="flex h-dvh flex-col bg-white text-slate-900">
     <header className="flex flex-wrap gap-2 border-b p-2">
       <strong>Production chat data/renderer benchmark</strong>
@@ -90,14 +134,9 @@ function Fixture() {
       <output data-testid="scope" data-conversation={conversationId} data-count={count}>{scope.org}/{scope.space}/{scope.chat}: {count} messages</output>
     </header>
     {history.initialHistoryError ? <p data-testid="error">{history.initialHistoryError}<button data-testid="retry" onClick={() => void history.retryInitialHistory()}>Retry</button></p> : null}
-    <ChatTranscriptViewport scrollContainerRef={scrollRef} ariaLabel="Benchmark messages">
-      {history.isInitialHistoryLoading ? <div data-testid="loading"><ChatHistoryPlaceholder /></div> : null}
-      <ConversationMessageRows key={conversationId} messages={history.messages} currentUserId="perf-user" chatClientSessionId="fixture"
-        projectId={idFor(scope.org, scope.space, 0)} runtimeId={null} conversationLocalId={conversationId} conversationControllerId={conversationId}
-        firstPlanMessageId={null} humanLabelByUserId={empty} runAgentIdentityByRunId={empty} runAgentHandleByRunId={empty}
-        renderAssistantAvatar={() => <span>O</span>} assistantAvatarPlaceholder={<span />} onRequestActions={noop} onRequestActionsAtPoint={noop}
-        onCancelTerminalCommand={null} onMessageContextMenu={noop} />
-    </ChatTranscriptViewport>
+    {new URLSearchParams(location.search).has("scroll") ?
+      <ScrollTranscript history={history} conversationId={conversationId}>{rows}</ScrollTranscript> :
+      <ChatTranscriptViewport scrollContainerRef={scrollRef} ariaLabel="Benchmark messages">{rows}</ChatTranscriptViewport>}
   </main>;
 }
 

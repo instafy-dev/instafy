@@ -2387,6 +2387,41 @@ describe("ChatMessageContent", () => {
     expect(openPanelTab).not.toHaveBeenCalled();
   });
 
+  it("only observes scrolling for a file chip while its touch hold is pending", async () => {
+    vi.useFakeTimers();
+    const added = vi.spyOn(window, "addEventListener");
+    const removed = vi.spyOn(window, "removeEventListener");
+    const scrollListeners = () => added.mock.calls.filter(([type]) => type === "scroll");
+    try {
+      await act(async () => root.render(
+        <MessageContent content="Inspect TODO.md and src/main.ts before editing." projectId="project-1" />,
+      ));
+      const chips = container.querySelectorAll<HTMLButtonElement>('[data-testid="chat-message-file-reference-inline"]');
+      expect(chips).toHaveLength(2);
+      expect(scrollListeners()).toHaveLength(0);
+      for (const end of ["pointerup", "pointercancel", "scroll", "unmount"]) {
+        added.mockClear();
+        removed.mockClear();
+        await act(async () => {
+          chips[0].dispatchEvent(Object.assign(new MouseEvent("pointerdown", { bubbles: true }), { pointerType: "touch" }));
+        });
+        const listeners = scrollListeners();
+        expect(listeners).toHaveLength(1);
+        await act(async () => {
+          if (end === "unmount") root.render(null);
+          else if (end === "scroll") container.dispatchEvent(new Event("scroll"));
+          else chips[0].dispatchEvent(new MouseEvent(end, { bubbles: true }));
+        });
+        expect(removed).toHaveBeenCalledWith("scroll", listeners[0][1], true);
+      }
+      await act(async () => vi.advanceTimersByTimeAsync(600));
+      expect(readWorkspaceFile).not.toHaveBeenCalled();
+    } finally {
+      added.mockRestore();
+      removed.mockRestore();
+    }
+  });
+
   it.each(["movement", "scroll"])("cancels a touch preview on %s and keeps the transcript readable", async (gesture) => {
     vi.useFakeTimers();
     await act(async () => {

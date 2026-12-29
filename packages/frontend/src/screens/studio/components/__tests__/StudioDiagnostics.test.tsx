@@ -6,10 +6,19 @@ import { WorkspaceControlsProvider } from "../../workspaceControls";
 import { PersonalAdvancedSettings } from "../PersonalAdvancedSettings";
 import { StudioDiagnostics } from "../StudioDiagnostics";
 
-const mocks = vi.hoisted(() => ({ copyTunnel: vi.fn(), clearLogs: vi.fn(), nativeBack: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  copyTunnel: vi.fn(), clearLogs: vi.fn(), nativeBack: vi.fn(),
+  readRuntime: vi.fn(), readLogs: vi.fn(), serializeLogs: vi.fn(() => []),
+}));
 vi.mock("../../../../projects/useProjects", () => ({ useProjects: () => ({ activeProjectId: "space" }) }));
-vi.mock("../../../../runtime/useRuntimeMenu", () => ({ useRuntimeMenuOptions: () => ({ runtime: { copyTunnelDetails: mocks.copyTunnel }, runtimeOptions: [] }) }));
-vi.mock("../../../../debug/useAppLogs", () => ({ useAppLogs: () => ({ logs: [], hasLogs: true, clearLogs: mocks.clearLogs }) }));
+vi.mock("../../../../runtime/useRuntimeMenu", () => ({ useRuntimeMenuOptions: () => {
+  mocks.readRuntime();
+  return { runtime: { copyTunnelDetails: mocks.copyTunnel }, runtimeOptions: [] };
+} }));
+vi.mock("../../../../debug/useAppLogs", () => ({ useAppLogs: () => {
+  mocks.readLogs();
+  return { logs: { toJSON: mocks.serializeLogs }, hasLogs: true, clearLogs: mocks.clearLogs };
+} }));
 vi.mock("../../../../status/useStatus", () => ({ useStatus: () => ({ showStatus: vi.fn() }) }));
 vi.mock("../../../../native/useNativeBackButtonAction", () => ({ useNativeBackButtonAction: mocks.nativeBack }));
 vi.mock("../BuildLogOverlay", () => ({ BuildLogOverlay: ({ onClose, onClear }: { onClose: () => void; onClear: () => void }) => <div data-testid="test-app-logs"><button onClick={onClear}>Clear app logs</button><button onClick={onClose}>Close app logs</button></div> }));
@@ -51,14 +60,20 @@ describe("Settings diagnostics", () => {
   it("starts collapsed and opens existing diagnostics only through the explicit action", async () => {
     expect(document.querySelector("details")?.open).toBe(false);
     expect(document.querySelector('[aria-label="Diagnostics"]')).toBeNull();
+    expect(mocks.readRuntime).not.toHaveBeenCalled();
+    expect(mocks.readLogs).not.toHaveBeenCalled();
     await openTools();
     expect(document.querySelector("details")?.open).toBe(true);
     expect(document.querySelector('[aria-label="Diagnostics"]')).not.toBeNull();
+    expect(mocks.readRuntime).toHaveBeenCalled();
+    expect(mocks.readLogs).toHaveBeenCalled();
+    expect(mocks.serializeLogs).not.toHaveBeenCalled();
   });
 
   it("keeps app logs mounted when leaving diagnostics and preserves log controls", async () => {
     await openTools();
     await click("View app logs");
+    expect(mocks.serializeLogs).toHaveBeenCalled();
     expect(document.querySelector('[aria-label="Diagnostics"]')).toBeNull();
     expect(document.querySelector('[data-testid="test-app-logs"]')).not.toBeNull();
     await click("Clear app logs");

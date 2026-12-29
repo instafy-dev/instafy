@@ -238,6 +238,7 @@ import {
   type TypingIndicatorPhase,
   type TypingIndicatorState,
 } from "./typingIndicatorState";
+import { trackTypingPeers } from "./peerTyping";
 import {
   conflictForMerge,
   readWorkspaceFileStaleNotice,
@@ -1349,7 +1350,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     isTyping: false,
     lastSentAt: 0,
   });
-  const [peerTypingActivity, setPeerTypingActivity] = useState<Record<string, number>>({});
+  const [typingPeerIds, setTypingPeerIds] = useState<string[]>([]);
   const activeOrgId = useMemo(() => {
     if (!activeProjectId) {
       return null;
@@ -3290,16 +3291,16 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   };
 
   useEffect(() => {
+    setTypingPeerIds((ids) => ids.length ? [] : ids);
     if (!typingRealtimeEnabled || !activeConversation?.controllerId) {
       typingChannelRef.current = null;
       typingChannelControllerIdRef.current = null;
       typingChannelSubscribedRef.current = false;
-      setPeerTypingActivity({});
       return;
     }
 
     const controllerId = activeConversation.controllerId;
-    setPeerTypingActivity({});
+    const peers = trackTypingPeers(setTypingPeerIds);
     localTypingStateRef.current = { isTyping: false, lastSentAt: 0 };
     const channelName = `conversation:${controllerId}:typing`;
     const channel = supabase.channel(channelName);
@@ -3307,7 +3308,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     typingChannelControllerIdRef.current = controllerId;
     typingChannelSubscribedRef.current = false;
 
-    const TTL_MS = 3500;
     const PENDING_TTL_MS = 5000;
 
     const flushPendingTypingBroadcast = () => {
@@ -3353,20 +3353,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       if (!senderKey) {
         return;
       }
-      const typing = payload.typing === false ? false : true;
-      if (!typing) {
-        setPeerTypingActivity((current) => {
-          if (!Object.prototype.hasOwnProperty.call(current, senderKey)) {
-            return current;
-          }
-          const next = { ...current };
-          delete next[senderKey];
-          return next;
-        });
-        return;
-      }
-      const now = Date.now();
-      setPeerTypingActivity((current) => ({ ...current, [senderKey]: now }));
+      peers.update(senderKey, payload.typing !== false);
     });
 
     channel.subscribe((status) => {
@@ -3381,27 +3368,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       }
     });
 
-    const intervalId = window.setInterval(() => {
-      const now = Date.now();
-      setPeerTypingActivity((current) => {
-        let changed = false;
-        const next: Record<string, number> = {};
-        for (const [userId, lastSeen] of Object.entries(current)) {
-          if (now - lastSeen < TTL_MS) {
-            next[userId] = lastSeen;
-          } else {
-            changed = true;
-          }
-        }
-        return changed ? next : current;
-      });
-    }, 1000);
-
     return () => {
       typingChannelRef.current = null;
       typingChannelControllerIdRef.current = null;
       typingChannelSubscribedRef.current = false;
-      window.clearInterval(intervalId);
+      peers.dispose();
       channel.unsubscribe().catch(() => {});
     };
   }, [
@@ -3435,12 +3406,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     ],
   );
   const peerTypingLabel = useMemo(() => {
-    const peerIds = Object.keys(peerTypingActivity);
-    if (peerIds.length === 0) {
+    if (typingPeerIds.length === 0) {
       return null;
     }
 
-    const names = peerIds
+    const names = typingPeerIds
       .map((peerId) => humanLabelByUserId.get(peerId) ?? "Teammate")
       .filter((name) => name.trim().length > 0);
     names.sort((a, b) => a.localeCompare(b));
@@ -3452,7 +3422,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       return `${names[0]} and ${names[1]} are typing…`;
     }
     return `${names[0]} and ${names.length - 1} others are typing…`;
-  }, [humanLabelByUserId, peerTypingActivity]);
+  }, [humanLabelByUserId, typingPeerIds]);
 
   const firstPlanMessageId = useMemo(() => {
     for (const message of messages) {
@@ -6844,7 +6814,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     lastScrollHeightRef,
     pinnedScrollTopRef,
     queuedSummaryItemCount: queuedSummaryItems.length,
-    recordScrollPosition,
     requestOlderMessages,
     rootRef,
     scrollContainerRef,
@@ -7810,7 +7779,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                     // full; the button is offered once they won't.
                     olderPageOnItsWay: hasMoreRecentHistory && !showHistoryLoadButton,
                   })}
-                  timedSyntheticRows={timedSyntheticRows}
+                  timedSyntheticRows={timedSyntheticRows.length ? timedSyntheticRows : undefined}
                   currentUserId={currentUserId}
                   chatClientSessionId={chatClientSessionId}
                   projectId={activeProjectId}

@@ -256,8 +256,9 @@ resolution, **Reply and reopen** keeps the history together.
 **Shake to report** is opt-in under Studio's **Diagnostics** menu. When enabled,
 shake the phone back and forth. Instafy recognizes the iPhone system shake gesture
 or three distinct motion peaks within 800 ms, at least 100 ms apart. Each peak
-must follow a return toward rest. The older iPhone bridge's raw accelerometer
-signal can fire on a single bump, so it no longer opens the dialog on its own.
+must follow a return toward rest. The iOS shell forwards UIKit shake gestures.
+Only the opt-in detector samples motion. Older iOS builds can still send raw
+accelerometer events, which the app ignores.
 The app ignores background motion and gives both gesture paths a shared
 eight-second cooldown, including after the dialog closes.
 

@@ -63,7 +63,7 @@ export function useWorkspaceActivity(options?: { idleThresholdMs?: number }) {
   const idleThresholdMs = options?.idleThresholdMs ?? IDLE_THRESHOLD_MS;
   const lastInteractionRef = useRef<number>(now());
   const currentStatusRef = useRef<"active" | "idle" | null>(null);
-  const pendingRef = useRef<Promise<boolean> | null>(null);
+  const pendingRef = useRef<{ status: "active" | "idle" } | null>(null);
   const hasActiveRunRef = useRef(false);
   const previousActiveRunRef = useRef(false);
   const lastSentAtRef = useRef(0);
@@ -92,7 +92,12 @@ export function useWorkspaceActivity(options?: { idleThresholdMs?: number }) {
         return;
       }
 
+      // Input after idle can arrive many times before the first active report
+      // returns. Join it, but let a stuck request be retried on a later check.
+      const pending = pendingRef.current;
+      if (pending?.status === status && now() - lastSentAtRef.current < CHECK_INTERVAL_MS) return;
       if (
+        !pending &&
         currentStatusRef.current === status &&
         status === "active" &&
         now() - lastSentAtRef.current < (hasActiveRunRef.current ? RUN_RESEND_INTERVAL_MS : EDITING_RESEND_INTERVAL_MS)
@@ -103,30 +108,23 @@ export function useWorkspaceActivity(options?: { idleThresholdMs?: number }) {
 
       const idleTtlSeconds = Math.max(30, Math.ceil(idleThresholdMs / 1000));
       const lastInteractionAt = new Date(timestamp).toISOString();
-      const request = controllerClient.runtimes.updateActivity({
+      const report = { status };
+      pendingRef.current = report;
+      void controllerClient.runtimes.updateActivity({
         projectId: activeProjectId,
         status,
         idleTtlSeconds,
         lastInteractionAt
       })
-        .then((ok) => {
-          if (ok) {
-            currentStatusRef.current = status;
-          } else {
-            currentStatusRef.current = null;
-          }
-          return ok;
-        })
         .catch((error) => {
           console.warn("[workspace-activity] failed to update activity:", error);
-          currentStatusRef.current = null;
           return false;
         })
-        .finally(() => {
+        .then((ok) => {
+          if (pendingRef.current !== report) return;
           pendingRef.current = null;
+          currentStatusRef.current = ok ? status : null;
         });
-
-      pendingRef.current = request;
     },
     [activeProjectId, canReportActivity, controllerProjectMissing, hasControllerConversation, idleThresholdMs]
   );
@@ -164,6 +162,7 @@ export function useWorkspaceActivity(options?: { idleThresholdMs?: number }) {
     const initialTimestamp = now();
     lastInteractionRef.current = initialTimestamp;
     sendStatus("active", initialTimestamp);
+    return () => { pendingRef.current = null; };
   }, [activeProjectId, canReportActivity, controllerProjectMissing, hasControllerConversation, sendStatus]);
 
   useEffect(() => {
@@ -177,7 +176,7 @@ export function useWorkspaceActivity(options?: { idleThresholdMs?: number }) {
 
     const handleActive = () => {
       lastInteractionRef.current = now();
-      if (currentStatusRef.current === "idle") {
+      if (currentStatusRef.current === "idle" || pendingRef.current?.status === "idle") {
         sendStatus("active", lastInteractionRef.current);
       }
     };

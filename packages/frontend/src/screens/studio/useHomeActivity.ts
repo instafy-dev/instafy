@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { controllerClient } from "../../sdk/instafy";
+import { startGatedInterval } from "../../runtime/pollingGate";
 import type { ActivityItem, ListMyActivityResult } from "../../services/runtimeController/activity";
 import {
   PROJECT_ACCESS_REFRESH_EVENT,
@@ -130,7 +131,9 @@ export function useHomeActivity(viewerUserId: string | null, pageSize = 24, mark
         });
     };
     const mergePage = (result: ListMyActivityResult) => {
-      update({ activityItems: mergeActivity(snapshot.activityItems, result.items ?? []) });
+      if (result.items?.length) {
+        update({ activityItems: mergeActivity(snapshot.activityItems, result.items) });
+      }
       advanceSeen();
     };
     const recordError = (error: unknown, request: "first" | "more" | "poll") => {
@@ -223,7 +226,8 @@ export function useHomeActivity(viewerUserId: string | null, pageSize = 24, mark
           mergePage(result);
           if (boundary === null) {
             nextBefore = result.nextBefore ?? null;
-            update({ activityHasMore: result.hasMore === true && nextBefore !== null });
+            const activityHasMore = result.hasMore === true && nextBefore !== null;
+            if (activityHasMore !== snapshot.activityHasMore) update({ activityHasMore });
           }
           const cursor = numericCursor(result.nextBefore ?? null);
           // Both API modes return newest first. Stop at our old newest row,
@@ -262,7 +266,9 @@ export function useHomeActivity(viewerUserId: string | null, pageSize = 24, mark
         if (!(await loadMore())) break;
       }
     })();
-    const timer = window.setInterval(() => { void poll(); }, ACTIVITY_POLL_MS);
+    // Keep the live cadence for someone watching a run without touching the
+    // screen. A hidden Home or Team page can catch up from its cursor on wake.
+    const timer = startGatedInterval(() => { void poll(); }, ACTIVITY_POLL_MS, { idleMs: ACTIVITY_POLL_MS });
     // Polling only adds rows, so a deleted space's rows would stay until
     // Home remounts, and opening one would lead into a space that is gone.
     // A deleted team's rows go too, for a tab that missed its spaces' notices.
@@ -279,7 +285,7 @@ export function useHomeActivity(viewerUserId: string | null, pageSize = 24, mark
     return () => {
       cancelled = true;
       actionsRef.current = null;
-      window.clearInterval(timer);
+      timer.stop();
       window.removeEventListener(PROJECT_ACCESS_REFRESH_EVENT, dropDeletedSpace);
     };
   }, [markSeen, pageSize, restorePages, viewerUserId]);

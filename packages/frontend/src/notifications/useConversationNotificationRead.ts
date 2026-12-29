@@ -145,9 +145,13 @@ export function useConversationNotificationRead({
       if (timer !== null) window.clearTimeout(timer);
       timer = null;
     };
-    const landedIds = () => landed.current.scope === scope ? [...landed.current.ids].filter((id) => !acknowledged.has(id)) : [];
+    const unread = (id: string) => !acknowledged.has(id);
+    const landedIds = () => landed.current.scope === scope ? [...landed.current.ids].filter(unread) : [];
     const visibleIds = () => [...new Set([...landedIds(), ...[...visible]
       .filter((element) => {
+        // Scroll events are frequent. Once every ID in this row is read,
+        // skip the ancestor style walk, layout reads and overlay hit test.
+        if (!observed.get(element)?.ids.some(unread)) return false;
         if (!root || !root.contains(element) || !isRendered(element) || typeof document.elementFromPoint !== "function") return false;
         const bounds = element.getBoundingClientRect();
         const rootBounds = root.getBoundingClientRect();
@@ -164,7 +168,7 @@ export function useConversationNotificationRead({
         return topmost !== null && element.contains(topmost);
       })
       .flatMap((element) => observed.get(element)?.ids ?? [])
-      .filter((id) => !acknowledged.has(id))])].slice(0, BATCH_SIZE);
+      .filter(unread)])].slice(0, BATCH_SIZE);
     const schedule = (delay = COALESCE_MS) => {
       if (!current() || !canReadChat() || inFlight || timer !== null || visibleIds().length === 0) return;
       timer = window.setTimeout(() => { timer = null; void flush(); }, delay);
@@ -255,7 +259,16 @@ export function useConversationNotificationRead({
     if (isDesktopShell()) window.addEventListener("blur", refreshVisibility);
     window.addEventListener("focus", refreshVisibility);
     window.addEventListener("online", refreshVisibility);
-    const reconsiderExposure = () => { failures = 0; schedule(); };
+    const reconsiderExposure = () => {
+      failures = 0;
+      if (inFlight || timer !== null) return;
+      // Avoid building a batch on every scroll tick through already-read
+      // messages. An obscured unread row still needs a fresh exposure check.
+      if (landed.current.ids.size) return schedule();
+      for (const element of visible) {
+        if (observed.get(element)?.ids.some(unread)) return schedule();
+      }
+    };
     root?.addEventListener("scroll", reconsiderExposure, { passive: true });
     root?.addEventListener("focusin", reconsiderExposure);
     root?.addEventListener("pointerup", reconsiderExposure);

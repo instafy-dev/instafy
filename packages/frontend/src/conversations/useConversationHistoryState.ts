@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useCallback, useState } from "react";
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { replaceEqualDeep, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { controllerClient } from "../sdk/instafy";
 import type { RunRecord } from "../types";
 import type { ChatMessage } from "../screens/studio/types";
@@ -137,7 +137,17 @@ export function useConversationHistoryState({
     queryKey: latestQueryKey,
     queryFn: async ({ signal }) => {
       const latest = await fetchPage(null, signal);
-      const cached = queryClient.getQueryData<ConversationHistoryData>(queryKey)?.pages[0]?.messages;
+      const first = queryClient.getQueryData<ConversationHistoryData>(queryKey)?.pages[0];
+      const previous = queryClient.getQueryData<ConversationHistoryPage>(latestQueryKey);
+      // Reuse an identical, already applied read. Otherwise the version alone
+      // would rebuild and sort the entire loaded transcript on each poll.
+      // A newer page can still be waiting for a prepend, so check both caches.
+      if (previous && first?.readVersion === previous.readVersion &&
+          previous.messages[0]?.id === latest.messages[0]?.id &&
+          replaceEqualDeep(previous, { ...latest, readVersion: previous.readVersion }) === previous) {
+        return previous;
+      }
+      const cached = first?.messages;
       const oldest = latest.messages.at(-1)?.id;
       if (!latest.hasMore || !latest.nextCursor || !oldest || !cached?.length ||
           cached.some((message) => message.id === oldest)) {

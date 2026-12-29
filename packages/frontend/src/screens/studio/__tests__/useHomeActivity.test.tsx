@@ -191,6 +191,40 @@ describe("useHomeActivity", () => {
     expect(markSeen.mock.calls.map(([params]) => params.lastSeenEventId)).toEqual(["10", "500", "501"]);
   });
 
+  it("does not render again on empty polls and still retries a failed seen marker", async () => {
+    markSeen.mockResolvedValueOnce({ success: false });
+    list.mockResolvedValueOnce(page(["10"]));
+    await render();
+    const rendered = current;
+    await tick();
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(current).toBe(rendered);
+    expect(markSeen).toHaveBeenCalledTimes(2);
+    await tick();
+    expect(current).toBe(rendered);
+    expect(markSeen).toHaveBeenCalledTimes(2);
+  });
+
+  it("pauses recurring activity reads while hidden and catches up once on return", async () => {
+    list.mockResolvedValueOnce(page(["10"])).mockResolvedValueOnce(page(["11"]));
+    await render();
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    try {
+      visibility.mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
+      expect(list).toHaveBeenCalledTimes(1);
+      visibility.mockReturnValue("visible");
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(list).toHaveBeenLastCalledWith({ since: "10", limit: 200 });
+      expect(current.activityItems.map(entry => entry.id)).toEqual(["11", "10"]);
+    } finally {
+      visibility.mockRestore();
+      document.dispatchEvent(new Event("visibilitychange"));
+    }
+  });
+
   it("does not start overlapping polls and retries a refresh failure using since", async () => {
     list.mockResolvedValueOnce(page(["10"], { hasMore: true, nextBefore: "10" }));
     const pending = deferred<ListMyActivityResult>();

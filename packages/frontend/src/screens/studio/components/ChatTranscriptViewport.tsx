@@ -6,7 +6,6 @@ import {
   type MouseEventHandler,
   type ReactNode,
   type RefObject,
-  type UIEventHandler,
 } from "react";
 import { Button } from "../../../components/Button";
 import { ChatEntryPlaceholder } from "../../../components/StudioEntryFrame";
@@ -62,7 +61,7 @@ export function ChatTranscriptViewport({
   header?: ReactNode;
   identityLayout?: "solo" | "participants";
   onContextMenu?: MouseEventHandler<HTMLDivElement>;
-  onScroll?: UIEventHandler<HTMLDivElement>;
+  onScroll?: () => void;
   onScrollbarWidthChange?: (width: number) => void;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
   /** Only a specific saved reading position may obscure a loaded transcript. */
@@ -70,9 +69,16 @@ export function ChatTranscriptViewport({
   scrollPaddingBottom?: CSSProperties["paddingBottom"] | null;
 }) {
   const [scrollbarWidth, setScrollbarWidth] = useState(0);
+  // Only the transcript itself can move the composer or request history.
+  // Keep the passive listener ahead of the reading-position snapshot, even
+  // when a new page replaces the callback during a swipe.
+  const onScrollRef = useRef(onScroll);
+  useLayoutEffect(() => { onScrollRef.current = onScroll; }, [onScroll]);
   useLayoutEffect(() => {
     const scroller = scrollContainerRef.current;
     if (!scroller) return;
+    const handleScroll = () => onScrollRef.current?.();
+    scroller.addEventListener("scroll", handleScroll, { passive: true });
     const measure = () => {
       const width = Math.max(0, scroller.offsetWidth - scroller.clientWidth);
       setScrollbarWidth(width);
@@ -83,6 +89,7 @@ export function ChatTranscriptViewport({
     observer?.observe(scroller);
     window.addEventListener("resize", measure);
     return () => {
+      scroller.removeEventListener("scroll", handleScroll);
       observer?.disconnect();
       window.removeEventListener("resize", measure);
     };
@@ -120,7 +127,6 @@ export function ChatTranscriptViewport({
         role="log"
         inert={restoringPosition}
         tabIndex={-1}
-        onScroll={onScroll}
         onContextMenu={onContextMenu}
         ref={scrollContainerRef}
         style={scrollStyle}

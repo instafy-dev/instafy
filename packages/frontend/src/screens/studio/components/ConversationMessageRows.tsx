@@ -1,8 +1,9 @@
 import { isAutomaticGoalStep } from "../../../conversations/conversationGoals";
+import { usePromptSendFailureVersion } from "../../../conversations/sentPromptRegistry";
 import { isReplyDraftMessage } from "../../../conversations/replyDrafts";
 import { showsTurnEngineSpeakerLine } from "../../../conversations/runFailurePresentation";
 import { useChatTextSize } from "../../../theme/ThemeProvider";
-import { useEffect, useMemo, type JSX, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { memo, useEffect, useMemo, type JSX, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import type { ChatMessage } from "../types";
 import { isCurrentUserChatMessage } from "./chatMessageDetailHelpers";
 import { repeatedHandoffQuote } from "./agentHandoffDraft";
@@ -37,7 +38,7 @@ import {
   TurnEngineSpeakerLine,
   type SpeakerStatusMarker,
 } from "./AssistantSpeakerIdentityPill";
-import { useReplySignInLineGate, useRunFailureRetry } from "./RunFailureNotice";
+import { useReplySignInLineGate, useTurnEngineOwnerOf } from "./RunFailureNotice";
 import { normalizeAssistantHandleLabel } from "./assistantSpeakerIdentity";
 import { ChatMessageAvatar } from "./ChatMessageAvatar";
 import { HumanProfilePopover } from "../../../profile/HumanProfilePopover";
@@ -197,7 +198,7 @@ function resolveMessageWorkflowSpineKey(
   return null;
 }
 
-export function ConversationMessageRows({
+export const ConversationMessageRows = memo(function ConversationMessageRows({
   messages,
   allConversationMessages,
   historyReady = true,
@@ -269,7 +270,8 @@ export function ConversationMessageRows({
   const timelineNow = useChatTimelineClock();
   const chatTextSize = useChatTextSize();
   // Visibility of failed browser continuations can change independently of
-  // the message array. Derive landmarks from the current rendered sequence.
+  // the message array. Stay subscribed even when the parent props are stable.
+  usePromptSendFailureVersion();
   const timeDividers = buildChatTimeDividers(messages);
   useEffect(() => {
     document.addEventListener("copy", sanitizeChatMessageCopyEvent);
@@ -284,7 +286,7 @@ export function ConversationMessageRows({
   );
   const knownSite = useKnownChatSite(site, historyReady, conversationLocalId);
   // What later turns changed, for an Undo that puts a turn's files back.
-  const ownerOf = useRunFailureRetry()?.turnEngineOwnerOf;
+  const ownerOf = useTurnEngineOwnerOf();
   const laterChanges = useMemo(
     () => conversationLaterChanges(allConversationMessages ?? messages, ownerOf),
     [allConversationMessages, messages, ownerOf],
@@ -713,4 +715,4 @@ export function ConversationMessageRows({
       </ChatSiteSoFarContext.Provider>
     </ChatSiteContext.Provider>
   );
-}
+});

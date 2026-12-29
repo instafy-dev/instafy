@@ -3,12 +3,12 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ updateActivity: vi.fn(), running: false }));
+const mocks = vi.hoisted(() => ({ updateActivity: vi.fn(), running: false, projectId: "space" }));
 vi.mock("../../sdk/instafy", () => ({
   controllerClient: { core: { enabled: true }, runtimes: { updateActivity: mocks.updateActivity } },
 }));
 vi.mock("../../projects/useProject", () => ({
-  useProject: () => ({ activeProjectId: "space", canWriteProject: true }),
+  useProject: () => ({ activeProjectId: mocks.projectId, canWriteProject: true }),
 }));
 vi.mock("../../conversations/ConversationsProvider", () => ({
   useConversations: () => ({ conversations: [{ controllerId: "conversation" }] }),
@@ -32,6 +32,7 @@ describe("workspace activity during hosted slot reclaim", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     mocks.updateActivity.mockReset().mockResolvedValue(true);
     mocks.running = false;
+    mocks.projectId = "space";
     root = createRoot(document.createElement("div"));
   });
 
@@ -74,9 +75,53 @@ describe("workspace activity during hosted slot reclaim", () => {
     expect(mocks.updateActivity.mock.calls.map(([report]) => report.status)).toEqual(["active", "idle"]);
   });
 
+  it("reports a wheel burst after idle once while the wake request is pending", async () => {
+    await act(async () => root.render(<Probe />));
+    await vi.advanceTimersByTimeAsync(90_000);
+    let finish!: (ok: boolean) => void;
+    mocks.updateActivity.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }));
+    for (let n = 0; n < 120; n++) {
+      vi.advanceTimersByTime(8);
+      window.dispatchEvent(new Event("wheel"));
+    }
+    expect(mocks.updateActivity).toHaveBeenCalledTimes(3);
+    finish(false);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(mocks.updateActivity.mock.calls.map(([report]) => report.status)).toEqual(["active", "idle", "active", "active"]);
+  });
+
+  it("can wake before the idle response arrives and ignores its late acknowledgement", async () => {
+    await act(async () => root.render(<Probe />));
+    let finish!: (ok: boolean) => void;
+    mocks.updateActivity.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }));
+    await vi.advanceTimersByTimeAsync(90_000);
+    window.dispatchEvent(new Event("pointerdown"));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mocks.updateActivity.mock.calls.map(([report]) => report.status)).toEqual(["active", "idle", "active"]);
+    finish(true);
+    await vi.advanceTimersByTimeAsync(1);
+    window.dispatchEvent(new Event("wheel"));
+    expect(mocks.updateActivity).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not let a previous space's late idle response put the new space to sleep", async () => {
+    await act(async () => root.render(<Probe />));
+    let finish!: (ok: boolean) => void;
+    mocks.updateActivity.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }));
+    await vi.advanceTimersByTimeAsync(90_000);
+    mocks.projectId = "other";
+    await act(async () => root.render(<Probe />));
+    finish(true);
+    await vi.advanceTimersByTimeAsync(1);
+    window.dispatchEvent(new Event("wheel"));
+    expect(mocks.updateActivity).toHaveBeenCalledTimes(3);
+    expect(mocks.updateActivity).toHaveBeenLastCalledWith(expect.objectContaining({ projectId: "other", status: "active" }));
+  });
+
   it("keeps the slower reporting cadence while a leased job already protects the space", async () => {
     mocks.running = true;
     await act(async () => root.render(<Probe />));
+    expect(mocks.updateActivity).toHaveBeenCalledTimes(1);
     mocks.updateActivity.mockClear();
     await vi.advanceTimersByTimeAsync(240_000);
     expect(mocks.updateActivity).not.toHaveBeenCalled();

@@ -772,10 +772,9 @@ function WorkspaceFileReferenceChip({
   const previewRef = useRef<HTMLDivElement | null>(null);
   const previewBodyRef = useRef<HTMLDivElement | null>(null);
   const previewId = useId();
-  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number; dispose: () => void } | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
   const hideTimerRef = useRef<number | null>(null);
-  const touchTimerRef = useRef<number | null>(null);
   const suppressNextClickRef = useRef(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewPinned, setPreviewPinned] = useState(false);
@@ -822,6 +821,17 @@ function WorkspaceFileReferenceChip({
     }
   }, []);
 
+  const clearTouch = useCallback(() => {
+    touchStartRef.current?.dispose();
+    touchStartRef.current = null;
+  }, []);
+
+  const cancelTouchPreview = useCallback(() => {
+    clearTouch();
+    suppressNextClickRef.current = true;
+    setPreviewOpen(false);
+  }, [clearTouch]);
+
   useEffect(() => {
     previewStateRef.current = previewState;
   }, [previewState]);
@@ -864,7 +874,8 @@ function WorkspaceFileReferenceChip({
     setPreviewLoadNonce(0);
     setActionMenuOpen(false);
     suppressNextClickRef.current = false;
-  }, [previewKey]);
+    return clearTouch;
+  }, [clearTouch, previewKey]);
 
   useEffect(() => {
     const handlePreviewIntent = (event: Event) => {
@@ -874,7 +885,7 @@ function WorkspaceFileReferenceChip({
       }
       clearTimer(hoverTimerRef);
       clearTimer(hideTimerRef);
-      clearTimer(touchTimerRef);
+      clearTouch();
       setPreviewOpen(false);
       setPreviewPosition(null);
       setActionMenuOpen(false);
@@ -884,7 +895,7 @@ function WorkspaceFileReferenceChip({
     return () => {
       window.removeEventListener(WORKSPACE_FILE_PREVIEW_INTENT_EVENT, handlePreviewIntent);
     };
-  }, [clearTimer, previewKey]);
+  }, [clearTimer, clearTouch, previewKey]);
 
   useEffect(() => {
     if (!previewOpen) {
@@ -937,18 +948,6 @@ function WorkspaceFileReferenceChip({
   }, [previewOpen, previewPinned]);
 
   useEffect(() => {
-    const cancelTouchPreview = () => {
-      if (!touchStartRef.current) return;
-      clearTimer(touchTimerRef);
-      touchStartRef.current = null;
-      suppressNextClickRef.current = true;
-      setPreviewOpen(false);
-    };
-    window.addEventListener("scroll", cancelTouchPreview, true);
-    return () => window.removeEventListener("scroll", cancelTouchPreview, true);
-  }, [clearTimer]);
-
-  useEffect(() => {
     if (!actionMenuOpen) return;
     return addFloatingSurfaceViewportChangeListener(() => setActionMenuOpen(false));
   }, [actionMenuOpen]);
@@ -957,7 +956,6 @@ function WorkspaceFileReferenceChip({
     return () => {
       clearTimer(hoverTimerRef);
       clearTimer(hideTimerRef);
-      clearTimer(touchTimerRef);
     };
   }, [clearTimer]);
 
@@ -1087,12 +1085,12 @@ function WorkspaceFileReferenceChip({
   const handlePointerLeave = useCallback(
     (event: ReactPointerEvent<HTMLSpanElement>) => {
       if (event.pointerType !== "mouse") {
-        clearTimer(touchTimerRef);
+        clearTouch();
         return;
       }
       handleMouseLeave();
     },
-    [clearTimer, handleMouseLeave],
+    [clearTouch, handleMouseLeave],
   );
 
   const handlePointerDown = useCallback(
@@ -1100,38 +1098,39 @@ function WorkspaceFileReferenceChip({
       if (event.pointerType === "mouse" || event.isPrimary === false) {
         return;
       }
-      touchStartRef.current = { x: event.clientX, y: event.clientY };
+      clearTouch();
       announceWorkspaceFilePreviewIntent(previewKey);
-      clearTimer(touchTimerRef);
       suppressNextClickRef.current = false;
-      touchTimerRef.current = window.setTimeout(() => {
+      const timer = window.setTimeout(() => {
+        clearTouch();
         suppressNextClickRef.current = true;
-        touchStartRef.current = null;
         openPreview(true);
       }, WORKSPACE_FILE_PREVIEW_TOUCH_DELAY_MS);
+      // Capture scroll from any ancestor, but only for the pending hold.
+      // Otherwise every file in the transcript runs a handler on every swipe.
+      window.addEventListener("scroll", cancelTouchPreview, { capture: true, passive: true });
+      touchStartRef.current = {
+        x: event.clientX,
+        y: event.clientY,
+        dispose: () => {
+          window.clearTimeout(timer);
+          window.removeEventListener("scroll", cancelTouchPreview, true);
+        },
+      };
     },
-    [clearTimer, openPreview, previewKey],
+    [cancelTouchPreview, clearTouch, openPreview, previewKey],
   );
 
   const handlePointerMove = useCallback((event: ReactPointerEvent<HTMLButtonElement>) => {
     const start = touchStartRef.current;
     if (!start || Math.hypot(event.clientX - start.x, event.clientY - start.y) <= 8) return;
-    clearTimer(touchTimerRef);
-    touchStartRef.current = null;
-    suppressNextClickRef.current = true;
-    setPreviewOpen(false);
-  }, [clearTimer]);
-
-  const handlePointerUp = useCallback(() => {
-    touchStartRef.current = null;
-    clearTimer(touchTimerRef);
-  }, [clearTimer]);
+    cancelTouchPreview();
+  }, [cancelTouchPreview]);
 
   const handlePointerCancel = useCallback(() => {
-    touchStartRef.current = null;
-    clearTimer(touchTimerRef);
+    clearTouch();
     suppressNextClickRef.current = false;
-  }, [clearTimer]);
+  }, [clearTouch]);
 
   const handleClick = useCallback(() => {
     // A tap can also fire mouseenter. Chat stays mounted behind the opened file.
@@ -1148,7 +1147,7 @@ function WorkspaceFileReferenceChip({
     if (!canNavigate) return;
     announceWorkspaceFilePreviewIntent(previewKey);
     clearTimer(hoverTimerRef);
-    clearTimer(touchTimerRef);
+    clearTouch();
     clearTimer(hideTimerRef);
     setPreviewOpen(false);
     setPreviewPosition(null);
@@ -1156,7 +1155,7 @@ function WorkspaceFileReferenceChip({
     // target before the shared popover moves focus into its keyboard menu.
     anchorRef.current?.focus({ preventScroll: true });
     setActionMenuOpen(true);
-  }, [canNavigate, clearTimer, previewKey]);
+  }, [canNavigate, clearTimer, clearTouch, previewKey]);
 
   const handleContextMenu = useCallback((event: ReactMouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
@@ -1257,7 +1256,7 @@ function WorkspaceFileReferenceChip({
         onContextMenu={handleContextMenu}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
+        onPointerUp={clearTouch}
         onPointerCancel={handlePointerCancel}
         onKeyDown={(event) => {
           if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {

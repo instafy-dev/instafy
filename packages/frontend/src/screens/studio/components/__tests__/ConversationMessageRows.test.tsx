@@ -194,6 +194,36 @@ describe("ConversationMessageRows", () => {
     });
   }
 
+  it("reuses unchanged transcript rows during composer updates and shows edited text", async () => {
+    const renderAssistantAvatar = vi.fn(() => <span />);
+    const props = {
+      currentUserId: "owner", chatClientSessionId: "session", projectId: "project", runtimeId: null,
+      conversationLocalId: "local", conversationControllerId: "chat", firstPlanMessageId: null,
+      humanLabelByUserId: new Map(), runAgentIdentityByRunId: new Map(), runAgentHandleByRunId: new Map(),
+      renderAssistantAvatar, assistantAvatarPlaceholder: <span />, onRequestActions: vi.fn(),
+      onRequestActionsAtPoint: vi.fn(), onMessageContextMenu: vi.fn(),
+    };
+    const messages = [createMessage({ content: "First answer" })];
+    const owner = () => null;
+    const render = (draft: string, rows = messages, turnEngineOwnerOf = owner) => act(async () => root.render(
+      <RunFailureRetryProvider value={{ requestRetry: vi.fn(), pendingRetryKey: null, autoRetryingKey: null, turnEngineOwnerOf }}>
+        <ConversationMessageRows {...props} messages={rows} />
+        <output>{draft}</output>
+      </RunFailureRetryProvider>,
+    ));
+    await render("");
+    expect(renderAssistantAvatar).toHaveBeenCalled();
+    renderAssistantAvatar.mockClear();
+    await render("While writing");
+    expect(renderAssistantAvatar).not.toHaveBeenCalled();
+    // A changed owner resolver must still update Undo on existing rows.
+    await render("While writing", messages, () => null);
+    expect(renderAssistantAvatar).toHaveBeenCalled();
+    await render("While writing", [{ ...messages[0], content: "Updated answer" }]);
+    expect(container.textContent).toContain("Updated answer");
+    expect(container.textContent).not.toContain("First answer");
+  });
+
   it("shows a rejected Steer until applied, even when older events arrive last", async () => {
     const steer = (state: string) => createMessage({
       role: "user", authorId: "user-1", content: "Try a smaller font.",

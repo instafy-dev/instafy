@@ -12,28 +12,75 @@ import { BuildLogOverlay } from "./BuildLogOverlay";
 
 /** A single Studio owner keeps diagnostics available from Settings and Support. */
 export function StudioDiagnostics({ isOpen, onOpenChange }: { isOpen: boolean; onOpenChange: (open: boolean) => void }) {
-  const controls = useWorkspaceControls();
+  const { userEmail } = useWorkspaceControls();
+  const [appLogsOverlayOpen, setAppLogsOverlayOpen] = useState(false);
+  useNativeBackButtonAction(isOpen, () => onOpenChange(false), 260);
+  useNativeBackButtonAction(appLogsOverlayOpen, () => setAppLogsOverlayOpen(false), 270);
+  useEffect(() => { setAppLogsOverlayOpen(false); }, [userEmail]);
+
+  return (
+    <>
+      <StudioDialogModal
+        isOpen={isOpen}
+        onOpenChange={onOpenChange}
+        isDismissable
+        dialogAriaLabel="Diagnostics"
+        data-testid="sidebar-dev-diagnostics-modal"
+        modalClassName="max-h-[min(90dvh,42rem)] max-w-xl overflow-hidden p-0"
+      >
+        <DiagnosticsMenu onClose={() => onOpenChange(false)} onShowAppLogs={() => setAppLogsOverlayOpen(true)} />
+      </StudioDialogModal>
+      {appLogsOverlayOpen ? <DiagnosticsLogs onClose={() => setAppLogsOverlayOpen(false)} /> : null}
+    </>
+  );
+}
+
+// Only the open menu needs to sort runtimes and subscribe to log changes.
+function DiagnosticsMenu({ onClose, onShowAppLogs }: { onClose: () => void; onShowAppLogs: () => void }) {
   const {
-    userEmail,
     onOpenBugReport,
-    shakeToReportEnabled = false,
+    onOpenBugReportInbox,
+    shakeToReportEnabled,
     onToggleShakeToReport,
     onSimulateShakeToReport,
     onTestShakeToReport,
     shakeToReportStatus,
-    shakeToReportDetail,
-  } = controls;
-  const onOpenBugReportInbox = controls.onOpenBugReportInbox;
-  const { activeProjectId } = useProjects();
+  } = useWorkspaceControls();
   const { runtime: runtimeContext, runtimeOptions } = useRuntimeMenuOptions();
-  const [appLogsOverlayOpen, setAppLogsOverlayOpen] = useState(false);
-  const { logs: appLogs, hasLogs: hasAppLogs, clearLogs: clearAppLogs } = useAppLogs();
-  useNativeBackButtonAction(isOpen, () => onOpenChange(false), 260);
-  useNativeBackButtonAction(appLogsOverlayOpen, () => setAppLogsOverlayOpen(false), 270);
-  useEffect(() => { setAppLogsOverlayOpen(false); }, [userEmail]);
+  const { hasLogs: hasAppLogs } = useAppLogs();
   const handleCopyTunnel = useCallback((mode: TunnelCopyMode, runtimeId: string | null) => {
     void runtimeContext.copyTunnelDetails(mode, runtimeId);
   }, [runtimeContext]);
+  const native = Capacitor.isNativePlatform();
+
+  return (
+    <DevDiagnosticsMenu
+      onClose={onClose}
+      onShowAppLogs={onShowAppLogs}
+      hasAppLogs={hasAppLogs}
+      onShowBugReports={onOpenBugReportInbox}
+      onReportBug={onOpenBugReport}
+      shakeToReportEnabled={shakeToReportEnabled}
+      onToggleShakeToReport={native ? onToggleShakeToReport : undefined}
+      onSimulateShakeToReport={native && onSimulateShakeToReport ? () => {
+        onClose();
+        onSimulateShakeToReport();
+      } : undefined}
+      onTestShakeToReport={native && onTestShakeToReport ? () => {
+        onClose();
+        onTestShakeToReport();
+      } : undefined}
+      shakeToReportStatus={shakeToReportStatus}
+      runtimeOptions={runtimeOptions}
+      onCopyTunnel={handleCopyTunnel}
+    />
+  );
+}
+
+function DiagnosticsLogs({ onClose }: { onClose: () => void }) {
+  const { userEmail } = useWorkspaceControls();
+  const { activeProjectId } = useProjects();
+  const { logs: appLogs, clearLogs: clearAppLogs } = useAppLogs();
   const appLogExport = useMemo(() => {
     const payload = {
       createdAt: new Date().toISOString(),
@@ -48,57 +95,15 @@ export function StudioDiagnostics({ isOpen, onOpenChange }: { isOpen: boolean; o
   }, [activeProjectId, appLogs, userEmail]);
 
   return (
-    <>
-      <StudioDialogModal
-        isOpen={isOpen}
-        onOpenChange={onOpenChange}
-        isDismissable
-        dialogAriaLabel="Diagnostics"
-        data-testid="sidebar-dev-diagnostics-modal"
-        modalClassName="max-h-[min(90dvh,42rem)] max-w-xl overflow-hidden p-0"
-      >
-        <DevDiagnosticsMenu
-          onClose={() => onOpenChange(false)}
-          onShowAppLogs={() => setAppLogsOverlayOpen(true)}
-          hasAppLogs={hasAppLogs}
-          onShowBugReports={onOpenBugReportInbox}
-          onReportBug={onOpenBugReport}
-          shakeToReportEnabled={shakeToReportEnabled}
-          onToggleShakeToReport={Capacitor.isNativePlatform() ? onToggleShakeToReport : undefined}
-          onSimulateShakeToReport={
-            Capacitor.isNativePlatform() && onSimulateShakeToReport
-              ? () => {
-                  onOpenChange(false);
-                  onSimulateShakeToReport();
-                }
-              : undefined
-          }
-          onTestShakeToReport={
-            Capacitor.isNativePlatform() && onTestShakeToReport
-              ? () => {
-                  onOpenChange(false);
-                  onTestShakeToReport();
-                }
-              : undefined
-          }
-          shakeToReportStatus={shakeToReportStatus}
-          shakeToReportDetail={shakeToReportDetail}
-          runtimeOptions={runtimeOptions}
-          onCopyTunnel={handleCopyTunnel}
-        />
-      </StudioDialogModal>
-      {appLogsOverlayOpen ? (
-        <BuildLogOverlay
-          logs={appLogs}
-          onClear={clearAppLogs}
-          onClose={() => setAppLogsOverlayOpen(false)}
-          title="App logs"
-          ariaLabel="App logs"
-          emptySummary=""
-          emptyBody="Warnings, errors, and unhandled exceptions will appear here."
-          copyText={appLogExport}
-        />
-      ) : null}
-    </>
+    <BuildLogOverlay
+      logs={appLogs}
+      onClear={clearAppLogs}
+      onClose={onClose}
+      title="App logs"
+      ariaLabel="App logs"
+      emptySummary=""
+      emptyBody="Warnings, errors, and unhandled exceptions will appear here."
+      copyText={appLogExport}
+    />
   );
 }

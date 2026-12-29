@@ -9,9 +9,12 @@ import { useNativeHostAudioSession } from "./nativeAudioSessionBridge";
 export function useHostAudioDiagnostics(options?: {
   enabled?: boolean;
   refreshIntervalMs?: number;
+  /** While idle, follow route changes without periodically opening the device list. */
+  idle?: boolean;
 }) {
   const enabled = options?.enabled ?? true;
   const refreshIntervalMs = options?.refreshIntervalMs ?? 0;
+  const idle = options?.idle ?? false;
   const { value: nativeAudioSession, error: nativeAudioError } = useNativeHostAudioSession({
     enabled,
   });
@@ -45,11 +48,16 @@ export function useHostAudioDiagnostics(options?: {
       setLoading(false);
       return;
     }
+    // Take a fresh baseline on activation, even if the browser did not
+    // deliver devicechange while hidden. Native interruptions stay subscribed.
     void refresh();
-  }, [enabled, refresh]);
-
-  useEffect(() => {
-    if (!enabled || refreshIntervalMs <= 0) {
+    if (idle) {
+      const devices = navigator.mediaDevices;
+      const onChange = () => { void refresh(); };
+      devices?.addEventListener?.("devicechange", onChange);
+      return () => devices?.removeEventListener?.("devicechange", onChange);
+    }
+    if (refreshIntervalMs <= 0) {
       return;
     }
     const intervalId = window.setInterval(() => {
@@ -58,7 +66,7 @@ export function useHostAudioDiagnostics(options?: {
     return () => {
       window.clearInterval(intervalId);
     };
-  }, [enabled, refresh, refreshIntervalMs]);
+  }, [enabled, idle, refresh, refreshIntervalMs]);
 
   const value = useMemo<HostAudioDiagnostics | null>(() => {
     if (!rawValue) {
