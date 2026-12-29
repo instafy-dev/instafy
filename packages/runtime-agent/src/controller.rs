@@ -1356,7 +1356,7 @@ impl ControllerClient {
     ) -> Result<bool> {
         let response = self.http.reply_draft(self.base_url.join("/agent/reply-draft")?)
             .bearer_auth(self.bearer_for_agent(registration))
-            .json(&json!({ "job_id": job_id, "lease_attempt": lease_attempt, "segment": draft.segment, "seq": seq, "text": draft.text }))
+            .json(&json!({ "job_id": job_id, "lease_attempt": lease_attempt, "segment": draft.segment, "seq": seq, "text": draft.text, "progress_note": draft.progress_note }))
             .send().await?;
         let status = response.status();
         if status.is_client_error() && status != StatusCode::TOO_MANY_REQUESTS {

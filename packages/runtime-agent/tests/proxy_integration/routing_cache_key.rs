@@ -14,6 +14,7 @@ const TEST_NAME: &str = "thread_mode::routing_cache_key::two_chats_routing_steps
 const PROVIDER_KEY: &str = "inert-routing-cache-key-provider-key";
 const ROUTING_OPENING: &str = "Instafy routing preflight.";
 const LATEST_REQUEST: &str = "Latest user request:";
+const NOTE: &str = "I’ll organize the list by activity.";
 const PACKING: &str = "What should I pack for a weekend in Lisbon?";
 const PROGRESS: &str = "How far along is the launch plan?";
 /// The plan group of the second chat's team, which its routing step names.
@@ -86,6 +87,11 @@ async fn provider_request(
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
     let routing = is_routing(&body);
+    let note = if routing && last_user_text(&body).contains(PACKING) {
+        NOTE
+    } else {
+        ""
+    };
     state.requests.lock().unwrap().push((session, body));
     if routing {
         return response(
@@ -94,7 +100,7 @@ async fn provider_request(
                 "reason":"No tool or page is needed.","selectedSkills":[],"confidence":100,
                 "requiresContextLookup":false,"requiresCommandExecution":false,
                 "workspaceFileChangeRequirement":"none","observationCommands":[],
-                "workerQuestionReply":null
+                "workerQuestionReply":null, "progressNote":note
             })
             .to_string(),
         );
@@ -291,7 +297,7 @@ async fn run_case() -> Result<()> {
         let mut job = job.clone();
         job.project_id = Some(project_id);
         let (sender, _messages) = tokio::sync::mpsc::unbounded_channel();
-        tokio::time::timeout(
+        let execution = tokio::time::timeout(
             Duration::from_secs(90),
             processor.run_apply_job(
                 &registration_for_live(Uuid::new_v4()),
@@ -309,6 +315,12 @@ async fn run_case() -> Result<()> {
         .await
         .with_context(|| format!("the {label} job timed out"))?
         .with_context(|| format!("the {label} job failed"))?;
+        // A routing result, with or without a note, must still run the main
+        // turn. Its provisional sentence never enters completion metadata.
+        assert_eq!(execution.summary, "Here is my answer.");
+        let artifacts = serde_json::to_string(&execution.artifacts)?;
+        assert!(!artifacts.contains(NOTE));
+        assert!(!artifacts.contains("progressNote"));
     }
 
     let requests = state.requests.lock().unwrap().clone();

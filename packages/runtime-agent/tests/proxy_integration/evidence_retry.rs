@@ -438,6 +438,7 @@ async fn run_case(case: Case) -> Result<()> {
             assert_eq!(
                 *state.draft.borrow(),
                 ReplyDraft {
+                    progress_note: None,
                     segment: 1,
                     text: RETRY_ANSWER.to_string(),
                 }

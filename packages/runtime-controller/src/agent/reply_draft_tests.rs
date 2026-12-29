@@ -239,6 +239,27 @@ async fn a_reply_draft_reaches_its_conversation_and_is_stored_nowhere() -> anyho
             assert_eq!(events.try_recv()?.data["text"], text);
         }
 
+        // A provisional sentence takes an ordinary draft slot. A mixed
+        // snapshot cannot replace it, and the next answer has no label.
+        let other_job = add_job(
+            &pool, &project_id, &runtime_id, "leased", Some(conversation_id), None,
+        ).await?;
+        let mut note = draft(&other_job, 1, "");
+        note["progress_note"] = json!("I’ll compare the two options.");
+        let (status, _) = post_draft(&state, &bearer, note.clone()).await?;
+        assert_eq!(status, StatusCode::OK);
+        let event = events.try_recv()?;
+        assert_eq!(event.data["text"], "");
+        assert_eq!(event.data["progressNote"], note["progress_note"]);
+        note["text"] = json!("Answer");
+        let (status, _) = post_draft(&state, &bearer, note).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = post_draft(&state, &bearer, draft(&other_job, 2, "Answer")).await?;
+        assert_eq!(status, StatusCode::OK);
+        let answer = events.try_recv()?;
+        assert_eq!(answer.data["text"], "Answer");
+        assert!(answer.data.get("progressNote").is_none());
+
         let connection = pool.get().await?;
         let stored: i64 = connection
             .query_one(

@@ -22,6 +22,7 @@ pub(crate) struct AgentReplyDraftPayload {
     segment: u64,
     seq: u64,
     text: String,
+    progress_note: Option<String>,
 }
 
 fn claim_publish_slot(job_id: Uuid, now: Instant) -> bool {
@@ -60,6 +61,15 @@ fn claim_publish_slot(job_id: Uuid, now: Instant) -> bool {
     true
 }
 
+fn valid_draft(text: &str, progress_note: Option<&str>, segment: u64, seq: u64) -> bool {
+    text.len() <= MAX_REPLY_DRAFT_BYTES
+        && segment <= 9_007_199_254_740_991
+        && seq <= 9_007_199_254_740_991
+        && progress_note.is_none_or(|note| {
+            text.is_empty() && runtime_contracts::chat_activity::is_progress_note(note)
+        })
+}
+
 #[instrument(skip(state, headers, payload))]
 pub(crate) async fn agent_reply_draft(
     axum::extract::State(state): axum::extract::State<AppState>,
@@ -74,11 +84,9 @@ pub(crate) async fn agent_reply_draft(
         segment,
         seq,
         text,
+        progress_note,
     } = payload;
-    if text.len() > MAX_REPLY_DRAFT_BYTES
-        || segment > 9_007_199_254_740_991
-        || seq > 9_007_199_254_740_991
-    {
+    if !valid_draft(&text, progress_note.as_deref(), segment, seq) {
         return Err(bad_request(
             "reply draft exceeds its display or sequence bound",
         ));
@@ -174,6 +182,11 @@ pub(crate) async fn agent_reply_draft(
         return Ok(Json(AgentMessageResponseBody { ok: true }));
     }
     if claim_publish_slot(job_id, Instant::now()) {
+        let mut data = json!({ "jobId": job_id, "runId": run_id, "conversationId": conversation_id,
+            "attempt": row.get::<_, i32>("lease_attempts"), "segment": segment, "seq": seq, "text": text });
+        if let Some(note) = progress_note {
+            data["progressNote"] = json!(note);
+        }
         publish_controller_event_with_conversation(
             &state.events,
             crate::state::REPLY_DRAFT_EVENT,
@@ -182,8 +195,7 @@ pub(crate) async fn agent_reply_draft(
             Some(conversation_id),
             run_id,
             Some(job_id),
-            json!({ "jobId": job_id, "runId": run_id, "conversationId": conversation_id,
-                "attempt": row.get::<_, i32>("lease_attempts"), "segment": segment, "seq": seq, "text": text }),
+            data,
         );
     }
     transaction
@@ -205,4 +217,24 @@ fn the_opening_burst_does_not_disable_the_per_job_limit() {
     assert!(!publish(147));
     assert!(publish(148));
     assert!(!publish(149));
+}
+
+#[test]
+fn progress_notes_are_plain_and_never_part_of_the_answer() {
+    let note = "Jag jämför de två alternativen.";
+    assert!(valid_draft("", Some(note), 0, 1));
+    assert!(!valid_draft("answer", Some(note), 0, 2));
+    assert!(valid_draft("answer", None, 0, 2));
+    assert!(valid_draft("", None, 1, 3));
+    for bad in [
+        "",
+        " ",
+        "open example.com",
+        "two\nlines",
+        "@agent",
+        "<b>note</b>",
+        &"a".repeat(161),
+    ] {
+        assert!(!valid_draft("", Some(bad), 0, 1));
+    }
 }

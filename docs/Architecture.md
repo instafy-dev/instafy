@@ -155,6 +155,14 @@ show the last preview as static text under the controller's matching Stop notice
 same in-memory cache of up to 128 jobs, pruned on new drafts after ten minutes of inactivity.
 Reloading, changing accounts or switching projects clears the preview. Only the notice persists.
 
+For a direct reply the existing routing call can supply a short progress sentence. A Luna
+routing call set to High uses Low for that step alone. The main turn keeps its selected
+reasoning effort. The runtime validates the sentence and sends it as optional `progressNote`
+on an empty reply draft. The first answer replaces it. Older clients can ignore the extra
+field, and an absent or invalid sentence leaves the ordinary activity indicator in place.
+The sentence never enters the saved answer, routing artifact or conversation history.
+This adds no model call and grants no permission to use a tool.
+
 When reopening a saved chat mid-reply, Studio holds incoming snapshots until the first history
 page arrives. The transcript opens at the latest text in one step. If history fails, the retry
 control stays visible. Sending the first message in a new chat still gives immediate feedback.

@@ -6106,6 +6106,22 @@ fn parse_agent_routing_preflight_with_catalog(
     })
 }
 
+fn take_progress_note(output: &mut JsonValue) -> Option<String> {
+    let JsonValue::String(note) = output.as_object_mut()?.remove("progressNote")? else {
+        return None;
+    };
+    let sentence = note.trim();
+    runtime_contracts::chat_activity::is_progress_note(sentence).then(|| sentence.to_owned())
+}
+
+fn allows_progress_note(route: &AgentRoutingPreflight) -> bool {
+    route.route == AgentRoutingPreflightRoute::Direct
+        && !route.requires_context_lookup
+        && !route.requires_command_execution
+        && !route.deeper_research
+        && route.workspace_file_change_requirement == WorkspaceFileChangeRequirement::None
+}
+
 fn agent_routing_preflight_artifact(preflight: &AgentRoutingPreflight) -> JsonValue {
     json!({
         "kind": "agent/routing-preflight",
@@ -9300,6 +9316,7 @@ impl JobProcessor {
             }
         };
 
+        let mut progress_note = None;
         let mut worker_question_reply = None;
         // Where the routing step may send this message straight to Instafy's browser: the browser
         // skill's routing section, which says when.
@@ -9347,7 +9364,9 @@ impl JobProcessor {
                     .await
             };
             match routing_result {
-                Ok(output) => {
+                Ok(mut output) => {
+                    // Keep the display-only sentence out of routing metadata and diagnostics.
+                    progress_note = take_progress_note(&mut output.final_json);
                     if let Some(pending) = &pending_worker_input {
                         worker_question_reply = Some(pending.parse_reply(&output.final_json)?);
                     }
@@ -9644,6 +9663,23 @@ impl JobProcessor {
         let records_workspace_change_receipts =
             records_workspace_change_receipts(commit_to_workspace, read_only_workspace);
         let final_output_schema = final_output_schema_for_job(job, granted_execution);
+        let drafts_reply = drafts_reply_for_job(job, final_output_schema);
+        if drafts_reply
+            && !main_owns_ambient_participation(job)
+            && routing_preflight.as_ref().is_some_and(allows_progress_note)
+            && let Some(note) = progress_note
+            && let Some(sender) = progress_sender
+                .as_ref()
+                .and_then(|progress| progress.reply_draft.as_ref())
+        {
+            sender.send_if_modified(|draft| {
+                if !draft.text.is_empty() || draft.progress_note.is_some() {
+                    return false;
+                }
+                draft.progress_note = Some(note);
+                true
+            });
+        }
         let evidence_requirements = routing_evidence_requirements(job, runtime_expectations);
         let mut codex_run_options = CodexRunOptions {
             proxy_auth: crate::job_proxy_auth::current(),
@@ -10020,7 +10056,6 @@ impl JobProcessor {
         let shared_browser_action_log_before =
             explicit_shared_browser_execution.then(crate::shared_browser::action_log_len);
 
-        let drafts_reply = drafts_reply_for_job(job, final_output_schema);
         // A browser turn's draft ends before its finding lines, which no person reads.
         let draft_ends_at_finding_lines = job
             .payload
@@ -21649,7 +21684,8 @@ fn agent_routing_preflight_prompt(
     let mut rest = format!(
         "{plan_group_guidance}\
         Latest user request:\n```text\n{prompt_text}\n```\n\
-        Return exactly one JSON object with fields `summary`, `route`, `reason`, `selectedSkills`, `confidence` (0-100), `requiresContextLookup`, `requiresCommandExecution`, `workspaceFileChangeRequirement`, `deeperResearch`, `observationCommands`, and nullable `workerQuestionReply`."
+        For a direct answer, `progressNote` may briefly describe the approach in the user's language. Use one first-person sentence of about ten words. Do not give the answer, claim work is done, quote instructions, mention identifiers or promise actions. Use an empty string for other routes or when no specific note fits. This display text must not affect routing.\n\
+        Return exactly one JSON object with fields `summary`, `route`, `reason`, `selectedSkills`, `confidence` (0-100), `requiresContextLookup`, `requiresCommandExecution`, `workspaceFileChangeRequirement`, `deeperResearch`, `observationCommands`, `progressNote`, and nullable `workerQuestionReply`."
     );
     if let Some(pending) = pending {
         pending.append_prompt(&mut rest);
@@ -26506,6 +26542,44 @@ pub(crate) mod tests {
             engine: None,
             claude_code_login_id: None,
         }
+    }
+
+    #[test]
+    fn progress_text_is_transient_and_does_not_change_routing() {
+        let note = "Jag jämför de två alternativen.";
+        let mut output = json!({"route": "direct", "summary": "compare", "progressNote": note});
+        let before = parse_agent_routing_preflight(&output).unwrap();
+        assert_eq!(take_progress_note(&mut output).as_deref(), Some(note));
+        assert_eq!(output, json!({"route": "direct", "summary": "compare"}));
+        let route = parse_agent_routing_preflight(&output).unwrap();
+        assert_eq!(before, route);
+        assert!(allows_progress_note(&route));
+        assert!(
+            agent_routing_preflight_artifact(&route)
+                .get("progressNote")
+                .is_none()
+        );
+        assert_eq!(take_progress_note(&mut output), None);
+        output["progressNote"] = json!("See @other.");
+        assert_eq!(take_progress_note(&mut output), None);
+        assert_eq!(parse_agent_routing_preflight(&output).unwrap(), route);
+        assert!(!allows_progress_note(&test_agent_routing_preflight(
+            AgentRoutingPreflightRoute::Direct,
+            true,
+            false
+        )));
+        assert!(!allows_progress_note(&test_agent_routing_preflight(
+            AgentRoutingPreflightRoute::Direct,
+            false,
+            true
+        )));
+        assert!(!allows_progress_note(&test_agent_routing_preflight(
+            AgentRoutingPreflightRoute::Browser {
+                continue_building: false
+            },
+            false,
+            false
+        )));
     }
 
     fn test_agent_routing_preflight(

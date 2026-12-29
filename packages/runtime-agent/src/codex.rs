@@ -795,6 +795,7 @@ pub(crate) fn routing_preflight_final_output_json_schema() -> JsonValue {
     "workspaceFileChangeRequirement",
     "deeperResearch",
     "observationCommands",
+    "progressNote",
     "workerQuestionReply"
   ],
   "properties": {
@@ -833,6 +834,9 @@ pub(crate) fn routing_preflight_final_output_json_schema() -> JsonValue {
     },
     "deeperResearch": {
       "type": "boolean"
+    },
+    "progressNote": {
+      "type": "string"
     },
     "observationCommands": {
       "type": "array",
@@ -1422,11 +1426,24 @@ impl CodexRunOptions {
         {
             return ReasoningEffort::Persistent;
         }
-        resolve_runtime_reasoning_effort(
+        let effort = resolve_runtime_reasoning_effort(
             optional_env("CODEX_RUNTIME_REASONING_EFFORT").as_deref(),
             self.reasoning_effort.clone(),
             agent_reasoning_effort_override(),
-        )
+        );
+        self.effort_for_step(model, effort)
+    }
+
+    // Only the small model's routing step uses the shorter budget. The main
+    // answer and any retries resolve their own effort independently.
+    fn effort_for_step(&self, model: Option<&str>, effort: ReasoningEffort) -> ReasoningEffort {
+        if self.final_output_schema == CodexFinalOutputSchema::RoutingPreflight
+            && model == Some(runtime_contracts::own_ai_model::OWN_AI_SMALL_MODEL_ID)
+            && effort == ReasoningEffort::High
+        {
+            return ReasoningEffort::Low;
+        }
+        effort
     }
 
     /// Validate both authorities before a callback-free run moves to a fresh task.
@@ -11663,6 +11680,28 @@ mod tests {
         .await;
         assert!(options.validate_support_subscription().is_ok());
         assert!(parse_agent_reasoning_effort("ultra").is_none());
+    }
+
+    #[test]
+    fn only_high_luna_routing_uses_low_effort() {
+        let luna = Some(runtime_contracts::own_ai_model::OWN_AI_SMALL_MODEL_ID);
+        let mut options = CodexRunOptions::default();
+        assert_eq!(
+            options.effort_for_step(luna, ReasoningEffort::High),
+            ReasoningEffort::High
+        );
+        options.final_output_schema = CodexFinalOutputSchema::RoutingPreflight;
+        assert_eq!(
+            options.effort_for_step(luna, ReasoningEffort::High),
+            ReasoningEffort::Low
+        );
+        assert_eq!(
+            options.effort_for_step(Some(crate::job_model::ASTRA_MODEL), ReasoningEffort::High),
+            ReasoningEffort::High
+        );
+        for effort in [ReasoningEffort::Medium, ReasoningEffort::Max] {
+            assert_eq!(options.effort_for_step(luna, effort.clone()), effort);
+        }
     }
 
     #[test]
