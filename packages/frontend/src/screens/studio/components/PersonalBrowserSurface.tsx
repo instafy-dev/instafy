@@ -363,6 +363,9 @@ export function PersonalBrowserSurface({
     let disposed = false;
     let frame: number | null = null;
     const reportNow = () => {
+      if (disposed) return;
+      if (frame !== null) window.cancelAnimationFrame(frame);
+      frame = null;
       const rect = viewport.getBoundingClientRect();
       const viewportWidth = window.visualViewport?.width ?? window.innerWidth;
       const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
@@ -409,18 +412,16 @@ export function PersonalBrowserSurface({
       }).catch(() => undefined);
     };
     const report = () => {
-      if (frame !== null) window.cancelAnimationFrame(frame);
-      frame = window.requestAnimationFrame(() => {
-        frame = null;
-        reportNow();
-      });
+      if (frame === null) frame = window.requestAnimationFrame(reportNow);
     };
 
     reportBoundsRef.current = reportNow;
     // Visibility is a handoff, not a resize: send it in this layout pass so
     // switching back does not insert an extra hidden native frame.
     reportNow();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(report);
+    // The pane can start at zero height. ResizeObserver already runs after
+    // layout, so publish its first usable bounds even if frames are paused.
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reportNow);
     observer?.observe(viewport);
     window.addEventListener("resize", report);
     window.addEventListener("scroll", report, true);

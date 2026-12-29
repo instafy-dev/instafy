@@ -329,6 +329,29 @@ describe("PersonalBrowserSurface", () => {
     expect(model.setAgentControlEnabled).not.toHaveBeenCalled();
   });
 
+  it("reveals a newly laid out viewport without waiting for another animation frame", async () => {
+    const model = createModel();
+    const bridge = deferredBoundsBridge();
+    window.requestAnimationFrame = vi.fn(() => 1);
+    const rect = HTMLElement.prototype.getBoundingClientRect();
+    let hidden = true;
+    let resized!: () => void;
+    globalThis.ResizeObserver = class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(node: Element) {
+        if (node.getAttribute("data-testid") === "personal-browser-viewport") resized = () => this.callback([], this);
+      }
+      unobserve() {}
+      disconnect() {}
+    };
+    HTMLElement.prototype.getBoundingClientRect = () => hidden ? { ...rect, bottom: rect.top, height: 0 } : rect;
+    await act(async () => root.render(<PersonalBrowserSurface active model={model} />));
+    expect(bridge.latest().bounds.visible).toBe(false);
+    hidden = false;
+    await act(async () => resized());
+    expect(bridge.latest().bounds).toMatchObject({ visible: true, width: 400, height: 300 });
+  });
+
   it("updates native bounds when Take over removes the reading row before the next animation frame", async () => {
     const model = createModel();
     const bridge = deferredBoundsBridge();
@@ -1194,6 +1217,22 @@ describe("PersonalBrowserSurface", () => {
     const settings = container.querySelector<HTMLButtonElement>('button[aria-label="Browser settings"]')!;
     await act(async () => settings.click());
     expect(document.querySelector('[data-testid="personal-browser-search-engine"]')).toBeNull();
+  });
+
+  it("leaves the native page visible when focus and Enter on the address are batched", async () => {
+    const model = createModel();
+    model.status = { ...model.status!, agentControlEnabled: false };
+    const bridge = deferredBoundsBridge();
+    await act(async () => root.render(<PersonalBrowserSurface active historyUserId="reader" model={model} />));
+    const input = container.querySelector<HTMLInputElement>('[data-testid="personal-browser-address"]')!;
+    await act(async () => {
+      input.focus();
+      pressEnter(input);
+    });
+    expect(model.navigate).toHaveBeenCalledExactlyOnceWith(model.status!.url);
+    expect(document.activeElement).not.toBe(input);
+    expect(bridge.latest().bounds).toMatchObject({ visible: true, occluded: false });
+    expect(input.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("opens a remembered address through the native navigation model", async () => {
