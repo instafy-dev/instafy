@@ -48,7 +48,7 @@ async function mountComposer(page: Page, multi = false, predict = false) {
     import { ChatInput } from "/src/screens/studio/components/chat-input/ChatInput.tsx";
     import { resolveChatComposerAffordances } from "/src/screens/studio/components/chatComposerAffordances.ts";
     import { ComposerActionMenu } from "/src/screens/studio/components/ComposerActionMenu.tsx";
-    import { ContinuousTypingNotice, ContinuousTypingStatus } from "/src/screens/studio/components/ContinuousTypingStatus.tsx";
+    import { ContinuousTypingStatus } from "/src/screens/studio/components/ContinuousTypingStatus.tsx";
     import { sendContinuousFollowUp } from "/src/screens/studio/components/continuousTypingDelivery.ts";
     import { useContinuousTyping } from "/src/screens/studio/components/useContinuousTyping.ts";
     const React = ReactNS.default ?? ReactNS;
@@ -68,7 +68,6 @@ async function mountComposer(page: Page, multi = false, predict = false) {
         submit: async () => { throw new Error("Unexpected new turn"); },
       });
       return h("div", { className: "chat-composer-surface fixed bottom-8 left-8 right-8" },
-        typing.control.enabled && h(ContinuousTypingNotice, typing.control),
         h(ChatInput, {
           ...draft, ref: editor, agentHandles: ["octo"], placeholder: "Ask Octo",
           continuousTyping: typing.control.enabled,
@@ -577,6 +576,57 @@ test("holding a highlighted thought and switching off leaves an editable mobile 
   await expect(input).toHaveText(prefix + " Only here.");
 });
 
+test("the Auto warning explains a blocked draft without moving the editor or resuming", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await mountComposer(page);
+  const input = page.getByTestId("chat-input");
+  const button = page.getByTestId("chat-continuous-typing-hold");
+  const status = page.getByTestId("chat-continuous-typing");
+  await page.keyboard.type("actually");
+  const editorBox = await input.boundingBox();
+  const buttonBox = await button.boundingBox();
+  await page.keyboard.type(" wait");
+  await expect(status).toHaveAttribute("data-state", "attention");
+  await expect(button).toHaveAccessibleDescription(/Edit or clear/);
+  expect(await input.boundingBox()).toEqual(editorBox);
+  expect(await button.boundingBox()).toEqual(buttonBox);
+  await button.press("Space");
+  const dialog = page.getByRole("dialog", { name: "Auto-send" });
+  await expect(dialog).toContainText("Edit or clear");
+  await expect(dialog.getByRole("button", { name: "Resume Auto" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(status).toHaveAttribute("data-phase", "held");
+  await expect(input).toHaveText("actually wait");
+  await input.click();
+  await input.press("End");
+  await input.press("Backspace");
+  await expect(button).toHaveAccessibleName("Resume auto-send");
+  expect(await button.boundingBox()).toEqual(buttonBox);
+});
+
+test("opening the Auto warning never retries a check until Resume Auto is pressed", async ({ page }) => {
+  let checks = 0;
+  await page.route("**/mock-controller/projects/demo/composer/decision", route =>
+    route.fulfill({ json: ++checks === 1 ? { decision: "unavailable" } : { decision: "wait" } }));
+  await mountComposer(page);
+  const input = page.getByTestId("chat-input");
+  await page.keyboard.type("Describe the mountains");
+  const button = page.getByRole("button", { name: "Auto-send needs attention" });
+  await button.click();
+  const dialog = page.getByRole("dialog", { name: "Auto-send" });
+  await expect(dialog).toContainText("Draft check unavailable.");
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(dialog).toBeHidden();
+  await button.click();
+  expect(checks).toBe(1);
+  await dialog.getByRole("button", { name: "Resume Auto" }).click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(() => checks).toBe(2);
+  await expect(input).toHaveText("Describe the mountains");
+  await expect(input).toBeFocused();
+});
+
 test("pressing Auto-send preserves a mid-word caret through pause and resume", async ({ page }) => {
   await mountComposer(page);
   const input = page.getByTestId("chat-input");
@@ -882,7 +932,15 @@ test.describe("touchscreen composer", () => {
     await page.keyboard.type(prefix);
     await expect(status).toHaveAttribute("data-phase", "held");
     await expect(input).toHaveText(prefix);
-    await expect(page.getByText(/Delivery unconfirmed/)).toBeVisible();
+    const warning = page.getByRole("button", { name: "Auto-send needs attention" });
+    await warning.tap();
+    const details = page.getByRole("dialog", { name: "Auto-send" });
+    await expect(details).toContainText("Delivery unconfirmed");
+    await expect(details.getByRole("button", { name: "Resume Auto" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(details).toBeHidden();
+    await input.click();
+    await input.press("End");
     await context.setOffline(false);
     await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(true);
     await page.keyboard.type(" Also check");

@@ -69,7 +69,7 @@ import { isTransientThreadUpdate } from "./threadPreviewProxyError";
 import { TurnActivityDetails } from "./TurnActivityDetails";
 import { TurnActivityLine } from "./TurnActivityLine";
 import { useSteadyActivityLabel } from "./useSteadyActivityLabel";
-import { detailsOnlySummary, type DetailItem, type TurnActivity } from "./turnActivity";
+import { detailsOnlySummary, THINKING_LINE, type DetailItem, type TurnActivity } from "./turnActivity";
 import { TurnBrowserApprovalRow, type TurnBrowserApproval } from "./turnBrowserApproval";
 import { isRecord } from "../../../utils/isRecord";
 
@@ -313,6 +313,7 @@ export type AgentJobThreadPreviewLayoutProps = {
   finalSummaryMessage: ChatMessage | null;
   /** The reply the model is writing: it grows in the reply's place until the reply lands. */
   replyDraft?: string | null;
+  progressNote?: string;
   /**
    * The notice of the Stop of this turn: once the line says it stopped, who
    * stopped it (when it was someone else) and Continue follow the line.
@@ -406,6 +407,7 @@ export function AgentJobThreadPreviewLayout({
   expandedUpdateIds,
   finalSummaryMessage,
   replyDraft = null,
+  progressNote,
   stopNotice = null,
   hasPreview,
   previewText,
@@ -601,16 +603,22 @@ export function AgentJobThreadPreviewLayout({
   // above it would read like a turn that went fine. The block takes the
   // line's place once the last running label has held.
   const showFailureBlock = runFailurePresentation !== null && !holdingLastLabel;
-  const showActivityLine = lineText.length > 0 && (runFailurePresentation === null || holdingLastLabel);
+  // Only the generic wait can carry the note. Apply it after the steady label
+  // so its minimum hold can never keep the sentence over the first answer.
+  const thinking = lineText === THINKING_LINE && activity.live === THINKING_LINE;
+  const animateLine = shouldAnimateThreadLiveState && !browserApproval && replyDraft === null;
+  const showActivityLine = lineText.length > 0 && (runFailurePresentation === null || holdingLastLabel) &&
+    !(thinking && replyDraft !== null && !activityLineOpensDetails);
   const showDetailsPanel = detailsOpen && activityLineOpensDetails;
   const activityLine = (
     <TurnActivityLine
       text={lineText}
+      progressNote={thinking && animateLine && !autoRetryPending && !isCompleted ? progressNote : undefined}
       completedSteps={lineLive && shouldAnimateThreadLiveState && !browserApproval
         ? detailItems.filter((item) => item.kind === "step" && item.step.state === "done").length
         : 0}
       live={lineLive}
-      animate={shouldAnimateThreadLiveState}
+      animate={animateLine}
       interactive={activityLineOpensDetails}
       detailsOpen={showDetailsPanel}
       detailsId={detailsId}

@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import { flushSync } from "react-dom";
+import { createConversationMessage } from "../../../conversations/conversationSubmitHelpers";
 import type { RecoveredDraft } from "../../../conversations/conversationState";
 import type { ResolvedPromptAgentSelection } from "../../../conversations/assistantMentions";
 import { agentSteps } from "../../../conversations/agentHandoff";
@@ -114,6 +115,8 @@ export type SubmitMessageFn = (
      * resolves `false`.
      */
     requireAgentTurn?: boolean;
+    /** Enter or Send on unnamed text in a multi-agent Auto composer. */
+    requireSingleRecipient?: boolean;
   },
 ) => Promise<boolean>;
 
@@ -270,6 +273,7 @@ export function useChatSubmitFlow({
   requestRuntimeRecovery,
   resolveGroupParticipationBeforeSubmit,
   resolvePromptAgentTargets,
+  routeManualMessage,
   runtimeControllerEnabled,
   runtimeReady,
   scrollToBottom,
@@ -406,6 +410,7 @@ export function useChatSubmitFlow({
   resolveGroupParticipationBeforeSubmit: (
     input: ConversationGroupParticipationPreflightInput,
   ) => Promise<ConversationGroupParticipationPreflightResult>;
+  routeManualMessage?: (text: string, handles: readonly string[]) => Promise<string | null>;
   resolvePromptAgentTargets: (
     prompt: string,
     options?: {
@@ -480,6 +485,7 @@ export function useChatSubmitFlow({
   latestUserId.current = currentUserId;
   const [pendingSubmission, setPendingSubmission] = useState<{
     sendingIn?: string | null;
+    outgoing?: { projectId: string | null; message: ChatMessage };
     /** What is said over the box while an agent works. The chat itself says that an idle chat's message is on its way. */
     intent?: "queue" | "steer" | "send";
     steer?: { submission: Submission; jobId: string; draft: string };
@@ -512,8 +518,8 @@ export function useChatSubmitFlow({
     const fromComposer = !override || options?.fromComposer;
     // Participation and runtime checks can take time before a send reaches
     // the transcript. A new chat may still have a null local ID here.
-    const composerSend = fromComposer && !automatic && requestedIntent === "send" &&
-      !sendingAttachment && !inputValue.trimStart().startsWith("/");
+    const composerText = fromComposer && !automatic && !sendingAttachment && !inputValue.trimStart().startsWith("/");
+    const composerSend = composerText && requestedIntent === "send";
     const idleComposerSend = composerSend && !isAssistantTyping;
     const draft = fromComposer ? reviewDraft : undefined;
     const review = fromComposer ? guardedReview(draft) : readPromptAgentReview(override.metadata);
@@ -716,9 +722,18 @@ export function useChatSubmitFlow({
     // goes out by itself leaves them reading.
     if (!automatic && baseSubmitMetadata.input !== null) leaveOpenedMessage();
     const jobId = composerReleased && steer ? options.expectedActiveJobId : null;
+    // The box is about to clear. Show its text in this chat in the same
+    // render, before participation, recipient and runtime checks. Only the
+    // normal dispatch may append to history, under this same client id.
+    const previewId = idleComposerSend && composerReleased && currentUserId && !terminalRequest
+      ? generateUUID() : undefined;
+    const outgoing = previewId ? {
+      projectId: activeProjectId,
+      message: createConversationMessage("user", trimmed, currentUserId, { clientMessageId: previewId }),
+    } : undefined;
     setPendingSubmission(jobId
       ? { sendingIn: activeConversationId, intent: "steer", steer: { submission, jobId, draft: trimmed } }
-      : idleComposerSend ? { sendingIn: activeConversationId }
+      : idleComposerSend ? { sendingIn: activeConversationId, outgoing }
       : composerReleased ? { sendingIn: activeConversationId, intent: "send" } : {});
     // Words that come back go to the chat they left, by its ID, wherever the
     // person is by then. Never to another account.
@@ -795,9 +810,45 @@ export function useChatSubmitFlow({
     const effectiveMessageRequiresRuntime = participationNeutralizesLocalPreflight
       ? false
       : messageRequiresRuntime;
-    const effectiveTargetAgentHandles = participationRecordOnly
-      ? []
-      : agentSelection.targetHandles;
+    // In a one-person chat the enabled roster is a choice of recipients.
+    // Pin one before busy checks so queued and direct deliveries agree.
+    const group = participationPreflight.metadata?.groupParticipation;
+    const solo = !humanPeerContext?.hasHumanPeer && (
+      (participationPreflight.mode === "unchanged" && (humanPeerContext?.resolved ||
+        (!controllerId && activeConversationEntry?.visibility === "private"))) ||
+      (participationPreflight.mode === "dispatch" &&
+        (readGroupParticipationPreflightStatus(participationPreflight.metadata) === "single_human" ||
+          (group && typeof group === "object" && "reason" in group && group.reason === "single_human_conversation")))
+    );
+    const singleRecipient = options?.requireSingleRecipient;
+    const plainSend = solo && composerText && (requestedIntent === "send" || singleRecipient) &&
+      !override && !review && !options?.partnerChoice &&
+      !activeConversationEntry?.threadKind && !terminalRequest && !hasBrowserTask && !carriedImages.length &&
+      !baseSubmitMetadata.replyContext && !baseSubmitMetadata.mentionedUserIds && !asksWhetherToJoinIn &&
+      !named?.length && messageRequiresAi && agentSelection.activeHandles.length > 1;
+    let pinnedRecipient: string | undefined;
+    if (plainSend && routeManualMessage && agentSelection.targetHandles.length > 1) {
+      const handle = await routeManualMessage(trimmed, agentSelection.targetHandles);
+      if (!handle || !agentSelection.targetHandles.includes(handle) ||
+          !isCurrent() || stopAtSend !== manualStopHold(activeProjectId)) {
+        restore();
+        if (isCurrent()) showStatus("The message wasn’t sent. Check the recipients and try again.", "warning", 4500);
+        return false;
+      }
+      pinnedRecipient = handle;
+    } else if (plainSend && agentSelection.targetHandles.length === 1) {
+      // A sticky recipient inferred from history may not be in the local
+      // mention cache when the conversation layer resolves the text again.
+      pinnedRecipient = agentSelection.targetHandles[0];
+    }
+    if (singleRecipient && (!pinnedRecipient || !agentSelection.activeHandles.includes(pinnedRecipient) ||
+        participationRecordOnly || (requestedIntent === "steer" && agentSelection.targetHandles.length !== 1))) {
+      restore();
+      if (isCurrent()) showStatus("Choose one @agent to send this draft.", "warning", 4500);
+      return false;
+    }
+    const effectiveTargetAgentHandles = participationRecordOnly ? []
+      : pinnedRecipient ? [pinnedRecipient] : agentSelection.targetHandles;
     // An agent that is only asked whether to join in sits out what it can't take.
     const refusedAttachments = carriedImages.length > 0 && !participationNeutralizesLocalPreflight &&
       !asksWhetherToJoinIn
@@ -1082,7 +1133,7 @@ export function useChatSubmitFlow({
 
     // The server's queue may take the message although its answer is lost. The
     // one that then waits on this device goes out under the same id.
-    const waitsAs = generateUUID();
+    const waitsAs = previewId ?? generateUUID();
     const queueCurrentMessage = (editorState: string | null) => {
       enqueueChatSendQueueItem({
         id: waitsAs,
@@ -1248,8 +1299,8 @@ export function useChatSubmitFlow({
 
     // An unchanged waiting message keeps its intended agents. A person
     // can still name someone else when editing a stash or queue entry.
-    const targetAgentHandles = override?.targetAgentHandles &&
-      (isSentAgainByHand(submitMetadata) || agentSelection.explicitMentionedHandles.length === 0)
+    const targetAgentHandles = pinnedRecipient !== undefined || (override?.targetAgentHandles &&
+      (isSentAgainByHand(submitMetadata) || agentSelection.explicitMentionedHandles.length === 0))
       ? effectiveTargetAgentHandles : undefined;
     const invitePromptRequest = await resolvePrivateConversationInvitePrompt({
       activeConversationId,
@@ -1325,7 +1376,7 @@ export function useChatSubmitFlow({
       runtimeOverride: submitRuntimeOverride,
       runtimeRecovery,
       expectedLaneIdle,
-      clientMessageId: override?.clientMessageId,
+      clientMessageId: override?.clientMessageId ?? previewId,
       automatic,
       ...(preserveComposer ? { preserveComposer: true } : {}),
       ...(followingAtSend && !shouldAutoScrollRef.current ? { preserveReadingPosition: true } : {}),
@@ -1412,6 +1463,7 @@ export function useChatSubmitFlow({
     requestRuntimeRecovery,
     resolveGroupParticipationBeforeSubmit,
     resolvePromptAgentTargets,
+    routeManualMessage,
     resolveSharedBrowserTab,
     runtimeControllerEnabled,
     runtimeReady,
@@ -1480,8 +1532,11 @@ export function useChatSubmitFlow({
     showStatus,
   ]);
 
+  const outgoing = pendingSubmission?.sendingIn === activeConversationId ? pendingSubmission.outgoing : undefined;
   return {
     handleCancelActiveTerminalCommand,
+    pendingUserMessage: outgoing && outgoing.projectId === activeProjectId && outgoing.message.authorId === currentUserId
+      ? outgoing.message : null,
     submissionPending: pendingSubmission !== null,
     followUpJobId,
     sendingMessage: pendingSubmission?.sendingIn === activeConversationId && !pendingSubmission.intent,

@@ -20,6 +20,8 @@ export const ChatRuntimeActivityContext = createContext<{
   workspaceStartingSince: number | null;
   runtimeLimitRunIds: ReadonlySet<string>;
   waitingTurnSignIns?: ViewerSignIns | null;
+  /** The same transient sentence the typing row shows before a turn has its own row. */
+  progressByRun?: ReadonlyMap<string, string>;
 }>({
   workspaceStarting: false,
   workspaceStartingSince: null,

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "../../screens/studio/types";
 import type { RunRecord } from "../../types";
-import { agentTalkedTo } from "../talkingTo";
+import { agentTalkedTo, usualChatAgent } from "../talkingTo";
 
 const ME = "me";
 const CHAT = "chat-1";
@@ -40,6 +40,25 @@ function talkedTo(
 }
 
 const toClaude = { mentions: ["claude"] };
+
+describe("usual recipient for general chat", () => {
+  const agents = ["octo", "sage"];
+  const sage = { mentions: ["sage"], active: agents };
+  it("counts a person's direct interactions and breaks ties with the most recent one", () => {
+    const history = [sent("a", sage), sent("b", sage), sent("c")];
+    expect(usualChatAgent(history, ME, agents)).toBe("sage");
+    expect(usualChatAgent([...history, sent("d")], ME, agents)).toBe("octo");
+    expect(usualChatAgent(history, ME, ["octo"])).toBe("octo");
+  });
+
+  it("ignores broadcasts, other users, retries, automatic messages and unavailable agents", () => {
+    const history = [sent("a", { active: agents }), sent("b", { ...sage, by: "dana" }),
+      sent("c", { ...sage, retryOfMessageId: "failure" }), sent("d", { automation: { id: "test" } }),
+      sent("e", toClaude), sent("f", { mentions: agents })];
+    expect(usualChatAgent(history, ME, agents)).toBeNull();
+    expect(usualChatAgent([sent("first")], null, agents)).toBeNull();
+  });
+});
 
 // "@claude Which starter fits?" and "And which wine?" went to claude, and after
 // a reload "And which coffee?" went to Octo.

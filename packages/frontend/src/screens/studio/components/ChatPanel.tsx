@@ -73,7 +73,7 @@ import { parseInviteCommandRequest } from "../../../conversations/inviteCommand"
 import { parseTerminalCommandRequest } from "../../../conversations/terminalCommand";
 import { parseLearnCommand } from "../../../conversations/learnCommand";
 import { resolveGroupParticipationReplyTargets } from "../../../conversations/groupParticipation";
-import { agentTalkedTo } from "../../../conversations/talkingTo";
+import { agentTalkedTo, usualChatAgent } from "../../../conversations/talkingTo";
 import { getChatClientSessionId } from "../../../conversations/chatClientIdentity";
 import { generateUUID } from "../../../utils/uuid";
 import { useSharedBrowserResume, useSharedBrowserResumeSearchReplacement } from "./useSharedBrowserResume";
@@ -218,9 +218,11 @@ import {
   withoutQueuedItemSentAs,
 } from "./chatSendQueueStorage";
 import { useContinuousTyping } from "./useContinuousTyping";
+import { chooseManualRecipient } from "./manualMessageRoute";
 import { sendContinuousFollowUp } from "./continuousTypingDelivery";
 import { resolveChatLocalCapabilityHandle } from "./chatLocalCapabilityIntent";
 import { cancelAgentJob } from "../../../services/runtimeController/jobs";
+import { pendingUserMessageForTranscript } from "./pendingUserMessage";
 import { useChatLocalSendQueue } from "./useChatLocalSendQueue";
 import {
   shouldAssistantMessagesShareVisualGroup,
@@ -1951,9 +1953,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   // With teammates there, a message that names nobody is for everyone again.
   const talkedTo = useMemo(
     () => activeConversationEntry && conversationHumanPeerContext.resolved && !conversationHumanPeerContext.hasHumanPeer
-      ? agentTalkedTo(activeConversationEntry, runs, currentUserId)
+      ? agentTalkedTo({ ...activeConversationEntry, messages: recentMessages }, runs, currentUserId)
       : null,
-    [activeConversationEntry, conversationHumanPeerContext, currentUserId, runs],
+    [activeConversationEntry, conversationHumanPeerContext, currentUserId, recentMessages, runs],
   );
   const resolvePromptAgentTargets = useCallback(
     (
@@ -2837,9 +2839,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const invokeSubmitMessage = useCallback<SubmitMessageFn>(async (override, sendOptions) => {
     const manualTargets = !override && continuousRef.current?.control.enabled
       ? resolvePromptAgentTargets(latestInputValueRef.current ?? "", { updateSticky: false }).targetHandles : undefined;
-    if (!ensureProjectWriteAccess() || continuousRef.current?.beforeManualSubmit(!override, manualTargets) === false) {
-      return false;
-    }
+    if (!ensureProjectWriteAccess()) return false;
+    const manual = continuousRef.current?.beforeManualSubmit(!override, manualTargets);
+    if (manual === false) return false;
     const options = watchSend(sendOptions, Boolean(override));
     const queuedEditSubmission = queuedEditSubmitRef.current(override);
     if (queuedEditSubmission) {
@@ -2903,6 +2905,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     let queued = false;
     const nextOptions = {
       ...options,
+      ...(manual === "routeOne" ? { requireSingleRecipient: true } : {}),
       ...(metadata !== undefined ? { metadata } : {}),
       onQueued: () => { queued = true; options?.onQueued?.(); },
     };
@@ -3986,10 +3989,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     () => ({
       workspaceStarting: workspaceStarting && !startupAlerts.suppressTyping,
       workspaceStartingSince,
+      progressByRun: replyDrafts.progressByRun,
       runtimeLimitRunIds,
       waitingTurnSignIns,
     }),
-    [runtimeLimitRunIds, startupAlerts.suppressTyping, waitingTurnSignIns, workspaceStarting, workspaceStartingSince],
+    [replyDrafts.progressByRun, runtimeLimitRunIds, startupAlerts.suppressTyping, waitingTurnSignIns,
+      workspaceStarting, workspaceStartingSince],
   );
   // After five minutes a stalled workspace start offers Try again.
   const workspaceStartStall = useStalledWorkspaceStart({
@@ -4563,15 +4568,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     },
     focusComposer: focusInput,
   });
-
-  // Only the rendered rows are filtered. Grouping, safety checks, replies,
-  // full transcript copy and the metadata sent with a turn use the whole chat.
-  const filterTarget = messageFilter.active?.target;
-  const visibleTranscriptMessages = useMemo(() => {
-    const rows = filterTarget
-      ? filterArtifactConversation(transcriptMessages, filterTarget, choiceQuestionHost.states) : transcriptMessages;
-    return startupAlerts.hidden.size ? rows.filter((row) => !startupAlerts.hidden.has(row.id)) : rows;
-  }, [transcriptMessages, filterTarget, choiceQuestionHost.states, startupAlerts.hidden]);
 
   const inputRequiresAi = useMemo(() => {
     return resolveChatInputRequiresAi({
@@ -5469,7 +5465,46 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     return requested;
   }, [currentRuntime?.isLikelyLocal, ensureDesktopRuntime, ensureHostedRuntime]);
 
-  const { submissionPending, followUpJobId, sendingMessage, sendingIntent, submitMessage } = useChatSubmitFlow({
+  // Manual Send and Auto use the same enabled roster and invalidate a
+  // pending choice when the chat, account, agent identities or roles change.
+  const roster = useMemo(() => agentHandles.map(handle => {
+    const profile = agentByHandle.get(handle);
+    return {
+      handle, id: profile?.id, displayName: profile?.displayName, description: profile?.description,
+      bio: profile?.bio, runtimeId: profile?.runtimeId,
+      isDefault: assistantEnabled && handle === getDefaultAssistantHandle(),
+    };
+  }), [agentByHandle, agentHandles, assistantEnabled]);
+  const continuousScope = JSON.stringify([composerDraftKey, activeConversationEntry?.unavailableControllerId,
+    roster, defaultAiCredential?.id, conversationHumanPeerContext.hasHumanPeer]);
+  // Use the loaded transcript. The conversation list can be empty after a reload.
+  const usual = useMemo(() => agentHandles.length > 1
+    ? usualChatAgent(recentMessages, currentUserId, agentHandles) : null,
+  [agentHandles, currentUserId, recentMessages]);
+  // A receipt for an earlier part of the same draft can change the counts.
+  // Keep the general recipient stable until the draft clears or the roster changes.
+  const draftPreference = useRef<{ scope: string; handle: string | null } | null>(null);
+  const preferred = inputValue && draftPreference.current?.scope === continuousScope
+    ? draftPreference.current.handle : usual;
+  useLayoutEffect(() => {
+    draftPreference.current = inputValue ? { scope: continuousScope, handle: preferred } : null;
+  }, [continuousScope, inputValue, preferred]);
+  const composerAgents = useMemo(() => preferred
+    ? roster.map(agent => ({ ...agent, isDefault: agent.handle === preferred }))
+    : roster, [preferred, roster]);
+  const routeManualMessage = useCallback(async (text: string, handles: readonly string[]) => {
+    if (currentContinuousScope.current !== continuousScope || handles.length !== composerAgents.length ||
+        !composerAgents.every(agent => handles.includes(agent.handle))) return null;
+    const credentialId = credentialsReady && !outOfCredits && !composerAgents.some(a => targetsRunOnTurnEngines([a.handle]))
+      ? defaultAiCredential?.id ?? null : null;
+    const handle = await chooseManualRecipient(text, composerAgents, activeProjectId, credentialId,
+      controllerClient.completions.requestComposerDecision);
+    return currentContinuousScope.current === continuousScope ? handle : null;
+  }, [activeProjectId, composerAgents, continuousScope, credentialsReady, defaultAiCredential?.id,
+    outOfCredits, targetsRunOnTurnEngines]);
+
+  const { submissionPending, followUpJobId, pendingUserMessage, sendingMessage, sendingIntent, submitMessage } = useChatSubmitFlow({
+    routeManualMessage,
     composerArtifact,
     composerAwareness,
     composerBrowserTransport: composerArtifact?.kind === "browser" ? browserTransport : null,
@@ -5584,6 +5619,20 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const uploadingImages = imageAttachments.some((attachment) => attachment.sending);
   const sendingFirstMessage = showingSend && !messageTargetActive && messages.length === 0 &&
     !activeConversationEntry?.hasRemoteMessages;
+
+  const outgoingMessage = useMemo(() =>
+    messageTargetActive || jobThread || messageFilter.active ? null
+      : pendingUserMessageForTranscript(pendingUserMessage, messages, combinedChatSendQueue),
+  [messageTargetActive, jobThread, messageFilter.active, pendingUserMessage, messages, combinedChatSendQueue]);
+  // Only the rendered rows are filtered. Grouping, safety checks, replies,
+  // full transcript copy and the metadata sent with a turn use the whole chat.
+  const filterTarget = messageFilter.active?.target;
+  const visibleTranscriptMessages = useMemo(() => {
+    const rows = filterTarget
+      ? filterArtifactConversation(transcriptMessages, filterTarget, choiceQuestionHost.states) : transcriptMessages;
+    const visible = startupAlerts.hidden.size ? rows.filter((row) => !startupAlerts.hidden.has(row.id)) : rows;
+    return outgoingMessage ? [...visible, outgoingMessage] : visible;
+  }, [transcriptMessages, filterTarget, choiceQuestionHost.states, startupAlerts.hidden, outgoingMessage]);
 
   // The page Take over and Let Octo continue act on: the tab the chat's view
   // shows, else the chat's own tab. Never another chat's page in front, nor
@@ -6598,9 +6647,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       id: typeof agent?.id === "string" ? agent.id : null,
     };
   });
-  const continuousTargets = agentHandles.map(handle => {
-    const profile = agentByHandle.get(handle);
-    const id = profile?.id;
+  const continuousTargets = composerAgents.map(profile => {
+    const { handle, id } = profile;
     const matching = continuousRuns.filter(entry => entry.handle === handle);
     const current = matching[0];
     const disabledReason = matching.length > 1 || (id && current && current.id !== id)
@@ -6619,9 +6667,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         }
       : undefined;
     return {
-      handle, id, displayName: profile?.displayName, description: profile?.description,
-      bio: profile?.bio, runtimeId: profile?.runtimeId,
-      isDefault: assistantEnabled && handle === getDefaultAssistantHandle(),
+      ...profile,
       runId: current?.run.id ?? null, queued: current?.run.status === "queued",
       clientMessageId: current?.clientMessageId,
       acknowledgedTurn: !!current?.clientMessageId && acceptedQueue.current.get(current.clientMessageId) === handle,
@@ -6686,9 +6732,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       return "Waiting for the agent to start…";
     return null;
   })();
-  const continuousScope = JSON.stringify([composerDraftKey, activeConversationEntry?.unavailableControllerId,
-    continuousTargets.map(({ handle, id, displayName, description, bio, runtimeId, isDefault }) =>
-      [handle, id, displayName, description, bio, runtimeId, isDefault]), defaultAiCredential?.id, conversationHumanPeerContext.hasHumanPeer]);
   useLayoutEffect(() => {
     acceptedQueue.current.clear();
     queuedBehind.current.clear();
@@ -7859,6 +7902,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                 ? { phase: multiTypingStatus.phase, label: null }
                 : typingRowState}
               typingStatusLabel={typingStatusLabel}
+              progressNote={typingRowRun?.status === "in_progress" && !hasMultipleTypingAgents
+                ? replyDrafts.progressByRun?.get(typingRowRun.id)
+                : undefined}
               typingStatusAriaLabel={typingStatusAriaLabel}
               suppressAssistantStatus={
                 !typingRowOnlyTurn && showOutOfCreditsNotice || workspaceStartStall.showNotice || stoppedTurnNotice !== null ||
@@ -7867,7 +7913,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               }
               isThinkingLabelExpanded={isThinkingLabelExpanded}
               onToggleThinkingLabel={() => setIsThinkingLabelExpanded((current) => !current)}
-              latestDisplayedMessageId={transcriptTailKey}
+              latestDisplayedMessageId={outgoingMessage?.id ?? transcriptTailKey}
               latestDisplayedMessageEndsActiveTurn={transcriptTailEndsActiveTurn}
               typingStatusWraps={typingStatusIsRuntimeBusyNotice}
               typingStatusNote={typingStatusNote}

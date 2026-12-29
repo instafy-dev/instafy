@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from "vitest";
 import type { RunRecord } from "../../../../types";
 import type { ChatMessage } from "../../types";
+import { ChatRuntimeActivityContext } from "../chatRuntimeActivityContext";
 import { RunFailureRetryProvider } from "../RunFailureNotice";
 import { collapseLifecycleMessages } from "../chatMessagePresentation";
 import { AgentJobThreadPreviewLayout } from "../AgentJobThreadPreviewLayout";
@@ -77,14 +78,14 @@ function MessageContent({ content }: { content: string }) {
   return <div data-testid="message-content">{content}</div>;
 }
 
-function LiveTurn({ threadMessages }: { threadMessages: ChatMessage[] }) {
+function LiveTurn({ threadMessages, draft }: { threadMessages: ChatMessage[]; draft?: string }) {
   const message: ChatMessage = {
     id: `agent-job-thread:${JOB_ID}`,
     role: "assistant",
     content: "",
     timestamp: threadMessages[0]?.timestamp ?? 0,
     messageType: "agent_job_thread",
-    metadata: { messageType: "agent_job_thread", jobId: JOB_ID, threadMessages },
+    metadata: { messageType: "agent_job_thread", jobId: JOB_ID, threadMessages, turnReplyDraft: draft },
   };
   const state = useAgentJobThreadPreviewState({ message, projectId: "project-1" });
   if (!state) {
@@ -156,14 +157,21 @@ describe("AgentJobThreadPreviewLayout live turn", () => {
   let base: number;
   let clientWidth: MockInstance<() => number>;
 
-  async function renderTurn(threadMessages: ChatMessage[]) {
+  async function renderTurn(
+    threadMessages: ChatMessage[],
+    { progressByRun, draft }: { progressByRun?: ReadonlyMap<string, string>; draft?: string } = {},
+  ) {
     await act(async () => {
       root.render(
         <RunFailureRetryProvider value={{
           turnEngineOwnerOf: () => ({ isViewer: true, name: null }),
           requestRetry: vi.fn(), pendingRetryKey: null, autoRetryingKey: null,
         }}>
-          <LiveTurn threadMessages={threadMessages} />
+          <ChatRuntimeActivityContext.Provider value={{
+            workspaceStarting: false, workspaceStartingSince: null, runtimeLimitRunIds: new Set(), progressByRun,
+          }}>
+            <LiveTurn threadMessages={threadMessages} draft={draft} />
+          </ChatRuntimeActivityContext.Provider>
         </RunFailureRetryProvider>,
       );
     });
@@ -209,6 +217,39 @@ describe("AgentJobThreadPreviewLayout live turn", () => {
   }
 
   const activityLine = () => container.querySelector<HTMLElement>('[data-testid="turn-activity-line"]');
+
+  it("keeps the same run’s progress shimmering through a quiet step until the first answer text", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const note = "I’ll compare the two joins.";
+    const progressByRun = new Map([[JOB_ID, note], ["other-run", "Another turn."]]);
+    const steps = [agentUpdate("reasoning", "reasoning", "Reading", base, { status: "completed" })];
+    const shimmer = () => container.querySelectorAll(".instafy-status-sweep.chat-working-line");
+
+    await renderTurn(steps, { progressByRun });
+    expect(shimmer()).toHaveLength(1);
+    expect(shimmer()[0]?.getAttribute("data-sweep-text")).toBe(note);
+    expect(shimmer()[0]?.classList.contains("truncate")).toBe(false);
+    await act(async () => { vi.advanceTimersByTime(5_079); });
+    expect(activityLine()?.querySelector('[data-testid="assistant-progress-note"]')?.textContent).toBe(note);
+
+    // Even if the progress snapshot is a render behind, the first answer wins immediately.
+    await renderTurn(steps, { progressByRun, draft: "A left join" });
+    expect(container.querySelector('[data-testid="message-content"]')?.textContent).toBe("A left join");
+    expect(container.textContent).not.toContain(note);
+    expect(container.querySelector(".instafy-status-sweep")).toBeNull();
+  });
+
+  it("never moves a shimmering sentence to a sibling turn or over a concrete action", async () => {
+    const note = "I’ll compare the two joins.";
+    const steps = earlierSteps();
+    await renderTurn(steps, { progressByRun: new Map([["other-run", note]]) });
+    expect(activityLine()?.textContent).toBe("Thinking…");
+    await renderTurn([...steps, agentUpdate("active", "command_execution", "ls", base + 3_000, {
+      status: "in_progress", command: "ls",
+    })], { progressByRun: new Map([[JOB_ID, note]]) });
+    expect(container.textContent).not.toContain(note);
+  });
 
   it.each([390, 900])(
     "keeps the turn still while a command starts and finishes (%ipx)",

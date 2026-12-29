@@ -78,7 +78,15 @@ for (const size of cases) test.describe(size.id, () => {
         expect(await status.evaluate(element=>element.getBoundingClientRect().height)).toBeLessThanOrEqual(40);
       }
     }
-    else if (size.pane < 640) expect(inlineFaces).toBeGreaterThan(0);
+    else {
+      if (size.pane < 640) expect(inlineFaces).toBeGreaterThan(0);
+      const reply = page.locator('[data-chat-message-id="latest-assistant"] [data-chat-reply-body]').last();
+      const gap = await reply.evaluate(body => {
+        const speaker = body.closest(".chat-bubble-content")!.querySelector('[data-testid="chat-speaker-inline"]')!;
+        return body.getBoundingClientRect().top - speaker.getBoundingClientRect().bottom;
+      });
+      expect(gap).toBeCloseTo(4, 1);
+    }
   });
   }
 });
@@ -154,11 +162,14 @@ if (version === "after") {
       if (!box) throw new Error("Expected visible completed reply");
       const cdp=await page.context().newCDPSession(page);
       await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x:box.x+30,y:box.y+18}]});
-      await expect(page.getByRole("dialog",{name:"Message actions",exact:true})).toBeVisible();
+      const dialog=page.getByRole("dialog",{name:"Message actions",exact:true});
+      await expect(dialog).toBeVisible();
       await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
       await expect(page.getByTestId("chat-message-sent-time").locator("time")).toHaveAttribute("datetime","2026-11-02T10:08:40.000Z");
       await expect(page.getByTestId("chat-message-sent-time")).toBeVisible();
       if (artifactRoot) await page.screenshot({path:path.join(artifactRoot,"after",`message-time-mobile-${theme}.png`),animations:"disabled"});
+      // The touch menu can paint before its focus scope handles keyboard input.
+      await expect(dialog.and(page.locator(":focus-within"))).toBeVisible();
       await page.keyboard.press("Escape");
       await expect(page.getByRole("dialog")).toHaveCount(0);
       await cdp.detach();

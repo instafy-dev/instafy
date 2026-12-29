@@ -3,7 +3,7 @@
 import { act, type MutableRefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ResolvedPromptAgentSelection } from "../../../../conversations/assistantMentions";
+import { resolvePromptAgentSelection, type ResolvedPromptAgentSelection } from "../../../../conversations/assistantMentions";
 import { useChatSubmitFlow } from "../useChatSubmitFlow";
 import { queuedMentionComposer, QUEUED_MENTION_USER_ID } from "./fixtures/queuedMentionComposer";
 import { readQueuedComposerMetadata } from "../chatSendQueueComposer";
@@ -967,7 +967,9 @@ describe("useChatSubmitFlow and the images in the tray", () => {
     expect(queued[0].preserveComposer).toBe(true);
     expect(queued[0].onNotSent).toEqual(expect.any(Function));
     // The drain's message keeps the id it waited under. A typed one gets its own.
-    expect([typed[0].clientMessageId, queued[0].clientMessageId]).toEqual([undefined, "waited-1"]);
+    expect(typed[0].clientMessageId).toBeTypeOf("string");
+    expect(queued[0].clientMessageId).toBe("waited-1");
+    expect(typed[0].clientMessageId).not.toBe(queued[0].clientMessageId);
   });
 
   it("does not start the machine for a programmatic send because of the tray's image", async () => {
@@ -1312,6 +1314,228 @@ describe("useChatSubmitFlow sends made for the person", () => {
     });
     return resultRef;
   }
+
+  describe("manual Send with two enabled agents", () => {
+    function manualOptions(overrides: Partial<HookOptions> = {}, stickyMentionedAgent?: string) {
+      return createOptions({
+        activeProjectId: "project-1",
+        activeConversationEntry: { controllerId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", visibility: "private" },
+        humanPeerContext: { resolved: true, hasHumanPeer: false },
+        isAssistantTyping: false,
+        inputValue: "what is the weather like?",
+        resolvePromptAgentTargets: (prompt) => resolvePromptAgentSelection({
+          prompt, assistantEnabled: true, extraAgentHandles: ["sage"], stickyMentionedAgent,
+        }),
+        routeManualMessage: vi.fn(async () => "sage"),
+        recoverDraft: vi.fn(),
+        ...overrides,
+      });
+    }
+
+    async function startRouting(overrides: Partial<HookOptions> = {}) {
+      let decide!: (handle: string | null) => void;
+      const options = manualOptions({
+        inputValue: "  hello  ",
+        routeManualMessage: () => new Promise(resolve => { decide = resolve; }),
+        ...overrides,
+      });
+      const result = await mount(options);
+      let submitted!: Promise<boolean>;
+      await act(async () => { submitted = result.current!.submitMessage(); });
+      expect(decide).toBeTypeOf("function");
+      return { options, result, decide, submitted };
+    }
+
+    it.each([true, false])(
+      "shows the message through routing and dispatch under the same ID (accepted=%s)",
+      async accepted => {
+        let finish!: (accepted: boolean) => void;
+        const { options, result, decide, submitted } = await startRouting({
+          performSubmit: vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; })),
+        });
+        const pending = result.current!.pendingUserMessage;
+        expect(pending).toMatchObject({
+          role: "user", authorId: options.currentUserId, content: "hello",
+          metadata: { clientMessageId: expect.any(String) },
+        });
+        expect(options.clearComposerIfUnchanged).toHaveBeenCalledOnce();
+        expect(options.performSubmit).not.toHaveBeenCalled();
+        expect(options.appendMessages).not.toHaveBeenCalled();
+
+        await act(async () => { decide("sage"); });
+        expect(options.performSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          message: "hello", targetAgentHandles: ["sage"], clientMessageId: pending?.metadata?.clientMessageId,
+        }));
+        expect(result.current!.pendingUserMessage).toEqual(pending);
+        await act(async () => {
+          finish(accepted);
+          await expect(submitted).resolves.toBe(accepted);
+        });
+        expect(result.current!.pendingUserMessage).toBeNull();
+      },
+    );
+
+    it("removes the pending bubble when a stale decision returns the draft", async () => {
+      const { options, result, decide, submitted } = await startRouting();
+      expect(result.current!.pendingUserMessage?.content).toBe("hello");
+      await act(async () => {
+        decide(null);
+        await expect(submitted).resolves.toBe(false);
+      });
+      expect(result.current!.pendingUserMessage).toBeNull();
+      expect(options.recoverDraft).toHaveBeenCalledExactlyOnceWith("conversation-local", {
+        draft: options.inputValue, draftEditorState: null,
+      });
+      expect(options.performSubmit).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { activeConversationId: "another-chat" },
+      { activeProjectId: "another-project" },
+      { currentUserId: "another-user" },
+    ])("hides the pending words immediately when switching scope %j", async next => {
+      const { options, result, decide, submitted } = await startRouting();
+      expect(result.current!.pendingUserMessage?.content).toBe("hello");
+      await act(async () => root.render(<Harness options={{ ...options, ...next }} resultRef={result} />));
+      expect(result.current!.pendingUserMessage).toBeNull();
+      await act(async () => {
+        decide(null);
+        await submitted;
+      });
+      expect(result.current!.pendingUserMessage).toBeNull();
+    });
+
+    it.each(["unchanged", "single_human", "resolved"] as const)(
+      "pins a single recipient without rewriting the message after %s preflight",
+      async status => {
+        const options = manualOptions(status === "unchanged" ? {} : {
+          resolveGroupParticipationBeforeSubmit: async ({ metadata }) => ({
+            mode: "dispatch",
+            metadata: {
+              ...metadata,
+              groupParticipationPreflight: { status },
+              ...(status === "resolved" ? { groupParticipation: { reason: "single_human_conversation" } } : {}),
+            },
+          }),
+        });
+        const result = await mount(options);
+        await act(async () => { await expect(result.current!.submitMessage()).resolves.toBe(true); });
+
+        expect(options.routeManualMessage).toHaveBeenCalledExactlyOnceWith(options.inputValue, ["octo", "sage"]);
+        expect(options.performSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          message: options.inputValue, targetAgentHandles: ["sage"],
+        }));
+      },
+    );
+
+    it("also chooses a recipient for a new private chat before it has a participant directory", async () => {
+      const options = manualOptions({
+        activeConversationEntry: { controllerId: null, visibility: "private" },
+        humanPeerContext: { resolved: false, hasHumanPeer: false },
+      });
+      const result = await mount(options);
+      await act(async () => { await result.current!.submitMessage(); });
+      expect(options.performSubmit).toHaveBeenCalledWith(expect.objectContaining({ targetAgentHandles: ["sage"] }));
+    });
+
+    it("checks the selected agent's availability and queues only that agent", async () => {
+      const options = manualOptions({ isAssistantTyping: true, inputValue: "what happened?" });
+      const result = await mount(options);
+      await act(async () => { await expect(result.current!.submitMessage()).resolves.toBe(false); });
+
+      expect(options.targetsWaitForBusyAgents).toHaveBeenCalledWith(["sage"]);
+      expect(options.enqueueServerSendQueueItem).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        message: options.inputValue, targetAgentHandles: ["sage"],
+        metadata: expect.objectContaining({ agentSelection: expect.objectContaining({ active: ["sage"] }) }),
+      }));
+      expect(options.performSubmit).not.toHaveBeenCalled();
+    });
+
+    it.each(["fresh", "sticky", "busy", "unavailable", "human peer", "disabled"])(
+      "routes manual Auto sends to exactly one enabled agent (%s)", async mode => {
+        const options = manualOptions({
+          inputValue: "Hello?", isAssistantTyping: mode === "busy",
+          ...(mode === "human peer" ? { humanPeerContext: { resolved: true, hasHumanPeer: true } } : {}),
+          ...(mode === "unavailable" ? { routeManualMessage: undefined } : {}),
+        }, mode === "sticky" ? "sage" : mode === "disabled" ? "planner" : undefined);
+        if (mode === "disabled") options.resolvePromptAgentTargets = prompt =>
+          resolvePromptAgentSelection({ prompt, assistantEnabled: true, extraAgentHandles: ["sage"],
+            configuredAgentHandles: ["planner"], stickyMentionedAgent: "planner" });
+        const result = await mount(options);
+        await act(async () => {
+          await result.current!.submitMessage(undefined, { intent: "send", requireSingleRecipient: true });
+        });
+        if (mode === "busy") {
+          expect(options.enqueueServerSendQueueItem).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ targetAgentHandles: ["sage"], message: "Hello?" }));
+          expect(options.performSubmit).not.toHaveBeenCalled();
+        } else if (mode === "fresh" || mode === "sticky") {
+          expect(options.performSubmit).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ targetAgentHandles: ["sage"] }));
+          expect(options.routeManualMessage).toHaveBeenCalledTimes(mode === "sticky" ? 0 : 1);
+        } else {
+          expect(options.performSubmit).not.toHaveBeenCalled();
+          expect(options.enqueueServerSendQueueItem).not.toHaveBeenCalled();
+          expect(options.enqueueChatSendQueueItem).not.toHaveBeenCalled();
+          expect(options.recoverDraft).toHaveBeenCalledOnce();
+        }
+      });
+
+    it("keeps both explicit recipients in the queue", async () => {
+      const options = manualOptions({ isAssistantTyping: true, inputValue: "@octo and @sage review this" });
+      const result = await mount(options);
+      await act(async () => { await result.current!.submitMessage(); });
+
+      expect(options.routeManualMessage).not.toHaveBeenCalled();
+      expect(options.enqueueServerSendQueueItem).toHaveBeenCalledWith(expect.objectContaining({
+        targetAgentHandles: ["octo", "sage"],
+      }));
+    });
+
+    it("pins the sticky recipient through dispatch without a new decision", async () => {
+      const options = manualOptions({ inputValue: "what happened?" }, "sage");
+      const result = await mount(options);
+      await act(async () => { await expect(result.current!.submitMessage()).resolves.toBe(true); });
+
+      expect(options.routeManualMessage).not.toHaveBeenCalled();
+      expect(options.performSubmit).toHaveBeenCalledWith(expect.objectContaining({ targetAgentHandles: ["sage"] }));
+    });
+
+    it("leaves a group turn to the controller without routing it to a single agent", async () => {
+      const options = manualOptions({
+        humanPeerContext: { resolved: true, hasHumanPeer: true },
+        resolveGroupParticipationBeforeSubmit: async ({ metadata }) => ({
+          mode: "controller_deferred",
+          metadata: { ...metadata, groupParticipationPreflight: { status: "controller_deferred" } },
+        }),
+      });
+      const result = await mount(options);
+      await act(async () => { await expect(result.current!.submitMessage()).resolves.toBe(true); });
+
+      expect(options.routeManualMessage).not.toHaveBeenCalled();
+      const [sent] = vi.mocked(options.performSubmit).mock.calls[0];
+      expect(sent.targetAgentHandles).toBeUndefined();
+      expect(sent.metadata?.groupParticipationPreflight).toEqual({ status: "controller_deferred" });
+    });
+
+    it("restores the original draft if the recipient check becomes stale", async () => {
+      const options = manualOptions({
+        inputValue: "  what happened?  ", inputEditorState: "rich",
+        routeManualMessage: vi.fn(async () => null),
+      });
+      const result = await mount(options);
+      await act(async () => { await expect(result.current!.submitMessage()).resolves.toBe(false); });
+
+      expect(options.routeManualMessage).toHaveBeenCalledOnce();
+      expect(options.clearComposerIfUnchanged).toHaveBeenCalledOnce();
+      expect(options.recoverDraft).toHaveBeenCalledExactlyOnceWith("conversation-local", {
+        draft: options.inputValue, draftEditorState: options.inputEditorState,
+      });
+      expect(options.performSubmit).not.toHaveBeenCalled();
+      expect(options.enqueueServerSendQueueItem).not.toHaveBeenCalled();
+      expect(options.enqueueChatSendQueueItem).not.toHaveBeenCalled();
+    });
+  });
 
   it("tells the caller when the send was queued behind a busy agent", async () => {
     // A queued message goes out later, so a "Try again" resend that was

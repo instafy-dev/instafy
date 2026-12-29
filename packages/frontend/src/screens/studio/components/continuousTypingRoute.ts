@@ -132,7 +132,7 @@ function declares(agent: ContinuousTypingAgent, role: RegExp) {
 
 // Descriptions can contain private instructions. Derive only known role labels
 // locally. A short public bio can identify specialties outside that vocabulary.
-function candidateLabel(agent: ContinuousTypingAgent) {
+export function candidateLabel(agent: ContinuousTypingAgent) {
   const roles = specialties.filter(({ role }) => declares(agent, role)).map(item => item.label);
   const publicFields = [agent.displayName, agent.bio].map(field => field?.trim().replace(/\s+/g, " "))
     .filter(field => field && field.toLowerCase() !== agent.handle && canStoreText(field) &&

@@ -25,6 +25,8 @@ export type ReplyDraft = {
   segment: number;
   seq: number;
   text: string;
+  /** A transient activity label. Never part of the assistant answer. */
+  progressNote?: string;
   /** When this segment's first draft arrived: the draft's place in the transcript. */
   startedAt: number;
   /** When the latest draft arrived. */
@@ -65,6 +67,8 @@ export function parseReplyDraftEvent(event: ControllerEventPayload, now = Date.n
   if (!conversationId || !jobId || attempt === null || segment === null || seq === null || typeof data.text !== "string" || data.text.length > 128 * 1024) {
     return null;
   }
+  const note = data.text === "" ? readString(data.progressNote) : null;
+  const progressNote = note && Array.from(note).length <= 160 && !/[\r\n\u2028\u2029]/.test(note) ? note : null;
   return {
     conversationId,
     jobId,
@@ -73,6 +77,7 @@ export function parseReplyDraftEvent(event: ControllerEventPayload, now = Date.n
     segment,
     seq,
     text: data.text,
+    ...(progressNote ? { progressNote } : {}),
     startedAt: now,
     updatedAt: now,
   };
@@ -327,7 +332,12 @@ export function useReplyDraftMessages(
   messages: readonly ChatMessage[],
   activeRunIds: ReadonlySet<string>,
   waitingForHistory = false,
-): { messages: ChatMessage[]; draftingRunActive: boolean; stoppedReplies?: ReadonlyMap<string, ReplyDraft[]> } {
+): {
+  messages: ChatMessage[];
+  draftingRunActive: boolean;
+  progressByRun?: ReadonlyMap<string, string>;
+  stoppedReplies?: ReadonlyMap<string, ReplyDraft[]>;
+} {
   // Keep incoming snapshots in the store. Opening the transcript with the
   // first page also skips animating through the text received while waiting.
   const visibleId = waitingForHistory ? null : conversationControllerId;
@@ -367,6 +377,12 @@ export function useReplyDraftMessages(
       }
       return false;
     });
+    const progressByRun = new Map<string, string>();
+    for (const draft of live) {
+      if (draft.progressNote && draft.runId && activeRunIds.has(draft.runId) && !transcriptCoversDraft(messages, draft)) {
+        progressByRun.set(draft.runId, draft.progressNote);
+      }
+    }
     const visible = selectVisibleReplyDrafts(live, messages, activeRunIds, Date.now());
     // A draft shown only for the grace period needs one more look when it runs out.
     let earliest: number | null = null;
@@ -378,6 +394,7 @@ export function useReplyDraftMessages(
     return {
       view: {
         messages: visible,
+        progressByRun: progressByRun.size ? progressByRun : undefined,
         stoppedReplies: stoppedReplies.size ? stoppedReplies : undefined,
         draftingRunActive: visible.length > 0 || live.some((draft) =>
           draft.text.trim().length > 0 && draft.runId !== null && activeRunIds.has(draft.runId)),

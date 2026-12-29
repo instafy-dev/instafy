@@ -37,7 +37,7 @@ import { Text } from "../../../components/Text";
 import { ComposerMessagePopover } from "./ComposerMessagePanel";
 import { ChatsIcon } from "../../../components/AppIcons";
 import { ComposerActionMenu } from "./ComposerActionMenu";
-import { ContinuousTypingNotice, ContinuousTypingStatus, type ContinuousTypingControl } from "./ContinuousTypingStatus";
+import { ContinuousTypingStatus, type ContinuousTypingControl } from "./ContinuousTypingStatus";
 import { ComposerArtifactPicker } from "./ComposerArtifactPicker";
 import { ComposerInviteModal } from "./ComposerInviteModal";
 import { ChatComposerRunActions, resolveComposerRunStopPlacement } from "./ChatComposerRunActions";
@@ -395,6 +395,7 @@ export function ChatComposerSurface({
   const [draftExpanded, setDraftExpanded] = useState(false);
   const visibleViewport = useVisualViewportBounds();
   const formRef = useRef<HTMLFormElement>(null);
+  const composerContentRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     revealFocusedEditable(formRef.current, {
       context: formRef.current?.querySelector<HTMLElement>('[data-testid="chat-composer-text-row"]'),
@@ -1258,7 +1259,7 @@ export function ChatComposerSurface({
         >
           {/* Only visible composer content catches input. The reading
               gutters let wheel/touch scrolling reach the transcript below. */}
-          <div className={`pointer-events-auto ${draftExpanded ? "flex h-full min-h-0 flex-col gap-2" : "space-y-2"}`}>
+          <div ref={composerContentRef} className={`pointer-events-auto ${draftExpanded ? "flex h-full min-h-0 flex-col gap-2" : "space-y-2"}`}>
             {replyContext}
             {showActiveGoal && !draftExpanded ? (
               <Surface
@@ -1711,6 +1712,7 @@ export function ChatComposerSurface({
                     {continuousTyping?.enabled && (
                       <ContinuousTypingStatus
                         {...continuousTyping}
+                        anchorRef={draftExpanded ? undefined : composerContentRef}
                         buttonClassName={composerActionClass}
                       />
                     )}
@@ -1745,7 +1747,6 @@ export function ChatComposerSurface({
                 </div>
               ) : null}
               {providerTriggerNoticeProps ? <ProviderTriggerNotice {...providerTriggerNoticeProps} /> : null}
-              {continuousTyping?.enabled ? <ContinuousTypingNotice {...continuousTyping} /> : null}
               {showVoiceActiveStrip ? (
                 <div className="pt-1.5">
                   <div className="space-y-2">

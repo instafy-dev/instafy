@@ -194,6 +194,29 @@ describe("useReplyDraftMessages", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
+  it("keeps progress out of the reply and clears it on a draft, cancellation or saved answer", async () => {
+    const note = "I’ll compare both joins.";
+    const render = async (runs: Set<string>, messages: ChatMessage[] = []) => {
+      await act(async () => root.render(<Transcript messages={messages} activeRunIds={runs} />));
+    };
+    const progress = () => rendered.at(-1)?.progressByRun?.get("run-1");
+    applyReplyDraftEvent(draftEvent({ text: "", progressNote: note }));
+    await render(activeRuns);
+    expect(progress()).toBe(note);
+    expect(rendered.at(-1)).toMatchObject({ messages: [], draftingRunActive: false });
+    await render(new Set(["another-run"]));
+    expect(progress()).toBeUndefined();
+    await render(activeRuns, [reply]);
+    expect(progress()).toBeUndefined();
+    await render(activeRuns);
+    await act(async () => applyReplyDraftEvent(draftEvent({ seq: 2, segment: 2, text: "Hello" })));
+    expect(progress()).toBeUndefined();
+    await act(async () => endReplyDraftRun("run-1", "canceled"));
+    expect(rendered.at(-1)?.stoppedReplies).toBeUndefined();
+    expect(parseReplyDraftEvent(draftEvent({ text: "", progressNote: "a".repeat(161) }))?.progressNote).toBeUndefined();
+    expect(parseReplyDraftEvent(draftEvent({ text: "real", progressNote: note }))?.progressNote).toBeUndefined();
+  });
+
   it("reveals the entire live snapshot with the first saved page, without replaying it", async () => {
     await act(async () => root.render(<Transcript messages={[]} activeRunIds={activeRuns} waitingForHistory />));
     const text = "An answer already several screens long. ".repeat(80);

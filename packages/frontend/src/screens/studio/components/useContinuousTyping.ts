@@ -160,12 +160,12 @@ function remainingRequests(
 }
 
 type Stage =
-  | { phase: "idle"; offer?: Continuation; provisional?: Continuation; reconsider?: { snapshot: string; rejected: string } }
+  | { phase: "idle"; reviewTail?: string; offer?: Continuation; provisional?: Continuation; reconsider?: { snapshot: string; rejected: string } }
   | { phase: "sent"; prefix: string; consumed: string; next?: Continuation }
   | { phase: "held"; message?: string; manual?: boolean; cancelled?: boolean }
-  | { phase: "checking"; snapshot: string; agent: string | null; leading: string; candidate: string; suffix: string; canExpand?: boolean; early?: EarlyCheck; routing?: RoutingCheck; predict?: boolean; checkSplit?: boolean; rejected?: string }
+  | { phase: "checking"; snapshot: string; agent: string | null; leading: string; candidate: string; suffix: string; canExpand?: boolean; early?: EarlyCheck; routing?: RoutingCheck; predict?: boolean; checkSplit?: boolean; wholeTail?: boolean; rejected?: string }
   | { phase: "confirming"; snapshot: string; agent: string; intent: ComposerIntent; prefix: string }
-  | { phase: "pending"; snapshot: string; agent: string; intent: ComposerIntent; prefix: string; quietUntil: number; routing?: RoutingCheck; modelSplit?: boolean; next?: Continuation; predicted?: boolean; verification?: Continuation }
+  | { phase: "pending"; snapshot: string; agent: string; intent: ComposerIntent; prefix: string; quietUntil: number; routing?: RoutingCheck; modelSplit?: boolean; next?: Continuation; predicted?: boolean; wholeTail?: boolean; verification?: Continuation }
   | { phase: "sending"; prefix: string; agent: string; runId: string | null; startedAt: number };
 
 const idle = { phase: "idle" } as const;
@@ -345,9 +345,16 @@ function matchPrediction(offer: Continuation, live: Live) {
   return { value, remainder: expected.slice(value.length) };
 }
 
-function sameTurns(proposal: Continuation, targets: Options["targets"]) {
-  return proposal.turns.length === targets.length &&
-    proposal.turns.every((t, i) => t.handle === targets[i].handle && t.runId === targets[i].runId);
+function sameTurns(proposal: Continuation, targets: Options["targets"], verifyingFor?: string) {
+  return proposal.turns.length === targets.length && proposal.turns.every((turn, i) => {
+    const target = targets[i];
+    if (turn.handle !== target.handle) return false;
+    if (turn.runId === target.runId) return true;
+    // A split verdict is already bound to one recipient. An acknowledged
+    // turn finishing elsewhere cannot change that recipient or the cut.
+    return !!verifyingFor && turn.handle !== verifyingFor && !!turn.confirmed && !target.runId &&
+      !target.queued && !target.backlog && !target.disabledReason;
+  });
 }
 
 // A batch is advisory. Re-enter the ordinary preview path one message at a
@@ -438,6 +445,7 @@ export function useContinuousTyping(options: Options) {
   const sampling = useRef<Sampling>("initial");
   const typingGap = useRef(0);
   const recent = useRef("");
+  const tailReviewed = useRef(false);
   const recentRun = useRef<string | null>(null);
   // Unlike the short editing window above, a confirmed topic survives the
   // editor emptying between two questions in this continuous typing session.
@@ -651,7 +659,8 @@ export function useContinuousTyping(options: Options) {
 
   // Changes after a snapshot must not restart its request or countdown.
   const snapshotValid = !("snapshot" in stage) ||
-    (matchingPlan && (stage.phase !== "pending" || !stage.predicted || (options.predict && value === stage.snapshot)) &&
+    (matchingPlan && (!("wholeTail" in stage) || !stage.wholeTail || value === stage.snapshot) &&
+      (stage.phase !== "pending" || !stage.predicted || (options.predict && value === stage.snapshot)) &&
       (stage.agent === target?.handle || (stage.agent === null && !!routing)) && value.startsWith(stage.snapshot) &&
       (stage.phase !== "pending" || canDeliver(current, stage.agent, stage.prefix, stage.snapshot)));
   const draft = stage.phase === "idle" || stage.phase === "confirming" ? value : null;
@@ -659,7 +668,7 @@ export function useContinuousTyping(options: Options) {
   const deferDelivery = stage.phase === "pending" && (awaitingStart || unresolved);
   const verification = preview?.verification;
   const eligible = active && !disabledReason && !composing && !cancelling && snapshotValid &&
-    (!verification || sameTurns(verification, targets)) && (!!target || route.kind === "consult") && !!value.trim();
+    (!verification || sameTurns(verification, targets, preview?.agent)) && (!!target || route.kind === "consult") && !!value.trim();
   const offer = stage.phase === "idle" ? stage.offer : undefined;
   const prediction = offer && eligible && armed.current ? matchPrediction(offer, current) : null;
   const dismissPrediction = useCallback(() => {
@@ -749,7 +758,7 @@ export function useContinuousTyping(options: Options) {
     const abort = new AbortController();
     const timeout = setTimeout(() => {
       abort.abort();
-      setStage({ phase: "held", message: "Draft check timed out. Select Auto to retry." });
+      setStage({ phase: "held", message: "Draft check timed out." });
     }, 10500);
     void checkDraft({
       projectId, credentialId, prefix: snapshot.trimEnd(), suffix: "", wholeRequest: false,
@@ -759,7 +768,7 @@ export function useContinuousTyping(options: Options) {
     }).then(reply => {
       if (abort.signal.aborted) return;
       if (reply.decision === "unavailable") {
-        setStage({ phase: "held", message: unavailable[reply.reason ?? ""] ?? "Draft check unavailable. Select Auto to retry." });
+        setStage({ phase: "held", message: unavailable[reply.reason ?? ""] ?? "Draft check unavailable." });
       } else if (reply.decision === "send" && reply.intent === "request" && reply.prefix === prefix &&
           reply.recipient === recipient && canDeliver(latest.current, agent, prefix, snapshot)) {
         setStage({ ...preview, verification: undefined });
@@ -772,11 +781,14 @@ export function useContinuousTyping(options: Options) {
         setStage(idle);
       }
     }).catch(() => {
-      if (!abort.signal.aborted) setStage({ phase: "held", message: "Draft check failed. Select Auto to retry." });
+      if (!abort.signal.aborted) setStage({ phase: "held", message: "Draft check failed." });
     });
     return () => { abort.abort(); clearTimeout(timeout); };
   }, [credentialId, eligible, manualDraft, preview, priorRequest, projectId, verification]);
 
+  // The final decision does not request suggestions. Toggling autocomplete
+  // while it is in flight must not abort and restart the same check.
+  const allowPrediction = !(stage.phase === "checking" && stage.wholeTail) && !!options.predict;
   useEffect(() => {
     if (!active || manualDraft || cancelling || stage.phase === "sending" || stage.phase === "held") return;
     if (stage.phase === "sent") {
@@ -843,7 +855,9 @@ export function useContinuousTyping(options: Options) {
         }
         prepared.abort.abort();
       }
-      if (!draft || !armed.current || draft === lastChecked.current || draft.trim().length < 4) return;
+      if (!draft || !armed.current || draft.trim().length < 4) return;
+      const wholeTail = stage.reviewTail === draft;
+      if (!wholeTail && draft === lastChecked.current) return;
       const { route } = latest.current;
       if (route.kind !== "route" && route.kind !== "consult") return;
       const leading = draft.slice(0, route.start);
@@ -854,7 +868,7 @@ export function useContinuousTyping(options: Options) {
       if (latest.current.targets.length > 1 && route.nextStart === null && /\sthen\s*$/i.test(body)) return;
       // An unfinished qualifier is still useful for autocomplete.
       const hasConnector = /[.!?;…]|\s(?:then|also|and)\s/i.test(body);
-      if (!options.predict && route.kind !== "consult" && openQualifier.test(body.trimEnd()) && !hasConnector) return;
+      if (!allowPrediction && route.kind !== "consult" && openQualifier.test(body.trimEnd()) && !hasConnector) return;
       const now = Date.now();
       firstEditAt.current ??= now;
       // Start a check as the user pauses, but keep the longer quiet window
@@ -895,7 +909,7 @@ export function useContinuousTyping(options: Options) {
       const extra = linked ? 3 * checkIntervalMs : sampled || (gap < 100 && !hasConnector) ? checkIntervalMs : 0;
       const movingPrefix = body.replace(/\S+$/, "").trimEnd().replace(/\s+(?:then|also|and)$/i, "");
       const rejected = stage.reconsider?.snapshot === draft ? stage.reconsider.rejected : undefined;
-      const forecast = !!options.predict && !leading && !split && !rejected;
+      const forecast = allowPrediction && !leading && !split && !rejected;
       const provisional = !leading && !split && stage.provisional && draft.startsWith(stage.provisional.snapshot)
         ? stage.provisional : undefined;
       // When the real words already satisfy the ordinary split guards, the
@@ -911,9 +925,14 @@ export function useContinuousTyping(options: Options) {
         (!forecast || sampled || body.trim().split(/\s+/u, 3).length === 3) &&
         /\s\S/.test(movingPrefix.trim()) && !blocksContinuousSplit(movingPrefix, movingPrefix);
       const deadline = Math.max(budgetAt, previous + minIntervalMs,
-        rejected ? settledAt : freshBoundary ? now : sample ? Math.min(sampleAt, settledAt) : settledAt);
+        wholeTail ? lastEditAt.current + quietMs : rejected ? settledAt : freshBoundary ? now : sample ? Math.min(sampleAt, settledAt) : settledAt);
       const timer = setTimeout(() => {
         if (!armed.current || document.hidden || !editor.current?.canSendPrefix(draft)) return;
+        if (wholeTail) {
+          if (tailReviewed.current || !recent.current || starts.length >= backgroundLimit ||
+              latest.current.value !== draft || latest.current.mixed) return;
+          tailReviewed.current = true;
+        }
         // While typing, show the model the word under the caret for context
         // without ever offering that partial word as a cut. Recheck the
         // complete draft once after a pause even if nothing else is typed.
@@ -928,7 +947,7 @@ export function useContinuousTyping(options: Options) {
         const fullSuffix = body.slice(prefix.length, prefix.length + contextLimit);
         // A group sample at a word break already contains the full draft.
         // A trailing space alone is not extra context for a second check.
-        const completeGroup = (group || options.predict) && !split && prefix === body.trimEnd();
+        const completeGroup = (group || allowPrediction) && !split && prefix === body.trimEnd();
         // Prioritize one cut when typing outruns a forecast or a whole
         // sampling interval was missed. After a pause, still offer a hint
         // but let the model focus on the first unanswered request.
@@ -952,7 +971,7 @@ export function useContinuousTyping(options: Options) {
         }
         setStage({
           phase: "checking", snapshot: draft, agent: route.kind === "route" ? route.agentHandle : null, leading, candidate: prefix,
-          predict: forecast && (!checkSplit || !moving) && !suffix && draft.trimEnd() === prefix,
+          wholeTail, predict: !wholeTail && forecast && (!checkSplit || !moving) && !suffix && draft.trimEnd() === prefix,
           checkSplit: !!rejected || checkSplit, rejected,
           routing: route.kind === "consult" ? bindRouting(route, latest.current.targets, topics.current) : undefined,
           suffix, canExpand: single && freshBoundary && suffix.length < fullSuffix.length,
@@ -966,7 +985,7 @@ export function useContinuousTyping(options: Options) {
       const { snapshot, candidate: prefix, suffix, leading, agent, routing } = stage;
       const timeout = setTimeout(() => {
         abort.abort();
-        setStage({ phase: "held", message: "Draft check timed out. Select Auto to retry." });
+        setStage({ phase: "held", message: "Draft check timed out." });
       }, 10500);
       const quietUntil = lastEditAt.current + quietMs;
       const checkedRunId = stage.early?.runId ?? latest.current.runId;
@@ -987,14 +1006,15 @@ export function useContinuousTyping(options: Options) {
         route.source === "intent" && route.nextStart === null && snapshot.trimEnd() === leading + prefix
         ? resolveContinuousTypingRoute(snapshot, targets, lastRecipient, "batch") : null;
       const group = routing ?? (proposal?.kind === "consult" ? bindRouting(proposal, targets, topics.current) : undefined);
-      const predict = options.predict && stage.predict && !prepared &&
+      const predict = allowPrediction && stage.predict && !prepared &&
         (group ? group.proposal.nextStart === null : targets.length === 1);
+      const joint = !stage.wholeTail && group?.proposal.nextStart === null && !suffix;
       const request = stage.early?.result ?? prepared ?? checkDraft({
         projectId, credentialId, prefix, suffix,
         predict: predict || undefined,
-        multiRequest: !stage.checkSplit && group?.proposal.nextStart === null && !suffix || undefined,
+        multiRequest: joint && !stage.checkSplit || undefined,
         candidates: group?.proposal.candidates, defaultCandidate: group?.proposal.defaultCandidate,
-        wholeRequest: group ? group.proposal.nextStart !== null : !suffix && route.kind === "route" &&
+        wholeRequest: group ? !!stage.wholeTail || group.proposal.nextStart !== null : !suffix && route.kind === "route" &&
           route.nextStart !== null && route.end === leading.length + prefix.length || undefined,
         recent: agent ? priorRequest(agent) : routing?.recent,
         signal: abort.signal,
@@ -1015,6 +1035,20 @@ export function useContinuousTyping(options: Options) {
           return;
         }
         const hint = predict && latest.current.predict && "prediction" in reply ? reply.prediction : undefined;
+        // A joint check can defer the last thought while looking for a split.
+        // After an acknowledged prefix and a real pause, ask once whether
+        // the unchanged remainder is one complete request. Never retry a send.
+        if (reply.decision === "wait" && !hint && joint && !prepared && !stage.rejected &&
+            !group.proposal.requiresSplit && !leading && recent.current &&
+            !tailReviewed.current && !openQualifier.test(prefix) && latest.current.value === snapshot) {
+          setStage({ phase: "idle", reviewTail: snapshot });
+          return;
+        }
+        if (stage.wholeTail && (latest.current.value !== snapshot ||
+            (reply.decision === "send" && reply.prefix !== prefix))) {
+          setStage(idle);
+          return;
+        }
         if (reply.decision === "wait" && hint) {
           const end = snapshot.trimEnd() + hint.insert;
           if (hint.intent === "request") sampling.current = { end };
@@ -1064,7 +1098,7 @@ export function useContinuousTyping(options: Options) {
           return { phase: "idle", provisional: cut };
         };
         if (reply.decision === "unavailable") {
-          setStage({ phase: "held", message: unavailable[reply.reason ?? ""] ?? "Draft check unavailable. Select Auto to retry." });
+          setStage({ phase: "held", message: unavailable[reply.reason ?? ""] ?? "Draft check unavailable." });
         } else if (routing && agent === null) {
           const live = latest.current;
           const index = reply.decision === "send" ? reply.recipient : undefined;
@@ -1081,7 +1115,7 @@ export function useContinuousTyping(options: Options) {
             const next = accepted.split && reply.intent === "request"
               ? remainingRequests(accepted, reply.additional, snapshot, leading + selected, hint, targets)
               : undefined;
-            setStage({ phase: "pending", agent: chosen.handle, intent: reply.intent, prefix: leading + selected, snapshot, quietUntil, routing: accepted, next });
+            setStage({ phase: "pending", agent: chosen.handle, intent: reply.intent, prefix: leading + selected, snapshot, quietUntil, routing: accepted, next, wholeTail: stage.wholeTail });
           } else {
             if (checked && selected === prefix && live.value.length > snapshot.length &&
                 live.value.startsWith(snapshot) && sameProposal(routing.proposal, live.route, true)) {
@@ -1110,7 +1144,7 @@ export function useContinuousTyping(options: Options) {
         } else if (reply.decision === "send" && canDeliver({ ...latest.current, modelSplit }, agent, leading + reply.prefix, snapshot)) {
           const next = modelSplit && reply.intent === "request"
             ? remainingRequests(group, reply.additional, snapshot, leading + reply.prefix, hint, targets) : undefined;
-          setStage({ phase: "pending", agent, intent: reply.intent, prefix: leading + reply.prefix, snapshot, quietUntil, modelSplit, next });
+          setStage({ phase: "pending", agent, intent: reply.intent, prefix: leading + reply.prefix, snapshot, quietUntil, modelSplit, next, wholeTail: stage.wholeTail });
         } else if (reply.decision === "send" && (
           actionBoundary(snapshot, true) === leading.length + reply.prefix.length ||
           (/^ th$/i.test(suffix) && reply.prefix === prefix &&
@@ -1139,7 +1173,7 @@ export function useContinuousTyping(options: Options) {
           setStage(provisional(agent));
         }
       }).catch(() => {
-        if (!abort.signal.aborted) setStage({ phase: "held", message: "Draft check failed. Select Auto to retry." });
+        if (!abort.signal.aborted) setStage({ phase: "held", message: "Draft check failed." });
       });
       return () => { clearTimeout(timeout); abort.abort(); };
     }
@@ -1227,6 +1261,7 @@ export function useContinuousTyping(options: Options) {
         // Do not resend a growing transcript on every boundary.
         recentRun.current = receipt && typeof receipt === "object" && "runId" in receipt ? receipt.runId : null;
         recent.current = body.length <= contextLimit ? body : "";
+        tailReviewed.current = false;
         clearCorrection();
         if (body.length <= contextLimit) {
           correction.current = { body, expires: Date.now() + correctionMs, timer: window.setTimeout(clearCorrection, correctionMs) };
@@ -1254,7 +1289,7 @@ export function useContinuousTyping(options: Options) {
       }
     }, sendAt - Date.now());
     return () => clearTimeout(timer);
-  }, [active, cancelling, clearCorrection, clearTopics, composing, credentialId, deferDelivery, discardEarly, draft, editor, eligible, hold, lastRecipient, manualDraft, options.predict, previewRunId, priorRequest, projectId, scope, stage]);
+  }, [active, cancelling, clearCorrection, clearTopics, composing, credentialId, deferDelivery, discardEarly, draft, editor, eligible, hold, lastRecipient, manualDraft, allowPrediction, previewRunId, priorRequest, projectId, scope, stage]);
 
   // Invalidate a preview when a run ends. An in-flight check only classifies
   // text and can finish normally before previewing it in the same idle chat.
@@ -1300,7 +1335,8 @@ export function useContinuousTyping(options: Options) {
     disabledReason: current.disabledReason,
     phase: stage.phase === "confirming" ? "checking" : stage.phase,
     prefix: stage.phase !== "confirming" && "prefix" in stage ? stage.prefix : null,
-    message: stage.phase === "held" && stage.cancelled
+    resumeBlocked: cancelling || !!options.manualContext,
+    message: stage.phase === "held" && cancelling && !stage.message
       ? (lastRecipient ? "Paused. Earlier messages were sent. Edit or clear this draft before resuming." : "Paused. Edit or clear this draft before resuming.")
       : stage.phase === "held" ? stage.message
       : clarify && (route.kind === "hold" || route.kind === "consult")
@@ -1329,7 +1365,7 @@ export function useContinuousTyping(options: Options) {
         armed.current = false;
       } else if (!disabledReason) {
         setEnabledScope(scope);
-        setStage(value.trim() ? { phase: "held", message: "Select Auto to include this draft." } : idle);
+        setStage(value.trim() ? { phase: "held" } : idle);
         lastChecked.current = "";
         editor.current?.focus();
       }
@@ -1388,9 +1424,13 @@ export function useContinuousTyping(options: Options) {
     onCompositionEnd: () => setComposing(false),
     beforeManualSubmit: (fromComposer = true, manualTargets?: string[]) => {
       if (delivery.current) return false;
-      if (active) {
-        // The ordinary submit path can broadcast an unaddressed follow-up or
-        // use an older sticky mention. Don't silently change recipients on Enter.
+      if (!active) return true;
+      // Enter commits the whole draft. The submit flow must pin one enabled
+      // recipient before it may queue, steer or dispatch an unnamed group send.
+      const routeOne = fromComposer && targets.length > 1 && !!value.trim() &&
+        !draftReason && !options.manualContext && !/[@＠﹫]/u.test(value) &&
+        !!manualTargets?.length && manualTargets.every(handle => targets.some(t => t.handle === handle));
+      if (!routeOne) {
         const manualRoute = draftReason && fromComposer && targets.length > 1 && value.length <= 2000
           ? resolveContinuousTypingRoute(value, targets) : route;
         const mismatch = manualTargets && (manualTargets.length !== 1 ||
@@ -1398,19 +1438,19 @@ export function useContinuousTyping(options: Options) {
         if (fromComposer && value.trim() && (mismatch || (targets.length > 1 &&
             (manualRoute.kind !== "route" || manualRoute.source !== "mention" || manualRoute.nextStart !== null)))) {
           armed.current = false;
-          setStage({ phase: "held", manual: true, message: "Start one request with @agent or leave Continuous typing to send manually." });
+          setStage({ phase: "held", manual: true, message: "Name one @agent to send this draft." });
           editor.current?.focus();
           return false;
         }
-        setLastRecipient(null);
-        clearTopics();
-        armed.current = false;
-        lastChecked.current = value;
-        // A manual preflight can finish after more keystrokes have arrived.
-        // Keep any surviving text on hold instead of dispatching it twice.
-        setStage(value.trim() ? { phase: "held", manual: true } : idle);
       }
-      return true;
+      setLastRecipient(null);
+      clearTopics();
+      armed.current = false;
+      lastChecked.current = value;
+      // Keep any surviving text on hold instead of dispatching it twice.
+      // Clearing the submitted text re-arms Auto for the next draft.
+      setStage(value.trim() ? { phase: "held", manual: true } : idle);
+      return routeOne ? "routeOne" as const : true;
     },
   };
 }

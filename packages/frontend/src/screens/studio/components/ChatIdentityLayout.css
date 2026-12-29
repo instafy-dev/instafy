@@ -96,6 +96,11 @@
   display: flex;
 }
 
+/* The reply shell already provides the 4px gap above saved and streaming text. */
+:is(.chat-bubble-speaker, .chat-narrow-speaker-identity):has(+ .chat-message-shell [data-chat-reply-body]) {
+  margin-block-end: 0;
+}
+
 /* A closed reading shares a line with its speaker. Long names and large
    text can wrap. Opening the disclosure restores the full reply layout. */
 .chat-bubble-content:has(.chat-evidence-inline:not([open])) {

@@ -50,6 +50,33 @@ const handlesIn = (value: unknown) =>
 const sameAgents = (some: string[], others: string[]) =>
   some.length === others.length && some.every((handle) => others.includes(handle));
 
+/** A local default for general messages when there is no fixed recipient.
+ * Count direct interactions in the loaded chat, never assistant output or
+ * other people's messages. The latest interaction wins an equal count. */
+export function usualChatAgent(
+  messages: readonly ChatMessage[], userId: string | null, enabled: readonly string[],
+): string | null {
+  if (!userId) return null;
+  let preferred: string | null = null;
+  let highestCount = 0;
+  const counts = new Map<string, number>();
+  for (const message of messages) {
+    if (message.authorId !== userId || !saysWhomTheyTalkTo(message)) continue;
+    const selection = selectionOf(message);
+    const named = handlesIn(selection?.mentions);
+    const recipients = named.length ? named : handlesIn(selection?.active);
+    if (recipients.length !== 1 || !enabled.includes(recipients[0])) continue;
+    const handle = recipients[0];
+    const count = (counts.get(handle) ?? 0) + 1;
+    counts.set(handle, count);
+    if (count >= highestCount) {
+      highestCount = count;
+      preferred = handle;
+    }
+  }
+  return preferred;
+}
+
 /**
  * The agent a person is talking to in a chat of their own, as the chat itself
  * tells it: the one their latest message there named, or went on with. The page

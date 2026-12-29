@@ -43,14 +43,21 @@ for (const theme of ["light", "dark"]) {
     await page.goto(`${fixture}?pane=420&theme=${theme}&scrollbar=classic&state=completed`);
     const input = page.getByTestId("chat-input");
     const actions = page.getByTestId("composer-action-menu-trigger");
+    const menu = page.getByTestId("composer-action-menu");
     await input.fill("Keep this draft.");
-    await actions.click();
-    await expect(page.getByTestId("composer-action-menu")).toBeVisible();
+    // Keyboard dismissal returns focus to the trigger. A mouse-opened main
+    // menu returns it to the draft after briefly focusing the trigger.
+    await actions.press("Enter");
+    await expect(menu).toBeVisible();
     await page.keyboard.press("Escape");
-    await expect(page.getByTestId("composer-action-menu")).toBeHidden();
+    await expect(menu).toBeHidden();
     await expect(actions).toBeFocused();
+    await actions.click();
+    await expect(menu).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+    await expect(input).toBeFocused();
     await expect(input).toHaveText("Keep this draft.");
-    await input.click();
     await page.keyboard.press("End");
     await page.keyboard.type(" Still here.");
     await expect(input).toBeFocused();
