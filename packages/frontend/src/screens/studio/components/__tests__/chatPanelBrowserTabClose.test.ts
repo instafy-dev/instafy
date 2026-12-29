@@ -48,9 +48,10 @@ describe("ChatPanel's Browser tab close", () => {
   });
 
   it("leaves Octo's browser cards to the person while the view stays closed", () => {
-    expect(chatPanel).toContain(
-      "if (browserSessionStateHydrated && browserViewClosed) markBrowserAutoStartDeclined(browserRequestIdentity);",
-    );
+    expect(chatPanel).toContain("if (browserSessionStateHydrated && browserViewClosed) declineBrowserAutoStart();");
+    const decline = section(chatPanel, "const declineBrowserAutoStart = useCallback(", "\n  }, [");
+    expect(decline).toContain("markBrowserAutoStartDeclined(browserRequestIdentity);");
+    expect(decline).toContain("cancelPendingGuide();");
   });
 
   it("opens the view again from the composer, and when Octo pauses on the person's fields", () => {

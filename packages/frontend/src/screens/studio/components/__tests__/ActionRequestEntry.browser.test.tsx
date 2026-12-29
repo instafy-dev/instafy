@@ -79,12 +79,14 @@ describe("a request_browser card", () => {
     form.append(document.createElement("input"), input);
     document.body.append(form);
     try {
-      const shown = await render(offer, web);
+      const cancelPendingGuide = vi.fn();
+      const shown = await render(offer, { ...web, cancelPendingGuide });
       expect(shown.destination).toContain("accounts.example");
       expect(shown.card?.textContent).toContain("Others can watch");
       expect(shown.button?.textContent).toContain("Yes, guide me");
       await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="browser-request-manual"]')!.click());
       expect(document.activeElement).toBe(input);
+      expect(cancelPendingGuide).toHaveBeenCalledExactlyOnceWith("job-1");
       expect(open).not.toHaveBeenCalled();
       expect(container.querySelector('[data-testid="browser-request-continue"]')).toBeNull();
       // A regular browser task never inherits this decision.

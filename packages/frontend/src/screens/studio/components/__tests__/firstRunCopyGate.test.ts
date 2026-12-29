@@ -20,6 +20,8 @@ const GATED_FILES = [
   resolve(components, "ChatGettingStartedCard.tsx"),
   resolve(components, "ConnectSheet.tsx"),
   resolve(components, "InlineSecretsForm.tsx"),
+  resolve(components, "secretGrants.ts"),
+  resolve(components, "useInstalledSkillNames.ts"),
   resolve(components, "ChatPanel.tsx"),
   resolve(components, "ChatSystemRows.tsx"),
   resolve(components, "ComposerActionMenu.tsx"),

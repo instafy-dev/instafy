@@ -307,6 +307,7 @@ describe("production Shared modal resume selection", () => {
   it.each(["Hosted Runtime", null])("says a hosted machine for a blocker stored as %s, with no name of its own", async blockerRuntimeLabel => {
     vi.stubGlobal("innerHeight", 700);
     mocks.stop.mockClear();
+    const choice = vi.fn();
     mocks.fetchStatus.mockResolvedValue({ runtimes: [] });
     mocks.ensure.mockRejectedValue(Object.assign(new Error("Runtime limit reached"), { code: "runtime_limit_reached", details: {
       activeCount: 1, maxActiveCount: 1, blockerRuntimeId: secondId, blockerProjectId: firstId,
@@ -314,7 +315,8 @@ describe("production Shared modal resume selection", () => {
     } }));
     await act(async () => root.render(<BrowserSessionModal isOpen onOpenChange={noop} projectId={projectId}
       currentUserId="user-1" preferRuntimeId={null} resumeRuntimeId={null} presentation="docked" canControlBrowser
-      sharedBrowserCapabilitiesResolved={false} />));
+      onSameSpaceLimit={choice} sharedBrowserCapabilitiesResolved={false} />));
+    expect(choice).not.toHaveBeenCalled();
     const notice = container.querySelector('[data-testid="browser-runtime-limit-notice"]')!;
     expect(notice).not.toBeNull();
     expect(notice.textContent).toContain("Hosted machine limit reached");
@@ -323,6 +325,31 @@ describe("production Shared modal resume selection", () => {
     expect(notice.textContent).not.toMatch(/runtime|Instafy Cloud/i);
     expect(mocks.stop).not.toHaveBeenCalled();
   });
+  it.each(["late", "signed out", "confirmed"])("requires an explicit retry of this space's limit (stop %s)", async outcome => {
+    const choice = vi.fn();
+    mocks.fetchStatus.mockResolvedValue({ runtimes: [] });
+    mocks.ensure.mockRejectedValue(Object.assign(new Error("Runtime limit reached"), {
+      code: "runtime_limit_reached", details: { blockerProjectId: projectId, blockerRuntimeId: secondId },
+    }));
+    let stopped!: (result: { flush: null } | null) => void;
+    mocks.stop.mockReset().mockReturnValue(new Promise(resolve => { stopped = resolve; }));
+    const mount = (isOpen: boolean) => act(async () => root.render(<BrowserSessionModal isOpen={isOpen}
+      onOpenChange={noop} projectId={projectId} currentUserId="user-1" preferRuntimeId={null} presentation="docked"
+      canControlBrowser sharedBrowserCapabilitiesResolved={false} onSameSpaceLimit={choice} />));
+    await mount(true);
+    expect(container.textContent).toContain("is running in this space");
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="browser-runtime-limit-retry"]')!.click());
+    expect(choice.mock.calls.flat()).toEqual(["waiting", "retry", "waiting"]);
+    expect(mocks.stop).not.toHaveBeenCalled();
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="browser-runtime-limit-takeover"]')!.click());
+    expect(mocks.stop).toHaveBeenCalledExactlyOnceWith({ runtimeId: secondId, reason: "browser_session_runtime_limit_takeover" });
+    if (outcome === "late") await mount(false);
+    if (outcome === "confirmed") mocks.ensure.mockRejectedValue(new Error("offline"));
+    await act(async () => stopped(outcome === "signed out" ? null : { flush: null }));
+    expect(choice.mock.calls.flat()).toEqual(["waiting", "retry", "waiting", outcome === "confirmed" ? "retry" : "dismiss"]);
+    expect(mocks.ensure).toHaveBeenCalledTimes(outcome === "confirmed" ? 3 : 2);
+  });
+
   it("requires a choice among multiple live sessions instead of taking the first", async () => {
     mocks.fetchStatus.mockResolvedValue({ runtimes: [entry(firstId), entry(secondId)] });
     await render(null);

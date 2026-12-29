@@ -5,6 +5,12 @@ import { extractMessageDetails, getMessageType } from "./chatMessageMetadata";
 import type { BrowserTransport } from "./usePersonalBrowserBridge";
 import { isRecord } from "../../../utils/isRecord";
 
+/** The choice on this space's hosted machine limit, for a pending walkthrough. */
+export type BrowserLimitChoice = "waiting" | "retry" | "dismiss" | "cancel";
+
+/** Check the card before submission, and its authority again just before dispatch. */
+export type BrowserGuideGuard = () => void;
+
 export type BrowserRequest = {
   task: string;
   location: "auto" | "device" | "workspace";
@@ -55,6 +61,8 @@ export function anyBrowserCardOpening(cardStates: ReadonlyMap<string, BrowserReq
  * conversation's own machine in a covered space (see browserAutoStartPlan).
  */
 export type BrowserRequestHost = {
+  /** Stop the matching unsent walkthrough when the person provides the credential. */
+  cancelPendingGuide?: (jobId: string) => void;
   transport: BrowserTransport;
   personalAvailable: boolean;
   /**

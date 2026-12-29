@@ -9,6 +9,7 @@ import { Text } from "../../../components/Text";
 import { Spinner } from "../../../components/Spinner";
 import { controllerClient } from "../../../sdk/instafy";
 import { useStatus } from "../../../status/useStatus";
+import { grantCaption, saveRecipients, secretGrants, type SecretGrants } from "./secretGrants";
 import { describeSecretValueProblem } from "./secretValueShape";
 
 // The field group for one or more project secrets: an input per value, the
@@ -67,6 +68,8 @@ export function InlineSecretsForm({
   secrets,
   description,
   agentHandles,
+  grants,
+  onGrantsChanged,
   onSaved,
   namesShownByHost = false,
   caption,
@@ -81,6 +84,8 @@ export function InlineSecretsForm({
   secrets: InlineSecretDescriptor[];
   description?: string | null;
   agentHandles?: string[];
+  grants: SecretGrants | null;
+  onGrantsChanged: (grants: SecretGrants) => void;
   onSaved?: (names: string[]) => void;
   /**
    * True when the host's own copy already names each value, so the per-field
@@ -264,6 +269,17 @@ export function InlineSecretsForm({
         return;
       }
 
+      // Recheck the audience before the first write, even on a multi-key
+      // request. A teammate may have changed it while this card was open.
+      const current = secretGrants(existing.secrets);
+      if (normalizedSecrets.some(({ name }) =>
+        JSON.stringify(saveRecipients(name, agentHandles, grants)) !==
+        JSON.stringify(saveRecipients(name, agentHandles, current)))) {
+        onGrantsChanged(current);
+        failSave("Access changed. Review who can use these values before saving.");
+        return;
+      }
+
       const existingByName = new Map<string, string>();
       for (const secret of existing.secrets) {
         existingByName.set(secret.name.toLowerCase(), secret.id);
@@ -354,6 +370,8 @@ export function InlineSecretsForm({
     description,
     drafts,
     failSave,
+    grants,
+    onGrantsChanged,
     missingNames,
     normalizedSecrets,
     onSaved,
@@ -450,7 +468,7 @@ export function InlineSecretsForm({
 
       {caption ? (
         <Text as="div" variant="captionSmall" tone="muted">
-          {caption}
+          {caption} {projectId ? grantCaption(normalizedSecrets, agentHandles, grants) : null}
         </Text>
       ) : null}
 

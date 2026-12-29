@@ -205,7 +205,11 @@ The report shows credits charged next to the credits the tokens should have cost
 
 The routing preflight can send a message to the parent (`direct`), a lookup in Instafy chats
 (`cross_chat_lookup`), Instafy's browser (`browser`) or the browser and then a build
-(`browser_then_build`). One reworded sentence in a skill can move a
+(`browser_then_build`). A case can also supply
+`pluginSetupCatalog`, the public plugin IDs Studio offered that turn. For a setup suggestion
+(`plugin_setup`), set `expect.pluginSetup` to the one ID the person should be offered.
+The check uses the runtime's parser and requires both the route and the exact plugin to match.
+One reworded sentence in a skill can move a
 route while every wording test still passes. The routing check shows that before the change merges.
 
 Run it after a change to anything a turn reads and before merging: a skill or `AGENTS.md` under

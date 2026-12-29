@@ -93,6 +93,7 @@ pub(crate) use learn::WEB_RESEARCH_LINK_ONLY_RELATIVE_PATH;
 pub(crate) use learn::clear_scaffold_only_folder;
 mod mcp;
 mod page_cards;
+mod plugin_setup;
 pub(crate) mod preview_pictures;
 #[cfg(test)]
 mod preview_routing_tests;
@@ -339,6 +340,8 @@ struct ClaudeCodeTestLane {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum AgentRoutingPreflightRoute {
     Direct,
+    /// Studio can offer one listed plugin. The card grants no permissions.
+    PluginSetup(String),
     MultiAgentCandidate,
     CrossChatLookup,
     WriteCoordinationRequired,
@@ -5990,17 +5993,24 @@ fn parse_workspace_file_change_requirement(
     Ok(requirement)
 }
 
+#[cfg(test)]
 fn parse_agent_routing_preflight(value: &JsonValue) -> Option<AgentRoutingPreflight> {
+    parse_agent_routing_preflight_with_catalog(value, &[])
+}
+
+fn parse_agent_routing_preflight_with_catalog(
+    value: &JsonValue,
+    catalog: &[String],
+) -> Option<AgentRoutingPreflight> {
     let object = value.as_object()?;
     let route = object.get("route").and_then(JsonValue::as_str)?;
-    let route = parse_agent_routing_preflight_route(route)?;
     let reason = object
         .get("reason")
         .and_then(JsonValue::as_str)
         .unwrap_or("")
         .trim()
         .to_string();
-    let selected_skills = object
+    let mut selected_skills = object
         .get("selectedSkills")
         .or_else(|| object.get("selected_skills"))
         .and_then(JsonValue::as_array)
@@ -6014,6 +6024,17 @@ fn parse_agent_routing_preflight(value: &JsonValue) -> Option<AgentRoutingPrefli
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    let route = if route == "plugin_setup" {
+        match plugin_setup::selection(value, catalog) {
+            Some(id) => AgentRoutingPreflightRoute::PluginSetup(id),
+            None => {
+                selected_skills.clear();
+                AgentRoutingPreflightRoute::Direct
+            }
+        }
+    } else {
+        parse_agent_routing_preflight_route(route)?
+    };
     let confidence = object
         .get("confidence")
         .and_then(JsonValue::as_i64)
@@ -6070,6 +6091,7 @@ fn agent_routing_preflight_artifact(preflight: &AgentRoutingPreflight) -> JsonVa
         "kind": "agent/routing-preflight",
         "route": match preflight.route {
             AgentRoutingPreflightRoute::Direct => "direct",
+            AgentRoutingPreflightRoute::PluginSetup(_) => "plugin_setup",
             AgentRoutingPreflightRoute::MultiAgentCandidate => "multi_agent_candidate",
             AgentRoutingPreflightRoute::CrossChatLookup => "cross_chat_lookup",
             AgentRoutingPreflightRoute::WriteCoordinationRequired => "write_coordination_required",
@@ -6238,9 +6260,10 @@ fn agent_routing_preflight_metadata(preflight: &AgentRoutingPreflight) -> JsonVa
                 }),
             );
         }
-        // A browser route ends its job before the main turn, or is read as `direct` where it
-        // was not offered.
-        AgentRoutingPreflightRoute::Direct | AgentRoutingPreflightRoute::Browser { .. } => {}
+        // A card ends the job before the main turn, or runs direct where it was not offered.
+        AgentRoutingPreflightRoute::Direct
+        | AgentRoutingPreflightRoute::PluginSetup(_)
+        | AgentRoutingPreflightRoute::Browser { .. } => {}
     }
 
     JsonValue::Object(metadata)
@@ -9317,7 +9340,10 @@ impl JobProcessor {
                         .get("summary")
                         .and_then(JsonValue::as_str)
                         .map(str::to_owned);
-                    let preflight = parse_agent_routing_preflight(&output.final_json);
+                    let preflight = parse_agent_routing_preflight_with_catalog(
+                        &output.final_json,
+                        &request.plugin_setup_catalog,
+                    );
                     if preflight.is_none() {
                         warn!(
                             job_id = %job.id,
@@ -9345,10 +9371,13 @@ impl JobProcessor {
                 .is_some_and(|preflight| preflight.deeper_research),
         )
         .await;
-        // A message the routing step sent straight to Instafy's browser ends here with its card.
+        // A message routed straight to a setup or browser card ends here.
         // A browser route that was not offered, or does not apply, is read as `direct`.
         let routing_preflight = match routing_preflight {
             Some(mut preflight) => {
+                if let AgentRoutingPreflightRoute::PluginSetup(id) = &preflight.route {
+                    return Ok(plugin_setup::execution(id, &preflight));
+                }
                 if let AgentRoutingPreflightRoute::Browser { continue_building } = preflight.route {
                     if browser_routes.is_some()
                         && worker_question_reply.is_none()
@@ -21375,16 +21404,28 @@ fn routed_browser_execution(
     preflight_artifact: JsonValue,
 ) -> Option<JobExecution> {
     let card = browser_request::BrowserRequest::routed(task, continue_building)?;
-    Some(JobExecution {
-        summary: String::new(),
+    Some(routed_card_execution(
+        "",
+        card.message(),
+        preflight_artifact,
+    ))
+}
+
+fn routed_card_execution(
+    summary: &str,
+    card: JobMessage,
+    preflight_artifact: JsonValue,
+) -> JobExecution {
+    JobExecution {
+        summary: summary.to_owned(),
         suggested_replies: Vec::new(),
         provider: "codex-embedded".to_string(),
         artifacts: vec![preflight_artifact],
         provider_conversation_state: None,
         messages: Vec::new(),
         messages_streamed: false,
-        final_messages: vec![card.message()],
-    })
+        final_messages: vec![card],
+    }
 }
 
 /// One skill's routing judgement as the routing step reads it.
@@ -21617,6 +21658,7 @@ pub(crate) struct RoutingPreflightRequest {
     pub(crate) shared_start: String,
     /// The browser skill's routing section, when the browser routes are offered.
     pub(crate) browser_routes: Option<String>,
+    plugin_setup_catalog: Vec<String>,
     /// The history projection's counts.
     pub(crate) history_metrics: JsonValue,
 }
@@ -21681,18 +21723,28 @@ fn routing_preflight_request(
     );
     // Resolve “this” before choosing a browser or workspace turn. These
     // per-message hints never enter the shared routing prefix.
-    let views = if pending.is_none() && artifact_context::applies(job, prompt_text) {
+    let interactive = pending.is_none() && artifact_context::applies(job, prompt_text);
+    let views = if interactive {
         artifact_context::section(workspace_dir, job.payload.get("metadata"), true)
             .unwrap_or_default()
     } else {
         String::new()
     };
-    let (prompt, history_metrics) =
-        agent_routing_primary_prompt(&format!("{shared_start}{pages}{views}{rest}"), &job.payload);
+    let plugin_setup_catalog = if interactive {
+        plugin_setup::catalog(job, prompt_text).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let setup = plugin_setup::hint(&plugin_setup_catalog);
+    let (prompt, history_metrics) = agent_routing_primary_prompt(
+        &format!("{shared_start}{pages}{views}{setup}{rest}"),
+        &job.payload,
+    );
     RoutingPreflightRequest {
         prompt,
         shared_start,
         browser_routes,
+        plugin_setup_catalog,
         history_metrics,
     }
 }

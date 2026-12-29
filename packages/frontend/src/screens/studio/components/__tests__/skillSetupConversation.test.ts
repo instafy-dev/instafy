@@ -22,6 +22,18 @@ describe("isSkillSetupConversation", () => {
     }
   });
 
+  it("keeps typed replies in chat when a setup command displays the original request", () => {
+    const opener = user("Connect my notes");
+    for (const metadata of [
+      { dispatchContent: "/skills import ./notes --name notes --start --request\n" + opener.content },
+      { prompt_metadata: { dispatchContent: "/skills start notes" } },
+    ]) {
+      expect(isSkillSetupConversation({
+        messages: [{ ...opener, metadata }, reply], olderMessagesUnloaded: false, title: null,
+      })).toBe(true);
+    }
+  });
+
   it("is not an import without --start, or an ordinary chat", () => {
     for (const messages of [
       [user("/skills import https://github.com/acme/skills"), reply],

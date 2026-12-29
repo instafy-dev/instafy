@@ -1,4 +1,5 @@
 import { getSkillImportConversationTitle } from "../../../conversations/conversationAutoTitle";
+import { promptMetadataRecords } from "../../../conversations/runFailurePresentation";
 import { isSkillSetupOpener } from "../../../conversations/skillCommands";
 import type { ChatMessage } from "../types";
 import { SKILL_CONNECTORS, buildConnectorImportMessage } from "./connectors";
@@ -10,6 +11,17 @@ const CONNECTOR_SETUP_TITLES: ReadonlySet<string> = new Set(
     return title ? [title] : [];
   }),
 );
+
+type SetupMessage = Pick<ChatMessage, "role" | "content" | "metadata">;
+
+// A confirmed setup can display the person's original words. Read the
+// dispatched command, including after the controller restores the chat.
+export function readSkillSetupOpener(message: SetupMessage) {
+  if (message.role !== "user") return null;
+  const metadata = promptMetadataRecords(message.metadata).find(record => record.dispatchContent != null);
+  const command = metadata?.dispatchContent ?? message.content;
+  return typeof command === "string" && isSkillSetupOpener(command) ? command : null;
+}
 
 /**
  * Whether a chat is a skill setup: a person opened it with
@@ -29,14 +41,11 @@ const CONNECTOR_SETUP_TITLES: ReadonlySet<string> = new Set(
  * is an ordinary chat.
  */
 export function isSkillSetupConversation(input: {
-  messages: readonly Pick<ChatMessage, "role" | "content">[];
+  messages: readonly SetupMessage[];
   olderMessagesUnloaded: boolean;
   title: string | null | undefined;
 }): boolean {
-  const opened = input.messages.some(
-    (message) => message.role === "user" && typeof message.content === "string" && isSkillSetupOpener(message.content),
-  );
-  if (opened) return true;
+  if (input.messages.some(readSkillSetupOpener)) return true;
   const title = input.title?.trim() ?? "";
   return input.olderMessagesUnloaded && CONNECTOR_SETUP_TITLES.has(title);
 }

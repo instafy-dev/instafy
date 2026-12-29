@@ -112,6 +112,20 @@ describe("Connect from a draft", () => {
     expect(clearDraft).toHaveBeenCalledOnce();
   });
 
+  it("offers the same public catalog for ordinary messages in any language, without interpreting them", async () => {
+    for (const text of ["Hey please connect with my Notion", "¿Me ayudas con mi cuenta?", "Don’t connect anything"]) {
+      await act(async () => root.render(<Harness request={{ ...draft, text }} included={[{ name: spatial.skillName }]} />));
+      expect(connector.offer(text)).toEqual({ pluginSetupCatalog: expect.arrayContaining(["notion", "freefinance"]) });
+      expect(connector.offer(text)).not.toEqual({ pluginSetupCatalog: expect.arrayContaining([spatial.skillName]) });
+      expect(sheet.state).toBeNull();
+    }
+    for (const text of ["/help", "@octo hello", "https://example.com", "quoted\nmessage"]) {
+      await act(async () => root.render(<Harness request={{ ...draft, text }} />));
+      expect(connector.offer(text)).toBe(false);
+    }
+    expect(queue).not.toHaveBeenCalled();
+  });
+
   it("leaves a bundled plugin to the machine", async () => {
     await act(async () => root.render(<Harness included={[{ name: spatial.skillName }]} />));
     expect(connector.offer(draft.text)).toBe(false);

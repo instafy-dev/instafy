@@ -334,6 +334,23 @@ describe("useChatBrowserHandoff", () => {
     expect(value.onSubmit).not.toHaveBeenCalled();
   });
 
+  it("targets the guide and rechecks it after tab resolution and again at controller dispatch", async () => {
+    const value = options();
+    await render(value);
+    const opened = deferred<typeof value.page>();
+    const assertGuideCurrent = vi.fn();
+    const sending = resultRef.current!.continueShared("Open settings", { assertGuideCurrent }, () => opened.promise);
+    expect(assertGuideCurrent).not.toHaveBeenCalled();
+    opened.resolve(value.page);
+    await expect(sending).resolves.toBe(true);
+    expect(assertGuideCurrent).toHaveBeenCalledOnce();
+    const sent = vi.mocked(value.onSubmit).mock.calls[0]![2]!;
+    expect(sent.targetAgentHandles).toEqual(["octo"]);
+    assertGuideCurrent.mockImplementation(() => { throw new Error("Walkthrough canceled"); });
+    expect(() => sent.assertDispatchCurrent!()).toThrow("Walkthrough canceled");
+    expect(sent.onWaitingMessageNotSent).toBeTypeOf("function");
+  });
+
   it("records a card's continuation as a notice and sends its task, with the card it continues", async () => {
     // Octo's request, not the person's words: the chat shows the notice, the
     // turn gets the task, and the prompt's metadata names the card.

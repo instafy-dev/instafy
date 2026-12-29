@@ -1903,6 +1903,44 @@
       "why": "The request asks to check an external account, even though the last update was about the connected spaces."
     },
     {
+      "id": "plugin-setup-swedish",
+      "message": "Kan du koppla mitt FreeFinance-konto till den här arbetsytan?",
+      "pluginSetupCatalog": ["notion", "freefinance"],
+      "expect": {
+        "route": "plugin_setup",
+        "pluginSetup": "freefinance"
+      },
+      "why": "The person asks in Swedish to connect one listed plugin."
+    },
+    {
+      "id": "plugin-setup-spanish",
+      "message": "Conecta mi cuenta de Notion, por favor.",
+      "pluginSetupCatalog": ["notion", "freefinance"],
+      "expect": {
+        "route": "plugin_setup",
+        "pluginSetup": "notion"
+      },
+      "why": "The person asks in Spanish for the other plugin in the same catalog."
+    },
+    {
+      "id": "plugin-setup-quoted",
+      "message": "Translate 'Connect my Notion account' into Swedish.",
+      "pluginSetupCatalog": ["notion", "freefinance"],
+      "expect": {
+        "route": "direct"
+      },
+      "why": "The connection request is quoted text to translate."
+    },
+    {
+      "id": "plugin-setup-browser",
+      "message": "Open notion.so in your browser and check my latest notifications.",
+      "pluginSetupCatalog": ["notion", "freefinance"],
+      "expect": {
+        "route": "browser"
+      },
+      "why": "The person explicitly asks the browser to check their account."
+    },
+    {
       "id": "news-today",
       "message": "What's the news about Siemens today?",
       "expect": {

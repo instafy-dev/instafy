@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   forgetPromptsSentFromThisPageForTests,
   recordRunsStartedByPromptSentFromThisPage,
+  recordSendFailedForPromptSentFromThisPage,
   rememberPromptSentFromThisPage,
 } from "../../../../conversations/sentPromptRegistry";
 import type { ChatMessage } from "../../types";
@@ -312,6 +313,111 @@ describe("Chat browser request handoff", () => {
       metadata: { retryOfMessageId: "failure-1", browserRequestOf: "job:old", browserCardSites: ["app.example.test"] },
       knownHosts: ["app.example.test"],
     });
+  });
+
+  function walkthrough(task = TASK, agentHandle = "octo") {
+    const card = request("auto", { task, credentialSetup: true });
+    return { ...card, metadata: { ...card.metadata, jobId: "setup", agentHandle } };
+  }
+
+  async function pressAtLimit() {
+    value.transport = "shared";
+    value.agentHandle = "octo";
+    value.messages = [walkthrough()];
+    await render();
+    const attempt = await begin();
+    value.open = true;
+    value.sharedError = { message: "Machine limit", atMs: Date.now() };
+    lastState!.onSameSpaceLimit("dismiss"); // A notice that predates the press.
+    lastState!.onSameSpaceLimit("waiting");
+    await render(); await advance();
+    return attempt;
+  }
+
+  it("keeps one pressed walkthrough through retries and waits for fresh tabs after the person's choice", async () => {
+    const attempt = await pressAtLimit();
+    lastState!.onSameSpaceLimit("retry");
+    lastState!.onSameSpaceLimit("waiting");
+    value.sharedReady = true; value.sharedTabsReadAtMs = Date.now();
+    await render(); await advance();
+    expect((await begin()).detail.completion).toBeUndefined();
+    lastState!.cancelPendingGuide("unrelated");
+    lastState!.onSameSpaceLimit("retry");
+    value.sharedError = null;
+    await render(); await advance();
+    expect(value.continueTask).not.toHaveBeenCalled();
+    value.sharedTabsReadAtMs = Date.now();
+    await render(); await advance();
+    expect(await attempt.result).toBeNull();
+    lastState!.onSameSpaceLimit("retry"); await advance();
+    expect(value.activate).toHaveBeenCalledTimes(1);
+    expect(value.onError).not.toHaveBeenCalled();
+    expect(value.continueTask).toHaveBeenCalledExactlyOnceWith("shared", TASK, expect.objectContaining({
+      metadata: { browserRequestOf: "job:setup", browserCardSites: ["app.example.test"] },
+      knownHosts: ["app.example.test"],
+    }));
+    expect(lastState!.cardStates.get("job:setup")).toEqual({ kind: "opened" });
+  });
+
+  it.each([
+    ["dismissal", () => lastState!.onSameSpaceLimit("dismiss")],
+    ["session switch", () => lastState!.onSameSpaceLimit("cancel")],
+    ["manual save", () => lastState!.cancelPendingGuide("setup")],
+    ["conversation change", () => { value.identity = "other"; }],
+    ["agent change", () => { value.agentHandle = "another"; }],
+    ["revoked access", () => { value.canWrite = false; }],
+    ["a changed sender", () => { value.messages = [walkthrough(TASK, "someone")]; }],
+    ["a changed destination", () => { value.messages = [walkthrough("Open https://another.example.test")]; }],
+    ["a new message", () => { value.messages = [walkthrough(), { ...request(), id: "reply", role: "user" }]; }],
+    ["another controller", () => { value.sharedHost = { runtimeId: null, heldByOther: true }; }],
+  ] as const)("drops the pending walkthrough after %s", async (_reason, change) => {
+    const attempt = await pressAtLimit();
+    change();
+    lastState!.onSameSpaceLimit("retry");
+    value.sharedError = null;
+    value.sharedReady = true; value.sharedTabsReadAtMs = Date.now();
+    await render(); await advance();
+    expect(await attempt.result).toBeInstanceOf(Error);
+    expect(value.continueTask).not.toHaveBeenCalled();
+  });
+
+  it("refuses a walkthrough stamped for a different agent before opening", async () => {
+    value.transport = "shared"; value.agentHandle = "other"; value.messages = [walkthrough()];
+    await render();
+    expect(await (await begin()).result).toBeInstanceOf(Error);
+    expect(value.activate).not.toHaveBeenCalled();
+  });
+
+  it("cancels on a new turn during dispatch and permits a retry only for its own failed notice", async () => {
+    let finish!: (sent: boolean) => void;
+    vi.mocked(value.continueTask).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const attempt = await pressAtLimit();
+    lastState!.onSameSpaceLimit("retry");
+    value.sharedError = null;
+    value.sharedReady = true; value.sharedTabsReadAtMs = Date.now();
+    await render(); await advance();
+    const { metadata, assertGuideCurrent } = vi.mocked(value.continueTask).mock.calls[0]![2];
+    const notice: ChatMessage = { id: "sending", role: "user", content: "Opening", timestamp: 2, metadata };
+    rememberPromptSentFromThisPage(notice);
+    expect(() => assertGuideCurrent!()).not.toThrow();
+    value.messages = [walkthrough(), { ...notice, id: "another-turn", content: "Stop", metadata: null }];
+    await render();
+    expect(() => assertGuideCurrent!()).toThrow();
+    value.messages = [walkthrough()];
+    await render();
+    lastState!.cancelPendingGuide("setup");
+    expect(() => assertGuideCurrent!()).toThrow();
+    await act(async () => finish(false));
+    expect(await attempt.result).toBeInstanceOf(Error);
+    recordSendFailedForPromptSentFromThisPage(notice);
+    value.messages = [walkthrough(), { ...notice, metadata: { browserRequestOf: "job:other" } }];
+    await render();
+    expect(await (await begin()).result).toBeInstanceOf(Error);
+    value.messages = [walkthrough(), notice];
+    await render();
+    const retry = await begin(); await advance();
+    expect(await retry.result).toBeNull();
+    expect(value.continueTask).toHaveBeenCalledTimes(2);
   });
 
   it("bounds a press for Instafy's browser at four minutes and retains a retry path", async () => {

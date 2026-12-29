@@ -85,7 +85,9 @@ describe("ChatPanel's typing row before a turn's first step", () => {
     const agent = between(chatPanel, "const typingAgentIdentity = useMemo", "const typingAgentHandle =");
     expect(agent).toContain("activeConversationRun?.metadata");
     expect(agent).not.toContain("typingRow");
-    expect(chatPanel.match(/agentHandle: typingAgentHandle,/g)).toHaveLength(2);
+    for (const call of ["useChatBrowserHandoff", "useChatBrowserRequest", "browserHandBackSender"]) {
+      expect(between(chatPanel, `${call}({`, "\n  });")).toContain("agentHandle: typingAgentHandle,");
+    }
     // The check of a start that takes too long reads the state of a turn at work, not of the one behind it.
     const state = between(chatPanel, "const typingIndicatorFallback = useMemo", "const typingAgentIdentity");
     expect(state).not.toContain("typingRow");
