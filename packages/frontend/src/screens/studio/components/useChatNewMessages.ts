@@ -68,16 +68,14 @@ export function useChatNewMessages(options: NewMessagesOptions) {
     if (!known || known.userId !== currentUserId) {
       // Keep the cutoff at the initial history read. Later events can arrive
       // out of order, including a reply just behind the viewer’s own message.
+      if (known) history.current.pending = false;
       history.current.baseline = {
-        userId: currentUserId, pending: false,
+        userId: currentUserId,
         initialNewest: persisted.reduce((value, message) => Math.max(value, message.timestamp), -Infinity),
         seenContent: new Map(persisted.map(message => [message.id, Boolean(message.content.trim() || message.files?.length)])),
       };
       return;
     }
-    // Restoring an off-bottom visit must preserve arrivals from before and
-    // during the switch until that reader actually catches up.
-    if (known.pending) setPendingScope(scope);
     let arrived = false;
     for (const message of persisted) {
       if (!isUnreadEligibleConversationMessage(message, currentUserId)) continue;
@@ -96,8 +94,7 @@ export function useChatNewMessages(options: NewMessagesOptions) {
     // An arrival the reader already sees at the bottom is no news.
     if (arrived && enabled && node && readerAtNewest(node, latest.current)) return;
     if (arrived && (messageTargetActive || draftCoversChat(latest.current) || !shouldAutoScrollRef.current)) {
-      known.pending = true;
-      setPendingScope(scope);
+      history.current.pending = true;
     }
   }, [arrivalMessages, currentUserId, enabled, hasResolvedHistory, history, messageTargetActive, scope, scrollContainerRef, shouldAutoScrollRef]);
 
@@ -120,8 +117,10 @@ export function useChatNewMessages(options: NewMessagesOptions) {
     if (current.visitKey !== visitKey || current.currentUserId !== currentUserId) return;
     const atNewest = readerAtNewest(node, current);
     if (atNewest) {
-      if (history.current.baseline) history.current.baseline.pending = false;
+      history.current.pending = false;
       setPendingScope(null);
+    } else if (current.hasResolvedHistory && history.current.pending) {
+      setPendingScope(scope);
     }
     // A reply can grow for several frames without the reader leaving the
     // last bottom pin. Only movement above it warrants a live jump.
@@ -161,7 +160,7 @@ export function useChatNewMessages(options: NewMessagesOptions) {
   // with no scroll when it lands where it was): each render asks again while
   // the pill is up, so it goes the moment the place is the newest message.
   useLayoutEffect(() => {
-    if (pending) settle();
+    if (pending || history.current.pending) settle();
   });
   // Initial restoration can finish without a render, so poll briefly for it.
   // Later width changes suspend bottom measurements, not the visible notice.
@@ -188,7 +187,7 @@ export function useChatNewMessages(options: NewMessagesOptions) {
     if (!current.enabled || !current.hasResolvedHistory || !node || (!current.messageTargetActive && !current.isReadingReady())
       || current.visitKey !== visitKey || current.currentUserId !== currentUserId
       || (window.history.state?.key ?? "default") !== current.routeKey) return;
-    if (history.current.baseline) history.current.baseline.pending = false;
+    history.current.pending = false;
     current.onJumpToLatest();
     setPendingScope(null);
   }, [currentUserId, history, visitKey]);
