@@ -9,6 +9,8 @@ type Options = {
   draft: ConnectorRequest | null;
   /** Stop new offers while busy. Our own dispatch can cause this state. */
   disabled?: boolean;
+  /** A draft-only suggestion cannot wait for the send's participation check. */
+  checkingPeers?: boolean;
   sheet: ConnectSheetController;
   installed: Pick<ReturnType<typeof useInstalledSkillNames>, "states" | "loading">;
   included?: readonly { name: string }[];
@@ -19,7 +21,7 @@ type Options = {
 
 // An offer belongs to one press of Send in one draft. Manual Connect, a
 // changed draft and another chat can never inherit permission to send it.
-export function useConnectorOffer({ draft, disabled, sheet, installed, included, queue, clearDraft, sendOnly }: Options) {
+export function useConnectorOffer({ draft, disabled, checkingPeers, sheet, installed, included, queue, clearDraft, sendOnly }: Options) {
   const page = sheet.state;
   const request = page?.request;
   const includedHere = (name: string) => included?.some(pack => pack.name === name);
@@ -30,10 +32,10 @@ export function useConnectorOffer({ draft, disabled, sheet, installed, included,
   useLayoutEffect(() => {
     // A cold send marks the chat as dispatching before it wakes the
     // machine. Only keep the same confirmed draft through that wait.
-    live.current = current && (!disabled || sending.current) ? page : null;
+    live.current = current && ((!disabled && !checkingPeers) || sending.current) ? page : null;
     if (request && !live.current) sheet.close();
     return () => { live.current = null; };
-  }, [page, sheet, current, request, disabled]);
+  }, [page, sheet, current, request, disabled, checkingPeers]);
 
   const offer = (text: string) => {
     if (disabled || sending.current || !draft || draft.text !== text.trim()) return false;
@@ -46,7 +48,7 @@ export function useConnectorOffer({ draft, disabled, sheet, installed, included,
       const pluginSetupCatalog = SKILL_CONNECTORS.filter(c => !includedHere(c.skillName)).map(c => c.id);
       return pluginSetupCatalog.length ? { pluginSetupCatalog } : false;
     }
-    if (includedHere(target.skillName)) return false;
+    if (checkingPeers || includedHere(target.skillName)) return false;
     // The first lookup can fail while a space wakes up. Opening Connect
     // refreshes the listing. Confirmation still requires a verified absence.
     const state = installed.states.get(target.skillName);

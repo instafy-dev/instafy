@@ -2914,7 +2914,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     if (!nextOverride && !metadata && options?.intent === "send" && !automatic && !picker?.choice) {
       const offer = offerConnectorRef.current(candidateMessage);
       if (offer === true) return false;
-      if (offer) nextOptions.metadata = offer;
+      if (offer) nextOptions.pluginSetupCatalog = offer.pluginSetupCatalog;
     }
     const submitted = await submitMessageRef.current(
       nextOverride,
@@ -6938,8 +6938,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     installedSkills.loading, installedSkills.refresh, runtimeStatuses, effectiveRuntimeId]);
   const draftConnector = useConnectorOffer({
     draft: setupAgent ? { draftKey: composerDraftKey, text: inputValue.trim(), recipient: setupAgent } : null,
-    disabled: plainDraftDisabled || !!partnerPicker?.choice || !credentialsReady || outOfCredits || submissionPending ||
-      (!!activeConversationEntry?.controllerId && !conversationHumanPeerContext.resolved),
+    disabled: plainDraftDisabled || !!partnerPicker?.choice || !credentialsReady || outOfCredits || submissionPending,
+    checkingPeers: !!activeConversationEntry?.controllerId && !conversationHumanPeerContext.resolved,
     sheet: connectSheet, installed: installedSkills, queue: queueSkillImportTask,
     included: credentialSetupHost.offer.included,
     clearDraft: () => {

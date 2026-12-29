@@ -11,6 +11,7 @@ import { parseLearnCommand } from "../../../conversations/learnCommand";
 import { readRunFailureRetryOf } from "../../../conversations/runFailurePresentation";
 import {
   isSentAgainByHand,
+  readGroupParticipationPreflightStatus,
   isSkillModeAmbientDispatchMetadata,
   type ConversationGroupParticipationPreflightInput,
   type ConversationGroupParticipationPreflightResult,
@@ -56,6 +57,7 @@ import { buildServerSendQueuePromptBody } from "./useChatServerSendQueue";
 import type { PersonalBrowserAgentPhase } from "./usePersonalBrowserBridge";
 import type { PreparedEmailInvite } from "../../../sharing/preparedEmailInvite";
 import { withUserMentionMetadata } from "../../../conversations/userMentions";
+import { isRecord } from "../../../utils/isRecord";
 import { generateUUID } from "../../../utils/uuid";
 
 export type SubmitMessageFn = (
@@ -67,6 +69,8 @@ export type SubmitMessageFn = (
     expectedActiveJobId?: string | null;
     /** A one-send choice from the agent menu. Never read it from saved metadata. */
     partnerChoice?: PartnerChoice;
+    /** A plain send can offer setup only in a chat without other people. */
+    pluginSetupCatalog?: readonly string[];
     /**
      * Sent by the app on the person's behalf (the automatic retry of a failed
      * run), not by them. Such a send leaves the composer, its staged
@@ -527,6 +531,7 @@ export function useChatSubmitFlow({
     // The target may have changed since the user stashed a draft.
     const { artifactContext, artifactAwareness, ...messageMetadata } = override?.metadata ?? options?.metadata ?? {};
     delete messageMetadata.automaticPartner;
+    delete messageMetadata.pluginSetupCatalog;
     const savedWorkspace = override && (artifactContext || artifactAwareness)
       ? { artifactContext, artifactAwareness } : undefined;
     const detachedStash = options?.fromComposer && override && !override.runtimeOverride &&
@@ -803,8 +808,19 @@ export function useChatSubmitFlow({
     const workspaceMetadata = messageRequiresAi && !participationRecordOnly &&
       !personalBrowserActive && !sharedBrowserActive && !terminalRequest && !review
       ? (freshDraft ? workspaceArtifactMetadata(artifact, composerAwareness) : savedWorkspace) : null;
-    const resolvedBaseSubmitMetadata = workspaceMetadata
+    let resolvedBaseSubmitMetadata = workspaceMetadata
       ? { ...participationPreflight.metadata, ...workspaceMetadata } : participationPreflight.metadata;
+    // The controller can establish a solo chat before the local member list
+    // loads. Use the existing decision without delaying the first message.
+    if (options?.pluginSetupCatalog && !participationNeutralizesLocalPreflight && !asksWhetherToJoinIn &&
+        !workspaceMetadata && !hasBrowserTask && !terminalRequest && effectiveTargetAgentHandles.length === 1) {
+      const group = participationPreflight.metadata?.groupParticipation;
+      const solo = isRecord(group)
+        ? readGroupParticipationPreflightStatus(participationPreflight.metadata) === "resolved" &&
+          group.reason === "single_human_conversation" && group.decision === "respond"
+        : !controllerId || (humanPeerContext?.resolved && !humanPeerContext.hasHumanPeer);
+      if (solo) resolvedBaseSubmitMetadata = { ...resolvedBaseSubmitMetadata, pluginSetupCatalog: options.pluginSetupCatalog };
+    }
     if (options?.requireAgentTurn && (participationRecordOnly || effectiveTargetAgentHandles.length === 0)) {
       return false;
     }

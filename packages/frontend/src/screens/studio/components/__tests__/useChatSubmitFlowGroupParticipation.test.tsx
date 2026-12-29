@@ -213,7 +213,10 @@ describe("useChatSubmitFlow group participation ordering", () => {
     );
   });
 
-  it("keeps the normal AI preflight and submit path for a responding decision", async () => {
+  it.each([
+    ["single_human_conversation", 1, true],
+    ["open_technical_question", 2, false],
+  ] as const)("uses the controller’s %s decision while the local directory loads", async (reason, count, solo) => {
     const resolveParticipation = vi.fn(async ({ metadata }) => ({
       mode: "dispatch" as const,
       metadata: {
@@ -221,15 +224,16 @@ describe("useChatSubmitFlow group participation ordering", () => {
         groupParticipation: {
           decision: "respond",
           domain: "technical",
-          reason: "open_technical_question",
+          reason,
           confidence: 99,
-          participantCount: 2,
+          participantCount: count,
           policySkillPath: ".agents/skills/instafy-group-participation/SKILL.md",
         },
         groupParticipationPreflight: { status: "resolved" },
       },
     }));
     const options = createOptions({
+      humanPeerContext: { hasHumanPeer: false, resolved: false },
       credentialsReady: true,
       isAssistantTyping: false,
       outOfCredits: false,
@@ -244,11 +248,13 @@ describe("useChatSubmitFlow group participation ordering", () => {
     });
 
     await act(async () => {
-      await expect(resultRef.current?.submitMessage()).resolves.toBe(true);
+      await expect(resultRef.current?.submitMessage(undefined, { intent: "send", pluginSetupCatalog: ["example"] })).resolves.toBe(true);
     });
 
     expect(resolveParticipation).toHaveBeenCalledTimes(1);
     expect(options.performSubmit).toHaveBeenCalledTimes(1);
+    const sent = vi.mocked(options.performSubmit).mock.calls[0]![0];
+    expect(sent.metadata?.pluginSetupCatalog).toEqual(solo ? ["example"] : undefined);
   });
 
   it("gates a credentialless responding decision before probing or recovering a runtime", async () => {
