@@ -108,8 +108,12 @@ pub(crate) async fn authorize_dispatch(
         .await
         .map_err(|_| internal_error("failed to check Support subscription"))?
         .ok_or_else(unavailable)?;
-    // Keep an event pending if the plan is already known to be exhausted.
-    // Do not ask the normal agent backup selector for another connection.
+    require_subscription_capacity(login)
+}
+
+// A limit can appear after dispatch, including while a hosted runtime
+// starts. Check the same locked login on lease and renewal as at dispatch.
+fn require_subscription_capacity(login: tokio_postgres::Row) -> ResultOf<()> {
     let usage: Option<JsonValue> = login.get("subscription_usage");
     if crate::sign_in_room::credential_limit(
         login.get("limit_resets_at"),
@@ -177,7 +181,8 @@ pub(super) async fn require_bound_job(
     // without waiting in the opposite order from a scheduler or owner edit.
     tx.query_opt(
         &format!(
-            "select j.id from agent_jobs j
+            "select login.limit_resets_at, login.subscription_usage, statement_timestamp() as now
+           from agent_jobs j
            join support_automation_events e on e.job_id=j.id and e.run_id=j.run_id
            join support_automation_routes r on r.id=e.route_id and r.enabled
                 and r.project_id=j.project_id and r.conversation_id=j.conversation_id
@@ -200,6 +205,6 @@ pub(super) async fn require_bound_job(
     )
     .await
     .map_err(|_| internal_error("failed to check Support job subscription"))?
-    .ok_or_else(unavailable)?;
-    Ok(())
+    .ok_or_else(unavailable)
+    .and_then(require_subscription_capacity)
 }

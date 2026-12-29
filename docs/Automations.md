@@ -470,6 +470,13 @@ leaves the broader reason. Keep intake paused until the same connection passes.
 The worker requests `gpt-6.3-astra` with Codex's **Ultra** preset. The
 Astra catalog resolves this preset to `xhigh` for inference. If the required
 connection is missing, revoked or no longer the default, dispatch waits.
+The controller rechecks known subscription limits when a runtime picks up
+the job and when it requests a fresh proxy token. A job that reaches a
+known limit before pickup stays queued on its original connection. The
+runtime can pick it up after the limit resets if it is still eligible.
+While the limit is active, the worker also cannot claim the event, fetch
+shared steps or retrieve its model settings. An existing proxy token keeps
+its original expiry.
 If the connection or model becomes unavailable during a job, the job
 cannot switch to Instafy AI, an API key or another subscription. A hosted
 machine can still incur runtime charges independently of model usage.
