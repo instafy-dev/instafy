@@ -635,7 +635,7 @@ export function useChatScrollController({
     const end = readDraftEnd(body, draft.characters) ?? draft.height;
     const offset = readTranscriptTopInset(node) - inset - Math.max(0, end - node.clientHeight / 3);
     return {
-      ...(snapshot ?? { clientWidth: node.clientWidth, scrollTop: 0, arrivals: {}, revealedMessageId: null }),
+      ...(snapshot ?? { clientWidth: node.clientWidth, scrollTop: 0, arrivals: { pending: true }, revealedMessageId: null }),
       wasAtBottom: false, anchor: { messageId, offset },
     };
   }, [anchorSnapshotKey, scrollSnapshotKey, historyVisit?.resume, messages, desktop]);
@@ -680,7 +680,7 @@ export function useChatScrollController({
       const rowId = findOpenedMessageRow(node, position.anchor.messageId)?.dataset.chatScrollMessageId;
       if (rowId) snapshot = {
         ...position, anchor: { ...position.anchor, messageId: rowId },
-        wasAtBottom: false, scrollTop: 0, arrivals: {}, revealedMessageId: null,
+        wasAtBottom: false, scrollTop: 0, arrivals: { pending: position.unread === true }, revealedMessageId: null,
       };
     }
     if (conversationChanged) {
@@ -780,6 +780,8 @@ export function useChatScrollController({
     lastComposerScrollTopRef.current = node.scrollTop;
     lastScrollHeightRef.current = node.scrollHeight;
     if (anchor) {
+      // The saved row can arrive after this visit established its baseline.
+      if (snapshot.arrivals.pending) arrivalHistoryRef.current.pending = true;
       startHistoryScrollAnchor(node, anchor);
     } else if (snapshot.anchor?.messageId.startsWith(REPLY_DRAFT_ID_PREFIX)) {
       startHistoryScrollAnchor(node, readVisibleMessageAnchor(node));
