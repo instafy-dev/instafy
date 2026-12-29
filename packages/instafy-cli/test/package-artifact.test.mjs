@@ -288,7 +288,16 @@ test("npm artifact installs and runs without workspace dependencies", () => {
       assert.match(eventHelp, /--json/);
       assert.doesNotMatch(eventHelp, /--access-token|--server-url|--profile/);
     }
-    assert.match(run(process.execPath, [installedCli, "time", "compare", "--help"], installDirectory), /--json/);
+    const chat = "10215311-65c2-4818-afbe-82d930dce029";
+    const asOf = "2028-07-01T10:00:00Z";
+    const comparison = JSON.parse(execFileSync(process.execPath, [installedCli, "time", "compare", "--json"], {
+      cwd: installDirectory, encoding: "utf8",
+      input: JSON.stringify({ asOf, timezone: "UTC", windows: [
+        { key: "confirm", start: asOf, minutes: 30, conversationId: chat },
+      ] }),
+    }));
+    assert.equal(comparison.feasible[0].citation, `[[conversation:${chat}]]`);
+    assert.equal(comparison.feasible[0].timeReference, `[[time:${asOf}|30|UTC]]`);
     const transcriptHelp = run(process.execPath, [installedCli, "conversation", "show", "--help"], installDirectory);
     assert.match(transcriptHelp, /--transcript/);
     assert.match(transcriptHelp, /--cursor <cursor>/);

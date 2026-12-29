@@ -17,6 +17,10 @@
 .chat-own-quote:not(:first-child),
 .chat-own-quote + p { margin-block-start: 6px; }
 .chat-reference-toggle[aria-expanded=true] svg { transform: rotate(180deg); }
+.chat-inline-references .chat-reference-toggle {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 
 .chat-own-reference {
   overflow-wrap: anywhere;
@@ -45,5 +49,6 @@
 }
 
 @container chat-transcript (width >= 640px) {
-  .chat-own-quote .chat-reference-toggle { min-height: 32px; }
+  .chat-own-quote .chat-reference-toggle,
+  .chat-inline-references .chat-reference-toggle { min-height: 32px; }
 }

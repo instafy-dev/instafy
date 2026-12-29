@@ -1,0 +1,53 @@
+{
+  "about": "Private Home turns for the routing check. The controller identifies Home on each lease.",
+  "cases": [
+    {
+      "id": "home-attention",
+      "homeChat": true,
+      "message": "What needs my attention today?",
+      "expect": {
+        "route": "cross_chat_lookup",
+        "requiresContextLookup": true
+      },
+      "why": "A fresh personal update in Home needs current chats here and in connected spaces."
+    },
+    {
+      "id": "home-recheck",
+      "homeChat": true,
+      "history": [
+        { "role": "user", "content": "Catch me up." },
+        { "role": "assistant", "content": "Design is waiting for your approval of the checkout copy." }
+      ],
+      "message": "Check again. Is there anything I need to do now?",
+      "expect": {
+        "route": "cross_chat_lookup",
+        "requiresContextLookup": true
+      },
+      "why": "An earlier report cannot establish what is still open."
+    },
+    {
+      "id": "home-recap",
+      "homeChat": true,
+      "history": [
+        { "role": "user", "content": "Catch me up." },
+        { "role": "assistant", "content": "Design is waiting for your approval of the checkout copy." }
+      ],
+      "message": "What did your report say Design was waiting for?",
+      "expect": {
+        "route": "direct",
+        "requiresContextLookup": false
+      },
+      "why": "The answer is in the report already supplied in the chat."
+    },
+    {
+      "id": "home-repository",
+      "homeChat": true,
+      "message": "What changed in this repository since the last Git commit?",
+      "expect": {
+        "route": "direct",
+        "requiresContextLookup": false
+      },
+      "why": "The request names the local working tree and needs Git evidence alone."
+    }
+  ]
+}

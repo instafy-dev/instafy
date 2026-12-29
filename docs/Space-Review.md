@@ -55,8 +55,9 @@ routing step, avoiding a second request for unrelated workspace evidence.
 Ordinary chats and custom automations keep their usual routing.
 
 A review starts with prior recommendations and then lists all
-review-enabled connections, even in an ordinary space. For an owner the same
-response includes `localChats`. Each space initially returns up to eight
+review-enabled connections. For the owner, both a scheduled review and a
+Home catch-up include the source space's shared chats in `localChats`, even
+when there are no connections. Each space initially returns up to eight
 shared top-level chats with up to three recent excerpts per chat. The agent
 can continue a busy space using its cursor and inspect older messages when
 the latest replies leave a decision unclear. These reads exclude private
@@ -141,21 +142,44 @@ it does not infer semantic equivalence between differently named topics.
 - Home and scheduled reviews use the same skill to check what the person still
   owns, what changed and what waiting would cost. Respect explicit preferences.
   An acceptable fallback, a completed handoff or a withdrawn request can remove
-  the need for an interruption.
+  the need for an interruption. If waiting for a later review would risk
+  losing the opportunity to act, alert while the recipient can still help.
 - Compare only stated windows or deadlines. When the evidence gives no cutoff,
   weigh the cost or blocked work directly. A message timestamp alone tells you
   how old the message is. Pass applicable windows to `instafy time compare --json`
-  with one fresh `readAt` as `asOf`. Keep each key paired with its source. Use the
-  initiating message, any confirmed extension and the time needed to finish the
-  work. Among actions with comparable consequences, prefer the earliest feasible
-  start-by time. If that time has passed, check what can still be recovered.
+  with one fresh `readAt` as `asOf`, the display `timezone` and the source
+  `conversationId` on each action. Use the initiating message and confirmed
+  extensions. Give each window a distinct `action`. Set `workMinutes` to the
+  stated time through completion, including unattended work, `0` for an
+  immediate result or `null` for an unknown duration. Use `handsOnMinutes`
+  for setup before work can continue without the viewer. For two feasible
+  actions of known duration, `plan` checks both orders and flags conflicts
+  or necessary overlap. Its ordering assumes both can start now.
+  Among actions with comparable consequences, prefer the earliest feasible
+  start-by time unless another order preserves more options. Check whether
+  hands-on work fits and separate it from work that can continue unattended.
+  If the latest start has passed, check what can still be recovered.
   A deadline alone cannot confirm availability. Skip alerts based solely on
-  unverified timing.
+  unverified timing. A present blocker without a deadline can still justify
+  an interruption when only the recipient can clear it.
+- The scheduled job gets the schedule's time zone in client context on each
+  run. Home uses the interactive client's zone. Use the chosen row's
+  `timeReference` and keep its chat with that action. On older controllers
+  without time references, keep the exact returned offset.
+  The private opener is a different conversation from the source. Name the
+  source when asking the person to act there.
 - Use [time references](Architecture.md#time-references-in-agent-replies) to render
   derived times from the original inputs. Distinguish the latest start from the
-  cutoff. Give a countdown only when asked and avoid countdowns in saved messages.
+  cutoff. For a known duration use the paired window when the controller
+  supports both labels. Keep the time beside the action even if it is due now.
+  The reference renders the clock time in place, so write it only once. Give
+  a countdown only when asked and avoid countdowns in saved messages.
+- Lead with the next decision and its consequence. Attribute a statement or
+  confirmation only when the messages support who made it. Mentioning someone
+  does not establish that they spoke. Summarize routine updates together.
 - In an interactive answer put each [chat reference](Architecture.md#connected-chat-references-in-agent-replies)
-  beside the action it supports. Scheduled reviews submit evidence separately.
+  beside the action it supports. Leave routine updates unlinked unless the
+  person asks for their sources. Scheduled reviews submit evidence separately.
   The controller rejects inline chat references in the opener and adds the source
   chips from validated evidence.
 - Recommendations belong to the requesting user and project; they are not a space-wide feed.

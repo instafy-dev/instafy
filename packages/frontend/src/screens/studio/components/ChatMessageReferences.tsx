@@ -70,22 +70,43 @@ export function OwnMessageQuote({
   );
 }
 
-/** Only pure groups collapse. Inline links inside prose always stay in place. */
-export function OwnMessageReferenceGroup({ links, label }: { links: ReactNode[]; label: string }) {
+export function ChatReferenceGroup({ links, label, inline, punctuation }: {
+  links: ReactNode[];
+  label?: string;
+  inline?: boolean;
+  /** Inline groups keep trailing punctuation beside the last visible reference. */
+  punctuation?: string;
+}) {
   const [expanded, setExpanded] = useState(false);
   const groupId = useId();
   const count = links.length - 1;
+  const toggle = (
+    <button type="button" className={disclosureClass} aria-expanded={expanded} aria-controls={groupId}
+      aria-label={expanded ? "Show fewer references" : "Show " + count + " more " + (count === 1 ? "reference" : "references")}
+      onClick={() => setExpanded(!expanded)}>
+      {expanded ? "Show fewer" : "+" + count}
+      <NavArrowDown aria-hidden="true" className="size-3.5 shrink-0" />
+    </button>
+  );
+  if (inline) {
+    const unit = "inline-flex max-w-full items-center align-middle";
+    return (
+      <span role="group" aria-label="Source chats" className="chat-inline-references whitespace-normal">
+        <span className={unit}>{links[0]}{toggle}{!expanded && punctuation}</span>
+        <span id={groupId} hidden={!expanded}>
+          {expanded && links.slice(1).map((link, index) => (
+            <span className={unit} key={index}>{link}{index === count - 1 && punctuation}</span>
+          ))}
+        </span>
+      </span>
+    );
+  }
   return (
     <div role="group" aria-label={label || "Referenced chats"} data-testid="team-flow-inline-status"
       className="chat-own-references flex max-w-full flex-wrap items-center gap-x-3" data-open={expanded}>
       {label && !/^workstreams:$/i.test(label) ? <span>{label}</span> : null}
       {links[0]}
-      <button type="button" className={disclosureClass} aria-expanded={expanded} aria-controls={groupId}
-        aria-label={expanded ? "Show fewer references" : "Show " + count + " more " + (count === 1 ? "reference" : "references")}
-        onClick={() => setExpanded(!expanded)}>
-        {expanded ? "Show less" : "+" + count}
-        <NavArrowDown aria-hidden="true" className="size-3.5 shrink-0" />
-      </button>
+      {toggle}
       <div id={groupId} className="chat-reference-rest contents">{links.slice(1)}</div>
     </div>
   );

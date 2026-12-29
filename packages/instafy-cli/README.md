@@ -264,9 +264,11 @@ for all windows, such as the `readAt` from `instafy conversation list --connecte
 instafy time compare --json <<'JSON'
 {
   "asOf": "2026-03-10T09:00:00Z",
+  "timezone": "Europe/Paris",
   "windows": [
-    {"key":"A","start":"2026-03-10T08:50:00Z","minutes":40,"workMinutes":15},
-    {"key":"B","start":"2026-03-10T10:20:00+01:00","minutes":0}
+    {"key":"A","action":"Start export","start":"2026-03-10T08:50:00Z","minutes":40,"workMinutes":15,"handsOnMinutes":2,
+     "conversationId":"ed69f89b-0f65-45ab-9639-81673678a125"},
+    {"key":"B","action":"Send approval","start":"2026-03-10T10:20:00+01:00","minutes":0,"workMinutes":0}
   ]
 }
 JSON
@@ -284,8 +286,43 @@ with a letter or digit.
 The JSON result echoes `asOf`. Open windows where work can still start appear in
 `feasible`. A missed start with an open cutoff goes in `atRisk`. A cutoff at or
 before `asOf` goes in `elapsed`. Each group sorts by earliest `startBy`, then key.
-Each row includes UTC `cutoff` and `startBy` timestamps, with signed milliseconds
+Each row includes RFC3339 `cutoff` and `startBy` timestamps, with signed milliseconds
 from `asOf` as `remainingMs` and `slackMs`, respectively. Omit `--json` for text.
+
+To compare independent actions that can start now, give **every** window a
+distinct `action` (one line, 1–160 characters) and explicit `workMinutes`.
+Use `0` for an immediate result or `null` when the duration is unknown.
+If a task continues unattended after setup, `handsOnMinutes` counts only
+that initial step and defaults to the full duration.
+
+`plan.first` names the feasible action with the least slack. For exactly
+two feasible actions of known duration, the CLI checks both orders. It
+reverses the order only if that's the only way to fit both. A conflict
+returns `bothFit: false` and `first: null`. When both fit, `overlapRequired`
+says whether the second must start before the first finishes in that order.
+An instant action must happen strictly before its cutoff. Other comparisons
+make no claim that all work fits. Unknown durations sort by cutoff. No
+feasible action gives `first: null`. Omit action names for the original
+output without a plan. The command never schedules work or sends alerts.
+
+Two optional inputs keep a comparison usable in a reply. Include the exact
+`conversationId` from a connected read on each applicable window. Its result
+keeps that UUID and a ready-to-copy `citation` with the action key. The CLI
+does not fetch or authorize the chat. The controller checks access at delivery.
+
+By default times are UTC. Pass a named `timezone` such as `Europe/Paris` to
+return each result in that zone with the offset at that instant. This gives
+each deadline one clock value, even across a daylight saving transition.
+Specifying a zone also adds one `timeReference` per row using the IANA name
+resolved by Node. For unnamed windows, omit `workMinutes` for unknown durations. The command never
+infers a time zone from the machine.
+
+Copy `timeReference` once into the reply or recommendation message. Without
+work it renders the cutoff. With positive work it includes both limits and
+requires a lease with `timeWindowReferences`. For action A above, the controller
+renders “start by 2026-03-10 10:15 Europe/Paris (+01:00), finish by 10:30”.
+It repeats the date and zone if the date or offset changes. On older controllers,
+use the individual `startBy` and `cutoff` timestamps with their offsets.
 
 ## Search conversation context
 

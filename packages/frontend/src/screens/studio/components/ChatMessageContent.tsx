@@ -22,7 +22,7 @@ import { ChatBubble, GitBranch, Page, QuoteMessage, Xmark } from "iconoir-react"
 import { createPortal } from "react-dom";
 import { Dialog, Link } from "react-aria-components";
 import { ConnectedSpaceName } from "./ConnectedSpaceName";
-import { OwnMessageQuote, OwnMessageReferenceGroup } from "./ChatMessageReferences";
+import { ChatReferenceGroup, OwnMessageQuote } from "./ChatMessageReferences";
 import "./ChatReplyTable.css";
 import { formatSelectionReplyComposerText } from "./messageSelectionReply";
 import { requestAgentProfile } from "./agentProfileOpen";
@@ -48,6 +48,7 @@ import { addFloatingSurfaceViewportChangeListener, readStudioSafeAreaInsets } fr
 import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
 import { getAssistantMentionClass, resolveAssistantMentionToken } from "./assistantMentionUI";
 import {
+  connectedSourceRun,
   parseMessageContentBlocks,
   parseTeamFlowLine,
   tokenizeChatLine,
@@ -1825,6 +1826,8 @@ const MessageContentBody = memo(function MessageContentBody({
       );
   };
 
+  const canGroupSources = isAssistantReply && !isOwnMessage && !isReplyDraft;
+
   // An inline chip and the punctuation right after it are one unit: "`AGENTS.md`:"
   // must never wrap with the ":" orphaned on the next line (#191). A chip token
   // followed by punctuation renders with that punctuation. Text code may wrap
@@ -1832,7 +1835,7 @@ const MessageContentBody = memo(function MessageContentBody({
   // punctuation, kept as a sibling outside the copyable code text.
   const renderInlineTokens = (
     line: string, keyPrefix: string,
-    { inQuote = false, endsDraft = false, tokens = tokenizeChatLine(line, agentMentionHandles, endsDraft) } = {},
+    { inQuote = false, endsDraft = false, groupSources = false, tokens = tokenizeChatLine(line, agentMentionHandles, endsDraft) } = {},
   ): ReactNode[] => {
     const nodes: ReactNode[] = [];
     // A period after a bold word or a code span is its own text token.
@@ -1842,8 +1845,9 @@ const MessageContentBody = memo(function MessageContentBody({
       if (!token) {
         continue;
       }
+      const group = groupSources && token.type === "conversation-reference" && connectedSourceRun(tokens, tokenIndex);
+      if (group) tokenIndex = group.end;
       const nextToken = tokens[tokenIndex + 1];
-      const rendered = renderInlineToken(token, tokenIndex, keyPrefix, { inQuote, endsDraft: token === tail });
       const gluedPunctuation =
         (token.type === "inline-code" ||
           token.type === "workspace-file" ||
@@ -1852,16 +1856,20 @@ const MessageContentBody = memo(function MessageContentBody({
         nextToken?.type === "text"
           ? (nextToken.value.match(CHIP_TRAILING_PUNCTUATION_REGEX)?.[0] ?? "")
           : "";
-      if (token.type === "inline-code" && inlineCodeNeedsBlock(token.value)) {
-        nodes.push(
+      const rendered = group ? (
+        <ChatReferenceGroup inline punctuation={gluedPunctuation} key={`${keyPrefix}-sources-${tokenIndex}`}
+          links={group.references.map((reference, i) => renderConversationReferenceButton(reference, "source-" + i, "mx-0.5 min-w-0"))} />
+      ) : renderInlineToken(token, tokenIndex, keyPrefix, { inQuote, endsDraft: token === tail });
+      if (group || (token.type === "inline-code" && inlineCodeNeedsBlock(token.value))) {
+        nodes.push(group ? rendered : (
           <span
             key={`${keyPrefix}-long-code-${tokenIndex}`}
             data-testid="chat-message-long-code"
             className={LONG_INLINE_CODE_CLASS}
           >
             {rendered}{gluedPunctuation}
-          </span>,
-        );
+          </span>
+        ));
         if (gluedPunctuation && nextToken?.type === "text") {
           nodes.push(nextToken.value.slice(gluedPunctuation.length));
           tokenIndex += 1;
@@ -1930,7 +1938,9 @@ const MessageContentBody = memo(function MessageContentBody({
           key={itemKey}
           className={`pl-1 ${PROSE_MEASURE_CLASS} whitespace-pre-wrap break-words [overflow-wrap:anywhere]`}
         >
-          {renderInlineTokens(item.text, itemKey, { endsDraft: draftEnd?.kind === "list" && item === draftEnd.items.at(-1) })}
+          {renderInlineTokens(item.text, itemKey, {
+            groupSources: canGroupSources, endsDraft: draftEnd?.kind === "list" && item === draftEnd.items.at(-1),
+          })}
           {nestedItems.length > 0
             ? renderListLevel(nestedItems, depth + 1, `${itemKey}-sub`, undefined, "mt-0.5")
             : null}
@@ -1976,7 +1986,7 @@ const MessageContentBody = memo(function MessageContentBody({
         if (teamFlow) {
           if (isOwnMessage) {
             return (
-              <OwnMessageReferenceGroup key={"refs-" + blockIndex}
+              <ChatReferenceGroup key={"refs-" + blockIndex}
                 label={paragraph.slice(0, paragraph.indexOf("[[")).trim()}
                 links={teamFlow.references.map((reference, i) => renderConversationReferenceButton(reference, "ref-" + i))} />
             );
@@ -2196,7 +2206,10 @@ const MessageContentBody = memo(function MessageContentBody({
               .filter(Boolean)
               .join(" ")}
           >
-            {renderInlineTokens(block.line, `paragraph-${blockIndex}`, { tokens, endsDraft: block === draftEnd })}
+            {renderInlineTokens(block.line, `paragraph-${blockIndex}`, {
+              tokens, endsDraft: block === draftEnd,
+              groupSources: canGroupSources && block.kind === "paragraph",
+            })}
           </Text>
         );
       })}

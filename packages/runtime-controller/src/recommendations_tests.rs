@@ -90,6 +90,29 @@ fn recommendations_allow_time_references_only_in_the_opener() {
 }
 
 #[test]
+fn recommendations_reject_unfilled_variables_before_delivery_but_allow_code_examples() {
+    for (field, text) in [
+        ("message", "Reply by {{time}}"),
+        (
+            "message",
+            "`config` is due by {{ window.startBy }}. [details]",
+        ),
+        ("message", "{{assignee}} has an update.\nOpen the draft."),
+        ("title", "Confirm {{recipient_name}}"),
+    ] {
+        let mut body = proposal(Uuid::new_v4());
+        body[field] = json!(text);
+        let error = normalize_submission(serde_json::from_value(body).unwrap()).unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+    }
+    let text = "Update `{{recipient_name}}` in this template.\n```html\n{{ label }}\n```";
+    let mut body = proposal(Uuid::new_v4());
+    body["message"] = json!(text);
+    let ok = normalize_submission(serde_json::from_value(body).unwrap()).unwrap();
+    assert_eq!(ok.message.as_deref(), Some(text));
+}
+
+#[test]
 fn recommendations_only_append_their_validated_source_links() {
     let chat = Uuid::new_v4();
     for field in ["title", "message"] {

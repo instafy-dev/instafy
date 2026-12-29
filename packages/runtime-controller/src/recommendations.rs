@@ -170,6 +170,9 @@ fn normalize_submission(mut body: SubmitRecommendation) -> ApiResult<SubmitRecom
             "Only the recommendation message supports time references",
         ));
     }
+    if crate::reply_references::has_placeholder(&body.title) {
+        return Err(bad_request("Replace unfinished placeholders in the title"));
+    }
     if crate::reply_references::has_chat_reference(&body.title) {
         return Err(bad_request("Supply chat references in evidence only"));
     }
