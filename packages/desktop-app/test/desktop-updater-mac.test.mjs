@@ -21,6 +21,33 @@ const quitCode = ts.transpileModule(coordinator.map(node => node.getText(main)).
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
+test("quitting with Personal Browser paused remembers only the workspace it displaced", async () => {
+  const stop = main.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "stopDesktopServicesForQuit");
+  const code = ts.transpileModule(stop.getText(main), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const workspace = {
+    projectId: "11111111-2222-4333-8444-555555555555", controllerUrl: "https://controller.example.test",
+    userId: "owner", version: "1.0.0",
+  };
+  for (const [mode, update, displacedWorkspace, expected] of [
+    ["drain", false, workspace, workspace],
+    ["drain", false, undefined, undefined],
+    ["drain", true, workspace, undefined],
+    ["force", false, workspace, undefined],
+  ]) {
+    let config = {};
+    const quit = {
+      pausedPersonalBrowserRuntime: { displacedWorkspace, restartOptions: { controllerAccessToken: "inert" } },
+      stopSmokeParentWatchdog() {}, readConfig: () => config, writeConfig: next => { config = next; },
+      personalBrowserHost: null, desktopVoiceHostSupervisor: null, desktopSpeechTunnelSupervisor: null,
+      CURRENT_DESKTOP_EXTENSION_REGISTRY: { shutdownAll() {} },
+    };
+    vm.runInNewContext(code, quit);
+    await quit.stopDesktopServicesForQuit(null, mode, update);
+    assert.equal(quit.pausedPersonalBrowserRuntime, null);
+    assert.deepEqual(config.reopenWorkspace, expected);
+  }
+});
+
 // Use the pinned MacUpdater's own event wiring and quitAndInstall. Only the ZIP
 // transfer, Electron native side, runtime, and dialogs are stand-ins.
 function fixture(t, { platform = "darwin", restartNow = false, quit: quits = true,

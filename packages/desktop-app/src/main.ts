@@ -1523,6 +1523,9 @@ async function stopDesktopServicesForQuit(
   installUpdate: boolean,
 ): Promise<void> {
   stopSmokeParentWatchdog();
+  // Pause already stopped the browser worker. Keep only the ordinary
+  // workspace it displaced. An explicit Stop clears the paused record.
+  const pausedWorkspace = pausedPersonalBrowserRuntime?.displacedWorkspace;
   pausedPersonalBrowserRuntime = null;
   if (runtime) {
     try {
@@ -1547,15 +1550,15 @@ async function stopDesktopServicesForQuit(
     if (!runtime.personalBrowser && runtime.runtimeId) {
       personalBrowserHost?.setRuntimeId(runtime.projectId, null);
     }
-    // Only a clean, ordinary quit, after the process tree has stopped.
-    if (!installUpdate && mode === "drain" && !desktopRuntimeLaunchGrantsHeld(runtime.launchGrants)) {
-      const hint = workspaceResumeHint(runtime, app.getVersion());
-      if (hint) {
-        try {
-          writeConfig({ ...readConfig(), reopenWorkspace: hint });
-        } catch {
-          desktopLog("warn", "[instafy-desktop] could not save workspace for reopen");
-        }
+  }
+  // Only a clean, ordinary quit, after the process tree has stopped.
+  if (!installUpdate && mode === "drain" && (!runtime || !desktopRuntimeLaunchGrantsHeld(runtime.launchGrants))) {
+    const hint = runtime ? workspaceResumeHint(runtime, app.getVersion()) : pausedWorkspace;
+    if (hint) {
+      try {
+        writeConfig({ ...readConfig(), reopenWorkspace: hint });
+      } catch {
+        desktopLog("warn", "[instafy-desktop] could not save workspace for reopen");
       }
     }
   }
