@@ -1,5 +1,5 @@
 import { accountSwitchingAvailable, currentAccountSlot, isAccountSignedIn, isCurrentAccountSelected } from "../../auth/session";
-import { isAccountSwitchingAllowed } from "./core";
+import { ControllerApiError, isAccountSwitchingAllowed, readControllerApiError } from "./core";
 import { isUUID } from "../../utils/uuid";
 import { pinnedRequestContext } from "./pinnedRequest";
 
@@ -21,6 +21,7 @@ export interface HomeChat {
   userId: string;
   projectId: string;
   conversationId: string;
+  isPersonalHome?: boolean;
 }
 
 export interface SpaceConnection {
@@ -46,7 +47,14 @@ async function request(account: HomeAccount, path: string, method = "GET", body?
     cache: "no-store",
     signal: AbortSignal.timeout(15_000),
   });
-  if (!response.ok) throw new Error("Home request failed");
+  if (!response.ok) {
+    // Surface the provisioning code only. Neither the raw message nor details
+    // should travel to a toast after a failed permission check.
+    const message = "Home request failed";
+    const code = method === "POST" && path === "/me/home" && (response.status === 403 || response.status === 409)
+      ? (await readControllerApiError(response, message)).code : null;
+    throw new ControllerApiError({ status: response.status, code, message, details: null });
+  }
   const result = await response.json() as Record<string, unknown>;
   if (!account.isCurrent()) throw new Error("Account changed");
   return result;
@@ -61,14 +69,23 @@ function readHome(value: unknown, account: HomeAccount): HomeChat {
 }
 
 export async function getHomeChat(account: HomeAccount) {
-  const { home } = await request(account, "/me/home");
-  return home === null ? null : readHome(home, account);
+  const { home, personalSpace } = await request(account, "/me/home");
+  // An older controller can still open its saved chat, but cannot create
+  // a dedicated space. Never infer support from a project name.
+  const chat = home === null ? null : readHome(home, account);
+  if (personalSpace === true && chat && typeof chat.isPersonalHome !== "boolean") {
+    throw new Error("Missing Home space identity");
+  }
+  return { home: chat, personalSpace: personalSpace === true };
 }
 
-export async function openHomeChat(account: HomeAccount, projectId: string) {
-  const result = await request(account, "/me/home", "POST", { userId: account.expectedUserId, projectId });
+export async function openHomeChat(account: HomeAccount, confirmLastSlot = false) {
+  const result = await request(account, "/me/home", "POST", {
+    userId: account.expectedUserId,
+    ...(confirmLastSlot && { confirmLastSlot: true }),
+  });
   const chat = readHome(result, account);
-  if (chat.projectId !== projectId) throw new Error("Home space changed");
+  if (chat.isPersonalHome !== true) throw new Error("Unexpected Home space");
   return chat;
 }
 

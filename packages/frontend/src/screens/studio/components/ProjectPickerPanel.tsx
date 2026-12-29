@@ -117,7 +117,7 @@ export function ProjectPickerPanel({ onCreateProject, searchTerm, onSearchTermCh
     () => projectList.find((project) => project.id === activeProjectId) ?? null,
     [activeProjectId, projectList]
   );
-  const activeOrgId = activeProject?.orgId ?? null;
+  const activeOrgId = activeProject?.isPersonalHome ? null : activeProject?.orgId ?? null;
   const activeOrgName = getOrgDisplayName(activeProject?.orgName);
   const showAllOrgs = controllerClient.core.enabled && !activeOrgId;
   const { mergedProjects, remoteLoading, remoteError, remoteRefreshing, retryRemoteProjects } = useMergedControllerProjects({
@@ -130,7 +130,7 @@ export function ProjectPickerPanel({ onCreateProject, searchTerm, onSearchTermCh
   const availableOrgOptions = useMemo(() => {
     const byId = new Map<string, string>();
     for (const project of mergedProjects) {
-      if (!project.orgId) {
+      if (!project.orgId || project.isPersonalHome) {
         continue;
       }
       if (!byId.has(project.orgId)) {
@@ -182,7 +182,7 @@ export function ProjectPickerPanel({ onCreateProject, searchTerm, onSearchTermCh
   const selectableProjects = useMemo(
     () =>
       filterUnavailableProjectPickerProjects({
-        projects: mergedProjects,
+        projects: mergedProjects.filter(project => !project.isPersonalHome),
         unavailableProjectId: controllerProjectMissing ? requestedProjectId : null,
       }),
     [controllerProjectMissing, mergedProjects, requestedProjectId],

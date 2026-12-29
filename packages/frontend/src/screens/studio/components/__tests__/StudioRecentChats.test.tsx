@@ -78,6 +78,14 @@ describe("Studio recent chats", () => {
     expect(fixture.switchAccount).not.toHaveBeenCalled();
   });
 
+  it("shows the account once without repeating Home as a space label", async () => {
+    fixture.chats = [here, other].map(chat => ({ ...chat, title: "Home", projectName: "Home", isPersonalHome: true }));
+    await render();
+    expect(rows()[0].getAttribute("aria-label")).toBe("Home");
+    expect(rows()[1].getAttribute("aria-label")).toBe("Home, other@example.test, Unread");
+    expect(rows()[1].textContent).not.toContain("·");
+  });
+
   it("hides stale unread state only for the visible desktop chat", async () => {
     fixture.chats = [{ ...here, unread: true }, other, { ...here, projectId: "another", unread: true }];
     await render();

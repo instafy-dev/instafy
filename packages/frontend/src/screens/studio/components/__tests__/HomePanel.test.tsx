@@ -33,7 +33,7 @@ const mocks = vi.hoisted(() => ({
   recentChatKeys: [] as string[],
   accessToken: "viewer-token",
   activeProjectId: "project-personal",
-  projects: [] as Array<{ id: string; name: string; orgId: string | null; orgName: string }>,
+  projects: [] as Array<{ id: string; name: string; isPersonalHome?: boolean; orgId: string | null; orgName: string }>,
   organizations: vi.fn(),
   acknowledgeInbox: vi.fn(),
   startChat: vi.fn(),
@@ -265,6 +265,34 @@ describe("HomePanel activity states", () => {
     const resume = query("home-resume-conversation")!;
     expect(resume.textContent).toContain("Personal · My space");
     expect(container.textContent).not.toContain("Personal team");
+  });
+
+  it("keeps Home outside the team directory and names the default chat once", async () => {
+    mocks.projects = [{ id: "project-personal", name: "Home", orgId: "private-org", orgName: "Hidden", isPersonalHome: true }];
+    mocks.conversationWorkspace = true;
+    mocks.conversations = [localConversation({ title: "Home", unreadCount: 0, controllerId: "conversation-recent" })];
+    mocks.activeConversationId = "local-unread";
+    mocks.activity.activityItems = [activityItem({ project: { id: "project-personal", name: "Home" }, title: "Home" })];
+    await render({}, true);
+    expect(query("home-team-chip-private-org")).toBeNull();
+    expect(query("home-resume-conversation")?.textContent).toBe("Home");
+    expect(container.textContent).not.toContain("Hidden");
+    mocks.activeConversationId = null;
+    mocks.recentChatKeys = [JSON.stringify(["project-personal", "conversation-recent"])];
+    await render({}, true);
+    expect(query("home-recent-chats")?.querySelector("button")?.textContent).toBe("Home");
+  });
+
+  it("does not offer team actions on Home unless a team is selected", async () => {
+    mocks.projects = [{ id: "project-personal", name: "Home", orgId: "private-org", orgName: "Hidden", isPersonalHome: true }];
+    await render();
+    expect(query("home-invite-people")).toBeNull();
+    const create = Array.from(container.querySelectorAll("button")).find(button => button.textContent === "New space");
+    await act(async () => create!.click());
+    expect(mocks.startProject).toHaveBeenCalledExactlyOnceWith(null);
+    await click("home-team-chip-team-design");
+    await click("home-invite-people");
+    expect(mocks.openOrgSettings).toHaveBeenCalledExactlyOnceWith("team-design", "members");
   });
 
   it("keeps local messages and chat actions private until the remembered space is verified", async () => {

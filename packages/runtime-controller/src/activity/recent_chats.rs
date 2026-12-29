@@ -19,6 +19,8 @@ pub(super) struct Params {
 #[serde(rename_all = "camelCase")]
 struct Shortcut {
     project_id: Uuid,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    is_personal_home: bool,
     project_name: Option<String>,
     org_id: Option<Uuid>,
     conversation_id: Uuid,
@@ -94,6 +96,7 @@ pub(super) async fn list(
               from visible
             )
             select c.*, r.conversation_id is not null as unread,
+                   exists(select 1 from home_spaces h where h.project_id=c.project_id and h.user_id=$1) as is_personal_home,
                    m.role as role, m.metadata as metadata
             from ranked c
             left join replies r on r.conversation_id = c.id and r.project_id = c.project_id
@@ -117,10 +120,16 @@ pub(super) async fn list(
                         metadata.as_ref().unwrap_or(&Value::Null),
                     )
                 });
+            let is_personal_home = row.get("is_personal_home");
             (unread || row.get("recent")).then(|| Shortcut {
                 project_id: row.get("project_id"),
+                is_personal_home,
                 project_name: row.get("name"),
-                org_id: row.get("org_id"),
+                org_id: if is_personal_home {
+                    None
+                } else {
+                    row.get("org_id")
+                },
                 conversation_id: row.get("id"),
                 title: row.get("title"),
                 at: row.get("at"),

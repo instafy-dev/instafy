@@ -65,6 +65,7 @@ function RouteProbe() {
   return (
     <output
       data-testid="route-probe"
+      data-connections={String(access.canManageConnections)}
       data-search={location.search}
       data-hash={location.hash}
       data-state={JSON.stringify(location.state ?? null)}
@@ -237,6 +238,25 @@ describe("ProjectAccessProvider inside a real router", () => {
 
     expect(mocks.getSummaryResult).toHaveBeenCalledExactlyOnceWith(OTHER_PROJECT_ID, { signal: expect.any(AbortSignal) });
     expect(useWorkspaceStore.getState().activeProjectId).toBe(OTHER_PROJECT_ID);
+  });
+
+  it("opens a newly provisioned personal Home from its conversation URL and preserves the previous space", async () => {
+    const router = renderAt({ pathname: "/studio", search: `?projectId=${PROJECT_ID}` });
+    await act(async () => root.render(<RouterProvider router={router} />));
+    const home = summaryFor(OTHER_PROJECT_ID);
+    mocks.getSummaryResult.mockResolvedValueOnce({ ...home, summary: { ...home.summary,
+      projectName: "Home", orgId: "internal", isPersonalHome: true, ownerUserId: "router-user",
+      projectType: "customer", status: "active", canShare: false, canManage: false } });
+    const destination = `/studio?projectId=${OTHER_PROJECT_ID}&conversationControllerId=home-chat`;
+    window.history.replaceState(null, "", destination);
+    await act(async () => { await router.navigate(destination); });
+    await settle();
+    const store = useWorkspaceStore.getState();
+    expect(store.activeProjectId).toBe(OTHER_PROJECT_ID);
+    expect(store.projects[OTHER_PROJECT_ID].metadata).toMatchObject({ isPersonalHome: true, projectName: "Home" });
+    expect(store.projects[PROJECT_ID].metadata.isPersonalHome).toBeFalsy();
+    expect(container.querySelector('[data-testid="route-probe"]')?.getAttribute("data-connections")).toBe("true");
+    expect(mocks.create).not.toHaveBeenCalled();
   });
 
   it("retries a delayed access failure five seconds after following a link in an open Studio", async () => {

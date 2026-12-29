@@ -19,6 +19,7 @@ async function mountRail(page: Page, overflow = false, titleBarFree = false) {
   await page.route(`**${FIXTURE}.js`, route => route.fulfill({
     contentType: "application/javascript",
     body: `import '/src/styles/tailwind.css';
+      import '/src/screens/studio/StudioContextLayout.css';
       import ReactNS from '${deps.react}';
       import ReactDOMNS from '${deps.reactDomClient}';
       import { StudioOrganizationRail } from '/src/screens/studio/components/StudioOrganizationRail.tsx';
@@ -30,11 +31,12 @@ async function mountRail(page: Page, overflow = false, titleBarFree = false) {
         const [selected,setSelected]=R.useState('two');
         const [selectionCount,setSelectionCount]=R.useState(0);
         const browseButtonRef=R.useRef(null);
-        return h('main',{style:{display:'flex',height:'${overflow ? 440 : 640}px'}},
+        return h('main',{className:'studio-context-layout','data-wide':true,'data-linked-navigation':true,
+          'data-titlebar-free':${titleBarFree},style:{display:'flex',height:'${overflow ? 440 : 640}px'}},
           h(StudioOrganizationRail,{
-            userId:'rail-test-user',organizations,selectedOrgKey:selected,homeActive:false,
+            userId:'rail-test-user',organizations,selectedOrgKey:selected,homeActive:selected==='home',
             titleBarFree:${titleBarFree},browseButtonRef,
-            onHome:()=>{},onBrowseOrganizations:()=>{},onCreateOrganization:()=>{},
+            onHome:()=>setSelected('home'),onBrowseOrganizations:()=>{},onCreateOrganization:()=>{},
             onOpenOrganizationOverview:()=>{},onOpenOrganizationSettings:()=>{},
             onSelectOrganization:key=>{setSelected(key);setSelectionCount(value=>value+1);},
             account:h('button',{'data-testid':'rail-account',style:{width:'44px',height:'44px'}},'Account'),
@@ -93,6 +95,34 @@ async function activateMenuItemWithKeyboard(page: Page, testId: string) {
 
 test.describe("mouse and keyboard", () => {
   test.use({ hasTouch: false, viewport: { width: 1280, height: 800 } });
+
+  test("the curved join follows selection without a separate left marker", async ({ page }) => {
+    await mountRail(page);
+    const home = page.getByTestId("sidebar-home-button");
+    const team = page.getByTestId("sidebar-team-two");
+    const hasJoin = (button: Locator) => button.evaluate(element => {
+      const style = getComputedStyle(element, "::after");
+      return style.content !== "none" && style.clipPath !== "none";
+    });
+    for (const [active, inactive] of [[team, home], [home, team], [team, home]]) {
+      await active.click();
+      await expect(active).toHaveAttribute("aria-current", "page");
+      expect(await hasJoin(active)).toBe(true);
+      expect(await hasJoin(inactive)).toBe(false);
+      const hasLeftMarker = await active.evaluate(button => {
+        const left = button.getBoundingClientRect().left;
+        return Array.from(button.children).some(child => child.getBoundingClientRect().left < left);
+      });
+      expect(hasLeftMarker).toBe(false);
+    }
+
+    await page.emulateMedia({ forcedColors: "active" });
+    for (const active of [home, team]) {
+      await active.click();
+      await expect(active).toHaveAttribute("aria-current", "page");
+      await expect(active).toHaveCSS("outline-style", "solid");
+    }
+  });
 
   for (const titleBarFree of [false, true]) {
     test(`dragging reorders teams without selecting them and survives reload (${titleBarFree ? "desktop title bar" : "standard rail"})`, async ({ page }) => {

@@ -8,6 +8,7 @@ import type { RecentChatItem } from "../../services/runtimeController/activity";
 import { getHomeNotificationTarget, homeNotificationMakesUnread } from "./homeNotifications";
 
 export interface RecentChat {
+  isPersonalHome?: boolean;
   account: StudioAccount;
   projectId: string;
   projectName: string;
@@ -27,7 +28,7 @@ function key(projectId: string, conversationId: string) {
  * A local visit and a notification can never introduce one on their own. */
 export function authorizedChats(account: StudioAccount, items: readonly RecentChatItem[]): ChatMetadata[] {
   const chats = new Map<string, ChatMetadata>();
-  for (const { projectId, projectName, conversationId, orgId, title, unread, at } of items) {
+  for (const { projectId, projectName, isPersonalHome, conversationId, orgId, title, unread, at } of items) {
     if (!UUID_PATTERN.test(projectId) || !UUID_PATTERN.test(conversationId) || typeof unread !== "boolean") continue;
     const timestamp = Date.parse(at);
     const id = key(projectId, conversationId);
@@ -35,6 +36,7 @@ export function authorizedChats(account: StudioAccount, items: readonly RecentCh
     chats.set(id, {
       account,
       orgId: orgId ?? null,
+      isPersonalHome,
       projectId: projectId.toLowerCase(),
       projectName: spaceDisplayName(projectName),
       conversationId: conversationId.toLowerCase(),

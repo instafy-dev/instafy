@@ -217,6 +217,7 @@ export async function listMyActivity(
 }
 
 export interface RecentChatItem {
+  isPersonalHome?: boolean;
   projectId: string;
   projectName: string | null;
   orgId?: string | null;

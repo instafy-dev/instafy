@@ -169,13 +169,14 @@ export function useStudioSearchRecords({
     if (!canSearch) return [];
     const output: StudioSearchRecord[] = [];
     const chatActivity = new Map<string, number>();
+    const home = current.projects.find(project => project.isPersonalHome);
     for (const message of messages.matches) {
       const local = activeConversations?.projectId === message.projectId
         ? activeConversations.items.find((chat) => chat.controllerId === message.conversationId) : null;
       output.push({
         id: `message:${message.projectId}:${message.conversationId}:${message.messageId}`,
         title: message.conversationTitle.trim() || "Untitled chat",
-        description: `${message.orgName?.trim() || (message.orgId ? "Team" : "Personal")} / ${spaceDisplayName(message.projectName)}`,
+        description: message.projectId === home?.projectId ? spaceDisplayName(home.projectName) : `${message.orgName?.trim() || (message.orgId ? "Team" : "Personal")} / ${spaceDisplayName(message.projectName)}`,
         keywords: "", group: "Messages", orgId: message.orgId ?? "personal", spaceId: message.projectId,
         message: { excerpt: message.snippet, query: query.trim(), matchRanges: message.matchRanges,
           authorLabel: message.role === "assistant" ? "Assistant" : "User", createdAt: message.createdAt },
@@ -191,7 +192,7 @@ export function useStudioSearchRecords({
       const projectOrgId = project.orgId ?? "personal";
       const orgName = project.orgName?.trim() || (project.orgId ? "Team" : "Personal");
       const name = spaceDisplayName(project.projectName);
-      const description = `${orgName} / ${name}`;
+      const description = project.isPersonalHome ? name : `${orgName} / ${name}`;
       const push = (record: Omit<StudioSearchRecord, "orgId" | "spaceId" | "description" | "activate">, target: StudioSearchTarget, activityAt = 0) => {
         output.push({ ...record, orgId: projectOrgId, spaceId: projectId, description, activate: () => onActivate(target) });
         if (record.group === "Chats") chatActivity.set(record.id, activityAt);
@@ -236,7 +237,7 @@ export function useStudioSearchRecords({
       }
       push({ id: `settings:${projectId}`, title: "Space settings", keywords: "settings configuration preferences", group: "Settings" }, { kind: "space-panel", projectId, panel: "settings" });
       push({ id: `automations:${projectId}`, title: "Open automations", keywords: "action automation jobs schedules", group: "Actions" }, { kind: "space-panel", projectId, panel: "automations" });
-      if (project.orgId && !seenOrgs.has(project.orgId)) {
+      if (project.orgId && !project.isPersonalHome && !seenOrgs.has(project.orgId)) {
         seenOrgs.add(project.orgId);
         output.push({ id: `org-settings:${project.orgId}`, title: "Team settings", description: orgName, keywords: "settings organization team members profile", group: "Settings", orgId: project.orgId, spaceId: null, activate: () => onActivate({ kind: "org-settings", orgId: project.orgId! }) });
       }

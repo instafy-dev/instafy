@@ -247,7 +247,12 @@ const noConversations: ReturnType<typeof useConversations>["conversations"] = []
 
 export function HomePanel({ canResumeConversation = true, inboxItems: sharedInboxItems = [], refreshInbox, notifications, supportReports, supportLoading = false, supportError, refreshSupport, onOpenSupport }: HomePanelProps = {}) {
   const titleInNavigation = usePageTitleInNavigation();
-  const { projectList, activeProjectId: storedProjectId } = useProjects();
+  const { projectList: storedProjects, activeProjectId: storedProjectId } = useProjects();
+  // Match the controller's Activity scope. Home's private backing organization
+  // is never a team to filter by, invite people to or create a space in.
+  const projectList = useMemo(() => storedProjects.map(project => project.isPersonalHome
+    ? { ...project, orgId: null, orgName: "Personal" } : project), [storedProjects]);
+  const homeId = projectList.find(project => project.isPersonalHome)?.id;
   const {
     conversations: storedConversations,
     activeConversationId,
@@ -628,12 +633,17 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
     ]).then(results => { if (results.some(Boolean)) setRecentLimit(limit => limit + RECENT_LIMIT); });
   }, [activityHasMore, activityLoadingMore, activityTotal, loadMoreActivity, notifications, recentLimit, setRecentLimit]);
 
+  const chatLocation = (projectId: string | null, title: string, team: string | null, space: string | null) => {
+    if (projectId === homeId) return title === space ? null : space;
+    return [team, space].filter(Boolean).join(" · ") || null;
+  };
   const renderRow = (event: HomeFeedEvent, options: { divider: boolean }) => {
     const when = formatRelativeTimestamp(event.at);
     // A row from a space other than the open one names it: chats from two
     // spaces can share a name ("Plan 3 days in Lisbon…").
     const otherSpace = Boolean(event.project.id) && event.project.id !== activeProjectId;
-    const where = [showTeamOnRows ? event.team.name : null, showTeamOnRows || spansSpaces || otherSpace ? event.project.name : null].filter(Boolean).join(" · ") || null;
+    const where = chatLocation(event.project.id, event.title, showTeamOnRows ? event.team.name : null,
+      showTeamOnRows || spansSpaces || otherSpace ? event.project.name : null);
     // A chat's row is its newest state, with no count of the updates behind it:
     // "21 updates" says nothing a person acts on, and opening the chat shows
     // them all. A row standing for several look-alike chats counts the chats,
@@ -760,7 +770,8 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
             <LaneHeader label="Continue working" />
             <div className={ROW_HOVER_CLASS}>
               <FeedRow title={showResumeConversation.title}
-                subtitle={[resumeTeamName, currentSpaceName, liveStatusFor(resumeChatKey)].filter(Boolean).join(" · ")}
+                subtitle={[chatLocation(activeProjectId, showResumeConversation.title, resumeTeamName, currentSpaceName),
+                  liveStatusFor(resumeChatKey)].filter(Boolean).join(" · ")}
                 icon={<ChatLines className="h-5 w-5" aria-hidden="true" />} iconClassName={ROW_ICON_CLASS}
                 end={<NavArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />}
                 density="compact" surface="plain" verticalAlign="center" className="min-h-16 !rounded-none !bg-transparent"
@@ -800,7 +811,7 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
                   New space
                 </Button>
               ) : null}
-              {onOpenOrgSettings ? (
+              {onOpenOrgSettings && (!currentProject?.isPersonalHome || newSpaceOrgId) ? (
                 <Button variant="outline" size="sm" radius="xl" className="gap-2" data-testid="home-invite-people" onPress={() => onOpenOrgSettings(newSpaceOrgId, "members")}>
                   <Group className="h-4 w-4" aria-hidden="true" />
                   Invite people
@@ -869,7 +880,8 @@ export function HomePanel({ canResumeConversation = true, inboxItems: sharedInbo
                 {visibleRecentChats.map((event, index) => (
                   <div key={event.key} className={[ROW_HOVER_CLASS, index > 0 ? ROW_DIVIDER_CLASS : ""].join(" ")}>
                     <FeedRow title={event.title}
-                      subtitle={[event.team.name, event.project.name, liveStatusFor(homeChatKey(event, conversations))].filter(Boolean).join(" · ")}
+                      subtitle={[chatLocation(event.project.id, event.title, event.team.name, event.project.name),
+                        liveStatusFor(homeChatKey(event, conversations))].filter(Boolean).join(" · ")}
                       icon={<ChatLines className="h-4 w-4" aria-hidden="true" />} iconClassName={ROW_ICON_CLASS}
                       density="compact" surface="plain" verticalAlign="center"
                       className="min-h-14 !rounded-none !bg-transparent"

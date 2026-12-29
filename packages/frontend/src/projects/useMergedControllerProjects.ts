@@ -15,6 +15,7 @@ const runtimeControllerEnabled = controllerClient.core.enabled;
 const DISCOVERY_RETRY_DELAYS_MS = [1_000, 2_000, 4_000] as const;
 
 export interface MergedProjectListItem extends ProjectIdentity {
+  isPersonalHome?: boolean;
   id: string;
   name: string;
   orgId: string | null;
@@ -52,6 +53,7 @@ export function mergeControllerProjects(
     const orgId = project.orgId ?? local?.orgId ?? existing?.orgId ?? null;
     byId.set(project.projectId, {
       id: project.projectId,
+      isPersonalHome: project.isPersonalHome ?? local?.isPersonalHome,
       name,
       projectIcon: project.projectIcon === undefined ? local?.projectIcon : normalizeSpaceIcon(project.projectIcon),
       projectColor: project.projectColor === undefined ? local?.projectColor : normalizeSpaceColor(project.projectColor),

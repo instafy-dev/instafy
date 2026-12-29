@@ -158,8 +158,7 @@
 @media (max-width: 1279px) { .studio-org-context-name { display: none; } }
 
 /* Every wide view shares the working surface's outline and corner geometry.
-   Organization context adds tonal separation and the selected team's bridge;
-   Home, account and search keep a single neutral navigation surface. */
+   Home and teams join the inner navigation when it is visible. */
 .studio-context-layout[data-wide="true"] {
   /* Wider names must not force a second header row. Grow navigation and its
      matching context column together, preserving content at medium widths. */
@@ -261,7 +260,7 @@
   background: var(--studio-navigation-divider);
 }
 
-/* A flat neutral bridge connects the selected team to its controls. The
+/* A flat neutral bridge connects Home or the selected team to its controls. The
    wider, eased shoulders flow into the 64px rail edge instead of ending as
    a colored button. Keep the actual logo's identity color and focus ring. */
 .studio-context-layout[data-linked-navigation="true"] [data-testid="sidebar-organization-rail"],
@@ -272,15 +271,12 @@
 .studio-context-layout[data-linked-navigation="true"] [data-testid="sidebar-team-rail-list"] {
   padding-block: 16px;
 }
-.studio-context-layout[data-linked-navigation="true"] [data-testid="sidebar-organization-rail"] .org-accent-selection[aria-current="page"] {
+.studio-context-layout[data-linked-navigation="true"] .studio-rail-item[aria-current="page"] {
   isolation: isolate;
   background: transparent;
   --studio-organization-icon-surface: var(--studio-navigation-surface);
 }
-.studio-context-layout[data-linked-navigation="true"] [data-testid="sidebar-organization-rail"] .org-accent-selection[aria-current="page"] > .org-accent-marker {
-  background: var(--color-slate-500);
-}
-.studio-context-layout[data-linked-navigation="true"] [data-testid="sidebar-organization-rail"] .org-accent-selection[aria-current="page"]::after {
+.studio-context-layout[data-linked-navigation="true"] .studio-rail-item[aria-current="page"]::after {
   content: "";
   position: absolute;
   pointer-events: none;
@@ -336,10 +332,7 @@
     --studio-navigation-surface: Canvas;
     --studio-organization-surface: Canvas;
   }
-  .studio-context-layout[data-linked-navigation="true"] [data-testid="sidebar-organization-rail"] .org-accent-selection[aria-current="page"]::after {
+  .studio-context-layout[data-linked-navigation="true"] .studio-rail-item[aria-current="page"]::after {
     display: none;
-  }
-  .studio-context-layout[data-linked-navigation="true"] [data-testid="sidebar-organization-rail"] .org-accent-selection[aria-current="page"] > .org-accent-marker {
-    background: Highlight;
   }
 }

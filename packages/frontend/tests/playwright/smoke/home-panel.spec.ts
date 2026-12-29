@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Response } from "@playwright/test";
 import { openSidebarSecondaryItem } from "../utils/sidebar.js";
 import { prepareStudio, resetRuntimeUserState } from "../utils/harness.js";
 
@@ -19,19 +19,37 @@ test.describe("Home", () => {
         const input = page.getByTestId("chat-input");
         await expect(input).toBeVisible();
         const previous = page.url();
-        const homeResponse = (method: string) => page.waitForResponse(response =>
-          new URL(response.url()).pathname === "/me/home" && response.request().method() === method && response.ok()
-        ).then(response => response.json());
+        const creations: Response[] = [];
+        const isHome = (response: Response) => new URL(response.url()).pathname === "/me/home";
+        const lookupHome = () => page.waitForResponse(response => isHome(response) && response.request().method() === "GET")
+          .then(response => response.json());
+        page.on("response", response => {
+          if (isHome(response) && response.request().method() === "POST") creations.push(response);
+        });
 
         if (phone) await page.getByTestId("chat-composer-navigation-button").tap();
-        const lookup = homeResponse("GET");
+        const lookup = lookupHome();
         await page.getByTestId(phone ? "mobile-navigation-home" : "sidebar-home-button").click();
-        let { home } = await lookup;
-        if (!home) {
-          const created = homeResponse("POST");
-          await page.getByTestId("home-create-chat").click();
-          home = await created;
+        const initial = await lookup;
+        expect(initial.personalSpace).toBe(true);
+        let home = initial.home;
+        if (!home?.isPersonalHome) {
+          if (home) await page.getByTestId("home-create-chat").click();
+          await expect.poll(() => creations.length).toBe(1);
+          const lastSlot = creations[0]!.status() === 409;
+          if (lastSlot) {
+            expect((await creations[0]!.json()).code).toBe("home_last_organization_slot");
+            await page.getByRole("button", { name: "Use last slot" }).click();
+            await expect.poll(() => creations.length).toBe(2);
+          }
+          const created = creations.at(-1)!;
+          expect(created.ok()).toBe(true);
+          home = await created.json();
+          expect(created.request().postDataJSON()).toEqual({ userId: home.userId, ...(lastSlot && { confirmLastSlot: true }) });
+          expect(home.projectId).not.toBe(new URL(previous).searchParams.get("projectId"));
         }
+        expect(home.isPersonalHome).toBe(true);
+        const firstOpenRequests = creations.length;
 
         const atHome = (url: URL) => url.searchParams.get("projectId") === home.projectId &&
           url.searchParams.get("conversationControllerId") === home.conversationId;
@@ -42,6 +60,7 @@ test.describe("Home", () => {
         await expect(page).toHaveURL(previous);
         await expect(input).toBeVisible();
 
+        const resumed = lookupHome();
         if (phone) {
           await page.getByTestId("mobile-header-picker").tap();
           await page.getByTestId("sidebar-nav-history").tap();
@@ -49,7 +68,9 @@ test.describe("Home", () => {
         } else {
           await page.getByTestId("sidebar-home-button").click();
         }
+        expect((await resumed).home).toMatchObject(home);
         await expect(page).toHaveURL(atHome);
+        expect(creations).toHaveLength(firstOpenRequests);
         await expect(input).toBeVisible();
         await expect(page.getByTestId("home-panel")).toHaveCount(0);
       });

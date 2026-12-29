@@ -36,7 +36,7 @@ function SortableOrganization({ id, enabled, onPointerStart, children }: {
   </div>;
 }
 
-const SELECTION_MARKER_CLASS = "pointer-events-none absolute -left-2 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-current";
+const RAIL_ITEM_CLASS = "studio-rail-item org-accent-selection relative h-11 w-11";
 
 export interface StudioOrganizationRailProps {
   organizations: SidebarWorkspaceOrgOption[];
@@ -151,9 +151,8 @@ export function StudioOrganizationRail({
         <IconButton variant="ghost" size="sm" radius="lg" onPress={onHome}
           aria-label="Open Home chat" title="Open Home chat" aria-current={homeActive ? "page" : undefined}
           aria-describedby={homeAttentionCount > 0 ? homeAttentionId : undefined}
-          data-testid="sidebar-home-button"
-          className="relative h-11 w-11">
-          {homeActive ? <span aria-hidden="true" className={SELECTION_MARKER_CLASS} /> : null}
+          data-testid="sidebar-home-button" data-org-accent="slate"
+          className={RAIL_ITEM_CLASS}>
           <span aria-hidden="true"><OctoMark className="h-6 w-6 text-brand-ink dark:text-brand-paper" /></span>
           <AttentionBadge count={homeAttentionCount} aria-hidden testId="sidebar-home-badge"
             title={`${unreadUpdatesDescription(homeAttentionCount)} across teams`}
@@ -207,8 +206,7 @@ export function StudioOrganizationRail({
             title={reorderEnabled ? `${org.label} · Drag to reorder` : org.label} aria-current={selected && !homeActive ? "page" : undefined}
             data-org-accent={normalizeOrgAccent(org.accentColor) ?? "slate"}
             aria-busy={pending || undefined} data-testid={`sidebar-team-${org.key}`}
-            className={`org-accent-selection relative h-11 w-11 shrink-0 ${reorderEnabled ? "cursor-grab active:cursor-grabbing" : ""}`}>
-            {selected && !homeActive ? <span aria-hidden="true" className="org-accent-marker pointer-events-none absolute -left-2 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full" /> : null}
+            className={`${RAIL_ITEM_CLASS} shrink-0 ${reorderEnabled ? "cursor-grab active:cursor-grabbing" : ""}`}>
             <OrgIdentity name={org.name} avatarUrl={org.avatarUrl} accentColor={org.accentColor}
               className={`h-8 w-8 text-xs ${pending ? "animate-pulse" : ""}`} />
             <AttentionBadge count={attention} aria-hidden testId={`sidebar-team-attention-${org.key}`}

@@ -177,6 +177,22 @@ describe("StudioTopBar mobile navigation integration", () => {
     expect(returnToResults).toHaveBeenCalledOnce();
   });
 
+  it("shows a single Home title and makes connected spaces reachable from More", async () => {
+    const manage = vi.fn();
+    mocks.projects.mockReturnValue({ activeProjectId: "home", projectList: [{ id: "home", orgId: "internal", isPersonalHome: true }] });
+    mocks.controls.mockReturnValue({ ...mocks.controls(), activeProjectName: "Home", activeTeamName: "Hidden team", onManageSpaceConnections: manage });
+    mocks.tabs.mockReturnValue({ ...mocks.tabs(), tabs: [{ ...mocks.tabs().tabs[0], title: "Home" }] });
+    mocks.conversations.mockReturnValue({ conversations: [{ localId: "chat-a", title: "Home" }] });
+    props.compactMobileContext = { onSearch: vi.fn(), searchTriggerRef: { current: null } };
+    await render();
+    expect(query("mobile-header-title")?.textContent).toBe("Home");
+    expect(query("mobile-header-space")).toBeNull();
+    expect(query("mobile-header-team")).toBeNull();
+    await click("mobile-header-more");
+    await click("mobile-header-connections");
+    expect(manage).toHaveBeenCalledOnce();
+  });
+
   it("uses the active chat and space labels, but respects the full-history title override", async () => {
     mocks.tabs.mockReturnValue({ ...mocks.tabs(), tabs: [{ ...mocks.tabs().tabs[0], icon: <svg data-testid="conversation-icon" /> }] });
     await render();

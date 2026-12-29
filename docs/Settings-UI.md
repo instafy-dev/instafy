@@ -1111,18 +1111,17 @@ neutral, blue, violet, pink, red, orange, green and teal. A picture takes preced
 initials. In the header,
 keep color on the identity itself, without a second tinted tile around the avatar. Search
 scope chips use the same neutral surface for teams and spaces. These colors adapt to light
-and dark mode. Home uses a small selection marker rather than a colored logo background;
-the mobile context and navigation rows share one neutral surface, separated from the page
-by a single divider. Keep workspace surfaces, primary
-actions and notification counts on their existing semantic colors.
+and dark mode. The mobile context and navigation rows share one neutral surface,
+separated from the page by a single divider. Keep workspace surfaces, primary actions
+and notification counts on their existing semantic colors.
 
-In linked desktop navigation, the selected team, inner sidebar and header form one flat
-neutral surface. Keep the outer organization rail a distinct darker shade in both themes
-so the curved connection stays visible; identity color remains on the avatar. Surface
+In linked desktop navigation, the selected Home or team icon, inner sidebar and header
+form one flat neutral surface. Keep the outer organization rail a distinct darker shade
+in both themes so the curved connection stays visible. Keep identity color on the avatar. Surface
 values belong to `StudioContextLayout.css`, and notification badge rings inherit the
-surface beneath them. The selection marker and keyboard focus remain separate cues.
-Home, account and search omit the selected-team bridge and use one neutral navigation
-surface. They retain the same desktop content frame: a 1px divider and 14px top-left
+surface beneath them. When the rail stands alone, a subtle background indicates selection.
+Forced colors use a system outline. Keep keyboard focus distinct in both layouts.
+All views retain the same desktop content frame with a 1px divider and 14px top-left
 corner, with the vertical divider beginning below the curve. Its horizontal location
 follows the visible navigation width (15rem expanded, 17rem at viewports of at least 1280px;
 64px collapsed, 0px hidden) after

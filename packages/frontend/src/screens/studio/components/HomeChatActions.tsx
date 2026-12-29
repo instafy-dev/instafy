@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatLines, Link } from "iconoir-react";
 import { isCurrentAccountSelected } from "../../../auth/session";
 import { Button, IconButton } from "../../../components/Button";
@@ -6,125 +6,174 @@ import { Field } from "../../../components/Field";
 import { DelayedOpeningStatus } from "../../../components/OpeningStatus";
 import { Select } from "../../../components/Select";
 import { Text } from "../../../components/Text";
-import { StudioDialogBody, StudioDialogHeader } from "../../../components/aria/StudioDialogLayout";
+import { StudioDialogBody, StudioDialogFooter, StudioDialogHeader } from "../../../components/aria/StudioDialogLayout";
 import { StudioDialogModal } from "../../../components/aria/StudioModal";
 import { beginAccountNavigation } from "../../../navigation/accountNavigation";
 import { getOrgDisplayName } from "../../../org/orgNaming";
+import { canManageSpaceConnections } from "../../../projects/projectCapabilities";
 import { spaceDisplayName } from "../../../projects/spaceName";
 import { useAuth } from "../../../providers/AuthProvider";
 import { controllerClient, type ControllerProjectSummary } from "../../../sdk/instafy";
-import { isAccountSwitchingAllowed } from "../../../services/runtimeController/core";
-import { getHomeChat, homeAccount, openHomeChat, type HomeAccount, type HomeChat } from "../../../services/runtimeController/home";
+import { ControllerApiError, isAccountSwitchingAllowed } from "../../../services/runtimeController/core";
+import { getHomeChat, homeAccount, openHomeChat, type HomeAccount } from "../../../services/runtimeController/home";
 import { useStatus } from "../../../status/useStatus";
 import { isUUID } from "../../../utils/uuid";
 import { SpaceConnections, type SpaceOption } from "./SpaceConnections";
 
 type Props = {
   activeProjectId: string | null;
-  shortcut?: { cancel: () => void; unavailable: () => void };
+  shortcut?: { allowCreate: boolean; cancel: () => void; unavailable: () => void };
   onOpen: (projectId: string, conversationId: string) => void;
 };
 
-export function HomeChatActions(props: Props) {
+function useHomeAccount(unavailable?: () => void) {
   const { user, session, loading } = useAuth();
-  const available = user && session?.user?.id === user.id && session.access_token &&
-    isCurrentAccountSelected() && isAccountSwitchingAllowed();
-  const fallback = props.shortcut?.unavailable;
+  const userId = user?.id;
+  const token = !loading && userId && session?.user?.id === userId && session.access_token &&
+    isCurrentAccountSelected() && isAccountSwitchingAllowed() ? session.access_token : null;
+  const current = useRef<HomeAccount | null>(null);
+  const account = useMemo(() => {
+    if (!userId || !token) return null;
+    const owner: HomeAccount = homeAccount(userId, token, () => current.current === owner);
+    return owner;
+  }, [userId, token]);
+  useLayoutEffect(() => {
+    current.current = account;
+    return () => { current.current = null; };
+  }, [account]);
   useEffect(() => {
-    if (!loading && !available) fallback?.();
-  }, [loading, available, fallback]);
-  if (loading || !available) return null;
-  return <AccountActions key={user.id} userId={user.id} accessToken={session.access_token} {...props} />;
+    if (!loading && !account) unavailable?.();
+  }, [loading, account, unavailable]);
+  return account;
 }
 
-function AccountActions({ activeProjectId, onOpen, shortcut, userId, accessToken }: Props & { userId: string; accessToken: string }) {
-  const { showStatus } = useStatus();
-  const [home, setHome] = useState<HomeChat | null>();
-  const [dialog, setDialog] = useState<"setup" | "manage" | null>(null);
-  const [opening, setOpening] = useState(false);
-  const actions = useRef({ onOpen, shortcut });
-  useLayoutEffect(() => { actions.current = { onOpen, shortcut }; });
-  const mounted = useRef(false);
-  useLayoutEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
-  const account = useMemo(() => homeAccount(userId, accessToken, () => mounted.current), [userId, accessToken]);
+export function HomeChatActions(props: Props) {
+  const account = useHomeAccount(props.shortcut?.unavailable);
+  return account && <AccountActions key={account.expectedUserId} account={account} {...props} />;
+}
 
-  // The controller rechecks ownership, privacy and availability on every read.
-  // Never create a chat or visit Activity just to resume an existing conversation.
+export function ManageSpaceConnections({ projectId, onClose }: { projectId: string; onClose: () => void }) {
+  const account = useHomeAccount(onClose);
+  return account && <SpaceDialog key={projectId} account={account} projectId={projectId} onClose={onClose} />;
+}
+
+function AccountActions({ activeProjectId, onOpen, shortcut, account }: Props & { account: HomeAccount }) {
+  const { showStatus } = useStatus();
+  const [selection, setSelection] = useState<Awaited<ReturnType<typeof getHomeChat>>>();
+  const [dialog, setDialog] = useState<"setup" | "lastSlot" | "manage" | null>(null);
+  const [opening, setOpening] = useState(false);
+  const actions = useRef({ onOpen, shortcut, showStatus });
+  useLayoutEffect(() => { actions.current = { onOpen, shortcut, showStatus }; });
+
+  // Activity only inspects the binding. A visit from a bookmark can resume
+  // a chat, but only a Home press or confirmation can create one.
+  const resolve = useCallback(async (reader: HomeAccount, intent: "inspect" | "visit" | "create", confirmLastSlot = false) => {
+    try {
+      if (intent !== "create") {
+        const result = await getHomeChat(reader);
+        if (!reader.isCurrent()) return;
+        setSelection(result);
+        if (intent === "inspect") return;
+
+        const { home, personalSpace } = result;
+        if (home && (!personalSpace || home.isPersonalHome)) {
+          actions.current.onOpen(home.projectId, home.conversationId);
+          return;
+        }
+        if (!personalSpace) {
+          actions.current.shortcut?.unavailable();
+          return;
+        }
+        if (home || actions.current.shortcut?.allowCreate === false) {
+          setDialog("setup");
+          return;
+        }
+      }
+      const chat = await openHomeChat(reader, confirmLastSlot);
+      if (!reader.isCurrent()) return;
+      setSelection({ home: chat, personalSpace: true });
+      setDialog(null);
+      actions.current.onOpen(chat.projectId, chat.conversationId);
+    } catch (error) {
+      if (!reader.isCurrent() || intent === "inspect") return;
+      if (error instanceof ControllerApiError && error.code === "home_last_organization_slot") {
+        setDialog("lastSlot");
+        return;
+      }
+      const { shortcut, showStatus } = actions.current;
+      if (!(shortcut && error instanceof ControllerApiError && error.status === 404)) {
+        const limit = error instanceof ControllerApiError && error.code === "organization_limit_reached";
+        showStatus(limit
+          ? "Your account has reached its organization limit. Contact your administrator to make room for Home."
+          : "Couldn’t open Home chat. Please try again.", "error", limit ? 8000 : 4000);
+      }
+      shortcut?.unavailable();
+    }
+  }, []);
+
   useEffect(() => {
     let current = true;
     const latest = actions.current.shortcut ? beginAccountNavigation() : null;
     const reader = { ...account, isCurrent: () => current && account.isCurrent() && (!latest || latest()) };
-    void getHomeChat(reader).then(result => {
-      if (!reader.isCurrent()) return;
-      if (latest && result) {
-        actions.current.onOpen(result.projectId, result.conversationId);
-        return;
-      }
-      setHome(result);
-      if (latest) setDialog("setup");
-    }).catch(() => {
-      if (reader.isCurrent()) actions.current.shortcut?.unavailable();
-    });
+    void resolve(reader, latest ? "visit" : "inspect");
     return () => { current = false; };
-  }, [account]);
+  }, [account, resolve]);
 
-  if (home === undefined) return null;
-  const open = async (projectId: string) => {
+  if (!selection) return null;
+  const { home, personalSpace } = selection;
+  const close = () => shortcut ? shortcut.cancel() : setDialog(null);
+  const open = async (intent: "visit" | "create") => {
     if (opening) return;
     const latest = beginAccountNavigation();
     setOpening(true);
-    try {
-      const chat = await openHomeChat(account, projectId);
-      if (!account.isCurrent() || !latest()) return;
-      onOpen(chat.projectId, chat.conversationId);
-    } catch {
-      if (!account.isCurrent() || !latest()) return;
-      showStatus("Couldn’t open Home chat. Please try again.", "error", 4000);
-      // Another tab may have chosen the space or removed the old chat.
-      const current = await getHomeChat(account).catch(() => undefined);
-      if (current !== undefined && account.isCurrent() && latest()) {
-        setHome(current);
-        if (current) {
-          if (shortcut) shortcut.cancel();
-          else setDialog(null);
-        }
-      }
-    } finally {
-      setOpening(false);
-    }
+    await resolve({ ...account, isCurrent: () => account.isCurrent() && latest() }, intent, dialog === "lastSlot");
+    setOpening(false);
   };
 
-  const spaceDialog = dialog && <SpaceDialog account={account} homeProjectId={home?.projectId} activeProjectId={activeProjectId}
-    onClose={() => {
-      if (shortcut) shortcut.cancel();
-      else setDialog(null);
-    }} onCreate={dialog === "setup" ? open : undefined} opening={opening} />;
-  if (shortcut) return spaceDialog;
+  const setup = (dialog === "setup" || dialog === "lastSlot") && <StudioDialogModal isOpen isDismissable={!opening} isKeyboardDismissDisabled={opening}
+    onOpenChange={visible => { if (!visible && !opening) close(); }} dialogAriaLabel="Create personal Home" layout="editor" gutter="responsive">
+    <StudioDialogHeader title="Create personal Home" onClose={close} closeButtonDisabled={opening}
+      description={dialog === "lastSlot"
+        ? "Home will use your last organization slot. You won’t be able to create another team unless you free a slot or your administrator raises the limit."
+        : home
+        ? "Your previous chat, connections and schedules stay in their original space. You choose what to connect to your new private Home."
+        : "Home gives this account a private space and chat. You can connect other spaces later."} />
+    <StudioDialogFooter padding="default" className="flex flex-wrap justify-end gap-2">
+      {home && <Button variant="ghost" preset="form" isDisabled={opening} data-testid="home-open-previous"
+        onPress={() => {
+          if (!account.isCurrent()) return;
+          setDialog(null);
+          onOpen(home.projectId, home.conversationId);
+        }}>Open previous chat</Button>}
+      <Button variant="primary" preset="form" isPending={opening} data-testid="home-create-chat" onPress={() => void open("create")}>
+        {dialog === "lastSlot" ? "Use last slot" : "Create personal Home"}
+      </Button>
+    </StudioDialogFooter>
+  </StudioDialogModal>;
+  if (shortcut) return setup;
 
   return <div className="flex shrink-0 items-center gap-1">
-    <Button variant="secondary" preset="inline" data-testid="home-open-chat"
-      title="Open Home chat" aria-label="Open Home chat" isPending={opening} onPress={() => home ? void open(home.projectId) : setDialog("setup")}>
+    {(home || personalSpace) && <Button variant="secondary" preset="inline" data-testid="home-open-chat"
+      title="Open Home chat" aria-label="Open Home chat" isPending={opening}
+      onPress={() => void open("visit")}>
       <ChatLines className="h-4 w-4" aria-hidden />
       <span className="hidden @min-[21rem]/home:inline @min-[26rem]/home:hidden">Chat</span>
       <span className="hidden @min-[26rem]/home:inline">Home chat</span>
-    </Button>
+    </Button>}
     <IconButton variant="ghost" tone="muted" size="sm" isDisabled={opening}
       aria-label="Manage connected spaces" title="Manage connected spaces" data-testid="home-manage-spaces"
       onPress={() => setDialog("manage")}>
       <Link className="h-4 w-4" aria-hidden />
     </IconButton>
-    {spaceDialog}
+    {setup}
+    {dialog === "manage" && <SpaceDialog account={account} projectId={home?.projectId ?? activeProjectId} fromActivity onClose={close} />}
   </div>;
 }
 
 function spaceOptions(projects: ControllerProjectSummary[], userId: string): SpaceOption[] {
-  const spaces = projects.filter(project => project.ownerUserId === userId && project.status === "active" &&
-    project.projectType === "customer" && isUUID(project.projectId)).map(project => ({
+  const spaces = projects.filter(project => canManageSpaceConnections(project, userId) && isUUID(project.projectId)).map(project => ({
       id: project.projectId,
-      label: `${spaceDisplayName(project.projectName)} · ${getOrgDisplayName(project.orgName)}`,
+      label: project.isPersonalHome ? "Personal Home" : `${spaceDisplayName(project.projectName)} · ${getOrgDisplayName(project.orgName)}`,
     }));
   // Only surface a short identifier when even the team name is ambiguous.
   const seen = new Set<string>();
@@ -136,21 +185,17 @@ function spaceOptions(projects: ControllerProjectSummary[], userId: string): Spa
   return spaces.map(space => duplicates.has(space.label) ? { ...space, label: `${space.label} · ${space.id.slice(0, 8)}` } : space);
 }
 
-function SpaceDialog({ account, homeProjectId, activeProjectId, onClose, onCreate, opening }: {
+function SpaceDialog({ account, projectId, fromActivity, onClose }: {
   account: HomeAccount;
-  homeProjectId?: string;
-  activeProjectId: string | null;
+  fromActivity?: boolean;
+  projectId: string | null;
   onClose: () => void;
-  onCreate?: (projectId: string) => void;
-  opening: boolean;
 }) {
   const fieldId = useId();
   const [spaces, setSpaces] = useState<SpaceOption[] | null>();
-  const [selectedId, setSelectedId] = useState(homeProjectId ?? activeProjectId);
-  const [saving, setSaving] = useState(false);
+  const [selectedId, setSelectedId] = useState(projectId);
+  const [busy, setSaving] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const busy = saving || opening;
-  const title = onCreate ? "Set up Home chat" : "Connected spaces";
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -161,21 +206,19 @@ function SpaceDialog({ account, homeProjectId, activeProjectId, onClose, onCreat
     }).catch(() => { if (!signal.aborted) setSpaces(null); });
     return () => controller.abort();
   }, [account, attempt]);
-  const source = spaces?.find(space => space.id === selectedId) ?? spaces?.[0];
+  // Activity is account-wide. A space menu must never silently open a different space.
+  const source = spaces?.find(space => space.id === selectedId) ?? (fromActivity ? spaces?.[0] : undefined);
 
   return <StudioDialogModal isOpen isDismissable={!busy} isKeyboardDismissDisabled={busy} onOpenChange={open => { if (!open && !busy) onClose(); }}
-    dialogAriaLabel={title} layout="editor" gutter="responsive">
-    <StudioDialogHeader title={title} onClose={onClose} closeButtonDisabled={busy}
-      description={onCreate ? "Your private chat uses the agent, files and billing of the space you choose." : undefined} />
+    dialogAriaLabel="Connected spaces" layout="editor" gutter="responsive">
+    <StudioDialogHeader title="Connected spaces" onClose={onClose} closeButtonDisabled={busy} />
     {spaces && source ?
-      <SpaceConnections key={source.id} account={account} source={source} spaces={spaces} busy={busy} setSaving={setSaving}
-        defaultAction={onCreate && <Button variant="primary" preset="form" isDisabled={saving} isPending={opening}
-          data-testid="home-create-chat" onPress={() => onCreate(source.id)}>Create Home chat</Button>}>
-        <Field label={onCreate ? "Home space" : "Space to manage"} htmlFor={fieldId}>
+      <SpaceConnections key={source.id} account={account} source={source} spaces={spaces} busy={busy} setSaving={setSaving}>
+        <Field label="Space to manage" htmlFor={fieldId}>
           <Select id={fieldId} value={source.id} disabled={busy} onChange={event => setSelectedId(event.target.value)}
             data-testid="home-space-select">
             {spaces.map(space => <option key={space.id} value={space.id}>
-              {space.label}{space.id === homeProjectId ? " (Home)" : ""}
+              {space.label}
             </option>)}
           </Select>
         </Field>
@@ -186,7 +229,7 @@ function SpaceDialog({ account, homeProjectId, activeProjectId, onClose, onCreat
           <Text tone="danger">Couldn’t load your spaces.</Text>
           <Button variant="ghost" preset="inline" onPress={() => setAttempt(n => n + 1)}>Retry</Button>
         </div>
-        : <Text as="p" tone="muted">Create a space of your own to get started.</Text>}
+        : <Text as="p" tone="muted">{fromActivity ? "Create a space of your own to get started." : "You can no longer manage connections for this space."}</Text>}
     </StudioDialogBody>}
   </StudioDialogModal>;
 }

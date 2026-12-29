@@ -56,6 +56,7 @@ export interface ControllerOrgCreateResult extends ControllerOrgSummary {
 }
 
 export interface ControllerProjectSummary extends ProjectIdentity {
+  isPersonalHome?: boolean;
   projectId: string;
   projectName?: string | null;
   orgId: string | null;

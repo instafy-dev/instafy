@@ -165,7 +165,7 @@ export interface SessionStore {
   switchProject: (projectId: string) => void;
   setProjectOrg: (projectId: string, org: ProjectOrgInfo) => void;
   setProjectName: (projectId: string, name: string) => void;
-  setProjectIdentity: (projectId: string, identity: ProjectIdentity) => void;
+  setProjectIdentity: (projectId: string, identity: ProjectIdentity & Pick<ProjectMetadata, "isPersonalHome">) => void;
   removeProject: (projectId: string, options?: RemoveProjectOptions) => void;
   removeProjectsByOrgId: (orgId: string, options?: RemoveProjectsByOrgIdOptions) => void;
   reset: () => void;
@@ -433,8 +433,10 @@ export const useWorkspaceStore = create<SessionStore>()(
     const projectIcon = identity.projectIcon === undefined ? project.metadata.projectIcon : normalizeSpaceIcon(identity.projectIcon);
     const projectColor = identity.projectColor === undefined ? project.metadata.projectColor : normalizeSpaceColor(identity.projectColor);
     const projectAvatarUrl = identity.projectAvatarUrl === undefined ? project.metadata.projectAvatarUrl : normalizeSpaceAvatarUrl(identity.projectAvatarUrl);
-    if (project.metadata.projectIcon === projectIcon && project.metadata.projectColor === projectColor && project.metadata.projectAvatarUrl === projectAvatarUrl) return;
-    const nextProject = { ...project, metadata: { ...project.metadata, projectIcon, projectColor, projectAvatarUrl } };
+    const isPersonalHome = identity.isPersonalHome ?? project.metadata.isPersonalHome;
+    if (project.metadata.projectIcon === projectIcon && project.metadata.projectColor === projectColor
+      && project.metadata.projectAvatarUrl === projectAvatarUrl && project.metadata.isPersonalHome === isPersonalHome) return;
+    const nextProject = { ...project, metadata: { ...project.metadata, projectIcon, projectColor, projectAvatarUrl, isPersonalHome } };
     set({
       projects: { ...store.projects, [projectId]: clone(nextProject) },
       state: projectId === store.activeProjectId ? clone(nextProject) : store.state,

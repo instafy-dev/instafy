@@ -39,6 +39,7 @@ export interface StudioMobileContextHeaderProps {
   onSettings?: () => void;
   onSwitchTeam: () => void;
   onBrowseSpaces?: () => void;
+  onManageConnections?: () => void;
   /** Opens the "Create a new space" dialog from the space switcher. */
   onNewSpace?: () => void;
   onSpace: (id: string) => void;
@@ -70,6 +71,7 @@ export function StudioMobileContextHeader({
   onSettings,
   onSwitchTeam,
   onBrowseSpaces,
+  onManageConnections,
   onNewSpace,
   onSpace,
 }: StudioMobileContextHeaderProps) {
@@ -78,7 +80,8 @@ export function StudioMobileContextHeader({
   const homeAttentionId = useId();
   const spaces = projects
     .filter(project => (project.orgId ?? "personal") === teamId)
-    .map(project => ({ id: project.id, name: project.name, icon: project.projectIcon, color: project.projectColor, avatarUrl: project.projectAvatarUrl }));
+    .map(project => ({ id: project.id, name: project.name, isPersonalHome: project.isPersonalHome, icon: project.projectIcon, color: project.projectColor, avatarUrl: project.projectAvatarUrl }));
+  const personalHome = spaces.some(space => space.id === activeProjectId && space.isPersonalHome);
   const selectedSpaceId = spaces.some(space => space.id === activeProjectId) ? activeProjectId : null;
   const unreadCount = Number.isFinite(homeAttentionCount) && homeAttentionCount > 0 ? Math.floor(homeAttentionCount) : 0;
   const globalOverview = homeOverview || accountOverview;
@@ -120,15 +123,15 @@ export function StudioMobileContextHeader({
         <AttentionBadge count={unreadCount} aria-hidden title={`${unreadUpdatesDescription(unreadCount)} across teams`} className="absolute right-0 top-1" testId="studio-mobile-home-attention" />
       </IconButton>
       {unreadCount > 0 ? <span id={homeAttentionId} className="sr-only">{unreadUpdatesDescription(unreadCount)} across teams</span> : null}
-      <div className="flex min-w-0 flex-1 items-center gap-[3px] text-sm" role="group" aria-label="Team and space">
-        <StudioSidebarTeamMenu
+      <div className="flex min-w-0 flex-1 items-center gap-[3px] text-sm" role="group" aria-label={personalHome ? "Active space" : "Team and space"}>
+        {!personalHome ? <><StudioSidebarTeamMenu
           key={teamId}
           teamName={teamName} teamAvatarUrl={teamAvatarUrl} accentColor={accentColor}
           compact={false} active={false} presentation="path" mobile
           rowClassName="" iconClassName=""
           onOpenOverview={onTeam} onOpenSettings={onSettings} onSwitchTeam={onSwitchTeam}
         />
-        <span aria-hidden="true" className="pointer-events-none shrink-0 text-slate-400 dark:text-slate-500">/</span>
+        <span aria-hidden="true" className="pointer-events-none shrink-0 text-slate-400 dark:text-slate-500">/</span></> : null}
         <StudioRecentSpaces
           key={`spaces:${teamId}`}
           spaces={spaces} activeProjectId={selectedSpaceId}
@@ -138,6 +141,7 @@ export function StudioMobileContextHeader({
           presentation="path"
           rowClassName="!min-h-12 !px-2 [&>[data-testid=sidebar-current-space-attention]]:!static [&>[data-testid=sidebar-current-space-attention]]:order-1 [&>[data-testid=sidebar-current-space-attention]]:shrink-0"
           iconClassName=""
+          onManageConnections={onManageConnections}
           onSelectSpace={onSpace} onBrowseAll={onBrowseSpaces ?? onSwitchTeam} onNewSpace={onNewSpace}
         />
       </div>
