@@ -1963,7 +1963,12 @@ async fn poll_codex_device_auth(state: AppState, session_id: Uuid) {
         }
         match result {
             Ok(Some(code)) => {
-                match exchange_codex_code_for_tokens(&state, &issuer, &client_id, &code).await {
+                let exchange =
+                    exchange_codex_code_for_tokens(&state, &issuer, &client_id, &code).await;
+                if !pending().await {
+                    return;
+                }
+                match exchange {
                     Ok(tokens) => {
                         let account_id = extract_chatgpt_account_id(&tokens.id_token);
                         let auth_json = build_codex_auth_json(tokens, account_id.as_deref());
@@ -3411,6 +3416,53 @@ mod device_auth_session_tests {
         .await
         .expect("bounded poll");
         assert!(matches!(result, Ok(None)));
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_codex_exchange_discards_the_response() {
+        use axum::{routing::post, Json, Router};
+
+        let state = codex_http_test_state();
+        let registry = state.device_auth_sessions.clone();
+        let (id, user) = (Uuid::new_v4(), Uuid::new_v4());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut session = test_session(
+            id,
+            user,
+            Utc::now() + ChronoDuration::minutes(1),
+            DeviceAuthStatus::Pending,
+            None,
+        );
+        let DeviceAuthProviderState::Codex { issuer, .. } = &mut session.provider_state else {
+            unreachable!()
+        };
+        *issuer = format!("http://{}", listener.local_addr().unwrap());
+        registry.insert(session).await;
+
+        let poll = post(|| async {
+            Json(json!({"authorization_code": "code", "code_verifier": "verifier"}))
+        });
+        let sessions = registry.clone();
+        let exchange = post(move || async move {
+            // Cancel after approval but before the controller receives the tokens.
+            sessions.cancel(&id, &user).await;
+            Json(json!({"id_token": "id", "access_token": "access", "refresh_token": "refresh"}))
+        });
+        let app = Router::new()
+            .route("/api/accounts/deviceauth/token", poll)
+            .route("/oauth/token", exchange);
+        let _server = crate::tests::spawn_aborting(async move { axum::serve(listener, app).await });
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            super::poll_codex_device_auth(state, id),
+        )
+        .await
+        .expect("cancelled exchange should stop before credential storage");
+        assert!(matches!(
+            registry.get(&id).await.unwrap().status,
+            DeviceAuthStatus::Cancelled
+        ));
     }
 
     #[tokio::test]
