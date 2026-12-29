@@ -63,6 +63,72 @@ describe("OctoMark", () => {
     } finally { frames.mockRestore(); }
   });
 
+  it("uses the last visibility entry to pause and resume both the spring and thinking motion", async () => {
+    const frames = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 1);
+    const observe = vi.fn();
+    const disconnect = vi.fn();
+    let deliver!: (entries: IntersectionObserverEntry[]) => void;
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(callback: typeof deliver) { deliver = callback; }
+      observe = observe;
+      disconnect = disconnect;
+    });
+    const sourceRef = { current: container };
+    const render = (reactive: boolean) => act(async () => root.render(
+      <OctoScrollMotionScope sourceRef={sourceRef}>
+        <OctoMark motion="thinking" scrollReactive={reactive} />
+      </OctoScrollMotionScope>,
+    ));
+    try {
+      await render(false);
+      expect(observe).not.toHaveBeenCalled();
+      await render(true);
+      const mark = container.querySelector("svg")!;
+      expect(observe).toHaveBeenCalledWith(mark);
+      const entry = (isIntersecting: boolean, width = 24, height = 24): IntersectionObserverEntry => ({
+        target: mark, isIntersecting, boundingClientRect: new DOMRect(0, 0, width, height),
+        intersectionRect: isIntersecting ? new DOMRect(0, 0, width, height) : new DOMRect(),
+        intersectionRatio: isIntersecting ? 1 : 0, rootBounds: null, time: performance.now(),
+      });
+      const away = entry(false);
+      const visible = entry(true);
+      act(() => deliver([visible, away]));
+      expect(mark.querySelectorAll("animate, animateTransform")).toHaveLength(0);
+      container.scrollTop += 20;
+      container.dispatchEvent(new Event("scroll"));
+      expect(frames).not.toHaveBeenCalled();
+
+      // An intersecting zero-sized mark can grow without a new delivery.
+      act(() => deliver([away, entry(true, 0, 0)]));
+      expect(mark.querySelectorAll('animate[data-octo-animation="tentacle"]')).toHaveLength(4);
+      container.scrollTop += 20;
+      container.dispatchEvent(new Event("scroll"));
+      expect(frames).toHaveBeenCalledOnce();
+      const stale = deliver;
+      await render(false);
+      expect(disconnect).toHaveBeenCalledOnce();
+      await render(true);
+      act(() => stale([away]));
+      expect(mark.dataset.octoAnimated).toBe("true");
+    } finally {
+      frames.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("skips visibility tracking for a reactive mark when motion is reduced", async () => {
+    const observe = vi.fn();
+    vi.stubGlobal("IntersectionObserver", class { observe = observe; disconnect = vi.fn(); });
+    vi.stubGlobal("matchMedia", () => ({
+      matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }));
+    try {
+      await act(async () => root.render(<OctoMark motion="thinking" scrollReactive />));
+      expect(observe).not.toHaveBeenCalled();
+      expect(container.querySelector("svg")?.dataset.octoAnimated).toBe("false");
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("samples once per scrolling frame and shares the moving paths while settling", async () => {
     let top = 0;
     const readTop = vi.fn(() => top);

@@ -1062,6 +1062,35 @@ describe("ChatMessageContent", () => {
     expect(container.textContent).toContain("After");
   });
 
+  it("pauses only the offscreen sweep and keeps the growing draft and word arrivals live", async () => {
+    let deliver!: (entries: { isIntersecting: boolean }[]) => void;
+    const disconnect = vi.fn();
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(callback: typeof deliver) { deliver = callback; }
+      observe() {}
+      disconnect = disconnect;
+    });
+    try {
+      const render = (content: string, draft = true) => act(async () => {
+        root.render(<MessageContent isReplyDraft={draft} content={content} />);
+      });
+      await render("Answer");
+      const tail = container.querySelector<HTMLElement>(".chat-reply-tail")!;
+      deliver([{ isIntersecting: false }]);
+      expect(tail.style.animationPlayState).toBe("paused");
+      await render("Answer grows");
+      expect(tail.textContent).toBe("Answer grows");
+      expect(tail.style.animationPlayState).toBe("paused");
+      expect(tail.querySelector("span")!.style.animationPlayState).toBe("");
+      deliver([{ isIntersecting: true }]);
+      expect(tail.style.animationPlayState).toBe("");
+      await render("Answer grows", false);
+      expect(disconnect).toHaveBeenCalledOnce();
+      expect(container.querySelector(".chat-reply-tail")).toBeNull();
+      expect(container.textContent).toContain("Answer grows");
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("reuses completed inline text only while the draft and mention rules allow it", async () => {
     const tokenize = vi.spyOn(dialect, "tokenizeChatLine");
     const start = "Ask @clarity for **help**";

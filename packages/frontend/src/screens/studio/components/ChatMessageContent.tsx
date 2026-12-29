@@ -1,3 +1,4 @@
+import { observeChatMotion } from "../../../components/observeChatMotion";
 import { openInCodePanel } from "./openInCodePanel";
 import { modelFormat } from "../../../ar/modelFile";
 import { ChatModelReference } from "./ChatModelReference";
@@ -1354,6 +1355,16 @@ function GitHubReferenceGlyph({ kind }: { kind: "pull" | "issue" }) {
 const headingTags = ["h1", "h2", "h3", "h4", "h5", "h6"] as const;
 const draftWords = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "word" }) : null;
 
+// The moving gradient can repaint on every frame even far below the
+// reader. Pause only the sweep. Word arrivals finish on their original
+// timeline so already received words never fade in again on return.
+function observeDraftTail(node: HTMLSpanElement | null) {
+  if (!node) return;
+  return observeChatMotion(node, (outside) => {
+    node.style.animationPlayState = outside ? "paused" : "";
+  });
+}
+
 // Walk back at most four words, even in scripts without spaces. Keep long
 // unbroken tokens still. Stable offsets let just the new words fade in.
 function DraftTail({ text }: { text: string }) {
@@ -1373,7 +1384,7 @@ function DraftTail({ text }: { text: string }) {
   return (
     <>
       {text.slice(0, start)}
-      <span className="chat-reply-tail">{words}</span>
+      <span ref={observeDraftTail} className="chat-reply-tail">{words}</span>
     </>
   );
 }

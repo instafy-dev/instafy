@@ -1,5 +1,6 @@
-import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
+import { observeChatMotion } from "./observeChatMotion";
 import octoMarkGeometry from "../assets/octo-mark.geometry.json";
 import {
   OCTO_MOTION_PHASES,
@@ -203,12 +204,20 @@ export function OctoMark({
   const prefersReducedMotion = usePrefersReducedMotion(
     motion === "thinking" || scrollReactive,
   );
-  const scrollMotion = useOctoScrollMotionSnapshot(
-    scrollReactive && !prefersReducedMotion,
-  );
-  const scrollActive =
-    scrollReactive && !prefersReducedMotion && scrollMotion.deformation.active;
-  const shouldThink = motion === "thinking" && !prefersReducedMotion;
+  // Chat can mount a gutter and an inline mark for the same speaker.
+  // Stop the SVG timeline and the scroll spring for hidden copies and
+  // long replies whose speaker has scrolled out of view. Wake a little
+  // early on the way back so a visible mark can follow the same swipe.
+  const [outside, setOutside] = useState(false);
+  const observeMotion = scrollReactive && !prefersReducedMotion;
+  useLayoutEffect(() => {
+    const svg = svgRef.current;
+    if (observeMotion && svg) return observeChatMotion(svg, setOutside);
+  }, [observeMotion]);
+  const active = !prefersReducedMotion && (!scrollReactive || !outside);
+  const scrollMotion = useOctoScrollMotionSnapshot(scrollReactive && active);
+  const scrollActive = scrollReactive && active && scrollMotion.deformation.active;
+  const shouldThink = motion === "thinking" && active;
   // Direct manipulation wins over autonomous limb motion. This keeps the scroll
   // response light enough for phones and resumes thinking from its neutral pose.
   const shouldAnimateThinkingLimbs = shouldThink && !scrollActive;

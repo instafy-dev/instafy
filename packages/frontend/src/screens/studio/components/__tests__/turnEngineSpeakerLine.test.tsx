@@ -113,6 +113,24 @@ describe("the line under a turn-engine reply's header", () => {
   const lines = () =>
     [...container.querySelectorAll('[data-testid="turn-engine-speaker-line"]')].map((node) => node.textContent);
 
+  it("refreshes a mounted speaker when ownership changes, skipping retry-only updates", async () => {
+    const resolveOwner = vi.fn(() => ({ isViewer: false, name: "Sam" }));
+    const context = { ...ownerContext(null), turnEngineOwnerOf: resolveOwner };
+    const label = <AssistantSpeakerIdentityLabel handle="octo" metadata={reply(STAMPED).metadata} />;
+    const render = (value: RunFailureRetryContextValue) => act(async () => root.render(
+      <RunFailureRetryProvider value={value}>{label}</RunFailureRetryProvider>,
+    ));
+
+    await render(context);
+    expect(lines()).toEqual(["Ran on Sam's own Claude Code, on their computer"]);
+    expect(resolveOwner).toHaveBeenCalled();
+    resolveOwner.mockClear();
+    await render({ ...context, pendingRetryKey: "another-turn" });
+    expect(resolveOwner).not.toHaveBeenCalled();
+    await render(ownerContext({ isViewer: true, name: "Sam" }));
+    expect(lines()).toEqual(["Ran on your own Claude Code, on your computer"]);
+  });
+
   describe("in a turn's row", () => {
     async function render(finalSummary: ChatMessage, context: RunFailureRetryContextValue | null = null) {
       await act(async () =>
