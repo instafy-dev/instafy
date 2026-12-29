@@ -131,7 +131,15 @@ for (const theme of ["light", "dark"]) {
         }
         await expect(page.getByTestId("review-chat-pane")).toHaveAttribute("data-message-target", "");
         await expect(page).not.toHaveURL(/messageId=/);
-        if (!before) await expect(scroll).toBeFocused();
+        if (!before) {
+          await expect(scroll).toBeFocused();
+          // A restored transcript can paint before the jump action appears.
+          await expect(page.getByTestId("chat-new-messages")).toHaveCount(0);
+          const base = page.getByTestId("chat-composer-overlay").locator("div:has(> form)");
+          await expect(base).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+          await expect(base).toHaveCSS("background-clip", "content-box");
+          await expect(base).toHaveCSS("pointer-events", "none");
+        }
         await expect.poll(() => scroll.evaluate(element => element.scrollHeight - element.scrollTop - element.clientHeight)).toBeLessThan(3);
         await expect(page.getByTestId("chat-input")).toHaveText(editedDraft);
         await expect(page.getByTestId("composer-draft")).toHaveText(editedDraft);
