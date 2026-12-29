@@ -181,6 +181,7 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
         bridge?.registerPluginInstance(InstafyCameraExtensionPlugin())
         bridge?.registerPluginInstance(InstafyLanDiscoveryBridgePlugin())
         bridge?.registerPluginInstance(InstafySpeechHttpBridgePlugin())
+        bridge?.registerPluginInstance(InstafyFramePolicyPlugin())
         bridge?.webView?.uiDelegate = self
         UIApplication.shared.applicationSupportsShakeToEdit = false
         bridge?.webView?.configuration.userContentController.add(self, name: navigationScreenBridgeName)
@@ -400,16 +401,34 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
         audioSessionObserversInstalled = false
     }
 
-    // A preview never controls the idle timer directly. Only the local Studio
-    // main frame can renew it. Lost web processes stop renewing automatically.
+    /// The addresses the app serves Studio from: its bundled page, and a development build's server.
+    private var appURLs: [URL] {
+        guard let config = bridge?.config else {
+            return []
+        }
+        return [config.localURL, config.serverURL]
+    }
+
+    /// The app's own page: the main frame of the app's web view at one of its addresses
+    /// (InstafyOwnPage). A page in a frame, such as a site preview, never is.
+    private func isOwnPage(_ frame: WKFrameInfo, of webView: WKWebView?) -> Bool {
+        guard let appWebView = bridge?.webView, webView === appWebView else {
+            return false
+        }
+        let origin = frame.securityOrigin
+        return InstafyOwnPage.isOwnPage(
+            isMainFrame: frame.isMainFrame,
+            scheme: origin.protocol,
+            host: origin.host,
+            port: origin.port,
+            appURLs: appURLs
+        )
+    }
+
+    // A preview never controls the idle timer directly. Only the app's own
+    // page can renew it. Lost web processes stop renewing automatically.
     private func receiveNavigationScreen(_ message: WKScriptMessage) {
-        let origin = message.frameInfo.securityOrigin
-        guard let bridge, let webView = bridge.webView, message.webView === webView,
-              message.frameInfo.isMainFrame,
-              origin.protocol == bridge.config.localURL.scheme,
-              origin.host == bridge.config.localURL.host,
-              origin.port == (bridge.config.localURL.port ?? 0),
-              let command = message.body as? String else { return }
+        guard let command = message.body as? String else { return }
         switch command {
         case "release":
             navigationExpiry?.invalidate()
@@ -448,6 +467,10 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        // Voice input, the audio session and the screen answer the app's own page only.
+        guard isOwnPage(message.frameInfo, of: message.webView) else {
+            return
+        }
         if message.name == navigationScreenBridgeName {
             receiveNavigationScreen(message)
             return
@@ -505,9 +528,9 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
         type: WKMediaCaptureType,
         decisionHandler: @escaping (WKPermissionDecision) -> Void
     ) {
-        let originHost = origin.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let currentHost = webView.url?.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        guard !originHost.isEmpty, currentHost.isEmpty || originHost == currentHost else {
+        // Camera and microphone for the app's own page only, never for a page in a frame.
+        guard isOwnPage(frame, of: webView),
+              InstafyOwnPage.isAppOrigin(scheme: origin.protocol, host: origin.host, port: origin.port, appURLs: appURLs) else {
             decisionHandler(.deny)
             return
         }
