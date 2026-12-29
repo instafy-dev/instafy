@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { controllerClient } from "../sdk/instafy";
 import { useStatus } from "../status/useStatus";
 
@@ -25,6 +25,40 @@ export function canStartSpaceOnThisComputer(): boolean {
     typeof window.instafyDesktop?.startDesktopRuntime === "function" &&
     typeof window.instafyDesktop?.desktopRuntimeStatus === "function"
   );
+}
+
+/**
+ * Only Desktop knows whether a normal worker was running here. Ask it once
+ * when this space opens and once per sign-in handoff. The host checks the
+ * visible session and consumes its own hint under the same lock as Stop.
+ */
+export function useRestoreDesktopWorkspace(projectId: string | null, onStarted: () => Promise<void>) {
+  const { showStatus } = useStatus();
+  useEffect(() => {
+    const desktop = window.instafyDesktop;
+    const restore = desktop?.restoreDesktopWorkspace;
+    if (!projectId || !restore) return;
+    let active = true;
+    let lastHandoff: string | undefined;
+    const resume = (handoffId?: string) => {
+      void restore(projectId, controllerClient.core.baseUrl, handoffId).then((started) => {
+        if (active && started) void onStarted();
+      }).catch(() => {
+        if (active) showStatus("Couldn’t restart this space on your computer. Start it again in Machines.", "warning", 6000);
+      });
+    };
+    resume();
+    const observe = (status: InstafyDesktopPersonalBrowserStatus) => {
+      const id = status.humanInputRequest?.handoffId;
+      if (active && id && id !== lastHandoff && status.projectId === projectId && !status.agentControlEnabled) {
+        lastHandoff = id;
+        resume(id);
+      }
+    };
+    const unsubscribe = desktop.onPersonalBrowserStatus?.(observe);
+    void desktop.personalBrowserStatus?.().then(observe).catch(() => undefined);
+    return () => { active = false; unsubscribe?.(); };
+  }, [projectId, onStarted, showStatus]);
 }
 
 // One start at a time: a second press, or Studio's own start, while one is

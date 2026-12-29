@@ -151,6 +151,7 @@ import {
   canStartSpaceOnThisComputer,
   describeDesktopSpaceStartOutcome,
   startSpaceOnThisComputer,
+  useRestoreDesktopWorkspace,
 } from "../runtime/desktopSpaceStart";
 import { INSTAFY_CLI_URL } from "../config/externalLinks";
 import { isWorkspaceLoadingChats, resolveMobileOverviewSection, resolveTopbarLocation, resolveWorkspaceEmptyState, useStudioNavigationPosture, type TopbarLocation } from "./studio/useStudioNavigationPosture";
@@ -336,7 +337,7 @@ function StudioLayoutInner() {
     canWriteProject,
   } = useProject();
   const { billing: creditBilling, controllerEnabled: creditsControllerEnabled } = useCredits();
-  const { runtime, runtimeReady, effectiveRuntimeId, runtimeStatuses, showDesktopRuntimeHelp, localWorkspace, desktopOrigin, runs } =
+  const { runtime, runtimeReady, effectiveRuntimeId, runtimeStatuses, refreshRuntimeStatuses, showDesktopRuntimeHelp, localWorkspace, desktopOrigin, runs } =
     useRuntime();
 
   // A remembered space can still be awaiting verification on an account page.
@@ -349,6 +350,10 @@ function StudioLayoutInner() {
     projectCapabilitiesResolved && !projectAccessUnavailable;
   const { createProject, projectList } = useProjects();
 
+  useRestoreDesktopWorkspace(
+    canUseCurrentSpace && canWriteProject && auth.user?.id && isAccountSwitchingAllowed() ? activeProjectId : null,
+    refreshRuntimeStatuses,
+  );
   useAutoDesktopSpeechTunnel({
     enabled: projectReadyForWorkspace && !controllerProjectMissing && controllerBaseUrl.trim().length > 0,
     projectId: activeProjectId,

@@ -21,7 +21,8 @@ const {
   createDesktopQuitWaitControl,
   desktopRuntimeExitedByItself,
   desktopRuntimeExitedForDeletedSpace,
-  projectToResumeAfterUpdate,
+  projectToResume,
+  workspaceResumeHint,
   readDesktopRuntimeActiveJobCount,
   resolveDesktopRuntimeControllerCredentialAction,
   resolveDesktopRuntimeLaunchGrantUserId,
@@ -36,12 +37,31 @@ test("an automatic update can resume only the same space, owner and just-install
     projectId: "11111111-2222-4333-8444-555555555555",
     userId: "owner", version: "1.2.3", createdAt: 1000,
   };
-  assert.equal(projectToResumeAfterUpdate(hint, "owner", "1.2.3", 2000), hint.projectId);
-  assert.equal(projectToResumeAfterUpdate(hint, "another", "1.2.3", 2000), null);
-  assert.equal(projectToResumeAfterUpdate(hint, "owner", "1.2.2", 2000), null);
-  assert.equal(projectToResumeAfterUpdate(hint, "owner", "1.2.3", 100), null);
-  assert.equal(projectToResumeAfterUpdate(hint, "owner", "1.2.3", 1_000_000), null);
-  assert.equal(projectToResumeAfterUpdate({ ...hint, projectId: ".." }, "owner", "1.2.3", 2000), null);
+  assert.equal(projectToResume(hint, "owner", "1.2.3", undefined, 2000), hint.projectId);
+  assert.equal(projectToResume(hint, "another", "1.2.3", undefined, 2000), null);
+  assert.equal(projectToResume(hint, "owner", "1.2.2", undefined, 2000), null);
+  assert.equal(projectToResume(hint, "owner", "1.2.3", undefined, 100), null);
+  assert.equal(projectToResume(hint, "owner", "1.2.3", undefined, 1_000_000), null);
+  assert.equal(projectToResume({ ...hint, projectId: ".." }, "owner", "1.2.3", undefined, 2000), null);
+});
+
+test("only a regular session-bound workspace leaves a credential-free restore hint", () => {
+  const workspace = {
+    projectId: "11111111-2222-4333-8444-555555555555", controllerUrl: "https://controller.example.test",
+    launchGrantUserId: "owner", restartOptions: { controllerAccessToken: "inert" },
+  };
+  assert.equal(workspaceResumeHint({ ...workspace, launchGrantUserId: null }, "1"), undefined);
+  assert.equal(workspaceResumeHint({ ...workspace, personalBrowser: {} }, "1"), undefined);
+  const hint = workspaceResumeHint(workspace, "1");
+  assert.deepEqual(hint, {
+    projectId: workspace.projectId, controllerUrl: workspace.controllerUrl,
+    userId: "owner", version: "1",
+  });
+  assert.equal(projectToResume(hint, "owner", "1", workspace), workspace.projectId);
+  assert.equal(projectToResume(hint, "another", "1", workspace), null);
+  assert.equal(projectToResume(hint, "owner", "1", { ...workspace, controllerUrl: "https://other.example.test" }), null);
+  assert.equal(projectToResume(hint, "owner", "1", { ...workspace, projectId: "other" }), null);
+  assert.equal(projectToResume(hint, "owner", "1"), null);
 });
 
 test("desktop runtime credential reuse rotates only the same ambient user binding", () => {

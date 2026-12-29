@@ -7,12 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const showStatus = vi.hoisted(() => vi.fn());
 vi.mock("../../sdk/instafy", () => ({
   controllerClient: {
-    core: { resolveRequestContext: async () => ({ baseUrl: "https://controller.example.test", accessToken: "inert" }) },
+    core: { baseUrl: "https://controller.example.test", resolveRequestContext: async () => ({ baseUrl: "https://controller.example.test", accessToken: "inert" }) },
   },
 }));
 vi.mock("../../status/useStatus", () => ({ useStatus: () => ({ showStatus }) }));
 
-import { startSpaceOnThisComputer, useStartSpaceOnThisComputer } from "../desktopSpaceStart";
+import { startSpaceOnThisComputer, useRestoreDesktopWorkspace, useStartSpaceOnThisComputer } from "../desktopSpaceStart";
 
 const SPACE = "11111111-2222-4333-8444-555555555555";
 const OTHER_SPACE = "22222222-2222-4333-8444-555555555555";
@@ -44,6 +44,36 @@ describe("a control that starts the open space on this computer", () => {
     await act(async () => root.unmount());
     delete (window as { instafyDesktop?: unknown }).instafyDesktop;
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  it("asks the host about reopen and each paused handoff once, without an explicit start", async () => {
+    const refresh = vi.fn(async () => {});
+    const restore = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const subscribe = vi.fn<NonNullable<NonNullable<Window["instafyDesktop"]>["onPersonalBrowserStatus"]>>(() => vi.fn());
+    const start = vi.fn();
+    Object.assign(window.instafyDesktop!, {
+      startDesktopRuntime: start, restoreDesktopWorkspace: restore, onPersonalBrowserStatus: subscribe,
+    });
+    function Workspace() {
+      useRestoreDesktopWorkspace(SPACE, refresh);
+      return null;
+    }
+    await act(async () => root.render(<Workspace />));
+    expect(restore).toHaveBeenCalledExactlyOnceWith(SPACE, "https://controller.example.test", undefined);
+    expect(refresh).not.toHaveBeenCalled();
+    const notify = subscribe.mock.calls[0][0] as (value: unknown) => void;
+    const handoff = { projectId: SPACE, agentControlEnabled: false, humanInputRequest: { handoffId: "one" } };
+    await act(async () => {
+      notify({ ...handoff, projectId: OTHER_SPACE });
+      notify({ ...handoff, agentControlEnabled: true });
+      notify({ ...handoff, humanInputRequest: null });
+    });
+    expect(restore).toHaveBeenCalledTimes(1);
+    await act(async () => { notify(handoff); notify(handoff); });
+    expect(restore).toHaveBeenCalledTimes(2);
+    expect(restore).toHaveBeenLastCalledWith(SPACE, "https://controller.example.test", "one");
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(start).not.toHaveBeenCalled();
   });
 
   it("shows its own start while it is under way, and says how it went", async () => {

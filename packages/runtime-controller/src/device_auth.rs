@@ -1947,31 +1947,21 @@ async fn poll_codex_device_auth(state: AppState, session_id: Uuid) {
     };
 
     let mut interval = Duration::from_secs(session.poll_interval_seconds.max(1));
-    let deadline = session.expires_at;
-
-    loop {
-        let Some(latest) = state.device_auth_sessions.get(&session_id).await else {
-            return;
-        };
-        match latest.status {
-            DeviceAuthStatus::Pending => {}
-            _ => return,
-        }
-
-        if Utc::now() >= deadline {
-            let _ = state
-                .device_auth_sessions
-                .update_status(
-                    &session_id,
-                    DeviceAuthStatus::Failed {
-                        error: "Device login timed out.".to_string(),
-                    },
-                )
-                .await;
+    // Reading the registry also expires stale challenges. A response may
+    // arrive after cancellation or expiry, even on a retry.
+    let pending = || async {
+        state
+            .device_auth_sessions
+            .get(&session_id)
+            .await
+            .is_some_and(|session| matches!(session.status, DeviceAuthStatus::Pending))
+    };
+    while pending().await {
+        let result = poll_codex_token(&state, &issuer, &device_auth_id, &session.user_code).await;
+        if !pending().await {
             return;
         }
-
-        match poll_codex_token(&state, &issuer, &device_auth_id, &session.user_code).await {
+        match result {
             Ok(Some(code)) => {
                 match exchange_codex_code_for_tokens(&state, &issuer, &client_id, &code).await {
                     Ok(tokens) => {
@@ -2825,18 +2815,21 @@ async fn poll_codex_token(
             user_code: user_code.to_string(),
         });
 
-    let response = match timeout(Duration::from_secs(8), request.send()).await {
-        Ok(Ok(response)) => response,
-        Ok(Err(error)) => return Err(format!("device auth poll failed: {error}")),
-        Err(_) => return Err("device auth poll timed out".to_string()),
+    // A missed poll says nothing about approval. Keep the same challenge
+    // and let the existing loop pace retries. Never retry a token exchange.
+    let response = match request.timeout(Duration::from_secs(8)).send().await {
+        Ok(response) => response,
+        Err(error) if error.is_timeout() || error.is_connect() => return Ok(None),
+        Err(error) => return Err(format!("device auth poll failed: {error}")),
     };
 
     let status = response.status();
     if status.is_success() {
-        let payload = response
-            .json::<JsonValue>()
-            .await
-            .map_err(|error| format!("device auth poll response invalid: {error}"))?;
+        let payload = match response.json::<JsonValue>().await {
+            Ok(payload) => payload,
+            Err(error) if error.is_timeout() => return Ok(None),
+            Err(error) => return Err(format!("device auth poll response invalid: {error}")),
+        };
 
         let authorization_code =
             extract_json_string(&payload, &["authorization_code", "authorizationCode"]);
@@ -3403,6 +3396,21 @@ mod device_auth_session_tests {
             "codex-device-auth-test",
         );
         crate::tests::build_test_state(pool, config)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_codex_poll_keeps_the_challenge_pending() {
+        // Accept connections without answering. Only the poll may time out.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let issuer = format!("http://{}", listener.local_addr().unwrap());
+        let state = codex_http_test_state();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            poll_codex_token(&state, &issuer, "test-device-auth", "ABCD-EFGH"),
+        )
+        .await
+        .expect("bounded poll");
+        assert!(matches!(result, Ok(None)));
     }
 
     #[tokio::test]

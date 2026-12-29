@@ -364,6 +364,11 @@ contextBridge.exposeInMainWorld("instafyDesktop", {
   selectRuntimeBinary: async (): Promise<{ runtimeBinaryPath: string } | null> => {
     return (await ipcRenderer.invoke("instafy:selectRuntimeBinary")) as { runtimeBinaryPath: string } | null;
   },
+  restoreDesktopWorkspace: async (projectId: string, controllerUrl: string, handoffId?: string): Promise<boolean> => {
+    return Boolean(await ipcRenderer.invoke("instafy:startDesktopRuntime", {
+      restoreWorkspace: true, projectId, controllerUrl, handoffId,
+    }));
+  },
   desktopRuntimeStatus: async (): Promise<DesktopRuntimeStatus> => {
     return (await ipcRenderer.invoke("instafy:desktopRuntimeStatus")) as DesktopRuntimeStatus;
   },

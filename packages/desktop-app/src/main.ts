@@ -89,7 +89,7 @@ import {
   createDesktopQuitWaitControl,
   desktopRuntimeExitedByItself,
   desktopRuntimeExitedForDeletedSpace,
-  projectToResumeAfterUpdate,
+  projectToResume,
   readDesktopRuntimeActiveJobCount,
   resolveRefreshedDesktopRuntimeAccessToken,
   resolveDesktopRuntimeControllerCredentialAction,
@@ -99,6 +99,8 @@ import {
   type DesktopRuntimeControllerCredentialProvenance,
   type DesktopRuntimeReplacementDecision,
   type DesktopRuntimeUpdateResume,
+  type DesktopWorkspaceResume,
+  workspaceResumeHint,
   withRefreshedDesktopRuntimeAccess,
   withDesktopRuntimeTimeout,
 } from "./desktopRuntimeActivity";
@@ -144,7 +146,9 @@ import {
   resolvePersonalBrowserRuntimeConnection,
 } from "./personalBrowserIdentity";
 
-type DesktopRuntimeResumeRequest = { resumeAfterUpdate: true; controllerUrl: string };
+type DesktopRuntimeResumeRequest =
+  | { resumeAfterUpdate: true; controllerUrl: string }
+  | { restoreWorkspace: true; projectId: string; controllerUrl: string; handoffId?: string };
 
 type DesktopRuntimeStartRequest = {
   projectId: string;
@@ -256,6 +260,7 @@ async function resolveVisibleSupabaseSession(
 type DesktopAppConfig = {
   automaticUpdates?: boolean;
   resumeAfterUpdate?: DesktopRuntimeUpdateResume;
+  reopenWorkspace?: DesktopWorkspaceResume;
   runtimeBinaryPath?: string;
   workspaceDir?: string;
   /** Per-space bring-your-own-folder bindings keyed by space/project id. */
@@ -902,6 +907,7 @@ type DesktopRuntimeRecord = {
   logFilePath?: string;
   runtimeId?: string;
   personalBrowser?: DesktopPersonalBrowserCredentials;
+  displacedWorkspace?: DesktopWorkspaceResume;
   restartOptions: DesktopRuntimeRestartOptions;
   /**
    * The user of the visible session the latest start was bound to, also in an
@@ -932,7 +938,9 @@ function updateDesktopRuntimeControllerAccessToken(
 
 let desktopRuntime: DesktopRuntimeRecord | null = null;
 let pendingRuntimeResume: DesktopRuntimeUpdateResume | undefined;
+let reopenWorkspace: DesktopWorkspaceResume | undefined;
 let pausedPersonalBrowserRuntime: {
+  displacedWorkspace?: DesktopWorkspaceResume;
   projectId: string;
   controllerCredentialProvenance: DesktopRuntimeControllerCredentialProvenance;
   restartOptions: DesktopRuntimeRestartOptions;
@@ -1544,6 +1552,17 @@ async function stopDesktopServicesForQuit(
     if (!runtime.personalBrowser && runtime.runtimeId) {
       personalBrowserHost?.setRuntimeId(runtime.projectId, null);
     }
+    // Only a clean, ordinary quit, after the process tree has stopped.
+    if (!installUpdate && mode === "drain" && !desktopRuntimeLaunchGrantsHeld(runtime.launchGrants)) {
+      const hint = workspaceResumeHint(runtime, app.getVersion());
+      if (hint) {
+        try {
+          writeConfig({ ...readConfig(), reopenWorkspace: hint });
+        } catch {
+          desktopLog("warn", "[instafy-desktop] could not save workspace for reopen");
+        }
+      }
+    }
   }
 
   const browserHost = personalBrowserHost;
@@ -1853,17 +1872,7 @@ function revokePersonalBrowserRuntimeBinding(record: DesktopRuntimeRecord) {
 
 function registerDesktopRuntime(
   handle: DesktopRuntimeHandle,
-  options: {
-    projectId: string;
-    controllerUrl: string;
-    controllerCredentialProvenance: DesktopRuntimeControllerCredentialProvenance;
-    logFilePath?: string;
-    runtimeId?: string;
-    personalBrowser?: DesktopPersonalBrowserCredentials;
-    restartOptions: DesktopRuntimeRestartOptions;
-    launchGrantUserId: string | null;
-    launchGrants: readonly DesktopRuntimeResolvedLaunchGrant[];
-  },
+  options: Omit<DesktopRuntimeRecord, "handle">,
 ): DesktopRuntimeRecord {
   const record: DesktopRuntimeRecord = { handle, ...options };
   desktopRuntime = record;
@@ -1963,6 +1972,7 @@ async function suspendPersonalBrowserRuntime(projectId: string) {
   }
   pausedPersonalBrowserRuntime = {
     projectId,
+    displacedWorkspace: runtime.displacedWorkspace,
     controllerCredentialProvenance: runtime.controllerCredentialProvenance,
     restartOptions: runtime.restartOptions,
   };
@@ -2002,6 +2012,7 @@ async function resumePersonalBrowserRuntime(projectId: string) {
     logFilePath: paused.restartOptions.logging?.logFilePath,
     runtimeId,
     personalBrowser,
+    displacedWorkspace: paused.displacedWorkspace,
     restartOptions: paused.restartOptions,
     launchGrantUserId: null,
     launchGrants,
@@ -2477,10 +2488,11 @@ function watchForMacReopen() {
 app.whenReady().then(() => {
   // Consume the hint on the very next launch, even if the installer failed.
   const config = readConfig();
-  if (config.resumeAfterUpdate) {
+  if (config.resumeAfterUpdate || config.reopenWorkspace) {
     try {
-      writeConfig({ ...config, resumeAfterUpdate: undefined });
-      if (app.isPackaged && config.automaticUpdates === true &&
+      writeConfig({ ...config, resumeAfterUpdate: undefined, reopenWorkspace: undefined });
+      if (!config.resumeAfterUpdate) reopenWorkspace = config.reopenWorkspace;
+      if (config.resumeAfterUpdate && app.isPackaged && config.automaticUpdates === true &&
           config.resumeAfterUpdate.version === app.getVersion()) {
         pendingRuntimeResume = config.resumeAfterUpdate;
       }
@@ -3512,30 +3524,56 @@ app.whenReady().then(() => {
     "instafy:startDesktopRuntime",
     async (event, request: DesktopRuntimeStartRequest | DesktopRuntimeResumeRequest): Promise<DesktopRuntimeStartResponse | null> => {
       const callerUrl = assertAllowedCaller(event);
-      const resume = "resumeAfterUpdate" in request;
+      const restore = "restoreWorkspace" in request;
+      const resume = restore || "resumeAfterUpdate" in request;
+      const resumeLease = resume ? captureStudioRendererGeneration(event) : null;
+      const handoffCurrent = () => {
+        if (!restore || !request.handoffId) return true;
+        const browser = personalBrowserHost?.getStatus();
+        return browser?.projectId === request.projectId && !browser.agentControlEnabled &&
+          browser.humanInputRequest?.handoffId === request.handoffId &&
+          browser.humanInputRequest.expiresAtMs > Date.now();
+      };
       const personalBrowserRendererLease = !resume && request.enablePersonalBrowser === true
         ? captureStudioRendererGeneration(event)
         : null;
       const launchRuntime = () => serializeDesktopRuntimeMutation(async () => {
-        const hint = pendingRuntimeResume;
-        pendingRuntimeResume = undefined;
         let payload: DesktopRuntimeStartRequest;
         if (resume) {
-          if (!hint || desktopRuntime || pausedPersonalBrowserRuntime ||
-              !desktopUpdaterStatus.automaticUpdates) return null;
-          const lease = captureStudioRendererGeneration(event);
+          let hint: DesktopRuntimeUpdateResume | DesktopWorkspaceResume | undefined;
+          if (restore) {
+            if (desktopRuntime || desktopQuitCoordination) return null;
+            if (request.handoffId) {
+              if (!pausedPersonalBrowserRuntime || pausedPersonalBrowserRuntime.projectId !== request.projectId ||
+                  !handoffCurrent()) return null;
+              hint = pausedPersonalBrowserRuntime.displacedWorkspace;
+              pausedPersonalBrowserRuntime.displacedWorkspace = undefined;
+            } else {
+              if (pausedPersonalBrowserRuntime) return null;
+              hint = reopenWorkspace;
+              reopenWorkspace = undefined;
+            }
+            if (!hint) return null;
+          } else {
+            hint = pendingRuntimeResume;
+            pendingRuntimeResume = undefined;
+            if (!hint || desktopRuntime || pausedPersonalBrowserRuntime ||
+                !desktopUpdaterStatus.automaticUpdates) return null;
+          }
           const session = normalizeVisibleInstafySession(await withDesktopRuntimeTimeout(
-            resolveVisibleSupabaseSession(event), DESKTOP_RENDERER_SESSION_TIMEOUT_MS, "Update session",
+            resolveVisibleSupabaseSession(event), DESKTOP_RENDERER_SESSION_TIMEOUT_MS, "Workspace session",
           ));
-          assertStudioRendererGenerationCurrent(lease);
+          if (!resumeLease || !studioRendererGenerationIsCurrent(resumeLease)) return null;
           if (!session) return null;
-          const projectId = projectToResumeAfterUpdate(hint, session.userId, app.getVersion());
+          const projectId = projectToResume(hint, session.userId, app.getVersion(), restore ? request : undefined);
           if (!projectId) return null;
           payload = {
             projectId, displayName: "Instafy Desktop", controllerUrl: request.controllerUrl,
             controllerCredentialMode: "ambient", controllerAccessToken: session.accessToken,
           };
         } else {
+          pendingRuntimeResume = undefined;
+          reopenWorkspace = undefined;
           payload = request;
         }
         if (personalBrowserRendererLease) {
@@ -3651,6 +3689,10 @@ app.whenReady().then(() => {
         instafyUserId: launchGrantUserId,
       });
 
+      // New consent may have been given since quit. Only an explicit start
+      // or the owning feature may start a workspace with a launch grant.
+      if (restore && desktopRuntimeLaunchGrantsHeld(launchGrants)) return null;
+      let displacedWorkspace: DesktopWorkspaceResume | undefined;
       if (desktopRuntime) {
         const sameProject = desktopRuntime.projectId === requestedProjectId;
         const samePersonalBrowser = personalBrowserCredentials
@@ -3705,6 +3747,10 @@ app.whenReady().then(() => {
           );
         }
         await stopReplacedDesktopRuntime(previous);
+        displacedWorkspace = enablePersonalBrowser && sameProject &&
+          previous.controllerUrl === controllerUrl && previous.launchGrantUserId === trustedControllerBinding.boundUserId &&
+          !desktopRuntimeLaunchGrantsHeld(previous.launchGrants)
+          ? workspaceResumeHint(previous, app.getVersion()) : undefined;
       }
 
       const config = readConfig();
@@ -3767,6 +3813,7 @@ app.whenReady().then(() => {
         (typeof payload.displayName === "string" && payload.displayName.trim().length > 0
           ? payload.displayName.trim()
           : null) ?? os.hostname();
+      if (resumeLease && (!studioRendererGenerationIsCurrent(resumeLease) || !handoffCurrent())) return null;
       // An explicit start supersedes any suspended Personal Browser launch.
       pausedPersonalBrowserRuntime = null;
 
@@ -3828,6 +3875,7 @@ app.whenReady().then(() => {
         }
         registerDesktopRuntime(handle, {
           projectId,
+          displacedWorkspace,
           controllerUrl,
           controllerCredentialProvenance,
           logFilePath,
@@ -3846,7 +3894,7 @@ app.whenReady().then(() => {
       } catch (error) {
         let finalError = error;
         const message = error instanceof Error ? error.message : String(error);
-        if (!app.isPackaged && message.includes("Unable to locate runtime-agent binary")) {
+        if (!resume && !app.isPackaged && message.includes("Unable to locate runtime-agent binary")) {
           const selected = await promptForRuntimeBinary(window);
           if (selected) {
             const nextConfig: DesktopAppConfig = { ...config, runtimeBinaryPath: selected };
@@ -3880,6 +3928,7 @@ app.whenReady().then(() => {
     assertAllowedCaller(event);
     await serializeDesktopRuntimeMutation(async () => {
       pendingRuntimeResume = undefined;
+      reopenWorkspace = undefined;
       const runtime = desktopRuntime;
       pausedPersonalBrowserRuntime = null;
       // The person wants nothing running here, also when the runtime had

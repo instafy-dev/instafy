@@ -245,7 +245,7 @@ describe("SecretRequestEntry", () => {
     expect(input).not.toBeNull();
     expect(input?.value).toBe("");
     expect(input?.getAttribute("aria-label")).toBe("Installation access token value");
-    expect(input?.className).toContain("[-webkit-text-security:disc]");
+    expect(input?.type).toBe("password");
     expect(input?.getAttribute("autocomplete")).toBe("off");
     expect(input?.getAttribute("data-1p-ignore")).toBe("true");
 
@@ -680,7 +680,7 @@ describe("SecretRequestEntry", () => {
     expect(byTestId("secret-request-continue")).not.toBeNull();
   });
 
-  it("names words pasted in place of the value as they land, unmasks them, and holds Save", async () => {
+  it("rejects a paste containing extra words without revealing the token or its replacement", async () => {
     const request = secretRequest();
     mocks.activeMessages.push(request);
     await renderEntry(request, details());
@@ -688,23 +688,21 @@ describe("SecretRequestEntry", () => {
 
     await typeValue("Installation access token ntn example");
 
-    // Said under the field, before Save, and the field unmasks: a masked
-    // sentence looks like a token.
+    // A copied label can include the real key. Only the reveal button may show it.
     expect(byTestId("secret-request-value-NOTION_API_KEY-problem")?.textContent).toBe(
       "That has spaces in it, and a token never does. Copy only the value itself, not the words around it.",
     );
-    expect(container.querySelector('[aria-label="Hide value"]')).not.toBeNull();
+    const input = byTestId<HTMLInputElement>("secret-request-value-NOTION_API_KEY")!;
+    expect(input.type).toBe("password");
     expect(byTestId("secret-request-save")?.getAttribute("data-disabled")).not.toBeNull();
     await pressSave();
     expect(mocks.createSecret).not.toHaveBeenCalled();
     expect(mocks.onSubmit).not.toHaveBeenCalled();
-    // The field keeps what was pasted so the mistake can be seen and fixed.
-    expect(byTestId<HTMLInputElement>("secret-request-value-NOTION_API_KEY")?.value).toBe(
-      "Installation access token ntn example",
-    );
+    expect(input.value).toBe("Installation access token ntn example");
 
     // The right value clears it and Save opens again.
     await typeValue("ntn_example");
+    expect(input.type).toBe("password");
     expect(byTestId("secret-request-value-NOTION_API_KEY-problem")).toBeNull();
     expect(byTestId("secret-request-save")?.getAttribute("data-disabled")).toBeNull();
   });
@@ -887,6 +885,7 @@ describe("SecretRequestEntry", () => {
     await renderEntry(request, details());
 
     const input = byTestId<HTMLInputElement>("secret-request-value-NOTION_API_KEY");
+    await typeValue("inert-example");
     const reveal = query<HTMLButtonElement>('button[aria-label="Show value"]');
     expect(reveal).not.toBeNull();
     // Inside the field box, not a sibling of it, and the field leaves room.
@@ -905,12 +904,13 @@ describe("SecretRequestEntry", () => {
       await Promise.resolve();
     });
 
-    expect(byTestId<HTMLInputElement>("secret-request-value-NOTION_API_KEY")?.className).not.toContain(
-      "[-webkit-text-security:disc]",
-    );
-    expect(query<HTMLButtonElement>('button[aria-label="Hide value"]')?.getAttribute("aria-pressed")).toBe(
-      "true",
-    );
+    expect(input?.type).toBe("text");
+    expect(input?.value).toBe("inert-example");
+    const hide = query<HTMLButtonElement>('button[aria-label="Hide value"]')!;
+    expect(hide.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => hide.click());
+    expect(input?.type).toBe("password");
+    expect(input?.value).toBe("inert-example");
   });
 
   it("leaves a value the pack marked not sensitive unmasked", async () => {
@@ -927,7 +927,7 @@ describe("SecretRequestEntry", () => {
     await renderEntry(request, setting);
 
     const input = byTestId<HTMLInputElement>("secret-request-value-FREEFINANCE_API_BASE_URL");
-    expect(input?.className).not.toContain("[-webkit-text-security:disc]");
+    expect(input?.type).toBe("text");
     // Still not a login field, and still saved to the space's secrets.
     expect(input?.getAttribute("data-1p-ignore")).toBe("true");
     expect(text()).toContain("Saved in this space’s Secrets, never in the chat.");

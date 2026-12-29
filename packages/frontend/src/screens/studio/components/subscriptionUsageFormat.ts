@@ -57,6 +57,28 @@ export function parseSubscriptionUsage(raw: unknown): ParticipantSubscriptionUsa
   };
 }
 
+export function usageTone(remaining: number) {
+  return remaining <= 10 ? "danger" : remaining <= 25 ? "warning" : "muted";
+}
+
+// A reset invalidates the last observation. Only a new report can tell us
+// how much is left. Without a reset, keep at most one window of history.
+export function currentUsageWindows(usage: ParticipantSubscriptionUsage | null, nowMs: number) {
+  if (!usage) return [];
+  return usage.windows
+    .filter(({ resetAt, windowMinutes }) => {
+      const expiresAt = resetAt > 0 ? resetAt : usage.capturedAt + windowMinutes * 60;
+      return expiresAt * 1000 > nowMs;
+    })
+    .sort((a, b) => a.windowMinutes - b.windowMinutes)
+    .map(({ kind, windowMinutes, usedPercent, resetAt }) => ({
+      kind,
+      label: windowLabel(windowMinutes),
+      remaining: 100 - usedPercent,
+      reset: formatReset(resetAt, nowMs),
+    }));
+}
+
 /**
  * Short label for a window keyed off its length: "5h" for the rolling window,
  * "Weekly" for the ~7-day one. Falls back to a sensible hours/days/minutes

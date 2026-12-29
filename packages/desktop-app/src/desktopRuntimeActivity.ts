@@ -31,15 +31,39 @@ export type DesktopRuntimeUpdateResume = {
   createdAt: number;
 };
 
-export function projectToResumeAfterUpdate(
-  hint: DesktopRuntimeUpdateResume,
+// An ordinary quit is scoped to the next launch of this workspace. The
+// update-specific 15-minute timeout applies only to the installer handoff.
+export type DesktopWorkspaceResume = Omit<DesktopRuntimeUpdateResume, "createdAt"> & { controllerUrl: string };
+
+// A normal workspace can be restored only for the signed-in person who
+// started it. Never serialize start options, browser capabilities or grants.
+export function workspaceResumeHint(
+  runtime: { projectId: string; controllerUrl: string; launchGrantUserId: string | null; personalBrowser?: unknown },
+  version: string,
+): DesktopWorkspaceResume | undefined {
+  if (!runtime.launchGrantUserId || runtime.personalBrowser) return undefined;
+  return {
+    projectId: runtime.projectId, controllerUrl: runtime.controllerUrl,
+    userId: runtime.launchGrantUserId, version,
+  };
+}
+
+export function projectToResume(
+  hint: DesktopRuntimeUpdateResume | DesktopWorkspaceResume,
   userId: string,
   version: string,
+  workspace?: { projectId: string; controllerUrl: string },
   now = Date.now(),
 ): string | null {
-  const age = now - hint.createdAt;
+  if (workspace) {
+    if (!("controllerUrl" in hint) || hint.controllerUrl !== workspace.controllerUrl ||
+        hint.projectId !== workspace.projectId) return null;
+  } else {
+    if (!("createdAt" in hint)) return null;
+    const age = now - hint.createdAt;
+    if (!Number.isFinite(hint.createdAt) || age < 0 || age > 15 * 60_000) return null;
+  }
   if (!userId || hint.userId !== userId || hint.version !== version ||
-      !Number.isFinite(hint.createdAt) || age < 0 || age > 15 * 60_000 ||
       typeof hint.projectId !== "string" ||
       !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(hint.projectId)) return null;
   return hint.projectId;

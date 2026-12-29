@@ -785,6 +785,12 @@ finish; revocation alone is not sufficient. Until then, manual input and Resume
 remain blocked. A 15-second drain timeout reports an error but keeps the shield
 locked rather than falsely claiming control has returned.
 
+When a sign-in handoff pauses a browser that replaced the normal workspace on
+this computer, Desktop can start that workspace again while the person signs in.
+The agent still needs **Let Octo continue** to regain browser control. This lets
+Studio check installed files after saving a key while the browser remains paused.
+Opening a browser by itself creates no request to start a workspace.
+
 **Let Octo continue** is an explicit new browser turn, not resumption of a suspended
 tool call. During a manual step, it is the only resume-and-send action: ordinary
 toolbar Resume and Retry agent control are hidden, including after a failed

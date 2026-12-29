@@ -1,5 +1,5 @@
 import { useStudioEditorDismissal } from "../../../navigation/useStudioEditorDismissal";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Eye, EyeClosed, Plus } from "iconoir-react";
 import { Badge } from "../../../components/Badge";
@@ -36,11 +36,9 @@ import {
   setPendingProjectSecretPrefill,
   type PendingProjectSecretPrefill,
 } from "./secretManagerDeepLink";
+import { secretInputProps } from "./secretInputProps";
 
 type SecretModalMode = "create" | "edit";
-type TextSecurityStyle = CSSProperties & {
-  WebkitTextSecurity?: string;
-};
 
 /** What the space's Secrets say about a secret the credential guard refuses (docs/Local-Engine-Turns.md 6). */
 export const REFUSED_SECRET_NOTICE = "Instafy no longer stores Claude sign-ins; remove it";
@@ -153,34 +151,6 @@ function SecretModal({
   const valuePlaceholder = mode === "edit" ? "Leave blank to keep current value" : "";
   const valueInputRef = useRef<HTMLInputElement | null>(null);
   const didAutoFocusRef = useRef(false);
-  const canMaskWithTextSecurity = useMemo(() => {
-    if (typeof window === "undefined") {
-      return false;
-    }
-    try {
-      const style = window.document?.documentElement?.style;
-      if (style && ("WebkitTextSecurity" in style || "webkitTextSecurity" in style)) {
-        return true;
-      }
-    } catch {
-      // Ignore style access failures and fall back to CSS.supports.
-    }
-    const cssSupports = (
-      window as unknown as { CSS?: { supports?: (property: string, value: string) => boolean } }
-    ).CSS?.supports;
-    if (typeof cssSupports !== "function") {
-      return false;
-    }
-    try {
-      return cssSupports("-webkit-text-security", "disc");
-    } catch {
-      return false;
-    }
-  }, []);
-
-  const valueInputType = valueVisible ? "text" : canMaskWithTextSecurity ? "text" : "password";
-  const valueInputStyle: TextSecurityStyle | undefined =
-    !valueVisible && canMaskWithTextSecurity ? { WebkitTextSecurity: "disc" } : undefined;
 
   useEffect(() => {
     if (!isOpen) {
@@ -276,20 +246,12 @@ function SecretModal({
             value={value}
             onChange={(event) => onValueChange(event.target.value)}
             placeholder={valuePlaceholder}
-            type={valueInputType}
-            style={valueInputStyle}
+            {...secretInputProps(valueVisible)}
             size="sm"
             radius="xl"
             className="pr-12"
             disabled={pending}
             name="project-secret-value"
-            autoComplete="off"
-            autoCapitalize="none"
-            autoCorrect="off"
-            spellCheck={false}
-            data-lpignore="true"
-            data-bwignore="true"
-            data-1p-ignore="true"
             data-testid="project-secret-value-input"
           />
           <ToggleIconButton

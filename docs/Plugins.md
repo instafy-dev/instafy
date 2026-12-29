@@ -302,6 +302,8 @@ the key hidden there. People watching the shared browser can see its pages, and 
 page snapshots. Reveal the key in your own private tab and paste it into the masked field in
 Studio. **I’ll provide it myself** moves focus to the masked field or **Add secret**.
 You can also use the field directly. Never paste a key into chat.
+Sensitive fields use the browser’s native password control. Even if Studio warns
+that a pasted value includes extra words, it stays hidden until you choose to show it.
 
 Review which agents can use the key before choosing **Save and continue**. A new key
 defaults to Octo. Replacing a key keeps its existing access unless the card names a
