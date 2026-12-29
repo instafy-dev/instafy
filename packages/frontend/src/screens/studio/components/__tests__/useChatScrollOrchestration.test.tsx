@@ -142,6 +142,7 @@ function AnchorHarness({
   live = false,
   historyVisit = visit(conversationId),
   pendingTab,
+  pendingJobId,
   clientHeight = 200,
   mobileAnchor = false,
   scrollPaddingTop = 0,
@@ -159,6 +160,7 @@ function AnchorHarness({
   live?: boolean;
   historyVisit?: ChatScrollHistoryVisit | null;
   pendingTab?: Omit<ChatScrollHistoryVisit, "key">;
+  pendingJobId?: string;
   clientHeight?: number | (() => number);
   mobileAnchor?: boolean;
   scrollPaddingTop?: number;
@@ -204,7 +206,8 @@ function AnchorHarness({
     peerTypingLabel: null,
   });
   return (
-    <ChatScrollSnapshotBoundary identity={JSON.stringify([historyVisit, conversationId])} messages={messages} capture={controller.recordScrollPosition}>
+    <ChatScrollSnapshotBoundary identity={JSON.stringify([historyVisit, conversationId])} messages={messages}
+      capture={leaving => controller.recordScrollPosition(leaving, pendingJobId)}>
     <div style={{ scrollPaddingTop }} ref={(node) => {
       controller.scrollContainerRef.current = node;
       if (node) {
@@ -1427,6 +1430,22 @@ describe("useChatScrollController", () => {
       expect(node.scrollTop).toBeLessThan(700);
       expect(node.scrollTop + node.clientHeight).toBeGreaterThan(700);
     } else expect(node.scrollTop).toBe(1400);
+  });
+
+  it.each([
+    ["reply", "job", "succeeded", 620], [true, "job", "succeeded", 620],
+    [true, "other", "succeeded", 1500], [true, "job", "in_progress", 1500], [false, "job", "succeeded", 1500],
+  ] as const)("resumes only the finished reply when leaving during Thinking (%s, %s, %s)", async (resume, jobId, outcome, expected) => {
+    const id = "unseen-" + resume + jobId + outcome;
+    await act(async () => root.render(<AnchorHarness conversationId={id} live pendingJobId="job"
+      rows={[{ id: "question", top: 400, height: 100 }]} scrollHeight={500} />));
+    await act(async () => root.render(null));
+    await act(async () => root.render(<AnchorHarness conversationId={id} historyVisit={{ ...visit(id, "return"), resume }}
+      historyMessages={[{ ...createMessage("saved"), metadata: { jobId, outcome } }]}
+      rows={[{ id: "turn", top: 500, height: 1200, shows: "saved", replyInset: 120 }]} scrollHeight={1700} />));
+    const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+    // The reply begins 120 px into the turn. Otherwise keep following the bottom.
+    expect(node.scrollTop).toBe(expected);
   });
 
   it("keeps following when the tab reopens before the reply finishes", async () => {

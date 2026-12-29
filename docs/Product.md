@@ -472,7 +472,8 @@ the same relative position within a long reply. If the message is no longer load
 starts at the oldest available message, where earlier history can be requested. Conversations
 left at the bottom keep following new messages until the reader scrolls up. If a reply
 finishes while you’re in another tab, reopening its tab picks up near the last text you
-saw, just like **View** on the reply notification.
+saw, just like **View** on the reply notification. If you left during **Thinking…**
+before the first word appeared, both open at the beginning of the reply.
 
 When you quit Desktop while reading a saved reply, reopening the same tab returns to
 that place if the message is still available. A reply grouped with an agent’s work uses
