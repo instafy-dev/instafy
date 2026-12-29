@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   isRunFailurePromptFromThisClient,
   isRunFailureRecentForAutoRetry,
+  messageAgentHandle,
   promptMetadataRecords,
   readRunFailureRetryOf,
   resolveRunFailureRetrySource,
@@ -40,8 +41,11 @@ import {
   browserRequestTransport,
   browserRequestUnavailableReason,
   isBrowserTurnPromptMetadata,
+  isUnsentBrowserRequestNotice,
   macWindowBlockReason,
   readBrowserRequestOf,
+  type BrowserGuideGuard,
+  type BrowserLimitChoice,
   type BrowserRequest,
   type BrowserRequestCardState,
   type BrowserRequestHost,
@@ -53,6 +57,7 @@ import type { SharedBrowserHostRefresh } from "./useSharedBrowserHostSnapshot";
 
 /** How a continuation is shown and recorded. */
 export type BrowserTaskExtras = {
+  assertGuideCurrent?: BrowserGuideGuard;
   /**
    * What the chat shows in place of the task: a one-line notice. A message
    * Octo sent straight to the browser, opened by Studio itself, keeps one too,
@@ -183,6 +188,7 @@ type Options = {
   refreshSharedTabs?: (() => Promise<unknown>) | null;
   /** The agent the notice names, as in "Octo opened Instafy's browser". */
   agentName?: string;
+  agentHandle?: string;
   activate: (transport: BrowserTransport, plan: BrowserAutoStartPlan | null) => void;
   continueTask: (transport: BrowserTransport, message: string, extras: BrowserTaskExtras) => Promise<boolean>;
   /**
@@ -321,13 +327,13 @@ function sameDraftHold(a: DraftHold | null, b: DraftHold | null): boolean {
 }
 
 /**
- * An automatic start that no longer applies by the time the browser is
+ * An automatic start or walkthrough that no longer applies when the browser is
  * ready: the card stays a button, without a reason or a toast.
  */
-class BrowserAutoStartDropped extends Error {
+class BrowserRequestDropped extends Error {
   constructor() {
     super("");
-    this.name = "BrowserAutoStartDropped";
+    this.name = "BrowserRequestDropped";
   }
 }
 
@@ -356,13 +362,23 @@ const BROWSER_CHANGED_MESSAGE = "The browser or conversation changed before this
 function autoStartStillApplies(current: Options, key: string): boolean {
   const auto = current.auto;
   if (!auto || current.busy || auto.activeRunIds.size > 0 || auto.blocked) return false;
-  const index = current.messages.findIndex((message) =>
-    browserRequestKey(message) === key && browserRequestFromMessage(message) !== null);
-  if (index < 0) return false;
-  if (current.messages.slice(index + 1).some((message) =>
-    message.role === "user" || browserRequestFromMessage(message) !== null)) return false;
-  return !browserRequestContinuedKeys(current.messages).has(key);
+  return unansweredCard(current.messages, key) !== null;
 }
+
+function unansweredCard(messages: ChatMessage[], key: string): ChatMessage | null {
+  const index = messages.findIndex((message) =>
+    browserRequestKey(message) === key && browserRequestFromMessage(message) !== null);
+  if (index < 0 || messages.slice(index + 1).some((message) => message.role === "user"
+    ? readBrowserRequestOf(message) !== key || !isUnsentBrowserRequestNotice(message)
+    : browserRequestFromMessage(message) !== null)) return null;
+  return browserRequestContinuedKeys(messages).has(key) ? null : messages[index]!;
+}
+
+type PendingRequest = {
+  guideKey: string | null;
+  choice?: Exclude<BrowserLimitChoice, "dismiss">;
+  tabsReadSince: number | null;
+};
 
 /**
  * The model requests a handoff with a `request_browser` card. Pressing the
@@ -413,10 +429,11 @@ function autoStartStillApplies(current: Options, key: string): boolean {
  * does, and leaves the person in Chat: only a press switches to the Browser
  * view. A failed start leaves the button and says why.
  *
- * A press for Instafy's browser never waits silently: when the browser view
- * shows an error, or Instafy's browser keeps answering that it is not
- * running for two minutes, the card says so at once. On the conversation's
- * machine it also reads that browser (at once when it was open already,
+ * A guided press may wait on the person's choice at this space's machine
+ * limit. Otherwise the card reports an error as soon as the browser view
+ * shows one, or after two minutes of the browser saying it is not running.
+ * On the conversation's machine it also reads that browser (at once when
+ * it was open already,
  * otherwise after three seconds, then every three seconds): a poisoned one,
  * or one that failed again in a new start after the press asked it to
  * attach again, ends the press with the reason. A browser that was open
@@ -438,7 +455,19 @@ export function useChatBrowserRequest(options: Options) {
     generation.current += 1;
     openedAt.current = Date.now();
   }
-  const pending = useRef(false);
+  const pending = useRef<PendingRequest | null>(null);
+  const cancelPendingGuide = useCallback((jobId?: string) => {
+    const active = pending.current;
+    if (active?.guideKey && (jobId === undefined || active.guideKey === `job:${jobId}`)) active.choice = "cancel";
+  }, []);
+  const onSameSpaceLimit = useCallback((choice: BrowserLimitChoice) => {
+    const active = pending.current;
+    if (!active?.guideKey || active.choice === "cancel") return;
+    // A notice left over from an earlier open cannot answer a new press.
+    if ((choice === "retry" || choice === "dismiss") && active.choice !== "waiting") return;
+    active.choice = choice === "dismiss" ? "cancel" : choice;
+    if (choice === "retry") active.tabsReadSince = Date.now();
+  }, []);
   // A card Studio has not claimed yet because it waits on a reading of
   // Instafy's browser, or because that browser is someone else's for now.
   const [autoWaiting, setAutoWaiting] = useState(false);
@@ -481,7 +510,7 @@ export function useChatBrowserRequest(options: Options) {
         !(plan.kind === "personal" && transport === "personal") &&
         !(plan.kind === "attach" && transport === "shared") &&
         !(plan.kind === "continue" && transport === "shared")) {
-      throw new BrowserAutoStartDropped();
+      throw new BrowserRequestDropped();
     }
     const attachRuntimeId = plan?.kind === "attach" ? plan.runtimeId : null;
     const continueRuntimeId = plan?.kind === "continue" ? plan.runtimeId : null;
@@ -496,7 +525,32 @@ export function useChatBrowserRequest(options: Options) {
     // the tab was hidden, and a blank tab no chat used then may show someone's
     // page by now. They are read now, and every 2.5 s while the card opens.
     const tabsReadSince = autoStarted && transport === "shared" && !isAppForeground() ? startedAtMs : null;
-    pending.current = true;
+    // Keep the original press, never a saved task to replay on a later open.
+    // Retry of an already dispatched prompt has its own continuation rules.
+    const guideKey = pressed && request.credentialSetup && !extraMetadata ? key : null;
+    const active: PendingRequest = { guideKey, tabsReadSince };
+    const original = guideKey ? unansweredCard(captured.messages, key) : null;
+    const originalAgent = original ? messageAgentHandle(original) : "";
+    if (guideKey && (!original || (originalAgent && originalAgent !== captured.agentHandle) ||
+        browserRequestDestinations(request.task).length !== 1)) throw new BrowserRequestDropped();
+    let checkedMessages = captured.messages;
+    const assertGuideCurrent: BrowserGuideGuard = (phase) => {
+      const current = latest.current;
+      if (active.choice === "cancel" || generation.current !== epoch || !current.canWrite || !current.ready ||
+          !current.open || current.transport !== transport || current.sharedUnavailable ||
+          current.agentHandle !== captured.agentHandle || current.auto?.chatClientSessionId !== captured.auto?.chatClientSessionId ||
+          current.auto?.heldByOther || current.sharedHost?.heldByOther || current.auto?.presence?.remoteController) {
+        throw new BrowserRequestDropped();
+      }
+      // Submit can append its own user notice before controller preflight ends.
+      if (phase === "dispatch" || current.messages === checkedMessages) return;
+      const card = unansweredCard(current.messages, key);
+      if (!original || !card || card.id !== original.id || card.authorId !== original.authorId ||
+          messageAgentHandle(card) !== originalAgent ||
+          JSON.stringify(browserRequestFromMessage(card)) !== JSON.stringify(request)) throw new BrowserRequestDropped();
+      checkedMessages = current.messages;
+    };
+    pending.current = active;
     try {
       captured.activate(transport, plan);
       if (tabsReadSince !== null) void captured.refreshSharedTabs?.();
@@ -532,6 +586,7 @@ export function useChatBrowserRequest(options: Options) {
       await new Promise((resolve) => window.setTimeout(resolve, 0));
       for (;;) {
         const current = latest.current;
+        if (active.choice === "cancel") throw new BrowserRequestDropped();
         if (generation.current !== epoch || !current.canWrite) throw new Error(BROWSER_CHANGED_MESSAGE);
         const blocked = transport === "personal" && macWindowBlockReason(current.macComputerUse);
         if (blocked) throw new Error(blocked);
@@ -539,7 +594,7 @@ export function useChatBrowserRequest(options: Options) {
         // nothing: it goes only while that browser stays open on its machine.
         if (continueRuntimeId && (!current.open || current.transport !== transport ||
             (current.sharedRuntimeId ?? null) !== continueRuntimeId)) {
-          throw new BrowserAutoStartDropped();
+          throw new BrowserRequestDropped();
         }
         if (activated && (!current.open || current.transport !== transport)) throw new Error(BROWSER_CHANGED_MESSAGE);
         if (!activated && current.open && current.transport === transport) {
@@ -552,13 +607,19 @@ export function useChatBrowserRequest(options: Options) {
           if (attachBound && !sameRuntime) throw new Error(BROWSER_CHANGED_MESSAGE);
           attachBound ||= sameRuntime;
         }
-        if (activated && !current.busy &&
+        // An open page cannot answer the machine-limit notice. Only its retry
+        // is allowed to carry the press on, within the original deadline.
+        const waitingForChoice = active.choice === "waiting";
+        if (guideKey && activated) assertGuideCurrent("submit");
+        const viewError = current.sharedError && current.sharedError.atMs >= (active.tabsReadSince ?? startedAtMs)
+          ? current.sharedError : null;
+        if (activated && !current.busy && !waitingForChoice && !(guideKey && viewError) &&
             (transport === "personal" ? current.personalReady : current.sharedReady) &&
-            (tabsReadSince === null || (current.sharedTabsReadAtMs ?? Number.NEGATIVE_INFINITY) >= tabsReadSince) &&
+            (active.tabsReadSince === null || (current.sharedTabsReadAtMs ?? Number.NEGATIVE_INFINITY) >= active.tabsReadSince) &&
             (!attachRuntimeId || attachBound)) {
           if (autoStarted) {
             // Nobody wrote or started anything while the browser opened.
-            if (!autoStartStillApplies(current, key)) throw new BrowserAutoStartDropped();
+            if (!autoStartStillApplies(current, key)) throw new BrowserRequestDropped();
           }
           if (attachRuntimeId) {
             const auto = current.auto!;
@@ -597,7 +658,7 @@ export function useChatBrowserRequest(options: Options) {
                 (settled.sharedRuntimeId ?? null) !== attachRuntimeId) {
               throw new Error(BROWSER_CHANGED_MESSAGE);
             }
-            if (!autoStartStillApplies(settled, key)) throw new BrowserAutoStartDropped();
+            if (!autoStartStillApplies(settled, key)) throw new BrowserRequestDropped();
             // Only a known conflict refuses.
             if (settled.auto?.heldByOther || settled.auto?.presence?.remoteController === true ||
                 sharedBrowserHostHeldByOther(hostReading!.snapshot!)) {
@@ -612,8 +673,9 @@ export function useChatBrowserRequest(options: Options) {
           // A message Octo sent straight to the browser goes on from the
           // person's own browser turn right before it, in that turn's tab.
           const followUp = browserFollowUpOf(sending, request, transport, routedJobId);
-          if (goesOn && !followUp) throw new BrowserAutoStartDropped();
+          if (goesOn && !followUp) throw new BrowserRequestDropped();
           const sent = await sending.continueTask(transport, browserRequestContinuation(request), {
+            ...(guideKey ? { assertGuideCurrent } : {}),
             // The chat keeps the continuation as this one line; what it sends
             // is the task. A message Octo sent straight to the browser has the
             // person's own words as its task: shown as those words, the
@@ -641,20 +703,16 @@ export function useChatBrowserRequest(options: Options) {
           if (!sent) throw new Error("The browser task was not sent. You can retry from its message.");
           return;
         }
-        if (transport === "shared" && activated) {
-          // The browser view shows why it cannot open: the card says so now
-          // instead of waiting out the deadline. An error from before this
-          // start is not this start's answer.
-          const viewError = current.sharedError ?? null;
-          if (viewError && viewError.atMs >= startedAtMs) throw new Error(browserViewFailure(viewError.message));
+        if (transport === "shared" && activated && !waitingForChoice) {
+          if (viewError) throw new Error(browserViewFailure(viewError.message));
           // Instafy's browser kept answering that it is not running.
           const notReadySince = current.sharedNotReadySinceMs ?? null;
           if (notReadySince !== null &&
-              Date.now() - Math.max(notReadySince, startedAtMs) >= SHARED_BROWSER_HOST_WAIT_TIMEOUT_MS) {
+              Date.now() - Math.max(notReadySince, active.tabsReadSince ?? startedAtMs) >= SHARED_BROWSER_HOST_WAIT_TIMEOUT_MS) {
             throw new Error(SHARED_BROWSER_HOST_COPY.didNotOpen);
           }
         }
-        if (pressed && activated) {
+        if (pressed && activated && !active.choice) {
           const sharedHost = current.sharedHost;
           const readable = Boolean(sharedHost?.refresh && sharedHost.runtimeId) &&
             (current.sharedRuntimeId ?? null) === sharedHost?.runtimeId;
@@ -706,7 +764,7 @@ export function useChatBrowserRequest(options: Options) {
         await new Promise((resolve) => window.setTimeout(resolve, 100));
       }
     } finally {
-      pending.current = false;
+      pending.current = null;
     }
   }, []);
 
@@ -728,6 +786,7 @@ export function useChatBrowserRequest(options: Options) {
       await start(key, request, null, extraMetadata);
       setCardState(key, { kind: "opened" });
     } catch (error: unknown) {
+      if (error instanceof BrowserRequestDropped) throw error;
       const message = error instanceof Error && error.message ? error.message : "Unable to continue in the browser.";
       if (generation.current === epoch) {
         setCardState(key, { kind: "button", reason: message });
@@ -744,7 +803,9 @@ export function useChatBrowserRequest(options: Options) {
       const message = captured.messages.find((entry) => entry.id === detail?.messageId);
       const request = message && browserRequestFromMessage(message);
       if (!message || !request || !detail) return;
-      detail.completion = startByHand(browserRequestKey(message), request, null);
+      const key = browserRequestKey(message);
+      if (pending.current?.guideKey === key) return;
+      detail.completion = startByHand(key, request, null);
     };
     window.addEventListener("instafy:request-browser", handler);
     return () => {
@@ -955,7 +1016,7 @@ export function useChatBrowserRequest(options: Options) {
     void start(key, request, plan, null, followUp !== null).then(
       () => setCardState(key, { kind: "opened" }),
       (error: unknown) => {
-        if (error instanceof BrowserAutoStartDropped) {
+        if (error instanceof BrowserRequestDropped) {
           setCardState(key, { kind: "button", reason: null });
           return;
         }
@@ -1005,5 +1066,5 @@ export function useChatBrowserRequest(options: Options) {
     return sameCardState(shown.get(draftHold.key), held) ? shown : new Map(shown).set(draftHold.key, held);
   }, [cardStates, draftHold, opensSoon]);
 
-  return { cardStates: shownCardStates, retryContinuation, autoWaiting };
+  return { cardStates: shownCardStates, retryContinuation, autoWaiting, onSameSpaceLimit, cancelPendingGuide };
 }

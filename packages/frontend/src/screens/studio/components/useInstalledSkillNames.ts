@@ -213,3 +213,16 @@ export function useInstalledSkillNames({
     check,
   };
 }
+
+// The quick listing only checks file names. Before starting setup from a
+// message or a saved key, require the current published copy. An "update"
+// can also mean the entry point is missing, so it cannot prove readiness.
+export async function verifyInstalledConnector(
+  connector: SkillConnector,
+  check: ReturnType<typeof useInstalledSkillNames>["check"],
+) {
+  const state = await check(connector);
+  if (state !== "installed") {
+    throw new Error(`Couldn’t verify the installed ${connector.name} plugin. Check it in Skills, then try again.`);
+  }
+}

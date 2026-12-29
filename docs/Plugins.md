@@ -288,12 +288,23 @@ If the machine reports adding one plugin and setup then fails, Studio waits for 
 It runs `/skills start <name>` on the installed copy, keeping your edits. For a pack with several plugins,
 check the names in **Skills** and run `/skills start <name>` for each one you want to set up.
 
+You can start with “Hey please connect with my Notion” in a one-to-one chat. If the plugin
+is missing, review the access it needs and choose **Connect and send**. **Send only** sends
+your message without installing it. For an installed integration, Studio checks that the
+files match the current catalog version before starting setup. It leaves your files in place.
+
 Setup checks for an existing connection first. When a plugin needs a key from a known site,
 **Yes, guide me** opens Instafy's browser to help find the settings. Sign in yourself and keep
 the key hidden there. People watching the shared browser can see its pages, and Octo receives
 page snapshots. Reveal the key in your own private tab and paste it into the masked field in
 Studio. **I’ll provide it myself** moves focus to the masked field or **Add secret**.
 You can also use the field directly. Never paste a key into chat.
+
+Review which agents can use the key before choosing **Save and continue**. A new key
+defaults to Octo. Replacing a key keeps its existing access unless the card names a
+different audience. Studio resumes the verified plugin in chat so it can check access.
+If the message fails to send, choose **Continue setup** without saving the key again.
+If Studio cannot verify the plugin, review its files in **Skills** first.
 
 **Installed** says only which files are there. Verify access with the plugin's own setup before reporting
 success. An unreadable folder gets a retry. Manage disabled or incomplete ones from **Skills**, and keep copies

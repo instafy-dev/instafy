@@ -4,9 +4,13 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  IntegrationRequestEntry,
   SecretRequestEntry,
   __resetSavedSecretNameRegistry,
 } from "../ChatCredentialRequestEntries";
+import { CredentialSetupContext } from "../credentialSetup";
+import { BrowserRequestHostContext } from "../browserRequest";
+import { buildConnectorImportMessage, SKILL_CONNECTORS } from "../connectors";
 import type { ChatMessage } from "../../types";
 
 // The card is the only way a value gets in, so these tests hold the shape of
@@ -19,6 +23,8 @@ const mocks = vi.hoisted(() => ({
   activeMessages: [] as ChatMessage[],
   conversations: [] as Array<{ localId: string; messages: ChatMessage[] }>,
   onSubmit: vi.fn(),
+  check: vi.fn(),
+  cancelGuide: vi.fn(),
   openPanelTab: vi.fn(),
   requestUrlPush: vi.fn(),
   showStatus: vi.fn(),
@@ -119,6 +125,12 @@ const PACK_DETAILS: Record<string, unknown> = {
   skill: "notion",
 };
 
+const notion = SKILL_CONNECTORS.find(connector => connector.id === "notion")!;
+const setupHost = { userId: "me", projectId: "project-1", check: mocks.check };
+function setupOpener(content = "/skills start notion"): ChatMessage {
+  return { id: "open", role: "user", authorId: "me", timestamp: 1, content };
+}
+
 function details(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return { ...PACK_DETAILS, ...overrides };
 }
@@ -138,7 +150,11 @@ describe("SecretRequestEntry", () => {
   ) => {
     await act(async () => {
       root.render(
-        <SecretRequestEntry message={message} projectId={projectId} details={detailRecord} />,
+        <CredentialSetupContext.Provider value={projectId === setupHost.projectId ? setupHost : null}>
+          <BrowserRequestHostContext.Provider value={{ transport: "shared", personalAvailable: false, sharedUnavailable: false, cancelPendingGuide: mocks.cancelGuide }}>
+            <SecretRequestEntry message={message} projectId={projectId} details={detailRecord} />
+          </BrowserRequestHostContext.Provider>
+        </CredentialSetupContext.Provider>,
       );
       await Promise.resolve();
     });
@@ -178,6 +194,8 @@ describe("SecretRequestEntry", () => {
     mocks.activeMessages.splice(0);
     mocks.conversations.splice(0);
     mocks.onSubmit.mockReset().mockResolvedValue(undefined);
+    mocks.check.mockReset().mockResolvedValue("installed");
+    mocks.cancelGuide.mockReset();
     mocks.openPanelTab.mockReset();
     mocks.requestUrlPush.mockReset();
     mocks.showStatus.mockReset();
@@ -240,24 +258,13 @@ describe("SecretRequestEntry", () => {
     const request = secretRequest();
     // The card is rendered from a run-thread preview, where the active
     // conversation is not the one holding the request.
-    mocks.conversations.push({ localId: "conversation-thread", messages: [request] });
+    mocks.conversations.push({
+      localId: "conversation-thread", messages: [{ ...setupOpener(), authorId: "teammate" }, request],
+    });
     await renderEntry(request, details());
 
-    const input = byTestId<HTMLInputElement>("secret-request-value-NOTION_API_KEY")!;
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(
-        window.HTMLInputElement.prototype,
-        "value",
-      )?.set;
-      setter?.call(input, "ntn_example");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => {
-      byTestId<HTMLButtonElement>("secret-request-save")?.click();
-      for (let index = 0; index < 12; index += 1) {
-        await Promise.resolve();
-      }
-    });
+    await typeValue("ntn_example");
+    await pressSave();
 
     expect(mocks.createSecret).toHaveBeenCalledTimes(1);
     expect(mocks.createSecret.mock.calls[0][0]).toBe("project-1");
@@ -265,11 +272,124 @@ describe("SecretRequestEntry", () => {
       name: "NOTION_API_KEY",
       value: "ntn_example",
     });
-    // The retry goes to the conversation holding the request, never to whatever
-    // chat happens to be active, and it names the variable and nothing else.
-    // The phrase is the runtime's, sent unchanged.
+    // A teammate's setup does not authorize dispatching a command on this
+    // person's behalf. Keep the ordinary reply in the containing conversation.
+    expect(mocks.check).not.toHaveBeenCalled();
     expect(mocks.onSubmit).toHaveBeenCalledWith("conversation-thread", RUNTIME_REPLY);
     expect(text()).not.toContain("ntn_example");
+  });
+
+  it("returns from browser help to the approved installed plugin without sending the value or source", async () => {
+    const request = secretRequest();
+    request.metadata = { ...request.metadata, jobId: "setup-job", agentHandle: "octo" };
+    const text = "Connect with my Notion";
+    mocks.activeMessages.push({
+      ...setupOpener(text),
+      metadata: { prompt_metadata: {
+        displayContent: text, dispatchContent: buildConnectorImportMessage(notion) + " --request\n" + text,
+      } },
+    }, request, {
+      id: "walk", role: "user", timestamp: request.timestamp + 1, content: "Yes, guide me",
+      metadata: { browserTransport: "shared", browserPageId: "sign-in" },
+    });
+    await renderEntry(request, details());
+    expect(container.textContent).toContain("Only @octo can use it.");
+    await typeValue("ntn_example");
+    await pressSave();
+    expect(mocks.cancelGuide).toHaveBeenCalledWith("setup-job");
+    expect(mocks.check).toHaveBeenCalledWith(notion);
+    expect(mocks.onSubmit).toHaveBeenCalledTimes(1);
+    expect(mocks.onSubmit).toHaveBeenCalledWith("conversation-active", RUNTIME_REPLY, expect.objectContaining({
+      dispatchInput: "/skills start notion", targetAgentHandles: ["octo"], requireDispatch: true,
+    }));
+    expect(JSON.stringify(mocks.onSubmit.mock.calls)).not.toMatch(/ntn_example|github|browser|import/);
+  });
+
+  it.each(["changed", "update"])("can retry verification without another save for a %s copy", async state => {
+    const request = secretRequest();
+    mocks.activeMessages.push(setupOpener(buildConnectorImportMessage(notion)), request);
+    mocks.check.mockResolvedValueOnce(state);
+    await renderEntry(request, details());
+    await typeValue("ntn_example");
+    await pressSave();
+    expect(mocks.onSubmit).not.toHaveBeenCalled();
+    expect(byTestId("secret-request-error")?.textContent).toContain("Skills");
+    await act(async () => { byTestId<HTMLButtonElement>("secret-request-continue")!.click(); });
+    expect(mocks.createSecret).toHaveBeenCalledTimes(1);
+    expect(mocks.onSubmit.mock.calls[0][2].dispatchInput).toBe("/skills start notion");
+  });
+
+  it("keeps an existing grant on replacement and does not send its setup to a different agent", async () => {
+    const request = secretRequest();
+    request.metadata = { ...request.metadata, agentHandle: "octo" };
+    mocks.activeMessages.push(setupOpener(), request);
+    mocks.listSecrets.mockResolvedValue({
+      success: true, secrets: [{ id: "existing", name: "NOTION_API_KEY", agentHandles: ["ledger"] }],
+    });
+    await renderEntry(request, details());
+    await act(async () => { byTestId<HTMLElement>("secret-request-replace")!.click(); });
+    expect(text()).toContain("Only @ledger can use it.");
+    await typeValue("ntn_example");
+    await pressSave();
+    expect(mocks.updateSecret.mock.calls[0][2]).not.toHaveProperty("agentHandles");
+    expect(mocks.onSubmit).not.toHaveBeenCalled();
+    expect(byTestId("secret-request-error")?.textContent).toContain("access");
+  });
+
+  it("keeps the newer grant on a refused save when the card's first read finishes late", async () => {
+    let finishRead!: () => void;
+    mocks.listSecrets.mockReturnValueOnce(new Promise(done => {
+      finishRead = () => done({ success: true, secrets: [] });
+    }));
+    const request = secretRequest();
+    mocks.activeMessages.push(request);
+    await renderEntry(request, details());
+    await typeValue("ntn_example");
+    mocks.listSecrets.mockResolvedValue({
+      success: true, secrets: [{ id: "existing", name: "NOTION_API_KEY", agentHandles: ["ledger"] }],
+    });
+    await pressSave();
+    expect(mocks.updateSecret).not.toHaveBeenCalled();
+    expect(mocks.onSubmit).not.toHaveBeenCalled();
+    await act(async () => { finishRead(); });
+    expect(text()).toContain("Only @ledger can use it.");
+    expect(text()).toContain("Access changed");
+  });
+
+  it.each([
+    null, { assistantEnabled: false }, { extraAgentHandles: ["ledger"] },
+    { threadKind: "agent", ownerAgent: { handle: "ledger" } },
+  ])("abandons a pending verification after a scope change %j", async change => {
+    const request = secretRequest();
+    mocks.activeMessages.push(setupOpener(), request);
+    const chat = { localId: "conversation-active", messages: mocks.activeMessages, assistantEnabled: true, extraAgentHandles: [] };
+    mocks.conversations.push(chat);
+    let resolve!: (state: string) => void;
+    mocks.check.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    await renderEntry(request, details());
+    await typeValue("ntn_example");
+    await pressSave();
+    expect(mocks.check).toHaveBeenCalledOnce();
+    if (change) {
+      Object.assign(chat, change);
+      await renderEntry(request, details());
+    } else {
+      await act(async () => { root.render(null); });
+    }
+    await act(async () => { resolve("installed"); });
+    expect(mocks.onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("shows implicit and preserved recipients on multi-value integration requests", async () => {
+    mocks.listSecrets.mockResolvedValue({
+      success: true, secrets: [{ id: "existing", name: "TEAM_API_KEY", agentHandles: ["ledger"] }],
+    });
+    await act(async () => {
+      root.render(<IntegrationRequestEntry message={secretRequest()} projectId="project-1"
+        details={{ provider: "team", suggestedSecretNames: ["TEAM_API_KEY", "TEAM_CLIENT_ID"] }} />);
+    });
+    expect(text()).toContain("TEAM_API_KEY → @ledger");
+    expect(text()).toContain("TEAM_CLIENT_ID → @octo");
   });
 
   it("only saves while another secret in the same conversation is still missing", async () => {
@@ -810,7 +930,7 @@ describe("SecretRequestEntry", () => {
   it("names the agents allowed to use the value in the caption", async () => {
     const request = secretRequest();
     mocks.activeMessages.push(request);
-    await renderEntry(request, details({ agentHandles: ["octo", "ledger"] }));
+    await renderEntry(request, details({ agentHandles: ["@Octo", "ledger", "octo"] }));
 
     expect(text()).toContain("Only @octo and @ledger can use it.");
     expect(text()).not.toContain("@octo\n");

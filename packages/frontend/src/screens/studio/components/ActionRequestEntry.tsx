@@ -404,6 +404,7 @@ export function ActionRequestEntry({
         if (card.dataset.credentialJob !== job) continue;
         const target = card.querySelector<HTMLElement>("[data-credential-target]:not(:disabled)");
         if (target) {
+          browserHost?.cancelPendingGuide?.(job);
           target.focus();
           setManualKey(browserKey);
           return;
@@ -426,7 +427,7 @@ export function ActionRequestEntry({
           },
           {
             id: "manual", label: "I’ll provide it myself", onPress: manual,
-            isDisabled: !!busyActionId, testId: "browser-request-manual",
+            isDisabled: !!busyActionId && !(shared && browserHost?.cancelPendingGuide), testId: "browser-request-manual",
           },
         ]}
       >

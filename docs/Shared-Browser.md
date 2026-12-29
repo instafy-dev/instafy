@@ -1678,6 +1678,14 @@ other pressed card. **I’ll provide it myself** keeps the browser closed if it 
 and moves focus to the masked field or Add secret. Reveal a key only in a separate
 private tab, outside the shared browser.
 
+When the controller identifies the machine blocking a walkthrough as one in this
+space, Studio keeps the original press pending for up to four minutes in total.
+**Try again** retries the connection. **Stop and open here** can interrupt work
+on that machine and retries only after it stops. When the browser has fresh tabs,
+Studio sends the walkthrough once for the same chat, agent and site. Closing or
+switching the browser, providing the credential, sending a new message or losing
+access cancels the unsent walkthrough. A later open cannot replay it.
+
 For other tasks, Studio opens the Shared Browser by itself for Octo's `request_browser` card
 on the conversation's own machine in a space the controller covers, whether
 that browser runs yet or not, unless someone else has it open, controls it,
@@ -3641,7 +3649,8 @@ unless the policy is `"covered"`.
   it, and keeps waiting for the new launch. Only the person's own open
   asks again, never an automatic reconnect or Studio by itself.
 - **Press on a card.** A press never waits silently. Once the browser view
-  shows an error, the card says so at once, in the sentence the view shows
+  shows an error, apart from the same-space walkthrough choice above, the
+  card says so at once, in the sentence the view shows
   when it is one of the view's own (such as "Instafy's browser is off."),
   otherwise "Instafy's browser could not open. See the browser for details,
   then try again." On the conversation's own machine the press also reads

@@ -82,6 +82,7 @@ import {
 } from "./browserSessionLayout";
 import { browserSessionWsDebugFields } from "./browserSessionDebug";
 import type { SharedBrowserPresence } from "./browserAutoStart";
+import type { BrowserLimitChoice } from "./browserRequest";
 import {
   coalesceBrowserRuntimeEnsure,
   listBrowserRuntimeCandidates,
@@ -472,6 +473,7 @@ export function BrowserSessionModal({
   attachRequestToken = 0,
   autoAttachToken = 0,
   onConnectionErrorChange = null,
+  onSameSpaceLimit = null,
   onViewStateChange = null,
   fillContainer = false,
   toolbarLeading,
@@ -537,6 +539,8 @@ export function BrowserSessionModal({
   autoAttachToken?: number;
   /** The sentence this browser shows when it is not live, or null; null again once it closes. */
   onConnectionErrorChange?: ((error: string | null) => void) | null;
+  /** A guided press may wait for an explicit retry of this space's machine limit. */
+  onSameSpaceLimit?: ((choice: BrowserLimitChoice) => void) | null;
   /** What this browser shows (off, opening, live, failed, blocked); null once it closes. */
   onViewStateChange?: ((state: HostedBrowserViewKind | null) => void) | null;
   fillContainer?: boolean;
@@ -1069,20 +1073,22 @@ export function BrowserSessionModal({
     // Only a currently discovered project session can be selected here. The
     // controller independently reauthorizes the exact runtime at connection.
     if (sessionChoices.scope !== selectionScope || !sessionChoices.candidates.some((item) => item.runtimeId === runtimeId)) return;
+    onSameSpaceLimit?.("cancel");
     setRuntimeChoice({ scope: selectionScope, runtimeId });
     pinnedSessionRef.current = { scope: selectionScope, runtimeId };
     setSessionIdentity({ scope: selectionScope, runtimeId });
     setForcedRuntimeId(null);
     setSessionChooserOpen(false);
     startAttempt();
-  }, [selectionScope, sessionChoices, startAttempt]);
+  }, [onSameSpaceLimit, selectionScope, sessionChoices, startAttempt]);
   const startNewSession = useCallback(() => {
     if (attachMode || !canControlBrowser || !projectId || !window.confirm("Start a separate Shared Browser session? This does not close another running session. Saved logins are restored only when this space has persistence enabled.")) return;
+    onSameSpaceLimit?.("cancel");
     setSessionChooserOpen(false);
     setSessionChoices({ scope: selectionScope, candidates: [], loading: false, error: null });
     setForcedRuntimeId(generateUUID());
     startAttempt();
-  }, [attachMode, canControlBrowser, projectId, selectionScope, startAttempt]);
+  }, [attachMode, canControlBrowser, onSameSpaceLimit, projectId, selectionScope, startAttempt]);
   // The runtime serves RFB's view-only lane: a person who does not drive
   // still watches the page over RFB, with their input dropped by the origin.
   const rfbViewOnlyAvailable = sharedBrowserRfbCapabilities?.viewOnly === true;
@@ -1175,7 +1181,7 @@ export function BrowserSessionModal({
   const blockerProjectCopy = blockerProjectLabel
     ? `${blockerMachineCopy} is running in “${blockerProjectLabel}”.`
     : limitDetails.blockerProjectId
-      ? `${blockerMachineCopy} is running in another space.`
+      ? `${blockerMachineCopy} is running in ${limitDetails.blockerProjectId === projectId ? "this" : "another"} space.`
       : null;
   const runtimeSlotSummary =
     typeof limitDetails.activeCount === "number" &&
@@ -1184,7 +1190,7 @@ export function BrowserSessionModal({
         ? "This team's hosted machine is already in use."
         : `All ${limitDetails.maxActiveCount} hosted machines for this team are in use.`
       : "All hosted machines for this team are in use.";
-  const hasTakeoverBlocker = !attachMode && Boolean(limitDetails.blockerRuntimeId);
+  const hasTakeoverBlocker = canControlBrowser && !attachMode && Boolean(limitDetails.blockerRuntimeId);
   const setContainerElement = useCallback((node: HTMLDivElement | null) => {
     containerRef.current = node;
     setContainerNode((current) => (current === node ? current : node));
@@ -1631,6 +1637,7 @@ export function BrowserSessionModal({
     };
   }, []);
   const handleBrowserDataClearStart = useCallback(() => {
+    onSameSpaceLimit?.("cancel");
     // Keep generic recovery from relaunching the space's machine between the
     // controller's stop and its recheck. The retry after the clear releases
     // it again on the attach or cold path.
@@ -1653,7 +1660,7 @@ export function BrowserSessionModal({
     setRuntimeLimitDetails(null);
     dropConnection();
     runtimeDebugLog("browser-session:reset-start", { projectId });
-  }, [cancelReconnect, clearRetainedBrowserFrame, connectedScopeKey, dropConnection, holdBrowserRuntimeClaim, projectId]);
+  }, [cancelReconnect, clearRetainedBrowserFrame, connectedScopeKey, dropConnection, holdBrowserRuntimeClaim, onSameSpaceLimit, projectId]);
   const handleBrowserDataClearSettled = useCallback(
     (succeeded: boolean) => {
       browserDataClearInFlightRef.current = false;
@@ -1695,20 +1702,44 @@ export function BrowserSessionModal({
     ? "Back to chat"
     : "Hide browser session";
 
+  // Only an explicit retry of this exact notice carries a pending walkthrough.
+  // Never infer that choice from a reconnect, a label, or a late stop response.
+  const limitAction = useRef<{ retry: boolean; stopping: boolean } | null>(null);
+  useLayoutEffect(() => {
+    if (!isOpen || !limitReached || !canControlBrowser) return;
+    const action = { retry: false, stopping: false };
+    limitAction.current = action;
+    setRuntimeLimitActionBusy(false);
+    const sameSpace = projectId && runtimeLimitDetails?.blockerProjectId === projectId &&
+      runtimeLimitDetails.blockerRuntimeId;
+    if (sameSpace) onSameSpaceLimit?.("waiting");
+    return () => {
+      limitAction.current = null;
+      if (sameSpace) onSameSpaceLimit?.(action.retry ? "retry" : "dismiss");
+    };
+  }, [canControlBrowser, isOpen, limitReached, onSameSpaceLimit, projectId, runtimeLimitDetails, selectionScope]);
+
+  const retryFromNotice = useCallback(() => {
+    if (limitAction.current) limitAction.current.retry = true;
+    retryConnection();
+  }, [retryConnection]);
+
   const handleRuntimeLimitTakeover = useCallback(async () => {
-    const blockerRuntimeId = limitDetails.blockerRuntimeId?.trim() ?? "";
-    if (!blockerRuntimeId) {
-      retryConnection();
-      return;
-    }
+    const blockerRuntimeId = limitDetails.blockerRuntimeId?.trim();
+    const action = limitAction.current;
+    if (!blockerRuntimeId || !action || action.stopping) return;
+    action.stopping = true;
     setRuntimeLimitActionBusy(true);
     try {
-      await controllerClient.runtimes.stop({
+      const stopped = await controllerClient.runtimes.stop({
         runtimeId: blockerRuntimeId,
         reason: "browser_session_runtime_limit_takeover",
       });
-      retryConnection();
+      if (action !== limitAction.current) return;
+      if (!stopped) throw new Error("Check your connection and sign-in.");
+      retryFromNotice();
     } catch (cause) {
+      if (action !== limitAction.current) return;
       const message = cause instanceof Error ? cause.message : String(cause);
       fail(
         "notice",
@@ -1717,10 +1748,9 @@ export function BrowserSessionModal({
           : "Couldn't stop the blocking machine.",
       );
       setRuntimeLimitDetails(null);
-    } finally {
       setRuntimeLimitActionBusy(false);
     }
-  }, [fail, limitDetails.blockerRuntimeId, retryConnection]);
+  }, [fail, limitDetails.blockerRuntimeId, retryFromNotice]);
 
   useEffect(() => {
     if (!transportActive && fullscreen) {
@@ -3454,7 +3484,7 @@ export function BrowserSessionModal({
   } : undefined;
   const compactCardBody = shouldCollapseDocked ? compactRecovery ? (
     <BrowserSessionRecovery presentation="compact" viewState={viewState} reason={error}
-      runtimeLimit={recoveryRuntimeLimit} onRetry={retryConnection} onHide={closeBrowserSession} />
+      runtimeLimit={recoveryRuntimeLimit} onRetry={retryFromNotice} onHide={closeBrowserSession} />
   ) : (
     <Surface
       tone="default"
@@ -3934,7 +3964,7 @@ export function BrowserSessionModal({
           {compactCardBody}
           {!shouldCollapseDocked && displayStatus !== "selecting" && !viewLive && !quietReattach ? (
             <BrowserSessionRecovery viewState={viewState} reason={error}
-              runtimeLimit={recoveryRuntimeLimit} onRetry={retryConnection} />
+              runtimeLimit={recoveryRuntimeLimit} onRetry={retryFromNotice} />
           ) : null}
           {!shouldCollapseDocked && sharedBrowserApprovalRequest ? (
             <SharedBrowserApprovalPrompt

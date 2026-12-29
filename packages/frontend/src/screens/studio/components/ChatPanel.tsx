@@ -46,6 +46,7 @@ import { useStudioGuardedNavigation } from "../../../navigation/StudioDraftNavig
 import { useConnectorOffer } from "./useConnectorOffer";
 import { useConnectSheetState } from "./useConnectSheetState";
 import { useConnectActions } from "./useConnectActions";
+import { CredentialSetupContext } from "./credentialSetup";
 import { useInstalledSkillNames } from "./useInstalledSkillNames";
 import { useSkillsImportFlow } from "./useSkillsImportFlow";
 import { buildSkillStartMessage } from "../../../conversations/skillCommands";
@@ -4972,6 +4973,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     runtimeId: effectiveRuntimeId ?? null,
     versioning: { mode: filesVersioningMode, originId: filesVersioningOriginId },
   });
+  const credentialSetupHost = useMemo(() => ({
+    projectId: activeProjectId, userId: currentUserId, check: installedSkills.check,
+  }), [activeProjectId, currentUserId, installedSkills.check]);
   const { modalProps: skillImportModal, handleOpenAddSkillModal: openAddSkillModal, queueSkillImportTask } = useSkillsImportFlow({
     activeConversationId,
     assistantEnabled,
@@ -5866,6 +5870,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     sharedTabsReadAtMs: sharedBrowserChromeReadAtMs,
     refreshSharedTabs: refreshSharedBrowserPages,
     agentName: typingAgentDisplayName.replace(/^@/, ""),
+    agentHandle: typingAgentHandle,
     activate: (transport, plan) => {
       // A turn that goes on in the browser open in this chat opens nothing,
       // and the person stays where they are.
@@ -5989,7 +5994,9 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     return { waiting: fold.waitingCardKeys, handedOver: fold.handedOverCardKeys };
   }, [isAssistantTyping, messages, promptSendFailures]);
   const routedBrowserWaiting = routedBrowserCards.waiting;
+  const { cancelPendingGuide } = browserRequestState;
   const browserRequestHost = useMemo<BrowserRequestHost>(() => ({
+    cancelPendingGuide,
     transport: browserTransport,
     personalAvailable: personalBrowser.available,
     sharedUnavailable: sharedBrowserCapabilitiesUnsupported,
@@ -6002,6 +6009,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     newestCardKey: newestBrowserRequest,
   }), [
     browserRequestContinued,
+    cancelPendingGuide,
     routedBrowserCards.handedOver,
     routedBrowserWaiting,
     newestBrowserRequest,
@@ -6014,20 +6022,24 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   ]);
   // The person closed, paused or stopped the browser here: Octo does not open
   // it again by itself in this conversation.
+  const declineBrowserAutoStart = useCallback(() => {
+    markBrowserAutoStartDeclined(browserRequestIdentity);
+    cancelPendingGuide();
+  }, [browserRequestIdentity, cancelPendingGuide]);
   const browserOpenTrackRef = useRef<{ identity: string; open: boolean } | null>(null);
   useEffect(() => {
     if (!browserSessionStateHydrated) return;
     const previous = browserOpenTrackRef.current;
     browserOpenTrackRef.current = { identity: browserRequestIdentity, open: browserSessionOpen };
     if (previous && previous.identity === browserRequestIdentity && previous.open && !browserSessionOpen) {
-      markBrowserAutoStartDeclined(browserRequestIdentity);
+      declineBrowserAutoStart();
     }
-  }, [browserRequestIdentity, browserSessionOpen, browserSessionStateHydrated]);
+  }, [browserRequestIdentity, browserSessionOpen, browserSessionStateHydrated, declineBrowserAutoStart]);
   // Nor while the person keeps its view closed: closed from the view bar with
   // this chat off screen, or before a reload.
   useEffect(() => {
-    if (browserSessionStateHydrated && browserViewClosed) markBrowserAutoStartDeclined(browserRequestIdentity);
-  }, [browserRequestIdentity, browserSessionStateHydrated, browserViewClosed]);
+    if (browserSessionStateHydrated && browserViewClosed) declineBrowserAutoStart();
+  }, [browserRequestIdentity, browserSessionStateHydrated, browserViewClosed, declineBrowserAutoStart]);
   const browserRunStatusRef = useRef<Map<string, string>>(new Map());
   useEffect(() => {
     const controllerId = activeConversationEntry?.controllerId ?? null;
@@ -6038,13 +6050,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       const previous = seen.get(run.id);
       seen.set(run.id, run.status);
       if (previous && previous !== "canceled" && run.status === "canceled") {
-        markBrowserAutoStartDeclined(browserRequestIdentity);
+        declineBrowserAutoStart();
       }
     }
-  }, [activeConversationEntry?.controllerId, browserRequestIdentity, runs]);
-  const declineBrowserAutoStart = useCallback(() => {
-    markBrowserAutoStartDeclined(browserRequestIdentity);
-  }, [browserRequestIdentity]);
+  }, [activeConversationEntry?.controllerId, declineBrowserAutoStart, runs]);
   const takeOverSharedBrowser = useCallback(async (options?: { agentHoldsBrowser?: boolean }) => {
     declineBrowserAutoStart();
     // The tab the person takes over is this chat's from then on, when it is
@@ -8011,6 +8020,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                     attachRequestToken={sharedBrowserAttachRequestToken}
                     autoAttachToken={sharedBrowserAutoAttachToken}
                     onConnectionErrorChange={handleSharedBrowserConnectionErrorChange}
+                    onSameSpaceLimit={browserRequestState.onSameSpaceLimit}
                     onViewStateChange={setSharedBrowserViewKind}
                     presentation="docked"
                     fillContainer
@@ -8111,6 +8121,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       conversationId={previewSessionsEnabled ? activeConversationEntry?.controllerId : null}
       active={chatVisible} candidates={sessionCandidates} isPrivateChat={completePrivateAudience}>
     <ChatRuntimeActivityContext.Provider value={chatRuntimeActivityValue}>
+    <CredentialSetupContext.Provider value={credentialSetupHost}>
     <BrowserRequestHostContext.Provider value={browserRequestHost}>
     <TurnBrowserApprovalContext.Provider value={turnBrowserApproval.value}>
     <TurnBrowserApprovalStateContext.Provider value={chatBrowserApproval.approval}>
@@ -8638,6 +8649,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     </TurnBrowserApprovalStateContext.Provider>
     </TurnBrowserApprovalContext.Provider>
     </BrowserRequestHostContext.Provider>
+    </CredentialSetupContext.Provider>
     </ChatRuntimeActivityContext.Provider>
     </PreviewSessionHost>
     </ConversationPreviewContext.Provider>

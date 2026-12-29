@@ -1,6 +1,8 @@
 import {
   useCallback,
+  useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -45,7 +47,11 @@ import {
   runGithubImportRetry,
   subscribeGithubImportRetry,
 } from "./githubImportRetryRegistry";
-import { browserRequestJobId } from "./browserRequest";
+import { getDefaultAssistantHandle, normalizeAgentHandle } from "../../../assistants/localBuiltInAssistantCatalog";
+import { BrowserRequestHostContext, browserRequestJobId } from "./browserRequest";
+import { CredentialSetupContext, credentialSetup } from "./credentialSetup";
+import { verifyInstalledConnector } from "./useInstalledSkillNames";
+import { joinHandles, saveRecipients, useSecretGrants } from "./secretGrants";
 import { InlineSecretsForm } from "./InlineSecretsForm";
 import { extractMessageDetails, getMessageType } from "./chatMessageMetadata";
 import { useOptionalProjectAccess } from "../../../projects/ProjectAccessProvider";
@@ -334,14 +340,6 @@ function firstSentence(value: string, maxChars: number): string {
   return sentence.length > maxChars ? `${sentence.slice(0, maxChars - 1).trimEnd()}…` : sentence;
 }
 
-function joinHandles(handles: string[]): string {
-  const marked = handles.map((handle) => `@${handle}`);
-  if (marked.length <= 1) {
-    return marked[0] ?? "";
-  }
-  return `${marked.slice(0, -1).join(", ")} and ${marked[marked.length - 1]}`;
-}
-
 /**
  * One value the assistant cannot continue without.
  *
@@ -385,6 +383,8 @@ export function SecretRequestEntry({
   const { conversations = [] } = useConversations();
   const {
     activeConversationId,
+    assistantEnabled = true,
+    extraAgentHandles = [],
     messages: activeConversationMessages = [],
     onSubmit,
   } = useConversation();
@@ -408,7 +408,9 @@ export function SecretRequestEntry({
       : null);
 
   const [savedHere, setSavedHere] = useState(false);
-  const [storedNames, setStoredNames] = useState<ReadonlySet<string> | null>(null);
+  const [grants, setGrants] = useSecretGrants(secretName ? projectId : null);
+  const setupHost = useContext(CredentialSetupContext);
+  const cancelGuide = useContext(BrowserRequestHostContext)?.cancelPendingGuide;
   const [broadcastNames, setBroadcastNames] = useState<ReadonlySet<string> | null>(() =>
     savedSecretNamesSnapshot(projectId),
   );
@@ -417,37 +419,6 @@ export function SecretRequestEntry({
   const [continueBusy, setContinueBusy] = useState(false);
   const [continueSentHere, setContinueSentHere] = useState(false);
   const [continueError, setContinueError] = useState<string | null>(null);
-
-  // Names only, never values. A value that arrived some other way (a teammate,
-  // the panel, an earlier run) must not render as a demand for something the
-  // person already did. The read fails open to the unsaved state.
-  useEffect(() => {
-    if (!projectId || !secretName) {
-      setStoredNames(null);
-      return;
-    }
-    let cancelled = false;
-    void controllerClient.secrets
-      .listForProject(projectId)
-      .then((result) => {
-        if (cancelled) {
-          return;
-        }
-        setStoredNames(
-          result.success
-            ? new Set(result.secrets.map((secret) => secret.name.trim().toUpperCase()))
-            : null,
-        );
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setStoredNames(null);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [projectId, secretName]);
 
   // Saves made by any card in this tab, so two cards in one conversation are
   // not each left waiting on the other.
@@ -462,16 +433,16 @@ export function SecretRequestEntry({
   // The project's stored names, whether read at mount or broadcast by another
   // card's save. Null only while nothing is known at all.
   const knownNames = useMemo<ReadonlySet<string> | null>(() => {
-    if (!storedNames && !broadcastNames) {
+    if (!grants && !broadcastNames) {
       return null;
     }
-    return new Set([...(storedNames ?? []), ...(broadcastNames ?? [])]);
-  }, [broadcastNames, storedNames]);
+    return new Set([...(grants?.keys() ?? []), ...(broadcastNames ?? [])]);
+  }, [broadcastNames, grants]);
 
   // Posted under the customer's own name, so it is a surface too, and it is
   // built where the pack's words are cleaned: the runtime names the value in
   // the provider's own word when the pack gave one, and says "the value"
-  // otherwise. The card only sends what it was handed.
+  // otherwise. This visible phrase also identifies a continued card after reload.
   const suggestedRetry = useMemo(
     () => resolveUiSuggestedReplies(message.metadata)[0] ?? null,
     [message.metadata],
@@ -577,10 +548,13 @@ export function SecretRequestEntry({
   // field lives in the newest card and this one points there.
   const askedAgainBelow = useMemo(() => sameNameRequestExists("after"), [sameNameRequestExists]);
 
-  // Pressing continue dispatches an agent run and spends a managed prompt, so
-  // it is always a press and never an effect of saving. A secret request has no
-  // deterministic resume API (unlike a repo import), so chat is the only way to
-  // unblock it.
+  // A continuation may spend a prompt. Only a press can authorize it.
+  const setup = useMemo(() =>
+    connector?.kind === "skill" && setupHost?.userId && setupHost.projectId === projectId
+      ? credentialSetup(requestConversationMessages, message, connector, setupHost.userId)
+      : null,
+    [connector, setupHost, projectId, message, requestConversationMessages],
+  );
   const canContinueRun =
     Boolean(suggestedRetry) &&
     Boolean(requestConversationId) &&
@@ -615,14 +589,52 @@ export function SecretRequestEntry({
     secretName,
   ]);
 
-  const handleContinue = useCallback(async () => {
+  // Saving and checking a plugin can outlive the card or its space. Recheck
+  // the same audience and scope before dispatch, including after a cold start.
+  const enabled = containingConversation?.assistantEnabled ?? assistantEnabled;
+  const handles = containingConversation?.extraAgentHandles ?? extraAgentHandles;
+  const owner = containingConversation?.threadKind === "agent"
+    ? containingConversation.ownerAgent?.handle ?? handles[0] : null;
+  const scope = setup && JSON.stringify([
+    requestConversationId, message.id, setup.start, setup.agent, enabled, owner, handles,
+  ]);
+  const setupScope = useMemo(() => ({ setupHost, scope }), [setupHost, scope]);
+  const liveSetup = useRef<typeof setupScope | null>(null);
+  useLayoutEffect(() => {
+    liveSetup.current = canContinueRun && !continueSubmitted && !askedAgainBelow ? setupScope : null;
+    return () => { liveSetup.current = null; };
+  }, [canContinueRun, continueSubmitted, askedAgainBelow, setupScope]);
+
+  async function handleContinue(savedFor?: readonly string[]) {
     if (!requestConversationId || !suggestedRetry || continueBusy || continueSubmitted) {
       return;
     }
     setContinueBusy(true);
     setContinueError(null);
     try {
-      await onSubmit(requestConversationId, suggestedRetry);
+      if (setup && setupHost && connector?.kind === "skill" && secretName) {
+        const assertDispatchCurrent = () => {
+          if (liveSetup.current !== setupScope) throw new Error("Setup changed. Return to this chat to continue.");
+        };
+        assertDispatchCurrent();
+        const allowed = savedFor ?? grants?.get(secretName.toUpperCase()) ?? [];
+        const agent = normalizeAgentHandle(setup.agent ?? (allowed.length === 1 ? allowed[0] : null));
+        const active = agent === getDefaultAssistantHandle() ? enabled : agent && handles.includes(agent);
+        if (!agent || !allowed.includes(agent) || (setup.agents.size && !setup.agents.has(agent)) ||
+            (owner ? owner !== agent : !active)) {
+          throw new Error("Check this agent’s access in Manage secrets before continuing.");
+        }
+        await verifyInstalledConnector(connector, setupHost.check);
+        assertDispatchCurrent();
+        // Dispatch a foreground setup, never the paused browser's task, page
+        // or URL. A refusal must leave Continue available without a second save.
+        await onSubmit(requestConversationId, suggestedRetry, {
+          dispatchInput: setup.start, targetAgentHandles: [agent], assertDispatchCurrent,
+          requireDispatch: true, callerReportsDispatchErrors: true, onWaitingMessageNotSent: () => undefined,
+        });
+      } else {
+        await onSubmit(requestConversationId, suggestedRetry);
+      }
       setContinueSentHere(true);
       // Agent messages only: the person's own reply is stamped by this
       // client, and a clock ahead of the server would push the horizon past
@@ -639,15 +651,7 @@ export function SecretRequestEntry({
     } finally {
       setContinueBusy(false);
     }
-  }, [
-    continueBusy,
-    continueSubmitted,
-    message.timestamp,
-    onSubmit,
-    requestConversationId,
-    requestConversationMessages,
-    suggestedRetry,
-  ]);
+  }
 
   const refusedClass = parsed.refusedClass;
   // The title is composed, never owned. Slot one is the product name, which
@@ -698,12 +702,8 @@ export function SecretRequestEntry({
         : "Not sure where to find it? Ask in the chat and you will be walked through it."
       : null;
 
-  const handlesSentence =
-    parsed.agentHandles.length > 0
-      ? ` Only ${joinHandles(parsed.agentHandles)} can use it.`
-      : "";
   const caption = secretName
-    ? `Saved in this space’s Secrets, never in the chat.${handlesSentence}`
+    ? `Saved in this space’s Secrets, never in the chat.`
     : null;
   // With no space open the field is disabled, and that is the state where a
   // person is most likely to be improvising: the safety sentence stays and
@@ -922,7 +922,9 @@ export function SecretRequestEntry({
         secrets={[
           { name: secretName, valueLabel, sensitive: parsed.sensitive, valueHint: parsed.valueHint },
         ]}
-        agentHandles={parsed.agentHandles.length > 0 ? parsed.agentHandles : undefined}
+        agentHandles={parsed.agentHandles}
+        grants={grants}
+        onGrantsChanged={(next) => { setGrants(next); setReplacingValue(true); }}
         description={parsed.description ?? null}
         namesShownByHost
         caption={formCaption}
@@ -935,20 +937,17 @@ export function SecretRequestEntry({
         onSaved={(names) => {
           setSavedHere(true);
           setReplacingValue(false);
-          setStoredNames((current) => {
-            const next = new Set(current ?? []);
-            for (const name of names) {
-              next.add(name.trim().toUpperCase());
-            }
-            return next;
-          });
+          const jobId = browserRequestJobId(message);
+          if (jobId) cancelGuide?.(jobId);
+          const recipients = saveRecipients(secretName, parsed.agentHandles, grants);
+          setGrants(current => new Map(current).set(secretName.toUpperCase(), recipients));
           // Tell the other cards in this conversation, so the last of several
           // secrets sees nothing outstanding and can offer to continue.
           if (projectId) {
             publishSavedSecretNames(projectId, names);
           }
           if (canContinueRun) {
-            void handleContinue();
+            void handleContinue(recipients);
           }
         }}
       />
@@ -1041,6 +1040,7 @@ function IntegrationRequestBody({
     ? "GitHub will ask for broad private-repository access. Instafy uses it here to import this repo; use a token instead if you want to limit access to one repository."
     : null;
   const inlineSecrets = useMemo(() => parsed.suggestedSecrets, [parsed.suggestedSecrets]);
+  const cancelGuide = useContext(BrowserRequestHostContext)?.cancelPendingGuide;
   const containingConversation = useMemo(
     () =>
       conversations.find((conversation) =>
@@ -1360,6 +1360,9 @@ function IntegrationRequestBody({
   const cancelGithubDeviceAuthFlow = githubDeviceAuth.cancel;
   const githubConnected =
     isGithub && (githubDeviceAuthSession?.status === "completed" || persistedGithubConnected);
+  const [grants, setGrants] = useSecretGrants(
+    !importResolved && !githubConnected && inlineSecrets.length && !parsed.agentHandles.length ? projectId : null,
+  );
   const githubCheckingAccess =
     isGithub &&
     Boolean(projectId) &&
@@ -1731,7 +1734,9 @@ function IntegrationRequestBody({
           <InlineSecretsForm
             projectId={projectId}
             secrets={inlineSecrets}
-            agentHandles={parsed.agentHandles.length > 0 ? parsed.agentHandles : undefined}
+            agentHandles={parsed.agentHandles}
+            grants={grants}
+            onGrantsChanged={setGrants}
             description={parsed.description ?? null}
             // The form no longer labels itself, so the host carries the one
             // sentence that says where a value goes and that it stays out of
@@ -1743,6 +1748,8 @@ function IntegrationRequestBody({
                 : `Saved as ${inlineSecrets[0]?.name ?? ""} in this space’s Secrets. It never appears in the chat.`
             }
             onSaved={(names) => {
+              const jobId = browserRequestJobId(message);
+              if (jobId) cancelGuide?.(jobId);
               const savedGithubToken = names.some((name) =>
                 GITHUB_TOKEN_SECRET_NAMES.has(name.trim().toUpperCase()),
               );
@@ -1783,7 +1790,7 @@ function IntegrationRequestBody({
             {githubDeviceAuthError}
           </Text>
         ) : null}
-        {parsed.agentHandles.length > 0 ? (
+        {!inlineSecrets.length && parsed.agentHandles.length > 0 ? (
           <div className="mt-2 flex flex-wrap gap-1">
             {parsed.agentHandles.map((handle) => (
               <Badge key={handle} size="xs">

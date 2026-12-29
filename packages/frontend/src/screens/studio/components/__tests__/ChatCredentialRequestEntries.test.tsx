@@ -92,6 +92,7 @@ vi.mock("../../../../sdk/instafy", () => ({
       listForProject: mocks.listProjectIntegrations,
       upsert: mocks.upsertProjectIntegration,
     },
+    secrets: { listForProject: vi.fn().mockResolvedValue({ success: true, secrets: [] }) },
     projects: {
       importGithub: mocks.importGithubProject,
     },

@@ -5,7 +5,7 @@ import type { RunRecord } from "../../../types";
 import { continuedSharedBrowserRunId, sharedBrowserTakeoverJob } from "./browserHandoffRouting";
 import type { BrowserSessionPage, BrowserSessionPageTarget } from "./browserSessionPages";
 import { buildSharedBrowserSubmitMetadata, withPersonalBrowserRuntimeExpectations } from "./sharedBrowserSubmitRouting";
-import { BROWSER_AUTO_STARTED_METADATA_KEY, BROWSER_CONTINUES_RUN_METADATA_KEY, macWindowBlockReason } from "./browserRequest";
+import { BROWSER_AUTO_STARTED_METADATA_KEY, BROWSER_CONTINUES_RUN_METADATA_KEY, macWindowBlockReason, type BrowserGuideGuard } from "./browserRequest";
 import { LET_OCTO_CONTINUE } from "./useBrowserHumanInput";
 import {
   personalBrowserKnownHosts,
@@ -22,6 +22,7 @@ import type { BrowserTransport, usePersonalBrowserBridge } from "./usePersonalBr
  * run's sites in routine; they are never recorded.
  */
 export type BrowserContinuationExtras = {
+  assertGuideCurrent?: BrowserGuideGuard;
   display?: string | null;
   metadata?: Record<string, unknown> | null;
   knownHosts?: readonly string[] | null;
@@ -191,15 +192,21 @@ export function useChatBrowserHandoff(options: Options) {
     assertSendable();
     const page = tab ?? captured.page;
     if (captured.transport !== "shared" || !captured.runtimeId || !page) return false;
+    const assertGuideCurrent = extras?.assertGuideCurrent;
+    assertGuideCurrent?.("submit");
     const shown = displayOptions(message, extras);
     await captured.onSubmit(captured.conversationId, shown.text, {
       agentHandles: [captured.agentHandle],
+      ...(assertGuideCurrent ? { targetAgentHandles: [captured.agentHandle] } : {}),
       imageFiles: [],
       editorState: null,
       expectedLaneIdle: true,
       requireDispatch: true,
       ...(shown.dispatchInput ? { dispatchInput: shown.dispatchInput } : {}),
-      assertDispatchCurrent: assertSendable,
+      assertDispatchCurrent: () => {
+        assertSendable();
+        assertGuideCurrent?.("dispatch");
+      },
       runtimeOverride: { runtimeId: captured.runtimeId, runtimeDisplayName: null, preferRuntime: true },
       metadata: buildSharedBrowserSubmitMetadata({
         baseMetadata: extras?.metadata ?? null,

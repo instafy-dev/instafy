@@ -353,6 +353,7 @@ const LEGACY_INTEGRATION_ONBOARDING_SHA256: &[&str] = &[
     // Before incoming events had a separate owner setup flow.
     "65f4888cf08e0f0a1dafa225e8c47567ecbd103fcac784bbe591c1980cf67033", // v8
     "cad787aee9085ad1d38585a52250df6a87df61d66ca56226b0b20ef4e30937cb", // Before opt-in browser help for credentials.
+    "4367aeb4f5c665997539569b0318186e1a7bfef348c1d100ca229126e244c0fb", // Before verifying saved access with the installed skill.
 ];
 const BYOC_AI_CREDENTIALS_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -4596,6 +4597,7 @@ mod tests {
         );
         assert!(INTEGRATION_ONBOARDING_TEMPLATE.contains("`request_browser`"));
         assert!(INTEGRATION_ONBOARDING_TEMPLATE.contains("offer browser help once per setup"));
+        assert!(INTEGRATION_ONBOARDING_TEMPLATE.contains("read-only status check first"));
         // It routes repo imports and auth failures, names the button that goes on after a sign-in
         // as Studio does, and offers no suggestion chips, which no reply carries now.
         assert!(INTEGRATION_ONBOARDING_TEMPLATE.contains("permission denied, 401, 403"));

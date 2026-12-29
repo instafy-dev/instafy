@@ -196,7 +196,7 @@ function parseIntegrationStringList(
     for (const entry of entries) {
       let normalized = entry.trim();
       if (stripAtPrefix) {
-        normalized = normalized.replace(/^@/, "").trim();
+        normalized = normalized.replace(/^@+/, "").trim();
       }
       if (!normalized) {
         continue;
@@ -382,13 +382,7 @@ export function parseSecretRequestDetails(
     : Array.isArray(record["agent_handles"])
       ? record["agent_handles"]
       : null;
-  const agentHandles =
-    handlesRaw && Array.isArray(handlesRaw)
-      ? handlesRaw
-          .filter((value: unknown): value is string => typeof value === "string")
-          .map((value) => value.trim().replace(/^@/, ""))
-          .filter((value) => value.length > 0)
-      : [];
+  const agentHandles = parseIntegrationStringList({ handlesRaw }, ["handlesRaw"], true, true);
 
   return {
     name: name.length > 0 ? name : null,

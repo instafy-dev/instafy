@@ -979,10 +979,13 @@ row, a search, a Popular mark or a category row. The manual flow waits for **Con
 ### A tool suggested for a message
 
 In an ordinary one-to-one chat, pressing Send or Enter can offer a tool for a specific
-request, such as opening a room scan. The suggestion uses reviewed phrases and file
-extensions locally. It only offers an available tool that needs no settings. Ambiguous
-matches, existing copies, directed replies, active views and busy conversations keep
-their usual behavior.
+request, such as opening a room scan. You can also ask to set up a plugin by name,
+such as “Connect with my Notion.” This opens the same confirmation as
+**Connect a tool** if the plugin is missing. For plugins that need settings, only a
+direct setup request in English can trigger this offer. Other tools can also match
+reviewed phrases and file extensions. Matching happens locally. A direct connection
+request for a verified, installed integration starts its setup in chat. Ambiguous
+matches, directed replies, active views and busy conversations keep their usual behavior.
 
 **Connect and send** adds the tool and asks the agent to continue the original request in
 the same turn. The message in chat keeps the person's own words. **Send only** sends
@@ -1008,15 +1011,12 @@ section: questions are asked in chat, secrets are requested by name through the 
 and never pasted into the conversation, and schedules use the normal automation flow.
 Setup skips a separate install when a skill says its command manages dependencies on first
 use. Otherwise it installs declared npm dependencies inside the skill folder before running
-a companion script. A plain import only copies the skill. When a skill declares the
-address where the person signs in to the provider, the setup also offers once, beside the
-secret cards, the **Open browser and continue** card: pressing it opens Instafy's browser for
-that address, and the agent goes there and walks to the screen that lists the value. Studio
-presses it by itself only once a reply has shown that address, and only in the desktop app
-for a person on their own AI connection, or in Instafy's browser on the conversation's own
-machine in a space the controller covers, while nobody else is using that browser (see
-[Browser Profiles](Browser-Profiles.md)); everywhere else nothing opens before the press.
-The card names the host its task is headed for. The person signs in themselves: the walk
+a companion script. A plain import only copies the skill.
+
+Setup checks saved access first. When a missing key needs a visit to a known site,
+Studio offers **Yes, guide me** and **I’ll provide it myself** beside the key card.
+The offer names the destination. Browser help waits for your choice.
+See [plugin setup](Plugins.md) for what happens after saving. The person signs in themselves: the walk
 pauses at the sign-in, they sign in on the page and choose **Let Octo continue**, and the
 agent types no credential. The walk stops on that list: the agent is told never to open, or
 ask the person to open, a screen in Instafy's browser that shows the value itself, because

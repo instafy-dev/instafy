@@ -1,4 +1,4 @@
-import { promptMetadataRecords, readRunFailureRunIds } from "../../../conversations/runFailurePresentation";
+import { readRunFailureRunIds } from "../../../conversations/runFailurePresentation";
 import {
   buildSkillStartMessage,
   humanizeSkillName,
@@ -10,6 +10,7 @@ import { isRecord } from "../../../utils/isRecord";
 import type { ChatMessage } from "../types";
 import { extractMessageDetails } from "./chatMessageMetadata";
 import { getControllerConversationNoticeKind } from "./controllerConversationNotice";
+import { readSkillSetupOpener } from "./skillSetupConversation";
 import { isFinalAgentOutcomeMessage } from "./threadPreviewHelpers";
 
 const IMPORT_COMMAND = /^\s*\/skills?\s+import\b/i;
@@ -84,9 +85,8 @@ export function skillSetupProgress(messages: readonly ChatMessage[]): string | n
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
     if (message.role === "user") {
-      const command = promptMetadataRecords(message.metadata)
-        .find(record => record.dispatchContent != null)?.dispatchContent ?? message.content;
-      if (typeof command !== "string" || !isSkillSetupOpener(command)) return null;
+      const command = readSkillSetupOpener(message)?.command;
+      if (!command) return null;
       return imported ?? (IMPORT_COMMAND.test(command) ? "Adding skills…" : "Setting up skill…");
     }
     if (isFinalAgentOutcomeMessage(message) || getControllerConversationNoticeKind(message) === "run_cancellation") {

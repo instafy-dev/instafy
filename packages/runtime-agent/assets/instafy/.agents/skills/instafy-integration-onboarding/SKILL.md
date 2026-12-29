@@ -12,7 +12,8 @@ For incoming events (including GitHub issues), skip the steps below. Use `instaf
 
 Before claiming success on provider work:
 - Identify the provider and requested capability (examples: repo clone, issues read, Slack post, WhatsApp send).
-- If auth/scope is missing or uncertain, return an onboarding action first.
+- On a request to connect, use the installed skill's read-only status check first if available. After a save, check again without another prompt. Confirm success only on evidence. Do not fetch the skill's source or open a browser to verify access.
+- If access is missing, return the relevant onboarding action.
 - Do not ask users to paste tokens in chat.
 
 ## Automation strategy (API-first)
@@ -62,8 +63,7 @@ Do not collapse OAuth credentials into project secrets by default.
 
 ## Failure recovery rule
 
-If commands or APIs fail with auth/permission errors (401/403/unauthorized/permission denied/missing token):
-- Return the most relevant onboarding action(s) in the same response.
+- Request a missing or rejected credential. A permission error on one resource or a temporary outage is not evidence that the credential is wrong. Explain the specific blocker and keep the saved connection.
 - Resume the original task after the card confirms the save.
 
 ## GitHub repo onboarding
