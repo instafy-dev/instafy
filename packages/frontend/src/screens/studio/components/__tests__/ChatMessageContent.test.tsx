@@ -1078,15 +1078,16 @@ describe("ChatMessageContent", () => {
 
   it.each([
     ["#42", "#42"], ["Issue #", "Issue #"], ["#######", "#######"], ["#\n", "#"], ["```sh\n#", "#"],
-  ])("preserves literal hashes in a draft ending in %j", async (content, expected) => {
+    ["-5", "-5"], ["---", "---"], ["-\n", "-"], ["```sh\n-", "-"],
+  ])("preserves literal markers in a draft ending in %j", async (content, expected) => {
     await act(async () => root.render(<MessageContent isReplyDraft content={content} />));
     expect(container.textContent).toBe(expected);
   });
 
-  it("preserves a lone hash when a reply stops or finishes", async () => {
+  it.each(["#", "-"])("preserves %j when a reply stops or finishes", async marker => {
     for (const props of [{ isStoppedReply: true }, { isAssistantReply: true }]) {
-      await act(async () => root.render(<MessageContent {...props} content="#" />));
-      expect(container.textContent).toBe("#");
+      await act(async () => root.render(<MessageContent {...props} content={marker} />));
+      expect(container.textContent).toBe(marker);
     }
   });
 
@@ -1124,6 +1125,18 @@ describe("ChatMessageContent", () => {
     for (const props of [{ isStoppedReply: true }, { isAssistantReply: true }]) {
       expect((await renderTail("1.", props))?.className).toContain("mt-4");
     }
+  });
+
+  it("keeps the previous item shimmering until a new bullet has text", async () => {
+    for (const marker of ["-", "- ", "- *", "- **", "  - **", "\n* **"]) {
+      await act(async () => root.render(<MessageContent isReplyDraft content={`- Puffin\n${marker}`} />));
+      expect(container.querySelector("p")).toBeNull();
+      expect(container.querySelectorAll("li")).toHaveLength(1);
+      expect(container.querySelector("li .chat-reply-tail")?.textContent).toBe("Puffin");
+    }
+    await act(async () => root.render(<MessageContent isReplyDraft content={"- Puffin\n- **Gannet"} />));
+    expect(container.querySelectorAll("li")).toHaveLength(2);
+    expect(container.querySelector("li strong .chat-reply-tail")?.textContent).toBe("Gannet");
   });
 
   it("holds the next numbered marker until its text arrives without flashing a paragraph", async () => {

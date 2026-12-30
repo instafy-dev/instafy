@@ -731,8 +731,10 @@ function parseMessageTableDelimiter(line: string): MessageTableAlignment[] | nul
   return align;
 }
 
-export function isHeadingMarker(text: string): boolean {
-  return /^(?:[ \t]*\r?\n)* {0,3}#{1,6}[ \t]*$/.test(text);
+export function isPendingDraftMarker(text: string): boolean {
+  const line = text.replace(/^(?:[ \t]*\r?\n)+/, "");
+  // A bullet can arrive with just the opening stars of a bold title.
+  return /^ {0,3}#{1,6}[ \t]*$/.test(line) || /^[ \t]*[-*](?:[ \t]+\*{1,2})?[ \t]*$/.test(line);
 }
 
 export function parseMessageContentBlocks(content: string, ownMessage = false, isReplyDraft = false): MessageContentBlock[] {
@@ -847,8 +849,8 @@ export function parseMessageContentBlocks(content: string, ownMessage = false, i
       continue;
     }
 
-    // A heading opener can arrive a frame before its text. Leave the shimmer on the previous line.
-    if (isReplyDraft && index === lines.length - 1 && isHeadingMarker(line)) break;
+    // Leave the shimmer on the previous line until the new block has text.
+    if (isReplyDraft && index === lines.length - 1 && isPendingDraftMarker(line)) break;
     const heading = !ownMessage && line.match(/^ {0,3}(#{1,6})[ \t]+(.+)$/);
     if (heading) {
       flushList();
