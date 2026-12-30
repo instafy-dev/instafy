@@ -1295,6 +1295,40 @@ describe("useChatScrollController", () => {
     expect(node.dataset.aboveLatest).toBe("true");
   });
 
+  it.each(["echo", "touchstart", "wheel", "keydown", "pointerdown", "different offset", "acknowledged"])(
+    "distinguishes a stale iPhone scroll after two rapid bottom pins from reading up (%s)", async kind => {
+      const conversationId = "rapid-pins-" + kind;
+      const grow = (height: number) => act(async () => root.render(<AnchorHarness conversationId={conversationId}
+        rows={[{ id: "reply", top: 0, height }]} clientHeight={420} scrollHeight={height} live />));
+      await grow(4891);
+      const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
+      const scroll = (top: number) => act(async () => {
+        node.scrollTop = top;
+        node.dispatchEvent(new Event("scroll"));
+      });
+      // WebKit reported the same bottom again after two lines of a live reply.
+      await scroll(4471);
+      await grow(4915);
+      await grow(4939);
+      expect(node.scrollTop).toBe(4519);
+      if (kind === "acknowledged") await scroll(4519);
+      if (["touchstart", "wheel", "keydown", "pointerdown"].includes(kind)) node.dispatchEvent(new Event(kind));
+      const reported = kind === "different offset" ? 4470 : 4471;
+      await scroll(reported);
+      if (kind === "echo") {
+        expect(node.scrollTop).toBe(4519);
+        expect(savedAnchor(conversationId)).toBeNull();
+        expect(node.dataset.aboveLatest).toBe("false");
+        await grow(4999);
+        expect(node.scrollTop).toBe(4579);
+      } else {
+        expect(node.scrollTop).toBe(reported);
+        expect(savedAnchor(conversationId)).toBe("reply");
+        expect(node.dataset.aboveLatest).toBe("true");
+      }
+    },
+  );
+
   it("keeps the keyboard clamp as the previous bottom when the viewport gets taller", async () => {
     let height = 200;
     let controller: ReturnType<typeof useChatScrollController>;
