@@ -244,7 +244,8 @@ async fn open_home(
         )
     };
     require_host(&tx, &context, user_id, project_id).await?;
-    let conversation_id = create_private_root(&tx, &project_id, &user_id, "Home").await?;
+    let title = if is_personal_home { "General" } else { "Home" };
+    let conversation_id = create_private_root(&tx, &project_id, &user_id, title).await?;
     tx.execute(
         "insert into home_chats(user_id,conversation_id) values($1,$2)
          on conflict(user_id) do update set conversation_id=excluded.conversation_id",
