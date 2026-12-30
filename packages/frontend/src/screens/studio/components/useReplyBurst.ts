@@ -41,10 +41,13 @@ export function useReplyBurst(
       if (!reply?.animate) continue;
       const height = reply.offsetHeight;
       if (height < node.clientHeight / 2) continue;
+      // A fixed ease-out can rush through several screens in the first
+      // frame. Pace by the newly revealed height and bound the catch-up.
+      const duration = Math.min(2400, Math.max(320, growth / node.clientHeight * 600));
       reply.animate([
         { maxHeight: `${Math.max(24, height - growth)}px`, overflowY: "clip" },
         { maxHeight: `${height}px`, overflowY: "clip" },
-      ], { duration: 320, easing: "ease-out" });
+      ], { duration, easing: duration > 320 ? "linear" : "ease-out" });
     }
     // A terminal run event may clear the preview just before the saved
     // message arrives. Remember the old height briefly without keeping a row.

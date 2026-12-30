@@ -319,7 +319,7 @@ describe("useChatScrollController", () => {
   });
 
   it.each([
-    ["plain", true], ["grouped", true], ["terminal first", true], ["late", false], ["short list", true], ["last step", true], ["small", false], ["other tab", false],
+    ["plain", true], ["tall", true], ["grouped", true], ["terminal first", true], ["late", false], ["short list", true], ["last step", true], ["small", false], ["other tab", false],
     ["read above", false], ["reduced motion", false], ["rewritten", false], ["failed", false],
   ] as const)("reveals new height only when following a large matching draft (%s)", async (kind, reveal) => {
     const animate = vi.fn();
@@ -336,7 +336,7 @@ describe("useChatScrollController", () => {
         done || gap ? [] : [update ? { ...draft, content: prefix + "Next sentence." } : draft], done ? [saved] : [], ref, { current: kind !== "read above" });
       return <div ref={node => {
         ref.current = node;
-        const completed = kind === "small" ? 850 : kind === "last step" ? 1060 : 2000;
+        const completed = kind === "tall" ? 8000 : kind === "small" ? 850 : kind === "last step" ? 1060 : 2000;
         if (node) Object.defineProperty(node, "scrollHeight", { configurable: true, value: done ? completed : update ? 882 : 800 });
       }}>
         <div data-chat-message-ids={kind === "grouped" ? `another ${saved.id}` : undefined}>
@@ -353,7 +353,7 @@ describe("useChatScrollController", () => {
       const body = node.querySelector(".chat-thread-reply")!;
       const lastStep = kind === "last step";
       Object.defineProperty(node, "clientHeight", { value: lastStep ? 420 : 600 });
-      Object.defineProperty(body, "offsetHeight", { value: lastStep ? 394 : 1300 });
+      Object.defineProperty(body, "offsetHeight", { value: kind === "tall" ? 7300 : lastStep ? 394 : 1300 });
       if (lastStep) {
         // WebKit can show another 82 px before the next animation frame. Never rewind it.
         vi.mocked(window.requestAnimationFrame).mockImplementation(() => 1);
@@ -369,8 +369,11 @@ describe("useChatScrollController", () => {
       expect(body.textContent).toBe(saved.content);
       expect(animate).toHaveBeenCalledTimes(reveal ? 1 : 0);
       if (reveal) {
-        expect(animate.mock.calls[0][0].map((frame: Keyframe) => frame.maxHeight)).toEqual(lastStep ? ["216px", "394px"] : ["100px", "1300px"]);
-        expect(animate.mock.calls[0][1].duration).toBeLessThanOrEqual(350);
+        expect(animate.mock.calls[0][0].map((frame: Keyframe) => frame.maxHeight)).toEqual(lastStep ? ["216px", "394px"] : ["100px", kind === "tall" ? "7300px" : "1300px"]);
+        if (lastStep) expect(animate.mock.calls[0][1].duration).toBeLessThanOrEqual(350);
+        else expect(animate.mock.calls[0][1]).toMatchObject({
+          easing: "linear", duration: kind === "tall" ? 2400 : 1200,
+        });
       }
     } finally {
       vi.unstubAllGlobals();
