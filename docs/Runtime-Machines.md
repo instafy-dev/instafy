@@ -623,9 +623,10 @@ there.
 - The status answer says of the selected machine whether a person picked it (`isPickedByPerson`). A
   computer that connects is selected without that. When the computer a person picked is off, the Studio
   asks whether to use the best available machine instead. It asks nothing about one that had only
-  connected. When Desktop restores a workspace, Studio waits up to 2.5 seconds for the worker
-  to register before asking. A reported stop or failure ends this wait immediately. If the private
-  worker that Desktop restored is the one Studio now uses, Machines shows the offline choice and the
+  connected. If Studio is waiting for a saved private computer while Desktop restores a workspace,
+  it gives the restored worker up to 16 seconds to register before asking. A reported stop or
+  failure ends this wait immediately. If Studio is using the private worker that Desktop
+  restored, Machines shows the offline choice and the
   current worker separately and skips the prompt. Studio compares the id returned by that restore
   with the effective machine id. A matching name, a Personal Browser worker or a session override
   cannot establish this. The saved choice and the controller’s placement rules stay intact.

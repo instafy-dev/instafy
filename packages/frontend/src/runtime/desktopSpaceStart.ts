@@ -54,7 +54,8 @@ export function useDesktopWorkspaceRestore(
   const runtimeId = restore?.runtimeId;
   const waitingId = runtimeId && runtimeId !== checkedId ? runtimeId : null;
   const entry = waitingId ? statuses.find((item) => item.runtimeId === waitingId) : null;
-  const settled = runtimeEntryIsReady(entry) || entry?.status === "stopped" || entry?.status === "failed";
+  const settled = runtimeEntryIsReady(entry) || Boolean(entry?.stopRequestedAt) ||
+    ["stopping", "stopped", "failed", "error", "offline", "removed"].includes(entry?.status ?? "");
   useEffect(() => {
     if (!waitingId) return;
     if (settled) {
@@ -68,9 +69,15 @@ export function useDesktopWorkspaceRestore(
       void refresh().finally(() => { reading = false; });
     };
     check();
-    const retry = setInterval(check, 500);
-    const deadline = setTimeout(() => setCheckedId(waitingId), 2500);
-    return () => { clearInterval(retry); clearTimeout(deadline); };
+    // A cold launch can take twelve seconds. Let the final refresh supersede
+    // a slow read of the old list and give its response time to arrive.
+    const retries = [500, 2_500, 6_500].map((delay) => setTimeout(check, delay));
+    retries.push(setTimeout(() => void refresh(), 12_500));
+    const deadline = setTimeout(() => setCheckedId(waitingId), 16_000);
+    return () => {
+      retries.forEach((timer) => clearTimeout(timer));
+      clearTimeout(deadline);
+    };
   }, [waitingId, settled, refresh]);
   return { runtimeId, pending: restore?.pending || Boolean(waitingId && !settled) };
 }

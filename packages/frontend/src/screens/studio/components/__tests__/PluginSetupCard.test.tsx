@@ -10,8 +10,9 @@ import type { ConnectorSkillState } from "../useInstalledSkillNames";
 
 const submit = vi.fn(), check = vi.fn();
 const messages: ChatMessage[] = [];
+let hasMoreHistory = false;
 vi.mock("../../../../conversations/useConversation", () => ({
-  useConversation: () => ({ activeConversationId: "chat", messages, onSubmit: submit }),
+  useConversation: () => ({ activeConversationId: "chat", messages, hasMoreHistory, onSubmit: submit }),
 }));
 
 const prompt: ChatMessage = {
@@ -37,6 +38,7 @@ async function render(state?: ConnectorSkillState, {
 }
 beforeEach(() => {
   vi.resetAllMocks();
+  hasMoreHistory = false;
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   messages.splice(0, messages.length, prompt, card);
   container = document.body.appendChild(document.createElement("div"));
@@ -81,6 +83,22 @@ it.each(["account", "turn"])("invalidates a pending file check on a different %s
   else await render("installed", { userId: "other" });
   await render("installed");
   await act(async () => finish("installed"));
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it("keeps a setup label inert when the original prompt falls on the previous page", async () => {
+  hasMoreHistory = true;
+  messages.shift();
+  await render();
+  expect(container.textContent).toContain("Load older messages");
+  expect(button()).toBeNull();
+  messages.push({ ...prompt, id: "new", promptId: "next" });
+  await render();
+  expect(container.textContent).toBe("FreeFinance setup");
+  expect(button()).toBeNull();
+  hasMoreHistory = false;
+  await render();
+  expect(container.textContent).toContain("unavailable");
   expect(submit).not.toHaveBeenCalled();
 });
 
