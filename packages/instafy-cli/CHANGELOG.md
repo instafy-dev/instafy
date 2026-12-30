@@ -1,5 +1,15 @@
 # @instafy/cli
 
+## 0.7.2
+
+### Patch Changes
+
+- 6e906f5: Use `conversation list --connected` to find shared chats in connected spaces. Pass `--from-space` to `conversation list` or `conversation show` to read older chats or message excerpts without switching spaces.
+  
+  Use `time compare` to compare deadlines and latest start times locally, including how long each task takes.
+- e8c7873: Run `instafy runtime auto-update on` to let the next local runtime follow its Docker tag or a replaced local agent binary. It restarts only after the controller confirms there are no active jobs. Use `instafy runtime auto-update off` to disable updates.
+- 25c226c: Connected conversation reads now include a copyable chat citation and the controller's read time when available. Scoped overviews may include your profile name to help interpret assignments. Pass a conversation ID, time zone and work duration to `time compare` to keep each source with its latest start and finish deadline. Named actions also let you check whether two tasks can fit, including unattended time.
+
 ## 0.7.1
 
 ### Patch Changes
