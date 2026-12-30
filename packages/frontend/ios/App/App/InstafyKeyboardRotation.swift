@@ -3,7 +3,7 @@ import CoreGraphics
 enum InstafyKeyboardRotation {
     // Layer transforms pivot at the center. Keep the top at the status bar.
     static func outgoingTransform(height: CGFloat) -> CGAffineTransform {
-        let scale: CGFloat = 0.9
+        let scale: CGFloat = 0.87
         return CGAffineTransform(translationX: 0, y: -height * (1 - scale) / 2).scaledBy(x: 1, y: scale)
     }
 
