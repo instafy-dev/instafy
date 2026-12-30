@@ -50,7 +50,7 @@
    scrolling needn't repaint every visible message. */
 @media (any-pointer: fine) {
   .chat-message-row[data-chat-row-deferred],
-  .chat-message-row:not(.chat-message-row ~ .chat-message-row) {
+  [data-chat-first-message-group] > .chat-message-row:not(.chat-message-row ~ .chat-message-row) {
     background-image: linear-gradient(transparent, transparent);
     background-attachment: fixed;
   }

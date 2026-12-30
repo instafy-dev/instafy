@@ -30,6 +30,7 @@ async function mountOctoThinkingFixture(page: Page): Promise<string[]> {
         h("div", {
           ref: sourceRef,
           "data-testid": "octo-scroll-source",
+          className: "chat-transcript-scroll",
           style: { height: "180px", overflowY: "auto" },
         },
           h("div", { style: { height: "720px", padding: "16px" } },
@@ -246,6 +247,47 @@ test.describe("Octo thinking motion", () => {
       ),
     );
     expect(errors, errors.join("; ")).toEqual([]);
+  });
+
+  test("pauses a thinking face outside the scroller or hidden by the phone layout, then resumes", async ({ page }) => {
+    await page.setViewportSize({ width: 900, height: 720 });
+    const errors = await mountOctoThinkingFixture(page);
+    const source = page.getByTestId("octo-scroll-source");
+    const face = page.getByTestId("scroll-reactive-thinking-mark");
+    const mark = face.locator("svg");
+    const expectPaused = async () => {
+      await expect(mark).toHaveAttribute("data-octo-animated", "false");
+      await expect(mark.locator("animate, animateTransform")).toHaveCount(0);
+    };
+    const expectThinking = async () => {
+      await expect(mark).toHaveAttribute("data-octo-limb-driver", "thinking");
+      await expect(mark.locator('animate[data-octo-animation="tentacle"]')).toHaveCount(4);
+    };
+
+    // Let this face travel with the row, leaving the other mark sticky.
+    await face.evaluate((element) => { element.style.position = "static"; });
+    await page.addStyleTag({ content: `
+      @media (max-width: 639px) {
+        [data-testid="scroll-reactive-thinking-mark"] { display: none; }
+      }
+    ` });
+    await expectThinking();
+    await source.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    await expectPaused();
+    // The face is still above the visible area, but close enough to wake
+    // before the next swipe brings it back. The swimmer runs during a spring.
+    await source.evaluate((element) => { element.scrollTop = 200; });
+    await expect(mark).not.toBeInViewport();
+    await expect(mark.locator('animateTransform[data-octo-animation="swimmer"]')).toHaveCount(1);
+    await source.evaluate((element) => { element.scrollTop = 0; });
+    await expectThinking();
+
+    await page.setViewportSize({ width: 390, height: 720 });
+    await expect(face).toBeHidden();
+    await expectPaused();
+    await page.setViewportSize({ width: 900, height: 720 });
+    await expectThinking();
+    expect(errors).toEqual([]);
   });
 
   test("trails after its scroll source, settles exactly, and honors reduced motion", async ({

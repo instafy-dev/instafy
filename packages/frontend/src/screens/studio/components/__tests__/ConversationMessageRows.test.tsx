@@ -195,6 +195,88 @@ describe("ConversationMessageRows", () => {
     });
   }
 
+  it("keeps the same rows and keyboard focus across group boundaries when history grows", async () => {
+    const history = Array.from({ length: 133 }, (_, i) => createMessage({
+      id: "saved-" + i, timestamp: 100 + i, content: "Answer " + i,
+    }));
+    const target = history[63].id;
+    const shells = () => [...container.querySelectorAll<HTMLElement>("[data-chat-scroll-message-id]")];
+    await renderSpeakerBoundaryMessages(history, target);
+    const original = shells();
+    expect(container.querySelectorAll(".chat-row-group").length).toBeGreaterThan(1);
+    original[63].focus();
+    expect(document.activeElement).toBe(original[63]);
+
+    const earlier = createMessage({ id: "earlier", timestamp: 1, content: "Before" });
+    const inserted = createMessage({ id: "inserted", timestamp: 130, content: "Inserted" });
+    const latest = createMessage({ id: "latest", timestamp: 300, content: "Last" });
+    const changed = [earlier, ...history.slice(0, 30), inserted, ...history.slice(30), latest];
+    await renderSpeakerBoundaryMessages(changed, target);
+    const result = shells();
+    expect(result.map(node => node.dataset.chatScrollMessageId)).toEqual(changed.map(message => message.id));
+    expect(document.activeElement).toBe(original[63]);
+    original.forEach((node, i) => expect(result[i + (i < 30 ? 1 : 2)]).toBe(node));
+  });
+
+  it("keeps a focused job and surrounding rows mounted when an earlier step moves the job", async () => {
+    const history = Array.from({ length: 133 }, (_, i) => createMessage({
+      id: "saved-" + i, timestamp: 100 + i, content: "Answer " + i,
+    }));
+    history[70] = createMessage({
+      id: "agent-job-thread:job-1", timestamp: 170,
+      metadata: { messageType: "agent_job_thread", jobId: "job-1", threadMessages: [history[70]] },
+    });
+    const target = history[70].id;
+    const shells = () => [...container.querySelectorAll<HTMLElement>("[data-chat-scroll-message-id]")];
+    await renderSpeakerBoundaryMessages(history, target);
+    const original = shells();
+    original[70].focus();
+
+    const moved = { ...history[70], timestamp: 1 };
+    const changed = [moved, ...history.filter(message => message.id !== moved.id)];
+    await renderSpeakerBoundaryMessages(changed, target);
+    const result = shells();
+    expect(result.map(node => node.dataset.chatScrollMessageId)).toEqual(changed.map(message => message.id));
+    expect(document.activeElement).toBe(original[70]);
+    original.forEach((node, i) => {
+      expect(result[i === 70 ? 0 : i < 70 ? i + 1 : i]).toBe(node);
+    });
+  });
+
+  it("keeps keyboard focus on an ordinary row when a job splits its group", async () => {
+    const history = Array.from({ length: 76 }, (_, i) => createMessage({
+      id: "saved-" + i, timestamp: 100 + i, content: "Answer " + i,
+    }));
+    const target = history[55].id;
+    const job = createMessage({
+      id: "agent-job-thread:job-1", timestamp: 200, messageType: "agent_job_thread",
+      metadata: { messageType: "agent_job_thread", jobId: "job-1", threadMessages: [history[70]] },
+    });
+    const shells = () => [...container.querySelectorAll<HTMLElement>("[data-chat-scroll-message-id]")];
+    await renderSpeakerBoundaryMessages([...history, job], target);
+    const original = shells();
+    original[55].focus();
+    await renderSpeakerBoundaryMessages([
+      ...history.slice(0, 30), { ...job, timestamp: 130 }, ...history.slice(30),
+    ], target);
+    const result = shells();
+    expect(result[30]).toBe(original[76]);
+    expect(result[56]).toBe(original[55]);
+    expect(document.activeElement).toBe(original[55]);
+  });
+
+  it("bounds layout groups when clearing a sparse history filter", async () => {
+    const history = Array.from({ length: 270 }, (_, i) => createMessage({
+      id: "saved-" + i, timestamp: 100 + i, content: "Answer " + i,
+    }));
+    await renderSpeakerBoundaryMessages([history[0], history[269]]);
+    await renderSpeakerBoundaryMessages(history);
+    const groups = [...container.querySelectorAll(".chat-row-group")];
+    expect(Math.max(...groups.map(group => group.childElementCount))).toBeLessThanOrEqual(128);
+    const rows = [...container.querySelectorAll<HTMLElement>("[data-chat-scroll-message-id]")];
+    expect(rows.map(node => node.dataset.chatScrollMessageId)).toEqual(history.map(message => message.id));
+  });
+
   it("reuses unchanged transcript rows during composer updates and shows edited text", async () => {
     const renderAssistantAvatar = vi.fn(() => <span />);
     const props = {

@@ -230,7 +230,9 @@ function replySignInStamp(metadata: unknown) {
 export function useTurnEngineSpeakerLine(
   message: Pick<ChatMessage, "id" | "timestamp" | "metadata"> | null,
 ): string | null {
-  const retryContext = useRunFailureRetry();
+  // Retry controls can change with every draft render. The speaker line
+  // needs only the owner, alongside its own engine and sign-in subscriptions.
+  const turnEngineOwnerOf = useTurnEngineOwnerOf();
   const metadata = message && !hasFailedRunMetadata(message.metadata) ? message.metadata : null;
   const stamped = metadata ? readControllerStampedTurnEngine(metadata) : null;
   const presentation = stamped?.presentation ?? null;
@@ -238,7 +240,7 @@ export function useTurnEngineSpeakerLine(
   // Whose turn it was, asked only of a reply with a line to word: finding it
   // reads the whole chat.
   const owner =
-    message && (presentation || stampedSignIn) ? retryContext?.turnEngineOwnerOf?.(message) ?? null : null;
+    message && (presentation || stampedSignIn) ? turnEngineOwnerOf?.(message) ?? null : null;
   // Which of the viewer's own sign-ins ran it: read only for a reply whose
   // stamp names one, and never for a turn the chat knows to be someone else's.
   const signInStamp = owner?.isViewer === false ? null : stampedSignIn;

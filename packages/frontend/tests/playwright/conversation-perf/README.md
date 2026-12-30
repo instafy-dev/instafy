@@ -31,7 +31,8 @@ journey for those boundaries.
   and jump 16 times by 850 pixels. This case also mounts the chat scroll controller,
   composer layout logic and avatar motion scope. It counts message row bounds reads and
   transcript row queries, requiring zero of each at rest and bounding work per scroll
-  event. The last jump must leave visible messages fully rendered. With a fine pointer,
+  event. The last jump must leave visible messages fully rendered and preserve the usual
+  gap between messages across row group boundaries. With a fine pointer,
   only the first row and deferred rows should keep the fixed background used for scrollbar jumps.
   The report includes p95 frame intervals for diagnosis. Machine load and refresh rate
   affect these timings, so the checks use work counts.
