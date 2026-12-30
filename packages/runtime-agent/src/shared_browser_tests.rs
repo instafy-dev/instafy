@@ -1534,9 +1534,9 @@ module.exports = {
 };
 "#;
 
-/// Runs the embedded controller the way the runtime does: `node -` with the
-/// script on stdin.
-struct EmbeddedControllerCommand(StdCommand, Option<String>);
+/// Run the production launcher with the embedded source followed by one
+/// JSON request. The script can be overridden to test missing policy data.
+struct EmbeddedControllerCommand(StdCommand, Option<String>, SharedBrowserRequest);
 
 impl EmbeddedControllerCommand {
     /// The same controller composed without the link-only list, as if the
@@ -1551,14 +1551,18 @@ impl EmbeddedControllerCommand {
 
     fn spawn(mut self) -> std::io::Result<std::process::Child> {
         use std::process::Stdio;
+        let script = self.1.take().unwrap_or_else(embedded_shared_browser_script);
         self.0
+            .arg("-e")
+            .arg(CONTROLLER_LAUNCHER)
+            .arg(script.len().to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = self.0.spawn()?;
         let mut stdin = child.stdin.take().expect("controller stdin");
-        let script = self.1.take().unwrap_or_else(embedded_shared_browser_script);
         stdin.write_all(script.as_bytes())?;
+        stdin.write_all(&serde_json::to_vec(&self.2)?)?;
         drop(stdin);
         Ok(child)
     }
@@ -1743,9 +1747,6 @@ impl EmbeddedControllerFixture {
     ) -> EmbeddedControllerCommand {
         let mut command = StdCommand::new("node");
         command
-            .arg("-")
-            .arg(method)
-            .arg(path)
             .current_dir(&self.hostile_cwd)
             .env(PLAYWRIGHT_MODULE_PATH_ENV, &self.playwright_path)
             .env(TRUSTED_NODE_MODULES_ROOT_ENV, &self.trusted_root)
@@ -1765,10 +1766,15 @@ impl EmbeddedControllerFixture {
             .env("INSTAFY_SHARED_BROWSER_FAKE_FETCH_LOG", &self.fetch_log)
             .env(SPACE_LINK_ONLY_FILE_ENV, &self.space_link_only)
             .env("HOSTILE_MARKER", &self.hostile_marker);
-        if let Some(body) = body {
-            command.arg(body);
-        }
-        EmbeddedControllerCommand(command, None)
+        EmbeddedControllerCommand(
+            command,
+            None,
+            SharedBrowserRequest {
+                method: method.to_string(),
+                path: path.to_string(),
+                body: body.map(|json| serde_json::from_str(json).expect("fixture request JSON")),
+            },
+        )
     }
 
     fn run(&self, mode: &str, method: &str, path: &str, body: Option<&str>) -> Output {
@@ -2730,6 +2736,116 @@ fn the_controller_runs_only_an_allowed_node_binary() {
     }
     for allowed in ALLOWED_SHARED_BROWSER_NODE_BINARIES {
         assert!(Path::new(allowed).is_absolute());
+    }
+}
+
+#[tokio::test]
+async fn prepared_controller_waits_for_dispatch_and_reads_live_authority() {
+    let fixture = EmbeddedControllerFixture::new();
+    let loaded = fixture.trusted_root.join("loaded");
+    std::fs::write(
+        fixture.playwright_path.join("index.js"),
+        format!(
+            r#"{FAKE_PLAYWRIGHT}
+fs.writeFileSync(process.env.LOADED, String(process.pid));"#
+        ),
+    )
+    .unwrap();
+    // There is no authority at preload time. The process must not touch the
+    // browser until the caller supplies the request.
+    let mut command = fixture.command_for("safe", "page-target", "GET", "/v1/status", None);
+    command.0.env("LOADED", &loaded);
+    let standby = PreparedController::prepare(
+        load_controller(Command::from(command.0)),
+        Duration::from_secs(10),
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !loaded.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Playwright should load before a claim");
+    assert!(!fixture.cdp_log.exists());
+    assert!(!fixture.actions_path.exists());
+    assert!(!fixture.hostile_marker.exists());
+    fixture.prepare_authority("page-target", &["https://example.test"]);
+    let child = standby.take().await.expect("standby still alive");
+    assert_eq!(
+        std::fs::read_to_string(loaded).unwrap(),
+        child.id().unwrap().to_string()
+    );
+    let payload = dispatch_step(child, &command.2)
+        .await
+        .expect("run in prepared child");
+    assert_eq!(payload["ready"], true);
+    assert!(fixture.cdp_log.exists());
+}
+
+#[tokio::test]
+async fn expired_or_abandoned_standby_never_dispatches_a_step() {
+    let fixture = EmbeddedControllerFixture::new();
+    fixture.prepare_authority("page-target", &["https://example.test"]);
+    for abandon in [false, true] {
+        let command = fixture.command_for("safe", "page-target", "GET", "/v1/status", None);
+        let child = load_controller(Command::from(command.0)).await.unwrap();
+        let standby = PreparedController::prepare(
+            async move { Ok(child) },
+            if abandon {
+                Duration::from_secs(8)
+            } else {
+                Duration::from_millis(25)
+            },
+        );
+        let PreparedController { claim, task } = standby;
+        let mut claim = Some(claim);
+        if abandon {
+            drop(claim.take());
+        }
+        let expired = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("standby stopped promptly")
+            .unwrap();
+        assert!(expired.is_none());
+        if let Some(claim) = claim {
+            assert!(claim.send(()).is_err());
+        }
+        assert!(!fixture.cdp_log.exists());
+        assert!(!fixture.actions_path.exists());
+    }
+}
+
+#[tokio::test]
+async fn controller_loader_keeps_arbitrary_text_out_of_code_and_skips_empty_requests() {
+    let script =
+        r#"const message = readBrowserStep(); process.stdout.write(JSON.stringify(message));"#;
+    let input = "雪🌲\n\";process.exit(51);//";
+    for request in [None, Some(json!({ "text": input }))] {
+        let mut child = Command::new("node")
+            .args(["-e", CONTROLLER_LAUNCHER, &script.len().to_string()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut pipe = child.stdin.take().unwrap();
+        let mut bytes = script.as_bytes().to_vec();
+        if let Some(step) = &request {
+            bytes.extend(serde_json::to_vec(step).unwrap());
+        }
+        pipe.write_all(&bytes).await.unwrap();
+        drop(pipe);
+        let output = child.wait_with_output().await.unwrap();
+        assert!(output.status.success());
+        if let Some(step) = request {
+            assert_eq!(
+                serde_json::from_slice::<JsonValue>(&output.stdout).unwrap(),
+                step
+            );
+        } else {
+            assert!(output.stdout.is_empty());
+        }
     }
 }
 

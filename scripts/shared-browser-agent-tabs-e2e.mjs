@@ -34,6 +34,7 @@ const linkOnlySites = fs.readFileSync(
 );
 // Restrictive cases exercise a space's explicit policy, not a product denylist.
 const customLinkOnlyPolicy = path.join(repositoryRoot, "packages/browser-action-policy/test/link-only-policy.json");
+const launcher = fs.readFileSync(path.join(repositoryRoot, "packages/runtime-agent/assets/shared-browser-launcher.js"), "utf8");
 const scriptSource = [
   ...policyScriptNames.map(policyScript),
   `globalThis.__instafyLinkOnlySites = ${linkOnlySites};`,
@@ -227,7 +228,7 @@ export async function runSharedBrowserAgentTabsFixture() {
     // screen, so the run's tool processes are killed, as runtime-agent kills
     // their process group when a run is stopped.
     async function runTool(method, requestPath, body = null, decisions = [], { stopAtPrompt = false } = {}) {
-      const child = spawn(process.execPath, ["-", method, requestPath, ...(body ? [JSON.stringify(body)] : [])], {
+      const child = spawn(process.execPath, ["-e", launcher, String(Buffer.byteLength(scriptSource))], {
         cwd: temporary,
         env: {
           ...environment,
@@ -246,7 +247,8 @@ export async function runSharedBrowserAgentTabsFixture() {
         stdio: ["pipe", "pipe", "pipe"],
       });
       children.add(child);
-      child.stdin.end(scriptSource);
+      child.stdin.write(scriptSource);
+      child.stdin.end(JSON.stringify({ method, path: requestPath, body }));
       let stdout = "";
       let stderr = "";
       child.stdout.on("data", (chunk) => { stdout += chunk; });
