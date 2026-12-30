@@ -30,6 +30,7 @@ import {
   readRunFailureRetryOf,
   readRunFailureRunIds,
   resolveRunFailureRetrySource,
+  retryInputRecovery,
   runFailureOriginKey,
 } from "../runFailurePresentation";
 
@@ -705,6 +706,18 @@ describe("resolveRunFailureAutoRetryDelayMs", () => {
       presentation: presentationFor(MISSING_FINAL_MESSAGE),
       promptMessage: { content, metadata },
     })).toBe(0);
+  });
+
+  it("asks for the original question after a failed space access follow-up without resending the notice", () => {
+    const reply = { spaceAccessReply: "0b5ac612-ab56-440c-b917-57312450b257", choiceAnswer: { agentHandle: "helper" } };
+    for (const metadata of [reply, { prompt_metadata: { ...reply, dispatchContent: "What changed?" } }]) {
+      const prompt = { content: "Connected Design", metadata };
+      expect(retryInputRecovery(prompt)).toEqual({
+        guidance: "Ask your original question again. You can check access in Connected spaces.",
+        restoreText: false,
+      });
+      expect(isRunFailurePromptAutoResendable(prompt)).toBe(false);
+    }
   });
 
   it("never resends a prompt whose dispatched text differs from what it shows", () => {

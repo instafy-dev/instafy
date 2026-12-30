@@ -9,8 +9,7 @@ import {
   type AssistantAgentIdentity,
 } from "./chatAssistantIdentity";
 import { isCurrentUserChatMessage } from "./chatMessageDetailHelpers";
-import { isAutomaticGoalStep } from "../../../conversations/conversationGoals";
-import { isBrowserNoticePrompt } from "./browserHandBack";
+import { promptNoticeKind } from "./chatPromptNotice";
 import { getMessageType } from "./chatMessageMetadata";
 import type { ConversationRosterAgent } from "./conversationRosterMembers";
 import { isRecord } from "../../../utils/isRecord";
@@ -165,9 +164,7 @@ export function resolveChatTranscriptIdentityLayout({
   if (runMetadata.some(metadata => hasOtherOrUnknownAgent(metadata, isChatOcto))) return "participants";
 
   for (const message of messages) {
-    // Browser continuations and a goal's next steps are neutral notices, not
-    // another human author.
-    if (isBrowserNoticePrompt(message) || isAutomaticGoalStep(message)) continue;
+    if (promptNoticeKind(message)) continue;
     if (message.role === "user" && !isCurrentUserChatMessage(message, currentUserId, chatClientSessionId)) {
       return "participants";
     }

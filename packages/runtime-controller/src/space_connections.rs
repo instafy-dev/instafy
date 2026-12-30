@@ -66,6 +66,8 @@ struct Grant {
     target_project_id: Uuid,
     #[serde(default)]
     include_reviews: bool,
+    // Omitted by the normal Connected spaces settings.
+    request_message_id: Option<Uuid>,
 }
 
 #[derive(Serialize)]
@@ -172,6 +174,68 @@ async fn list(
     Ok(Json(Connections { connections }))
 }
 
+// A card can offer one connection. It cannot supply the target, add review
+// access or be reused after a disconnect. Consume it in the grant transaction.
+async fn accept_request(
+    tx: &Transaction<'_>,
+    owner: Uuid,
+    source: Uuid,
+    message: Uuid,
+    connection: Uuid,
+) -> Result<(), Error> {
+    let stale = || {
+        (
+            StatusCode::CONFLICT,
+            Json(ApiError::new(
+                "This space access request is no longer current",
+            )),
+        )
+    };
+    let chat: Uuid = tx
+        .query_opt(
+            "select m.conversation_id from conversation_messages m
+         where m.id=$1 and m.project_id=$2 and m.role='assistant' and m.created_by is null
+           and m.metadata->>'messageType'='action_request'
+           and coalesce(m.metadata #> '{details,details}', m.metadata->'details')
+             = '{\"spaceAccess\":true}'::jsonb",
+            &[&message, &source],
+        )
+        .await
+        .map_err(storage)?
+        .ok_or_else(stale)?
+        .get(0);
+    let root = crate::recommendations::validate_private_root(tx, &source, &owner, &chat).await?;
+    if !root.is_active_for(owner) || root.thread_kind.is_some() {
+        return Err(stale());
+    }
+    let accepted = tx
+        .execute(
+            "update conversation_messages m
+         set metadata = m.metadata || jsonb_build_object('spaceAccessConnectionId', $4::uuid)
+         from agent_jobs j join prompts p on p.id=j.prompt_id
+         where m.id=$1 and m.conversation_id=$2 and m.prompt_id=p.id and p.user_id=$3
+           and j.conversation_id=$2 and j.run_id=m.run_id and j.id::text=m.metadata->>'jobId'
+           and m.metadata #> '{leaseMetrics,leaseAttempts}' = to_jsonb(j.lease_attempts)
+           and j.status='completed' and j.engine is null and j.parent_job_id is null
+           and j.plan_group_id is null and j.grant_ids is null
+           and j.payload #> '{metadata,_controllerGoal,userTurn}'='true'::jsonb
+           and j.payload #> '{metadata,spaceAccessReply}' is null
+           and not m.metadata ? 'spaceAccessConnectionId'
+           and not exists (select from conversation_messages newer
+             where newer.conversation_id=$2 and newer.created_at>=p.created_at
+               and newer.role='user' and newer.prompt_id is null)
+           and not exists (select from prompts newer
+             where newer.conversation_id=$2 and newer.created_at>=p.created_at and newer.id<>p.id)",
+            &[&message, &chat, &owner, &connection],
+        )
+        .await
+        .map_err(storage)?;
+    if accepted != 1 {
+        return Err(stale());
+    }
+    Ok(())
+}
+
 async fn grant(
     State(state): State<AppState>,
     Path(source): Path<Uuid>,
@@ -195,9 +259,12 @@ async fn grant(
     )
     .await
     .map_err(storage)?;
+    if body.request_message_id.is_some() && body.include_reviews {
+        return Err(bad_request("Manage review access in Connected spaces"));
+    }
     let connections = current(&tx, owner, source, false).await?;
     let full = connections.len() >= MAX_SPACES;
-    if let Some(existing) = connections
+    let connection = if let Some(existing) = connections
         .into_iter()
         .find(|c| c.target_project_id == target)
     {
@@ -209,13 +276,12 @@ async fn grant(
                 )),
             ));
         }
-        tx.commit().await.map_err(storage)?;
-        return Ok(Json(existing));
-    }
-    if full {
-        return Err(bad_request(format!("Connect up to {MAX_SPACES} spaces")));
-    }
-    let id = tx
+        existing
+    } else {
+        if full {
+            return Err(bad_request(format!("Connect up to {MAX_SPACES} spaces")));
+        }
+        let id = tx
         .query_one(
             "insert into space_connections(owner_user_id,source_project_id,target_project_id,include_reviews)
              values($1,$2,$3,$4) returning id",
@@ -224,13 +290,18 @@ async fn grant(
         .await
         .map_err(storage)?
         .get(0);
+        Connection {
+            id,
+            target_project_id: target,
+            target_name,
+            include_reviews: body.include_reviews,
+        }
+    };
+    if let Some(message) = body.request_message_id {
+        accept_request(&tx, owner, source, message, connection.id).await?;
+    }
     tx.commit().await.map_err(storage)?;
-    Ok(Json(Connection {
-        id,
-        target_project_id: target,
-        target_name,
-        include_reviews: body.include_reviews,
-    }))
+    Ok(Json(connection))
 }
 
 async fn revoke(
@@ -393,29 +464,36 @@ fn denied() -> Error {
     forbidden("Connected spaces require an owner-only private chat or review")
 }
 
-// A Home shortcut can outlive a change of ownership or audience. In that case
-// omit the hint without preventing a regular turn from running.
-pub(crate) async fn interactive_owner_turn(
+// None means this lease cannot carry owner hints, even if a Home shortcut
+// outlived a change of ownership or audience. Only report an empty set when
+// there are no unrevoked grants. Anything else needs the live, scoped read.
+pub(crate) async fn interactive_owner_connections_empty(
     tx: &Transaction<'_>,
     job: Uuid,
     project: Uuid,
     runtime: Uuid,
-) -> Result<bool, Error> {
+) -> Result<Option<bool>, Error> {
     let turn = match connected_turn(tx, job, project, runtime, false).await {
+        Ok(turn) if turn.review => return Ok(None),
         Ok(turn) => turn,
-        Err((StatusCode::FORBIDDEN, _)) => return Ok(false),
+        Err((StatusCode::FORBIDDEN, _)) => return Ok(None),
         Err(error) => return Err(error),
     };
     // The lease holds the job lock. Deletion locks the project before the
     // job, so only observe ownership here. Reads still lock both projects.
     let active = tx
         .query_opt(
-            &format!("select 1 from projects p where p.id = $2 and {OWNED}"),
+            &format!(
+                "select not exists (
+                    select 1 from space_connections g
+                    where g.owner_user_id = $1 and g.source_project_id = $2 and g.revoked_at is null
+                 ) from projects p where p.id = $2 and {OWNED}"
+            ),
             &[&turn.owner, &project],
         )
         .await
         .map_err(storage)?;
-    Ok(!turn.review && active.is_some())
+    Ok(active.map(|row| row.get(0)))
 }
 
 // Scoped CLI reads also have to match the subject and lease established

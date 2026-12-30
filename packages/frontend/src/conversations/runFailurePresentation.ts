@@ -22,6 +22,7 @@ import type { ChatMessage } from "../screens/studio/types";
 import type { ControllerRuntimeStatusEntry } from "../services/runtimeController/runtimes";
 import { usageLimitResetTimeForReader } from "./usageLimitReset";
 import { isRecord } from "../utils/isRecord";
+import { isUUID } from "../utils/uuid";
 
 /**
  * Presentation helpers for failed agent runs.
@@ -1100,6 +1101,9 @@ export function retryInputRecovery(
     return { guidance: "Ask your agent to retry with the same machine requirements.", restoreText: false };
   }
   const records = promptMetadataRecords(prompt.metadata);
+  if (records.some(({ spaceAccessReply }) => typeof spaceAccessReply === "string" && isUUID(spaceAccessReply))) {
+    return { guidance: "Ask your original question again. You can check access in Connected spaces.", restoreText: false };
+  }
   if (!preservingReview && records.some((record) => record.agentReview !== undefined)) {
     return { guidance: "Choose the review again to keep its original requirements.", restoreText: false };
   }

@@ -1,7 +1,6 @@
 import type { ChatMessage } from "../screens/studio/types";
-import { isBrowserNoticePrompt } from "../screens/studio/components/browserHandBack";
+import { promptNoticeKind } from "../screens/studio/components/chatPromptNotice";
 import { isHiddenByPresentation } from "../screens/studio/components/chatMessageMetadata";
-import { isAutomaticGoalStep } from "./conversationGoals";
 import { isTimelineMessage } from "./conversationMessageUtils";
 import { promptMetadataRecords } from "./runFailurePresentation";
 import { isRecord } from "../utils/isRecord";
@@ -14,11 +13,11 @@ export function isUnreadEligibleAssistantMessage(message: ChatMessage): boolean 
 
 /**
  * Whether nobody wrote a message that is stored in a person's name: a goal's
- * next step, a scheduled run's prompt, or what Studio sends for Octo's browser.
+ * next step, a scheduled run's prompt, or Studio continuing after a card.
  * The controller's notifications leave out the same ones (docs/Notifications.md).
  */
 function isPromptNobodyWrote(message: ChatMessage): boolean {
-  return isAutomaticGoalStep(message) || isBrowserNoticePrompt(message) ||
+  return promptNoticeKind(message) !== null ||
     promptMetadataRecords(message.metadata).some((record) => isRecord(record.automation));
 }
 

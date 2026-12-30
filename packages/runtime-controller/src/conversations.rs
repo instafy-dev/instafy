@@ -4011,7 +4011,12 @@ async fn record_conversation_user_message(
             internal_error(format!("failed to insert conversation message: {error}"))
         })?;
 
-    let last_message_preview = build_conversation_last_message_preview(&request.prompt_text);
+    // Match SHOWN_CONTENT_SQL while a continuation is still the newest message.
+    let shown = request.metadata["displayContent"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+        .unwrap_or(&request.prompt_text);
+    let last_message_preview = build_conversation_last_message_preview(shown);
     transaction
         .execute_typed(
             "update conversations

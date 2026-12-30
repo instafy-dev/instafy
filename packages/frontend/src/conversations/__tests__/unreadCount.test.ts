@@ -65,6 +65,7 @@ describe("isUnreadEligibleConversationMessage", () => {
 
   it.each([
     ["a scheduled run's prompt", { automation: { id: "1", name: "Morning news" } }],
+    ["the turn after space approval", { spaceAccessReply: "537f5bff-a66c-4c12-9769-07575c824507", choiceAnswer: { agentHandle: "octo" } }],
     ["the turn that continues a browser card", { browserRequestOf: "job:1", browserAutoStarted: true }],
     ["the turn that hands back what it found", { browserHandBack: { browserJobId: "1" } }],
   ])("leaves out what else nobody wrote: %s", (_what, prompt) => {

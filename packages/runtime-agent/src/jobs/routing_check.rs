@@ -508,9 +508,11 @@ pub fn read_answer(final_json: &JsonValue, case: &Case, input: &RoutingInput) ->
     if super::parse_workspace_file_change_requirement(final_json).is_err() {
         return invalid("the answer has no valid workspaceFileChangeRequirement");
     }
-    let Some(mut preflight) =
-        super::parse_agent_routing_preflight_with_catalog(final_json, &input.plugin_setup_catalog)
-    else {
+    let Some(mut preflight) = super::parse_agent_routing_preflight_with_catalog(
+        final_json,
+        &input.plugin_setup_catalog,
+        false,
+    ) else {
         return invalid("the answer names no route the runtime knows");
     };
     if let AgentRoutingPreflightRoute::Browser { continue_building } = preflight.route

@@ -106,8 +106,10 @@ export async function listSpaceConnections(account: HomeAccount, projectId: stri
   return connections;
 }
 
-export async function connectSpace(account: HomeAccount, projectId: string, targetProjectId: string, includeReviews: boolean) {
-  const item = await request(account, connectionsPath(projectId), "POST", { targetProjectId, includeReviews });
+export async function connectSpace(
+  account: HomeAccount, projectId: string, targetProjectId: string, includeReviews: boolean, requestMessageId?: string,
+) {
+  const item = await request(account, connectionsPath(projectId), "POST", { targetProjectId, includeReviews, requestMessageId });
   if (!isConnection(item) || item.targetProjectId !== targetProjectId || item.includeReviews !== includeReviews) {
     throw new Error("Unexpected connection");
   }

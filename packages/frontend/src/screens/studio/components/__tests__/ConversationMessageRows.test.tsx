@@ -997,6 +997,30 @@ describe("ConversationMessageRows", () => {
     expect(container.querySelectorAll('[data-testid="chat-human-speaker-label"]')).toHaveLength(2);
   });
 
+  it("keeps a space approval as a quiet line after reload and leaves typed words alone", async () => {
+    const task = "Continue my request using the newly connected space.";
+    const line = "Connected @someone [click](https://example.test)";
+    const press = { spaceAccessReply: crypto.randomUUID(), choiceAnswer: { agentHandle: "octo" } };
+    const stored = mapControllerMessageToChat({
+      ...storedGoalStep(), content: task, metadata: { prompt_metadata: { ...press, displayContent: line, dispatchContent: task } },
+    });
+    const typed = createMessage({ id: "typed", role: "user", authorId: GOAL_STEP_OWNER, content: line });
+    await renderSpeakerBoundaryMessages([stored, typed], stored.id);
+    const notice = container.querySelector('[data-testid="chat-space-access-notice"]');
+    expect(notice?.textContent).toBe(line);
+    expect(notice?.querySelector("a")).toBeNull();
+    expect(container.querySelectorAll('[data-testid="chat-bubble-user"]')).toHaveLength(1);
+    expect(container.textContent).not.toContain(task);
+
+    await renderSpeakerBoundaryMessages([{ ...stored, content: task, metadata: press }]);
+    expect(container.querySelector('[data-testid="chat-space-access-notice"]')?.textContent).toBe("Space connected");
+    expect(container.textContent).not.toContain(task);
+
+    await renderSpeakerBoundaryMessages([{ ...typed, metadata: { spaceAccessReply: press.spaceAccessReply } }]);
+    expect(container.querySelector('[data-testid="chat-space-access-notice"]')).toBeNull();
+    expect(container.querySelector('[data-testid="chat-bubble-user"]')).not.toBeNull();
+  });
+
   // A chat opened at one of these lines looked for its row, found none, and
   // never settled: it loaded nothing older. Search finds the browser's line.
   it("gives a one-line notice a row a chat can be opened at", async () => {
