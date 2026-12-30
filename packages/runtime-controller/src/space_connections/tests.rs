@@ -750,8 +750,8 @@ async fn space_access_card_connects_once_for_a_private_turn_and_allows_the_follo
             if turn == 0 {
                 sql(&h.pool, "update agent_jobs set lease_attempts=lease_attempts+1 where id=$1", &[&sent.id]).await?;
             } else if turn == 1 {
-                sql(&h.pool, "insert into conversation_messages(id,project_id,conversation_id,created_by,role,content)
-                    values(gen_random_uuid(),$1,$2,$3,'user','Change of plan')", &[&s.project_id,&chat,&s.owner]).await?;
+                sql(&h.pool, "insert into conversation_messages(id,project_id,conversation_id,created_by,role,content,metadata)
+                    values(gen_random_uuid(),$1,$2,$3,'user','Change of plan','{}'::jsonb)", &[&s.project_id,&chat,&s.owner]).await?;
             }
             if turn < 2 {
                 f.call(&f.token, "POST", "", Some(json!({"targetProjectId":f.target, "requestMessageId":card})), StatusCode::CONFLICT).await?;
