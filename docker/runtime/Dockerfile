@@ -9,6 +9,9 @@ ARG CLI_NODE_IMAGE=node:22-bookworm-slim@sha256:6c74791e557ce11fc957704f6d4fe134
 ARG PLAYWRIGHT_VERSION=1.61.1
 ARG NPM_VERSION=12.0.1
 ARG PNPM_VERSION=11.29.1
+# pnpm's node-gyp uses tar 8. Replace its bundled 8.0.2 separately from npm's tar 7.
+ARG PNPM_TAR_VERSION=8.1.10
+ARG PNPM_TAR_SHA256=134ec412a04dfb0954f61f410dc4f740ed712d65715e87138de3c8c5b851e581
 # npm (through 12.0.2) vendors vulnerable brace-expansion, ip-address, and tar
 # versions. Replace every vendored copy with exact fixed tarballs whose
 # checksums are committed here until npm ships the fixes itself.
@@ -380,6 +383,8 @@ ARG TARGETARCH
 ARG PLAYWRIGHT_VERSION
 ARG NPM_VERSION
 ARG PNPM_VERSION
+ARG PNPM_TAR_VERSION
+ARG PNPM_TAR_SHA256
 ARG NPM_TAR_VERSION
 ARG NPM_TAR_SHA256
 ARG BRACE_EXPANSION_VERSION
@@ -450,6 +455,19 @@ RUN npm install -g "npm@${NPM_VERSION}" && \
     npm install -g "pnpm@${PNPM_VERSION}" && \
     ln -sf /usr/local/bin/pnpm /usr/local/bin/pnpx && \
     if [ ! -e /usr/local/bin/npx ] && [ -x /usr/bin/npx ]; then ln -s /usr/bin/npx /usr/local/bin/npx; fi && \
+    curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error \
+      "https://registry.npmjs.org/tar/-/tar-${PNPM_TAR_VERSION}.tgz" \
+      --output /tmp/pnpm-tar.tgz && \
+    printf '%s  %s\n' "${PNPM_TAR_SHA256}" /tmp/pnpm-tar.tgz | sha256sum --check --status && \
+    pt_dirs="$(find /usr -type d -path '*/node_modules/pnpm/dist/node_modules/tar')" && \
+    test -n "$pt_dirs" && \
+    printf '%s\n' "$pt_dirs" | while IFS= read -r pt_dir; do \
+      case "$pt_dir" in /usr/*/node_modules/pnpm/dist/node_modules/tar) ;; *) exit 1 ;; esac && \
+      rm -rf "$pt_dir" && mkdir -p "$pt_dir" && \
+      tar -xzf /tmp/pnpm-tar.tgz -C "$pt_dir" --strip-components=1 && \
+      node -e 'const pkg = require(process.argv[1]); if (pkg.name !== "tar" || pkg.version !== process.argv[2]) process.exit(1)' "$pt_dir/package.json" "${PNPM_TAR_VERSION}" || exit 1; \
+    done && \
+    rm /tmp/pnpm-tar.tgz && \
     curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error \
       "https://registry.npmjs.org/tar/-/tar-${NPM_TAR_VERSION}.tgz" \
       --output /tmp/npm-tar.tgz && \
@@ -635,6 +653,8 @@ ARG TARGETARCH
 ARG PLAYWRIGHT_VERSION
 ARG NPM_VERSION
 ARG PNPM_VERSION
+ARG PNPM_TAR_VERSION
+ARG PNPM_TAR_SHA256
 ARG NPM_TAR_VERSION
 ARG NPM_TAR_SHA256
 ARG BRACE_EXPANSION_VERSION
@@ -713,6 +733,19 @@ RUN npm install -g "npm@${NPM_VERSION}" && \
     PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install -g "playwright@${PLAYWRIGHT_VERSION}" "@playwright/test@${PLAYWRIGHT_VERSION}" && \
     npm install -g "pnpm@${PNPM_VERSION}" && \
     if [ ! -e /usr/local/bin/npx ] && [ -x /usr/bin/npx ]; then ln -s /usr/bin/npx /usr/local/bin/npx; fi && \
+    curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error \
+      "https://registry.npmjs.org/tar/-/tar-${PNPM_TAR_VERSION}.tgz" \
+      --output /tmp/pnpm-tar.tgz && \
+    printf '%s  %s\n' "${PNPM_TAR_SHA256}" /tmp/pnpm-tar.tgz | sha256sum --check --status && \
+    pt_dirs="$(find /usr -type d -path '*/node_modules/pnpm/dist/node_modules/tar')" && \
+    test -n "$pt_dirs" && \
+    printf '%s\n' "$pt_dirs" | while IFS= read -r pt_dir; do \
+      case "$pt_dir" in /usr/*/node_modules/pnpm/dist/node_modules/tar) ;; *) exit 1 ;; esac && \
+      rm -rf "$pt_dir" && mkdir -p "$pt_dir" && \
+      tar -xzf /tmp/pnpm-tar.tgz -C "$pt_dir" --strip-components=1 && \
+      node -e 'const pkg = require(process.argv[1]); if (pkg.name !== "tar" || pkg.version !== process.argv[2]) process.exit(1)' "$pt_dir/package.json" "${PNPM_TAR_VERSION}" || exit 1; \
+    done && \
+    rm /tmp/pnpm-tar.tgz && \
     curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error \
       "https://registry.npmjs.org/tar/-/tar-${NPM_TAR_VERSION}.tgz" \
       --output /tmp/npm-tar.tgz && \
