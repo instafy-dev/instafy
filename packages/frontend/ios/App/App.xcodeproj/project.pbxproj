@@ -33,9 +33,12 @@
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
 		50B271D11FEDC1A000F3C39B /* public in Resources */ = {isa = PBXBuildFile; fileRef = 50B271D01FEDC1A000F3C39B /* public */; };
 		7E50AAD12FA0111500A0BEEF /* InstafyOwnPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E50AAD02FA0111500A0BEEF /* InstafyOwnPage.swift */; };
+		E319ADF12FA0111500A0BEEF /* InstafyKeyboardRotation.swift in Sources */ = {isa = PBXBuildFile; fileRef = E319ADF02FA0111500A0BEEF /* InstafyKeyboardRotation.swift */; };
 		7E50AAD22FA0111500A0BEEF /* InstafyOwnPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E50AAD02FA0111500A0BEEF /* InstafyOwnPage.swift */; };
+		E319ADF22FA0111500A0BEEF /* InstafyKeyboardRotation.swift in Sources */ = {isa = PBXBuildFile; fileRef = E319ADF02FA0111500A0BEEF /* InstafyKeyboardRotation.swift */; };
 		7F60AAD12FA0111600A0BEEF /* InstafyFramePolicyPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F60AAD02FA0111600A0BEEF /* InstafyFramePolicyPlugin.swift */; };
 		8070AAD12FA0111700A0BEEF /* InstafyOwnPageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8070AAD02FA0111700A0BEEF /* InstafyOwnPageTests.swift */; };
+		E319ADE12FA0111700A0BEEF /* InstafyKeyboardRotationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E319ADE02FA0111700A0BEEF /* InstafyKeyboardRotationTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -75,8 +78,10 @@
 		958DCC722DB07C7200EA8C5F /* debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = SOURCE_ROOT; };
 		B1AF7531F27A4724A3E7BD86 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		7E50AAD02FA0111500A0BEEF /* InstafyOwnPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstafyOwnPage.swift; sourceTree = "<group>"; };
+		E319ADF02FA0111500A0BEEF /* InstafyKeyboardRotation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstafyKeyboardRotation.swift; sourceTree = "<group>"; };
 		7F60AAD02FA0111600A0BEEF /* InstafyFramePolicyPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstafyFramePolicyPlugin.swift; sourceTree = "<group>"; };
 		8070AAD02FA0111700A0BEEF /* InstafyOwnPageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstafyOwnPageTests.swift; sourceTree = "<group>"; };
+		E319ADE02FA0111700A0BEEF /* InstafyKeyboardRotationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstafyKeyboardRotationTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -134,6 +139,7 @@
 				7C30AAD02FA0111300A0BEEF /* InstafyLanDiscoveryBridgePlugin.swift */,
 				7D40AAD02FA0111400A0BEEF /* InstafySpeechHttpBridgePlugin.swift */,
 				7E50AAD02FA0111500A0BEEF /* InstafyOwnPage.swift */,
+				E319ADF02FA0111500A0BEEF /* InstafyKeyboardRotation.swift */,
 				7F60AAD02FA0111600A0BEEF /* InstafyFramePolicyPlugin.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
@@ -150,6 +156,7 @@
 			children = (
 				0EFB3240FB0848A487A7B71E /* InstafyARTests.swift */,
 				8070AAD02FA0111700A0BEEF /* InstafyOwnPageTests.swift */,
+				E319ADE02FA0111700A0BEEF /* InstafyKeyboardRotationTests.swift */,
 				6B160238CE6C4FBE9C5B81DC /* AppUITests.swift */,
 				B1AF7531F27A4724A3E7BD86 /* Info.plist */,
 			);
@@ -274,7 +281,9 @@
 				C9912251AAFD41759373C4A2 /* InstafyARObjectExport.swift in Sources */,
 				9C19AB097A5F4988844D0070 /* InstafyARTests.swift in Sources */,
 				7E50AAD22FA0111500A0BEEF /* InstafyOwnPage.swift in Sources */,
+				E319ADF22FA0111500A0BEEF /* InstafyKeyboardRotation.swift in Sources */,
 				8070AAD12FA0111700A0BEEF /* InstafyOwnPageTests.swift in Sources */,
+				E319ADE12FA0111700A0BEEF /* InstafyKeyboardRotationTests.swift in Sources */,
 				4C43F1A6B3C64E29B315DDB9 /* AppUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -296,6 +305,7 @@
 				7C30AAD12FA0111300A0BEEF /* InstafyLanDiscoveryBridgePlugin.swift in Sources */,
 				7D40AAD12FA0111400A0BEEF /* InstafySpeechHttpBridgePlugin.swift in Sources */,
 				7E50AAD12FA0111500A0BEEF /* InstafyOwnPage.swift in Sources */,
+				E319ADF12FA0111500A0BEEF /* InstafyKeyboardRotation.swift in Sources */,
 				7F60AAD12FA0111600A0BEEF /* InstafyFramePolicyPlugin.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

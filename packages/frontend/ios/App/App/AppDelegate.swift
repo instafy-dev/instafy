@@ -158,6 +158,14 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
         publishAudioSessionSnapshot(reason: "view_did_load")
     }
 
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        if traitCollection.userInterfaceIdiom == .phone, let webView,
+           let frame = InstafyKeyboardRotation.expandedFrame(webView.frame, turningTo: size) {
+            webView.frame = frame
+        }
+        super.viewWillTransition(to: size, with: coordinator)
+    }
+
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         becomeFirstResponder()
