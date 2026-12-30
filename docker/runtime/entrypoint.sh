@@ -8,8 +8,8 @@ mkdir -p "${WORKSPACE_DIR}" "${CODEX_HOME}"
 
 # Playwright is installed globally in the runtime image. Node does not resolve global modules
 # by default, so set NODE_PATH to avoid per-run `npm i playwright` loops.
-# The bounded Shared Browser controller receives the package by this exact absolute path rather
-# than resolving a bare module name from a tenant-controlled workspace.
+# The Shared Browser controller uses the image's private package when available.
+# Keep the existing global module lookup for older images and custom npm prefixes.
 unset INSTAFY_SHARED_BROWSER_PLAYWRIGHT_PATH
 unset INSTAFY_SHARED_BROWSER_TRUSTED_NODE_MODULES_ROOT
 # The on-demand browser host (`start-browser-host`) uses neither, so it skips
@@ -22,6 +22,12 @@ if [ "${1:-}" != "start-browser-host" ] && command -v npm >/dev/null 2>&1; then
      ! IFS= read -r global_node_modules < "$modules_file" ||
      [[ "$global_node_modules" != /* || ! -f "$global_node_modules/playwright/package.json" ]]; then
     global_node_modules="$(npm root -g 2>/dev/null || true)"
+    controller_modules="${global_node_modules}"
+  else
+    controller_modules=/opt/instafy/browser-host/node_modules
+    if [[ ! -f "$controller_modules/playwright/package.json" ]]; then
+      controller_modules="${global_node_modules}"
+    fi
   fi
   if [ -n "${global_node_modules}" ]; then
     if [ -n "${NODE_PATH:-}" ]; then
@@ -29,8 +35,8 @@ if [ "${1:-}" != "start-browser-host" ] && command -v npm >/dev/null 2>&1; then
     else
       export NODE_PATH="${global_node_modules}"
     fi
-    export INSTAFY_SHARED_BROWSER_TRUSTED_NODE_MODULES_ROOT="${global_node_modules}"
-    export INSTAFY_SHARED_BROWSER_PLAYWRIGHT_PATH="${global_node_modules}/playwright"
+    export INSTAFY_SHARED_BROWSER_TRUSTED_NODE_MODULES_ROOT="${controller_modules}"
+    export INSTAFY_SHARED_BROWSER_PLAYWRIGHT_PATH="${controller_modules}/playwright"
   fi
 fi
 

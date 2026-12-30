@@ -28,7 +28,15 @@ using Codex, update the checkout condition in both `image-scan.yml` and
 | `builder` | one `cargo build` for runtime-agent, codex-code-mode-host and codex-linux-sandbox | the cook, runtime-agent's `Cargo.toml`/`Cargo.lock`, `src/`, `assets/instafy/`, `assets/*.js`, and the `packages/browser-action-policy/*.js` scripts the Shared Browser controller embeds |
 | `binary-export` | only the three binaries (`--target binary-export --output type=local,dest=...`) for hot-swapping into a running container | `builder` |
 | `browser-extensions` | downloads and checks the uBlock Origin Lite release once for both runtime images | `UBOLITE_*` arguments |
-| `runtime`, `runtime-webdev` | apt/Chromium and the browser host stack (X/VNC, window manager, `xdpyinfo`, ffmpeg), npm, the browser host's private Node and Playwright (base only), rathole, entrypoint, Go helpers, CLI, **then** the Rust binaries | each layer only by its own inputs; a binary change re-exports the binary layers and the few small layers after them |
+| `runtime`, `runtime-webdev` | apt/Chromium and the browser host stack (X/VNC, window manager, `xdpyinfo`, ffmpeg), npm, private Playwright, private Node (base only), rathole, entrypoint, Go helpers, CLI, **then** the Rust binaries | each layer only by its own inputs; a binary change re-exports the binary layers and the few small layers after them |
+
+Both images run `docker/runtime/install-browser-playwright.cjs` at build time.
+It copies Playwright to `/opt/instafy/browser-host/node_modules` and verifies
+that Playwright and its core resolve inside that directory. For Playwright
+1.61.1 it checks both bundle digests before deferring the CLI and MCP schema
+initializers. A mismatch fails the build. Other versions keep the stock
+implementation. Review the upstream module boundaries and exercise the browser
+and deferred exports before updating the transformation for a new version.
 
 runtime-agent's tests and README are not in `builder`'s inputs, so editing them
 rebuilds nothing.

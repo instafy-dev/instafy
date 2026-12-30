@@ -526,28 +526,14 @@ RUN npm install -g "npm@${NPM_VERSION}" && \
     if [ -n "$unpatched" ]; then echo "unpatched undici copies: $unpatched" >&2; exit 1; fi && \
     rm -rf /root/.npm
 
-# The on-demand browser host (runtime-entrypoint start-browser-host) and its
-# agent tools use their own Node and Playwright, outside the /usr/local tree
-# that workspace tooling (npm -g, version managers) rewrites. The build fails
-# if the copy would resolve Playwright from anywhere else.
-RUN set -eu; \
+# Isolate the browser controller from global npm installs and version managers.
+# Only the image's private Playwright copy defers CLI and MCP initialization.
+RUN --mount=type=bind,source=docker/runtime/install-browser-playwright.cjs,target=/tmp/install-browser-playwright.cjs \
+    set -eu; \
     host_root=/opt/instafy/browser-host; \
-    global_root="$(npm root -g)"; \
-    install -d -m 0755 "${host_root}/bin" "${host_root}/node_modules"; \
+    install -d -m 0755 "${host_root}/bin"; \
     install -m 0755 "$(command -v node)" "${host_root}/bin/node"; \
-    cp -a "${global_root}/playwright" "${host_root}/node_modules/playwright"; \
-    if [ -d "${global_root}/playwright-core" ]; then \
-      cp -a "${global_root}/playwright-core" "${host_root}/node_modules/playwright-core"; \
-    fi; \
-    env -u NODE_PATH "${host_root}/bin/node" -e ' \
-      const path = require("node:path"); \
-      const root = "/opt/instafy/browser-host/node_modules"; \
-      const playwright = require.resolve("playwright", { paths: [root] }); \
-      const core = require.resolve("playwright-core", { paths: [path.dirname(playwright)] }); \
-      for (const resolved of [playwright, core]) { \
-        if (!resolved.startsWith(root + "/")) throw new Error("Playwright resolved outside the browser host: " + resolved); \
-      } \
-      require(playwright);'
+    env -u NODE_PATH "${host_root}/bin/node" /tmp/install-browser-playwright.cjs "$(npm root -g)" "${host_root}/node_modules"
 
 COPY --from=browser-extensions /opt/instafy/extensions /opt/instafy/extensions
 
@@ -830,6 +816,10 @@ RUN set -eu; \
     rathole --version
 
 COPY docker/runtime/entrypoint.sh /usr/local/bin/runtime-entrypoint
+
+# The boot-time browser uses the system Node and the same private Playwright layout.
+RUN --mount=type=bind,source=docker/runtime/install-browser-playwright.cjs,target=/tmp/install-browser-playwright.cjs \
+    env -u NODE_PATH /usr/bin/node /tmp/install-browser-playwright.cjs "$(npm root -g)" /opt/instafy/browser-host/node_modules
 
 RUN chmod +x /usr/local/bin/runtime-entrypoint \
     && global_root="$(npm root -g)" \

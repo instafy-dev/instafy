@@ -1537,6 +1537,14 @@ a handoff or tab close. An unused process expires within eight seconds
 and belongs to the same registered process group as the rest of the run.
 Preparing a process costs an extra Playwright import if no step follows.
 
+Both runtime images build a private Playwright copy for the controller.
+It loads the Chromium API and protocol validators immediately. Playwright's
+CLI and its own MCP schemas initialize on first access. Instafy's
+MCP server handles browser actions without accessing either. This change
+adds no runtime code cache. The global Playwright package used by workspace
+tools is unchanged. See [Runtime image builds](Runtime-Image-Builds.md)
+for the version and integrity checks.
+
 The launcher reads exactly the embedded source length supplied by the
 runtime binary and loads the validated Playwright package. It then waits
 on a private pipe. Only the serialized action lane can send one JSON
