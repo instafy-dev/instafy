@@ -42,7 +42,7 @@ type RowObserver = {
 function createRowObserver(enabled: boolean): RowObserver {
   const rows = new Map<Element, { update: (visible: boolean) => void; measure: MeasureBody; enteredAt?: number }>();
   const recent = new Set<Element>();
-  const pending = new Set<HTMLElement>();
+  const pending = new Map<Element, "mount" | "resize">();
   let intersection: IntersectionObserver | null = null;
   let scroller: HTMLElement | null = null;
   let previousTop = 0;
@@ -70,21 +70,27 @@ function createRowObserver(enabled: boolean): RowObserver {
   let observingWindowResize = false;
   let measurementFrame: number | null = null;
   let resized = false;
-  const measurePending = () => {
-    if (measurementFrame !== null) cancelAnimationFrame(measurementFrame);
-    measurementFrame = null;
+  const measurePending = (onFrame = false) => {
     // ResizeObserver tracks already mounted shells. A draft keystroke or
     // unrelated parent render should not measure the entire transcript.
     if (resized || !resize) {
       for (const row of rows.values()) row.measure();
+      pending.clear();
     } else {
-      for (const node of pending) rows.get(node)?.measure();
+      for (const [node, reason] of pending) {
+        if (reason === "resize" && !onFrame) continue;
+        rows.get(node)?.measure();
+        pending.delete(node);
+      }
     }
-    pending.clear();
     resized = false;
+    if (!pending.size && measurementFrame !== null) {
+      cancelAnimationFrame(measurementFrame);
+      measurementFrame = null;
+    }
   };
   const scheduleMeasurement = () => {
-    if (measurementFrame === null) measurementFrame = requestAnimationFrame(measurePending);
+    measurementFrame ??= requestAnimationFrame(() => measurePending(true));
   };
   const handleWindowResize = () => {
     resized = true;
@@ -133,11 +139,19 @@ function createRowObserver(enabled: boolean): RowObserver {
         }, { root, rootMargin: `${OVERSCAN_PX}px 0px` });
       }
       if (!resize && typeof ResizeObserver !== "undefined") {
+        const ios = enabled && Capacitor.getPlatform() === "ios";
         resize = new ResizeObserver((entries) => {
           const viewport = enabled && root?.getBoundingClientRect();
           for (const entry of entries) {
             const row = rows.get(entry.target);
             if (!row) continue;
+            // WebKit can resize the rows a frame before announcing a keyboard
+            // turn. Recheck empty shells together once the viewport catches up.
+            if (ios && entry.target.getAttribute("data-chat-row-deferred") === "true") {
+              pending.set(entry.target, "resize");
+              scheduleMeasurement();
+              continue;
+            }
             const rect = row.measure();
             // A width change can require one eager remeasurement even when
             // IntersectionObserver's visibility threshold did not change.
@@ -150,7 +164,7 @@ function createRowObserver(enabled: boolean): RowObserver {
         });
       }
       rows.set(node, { update, measure });
-      pending.add(node);
+      pending.set(node, "mount");
       scheduleMeasurement();
       if (intersection) intersection.observe(node);
       else update(true);
