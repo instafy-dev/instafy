@@ -17,16 +17,16 @@
   }
 }
 
-/* Match the opening window in portrait. Contract early in landscape so a
-   late WebKit resize still clears the moving keyboard. */
-.studio-context-layout[data-rotating] {
-  transition: height 230ms ease-in-out, min-height 230ms ease-in-out;
+/* WebKit can combine the new width and height in one layout, skipping
+   a transition. Start an open keyboard turn at the measured portrait height. */
+@keyframes studio-keyboard-turn {
+  from { height: var(--studio-rotation-start); min-height: var(--studio-rotation-start); }
 }
-@media (orientation: landscape) {
-  .studio-context-layout[data-rotating] {
-    transition-duration: 150ms;
-    transition-timing-function: ease-out;
-  }
+.studio-context-layout[data-rotating="keyboard"] {
+  animation: studio-keyboard-turn 245ms ease-in-out;
+}
+.studio-context-layout[data-rotating="true"] {
+  transition: height 230ms ease-in-out, min-height 230ms ease-in-out;
 }
 /* Page content, docked panes and search share the same flat working surface.
    The surrounding shell owns the outline; pages do not add another frame. */
