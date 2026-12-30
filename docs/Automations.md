@@ -627,7 +627,7 @@ using synthetic data. A failed read grants no additional access.
 
 If your operator offers a one-time invitation, open **Report an issue** in
 the enrolled account and project. Choose **Join automation** to connect.
-This does not send anything. Studio checks the enrollment again before
+Joining does not submit a report. Studio checks the enrollment again before
 showing the optional steps field. Studio checks the steps against the
 invitation before sending. Correct a mismatch or clear the field to send a
 regular report. If delivery is uncertain, check **Support** for your report

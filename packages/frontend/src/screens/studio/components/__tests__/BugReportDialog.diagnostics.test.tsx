@@ -460,6 +460,31 @@ describe("BugReportDialog diagnostic consent", () => {
       expect(mocks.submitReport.mock.calls[1][0]).not.toHaveProperty("automationReproduction");
     });
 
+    it("holds an earlier unconfirmed report when an invitation appears after switching spaces", async () => {
+      await renderDialog([], { ...session, projectId: "other" });
+      mocks.automationAvailable.mockResolvedValueOnce(true);
+      await renderDialog();
+      await setReportText(steps, stepsField);
+      mocks.submitReport.mockRejectedValueOnce(new Error("lost"));
+      await submit();
+      expect(mocks.submitReport).toHaveBeenCalledOnce();
+
+      await renderDialog([], { ...session, projectId: "other" });
+      mocks.automationAvailable.mockImplementationOnce(async (_user, _project, _signal, offer) => {
+        offer();
+        return false;
+      });
+      await renderDialog();
+      await join();
+      const { reply } = await invite();
+      await submit();
+      expect(document.body.textContent).toContain("Check Support before sending another report.");
+      expect(await reply).toBeNull();
+      await submit();
+      expect(mocks.submitReport).toHaveBeenCalledOnce();
+      expect(mocks.createRequestId).toHaveBeenCalledOnce();
+    });
+
     it("does not hold a different reporter's form after a lost response", async () => {
       await join();
       const { reply } = await invite();

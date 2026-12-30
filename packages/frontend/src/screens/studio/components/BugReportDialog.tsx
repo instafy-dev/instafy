@@ -400,7 +400,12 @@ export function BugReportDialog({
         submissionAttemptsRef.current.set(submissionKey, attempt);
       }
 
-      if (joined && (!deliver || !joined.start())) return;
+      if (joined) {
+        if (!joined.start()) return;
+        // A prior attempt may have arrived before this invitation existed.
+        // Keep the draft on hold without sending it or claiming its receipt.
+        if (!deliver) return joined.hold();
+      }
       const result = await submitControllerBugReport({
         ...attempt.payload,
         clientRequestId: attempt.requestId,

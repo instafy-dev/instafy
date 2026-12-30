@@ -13,7 +13,6 @@ use tokio_tungstenite::{
 };
 
 const RECEIPT: &str = r#"{"id":"10000000-0000-4000-8000-000000000001","createdAt":"2026-03-01T10:00:00.123456+00:00"}"#;
-const NONCE: &str = "10000000-0000-4000-8000-000000000002";
 type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 fn config() -> AppConfig {
@@ -109,21 +108,36 @@ async fn closed(peer: &mut UnixStream) {
     );
 }
 
-async fn invited() -> (Client, UnixStream) {
+async fn invited() -> (Client, UnixStream, Uuid) {
     let (mut client, mut peer) = start_session(ConnectionLimiter::new()).await;
-    let line = format!("submit {NONCE} {}", "a".repeat(64));
+    let nonce = Uuid::new_v4();
+    let line = format!("submit {nonce} {}", "a".repeat(64));
     let frame = format!("{line}\n");
     for piece in frame.as_bytes().chunks(17) {
         peer.write_all(piece).await.unwrap();
     }
     assert_eq!(next(&mut client).await, Frame::Text(line));
-    (client, peer)
+    (client, peer, nonce)
+}
+
+#[tokio::test]
+async fn a_receipt_from_a_previous_invitation_is_rejected() {
+    let (previous_client, previous_peer, previous) = invited().await;
+    drop((previous_client, previous_peer));
+
+    let (mut client, mut peer, current) = invited().await;
+    assert_ne!(previous, current);
+    client
+        .send(Frame::Text(format!("{previous} {RECEIPT}")))
+        .await
+        .unwrap();
+    closed(&mut peer).await;
 }
 
 #[tokio::test]
 async fn one_receipt_round_trips_byte_for_byte_until_operator_eof() {
-    let (mut client, mut peer) = invited().await;
-    let answer = format!("{NONCE} {RECEIPT}");
+    let (mut client, mut peer, nonce) = invited().await;
+    let answer = format!("{nonce} {RECEIPT}");
     client.send(Frame::Text(answer.clone())).await.unwrap();
     let mut bytes = vec![0; answer.len() + 1];
     timeout(IO_TIME, peer.read_exact(&mut bytes))
@@ -194,24 +208,25 @@ async fn only_the_first_interactive_session_may_reach_the_peer() {
 
 #[tokio::test]
 async fn disconnect_early_or_malformed_frames_cannot_supply_a_receipt() {
-    for frame in [
-        Frame::Close(None),
-        Frame::Text(format!("{} {RECEIPT}", Uuid::new_v4())),
-        Frame::Text(format!("{NONCE} {RECEIPT}\n")),
-        Frame::Text("x".repeat(512)),
-        Frame::Binary(format!("{NONCE} {RECEIPT}").into_bytes()),
-    ] {
-        let (mut client, mut peer) = invited().await;
-        client.send(frame).await.unwrap();
+    let invalid_frames: [fn(Uuid) -> Frame; 5] = [
+        |_| Frame::Close(None),
+        |_| Frame::Text(format!("{} {RECEIPT}", Uuid::new_v4())),
+        |nonce| Frame::Text(format!("{nonce} {RECEIPT}\n")),
+        |_| Frame::Text("x".repeat(512)),
+        |nonce| Frame::Binary(format!("{nonce} {RECEIPT}").into_bytes()),
+    ];
+    for frame in invalid_frames {
+        let (mut client, mut peer, nonce) = invited().await;
+        client.send(frame(nonce)).await.unwrap();
         closed(&mut peer).await;
     }
     let (mut client, mut peer) = start_session(ConnectionLimiter::new()).await;
     client
-        .send(Frame::Text(format!("{NONCE} {RECEIPT}")))
+        .send(Frame::Text(format!("{} {RECEIPT}", Uuid::new_v4())))
         .await
         .unwrap();
     closed(&mut peer).await;
-    let (mut client, mut peer) = invited().await;
+    let (mut client, mut peer, _) = invited().await;
     peer.write_all(b"!").await.unwrap();
     closed(&mut peer).await;
     assert!(!matches!(client.next().await, Some(Ok(Frame::Text(_)))));
@@ -219,26 +234,32 @@ async fn disconnect_early_or_malformed_frames_cannot_supply_a_receipt() {
 
 #[test]
 fn challenge_and_receipt_are_exact_and_bounded() {
-    let line = format!("submit {NONCE} {}", "a".repeat(64));
-    assert_eq!(challenge(&line), Some(NONCE));
+    let nonce = Uuid::new_v4().to_string();
+    let line = format!("submit {nonce} {}", "a".repeat(64));
+    assert_eq!(challenge(&line), Some(nonce.as_str()));
+    // Change only the version or variant digit regardless of the random UUID.
+    let mut wrong_version = nonce.clone();
+    wrong_version.replace_range(14..15, "5");
+    let mut wrong_variant = nonce.clone();
+    wrong_variant.replace_range(19..20, "0");
     for malformed in [
         line.to_uppercase(),
-        line.replace("-4000-", "-5000-"),
-        line.replace("-8000-", "-0000-"),
-        line.replace('a', "A"),
+        line.replace(&nonce, &wrong_version),
+        line.replace(&nonce, &wrong_variant),
+        format!("submit {nonce} {}", "A".repeat(64)),
         format!("{line}\n"),
         line.replace("submit ", "submit  "),
         line[..line.len() - 1].to_owned(),
     ] {
         assert!(challenge(&malformed).is_none());
     }
-    let reply = format!("{NONCE} {RECEIPT}");
+    let reply = format!("{nonce} {RECEIPT}");
     for valid in [
         reply.clone(),
         reply.replace(".123456+00:00", "Z"),
         reply.replace(".123456", ".12"),
     ] {
-        assert!(valid_receipt(&valid, NONCE));
+        assert!(valid_receipt(&valid, &nonce));
     }
     for malformed in [
         reply.replace("id", "other"),
@@ -256,7 +277,7 @@ fn challenge_and_receipt_are_exact_and_bounded() {
         format!("{reply}\n"),
         format!("{reply} {reply}"),
     ] {
-        assert!(!valid_receipt(&malformed, NONCE));
+        assert!(!valid_receipt(&malformed, &nonce));
     }
 }
 
@@ -288,7 +309,8 @@ async fn heartbeats_do_not_interrupt_fragmented_reads_or_change_the_receipt() {
     heartbeat(&mut client).await;
     peer.write_all(b"dy\n").await.unwrap();
     assert_eq!(next(&mut client).await, Frame::Text("ready".into()));
-    let line = format!("submit {NONCE} {}", "a".repeat(64));
+    let nonce = Uuid::new_v4();
+    let line = format!("submit {nonce} {}", "a".repeat(64));
     peer.write_all(&line.as_bytes()[..40]).await.unwrap();
     heartbeat(&mut client).await;
     peer.write_all(&format!("{line}\n").as_bytes()[40..])
@@ -296,7 +318,7 @@ async fn heartbeats_do_not_interrupt_fragmented_reads_or_change_the_receipt() {
         .unwrap();
     assert_eq!(next(&mut client).await, Frame::Text(line));
 
-    let reply = format!("{NONCE} {RECEIPT}");
+    let reply = format!("{nonce} {RECEIPT}");
     let fragment = |bytes: &[u8], kind, last| {
         Frame::Frame(Fragment::message(bytes.to_vec(), OpCode::Data(kind), last))
     };
@@ -323,7 +345,7 @@ async fn heartbeats_do_not_interrupt_fragmented_reads_or_change_the_receipt() {
 
 #[tokio::test]
 async fn heartbeats_do_not_extend_the_reply_deadline() {
-    let (mut client, mut peer) = invited().await;
+    let (mut client, mut peer, _) = invited().await;
     tokio::time::pause();
     tokio::time::advance(REPLY_TIME - Duration::from_secs(30)).await;
     tokio::time::resume();
@@ -339,12 +361,12 @@ async fn heartbeats_cannot_hide_early_data_or_flood_the_wait() {
     let (mut client, mut peer) = start_session(ConnectionLimiter::new()).await;
     heartbeat(&mut client).await;
     client
-        .send(Frame::Text(format!("{NONCE} {RECEIPT}")))
+        .send(Frame::Text(format!("{} {RECEIPT}", Uuid::new_v4())))
         .await
         .unwrap();
     closed(&mut peer).await;
 
-    let (mut client, mut peer) = invited().await;
+    let (mut client, mut peer, _) = invited().await;
     for _ in 0..256 {
         client.feed(Frame::Ping(Vec::new())).await.unwrap();
     }
