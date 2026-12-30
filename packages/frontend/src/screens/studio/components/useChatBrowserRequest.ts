@@ -367,6 +367,12 @@ function autoStartStillApplies(current: Options, key: string): boolean {
   return unansweredCard(current.messages, key) !== null;
 }
 
+function isCredentialRequest(message: ChatMessage) {
+  if (message.role !== "assistant") return false;
+  const type = getMessageType(message);
+  return type === "secret_request" || type === "integration_request";
+}
+
 function unansweredCard(messages: ChatMessage[], key: string): ChatMessage | null {
   const index = messages.findIndex((message) =>
     browserRequestKey(message) === key && browserRequestFromMessage(message) !== null);
@@ -867,13 +873,15 @@ export function useChatBrowserRequest(options: Options) {
     if (browserRequestJobId(card) !== personalGuide.jobId || browserRequestFromMessage(card)?.setupUrl !== personalGuide.url) return null;
     // A different user turn ends the walkthrough. The one continuation after
     // sign-in belongs to this task, but cannot arm another automatic step.
-    const prompts = options.messages.slice(newestCardIndex + 1).filter(m => m.role === "user");
+    const later = options.messages.slice(newestCardIndex + 1);
+    // A follow-up job can supersede the form without a new browser card.
+    // Leave its new request in chat. The original press belongs to its own job.
+    if (later.some(m => isCredentialRequest(m) && browserRequestJobId(m) !== personalGuide.jobId)) return null;
+    const prompts = later.filter(m => m.role === "user");
     if (!options.auto?.currentUserId || !prompts[0] || readBrowserRequestOf(prompts[0]) !== browserRequestKey(card) ||
         prompts.some(m => m.authorId !== options.auto?.currentUserId || isUnsentBrowserRequestNotice(m)) ||
         prompts.slice(1).some(m => !isLetOctoContinuePrompt(m))) return null;
-    const requests = options.messages.filter(m => m.role === "assistant" &&
-      browserRequestJobId(m) === personalGuide.jobId &&
-      (getMessageType(m) === "secret_request" || getMessageType(m) === "integration_request"));
+    const requests = options.messages.filter(m => isCredentialRequest(m) && browserRequestJobId(m) === personalGuide.jobId);
     return requests.length ? { ...personalGuide, requests, firstStep: prompts.length === 1 } : null;
   }, [newestCardIndex, options.agentHandle, options.auto?.currentUserId, options.canWrite, options.messages, personalGuide]);
   const autoEnabled = Boolean(options.auto);
@@ -962,11 +970,8 @@ export function useChatBrowserRequest(options: Options) {
     }
     // Older workers sent a separate browser card without the explicit
     // wait flag. A matching credential form still requires a choice.
-    if (request.credentialSetup || current.messages.some(entry => {
-      if (entry.role !== "assistant" || browserRequestJobId(entry) !== jobId) return false;
-      const type = getMessageType(entry);
-      return type === "secret_request" || type === "integration_request";
-    })) {
+    if (request.credentialSetup || current.messages.some(entry =>
+      isCredentialRequest(entry) && browserRequestJobId(entry) === jobId)) {
       leave(null);
       return DECIDED;
     }

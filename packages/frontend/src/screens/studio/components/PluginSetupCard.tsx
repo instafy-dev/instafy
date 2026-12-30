@@ -8,7 +8,7 @@ import { useConversation } from "../../../conversations/useConversation";
 import type { ChatMessage } from "../types";
 import { ChatActionCard } from "./ChatActionCard";
 import { accessLine, buildConnectorImportMessage, SKILL_CONNECTORS } from "./connectors";
-import { PluginOAuth } from "./device-auth/ConnectorOAuth";
+import { PluginOAuth } from "./device-auth/PluginOAuth";
 import { CredentialSetupContext } from "./credentialSetup";
 import { verifyInstalledConnector } from "./useInstalledSkillNames";
 

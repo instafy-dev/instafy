@@ -347,6 +347,11 @@ describe("Chat browser request handoff", () => {
       value.messages = [form, card, prompt];
       await render();
       expect(lastState?.personalGuide?.requests).toEqual([form]);
+      // A repeated request can supersede the form without a second browser card.
+      const repeat = { ...form, id: "again", timestamp: 3, metadata: { ...form.metadata, jobId: "walk" } };
+      value.messages = [form, card, prompt, repeat];
+      await render();
+      expect(lastState?.personalGuide).toBeNull();
       value.messages = [form, card, { ...prompt, authorId: "someone-else" }];
       await render();
       expect(lastState?.personalGuide).toBeNull();

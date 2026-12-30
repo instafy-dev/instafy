@@ -19,7 +19,7 @@ import {
   type Connector,
   type SkillConnector,
 } from "./connectors";
-import { PluginOAuth } from "./device-auth/ConnectorOAuth";
+import { PluginOAuth } from "./device-auth/PluginOAuth";
 import type { ToolSetupBlocker } from "./chatInputAiIntent";
 import type { ConnectSheetStage } from "./useConnectSheetState";
 import type { ConnectorSkillState } from "./useInstalledSkillNames";
