@@ -412,6 +412,7 @@ export function SecretRequestEntry({
     savedSecretNamesSnapshot(projectId),
   );
   const [broadcastVersion, setBroadcastVersion] = useState(0);
+  const [pasteInstead, setPasteInstead] = useState(false);
   const [replacingValue, setReplacingValue] = useState(false);
   const [continueBusy, setContinueBusy] = useState(false);
   const [continueSentHere, setContinueSentHere] = useState(false);
@@ -914,6 +915,44 @@ export function SecretRequestEntry({
     );
   }
 
+  const onSaved = (names: string[]) => {
+    setSavedHere(true);
+    setReplacingValue(false);
+    const jobId = browserRequestJobId(message);
+    if (jobId) cancelGuide?.(jobId);
+    const recipients = saveRecipients(secretName, parsed.agentHandles, grants);
+    setGrants(current => new Map(current).set(secretName.toUpperCase(), recipients));
+    // Tell the other cards in this conversation, so the last of several
+    // secrets sees nothing outstanding and can offer to continue.
+    if (projectId) {
+      publishSavedSecretNames(projectId, names);
+    }
+    if (canContinueRun) {
+      void handleContinue(recipients);
+    }
+  };
+
+  // Only a live walkthrough for a reviewed, installed plugin can transfer a
+  // new key. Replacements and requests for multiple agents keep the form.
+  if (typeof privateEntry === "object" && !pasteInstead && projectId && grants && !alreadyStored &&
+      canContinueRun && requestConversationId === activeConversationId && !askedAgainBelow &&
+      setup && setupHost && connector?.kind === "skill" && connector.auth?.kind === "apiKey" &&
+      connector.auth.setting === secretName && connector.auth.setupUrl === privateEntry.url &&
+      window.instafyDesktop?.personalBrowserSavePrivateKey) {
+    const recipients = saveRecipients(secretName, parsed.agentHandles, grants);
+    const agent = privateEntry.agent;
+    if (recipients.length === 1 && recipients[0] === agent && (!setup.agent || setup.agent === agent) &&
+        (!setup.agents.size || setup.agents.has(agent)) &&
+        (owner ? owner === agent : agent === getDefaultAssistantHandle() ? enabled : handles.includes(agent))) {
+      return shell(<PrivateKeyAction target={privateEntry} name={secretName} projectId={projectId}
+        verify={async () => {
+          await verifyInstalledConnector(connector, setupHost.check);
+          if (liveSetup.current !== setupScope) throw new Error("Setup changed");
+        }}
+        onSaved={onSaved} onPaste={() => setPasteInstead(true)} />);
+    }
+  }
+
   return shell(
     <>
       {openOnField
@@ -929,7 +968,7 @@ export function SecretRequestEntry({
       <InlineSecretsForm
         projectId={projectId}
         secrets={[
-          { name: secretName, valueLabel, sensitive: privateEntry || parsed.sensitive, valueHint: parsed.valueHint },
+          { name: secretName, valueLabel, sensitive: Boolean(privateEntry) || parsed.sensitive, valueHint: parsed.valueHint },
         ]}
         agentHandles={parsed.agentHandles}
         grants={grants}
@@ -943,30 +982,66 @@ export function SecretRequestEntry({
         valueTestIdPrefix="secret-request-value"
         errorTestId="secret-request-error"
         secondaryAction={manageSecretsButton}
-        onSaved={(names) => {
-          setSavedHere(true);
-          setReplacingValue(false);
-          const jobId = browserRequestJobId(message);
-          if (jobId) cancelGuide?.(jobId);
-          const recipients = saveRecipients(secretName, parsed.agentHandles, grants);
-          setGrants(current => new Map(current).set(secretName.toUpperCase(), recipients));
-          // Tell the other cards in this conversation, so the last of several
-          // secrets sees nothing outstanding and can offer to continue.
-          if (projectId) {
-            publishSavedSecretNames(projectId, names);
-          }
-          if (canContinueRun) {
-            void handleContinue(recipients);
-          }
-        }}
+        onSaved={onSaved}
       />
     </>,
   );
 }
 
+type PrivateKeyTarget = { ownerId: string; entryId: string; url: string; agent: string };
+
+function PrivateKeyAction({ target, name, projectId, onSaved, onPaste, verify }: {
+  target: PrivateKeyTarget;
+  name: string;
+  projectId: string;
+  onSaved: (names: string[]) => void;
+  onPaste: () => void;
+  verify: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const active = useRef(false);
+  useLayoutEffect(() => () => { active.current = false; }, [target.entryId, target.ownerId, target.agent, projectId, name]);
+  async function save() {
+    if (active.current) return;
+    active.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await verify();
+      if (!active.current) return;
+      const result = await window.instafyDesktop?.personalBrowserSavePrivateKey?.({
+        ownerId: target.ownerId, entryId: target.entryId, name, projectId, agentHandle: target.agent,
+      });
+      if (!active.current) return;
+      if (result === "saved") onSaved([name]);
+      else if (result === "needsPress") setError("Click Save key in Studio, or focus the button and press Enter. No key was sent.");
+      else if (result === "missing") setError("Show just one API key on the page below, then choose Save key again.");
+      else setError("Couldn’t confirm the save. Check Secrets or paste the key yourself.");
+    } catch {
+      setError("Couldn’t verify this setup. Check the plugin and try again.");
+    } finally {
+      active.current = false;
+      setBusy(false);
+    }
+  }
+  return <>
+    <Text as="p" variant="caption" tone="muted">
+      Open your connection below and show its API key. Save it to this space for @{target.agent} without copying it. @{target.agent} will then check the connection.
+    </Text>
+    <div className="flex flex-wrap items-center gap-2">
+      <Button variant="primary" size="sm" isDisabled={busy} onPress={() => void save()} data-testid="private-key-save">
+        {busy ? "Saving…" : "Save key"}
+      </Button>
+      <Button variant="ghost" size="sm" isDisabled={busy} onPress={onPaste}>Paste instead</Button>
+    </div>
+    {error && <p role="alert" className="text-xs">{error}</p>}
+  </>;
+}
+
 type CredentialRequestProps = {
   /** Mask every field in private setup, even when a pack labels a value public. */
-  privateEntry?: boolean;
+  privateEntry?: boolean | PrivateKeyTarget;
   message: ChatMessage;
   projectId: string | null;
   details: Record<string, unknown> | null;

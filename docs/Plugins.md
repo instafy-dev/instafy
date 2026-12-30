@@ -219,6 +219,22 @@ For one that Connect should list, you need Git, Node.js, pnpm and a checkout of 
    pnpm --filter @instafy/frontend exec tsc --noEmit -p tsconfig.json
    ```
 
+## Optional sign-in support
+
+A plugin can keep using ordinary masked forms. For a listed connector, the app can also
+declare a [reviewed sign-in method](../packages/instafy-sdk/src/pluginAuth.ts) by connector ID.
+A downloaded plugin, chat message or web page cannot register a method.
+
+- **OAuth** uses a registered controller provider. Studio names the provider before you
+  start. Review the requested access on the provider’s approval page. The controller
+  keeps the credential. The current adapter uses GitHub device authorization. An integration
+  must use its supported controller capabilities to access that account.
+- **API key** binds one declared setting to an exact HTTPS settings URL and a public
+  token prefix. An optional same-origin return path and visible action can help Desktop
+  recognize the authenticated page. Use a stable action unique to that page. Changes to
+  the page or its language can leave the walkthrough waiting for manual continuation.
+  Verify access with a read-only provider call after saving.
+
 ## Update a plugin
 
 These steps are for the plugins in the Connect list. Maps and Blender get a release, and the same command
@@ -312,9 +328,12 @@ focuses the masked field or **Add secret**. For a guided setup, choose **Yes, gu
    opt out. If Octo is still waiting when you're done, choose **Let Octo continue**.
 2. Keep the key hidden during the walkthrough. Octo can read pages and others can watch
    a shared browser. When Octo stops, choose **Enter key privately** if offered.
-   Wait for **Private setup**, check the site and paste the key into Studio’s
-   masked field. This [private view](Personal-Browser.md#manual-steps-and-continuation)
-   uses your signed-in profile and keeps the page out of Octo’s browser tools and tab sharing.
+   Wait for **Private setup**, check the site and open the intended connection.
+   When **Save key** is available, show only that key and choose **Save key** to
+   transfer it to this space without copying it. Check the named agent before saving.
+   For manual entry, choose **Paste instead** or use the masked field directly.
+   The [private view](Personal-Browser.md#manual-steps-and-continuation) uses your signed-in
+   profile and keeps the page out of Octo’s browser tools and tab sharing.
 3. If the private view is unavailable, including in the shared browser, open the settings
    in your own unshared browser tab and paste the key into Studio’s card.
    Never paste a key into chat.

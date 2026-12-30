@@ -52249,10 +52249,9 @@ pub(crate) mod tests {
         assert!(prompt.contains(
             "emit one `request_browser` action after the `request_secret` or `request_integration` cards"
         ));
-        assert!(
-            prompt.contains("The person chooses Studio's **Enter key privately** when available")
-        );
-        assert!(prompt.contains("Otherwise they use a private tab in their own browser"));
+        assert!(prompt.contains("**Enter key privately**"));
+        assert!(prompt.contains("**Save key** if offered"));
+        assert!(prompt.contains("a private tab in their own browser"));
         // The kickoff's own section, once; the onboarding skill's section is
         // "## Showing the way in Instafy's browser".
         assert_eq!(prompt.matches("## Showing the way\n").count(), 1);

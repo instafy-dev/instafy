@@ -144,7 +144,9 @@ import { resolveVerifiedBundledRuntimeAgent } from "./bundledRuntimeAgent";
 import {
   attestPersonalBrowserIdentity,
   resolvePersonalBrowserRuntimeConnection,
+  type PersonalBrowserProfile,
 } from "./personalBrowserIdentity";
+import { createPrivateKey, isPrivateKeyRequest, type PrivateKeySaveResult } from "./privateKeySave";
 
 type DesktopRuntimeResumeRequest =
   | { resumeAfterUpdate: true; controllerUrl: string }
@@ -960,7 +962,7 @@ let personalBrowserMutationTail: Promise<void> = Promise.resolve();
 let desktopVoiceHostSupervisor: ReturnType<typeof createDesktopVoiceHostSupervisor> | null = null;
 let desktopSpeechTunnelSupervisor: ReturnType<typeof createDesktopSpeechTunnelSupervisor> | null = null;
 let personalBrowserHost: PersonalBrowserHost | null = null;
-let personalBrowserProfileUserId: string | null = null;
+let personalBrowserProfile: PersonalBrowserProfile | null = null;
 let desktopQuitApproved = false;
 let desktopQuitCoordination: Promise<boolean> | null = null;
 let pendingDesktopUpdateInstall = false;
@@ -2064,7 +2066,7 @@ function expirePersonalBrowserRelease(lease: PersonalBrowserReleaseLease) {
     if (!expiredProjectId) {
       return;
     }
-    personalBrowserProfileUserId = null;
+    personalBrowserProfile = null;
     // Release enqueues suspension before its grace timer starts. Enqueue
     // credential cleanup on that same FIFO, but do not hold the browser lane
     // while a child process shuts down. A later Resume queues behind cleanup.
@@ -2614,9 +2616,9 @@ app.whenReady().then(() => {
     }
     return serializePersonalBrowserMutation(async () => {
       assertStudioRendererGenerationCurrent(rendererLease);
-      let profileUserId: string;
+      let profile: PersonalBrowserProfile;
       try {
-        profileUserId = await attestPersonalBrowserIdentity(
+        profile = await attestPersonalBrowserIdentity(
           {
             controllerUrl: payload?.controllerUrl,
             controllerAccessToken: payload?.controllerAccessToken,
@@ -2635,7 +2637,7 @@ app.whenReady().then(() => {
         // the previous user's signed-in page into a changed/offline session.
         const revokedProjectId = personalBrowserHost!.getStatus().projectId;
         await personalBrowserHost!.close();
-        personalBrowserProfileUserId = null;
+        personalBrowserProfile = null;
         if (revokedProjectId) {
           await serializeDesktopRuntimeMutation(() =>
             discardPersonalBrowserRuntime(revokedProjectId),
@@ -2649,23 +2651,22 @@ app.whenReady().then(() => {
       const previousOwnerWasAssigned = previousStatus.ownerId !== undefined;
       const authenticatedIdentityChanged = Boolean(
         previousProjectId &&
-          personalBrowserProfileUserId !== null &&
-          personalBrowserProfileUserId !== profileUserId,
+          personalBrowserProfile !== null &&
+          (personalBrowserProfile.userId !== profile.userId || personalBrowserProfile.controllerOrigin !== profile.controllerOrigin),
       );
       const bindingChanged = Boolean(
         previousProjectId &&
           nextProjectId &&
           (previousProjectId !== nextProjectId ||
             (previousStatus.ownerId !== undefined && previousStatus.ownerId !== ownerId) ||
-            (personalBrowserProfileUserId !== null &&
-              personalBrowserProfileUserId !== profileUserId)),
+            authenticatedIdentityChanged),
       );
       if (authenticatedIdentityChanged && previousProjectId) {
         await serializeDesktopRuntimeMutation(() =>
           discardPersonalBrowserRuntime(previousProjectId),
         );
         await personalBrowserHost!.close();
-        personalBrowserProfileUserId = null;
+        personalBrowserProfile = null;
       } else if (bindingChanged && previousProjectId && previousOwnerWasAssigned) {
         personalBrowserHost!.pauseAgentControl();
         await serializeDesktopRuntimeMutation(() =>
@@ -2675,7 +2676,7 @@ app.whenReady().then(() => {
       assertStudioRendererGenerationCurrent(rendererLease);
       const status = await personalBrowserHost!.open({
         projectId: payload?.projectId,
-        profileKey: `instafy-user:${profileUserId}`,
+        profileKey: `instafy-user:${profile.userId}`,
         ownerId,
         url: payload?.url,
       });
@@ -2700,7 +2701,7 @@ app.whenReady().then(() => {
         personalBrowserHost!.release(ownerId);
         throw new Error("Studio renderer changed while Personal Browser was opening.");
       }
-      personalBrowserProfileUserId = profileUserId;
+      personalBrowserProfile = profile;
       return status;
     });
   });
@@ -2718,6 +2719,34 @@ app.whenReady().then(() => {
       serializeDesktopRuntimeMutation(() => suspendPersonalBrowserRuntime(projectId)));
     assertStudioRendererGenerationCurrent(lease);
     return status;
+  });
+
+  ipcMain.handle("instafy:personalBrowserSavePrivateKey", async (event, payload: unknown): Promise<PrivateKeySaveResult> => {
+    try {
+      const callerUrl = assertAllowedCaller(event);
+      const lease = captureStudioRendererGeneration(event);
+      const profile = personalBrowserProfile;
+      const host = personalBrowserHost;
+      if (!host || !profile || !isPrivateKeyRequest(payload)) return "unavailable";
+      const inScope = () => studioRendererGenerationIsCurrent(lease) && event.senderFrame?.url === callerUrl &&
+        host === personalBrowserHost && personalBrowserProfile === profile &&
+        host.isOwnedBy(payload.ownerId) && host.getStatus().projectId === payload.projectId;
+      if (!inScope()) return "unavailable";
+      // Do not queue behind a navigation or block a close while resolving
+      // the session. Both the exact private page and its owner must remain.
+      return await host.savePrivateKey(payload, (value, isCurrent) => createPrivateKey(payload, value, {
+        appUrl: getStartUrl(),
+        callerUrl,
+        profile,
+        isCurrent: () => inScope() && isCurrent(),
+        resolveCurrentSession: () => withDesktopRuntimeTimeout(
+          resolveVisibleSupabaseSession(event), DESKTOP_RENDERER_SESSION_TIMEOUT_MS, "Studio session",
+        ),
+        fetch: (url, init) => net.fetch(url, init),
+      }));
+    } catch {
+      return "unavailable";
+    }
   });
 
   ipcMain.handle("instafy:personalBrowserSetBounds", async (event, payload) => {
@@ -3127,7 +3156,7 @@ app.whenReady().then(() => {
       }
       const projectId = personalBrowserHost!.getStatus().projectId;
       const status = await personalBrowserHost!.close(ownerId);
-      personalBrowserProfileUserId = null;
+      personalBrowserProfile = null;
       return serializeDesktopRuntimeMutation(async () => {
         if (projectId) {
           await discardPersonalBrowserRuntime(projectId);
@@ -3659,7 +3688,7 @@ app.whenReady().then(() => {
               appUrl: getStartUrl(),
               callerUrl,
               packaged: app.isPackaged,
-              attestedProfileUserId: personalBrowserProfileUserId,
+              attestedProfileUserId: personalBrowserProfile?.userId ?? null,
               resolveCurrentSession: () => resolveVisibleSupabaseSession(event),
             },
           );

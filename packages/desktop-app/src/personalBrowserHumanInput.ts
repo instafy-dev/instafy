@@ -1,4 +1,6 @@
+import { pluginKeyAuth, signInReturnUrl } from "@instafy/sdk/plugin-auth";
 import type { Cookie, WebContents } from "electron";
+export { pluginKeyAuth, signInReturnUrl };
 
 export type PersonalBrowserHumanInputRequest = {
   version: 1;
@@ -46,10 +48,12 @@ export function watchGuidedSignIn(
   contents: WebContents,
   destination: URL,
   request: PersonalBrowserHumanInputRequest,
-  readyPage: (page: WebContents) => Promise<boolean>,
+  readyPage: (page: WebContents, requiredAction?: string) => Promise<boolean>,
   notify: () => void,
 ) {
   const cookies = contents.session.cookies;
+  const returnUrl = signInReturnUrl(destination.href);
+  const requiredAction = pluginKeyAuth(destination.href)?.signedInControl;
   let interacted = false;
   let changed = false;
   let ready = false;
@@ -57,14 +61,14 @@ export function watchGuidedSignIn(
   let generation = 0;
   let settle: ReturnType<typeof setTimeout> | undefined;
   const atDestination = () => !stopped && Date.now() < request.expiresAtMs && !contents.isDestroyed() &&
-    !contents.isLoadingMainFrame() && contents.getURL() === destination.href;
+    !contents.isLoadingMainFrame() && contents.getURL() === returnUrl;
   const check = async () => {
     const before = generation;
-    return atDestination() && await readyPage(contents).catch(() => false) && before === generation && atDestination();
+    return atDestination() && await readyPage(contents, requiredAction).catch(() => false) && before === generation && atDestination();
   };
   const input = (_event: unknown, event: { type: string; code?: string }) => {
     if (event.type !== "mouseDown" && event.type !== "keyDown") return;
-    if (event.code === "Escape" || ready || contents.getURL() === destination.href) return stop();
+    if (event.code === "Escape" || ready || contents.getURL() === returnUrl) return stop();
     interacted = true;
   };
   const start = ({ isMainFrame }: { isMainFrame: boolean }) => {
@@ -97,7 +101,8 @@ export function watchGuidedSignIn(
     if (!interacted || removed || !item.httpOnly || !item.secure || (cause !== "inserted" && cause !== "explicit")) return;
     const domain = item.domain?.replace(/^\./, "");
     if (!domain || (destination.hostname !== domain && (item.hostOnly !== false || !destination.hostname.endsWith("." + domain)))) return;
-    if (!item.path || (item.path !== destination.pathname && !destination.pathname.startsWith(
+    const path = new URL(returnUrl).pathname;
+    if (!item.path || (item.path !== path && !path.startsWith(
       item.path.endsWith("/") ? item.path : item.path + "/"))) return;
     changed = true;
     schedule();

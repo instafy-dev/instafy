@@ -804,7 +804,8 @@ In a [plugin walkthrough](Plugins.md) you started with **Yes, guide me**, Octo
 can continue once after sign-in. Choose **Stay in control** to opt out.
 For a sign-in handoff on the setup site, Desktop looks for interaction with
 the page, a change to a matching `Secure`, `HttpOnly` cookie and a return to
-the exact HTTPS settings address. It checks locally for remaining challenges
+the exact approved HTTPS return address. A connector may also require a
+particular visible action on that page. Desktop checks locally for remaining challenges
 or visible secrets and checks again on the newly started worker before
 granting access. The signal to Studio contains only the handoff ID. The
 browser must be visible, unshared and idle. This is a hint that sign-in
@@ -837,11 +838,23 @@ Enter passwords, codes and payment details only on the site. The continuation
 message omits them, but Octo can see content the page displays after you resume.
 Keep keys hidden until **Enter key privately** opens **Private setup**. This
 separate view uses your signed-in profile, restricts navigation to the setup
-origin and blocks agent control, tab sharing and page previews. Copy the key
-yourself and paste it into Studio’s masked field. Copy uses your system
-clipboard. Replace its contents after you paste. Closing private setup or
-hiding the browser destroys the view. If the private view is unavailable,
-use a separate unshared browser tab to copy the key.
+origin and blocks agent control, tab sharing and page previews.
+
+For a supported connector, open your connection and reveal its key in this view.
+Choose **Save key** after checking the site, space and named agent. Only that press
+allows Desktop to read one visible key with the registered prefix on the approved
+settings page or a child page. It sends the key directly to the signed-in controller
+for encrypted storage, then discards the page. Studio receives a status only. The
+transfer uses no clipboard, never overwrites an existing value and refuses ambiguous
+keys. The named agent then checks the connection. The grant belongs to that
+agent in this space. Its jobs can use the key through the existing secret
+environment, including jobs outside this plugin. If the private page still
+has focus, focus **Save key** in Studio and press Enter.
+
+Choose **Paste instead** to use the masked form. Manual copying uses the system
+clipboard. Replace its contents after you paste. Closing private setup or hiding
+the browser destroys the view. If private setup is unavailable, use a separate
+unshared browser tab to copy the key.
 
 The MCP endpoint rejects unauthenticated callers, arbitrary tools, unknown argument fields, oversized request bodies, and stale capability generations. A refused argument and a step that failed answer as a failed tool result (`isError`), never a protocol error: its words are its text and its `structuredContent.error.reason`, beside the host's code (`error.code`, such as `activation_denied`) when it has one. A code cell that prints a step's `r.structuredContent`, as a successful step's text tells it to, then reads why the step failed: a protocol error reaches the agent with no structured content, which read "undefined". A tool the server does not offer is still a protocol error. The host applies the same target, URL, key, sensitive-input, origin-approval, and one-shot activation confirmation checks to MCP calls as it does to visible browser operations. The legacy Rust request client remains available for low-level diagnostics, but it is not exposed to the model or its shell.
 

@@ -8,6 +8,16 @@ import { CredentialSetupContext } from "../credentialSetup";
 import { PluginSetupCard } from "../PluginSetupCard";
 import type { ConnectorSkillState } from "../useInstalledSkillNames";
 
+// Exercise a trusted opt-in without granting a live pack OAuth in the catalog.
+vi.mock("@instafy/sdk/plugin-auth", async importOriginal => {
+  const sdk = await importOriginal<typeof import("@instafy/sdk/plugin-auth")>();
+  return { ...sdk, pluginAuth: { ...sdk.pluginAuth, freefinance: sdk.pluginAuth.github } };
+});
+const credentials = vi.hoisted(() => ({
+  startDeviceAuth: vi.fn(), getDeviceAuthStatus: vi.fn(), cancelDeviceAuth: vi.fn(),
+}));
+vi.mock("../../../../sdk/instafy", () => ({ controllerClient: { credentials } }));
+
 const submit = vi.fn(), check = vi.fn();
 const messages: ChatMessage[] = [];
 let hasMoreHistory = false;
@@ -117,4 +127,43 @@ it("rejects client-authored, unrelated, altered and superseded cards", async () 
   await render();
   expect(button()).toBeNull();
   expect(submit).not.toHaveBeenCalled();
+});
+
+it("keeps controller login separate from installing, and trusts only a verified device session", async () => {
+  const login = { success: true, sessionId: "session", userCode: "TEST-CODE", verificationUrl: "https://github.com/login/device" };
+  credentials.startDeviceAuth.mockResolvedValue(login);
+  credentials.getDeviceAuthStatus.mockResolvedValueOnce({ success: true, status: "pending" })
+    .mockResolvedValueOnce({ success: true, status: "completed" });
+  credentials.cancelDeviceAuth.mockResolvedValue({ success: true });
+  const click = (text: string) => act(async () => {
+    Array.from(container.querySelectorAll("button")).find(b => b.textContent?.trim() === text)!.click();
+  });
+  await render();
+  expect(credentials.startDeviceAuth).not.toHaveBeenCalled();
+  await click("Connect GitHub");
+  expect(credentials.startDeviceAuth).toHaveBeenCalledExactlyOnceWith("github");
+  expect(container.textContent).toContain(login.userCode);
+  expect(container.textContent).not.toContain("sign-in complete");
+  await click("Cancel login");
+  expect(credentials.cancelDeviceAuth).toHaveBeenCalledWith(login.sessionId);
+  await click("Connect GitHub");
+  expect(container.textContent).toContain("GitHub sign-in complete");
+  expect(container.textContent).not.toContain(login.userCode);
+  expect(submit).not.toHaveBeenCalled();
+  expect(button()).not.toBeNull();
+  await render(undefined, { userId: "other" });
+  expect(container.textContent).not.toContain("sign-in complete");
+});
+
+it("never opens an unrecognized device login destination", async () => {
+  credentials.startDeviceAuth.mockResolvedValue({
+    success: true, sessionId: "id", userCode: "TEST-CODE", verificationUrl: "https://github.com/login/device?next=elsewhere",
+  });
+  credentials.getDeviceAuthStatus.mockResolvedValue({ success: true, status: "pending" });
+  await render();
+  await act(async () => {
+    Array.from(container.querySelectorAll("button")).find(b => b.textContent?.trim() === "Connect GitHub")!.click();
+  });
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("login address");
+  expect(container.textContent).not.toMatch(/Open login|TEST-CODE/);
 });

@@ -392,6 +392,7 @@ type InstafyDesktopPersonalBrowserStatus = {
   humanControlReady?: boolean;
   signInCompletedHandoffId?: string;
   privateEntry?: boolean;
+  privateEntryId?: string;
   takeoverRequestId?: string;
   sharing?: boolean;
   tabControlActive?: boolean;
@@ -566,6 +567,13 @@ interface Window {
       handoffId: string;
       runtimeId: string;
     }) => Promise<boolean>;
+    personalBrowserSavePrivateKey?: (options: {
+      ownerId: string;
+      entryId: string;
+      projectId: string;
+      name: string;
+      agentHandle: string;
+    }) => Promise<"saved" | "unavailable" | "missing" | "needsPress">;
     personalBrowserSetPrivateEntry?: (options: {
       ownerId: string;
       url: string | null;

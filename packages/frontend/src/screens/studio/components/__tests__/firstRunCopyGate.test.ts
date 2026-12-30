@@ -18,6 +18,7 @@ const GATED_FILES = [
   resolve(components, "AiCredentialsStatusBubble.tsx"),
   resolve(components, "ChatCredentialRequestEntries.tsx"),
   resolve(components, "ChatGettingStartedCard.tsx"),
+  resolve(components, "device-auth/ConnectorOAuth.tsx"),
   resolve(components, "ConnectSheet.tsx"),
   resolve(components, "InlineSecretsForm.tsx"),
   resolve(components, "secretGrants.ts"),

@@ -1,3 +1,4 @@
+import type { PrivateKeyRequest, PrivateKeySaveResult } from "./privateKeySave";
 import { createBrowserTabExplorePage } from "./browserTabExplorePage";
 import { dispatchBrowserTabInput } from "./browserTabInput";
 import {
@@ -12,7 +13,7 @@ import {
 import { randomUUID } from "node:crypto";
 import type { MacComputerUse } from "./macComputerUse";
 import {
-  guidedSetupDestination, requireHumanInputIndices, watchGuidedSignIn, type PersonalBrowserHumanInputRequest,
+  guidedSetupDestination, pluginKeyAuth, requireHumanInputIndices, signInReturnUrl, watchGuidedSignIn, type PersonalBrowserHumanInputRequest,
 } from "./personalBrowserHumanInput";
 
 import {
@@ -22,6 +23,7 @@ import {
   inspectPersonalBrowserTarget,
   personalBrowserTargetExpectation,
   pressPersonalBrowserTarget,
+  readVisiblePluginKey,
   scrollPersonalBrowserPage,
   signInDestinationReady,
   snapshotPersonalBrowserPage,
@@ -146,6 +148,7 @@ export type PersonalBrowserStatus = {
   macComputerUse?: MacComputerUse["state"];
   /** A separate user-only page covers the tab. No URL or title from it leaves Desktop. */
   privateEntry?: boolean;
+  privateEntryId?: string;
   /** Revoked capability AND every already-dispatched host operation settled. */
   humanControlReady: boolean;
   takeoverRequestId?: string;
@@ -537,7 +540,9 @@ export class PersonalBrowserHost {
   private nextTabNumber = 1;
   private tabs: PersonalBrowserTab[] = [];
   private activeTab: PersonalBrowserTab = this.addTab("person");
-  private privateEntry: { view: WebContentsView; ready: boolean } | null = null;
+  private privateEntry: {
+    view: WebContentsView; ready: boolean; id: string; destination: URL; saving: boolean;
+  } | null = null;
   private humanInputRequest: PersonalBrowserHumanInputRequest | null = null;
   private currentState: PersonalBrowserState = "closed";
   private currentVisible = false;
@@ -759,7 +764,7 @@ export class PersonalBrowserHost {
       ...(title ? { title } : {}),
       ...navigation,
       agentControlEnabled: this.agentControlEnabled,
-      ...(this.privateEntry?.ready ? { privateEntry: true } : {}),
+      ...(this.privateEntry?.ready ? { privateEntry: true, privateEntryId: this.privateEntry.id } : {}),
       ...(this.macComputerUse ? { macComputerUse: this.macComputerUse.state } : {}),
       ...(this.takeoverRequestId ? { takeoverRequestId: this.takeoverRequestId } : {}),
       humanControlReady: this.currentState === "ready" && contents !== null && !this.agentControlEnabled && this.activeControlOperations === 0 && !this.tabCapture.controlActive,
@@ -1578,7 +1583,7 @@ export class PersonalBrowserHost {
     this.pauseAgentControl();
     this.clearHumanInputGuidance();
     const view = this.createPageView(partition, destination.origin);
-    const entry = { view, ready: false };
+    const entry = { view, ready: false, id: randomUUID(), destination, saving: false };
     this.privateEntry = entry;
     try {
       view.setVisible(false);
@@ -1601,6 +1606,50 @@ export class PersonalBrowserHost {
       }
       // Navigation errors can contain private addresses.
       throw new Error("Could not open private key entry. Try again or use the secure card.");
+    }
+  }
+
+  // A single, user-approved transfer. The browser broker has no operation
+  // for reading the key. Only the scoped controller writer receives it.
+  async savePrivateKey(
+    request: PrivateKeyRequest,
+    save: (value: string, isCurrent: () => boolean) => Promise<boolean>,
+  ): Promise<PrivateKeySaveResult> {
+    const entry = this.privateEntry;
+    if (!entry?.ready || entry.saving || request.entryId !== entry.id) return "unavailable";
+    const auth = pluginKeyAuth(entry.destination.href);
+    if (!auth || auth.setting !== request.name) return "unavailable";
+    const contents = entry.view.webContents;
+    const page = contents.getURL();
+    const epoch = this.controlEpoch;
+    const current = () => this.privateEntry === entry && this.controlEpoch === epoch &&
+      this.isOwnedBy(request.ownerId) && this.currentProjectId === request.projectId &&
+      this.currentVisible && !this.currentOccluded && !!this.ownerWindow?.isVisible() &&
+      !this.tabCapture.active && !this.agentControlEnabled && !this.activeControlOperations &&
+      !contents.isDestroyed() && !contents.isLoadingMainFrame() && contents.getURL() === page;
+    if (!current()) return "unavailable";
+    entry.saving = true;
+    try {
+      const url = new URL(page);
+      const root = entry.destination.pathname.replace(/\/$/, "");
+      if (url.origin !== entry.destination.origin || url.username || url.password ||
+          (url.pathname !== root && !url.pathname.startsWith(root + "/"))) return "unavailable";
+      const value = await readVisiblePluginKey(contents, auth);
+      if (!current()) return "unavailable";
+      if (!value) return "missing";
+      if (!await save(value, current)) return "unavailable";
+      // Keep the card mounted for the verified plugin continuation, but
+      // retire the sensitive document immediately after the write.
+      if (this.privateEntry === entry && !contents.isDestroyed()) {
+        void contents.loadURL("about:blank").catch(() => {
+          if (this.privateEntry === entry) this.destroyPrivateEntry();
+        });
+      }
+      return "saved";
+    } catch {
+      return "unavailable";
+    } finally {
+      entry.saving = false;
     }
   }
 
@@ -2465,6 +2514,7 @@ export class PersonalBrowserHost {
     const status = this.getStatus();
     delete status.signInCompletedHandoffId;
     delete status.privateEntry;
+    delete status.privateEntryId;
     // A page on a link-only site shows the agent its site's name only, and
     // only while it holds control in that tab: what the person browses
     // otherwise stays theirs, as for every other site.
@@ -3014,7 +3064,7 @@ export class PersonalBrowserHost {
           expiresAtMs: this.humanInputRequest.expiresAtMs,
         };
         if (destination && !this.tabCapture.active && origin === destination.origin &&
-            contents.getURL() !== destination.href && observed.some(({ descriptor }) =>
+            contents.getURL() !== signInReturnUrl(destination.href) && observed.some(({ descriptor }) =>
               isSignInField(descriptor) || (descriptor.tag === "input" && (descriptor.type === "email" ||
                 descriptor.inputMode === "email" || descriptor.autocomplete === "email")))) {
           this.signIn = watchGuidedSignIn(contents, destination, this.humanInputRequest,

@@ -14,3 +14,7 @@ snippets with half-open UTF-16 highlight ranges. Context pages preserve canonica
 message payloads and IDs in newest-first order; page in either direction using
 the returned boundary ID and deduplicate the repeated anchor. The helpers neither
 cache message contents nor request runtime access.
+
+`@instafy/sdk/plugin-auth` declares optional [plugin authentication](../../docs/Plugins.md)
+bindings shared by Studio and Desktop. The static catalog contains only public identifiers,
+approved settings pages and login hints. It never contains service credentials.

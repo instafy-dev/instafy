@@ -247,6 +247,48 @@ function expectationFor(descriptor) {
   };
 }
 
+test("private transfer takes one displayed key only on the approved page, never a hidden or ambiguous value", async () => {
+  const { JSDOM } = await import("jsdom");
+  const auth = { setupUrl: "https://example.test/keys", prefix: "demo_" };
+  const dom = new JSDOM("<body></body>", { url: auth.setupUrl, pretendToBeVisual: true, runScripts: "outside-only" });
+  const { document, HTMLElement } = dom.window;
+  const key = auth.prefix + "sample-only-value123";
+  HTMLElement.prototype.checkVisibility = function () { return !this.hidden; };
+  HTMLElement.prototype.getBoundingClientRect = () => ({ left: 40, top: 20, right: 100, bottom: 40, width: 60, height: 20 });
+  dom.window.Range.prototype.getBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+  const contents = { executeJavaScriptInIsolatedWorld: async (_id, [{ code }]) => dom.window.eval(code) };
+  const read = () => bridge.readVisiblePluginKey(contents, auth);
+  document.body.innerHTML = '<input readonly type="password"><span hidden></span><code></code>';
+  const [field, hidden, code] = document.body.children;
+  document.elementFromPoint = () => field;
+  field.value = hidden.textContent = key;
+  assert.equal(await read(), null);
+  field.type = "text";
+  assert.equal(await read(), key);
+  code.textContent = key;
+  const rect = HTMLElement.prototype.getBoundingClientRect();
+  field.getBoundingClientRect = () => ({ ...rect, left: 0, right: 20 });
+  document.elementFromPoint = x => x < 20 ? field : code;
+  assert.equal(await read(), null);
+  field.remove();
+  assert.equal(await read(), key);
+  code.style.color = "transparent";
+  assert.equal(await read(), null);
+  code.style.color = "";
+  dom.window.Range.prototype.getBoundingClientRect = () => ({ ...rect, top: 9999, bottom: 10019 });
+  assert.equal(await read(), null);
+  dom.window.Range.prototype.getBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+  document.elementFromPoint = () => document.body;
+  assert.equal(await read(), null);
+  document.elementFromPoint = () => code;
+  code.textContent = "another_" + key;
+  assert.equal(await read(), null);
+  code.textContent = key;
+  dom.reconfigure({ url: "https://other.example.test/keys" });
+  assert.equal(await read(), null);
+  dom.window.close();
+});
+
 test("the paused sign-in check returns only a readiness bit and refuses challenges and keys", async () => {
   const h = createPageHarness();
   h.document.readyState = "complete";
@@ -254,6 +296,15 @@ test("the paused sign-in check returns only a readiness bit and refuses challeng
   assert.equal(await ready(), false);
   h.document.elements.push(new h.HTMLButtonElement({ text: "Settings" }));
   assert.equal(await ready(), true);
+  assert.equal(await h.bridge.signInDestinationReady(h.webContents, "Create key"), false);
+  assert.equal(await h.bridge.signInDestinationReady(h.webContents, "Settings"), true);
+  const control = h.document.elements[0];
+  control.style.computed = { visibility: "hidden" };
+  assert.equal(await h.bridge.signInDestinationReady(h.webContents, "Settings"), false);
+  control.style.computed = {};
+  control.rect.x = 1400;
+  assert.equal(await ready(), false);
+  control.rect.x = 20;
   for (const element of [
     new h.HTMLInputElement({ type: "password" }),
     new h.HTMLInputElement({ type: "text", autocomplete: "one-time-code" }),

@@ -1628,7 +1628,9 @@ describe("PersonalBrowserSurface", () => {
   it("respects Stay in control across a redirect even when Desktop detects a completed sign-in", async () => {
     const { render, resume, button } = guidedSetup();
     await render({ url: "https://example.com/login" });
+    expect(button("Let Octo continue")!.title).toContain("only if Octo is still waiting");
     await act(async () => button("Stay in control")!.click());
+    expect(button("Let Octo continue")!.title).not.toContain("only if Octo is still waiting");
     await render({ signInCompletedHandoffId: "sign-in" });
     expect(resume).not.toHaveBeenCalled();
     await act(async () => button("Let Octo continue")!.click());

@@ -8,6 +8,7 @@ import { useConversation } from "../../../conversations/useConversation";
 import type { ChatMessage } from "../types";
 import { ChatActionCard } from "./ChatActionCard";
 import { accessLine, buildConnectorImportMessage, SKILL_CONNECTORS } from "./connectors";
+import { PluginOAuth } from "./device-auth/ConnectorOAuth";
 import { CredentialSetupContext } from "./credentialSetup";
 import { verifyInstalledConnector } from "./useInstalledSkillNames";
 
@@ -101,6 +102,7 @@ export function PluginSetupCard({ message, projectId, details }: {
     }]}
   >
     {!installed && <p className="text-xs">{accessLine(connector)}</p>}
+    {connector.auth?.kind === "oauth" && !busy && <PluginOAuth connector={connector} />}
     {error && <p role="alert">{error}</p>}
   </ChatActionCard>;
 }

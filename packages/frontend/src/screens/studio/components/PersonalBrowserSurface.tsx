@@ -21,6 +21,7 @@ import {
   MoreHoriz,
   Xmark,
 } from "iconoir-react";
+import { signInReturnUrl } from "@instafy/sdk/plugin-auth";
 import { useAppForeground } from "../../../mobile/appForeground";
 import { normalizeBrowserAddress, personalBrowserAddressInput } from "./browserAddress";
 import { BrowserAddressField } from "./BrowserAddressField";
@@ -536,7 +537,7 @@ export function PersonalBrowserSurface({
     pendingId && manualHandoff !== pendingId;
   const humanInputOptions = {
     signInCompletedHandoffId: guidedSignIn && foreground && !agentWorking && !setup &&
-      model.status?.url === credentialGuide?.url ? model.status?.signInCompletedHandoffId : undefined,
+      model.status?.url === signInReturnUrl(credentialGuide.url) ? model.status?.signInCompletedHandoffId : undefined,
     identityKey: `${humanInputIdentityKey ?? ""}:${ownerId}`,
     pendingHandoff: ownsNativeStatus && model.status?.agentControlEnabled === false ? model.pendingHandoff : null,
     request: ownsNativeStatus && personalHumanInputRequest && personalHumanInputRequest.origin === browserPageOrigin(model.status?.url) ? personalHumanInputRequest : null,
@@ -647,7 +648,7 @@ export function PersonalBrowserSurface({
               onPress={() => void changePrivateEntry(null)}>Close private setup</Button>
           </div>
           <Text as="p" variant="caption" tone="muted">
-            Octo and other viewers can’t see this page. Copy your key below and paste it into the masked field.
+            Octo and other viewers can’t see this page. Check the site before revealing your key.
           </Text>
           {privateAvailable && model.status?.agentControlEnabled === false && model.status.humanControlReady && credentialGuide?.form}
         </div>
@@ -904,7 +905,7 @@ export function PersonalBrowserSurface({
                 setManualHandoff(pendingId);
                 if (humanInputState.busy === "continue") void model.setAgentControlEnabled(false);
               }}>Stay in control</Button>}
-            <BrowserHumanInputContinue {...humanInputControls} />
+            <BrowserHumanInputContinue {...humanInputControls} guidedSignIn={Boolean(guidedSignIn)} />
           </>}
         >
           {guidedSignIn

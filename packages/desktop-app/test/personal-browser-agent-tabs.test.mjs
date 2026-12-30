@@ -182,6 +182,7 @@ function fixture({ choose = async () => ({ response: 1 }), linkOnlyData = TEST_P
     "./personalBrowserTeammateActivity": require(path.join(packageRoot, "dist/personalBrowserTeammateActivity.js")),
     "./personalBrowserPageBridge": {
       ...pageBridge,
+      readVisiblePluginKey: async contents => contents.visibleKey ?? null,
       clearPersonalBrowserHumanInput: async () => {},
       snapshotPersonalBrowserPage: async (contents) => ({
         url: contents.getURL(),
@@ -206,7 +207,10 @@ function fixture({ choose = async () => ({ response: 1 }), linkOnlyData = TEST_P
         return { pressed: true, targetChanged: false };
       },
     },
-    "./personalBrowserHumanInput": require(path.join(packageRoot, "dist/personalBrowserHumanInput.js")),
+    "./personalBrowserHumanInput": {
+      ...require(path.join(packageRoot, "dist/personalBrowserHumanInput.js")),
+      pluginKeyAuth: url => url === "https://example.test/keys" ? { setting: "DEMO_KEY", setupUrl: url, prefix: "demo_" } : undefined,
+    },
     "./personalBrowserInputShield": { PersonalBrowserInputShield: InputShield },
     "./personalBrowserControlServer": { ...control, PersonalBrowserControlServer: ControlServer },
   };
@@ -553,6 +557,33 @@ test("private key entry revokes control and never exposes the signed-in page to 
   assert.equal(host.getStatus().agentControlEnabled, false);
   await resume(host);
   assert.equal((await host.handleControlOperation("snapshot", {})).snapshot.url, "https://example.test/");
+});
+
+test("private Save key binds the view, setting, project and site, and aborts a late or duplicate save", async () => {
+  const { host, views } = fixture();
+  const url = "https://example.test/keys";
+  const { privateEntryId } = await host.setPrivateEntry("owner-fixture", url, async () => {});
+  const page = views[1].webContents;
+  page.isLoadingMainFrame = () => false;
+  const request = { ownerId: "owner-fixture", projectId: "project-fixture", name: "DEMO_KEY", entryId: privateEntryId, agentHandle: "octo" };
+  const save = async () => { throw new Error("unexpected save"); };
+  for (const change of [{ entryId: "stale" }, { ownerId: "foreign" }, { name: "OTHER" }, { projectId: "another" }]) {
+    assert.equal(await host.savePrivateKey({ ...request, ...change }, save), "unavailable");
+  }
+  page.url = url + "-other";
+  assert.equal(await host.savePrivateKey(request, save), "unavailable");
+  page.url = url + "/details";
+  assert.equal(await host.savePrivateKey(request, save), "missing");
+  let resumeRead;
+  page.visibleKey = new Promise(resolve => { resumeRead = resolve; });
+  let calls = 0;
+  const writer = async () => { calls++; return true; };
+  const attempt = host.savePrivateKey(request, writer);
+  assert.equal(await host.savePrivateKey(request, writer), "unavailable");
+  await host.setPrivateEntry("owner-fixture", null);
+  resumeRead("demo_sample-only-value123");
+  assert.equal(await attempt, "unavailable");
+  assert.equal(calls, 0);
 });
 
 test("private entry refuses incompatible contexts and a late worker stop cannot revive a closed view", async () => {

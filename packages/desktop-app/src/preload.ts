@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
+import type { PrivateKeyRequest, PrivateKeySaveResult } from "./privateKeySave";
 import { listenForStudioControls } from "./macStudioControls";
 import type {
   LocalHardwareIoActionRunRequest,
@@ -89,6 +90,7 @@ export type PersonalBrowserStatus = {
   agentControlEnabled: boolean;
   macComputerUse?: "off" | "choosing" | "active";
   privateEntry?: boolean;
+  privateEntryId?: string;
   approvalMode?: "ask" | "routine";
   approvalModes?: Array<"ask" | "routine">;
   /** 2: "routine" is the owner tier; reading and plain links are free, other steps ask. */
@@ -482,6 +484,11 @@ contextBridge.exposeInMainWorld("instafyDesktop", {
   },
   personalBrowserSetPrivateEntry: async (options: { ownerId: string; url: string | null }): Promise<PersonalBrowserStatus> =>
     ipcRenderer.invoke("instafy:personalBrowserSetPrivateEntry", options),
+  personalBrowserSavePrivateKey: async (options: PrivateKeyRequest): Promise<PrivateKeySaveResult> => {
+    if (!process.isMainFrame) return "unavailable";
+    if (!window.navigator.userActivation?.isActive || !document.hasFocus()) return "needsPress";
+    return ipcRenderer.invoke("instafy:personalBrowserSavePrivateKey", options);
+  },
   personalBrowserSetBounds: async (options: {
     occluded?: boolean;
     agentWorking?: boolean;

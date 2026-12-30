@@ -8025,8 +8025,13 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                   url: personalGuide.url,
                   firstStep: personalGuide.firstStep,
                   form: personalGuide.requests.map(message => {
+                    const entryId = personalBrowser.status?.privateEntryId;
+                    const ownerId = personalBrowser.ownerId;
+                    const agent = personalGuide.agent;
+                    const target = entryId && ownerId && agent && personalGuide.requests.length === 1
+                      ? { entryId, ownerId, agent, url: personalGuide.url } : true;
                     const Entry = getMessageType(message) === "secret_request" ? SecretRequestEntry : IntegrationRequestEntry;
-                    return <Entry key={message.id} message={message} projectId={activeProjectId} privateEntry
+                    return <Entry key={entryId ? entryId + message.id : message.id} message={message} projectId={activeProjectId} privateEntry={target}
                       details={extractMessageDetails(message.metadata)} />;
                   }),
                 } : null}
