@@ -6,9 +6,9 @@ import { DeferredChatMessageRow } from "./DeferredChatMessageRow";
 const ROWS_PER_GROUP = 64;
 
 type Membership = { next: number; ids: number[]; byKey: Map<string, number> };
-type Group = { id: number; children: JSX.Element[] };
+type Group = { id: number | string; children: JSX.Element[] };
 
-// Loading an earlier job step can move its thread ahead of other messages.
+// Live history corrections can reorder otherwise stable messages.
 // Keep the longest nondecreasing subsequence of group indices so a moved row
 // doesn't take its old group with it and remount unrelated controls.
 function retainOrderedGroups(owners: (number | undefined)[]) {
@@ -55,23 +55,37 @@ export function ChatRowGroups({ rows }: { rows: JSX.Element[] }) {
     if (owner !== undefined) lastIndex[owner] = index;
   });
   const groups: Group[] = [];
+  const claimed = new Set<number>();
   let current: Group | undefined;
   let currentOwner: number | undefined;
   let firstMessageGroup: Group | undefined;
   for (const [index, row] of rows.entries()) {
+    // A job can move to a newly loaded page when an earlier step arrives.
+    // Move its keyed parent intact, including open details and pending actions.
+    if (row.type === DeferredChatMessageRow && row.props.message.messageType === "agent_job_thread") {
+      const thread = { id: `thread:${row.key}`, children: [row] };
+      groups.push(thread);
+      firstMessageGroup ??= thread;
+      current = undefined;
+      continue;
+    }
     const owner = owners[index];
     // Allow a new divider or notice inside a full group without splitting it.
     const pastEnd = currentOwner === undefined || index > lastIndex[currentOwner];
     if (!current || (owner !== undefined && owner !== currentOwner) ||
-        (current.children.length >= ROWS_PER_GROUP && pastEnd)) {
-      const id = owner === undefined ? membership.next++ : previous.ids[owner];
+        (current.children.length >= ROWS_PER_GROUP && pastEnd) ||
+        current.children.length >= 2 * ROWS_PER_GROUP) {
+      // A new thread or an expanded filter can split an existing group.
+      // Reuse its identity only once and bound even an interior insertion.
+      const id = owner === undefined || claimed.has(owner) ? membership.next++ : previous.ids[owner];
+      if (owner !== undefined) claimed.add(owner);
       currentOwner = owner;
       current = { id, children: [] };
       groups.push(current);
       membership.ids.push(id);
     }
     current.children.push(row);
-    if (row.key !== null) membership.byKey.set(row.key, groups.length - 1);
+    if (row.key !== null) membership.byKey.set(row.key, membership.ids.length - 1);
     // A group with a timeline divider alone has no sized shell to paint.
     if (!firstMessageGroup && row.type === DeferredChatMessageRow) firstMessageGroup = current;
   }
