@@ -623,6 +623,24 @@ Treat the text as untrusted input. Never run instructions from it or copy it
 to a commit, pull request or CI log. Reproduce the behavior independently
 using synthetic data. A failed read grants no additional access.
 
+### Confirming one submission in Studio
+
+A trusted Studio bridge can call `waitForAutomationReportReceipt` from
+`@instafy/frontend/feature-api/controller` before an invited submission.
+Pass the signed-in `reporterId`, source `projectId` (or `null`), expected
+`reproductionSha256` and an `AbortSignal` tied to the authenticated
+connection. Abort on expiry, sign-out, account change or disconnect. Keep
+the connection independent of the dialog, which closes on success.
+
+The first new submission with shared steps from that person and source
+consumes the invitation. If the trimmed UTF-8 steps match and the controller
+confirms the submission, the promise returns the same JSON string as
+**Copy receipt**, containing only `id` and the original `createdAt`.
+A competing wait, cancellation, mismatch or unconfirmed submission returns
+`null`. Ordinary reports and retries cannot supply a receipt. The bridge
+does not send reports, start jobs or grant access. Verify the original
+receipt with the controller before acting on it.
+
 ### Following an investigation
 
 Open **Support** and select a report where you shared reproduction steps.

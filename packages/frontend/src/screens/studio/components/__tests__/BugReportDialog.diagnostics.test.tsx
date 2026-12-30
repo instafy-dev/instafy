@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { createHash, webcrypto } from "node:crypto";
+import { waitForAutomationReportReceipt } from "../../../../services/automationReportReceipt";
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -136,6 +138,114 @@ describe("BugReportDialog diagnostic consent", () => {
 
   const stepsField = "bug-report-automation-reproduction";
   const getSteps = () => document.querySelector<HTMLTextAreaElement>(`[data-testid="${stepsField}"]`);
+
+  describe("private automation receipts", () => {
+    const steps = "Open preview.\nSave 🗂";
+    const reproductionSha256 = createHash("sha256").update(steps).digest("hex");
+    const id = "11111111-1111-4111-8111-111111111111";
+    const createdAt = "2026-09-05T10:00:00.789123+00:00";
+    let session: AbortController;
+    function wait(reporterId = "user-a", projectId: string | null = "project-1") {
+      return waitForAutomationReportReceipt({ reporterId, projectId, reproductionSha256, signal: session.signal });
+    }
+
+    beforeEach(async () => {
+      vi.stubGlobal("crypto", webcrypto);
+      session = new AbortController();
+      mocks.automationAvailable.mockResolvedValue(true);
+      mocks.submitReport.mockResolvedValue({ id, createdAt, extra: "private" });
+      await renderDialog();
+    });
+    afterEach(() => {
+      session.abort();
+      vi.unstubAllGlobals();
+    });
+
+    it("delivers only the original receipt for the exact shared UTF-8 steps to one waiting bridge", async () => {
+      const first = wait();
+      await expect(wait()).resolves.toBeNull();
+      await setReportText("  " + steps + "  ", stepsField);
+      await submit();
+      expect(await first).toBe(JSON.stringify({ id, createdAt }));
+      expect(mocks.submitReport).toHaveBeenCalledTimes(1);
+      expect(mocks.getReport).not.toHaveBeenCalled();
+    });
+
+    it("checks the signed-in person again while matching the reproduction", async () => {
+      let current = true;
+      await renderDialog([], { currentUserId: "user-a", isUserSessionCurrent: () => current });
+      const expected = Uint8Array.from(Buffer.from(reproductionSha256, "hex")).buffer;
+      let finish!: (digest: ArrayBuffer) => void;
+      const digest = new Promise<ArrayBuffer>((resolve) => { finish = resolve; });
+      const compute = vi.fn(() => digest);
+      vi.stubGlobal("crypto", { subtle: { digest: compute } });
+      const receipt = wait();
+      await setReportText(steps, stepsField);
+      await submit();
+      expect(compute).toHaveBeenCalledOnce();
+      current = false;
+      finish(expected);
+      expect(await receipt).toBeNull();
+    });
+
+    it("ignores an ordinary report and does not replay a response to a late bridge", async () => {
+      const observer = vi.fn();
+      const original = wait().then(observer);
+      await submit();
+      expect(observer).not.toHaveBeenCalled();
+      session.abort();
+      await original;
+      expect(observer).toHaveBeenCalledWith(null);
+      session = new AbortController();
+      await setReportText(steps, stepsField);
+      mocks.submitReport.mockImplementationOnce(async () => {
+        void wait().then(observer);
+        return { id, createdAt };
+      });
+      await submit();
+      session.abort();
+      await Promise.resolve();
+      expect(observer.mock.calls).toEqual([[null], [null]]);
+    });
+
+    it.each(["wrong reproduction", "missing timestamp", "lost reply", "revoked", "stale session", "missing crypto"])(
+      "preserves ordinary report handling without forwarding a receipt on %s", async (failure) => {
+        const first = wait();
+        let current = true;
+        await renderDialog([], { currentUserId: "user-a", isUserSessionCurrent: () => current });
+        await setReportText(failure === "wrong reproduction" ? "Other steps" : steps, stepsField);
+        if (failure === "missing crypto") vi.stubGlobal("crypto", {});
+        mocks.submitReport.mockImplementationOnce(async () => {
+          if (failure === "revoked") session.abort();
+          if (failure === "stale session") current = false;
+          if (failure === "lost reply") throw new Error("uncertain");
+          return { id, createdAt: failure === "missing timestamp" ? null : createdAt };
+        });
+        await submit();
+        expect(await first).toBeNull();
+        expect(mocks.submitReport).toHaveBeenCalledTimes(1);
+        if (failure === "lost reply") {
+          const late = wait();
+          await submit();
+          session.abort();
+          expect(await late).toBeNull();
+          expect(mocks.submitReport.mock.calls[0][0]).toEqual(mocks.submitReport.mock.calls[1][0]);
+        } else if (failure !== "stale session") {
+          expect(mocks.showStatus).toHaveBeenCalledWith(expect.any(String), "success", 10_000, expect.any(Object));
+        }
+      },
+    );
+
+    it.each([["user-b", "project-1"], ["user-a", null]])("never shares a receipt across people or spaces", async (user, project) => {
+      const observer = vi.fn();
+      const other = wait(user!, project).then(observer);
+      await setReportText(steps, stepsField);
+      await submit();
+      session.abort();
+      await other;
+      expect(observer).toHaveBeenCalledWith(null);
+    });
+  });
 
   it("keeps the existing form when an automation is unavailable", async () => {
     await renderDialog();

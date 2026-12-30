@@ -20,6 +20,7 @@ import { instafyBuildInfo } from "../../../config/buildInfo";
 import { UUID_PATTERN } from "../../../notifications/notificationContract";
 import type { BuildLogEntry } from "../../../types";
 import { controllerClient } from "../../../sdk/instafy";
+import { claimAutomationReportReceipt } from "../../../services/automationReportReceipt";
 import { useStatus } from "../../../status/useStatus";
 import { collectAppReleaseMetadata } from "../../../updates/releaseMetadata";
 import {
@@ -367,10 +368,16 @@ export function BugReportDialog({
       expectedUserId: basePayload.expectedUserId,
     });
 
+    // A retry can recover a previously committed request. Only an invitation
+    // present before the original submission may receive its acknowledgment.
+    let attempt = submissionAttemptsRef.current.get(submissionKey);
+    const deliver = automationReproduction && !attempt
+      ? claimAutomationReportReceipt(submissionUserId, activeProjectId, automationReproduction, isUserSessionCurrent)
+      : undefined;
+    let confirmed: Awaited<ReturnType<typeof submitControllerBugReport>> = null;
     submissionInFlightRef.current = true;
     setSubmitting(true);
     try {
-      let attempt = submissionAttemptsRef.current.get(submissionKey);
       if (!attempt) {
         const releaseMetadata = includeDiagnostics
           ? await collectAppReleaseMetadata().catch(() => null)
@@ -399,6 +406,7 @@ export function BugReportDialog({
       if (!reportId || !UUID_PATTERN.test(reportId)) {
         throw new Error("Couldn’t confirm the report was sent. Try again.");
       }
+      confirmed = result;
       if (submissionAttemptsRef.current.get(attempt.key)?.requestId === attempt.requestId) {
         submissionAttemptsRef.current.delete(attempt.key);
       }
@@ -418,6 +426,7 @@ export function BugReportDialog({
       const nextMessage = error instanceof Error ? error.message : "Unable to submit issue report.";
       showStatus(nextMessage, "error", 4500);
     } finally {
+      void deliver?.(confirmed);
       submissionInFlightRef.current = false;
       if (mountedRef.current) setSubmitting(false);
     }
