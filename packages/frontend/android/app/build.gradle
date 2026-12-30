@@ -31,6 +31,12 @@ def resolvedVersionName = versionNameOverride ?: "1.0"
 android {
     namespace = "dev.instafy.studio"
     compileSdk = rootProject.ext.compileSdkVersion
+    packaging {
+        resources {
+            // Capacitor's SDK ownership proof is only for the SDK publisher.
+            excludes += "META-INF/com/capacitorjs/core/verification.properties"
+        }
+    }
     signingConfigs {
         if (uploadStoreFile && uploadStorePassword && uploadKeyAlias && uploadKeyPassword) {
             release {
