@@ -438,18 +438,42 @@ describe("Studio viewport and software-keyboard state", () => {
     expect(turn.startTime).toBe(expected);
   });
 
-  it("uses the incoming iPhone keyboard size before the first landscape show event", async () => {
+  it("does not save a full-height window as the open portrait keyboard during a turn", async () => {
+    capacitor.platform = "ios";
+    await render(); await focus();
+    await keyboardWillShow(336); // The web view hasn't shrunk yet.
+    vi.stubGlobal("screen", { width: 400, height: 800, orientation: { type: "portrait-primary", angle: 0 } });
+    act(() => { window.dispatchEvent(Object.assign(new Event("instafyKeyboardRotation"), { width: 800, height: 192 })); });
+    expect(state.rotationStartPx).toBeUndefined();
+  });
+
+  it.each(["hide", "resize", "resize before hint"])("uses the incoming landscape size before keyboard show (%s first)", async order => {
     await openIosKeyboard();
     vi.stubGlobal("screen", { width: 400, height: 800, orientation: { type: "portrait-primary", angle: 0 } });
+    const widen = async () => {
+      vi.stubGlobal("innerWidth", 800);
+      viewport.width = 800;
+      await resize(400, 400);
+    };
+    const turn = { animationName: "studio-keyboard-turn", startTime: null };
+    if (order === "resize before hint") {
+      await widen();
+      container.className = "studio-context-layout";
+      container.dataset.rotating = "keyboard";
+      Object.assign(container, { getAnimations: () => [turn] });
+    }
     act(() => {
       window.dispatchEvent(Object.assign(new Event("instafyKeyboardRotation"), { width: 800, height: 192 }));
-      window.dispatchEvent(new Event("keyboardDidHide"));
     });
+    if (order === "resize") {
+      expect(state).toMatchObject({ rotating: true, rotationStartPx: 464, viewportHeightPx: 192 });
+      await widen();
+    }
+    act(() => { window.dispatchEvent(new Event("keyboardDidHide")); });
     expect(state).toMatchObject({ rotating: true, rotationStartPx: 464, viewportHeightPx: 192 });
+    if (order === "resize before hint") expect(turn.startTime).not.toBeNull();
     await keyboardWillHide();
-    vi.stubGlobal("innerWidth", 800);
-    viewport.width = 800;
-    await resize(400, 400);
+    await widen();
     expect(state).toMatchObject({ viewportHeightPx: 192, rotationStartPx: 464, keyboardOpen: true });
     vi.stubGlobal("screen", { orientation: { type: "landscape-primary", angle: 90 } });
     await keyboardWillShow(208);

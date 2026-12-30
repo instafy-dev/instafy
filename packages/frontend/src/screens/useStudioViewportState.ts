@@ -221,11 +221,19 @@ export function useStudioViewportState({
       if (frameId !== null && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(frameId);
       applyViewport();
     };
+    const keyboardHasShrunkView = () =>
+      keyboardOpen && window.innerHeight < (closedHeights.get(viewportKey()) ?? 0) - 1;
     const onKeyboardRotation = (event: Event) => {
       const { width, height } = event as Event & { width: number; height: number };
       if (width > height && height > 0) {
         keyboardViewports.set(width, height);
+        // A long chat may start rewrapping before the hide event arrives.
         if (turnFromWidth !== null) schedule();
+        else if (width > window.innerWidth && !hidePending && keyboardHasShrunkView() && hasFocusedTextEditor()) {
+          turnFromWidth = window.innerWidth;
+          keyboardViewports.set(turnFromWidth, window.innerHeight);
+          flushSync(() => announce(null));
+        }
       }
     };
     const onKeyboardWillShow = (event: Event) => {
@@ -246,21 +254,23 @@ export function useStudioViewportState({
     };
     const onKeyboardSettled = (event: Event) => {
       // Capacitor queues will-hide. During rotation did-hide arrives first.
-      // WebKit can already have portrait dimensions while UIKit still reports
-      // landscape. Use the saved landscape height and keep the portrait one intact.
+      // WebKit can swap widths before UIKit reports the new orientation.
+      // Keep both keyboard heights intact instead of caching an intermediate frame.
       const { innerWidth, innerHeight, screen } = window;
-      const landscapeWidth = Math.max(screen.width, screen.height);
-      const narrowed = innerWidth < landscapeWidth && innerWidth < innerHeight && screen.orientation?.type.startsWith("landscape") &&
-        keyboardViewports.has(landscapeWidth) && hasFocusedTextEditor();
-      const shrunk = keyboardOpen && innerHeight < (closedHeights.get(viewportKey()) ?? 0) - 1;
-      if (event.type === "keyboardDidHide" && !hidePending && (narrowed || shrunk)) {
-        if (!narrowed) keyboardViewports.set(innerWidth, innerHeight);
-        turnFromWidth = narrowed ? landscapeWidth : innerWidth;
-        // A long transcript can take several frames to rewrap. Time the
-        // return from the keyboard event, including the layout work below.
-        const startedAt = performance.now();
+      const portrait = Math.min(screen.width, screen.height);
+      const landscape = Math.max(screen.width, screen.height);
+      const earlyHide = event.type === "keyboardDidHide" && !hidePending;
+      if (earlyHide && turnFromWidth === portrait) return; // The native landscape hint started this turn.
+      const from = innerWidth === portrait && screen.orientation?.type.startsWith("landscape") ? landscape
+        : innerWidth === landscape && screen.orientation?.type.startsWith("portrait") ? portrait : null;
+      const swapped = from !== null && keyboardViewports.has(from) && hasFocusedTextEditor();
+      if (earlyHide && (swapped || keyboardHasShrunkView())) {
+        if (!swapped) keyboardViewports.set(innerWidth, innerHeight);
+        turnFromWidth = swapped ? from : innerWidth;
+        // Count the frame spent rewrapping the chat if the width changed first.
+        const startedAt = Number((swapped ? document.timeline?.currentTime : null) ?? performance.now());
         flushSync(() => announce(null));
-        const layout = document.activeElement?.closest('.studio-context-layout[data-rotating="return"]');
+        const layout = document.activeElement?.closest(".studio-context-layout[data-rotating]");
         const turn = layout?.getAnimations().find(animation =>
           "animationName" in animation && animation.animationName === "studio-keyboard-turn");
         if (turn && (turn.startTime === null || Number(turn.startTime) > startedAt)) turn.startTime = startedAt;
