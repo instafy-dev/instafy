@@ -53,8 +53,8 @@
     "notion": {
       "repo": "instafy-dev/skills",
       "path": "packs/team/.agents/skills/notion",
-      "commit": "a0ae80af72290c9d21fa37a01a84f945b8516766",
-      "version": "0.2.0",
+      "commit": "a09e29a8b76b548c56654e6bf7215b073bb9afa7",
+      "version": "0.2.2",
       "description": "Search, read and add to your Notion workspace.",
       "license": "MIT",
       "entry": "notion.mjs",
@@ -65,7 +65,10 @@
         "Add text to a page",
         "Create a page"
       ],
-      "earlier": []
+      "earlier": [
+        "de7ce3c368b5fdfe4ab3552590071ffddf6031b6",
+        "a0ae80af72290c9d21fa37a01a84f945b8516766"
+      ]
     }
   }
 }

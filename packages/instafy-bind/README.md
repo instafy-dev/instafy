@@ -24,7 +24,14 @@ served under `__bind/`.
 Studio can offer Ask Octo, location and follow mode through the preview frame. Check the host's advertised
 capabilities. The binder handles local scripts independently. A site can use the same declaration for a
 [generated form, HTML controls or JavaScript](../../docs/Bound-Sites.md#one-declaration-three-interfaces).
-See [Lunch club](examples/group-order/README.md) for a shared example with owner confirmation.
+See [Lunch club](examples/group-order/README.md) for a phone shortcut to a review section and a shared
+form with owner confirmation. The binder controls the disabled state of the submit buttons it generates.
+Your own buttons keep their page-specific rules.
+
+For a group of labelled facts in a starter card, `site.factGrid([{ label, fact }, ...])` keeps each
+checked page reachable from the card. Where possible it prints a shared source and date once.
+The compare and ranked starters use it in expandable details. Existing pages keep their own copies
+of `site.js` and `theme.css` until you update those files together.
 
 Zero dependencies, Node 18 or later, no build step. The Instafy CLI bundles it (`dist/bind`), so `instafy bind ...`
 works wherever the CLI is installed.

@@ -514,7 +514,8 @@ try {
     eq(await page.locator("#row-option-c .trust a", { hasText: "lab.example.net" }).count(), 0, "no per-cell links to the row's source");
     ok(/Option C \(Weight, Rating and Warranty\): checked 15 Oct on lab\.example\.net ↗/.test(await text(page)), `one line cites the row's page: ${(await text(page)).match(/Option C \(.*/)?.[0]}`);
     // values from different pages each cite their own page, even from one source: no line names a page for them all
-    ok(/2 years\s+checked 17 Oct on example\.com ↗/.test(await page.locator("#row-option-a").innerText()), "Option A's warranty cites its own page");
+    eq(await page.getByRole("link", { name: /Warranty, checked 17 Oct( 2026)? on example\.com/ }).getAttribute("href"), "https://example.com/option-a/warranty", "Option A's warranty cites its own page");
+    eq((await page.locator("#row-option-a").innerText()).match(/example\.com/g)?.length, 1, "the table names the common site once");
     ok(!/^Warranty: /m.test(await text(page)), "no line under the list cites one page for values read on different pages");
     ok(!/Sources:.*Lab Test/.test(await text(page)), "a source the line under the list names is not named again under Sources");
     // the footer does not repeat what the page says, and the Details button names its row for screen readers
@@ -688,10 +689,14 @@ try {
         eq(facts.header, missing, `${where}: under "Still to confirm", what the rows are missing, once for rows missing the same`);
         for (const c of facts.cards) eq(c.missing, [], `${where}: ${c.id} does not say it again`);
         ok(!/Unknown/.test(facts.list), `${where}: no stack of unknowns`);
-        eq(facts.cards[0].found.map((t) => t.replace(/ 2026 on/, " on").replace(/(\S) (checked \d)/g, "$1 · $2")), [
-          "CPU: Chip Ultra Series 3 · checked 27 Oct on maker.example ↗",
-          "Battery: Up to 20 hours, the maker says · checked 27 Oct on maker.example ↗",
-        ], `${where}: what was found, each with its source line`);
+        eq(facts.cards[0].found, ["CPU ↗: Chip Ultra Series 3", "Battery ↗: Up to 20 hours, the maker says"], `${where}: each fact links its page`);
+        const links = page.locator("#row-pro .facts dt a");
+        eq(await links.evaluateAll(as => as.map(a => {
+          const r = a.getBoundingClientRect();
+          const hit = y => a.contains(document.elementFromPoint(r.x + r.width / 2, y));
+          return [a.pathname, r.height >= 44 && r.width >= 44 && hit(r.top + 1) && hit(r.bottom - 1)];
+        })), [["/pro", true], ["/pro/battery", true]], `${where}: distinct 44px source targets`);
+        eq((facts.list.match(/Checked 27 Oct( 2026)? on maker\.example/g) || []).length, 1, `${where}: one caption for the pair`);
         eq(await drawnParts(page), { cut: [], past: [] }, `${where}: no value or source line is cut over two lines, nor ends past its cell`);
         eq(facts.cards[0].details, 1, `${where}: Details stays`);
         ok(/^Still to confirm\s+Maker Laptop Pro: Weight/.test(facts.notes), `${where}: Still to confirm starts with them`);
@@ -714,8 +719,8 @@ try {
       header: [...document.querySelectorAll("#notes li")].map((li) => li.innerText),
     }));
     eq(table.head, ["Option", "CPU", "Battery", "Weight", "Price", "Two independent reviews", "Details"], "1280 px: the table's columns");
-    eq(table.pro.map((t) => t.replace(/ 2026 on/, " on").replace(/(\S) (checked \d)/g, "$1 · $2")), [
-      "Chip Ultra Series 3 · checked 27 Oct on maker.example ↗", "Up to 20 hours, the maker says · checked 27 Oct on maker.example ↗",
+    eq(table.pro.map((t) => t.replace(/ 2026\b/, "")), [
+      "Chip Ultra Series 3 27 Oct ↗", "Up to 20 hours, the maker says 27 Oct ↗",
       "Unknown", "Unknown", "Unknown", "Details",
     ], "1280 px: a cell per column");
     eq(table.air, ["Unknown", "Unknown", "Unknown", "Unknown", ""], "1280 px: the gaps say only Unknown in their cells");
@@ -1027,6 +1032,20 @@ try {
       return out;
     });
     eq(small, [], `${starter}: every touch target is at least 44 px`);
+    if (starter === "compare") {
+      const gaps = await page.locator(".card-head:has(a) + .facts:has(dt a)").evaluateAll(grids => grids.map(g =>
+        g.querySelector("dt a").getBoundingClientRect().top - g.previousElementSibling.querySelector("a").getBoundingClientRect().bottom));
+      ok(gaps.length && gaps.every(gap => gap >= 0), "price targets end before the linked facts start");
+    }
+    if (limited) {
+      const details = page.locator("#row-option-a .more-btn");
+      const marker = () => details.evaluate(button => getComputedStyle(button, "::after").transform);
+      const closed = await marker();
+      await details.tap();
+      await page.waitForSelector("#row-option-a .more");
+      eq(await details.getAttribute("aria-expanded"), "true", `${starter}: Details exposes the open state`);
+      ok(closed !== "none" && await marker() !== closed, `${starter}: Details turns its chevron`);
+    }
     if (starter === "checklist") {
       await page.locator(".bar button", { hasText: "I'm Ana" }).click();
       await page.waitForSelector("#item-book-room");
@@ -1170,7 +1189,7 @@ try {
     const plain = await staticServer(makeSite("no-binder", "compare"));
     const off = await open(`${plain}/`, { width: 1280, height: 800 });
     const body = await text(off);
-    ok(/\$145/.test(body) && /seen 17 Oct/.test(body) && /checked 17 Oct on example\.com/.test(body), "seeded values show without a binder, each citing its page");
+    ok(/\$145/.test(body) && /seen 17 Oct/.test(body) && /17 Oct( 2026)? ↗/.test(body) && /Checked on example\.com/.test(body), "seeded values show without a binder, each citing its page");
     eq(await off.locator(".btn.primary").count(), 0, "no Check all prices without a binder");
     eq(await off.locator("button", { hasText: /Check/ }).count(), 0, "no check buttons without a binder");
     ok(await off.locator(".trust a", { hasText: /^Open .+ ↗$/ }).count() >= 1, "each row links its store instead");

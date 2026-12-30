@@ -37,6 +37,12 @@ export async function testFormViews(browser) {
     await Promise.all([a.goto(binder.shareUrl(site)), b.goto(binder.shareUrl(site))]);
     await firstSnapshot;
     const choose = a.locator('[data-instafy-action="choose"]');
+    const shortcut = a.getByRole("link", { name: "Review the table" });
+    assert.equal(await b.locator('a[href="#table-heading"]').isVisible(), false);
+    assert.ok((await shortcut.boundingBox()).height >= 44);
+    await shortcut.click();
+    assert.equal(await a.evaluate(() => document.activeElement.id), "table-heading");
+    assert.equal(await a.locator('[data-instafy-action="review"] button').isDisabled(), true);
     await choose.getByLabel("Seat").selectOption("1");
     await choose.getByLabel("Rice bowl").selectOption("Ginger tofu");
     await choose.getByLabel("Extra lime").check();
@@ -44,10 +50,12 @@ export async function testFormViews(browser) {
     await b.locator("#table").getByText("Ginger tofu + lime", { exact: true }).waitFor();
     await b.waitForFunction(() => !instafyBind.active().length);
     assert.equal(await choose.getAttribute("aria-busy"), "true");
+    assert.equal(await choose.getByRole("button").isDisabled(), true);
     resume();
     await choose.getByText("Seat 1 saved").waitFor();
     await a.locator("#table").getByText("Ginger tofu + lime", { exact: true }).waitFor();
     assert.equal(await choose.getAttribute("aria-busy"), null);
+    assert.equal(await choose.getByRole("button").isDisabled(), false);
     assert.equal(site.jobs.list().length, 1, "catch-up never repeats the submission");
     assert.deepEqual(scripts.sort(), ["/__bind/client.js", "/__bind/forms.mjs"]);
     assert.equal(await a.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
