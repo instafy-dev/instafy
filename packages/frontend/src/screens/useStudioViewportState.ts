@@ -1,5 +1,5 @@
 import { Capacitor } from "@capacitor/core";
-import { createContext, useLayoutEffect, useState } from "react";
+import { createContext, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { isNativeKeyboardViewportOpen } from "../utils/keyboardViewport";
 import { resolveStudioViewportHeightPx, shouldResetStudioDocumentScroll } from "./studioViewport";
@@ -49,6 +49,12 @@ function runsInIosApp(): boolean {
   }
 }
 
+function alignTurn(element: Element | null | undefined, name: string, startedAt: number) {
+  const turn = element?.getAnimations().find(animation =>
+    "animationName" in animation && animation.animationName === name);
+  if (turn && (turn.startTime === null || Number(turn.startTime) > startedAt)) turn.startTime = startedAt;
+}
+
 /** One Studio viewport subscription; observing a keyboard never focuses, blurs, or remounts an editor. */
 export function useStudioViewportState({
   trackKeyboard,
@@ -57,6 +63,15 @@ export function useStudioViewportState({
   const [state, setState] = useState<{ viewportHeightPx: number | null; rotating?: boolean; rotationStartPx?: number; keyboardOpen: boolean; previewKeyboardOpen: boolean }>({
     viewportHeightPx: null, keyboardOpen: false, previewKeyboardOpen: false,
   });
+
+  // The short keyboard hides the header. Its animation may only exist
+  // on the next resize, after the chat has spent several frames wrapping.
+  const turnStartedAt = useRef(0);
+  useLayoutEffect(() => {
+    if (!state.rotationStartPx || state.rotating) return;
+    const layout = document.activeElement?.closest('.studio-context-layout[data-rotating="return"]');
+    alignTurn(layout?.querySelector(".studio-context-workspace > header"), "studio-return-header", turnStartedAt.current);
+  }, [state.rotationStartPx, state.rotating, state.viewportHeightPx]);
 
   useLayoutEffect(() => {
     if (typeof window === "undefined") return;
@@ -268,12 +283,10 @@ export function useStudioViewportState({
         if (!swapped) keyboardViewports.set(innerWidth, innerHeight);
         turnFromWidth = swapped ? from : innerWidth;
         // Count the frame spent rewrapping the chat if the width changed first.
-        const startedAt = Number((swapped ? document.timeline?.currentTime : null) ?? performance.now());
+        turnStartedAt.current = Number((swapped ? document.timeline?.currentTime : null) ?? performance.now());
         flushSync(() => announce(null));
         const layout = document.activeElement?.closest(".studio-context-layout[data-rotating]");
-        const turn = layout?.getAnimations().find(animation =>
-          "animationName" in animation && animation.animationName === "studio-keyboard-turn");
-        if (turn && (turn.startTime === null || Number(turn.startTime) > startedAt)) turn.startTime = startedAt;
+        alignTurn(layout, "studio-keyboard-turn", turnStartedAt.current);
       } else if (event.type === "keyboardDidHide" || (keyboard && window.innerWidth !== turnFromWidth)) {
         // Keep the estimate until an opening at the new width or the timeout.
         turnFromWidth = null;

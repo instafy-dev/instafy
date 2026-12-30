@@ -427,6 +427,15 @@ describe("Studio viewport and software-keyboard state", () => {
 
     container.className = "studio-context-layout";
     container.dataset.rotating = "return";
+    const workspace = document.createElement("div");
+    workspace.className = "studio-context-workspace";
+    const header = document.createElement("header");
+    workspace.append(header);
+    container.prepend(workspace);
+    const reveal = { animationName: "studio-return-header", startTime };
+    const other = { animationName: "fade", startTime: 170 };
+    let hidden = true;
+    Object.assign(header, { getAnimations: () => hidden ? [] : [other, reveal] });
     const turn = { animationName: "studio-keyboard-turn", startTime };
     const clock = vi.spyOn(performance, "now").mockReturnValue(100);
     Object.assign(container, { getAnimations: () => {
@@ -436,6 +445,13 @@ describe("Studio viewport and software-keyboard state", () => {
 
     act(() => { window.dispatchEvent(new Event("keyboardDidHide")); });
     expect(turn.startTime).toBe(expected);
+    // The short landscape keyboard hides the title until the viewport grows.
+    hidden = false;
+    vi.stubGlobal("innerWidth", 400);
+    viewport.width = 400;
+    await resize(800, 800);
+    expect(reveal.startTime).toBe(expected);
+    expect(other.startTime).toBe(170);
   });
 
   it("does not save a full-height window as the open portrait keyboard during a turn", async () => {
