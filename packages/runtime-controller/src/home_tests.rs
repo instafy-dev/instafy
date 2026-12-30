@@ -31,6 +31,15 @@ async fn home_is_one_private_root_per_user_and_never_grants_access() -> anyhow::
     );
     let id = Uuid::parse_str(home["conversationId"].as_str().context("Home chat")?)?;
     let db = f.state.pool.get().await?;
+    assert_eq!(
+        db.query_one(
+            "select metadata->>'title' from conversations where id=$1",
+            &[&id]
+        )
+        .await?
+        .get::<_, &str>(0),
+        "Home"
+    );
     let count: i64 = db
         .query_one(
             "select count(*) from conversations where project_id=$1 and created_by=$2
@@ -165,6 +174,7 @@ async fn personal_home_is_private_and_idempotent_across_tabs() -> anyhow::Result
     f.app = f.app.merge(
         crate::projects::router()
             .merge(crate::activity::router())
+            .merge(crate::conversations::router())
             .with_state(f.state.clone()),
     );
     crate::tests::assert_controller_only(&f.state.pool, &["home_spaces", "home_chats"]).await?;
@@ -236,8 +246,27 @@ async fn personal_home_is_private_and_idempotent_across_tabs() -> anyhow::Result
         .context("recents")?
         .iter()
         .any(|c| c["conversationId"] == home["conversationId"]
+            && c["title"] == "General"
+            && c["projectName"] == "Home"
             && c["isPersonalHome"] == true
             && c["orgId"].is_null()));
+    let chat: Uuid = serde_json::from_value(home["conversationId"].clone())?;
+    let (status, renamed) = f
+        .request(
+            token,
+            "PATCH",
+            &format!("/conversations/{chat}"),
+            json!({"metadata":{"title":"Daily plans"}}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{renamed}");
+    assert_eq!(open_personal(&f, 0).await?, home);
+    let recents = get(token, "/me/recent-chats").await?.1;
+    assert!(recents["items"]
+        .as_array()
+        .context("recents")?
+        .iter()
+        .any(|c| c["conversationId"] == home["conversationId"] && c["title"] == "Daily plans"));
     assert!(!get(actor, "/projects").await?.1["projects"]
         .as_array()
         .context("member list")?
@@ -281,7 +310,6 @@ async fn personal_home_is_private_and_idempotent_across_tabs() -> anyhow::Result
             Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
         );
     }
-    let chat: Uuid = serde_json::from_value(home["conversationId"].clone())?;
     let key = format!("instafy_conversation_lifecycle_v1_{}", f.users[0]);
     db.execute("update conversations set metadata=metadata || jsonb_build_object($2::text,'archived') where id=$1", &[&chat,&key]).await?;
     assert!(get(token, "/me/home").await?.1["home"].is_null());

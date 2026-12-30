@@ -5,8 +5,10 @@ phone you can also tap the chats icon beside the composer, then **Home**.
 Back returns to the previous conversation or page. Switching accounts switches
 which Home you open.
 
-The first time you choose Home, Instafy creates a personal space and its
-default chat. It has its own files, agent settings, runtime and billing.
+The first time you choose Home, Instafy creates a personal space with its
+own files, agent settings, runtime and billing. Its default private chat
+starts as **General**. You can rename it in chat history. Home still opens
+the same chat after you rename it.
 You can start other chats there with **New chat**. If the default chat is
 archived, hidden or deleted, opening Home creates a new private chat in the
 same space. Visiting Activity or following a bookmark alone creates nothing.
