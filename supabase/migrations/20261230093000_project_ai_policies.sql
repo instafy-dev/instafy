@@ -9,3 +9,6 @@ create table public.project_ai_policies (
 
 alter table public.project_ai_policies enable row level security;
 revoke all on public.project_ai_policies from public, anon, authenticated, service_role;
+-- A controller running without schema ownership reads and upserts policies.
+-- Only deleting the parent project needs to remove a policy.
+grant select, insert, update on public.project_ai_policies to service_role;

@@ -80,6 +80,23 @@ async fn only_the_space_owner_can_change_the_policy_and_only_members_can_read_it
 ) -> anyhow::Result<()> {
     with_empty_keyed_tables(TABLES, |pool| async move {
         assert_controller_only(&pool, &["project_ai_policies"]).await?;
+        let rights: bool = pool
+            .get()
+            .await?
+            .query_one(
+                "select has_table_privilege('service_role', 'public.project_ai_policies', 'SELECT')
+                    and has_table_privilege('service_role', 'public.project_ai_policies', 'INSERT')
+                    and has_table_privilege('service_role', 'public.project_ai_policies', 'UPDATE')
+                    and not has_table_privilege('service_role', 'public.project_ai_policies',
+                                                'DELETE,TRUNCATE,REFERENCES,TRIGGER')",
+                &[],
+            )
+            .await?
+            .get(0);
+        assert!(
+            rights,
+            "the controller can read and upsert the space policy"
+        );
         let [org, owner, team_owner, admin, builder, viewer, outsider] =
             [(); 7].map(|_| Uuid::new_v4());
         let [project, other] = spaces(&pool, org, owner).await?;
