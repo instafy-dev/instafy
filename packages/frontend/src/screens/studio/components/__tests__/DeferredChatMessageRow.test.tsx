@@ -360,6 +360,35 @@ describe("DeferredChatMessageRow", () => {
     expect(rows().map((row) => row.style.height)).toEqual(["220px", "220px", "220px"]);
   });
 
+  it.each([true, false])("checks an early iOS column resize on the next frame (keyboard turn: %s)", async turning => {
+    const { Capacitor } = await import("@capacitor/core");
+    vi.spyOn(Capacitor, "getPlatform").mockReturnValue("ios");
+    vi.spyOn(window, "innerWidth", "get").mockReturnValue(874);
+    rowWidth = 750;
+    await render();
+    await intersection(false);
+    await animationFrame();
+
+    // WebKit can resize the transcript before reporting the new phone width.
+    rowWidth = 402;
+    rowHeight = 220;
+    await resize();
+    await render();
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(0);
+    expect(animationFrames.size).toBe(1);
+    if (turning) await render({ turning });
+    await animationFrame();
+    if (turning) {
+      expect(container.querySelectorAll("[data-body]")).toHaveLength(0);
+      vi.spyOn(window, "innerWidth", "get").mockReturnValue(402);
+      await render();
+    }
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(3);
+    await resize();
+    await animationFrame();
+    expect(rows().map(row => row.style.height)).toEqual(["220px", "220px", "220px"]);
+  });
+
   it("keeps offscreen heights through a keyboard turn, showing any row that enters view", async () => {
     const { Capacitor } = await import("@capacitor/core");
     vi.spyOn(Capacitor, "getPlatform").mockReturnValue("ios");
