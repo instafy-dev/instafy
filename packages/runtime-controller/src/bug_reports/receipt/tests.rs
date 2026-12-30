@@ -1,0 +1,261 @@
+use super::*;
+use crate::{
+    auth::issue_controller_token,
+    tests::{build_app_config, build_test_state, test_origin_private_key, test_origin_public_key},
+    tokens::{mint_scoped_token, ScopedTokenRequest},
+};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::{
+    connect_async, tungstenite::Message as Frame, MaybeTlsStream, WebSocketStream,
+};
+
+const RECEIPT: &str = r#"{"id":"10000000-0000-4000-8000-000000000001","createdAt":"2026-03-01T10:00:00.123456+00:00"}"#;
+const NONCE: &str = "10000000-0000-4000-8000-000000000002";
+type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+fn config() -> AppConfig {
+    build_app_config(
+        test_origin_private_key(),
+        test_origin_public_key(),
+        "receipt-test",
+    )
+}
+
+fn login(token: &str) -> Frame {
+    Frame::Text(json!({"accessToken": token}).to_string())
+}
+
+#[tokio::test]
+async fn route_requires_explicit_opt_in() {
+    use tower::ServiceExt;
+    let manager = bb8_postgres::PostgresConnectionManager::new_from_stringlike(
+        "postgresql://127.0.0.1:1/postgres",
+        crate::config::database_tls(),
+    )
+    .unwrap();
+    let state = build_test_state(bb8::Pool::builder().build_unchecked(manager), config());
+    for flag in [None, Some("false"), Some("1"), Some("TRUE"), Some("true")] {
+        let response = routes(Router::new(), flag)
+            .with_state(state.clone())
+            .oneshot(
+                axum::http::Request::get(ROUTE)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status() == StatusCode::NOT_FOUND,
+            flag != Some("true")
+        );
+    }
+}
+
+// Exercise a real upgrade and a real Unix socket pair. No production socket,
+// remote authentication service or database is used.
+async fn connect(limiter: ConnectionLimiter) -> (Client, UnixStream) {
+    let (controller, peer) = UnixStream::pair().unwrap();
+    let channel = Arc::new(Mutex::new(Some(controller)));
+    let app = Router::new().route(
+        ROUTE,
+        get(move |ws| async move {
+            start(ws, config(), limiter, async move {
+                Ok(channel.lock().unwrap().take().unwrap())
+            })
+        }),
+    );
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}{ROUTE}", server.local_addr().unwrap());
+    let serving = tokio::spawn(async move { axum::serve(server, app).await.unwrap() });
+    let (ws, _) = connect_async(url).await.unwrap();
+    serving.abort();
+    (ws, peer)
+}
+
+async fn start_session(limiter: ConnectionLimiter) -> (Client, UnixStream) {
+    let (mut client, mut peer) = connect(limiter).await;
+    let id = Uuid::new_v4();
+    let token = issue_controller_token(&config(), &id).unwrap().token;
+    client.send(login(&token)).await.unwrap();
+    let mut greeting = [0; 46];
+    timeout(IO_TIME, peer.read_exact(&mut greeting))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(greeting.as_slice(), format!("reporter {id}\n").as_bytes());
+    peer.write_all(b"ready\n").await.unwrap();
+    assert_eq!(next(&mut client).await, Frame::Text("ready".to_owned()));
+    (client, peer)
+}
+
+async fn next(client: &mut Client) -> Frame {
+    timeout(IO_TIME, client.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+}
+
+async fn closed(peer: &mut UnixStream) {
+    assert_eq!(
+        timeout(IO_TIME, peer.read(&mut [0]))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+}
+
+async fn invited() -> (Client, UnixStream) {
+    let (mut client, mut peer) = start_session(ConnectionLimiter::new()).await;
+    let line = format!("submit {NONCE} {}", "a".repeat(64));
+    let frame = format!("{line}\n");
+    for piece in frame.as_bytes().chunks(17) {
+        peer.write_all(piece).await.unwrap();
+    }
+    assert_eq!(next(&mut client).await, Frame::Text(line));
+    (client, peer)
+}
+
+#[tokio::test]
+async fn one_receipt_round_trips_byte_for_byte_until_operator_eof() {
+    let (mut client, mut peer) = invited().await;
+    let answer = format!("{NONCE} {RECEIPT}");
+    client.send(Frame::Text(answer.clone())).await.unwrap();
+    let mut bytes = vec![0; answer.len() + 1];
+    timeout(IO_TIME, peer.read_exact(&mut bytes))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(bytes, format!("{answer}\n").as_bytes());
+    assert_eq!(
+        peer.try_read(&mut [0]).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    peer.shutdown().await.unwrap();
+    assert!(matches!(next(&mut client).await, Frame::Close(_)));
+}
+
+#[tokio::test]
+async fn only_the_first_interactive_session_may_reach_the_peer() {
+    let config = config();
+    let id = Uuid::new_v4();
+    let valid = issue_controller_token(&config, &id).unwrap().token;
+    let scoped = mint_scoped_token(
+        &config,
+        ScopedTokenRequest {
+            audience: "runtime".into(),
+            subject: id.to_string(),
+            project_id: Uuid::new_v4().to_string(),
+            origin_id: None,
+            runtime_id: Some(Uuid::new_v4().to_string()),
+            protocol: None,
+            scopes: vec!["prompt.execute".into()],
+            lease_id: None,
+            run_id: None,
+            prefer_runtime: None,
+            ttl_seconds: Some(600),
+        },
+    )
+    .unwrap()
+    .token;
+    let mut expired = config.clone();
+    expired.user_token_ttl_seconds = -1;
+    let stale = issue_controller_token(&expired, &id).unwrap().token;
+    for frame in [
+        login("internal"),
+        login("service-role-token"),
+        login(&scoped),
+        login(&stale),
+        login(""),
+        Frame::Binary(valid.as_bytes().to_vec()),
+        Frame::Text(json!({"accessToken": valid, "reporterId": id}).to_string()),
+        Frame::Text(format!(
+            r#"{{"accessToken":"{valid}","accessToken":"{valid}"}}"#
+        )),
+        Frame::Text("a".repeat(AUTH_BYTES + 1)),
+    ] {
+        let (mut client, mut peer) = connect(ConnectionLimiter::new()).await;
+        client.send(frame).await.unwrap();
+        closed(&mut peer).await;
+    }
+    let limiter = ConnectionLimiter::new();
+    let _permit = limiter
+        .try_acquire(format!("support-receipt:{id}"), 1)
+        .await
+        .unwrap();
+    let (mut client, mut peer) = connect(limiter).await;
+    client.send(login(&valid)).await.unwrap();
+    closed(&mut peer).await;
+}
+
+#[tokio::test]
+async fn disconnect_early_or_malformed_frames_cannot_supply_a_receipt() {
+    for frame in [
+        Frame::Close(None),
+        Frame::Text(format!("{} {RECEIPT}", Uuid::new_v4())),
+        Frame::Text(format!("{NONCE} {RECEIPT}\n")),
+        Frame::Text("x".repeat(512)),
+        Frame::Binary(format!("{NONCE} {RECEIPT}").into_bytes()),
+    ] {
+        let (mut client, mut peer) = invited().await;
+        client.send(frame).await.unwrap();
+        closed(&mut peer).await;
+    }
+    let (mut client, mut peer) = start_session(ConnectionLimiter::new()).await;
+    client
+        .send(Frame::Text(format!("{NONCE} {RECEIPT}")))
+        .await
+        .unwrap();
+    closed(&mut peer).await;
+    let (mut client, mut peer) = invited().await;
+    peer.write_all(b"!").await.unwrap();
+    closed(&mut peer).await;
+    assert!(!matches!(client.next().await, Some(Ok(Frame::Text(_)))));
+}
+
+#[test]
+fn challenge_and_receipt_are_exact_and_bounded() {
+    let line = format!("submit {NONCE} {}", "a".repeat(64));
+    assert_eq!(challenge(&line), Some(NONCE));
+    for malformed in [
+        line.to_uppercase(),
+        line.replace("-4000-", "-5000-"),
+        line.replace("-8000-", "-0000-"),
+        line.replace('a', "A"),
+        format!("{line}\n"),
+        line.replace("submit ", "submit  "),
+        line[..line.len() - 1].to_owned(),
+    ] {
+        assert!(challenge(&malformed).is_none());
+    }
+    let reply = format!("{NONCE} {RECEIPT}");
+    for valid in [
+        reply.clone(),
+        reply.replace(".123456+00:00", "Z"),
+        reply.replace(".123456", ".12"),
+    ] {
+        assert!(valid_receipt(&valid, NONCE));
+    }
+    for malformed in [
+        reply.replace("id", "other"),
+        reply.replace("id", "id\":\"x\",\"id"),
+        reply.replace("2026-03-01", "2026-02-31"),
+        reply.replace("+00:00", "+02:00"),
+        reply.replace(".123456", ".1234567"),
+        reply.replace('T', " "),
+        reply.replace(":", ": "),
+        reply.replace('}', ",\"other\":1}"),
+        reply.replace(
+            "10000000-0000-4000-8000-000000000001",
+            &Uuid::nil().to_string(),
+        ),
+        format!("{reply}\n"),
+        format!("{reply} {reply}"),
+    ] {
+        assert!(!valid_receipt(&malformed, NONCE));
+    }
+}

@@ -26,11 +26,16 @@ type ReceiptClaim = ReceiptRequest & {
 let pending: ReceiptClaim | undefined;
 
 /** For a trusted Studio bridge with a live invitation. No history or replay. */
-export function waitForAutomationReportReceipt({
+export function waitForAutomationReportReceipt(request: ReceiptRequest): Promise<string | null> {
+  return reserveAutomationReportReceipt(request) ?? Promise.resolve(null);
+}
+
+// A bridge may invite the user only after obtaining the exclusive slot.
+export function reserveAutomationReportReceipt({
   reporterId, projectId, reproductionSha256, signal,
-}: ReceiptRequest): Promise<string | null> {
+}: ReceiptRequest): Promise<string | null> | null {
   if (pending || !reporterId || signal.aborted || !/^[a-f0-9]{64}$/.test(reproductionSha256)) {
-    return Promise.resolve(null);
+    return null;
   }
   return new Promise((resolve) => {
     const cancel = () => claim.finish(null);

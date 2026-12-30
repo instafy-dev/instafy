@@ -123,6 +123,28 @@ describe("customer support report client", () => {
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
+  it("requires an explicit invitation for the disabled route and keeps the boolean lookup unchanged", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const offer = vi.fn();
+    for (const body of [
+      { available: false }, { invitationAvailable: true }, { available: false, invitationAvailable: "true" },
+      { available: true, invitationAvailable: true },
+    ]) {
+      fetchMock.mockResolvedValueOnce(jsonResponse(body));
+      expect(await isControllerSupportAutomationAvailable(USER_ID, null, undefined, offer)).toBe(body.available === true);
+      expect(offer).not.toHaveBeenCalled();
+    }
+    const invite = { available: false, invitationAvailable: true };
+    fetchMock.mockImplementation(async () => jsonResponse(invite));
+    resolveControllerRequestContextMock.mockResolvedValueOnce({ ...defaultRequestContext, credentialSource: "fixed" });
+    expect(await isControllerSupportAutomationAvailable(USER_ID, null, undefined, offer)).toBe(false);
+    expect(offer).not.toHaveBeenCalled();
+    expect(await isControllerSupportAutomationAvailable(USER_ID, null, undefined, offer)).toBe(false);
+    expect(offer).toHaveBeenCalledTimes(1);
+    expect(await isControllerSupportAutomationAvailable(USER_ID, null)).toBe(false);
+  });
+
   it("sends optional automation steps separately from the description and diagnostics", async () => {
     const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({ id: REPORT_ID }, 201)));
     vi.stubGlobal("fetch", fetchMock);

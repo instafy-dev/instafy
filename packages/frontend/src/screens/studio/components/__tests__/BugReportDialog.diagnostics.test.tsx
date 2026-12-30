@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { createHash, webcrypto } from "node:crypto";
+import type { AutomationReportConnection } from "../../../../services/automationReportConnection";
 import { waitForAutomationReportReceipt } from "../../../../services/automationReportReceipt";
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -9,6 +10,7 @@ import type { BuildLogEntry } from "../../../../types";
 
 const mocks = vi.hoisted(() => ({
   automationAvailable: vi.fn(),
+  connect: vi.fn(),
   collectReleaseMetadata: vi.fn(),
   createRequestId: vi.fn(),
   getReport: vi.fn(),
@@ -16,6 +18,8 @@ const mocks = vi.hoisted(() => ({
   showStatus: vi.fn(),
   submitReport: vi.fn(),
 }));
+
+vi.mock("../../../../services/automationReportConnection", () => ({ openAutomationReportReceipt: mocks.connect }));
 
 vi.mock("../../../../sdk/instafy", () => ({
   controllerClient: {
@@ -56,6 +60,7 @@ describe("BugReportDialog diagnostic consent", () => {
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
+    mocks.connect.mockReset();
     mocks.automationAvailable.mockReset().mockResolvedValue(false);
     mocks.collectReleaseMetadata.mockReset();
     mocks.collectReleaseMetadata.mockResolvedValue({ version: "1.2.3" });
@@ -88,6 +93,7 @@ describe("BugReportDialog diagnostic consent", () => {
       currentUserId: string;
       isUserSessionCurrent: (expectedUserId: string) => boolean;
       strictMode?: boolean;
+      open?: boolean;
       projectId?: string;
     } = {
       currentUserId: "user-a",
@@ -98,7 +104,7 @@ describe("BugReportDialog diagnostic consent", () => {
       const hasSpace = session.projectId !== "";
       const dialog = (
         <BugReportDialog
-          isOpen
+          isOpen={session.open ?? true}
           onOpenChange={vi.fn()}
           onOpenReport={mocks.openReport}
           currentUserId={session.currentUserId}
@@ -247,9 +253,131 @@ describe("BugReportDialog diagnostic consent", () => {
     });
   });
 
+  describe("private automation invitation", () => {
+    const steps = "Open a file";
+    const session = { currentUserId: "user-a", isUserSessionCurrent: () => true };
+    const button = () => document.querySelector<HTMLButtonElement>('[data-testid="bug-report-join-automation"]');
+    let connection: AutomationReportConnection;
+    let disconnect: () => void;
+
+    beforeEach(async () => {
+      vi.stubGlobal("crypto", webcrypto);
+      mocks.automationAvailable.mockImplementationOnce(async (_user, _project, _signal, offer) => {
+        offer();
+        return false;
+      });
+      mocks.connect.mockImplementation((options: AutomationReportConnection) => {
+        connection = options;
+        return new Promise<void>(resolve => {
+          disconnect = resolve;
+          options.signal.addEventListener("abort", disconnect, { once: true });
+        });
+      });
+      await renderDialog();
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    async function join() {
+      expect(button()).toBeTruthy();
+      await act(async () => button()?.click());
+      expect(mocks.connect).toHaveBeenCalledTimes(1);
+      expect(connection).toMatchObject({ reporterId: "user-a", projectId: "project-1" });
+    }
+
+    async function invite() {
+      mocks.automationAvailable.mockResolvedValueOnce(true);
+      const reply = waitForAutomationReportReceipt({
+        reporterId: connection.reporterId, projectId: connection.projectId, signal: connection.signal,
+        reproductionSha256: createHash("sha256").update(steps).digest("hex"),
+      });
+      await act(async () => connection.onInvitation());
+      expect(getSteps()?.value).toBe("");
+      await setReportText(steps, stepsField);
+      return { reply };
+    }
+
+    it("sends a regular report when an invitation is ignored", async () => {
+      expect(button()).toBeTruthy();
+      await submit();
+      expect(mocks.connect).not.toHaveBeenCalled();
+      expect(mocks.submitReport.mock.calls[0][0]).not.toHaveProperty("automationReproduction");
+    });
+
+    it("keeps the description and excludes drafted steps after the connection expires", async () => {
+      await join();
+      const { reply } = await invite();
+      await setReportText("Keep my description");
+      await act(async () => disconnect());
+      expect(await reply).toBeNull();
+      expect(getSteps()?.value).toBe(steps);
+      expect(getSteps()?.disabled).toBe(true);
+      await submit();
+      expect(mocks.submitReport.mock.calls[0][0].details).toBe("Keep my description");
+      expect(mocks.submitReport.mock.calls[0][0]).not.toHaveProperty("automationReproduction");
+    });
+
+    it("waits for a click and confirmation, keeps the draft and preserves the receipt channel after closing", async () => {
+      expect(mocks.connect).not.toHaveBeenCalled();
+      await setReportText("My original description");
+      await join();
+      expect(button()).toBeNull();
+      expect(getSteps()).toBeNull();
+      const { reply } = await invite();
+      expect(mocks.automationAvailable).toHaveBeenCalledTimes(2);
+      expect(mocks.submitReport).not.toHaveBeenCalled();
+      await submit();
+      expect(mocks.submitReport.mock.calls[0][0]).toMatchObject({ details: "My original description", automationReproduction: steps });
+      await renderDialog([], { ...session, open: false });
+      expect(connection.signal.aborted).toBe(false);
+      expect(await reply).toBe(JSON.stringify(await mocks.submitReport.mock.results[0].value));
+      await act(async () => disconnect());
+      expect(mocks.submitReport).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["close", "space", "account", "unmount"])("withdraws an unused invitation on %s", async change => {
+      await join();
+      if (change === "unmount") await act(async () => root.render(null));
+      else await renderDialog([], { ...session, open: change !== "close", projectId: change === "space" ? "other" : "project-1",
+        currentUserId: change === "account" ? "user-b" : "user-a" });
+      expect(connection.signal.aborted).toBe(true);
+      expect(mocks.submitReport).not.toHaveBeenCalled();
+    });
+
+    it("preserves ordinary reporting when the invitation no longer matches an enabled route", async () => {
+      await join();
+      await act(async () => connection.onInvitation());
+      expect(connection.signal.aborted).toBe(true);
+      expect(getSteps()).toBeNull();
+      await submit();
+      expect(mocks.submitReport.mock.calls[0][0]).not.toHaveProperty("automationReproduction");
+    });
+
+    it("discards a late availability response after losing the connection", async () => {
+      await join();
+      let finish!: () => void;
+      mocks.automationAvailable.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(true); }));
+      const pending = connection.onInvitation();
+      await act(async () => disconnect());
+      await act(async () => { finish(); await pending; });
+      expect(getSteps()).toBeNull();
+      expect(mocks.submitReport).not.toHaveBeenCalled();
+    });
+
+    it("holds the original request on a lost response and never offers to send it again", async () => {
+      await join();
+      const { reply } = await invite();
+      mocks.submitReport.mockRejectedValueOnce(new Error("lost"));
+      await submit();
+      expect(await reply).toBeNull();
+      await submit();
+      expect(mocks.submitReport).toHaveBeenCalledTimes(1);
+      expect(button()).toBeNull();
+    });
+  });
+
   it("keeps the existing form when an automation is unavailable", async () => {
     await renderDialog();
-    expect(mocks.automationAvailable).toHaveBeenCalledWith("user-a", "project-1", expect.any(AbortSignal));
+    expect(mocks.automationAvailable).toHaveBeenCalledWith("user-a", "project-1", expect.any(AbortSignal), expect.any(Function));
     expect(getSteps()).toBeNull();
     await submit();
     expect(mocks.submitReport.mock.calls[0][0]).not.toHaveProperty("automationReproduction");
@@ -258,7 +386,7 @@ describe("BugReportDialog diagnostic consent", () => {
   it("uses the same null project for enrollment and submission when Studio has no space open", async () => {
     mocks.automationAvailable.mockResolvedValue(true);
     await renderDialog([], { currentUserId: "user-a", projectId: "", isUserSessionCurrent: () => true });
-    expect(mocks.automationAvailable).toHaveBeenCalledWith("user-a", null, expect.any(AbortSignal));
+    expect(mocks.automationAvailable).toHaveBeenCalledWith("user-a", null, expect.any(AbortSignal), expect.any(Function));
     await setReportText("Open the home screen.", stepsField);
     await submit();
     expect(mocks.submitReport.mock.calls[0][0]).toMatchObject({
@@ -269,7 +397,7 @@ describe("BugReportDialog diagnostic consent", () => {
 
   it("keeps a nonempty invalid space ID distinct from no space in the eligibility check", async () => {
     await renderDialog([], { currentUserId: "user-a", projectId: " ", isUserSessionCurrent: () => true });
-    expect(mocks.automationAvailable).toHaveBeenCalledWith("user-a", " ", expect.any(AbortSignal));
+    expect(mocks.automationAvailable).toHaveBeenCalledWith("user-a", " ", expect.any(AbortSignal), expect.any(Function));
     expect(getSteps()).toBeNull();
   });
 

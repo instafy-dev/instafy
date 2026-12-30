@@ -625,6 +625,31 @@ using synthetic data. A failed read grants no additional access.
 
 ### Confirming one submission in Studio
 
+If your operator offers a one-time invitation, open **Report an issue** in
+the enrolled account and project. Choose **Join automation** to connect.
+This does not send anything. Studio checks the enrollment again before
+showing the optional steps field. Verify the steps before sending. You can
+still send a regular report without sharing steps. If delivery is uncertain,
+check **Support** for your report before trying again.
+
+The connection is off by default. On Unix, setting
+`INSTAFY_SUPPORT_RECEIPT_BRIDGE=true` on the controller registers a
+WebSocket at `/support/automation-receipt`. Provide a trusted local operator
+at `/run/instafy/report-receipts/bridge.sock`. Restrict access to the
+controller and operator. Keep this directory outside all workspaces. Only
+a matching unused single-submission enrollment can offer an invitation.
+An invitation does not enable the enrollment. Verify the original receipt
+against the enabled route and the newly submitted event independently.
+
+`openAutomationReportReceipt` uses the selected account's controller
+session. Use secure WebSockets in production. The first message
+authenticates the reporter. Only the authenticated user ID goes to the local
+operator. After the operator signals readiness, it sends a fresh challenge
+and the expected digest of the shared steps. Studio sends back the
+challenge and the original receipt only for a matching confirmed submission.
+No report text, attachments or login details go to the operator on this
+connection. Closing the connection does not indicate delivery.
+
 A trusted Studio bridge can call `waitForAutomationReportReceipt` from
 `@instafy/frontend/feature-api/controller` before an invited submission.
 Pass the signed-in `reporterId`, source `projectId` (or `null`), expected
