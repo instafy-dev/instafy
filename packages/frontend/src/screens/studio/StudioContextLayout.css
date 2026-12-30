@@ -18,12 +18,26 @@
 }
 
 /* WebKit can combine the new width and height in one layout, skipping
-   a transition. Start an open keyboard turn at the measured portrait height. */
+   a transition. Animate from the previous visible height during a turn. */
 @keyframes studio-keyboard-turn {
-  from { height: var(--studio-rotation-start); min-height: var(--studio-rotation-start); }
+  from { height: var(--turn-height); min-height: var(--turn-height); }
 }
 .studio-context-layout[data-rotating="keyboard"] {
-  animation: studio-keyboard-turn 245ms ease-in-out;
+  --turn-height: var(--studio-rotation-start);
+  animation: studio-keyboard-turn 245ms cubic-bezier(.3, .15, .55, 1);
+}
+.studio-context-layout[data-rotating="return"] {
+  /* Leave room for the returning portrait header and a wrapping draft. */
+  --turn-height: calc((3 * var(--studio-rotation-start) + var(--studio-vh)) / 4);
+  animation: studio-keyboard-turn 245ms cubic-bezier(.72, 0, .7, 1);
+}
+/* A one-line landscape limit can scroll a wrapping draft on the first frame. */
+.studio-context-layout[data-rotating="return"] .chat-composer-text-row--inline[data-multiline] #studio-chat-input {
+  min-height: 2lh;
+}
+/* Allow for the longer first layout when a large transcript rewraps. */
+.studio-context-layout[data-rotating="keyboard"]:has([data-chat-row-deferred]) {
+  animation-timing-function: cubic-bezier(.02, .42, .8, .9);
 }
 .studio-context-layout[data-rotating="true"] {
   transition: height 230ms ease-in-out, min-height 230ms ease-in-out;

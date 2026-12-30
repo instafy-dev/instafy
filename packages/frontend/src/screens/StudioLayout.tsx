@@ -172,7 +172,7 @@ import {
 } from "./studio/components/githubImport";
 import { isPersonalOrgName } from "../org/orgNaming";
 import { buildStudioViewportStyle, shouldHideContextWhileTyping } from "./studioViewport";
-import { useStudioViewportState } from "./useStudioViewportState";
+import { KeyboardTurnContext, useStudioViewportState } from "./useStudioViewportState";
 import { writePendingProjectSwitch } from "./pendingProjectSwitch";
 import { controllerBaseUrl, isAccountSwitchingAllowed } from "../services/runtimeController/core";
 import { useAutoDesktopSpeechTunnel } from "../desktop/voiceTunnel/useAutoDesktopSpeechTunnel";
@@ -1906,7 +1906,7 @@ function StudioLayoutInner() {
     <ControllerNoticeActionsProvider value={controllerNoticeActionsValue}>
       <div
         className="studio-context-layout relative flex h-screen min-h-screen overflow-hidden bg-slate-50 dark:bg-[var(--color-studio-dark-canvas)]"
-        data-rotating={rotationStartPx ? "keyboard" : rotating}
+        data-rotating={rotationStartPx ? (rotating ? "keyboard" : "return") : rotating}
         data-native-ios={Capacitor.getPlatform() === "ios" || undefined}
         data-preview-keyboard={previewKeyboardOpen ? (shortPreview ? "short" : "open") : undefined}
         data-preview-field-only={previewFieldOnly || undefined}
@@ -2131,7 +2131,7 @@ function StudioLayoutInner() {
                     : "flex flex-1 min-h-0 min-w-0 flex-col gap-3 overflow-hidden"
                 }
               >
-                {workspaceSurface}
+                <KeyboardTurnContext.Provider value={!!rotationStartPx}>{workspaceSurface}</KeyboardTurnContext.Provider>
               </div>
               {isChatSurfaceVisible && participantsDrawerOpen ? (
                 <ParticipantsDrawer

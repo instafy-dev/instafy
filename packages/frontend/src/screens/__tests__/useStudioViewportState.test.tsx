@@ -491,7 +491,7 @@ describe("Studio viewport and software-keyboard state", () => {
     // The portrait announcement can arrive while WebKit is between sizes.
     await turn(400, height);
     expect(state.viewportHeightPx).toBe(464);
-    expect(state.rotationStartPx).toBeUndefined();
+    expect(state.rotationStartPx).toBe(200);
     vi.stubGlobal("screen", { orientation: { type: "portrait-primary", angle: 0 } });
     await keyboardWillShow(336);
     expect(state.viewportHeightPx).toBe(464);

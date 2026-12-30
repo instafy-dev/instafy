@@ -1752,11 +1752,11 @@ describe("useChatScrollController", () => {
     expect(controller!.isHistoryReadingReady()).toBe(true);
   });
 
-  it("does not accumulate rounded scroll offsets on repeated rotations", async () => {
+  it.each([false, true])("avoids rounding drift on repeated rotations (late row layout %s)", async late => {
     vi.useFakeTimers();
     try {
       const rows = [{ id: "reading", top: 500, height: 112 }];
-      await act(async () => root.render(<AnchorHarness conversationId="fraction" scrollHeight={1300} rows={rows} />));
+      await act(async () => root.render(<AnchorHarness conversationId={`fraction-${late}`} scrollHeight={1300} rows={rows} />));
       const node = container.querySelector<HTMLDivElement>('[data-testid="anchor-scroll"]')!;
       let top = 559;
       Object.defineProperties(node, {
@@ -1766,8 +1766,17 @@ describe("useChatScrollController", () => {
       const turn = async (width: number, height: number) => {
         Object.defineProperty(node, "clientWidth", { configurable: true, value: width });
         rows[0].height = height;
+        rows[0].top = 500;
         await act(async () => resizeCallback?.([], {} as ResizeObserver));
         node.dispatchEvent(new Event("scroll"));
+        if (late && width === 874) {
+          // Offscreen rows rewrap after the keyboard has arrived. A scroll
+          // can deliver the temporary offset before the resize correction.
+          rows[0].top -= 10;
+          node.dispatchEvent(new Event("scroll"));
+          await act(async () => resizeCallback?.([], {} as ResizeObserver));
+          node.dispatchEvent(new Event("scroll"));
+        }
         await act(async () => vi.advanceTimersByTime(2000));
       };
       node.dispatchEvent(new Event("scroll"));
@@ -1779,7 +1788,7 @@ describe("useChatScrollController", () => {
       node.scrollTop = 528;
       node.dispatchEvent(new Event("scroll"));
       await turn(874, 90);
-      expect(top).toBe(522);
+      expect(top).toBe(late ? 512 : 522);
     } finally { vi.useRealTimers(); }
   });
 

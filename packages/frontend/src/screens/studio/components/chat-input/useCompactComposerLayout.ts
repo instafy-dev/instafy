@@ -32,6 +32,11 @@ function revealCaret(input: HTMLElement) {
   const selection = document.getSelection();
   if (document.activeElement !== input || !selection?.isCollapsed || !selection.rangeCount ||
       !input.contains(selection.anchorNode)) return;
+  // WebKit can retain a one-line scroll offset after the draft fits again.
+  if (input.scrollHeight <= input.clientHeight) {
+    if (input.scrollTop) input.scrollTop = 0;
+    return;
+  }
   const caret = selection.getRangeAt(0).getBoundingClientRect();
   const box = input.getBoundingClientRect();
   if (!caret.height || (caret.top >= box.top && caret.bottom <= box.bottom)) return;
