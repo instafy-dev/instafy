@@ -4,7 +4,7 @@ import { loginKeyboardBoundaries } from "../../fixtures/login-keyboard/boundarie
 type Theme = "light" | "dark";
 const fixture = "/tests/fixtures/login-keyboard/index.html";
 
-async function openLogin(page: Page, theme: Theme, surface = "email", native = true) {
+async function openLogin(page: Page, theme: Theme, surface = "email", native: boolean | "ios" = true) {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   await page.route("https://**", route => {
@@ -16,7 +16,7 @@ async function openLogin(page: Page, theme: Theme, surface = "email", native = t
     await page.route(`**${path}*`, route => route.fulfill({ contentType: "application/javascript", body }));
   }
   await page.emulateMedia({ colorScheme: theme });
-  await page.goto(`${fixture}?theme=${theme}&surface=${surface}&native=${native ? "1" : "0"}`);
+  await page.goto(`${fixture}?theme=${theme}&surface=${surface}&native=${native === "ios" ? "ios" : Number(native)}`);
   await expect(page.getByTestId("login-page")).toBeVisible();
   if (page.viewportSize()!.height <= 560) await expect(page.getByTestId("login-page")).toHaveAttribute("data-compact-layout", "true");
   return errors;
@@ -48,6 +48,29 @@ async function focusedForm(page: Page, input: Locator) {
   await visibleAboveKeyboard(page.locator('form button[type="submit"]'), page);
   await oneScrollOwner(page);
 }
+
+test("iPhone keeps the clock clear as the top inset disappears on rotation", async ({ page }) => {
+  await page.setViewportSize({ width: 402, height: 539 });
+  const errors = await openLogin(page, "light", "email", "ios");
+  const backdrop = page.getByTestId("native-status-bar-background");
+  await page.evaluate(() => document.documentElement.style.setProperty("--safe-area-inset-top", "62px"));
+  await expect(backdrop).toHaveCSS("height", "62px");
+  await page.setViewportSize({ width: 874, height: 402 });
+  const heightUnderClock = await backdrop.evaluate(element => {
+    document.documentElement.style.setProperty("--safe-area-inset-top", "0px");
+    // Sample mid-turn deterministically, even when the runner is slow.
+    for (const animation of element.getAnimations()) animation.currentTime = 100;
+    return element.getBoundingClientRect().height;
+  });
+  expect(heightUnderClock).toBeGreaterThan(42);
+  await expect(backdrop).toHaveCSS("height", "0px");
+  await page.setViewportSize({ width: 402, height: 539 });
+  expect(await backdrop.evaluate(element => {
+    document.documentElement.style.setProperty("--safe-area-inset-top", "62px");
+    return element.getBoundingClientRect().height;
+  })).toBe(62);
+  expect(errors).toEqual([]);
+});
 
 for (const width of [320, 390]) {
   test.describe(`${width}px resized phone keyboard`, () => {

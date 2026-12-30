@@ -9,7 +9,7 @@ import "../../../src/styles/tailwind.css";
 const params = new URLSearchParams(location.search);
 // Only the platform flag is inert; no native plugin is called by this review.
 Capacitor.isNativePlatform = () => params.get("native") !== "0";
-Capacitor.getPlatform = () => Capacitor.isNativePlatform() ? "android" : "web";
+Capacitor.getPlatform = () => params.get("native") === "ios" ? "ios" : Capacitor.isNativePlatform() ? "android" : "web";
 document.documentElement.classList.toggle("dark", params.get("theme") === "dark");
 const longFailure = "We could not send your verification email. Check the address and try again. If the problem continues, contact your administrator with this reference: verification-email-delivery-reference-0123456789abcdefghijklmnopqrstuvwxyz.";
 type Failure = "none" | "password" | "send" | "verify" | "update";
