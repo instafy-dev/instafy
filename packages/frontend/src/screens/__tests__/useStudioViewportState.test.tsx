@@ -438,18 +438,42 @@ describe("Studio viewport and software-keyboard state", () => {
     expect(turn.startTime).toBe(expected);
   });
 
-  it("uses the incoming iPhone keyboard size before the first landscape show event", async () => {
+  it("does not save a full-height window as the open portrait keyboard during a turn", async () => {
+    capacitor.platform = "ios";
+    await render(); await focus();
+    await keyboardWillShow(336); // The web view hasn't shrunk yet.
+    vi.stubGlobal("screen", { width: 400, height: 800, orientation: { type: "portrait-primary", angle: 0 } });
+    act(() => { window.dispatchEvent(Object.assign(new Event("instafyKeyboardRotation"), { width: 800, height: 192 })); });
+    expect(state.rotationStartPx).toBeUndefined();
+  });
+
+  it.each(["hide", "resize", "resize before hint"])("uses the incoming landscape size before keyboard show (%s first)", async order => {
     await openIosKeyboard();
     vi.stubGlobal("screen", { width: 400, height: 800, orientation: { type: "portrait-primary", angle: 0 } });
+    const widen = async () => {
+      vi.stubGlobal("innerWidth", 800);
+      viewport.width = 800;
+      await resize(400, 400);
+    };
+    const turn = { animationName: "studio-keyboard-turn", startTime: null };
+    if (order === "resize before hint") {
+      await widen();
+      container.className = "studio-context-layout";
+      container.dataset.rotating = "keyboard";
+      Object.assign(container, { getAnimations: () => [turn] });
+    }
     act(() => {
       window.dispatchEvent(Object.assign(new Event("instafyKeyboardRotation"), { width: 800, height: 192 }));
-      window.dispatchEvent(new Event("keyboardDidHide"));
     });
+    if (order === "resize") {
+      expect(state).toMatchObject({ rotating: true, rotationStartPx: 464, viewportHeightPx: 192 });
+      await widen();
+    }
+    act(() => { window.dispatchEvent(new Event("keyboardDidHide")); });
     expect(state).toMatchObject({ rotating: true, rotationStartPx: 464, viewportHeightPx: 192 });
+    if (order === "resize before hint") expect(turn.startTime).not.toBeNull();
     await keyboardWillHide();
-    vi.stubGlobal("innerWidth", 800);
-    viewport.width = 800;
-    await resize(400, 400);
+    await widen();
     expect(state).toMatchObject({ viewportHeightPx: 192, rotationStartPx: 464, keyboardOpen: true });
     vi.stubGlobal("screen", { orientation: { type: "landscape-primary", angle: 90 } });
     await keyboardWillShow(208);
@@ -480,7 +504,7 @@ describe("Studio viewport and software-keyboard state", () => {
     expect(state).toMatchObject({ viewportHeightPx: 200, keyboardOpen: true });
   });
 
-  it.each([[646, false], [800, false], [646, true]] as const)("keeps the composer in view on return (%i px, width first %s)", async (height, widthFirst) => {
+  it.each([[646, false], [800, false], [646, true], [800, true]] as const)("keeps the composer in view on return (%i px, width first %s)", async (height, widthFirst) => {
     await openIosKeyboard();
     const turn = async (width: number, height: number) => {
       // Capacitor forwards did-hide before the queued will-hide on rotation.
@@ -503,7 +527,7 @@ describe("Studio viewport and software-keyboard state", () => {
       await turn(800, 13);
       expect(state.viewportHeightPx).toBe(200);
     }
-    vi.stubGlobal("screen", { orientation: { type: "landscape-primary", angle: 90 } });
+    vi.stubGlobal("screen", { width: 800, height: 400, orientation: { type: "landscape-primary", angle: 90 } });
     await resize(400, 400);
     await keyboardWillShow(200);
     window.dispatchEvent(new Event("keyboardDidShow"));
@@ -511,6 +535,14 @@ describe("Studio viewport and software-keyboard state", () => {
     await resize(200, 200);
 
     // The portrait announcement can arrive while WebKit is between sizes.
+    if (widthFirst) {
+      // WebKit can narrow before did-hide, still reporting landscape and its keyboard.
+      vi.stubGlobal("innerWidth", 400);
+      viewport.width = 400;
+      vi.stubGlobal("innerHeight", 600);
+      viewport.height = 600;
+      if (height === 800) await resize(600, 600, 400); // WebKit pans by the 400px height change.
+    }
     await turn(400, height);
     expect(state.viewportHeightPx).toBe(464);
     expect(state.rotationStartPx).toBe(200);
