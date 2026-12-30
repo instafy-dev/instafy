@@ -282,6 +282,37 @@ describe("WebRTC Shared Browser grant rotation", () => {
     );
   }
 
+  it("releases the pending ICE listener and timeout when the viewer closes", async () => {
+    const add = vi.fn();
+    const remove = vi.fn();
+    const onTransportError = vi.fn();
+    vi.stubGlobal("RTCPeerConnection", class {
+      iceGatheringState = "gathering";
+      localDescription = { type: "offer", sdp: "v=0" };
+      addEventListener = add;
+      removeEventListener = remove;
+      setConfiguration() {}
+      addTransceiver() {}
+      createOffer() { return this.localDescription; }
+      setLocalDescription() {}
+      close() {}
+    });
+    fetchMock.mockResolvedValueOnce(Response.json({
+      version: 2,
+      viewerKinds: ["webrtc"],
+      webrtc: { relayOnly: false, iceServers: [] },
+    }));
+
+    await act(async () => renderViewer("browser-grant", { onTransportError }));
+    const listener = add.mock.calls.find(([type]) => type === "icegatheringstatechange")?.[1];
+    expect(listener).toBeTypeOf("function");
+    await act(async () => root.render(null));
+    expect(remove).toHaveBeenCalledWith("icegatheringstatechange", listener);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(onTransportError).not.toHaveBeenCalled();
+  });
+
   it("renegotiates the video peer with the rotated browser grant", async () => {
     await act(async () => renderViewer("first-browser-grant"));
     expect(FakePeerConnection.instances).toHaveLength(1);

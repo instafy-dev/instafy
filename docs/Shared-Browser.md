@@ -1530,6 +1530,24 @@ checks), the same plain scripts the Desktop Personal Browser uses. runtime-agent
 source into its binary and passes the composed controller script to Node on
 stdin, because together they exceed the 128 KiB Linux limit for one argument.
 
+**One process per action.** The first call starts a fresh controller. After
+a successful call, the MCP server can prepare one fresh Node process for
+the next step while the model decides what to do. It skips this after
+a handoff or tab close. An unused process expires within eight seconds
+and belongs to the same registered process group as the rest of the run.
+Preparing a process costs an extra Playwright import if no step follows.
+
+The launcher reads exactly the embedded source length supplied by the
+runtime binary and loads the validated Playwright package. It then waits
+on a private pipe. Only the serialized action lane can send one JSON
+request, after checking the run's terminal consent state. The request
+stays out of executable source and process arguments. Each action reads
+the current workspace site rules and authority, connects to Chromium,
+applies the download guard and verifies the target. Closing the pipe
+without a request takes no action. If preparation failed or expired,
+the server can start a fresh process before sending the request. It
+never resends a dispatched request.
+
 **Redaction, on every site and in both modes.** Snapshot text, title, address,
 control names and link targets, `status`, the action log (`actions.jsonl`, which
 anyone with read access to the project can see), approval labels and the
@@ -3547,7 +3565,9 @@ unless the policy is `"covered"`.
   control the browser, Studio posts `POST browser/host/start` with
   `{"version": 1}`, then polls until the browser is ready, every 500 ms at first
   and less often while it keeps starting (two reads at each of 500 ms, 1 s,
-  then every 2 s; a start it asks for begins again at 500 ms), for at most
+  then every 2 s). When the host answers quickly and is still starting,
+  Studio checks once more halfway through the first one-second pause.
+  A new start request resets the delay to 500 ms. The total wait is capped at
   120 s. A viewer is told to ask a space builder, and a poisoned browser says
   the space's machine must restart first. A state Studio does not know is
   polled like `starting`, and so is a start refused with `machine_stopping` or

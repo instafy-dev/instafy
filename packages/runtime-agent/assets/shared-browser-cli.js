@@ -9,16 +9,6 @@ const pageCapture = globalThis.__instafyBrowserPageCapture;
 // The form submission a step makes, computed in the page the way the browser
 // does; the Desktop Personal Browser runs the same rules.
 const formSubmission = globalThis.__instafyBrowserFormSubmission;
-// Optional workspace site restrictions. Instafy embeds an empty default ahead
-// of this script; the space may explicitly add rules. Octo never opens, reads
-// or acts on a "no-agents" site on it, nor on a translator's, cache's or
-// archive's copy of one, in any tab: its own tabs and the page the person
-// chose alike. A "no-reuse" site (its terms bar copying, not reading) is not
-// refused. Matching is @instafy/browser-action-policy's linkOnly.js, embedded
-// ahead of this script too and shared with `instafy web read` and the Personal
-// Browser.
-const LINK_ONLY = linkOnlyListForRun();
-const LINK_ONLY_SITES = LINK_ONLY.list;
 if (
   !redaction || typeof redaction.redactPageObservation !== "function" ||
   !actionPolicy || typeof actionPolicy.classifyStep !== "function" ||
@@ -33,6 +23,28 @@ const { chromium } = require(
     process.env.INSTAFY_SHARED_BROWSER_TRUSTED_NODE_MODULES_ROOT,
   ),
 );
+
+// A prepared process has loaded only trusted code so far. Read the one
+// request before consulting workspace policy, authority or browser state.
+// Direct invocations (including the browser fixtures) pass the same fields
+// on argv to `node -`.
+function readCommand() {
+  if (typeof readBrowserStep === "function") return readBrowserStep();
+  const args = process.argv[1] === "-" ? process.argv.slice(2) : process.argv.slice(1);
+  return { method: args[0], path: args[1], body: args[2] ? JSON.parse(args[2]) : null };
+}
+const command = readCommand();
+
+// Optional workspace site restrictions. Instafy embeds an empty default ahead
+// of this script; the space may explicitly add rules. Octo never opens, reads
+// or acts on a "no-agents" site on it, nor on a translator's, cache's or
+// archive's copy of one, in any tab: its own tabs and the page the person
+// chose alike. A "no-reuse" site (its terms bar copying, not reading) is not
+// refused. Matching is @instafy/browser-action-policy's linkOnly.js, embedded
+// ahead of this script too and shared with `instafy web read` and the Personal
+// Browser.
+const LINK_ONLY = linkOnlyListForRun();
+const LINK_ONLY_SITES = LINK_ONLY.list;
 
 const ACTIONS_FILE =
   process.env.INSTAFY_BROWSER_ACTIONS_FILE ||
@@ -693,8 +705,13 @@ async function livePages(browser) {
   return pages;
 }
 
-async function resolveExpectedPage(browser) {
-  const page = (await livePages(browser)).get(activePageId);
+async function resolveExpectedPage(browser, candidate = resolvedPage) {
+  // After an approval or a navigation, recheck the actual target every time.
+  // Try the previous page first so a step needn't attach to every other tab
+  // again. A closed or replaced page still goes through full discovery.
+  const current = candidate && browser.contexts().some((context) => context.pages().includes(candidate));
+  const matches = current && (await cdpTargetIdForPage(candidate).catch(() => "")) === activePageId;
+  const page = matches ? candidate : (await livePages(browser)).get(activePageId);
   if (page) {
     resolvedPage = page;
     return page;
@@ -2301,11 +2318,21 @@ function listInPage(rule, rules, describe, request) {
 }
 // The describer for every control of a page in one call: its source (over 50
 // KB with the rules it carries) is sent and compiled once per read of the
-// page, not once per control.
+// page, not once per control. Build the form and name helpers once within
+// this synchronous read, inside the per-control error boundary. Keep each
+// control's visibility caches local and every later read independent.
 const DESCRIBE_ALL_IN_PAGE = new Function(
   "request",
-  `const describe = ${DESCRIBE_IN_PAGE};
-  return (${listInPage})((${shownRuleInPage})(), (${fieldListRulesInPage})(), describe, request);`,
+  `const makeRule = ${shownRuleInPage};
+  const describeControl = ${describeInPage};
+  let forms, names;
+  const describe = (element, sources, mode, pass) => describeControl(
+    makeRule(),
+    forms ??= (${formSubmission.formSubmissionRulesInPage})(),
+    names ??= (${actionPolicy.controlNameRulesInPage})(),
+    element, sources, mode, pass,
+  );
+  return (${listInPage})(makeRule(), (${fieldListRulesInPage})(), describe, request);`,
 );
 // Runs inside the page, joined in front of the page functions that name a
 // part of it (a click's cover, clickLandingInPage; what covers a page's main
@@ -2665,7 +2692,8 @@ async function describeElement(locator, index, hiddenNames, described = undefine
   const attributes = described !== undefined
     ? described
     : await locator.evaluate(DESCRIBE_IN_PAGE, PAGE_POLICY_SOURCES).catch(() => null);
-  if (attributes && attributes.shown === false) {
+  if (!attributes) return null;
+  if (attributes.shown === false) {
     if (hiddenNames) {
       hiddenNames.push(typeof attributes.name === "string" ? attributes.name.slice(0, 4_000) : "");
     }
@@ -2674,12 +2702,12 @@ async function describeElement(locator, index, hiddenNames, described = undefine
   }
   // The box the page gave with the rest of the control's facts, when it gave
   // one; Playwright's own look at it comes a moment later.
-  const drawn = attributes && attributes.rect;
+  const drawn = attributes.rect;
   const box = drawn && typeof drawn === "object" &&
     [drawn.x, drawn.y, drawn.width, drawn.height].every((value) => Number.isFinite(value))
     ? drawn
     : await locator.boundingBox().catch(() => null);
-  if (!attributes || !box) {
+  if (!box) {
     return null;
   }
   const policy = policyFactsOf(attributes.policy);
@@ -8062,7 +8090,7 @@ async function prepareTabs(browser, browserSession) {
   return tabs;
 }
 
-// Between Octo's steps no controller runs, so a page in one of Octo's tabs
+// Between steps no controller is attached, so a page in one of Octo's tabs
 // can open another window by itself (a timer, or a script still holding the
 // activation of Octo's last click). Such a window is never one of Octo's tabs:
 // it is not recorded, counted, badged or closed at the end of the run. So it
@@ -8142,7 +8170,7 @@ async function selectTab(browser, tabs, tabId) {
   });
   tabs.lostCurrent = false;
   activePageId = tabId;
-  const page = await resolveExpectedPage(browser);
+  const page = await resolveExpectedPage(browser, tabs.pages.get(tabId));
   await page.bringToFront();
   return page;
 }
@@ -8887,7 +8915,7 @@ async function execute(browser, browserSession, method, requestPath, body) {
     );
   }
   chatTabStep = method === "POST" && CHAT_TAB_STEPS.has(requestPath) && !inAgentTab();
-  const page = await resolveExpectedPage(browser);
+  const page = await resolveExpectedPage(browser, tabs.pages.get(activePageId));
   // Waited for only if the step fails (pageWentOn).
   stepStart = { page, document: documentOf(page) };
   page.setDefaultTimeout(15_000);
@@ -10327,12 +10355,9 @@ function stepFailureText(error, acted = stepActed, wentOn = stepPageWentOn) {
 }
 
 async function main() {
-  // The runtime agent runs `node - <method> <path> [body]` with this script on
-  // stdin, so the arguments follow the "-".
-  const args = process.argv[1] === "-" ? process.argv.slice(2) : process.argv.slice(1);
-  const method = String(args[0] || "").toUpperCase();
-  const requestPath = String(args[1] || "");
-  const body = args[2] ? JSON.parse(args[2]) : null;
+  const method = String(command.method || "").toUpperCase();
+  const requestPath = String(command.path || "");
+  const body = command.body;
   if (method === "POST") {
     validateRequestBody(requestPath, body);
   }

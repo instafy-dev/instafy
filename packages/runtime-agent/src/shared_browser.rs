@@ -23,8 +23,8 @@ use serde_json::Map as JsonMap;
 use serde_json::Value as JsonValue;
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::process::{Child, Command};
+use tokio::sync::{Mutex as AsyncMutex, oneshot};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -70,6 +70,7 @@ const DEFAULT_APPROVAL_DIR: &str = "/run/instafy/browser/approvals";
 const AGENT_CONTROL_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(3);
 const AGENT_CONTROL_TTL: Duration = Duration::from_secs(12);
 const AGENT_CONTROL_DISPLAY_NAME_MAX_BYTES: usize = 80;
+const CONTROLLER_LAUNCHER: &str = include_str!("../assets/shared-browser-launcher.js");
 const SHARED_BROWSER_SCRIPT: &str = include_str!("../assets/shared-browser-cli.js");
 const SHARED_BROWSER_APPROVAL_SCRIPT: &str = include_str!("../assets/shared-browser-approval.js");
 // Redaction, step classification, the page's secret checks and the form
@@ -3798,7 +3799,7 @@ impl Drop for SharedBrowserAgentControlGuard {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 struct SharedBrowserRequest {
     method: String,
     path: String,
@@ -4015,7 +4016,7 @@ enum SharedBrowserMcpExecutionFailure {
 #[derive(Clone)]
 struct SharedBrowserMcpServer {
     tools: Arc<Vec<Tool>>,
-    action_lock: Arc<AsyncMutex<()>>,
+    action_lock: Arc<AsyncMutex<Option<PreparedController>>>,
     terminal_consent_failure: Arc<AsyncMutex<Option<&'static str>>>,
     /// The step kind of the call that latched the terminal failure, for its
     /// own result only.
@@ -4056,7 +4057,7 @@ impl SharedBrowserMcpServer {
     fn new() -> Self {
         Self {
             tools: Arc::new(shared_browser_mcp_tools()),
-            action_lock: Arc::new(AsyncMutex::new(())),
+            action_lock: Arc::new(AsyncMutex::new(None)),
             terminal_consent_failure: Arc::new(AsyncMutex::new(None)),
             terminal_step: Arc::new(AsyncMutex::new(None)),
             terminal_answered: Arc::new(AtomicBool::new(false)),
@@ -4301,9 +4302,20 @@ impl ServerHandler for SharedBrowserMcpServer {
         // serialize every browser observation and mutation through the same
         // lane. This also prevents a second tool call from changing the page
         // while the first call is waiting for its exact one-shot decision.
-        let _action_guard = self.action_lock.lock().await;
+        let mut standby = self.action_lock.lock().await;
         match self
-            .execute_with_failure_latch(&browser_request, || execute_request(&browser_request))
+            .execute_with_failure_latch(&browser_request, || async {
+                let payload = execute_request(&browser_request, standby.take()).await?;
+                // Only an active run gets a standby. Never prepare on discovery,
+                // a latched refusal, an error, a handoff or a tab close.
+                if !matches!(
+                    browser_request.path.as_str(),
+                    "/v1/request-human-input" | "/v1/tabs/close"
+                ) {
+                    *standby = Some(PreparedController::start());
+                }
+                Ok(payload)
+            })
             .await
         {
             Ok(payload) => Ok(successful_tool_result(&tool, payload).into()),
@@ -4969,63 +4981,117 @@ fn validate_request_body(path: &str, body: &JsonValue) -> Result<()> {
     Ok(())
 }
 
-async fn execute_request(request: &SharedBrowserRequest) -> Result<JsonValue> {
-    if !browser_session_enabled(std::env::var(BROWSER_SESSION_ENV).ok().as_deref()) {
-        bail!("Shared Browser controller is unavailable outside a browser-session runtime");
+/// A fresh, single-use Node process for this MCP server only. Load the
+/// embedded code and Playwright during the gap between actions. The task
+/// owns no request and cannot dispatch one, even if a caller is cancelled.
+/// Dropping the server closes the channel. The child also remains in the
+/// run's registered process group, just like an executing controller.
+struct PreparedController {
+    claim: oneshot::Sender<()>,
+    task: JoinHandle<Option<Child>>,
+}
+
+impl PreparedController {
+    fn start() -> Self {
+        Self::prepare(launch_controller(), Duration::from_secs(8))
     }
+
+    fn prepare(
+        launch: impl std::future::Future<Output = Result<Child>> + Send + 'static,
+        lifetime: Duration,
+    ) -> Self {
+        let (claim, claimed) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            let prepare = async {
+                // Polling Child::wait would close stdin. Keep the pipe open
+                // until claim, cancelling a pending launch if the owner drops.
+                let (child, ()) = tokio::try_join!(launch, async {
+                    claimed.await.context("Shared Browser standby dropped")
+                })
+                .ok()?;
+                Some(child)
+            };
+            tokio::time::timeout(lifetime, prepare).await.ok().flatten()
+        });
+        Self { claim, task }
+    }
+
+    async fn take(self) -> Option<Child> {
+        self.claim.send(()).ok()?;
+        let mut child = self.task.await.ok()??;
+        match child.try_wait() {
+            Ok(None) => Some(child),
+            _ => None,
+        }
+    }
+}
+
+async fn launch_controller() -> Result<Child> {
     let trusted_cwd = std::env::current_exe()
         .context("failed to locate the Shared Browser controller executable")?
         .parent()
         .map(Path::to_path_buf)
         .context("Shared Browser controller executable has no trusted parent directory")?;
     let mut command = Command::new(shared_browser_node_binary());
-    // The script is read from stdin. Linux caps one argv string at 128 KiB
-    // (MAX_ARG_STRLEN), and the script with its embedded policy modules is
-    // larger than that.
-    command
-        .current_dir(trusted_cwd)
-        .arg("-")
-        .arg(&request.method)
-        .arg(&request.path)
+    command.current_dir(trusted_cwd);
+    load_controller(command).await
+}
+
+async fn load_controller(mut command: Command) -> Result<Child> {
+    // The controller exceeds Linux's single-argument limit. Only its
+    // fixed byte count and the small, embedded loader travel on argv.
+    static SCRIPT: LazyLock<String> = LazyLock::new(embedded_shared_browser_script);
+    let mut child = command
+        .arg("-e")
+        .arg(CONTROLLER_LAUNCHER)
+        .arg(SCRIPT.len().to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    if let Some(body) = request.body.as_ref() {
-        command.arg(serde_json::to_string(body)?);
-    }
-
-    let mut child = command
+        .kill_on_drop(true)
         .spawn()
         .context("failed to launch the Shared Browser controller")?;
+    child
+        .stdin
+        .as_mut()
+        .context("Shared Browser controller has no stdin")?
+        .write_all(SCRIPT.as_bytes())
+        .await
+        .context("failed to pass the embedded Shared Browser controller")?;
+    Ok(child)
+}
+
+async fn execute_request(
+    request: &SharedBrowserRequest,
+    standby: Option<PreparedController>,
+) -> Result<JsonValue> {
+    if !browser_session_enabled(std::env::var(BROWSER_SESSION_ENV).ok().as_deref()) {
+        bail!("Shared Browser controller is unavailable outside a browser-session runtime");
+    }
+    let prepared = match standby {
+        Some(standby) => standby.take().await,
+        None => None,
+    };
+    // Only fall back before dispatch. Never replay a command, even when
+    // delivery or the browser connection fails halfway through an action.
+    let child = match prepared {
+        Some(child) => child,
+        None => launch_controller().await?,
+    };
+    dispatch_step(child, request).await
+}
+
+async fn dispatch_step(mut child: Child, request: &SharedBrowserRequest) -> Result<JsonValue> {
     let mut stdin = child
         .stdin
         .take()
         .context("Shared Browser controller has no stdin")?;
-    // Node reads the whole script before it runs it, so nothing is written to
-    // stdout or stderr until stdin closes.
-    let script_written = stdin
-        .write_all(embedded_shared_browser_script().as_bytes())
-        .await;
+    let written = stdin.write_all(&serde_json::to_vec(request)?).await;
     drop(stdin);
     let output = child
         .wait_with_output()
         .await
         .context("failed to run the Shared Browser controller")?;
-    if let Err(error) = script_written {
-        // Node exited before it read the script; its stderr says why.
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let message = stderr.trim();
-        bail!(
-            "failed to pass the Shared Browser controller script ({error}); Node exited with {}: {}",
-            output.status,
-            if message.is_empty() {
-                "no error details"
-            } else {
-                message
-            }
-        );
-    }
     if !output.status.success() {
         return Err(controller_failure(
             output.status,
@@ -5033,6 +5099,7 @@ async fn execute_request(request: &SharedBrowserRequest) -> Result<JsonValue> {
             &output.stdout,
         ));
     }
+    written.context("failed to pass the Shared Browser request")?;
     serde_json::from_slice::<JsonValue>(&output.stdout)
         .context("Shared Browser controller returned invalid JSON")
 }

@@ -1833,6 +1833,18 @@ export async function runSharedBrowserPageReadingFixture() {
     reading = await read("/reading/sign-in-off");
     assert.equal(control(reading, "Password").disabled, true);
     assert.deepEqual(reading.signIn?.fields, [control(reading, "Email").index], "A sign-in pause names a field turned off");
+    // The next reading of this same form must name and judge its controls
+    // anew, including which field the person can now fill.
+    await runPage.evaluate(() => {
+      document.querySelector('input[type="email"]').closest("label").hidden = true;
+      document.querySelector('input[type="password"]').disabled = false;
+      document.querySelector("button").textContent = "Continue";
+    });
+    reading = await ok("GET", "/v1/snapshot");
+    assert.ok(!reading.interactiveElements.some((entry) => entry.label === "Email" || entry.label === "Sign in"));
+    assert.equal(control(reading, "Continue").tag, "button");
+    assert.equal(control(reading, "Password").disabled, undefined);
+    assert.deepEqual(reading.signIn?.fields, [control(reading, "Password").index]);
     // More controls than the list holds: the taken seats make room for the
     // free ones and the page's button, and are counted.
     reading = await read("/reading/seats");

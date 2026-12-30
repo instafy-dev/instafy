@@ -254,9 +254,22 @@ export async function waitForSharedBrowserHostReady(params: {
   let startRequests = 0;
   // Reads since the wait began or last asked the browser to start.
   let reads = 0;
-  const nextPollMs = () => {
-    reads += 1;
-    return sharedBrowserHostPollDelay(reads, pollMs);
+  let regularPollAt: number | null = null;
+  const nextPollMs = (starting = false) => {
+    if (regularPollAt !== null) {
+      // The extra request's round trip counts toward the original pause.
+      const remaining = regularPollAt - now();
+      regularPollAt = null;
+      return Math.max(0, Math.min(remaining, pollMs));
+    }
+    const delay = sharedBrowserHostPollDelay(++reads, pollMs);
+    // Many warm hosts become ready between the one and two second reads.
+    // Split just this gap, and only while a responsive host is starting.
+    if (starting && reads === 3 && delay === 2 * pollMs) {
+      regularPollAt = now() + delay;
+      return pollMs;
+    }
+    return delay;
   };
   const cancelled = () => params.signal?.aborted === true;
   const pause = async (ms: number): Promise<boolean> => {
@@ -278,6 +291,7 @@ export async function waitForSharedBrowserHostReady(params: {
   };
 
   while (!cancelled() && now() < deadline) {
+    const readStartedAt = now();
     let snapshot: SharedBrowserHostSnapshot | null;
     try {
       snapshot = await bounded((value) => params.client.fetchHost(value));
@@ -320,6 +334,7 @@ export async function waitForSharedBrowserHostReady(params: {
       startRequests += 1;
       // A browser just asked to start is read quickly again.
       reads = 0;
+      regularPollAt = null;
       try {
         const started = await bounded((value) => params.client.startHost(value));
         if (cancelled()) break;
@@ -348,8 +363,8 @@ export async function waitForSharedBrowserHostReady(params: {
         }
       }
     }
-    // starting, stopping, unknown, or a start just asked for.
-    if (!(await pause(nextPollMs()))) break;
+    const fastStart = snapshot.state === "starting" && now() - readStartedAt < pollMs;
+    if (!(await pause(nextPollMs(fastStart)))) break;
   }
   if (cancelled()) {
     return { kind: "cancelled" };

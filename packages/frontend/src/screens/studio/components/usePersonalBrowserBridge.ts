@@ -21,6 +21,9 @@ export type PersonalBrowserClearDataState = "idle" | "clearing" | "succeeded" | 
 
 const PERSONAL_BROWSER_RUNTIME_READY_TIMEOUT_MS = 45_000;
 const PERSONAL_BROWSER_RUNTIME_POLL_MS = 1_500;
+// Desktop can return the worker id just before the controller sees it online.
+// Check twice inside the first normal interval, then keep the original cadence.
+const PERSONAL_BROWSER_STARTUP_CHECKS_MS = [200, 700, PERSONAL_BROWSER_RUNTIME_POLL_MS];
 // Handoff ids Studio already sent or retired; a late status that still
 // carries one of them never arms the manual-step guard again.
 const PERSONAL_BROWSER_RETIRED_HANDOFF_LIMIT = 8;
@@ -639,6 +642,8 @@ export function usePersonalBrowserBridge({
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const deadline = Date.now() + PERSONAL_BROWSER_RUNTIME_READY_TIMEOUT_MS;
+    let firstResponseAt: number | undefined;
+    let startupCheck = 0;
     setRuntimeDispatchReady(false);
     setRuntimePollTimedOut(false);
     setAgentError(null);
@@ -658,13 +663,25 @@ export function usePersonalBrowserBridge({
         setAgentError(null);
         return;
       }
-      if (Date.now() >= deadline) {
+      const now = Date.now();
+      if (now >= deadline) {
         setRuntimeDispatchReady(false);
         setRuntimePollTimedOut(true);
         setAgentError("The personal browser is usable, but its desktop agent did not become ready.");
         return;
       }
-      timer = setTimeout(() => void poll(), PERSONAL_BROWSER_RUNTIME_POLL_MS);
+      // Skip slots missed during a slow request. A failed read gets the normal backoff.
+      firstResponseAt ??= now;
+      if (!snapshot) startupCheck = PERSONAL_BROWSER_STARTUP_CHECKS_MS.length;
+      let delay = PERSONAL_BROWSER_RUNTIME_POLL_MS;
+      while (startupCheck < PERSONAL_BROWSER_STARTUP_CHECKS_MS.length) {
+        const remaining = firstResponseAt + PERSONAL_BROWSER_STARTUP_CHECKS_MS[startupCheck++] - now;
+        if (remaining > 0) {
+          delay = remaining;
+          break;
+        }
+      }
+      timer = setTimeout(() => void poll(), delay);
     };
     void poll();
 
