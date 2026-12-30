@@ -31,6 +31,39 @@ private func nativeUiTestSessionIsActive() -> Bool {
     #endif
 }
 
+#if DEBUG
+private let pageDialogsUiTestEnvironmentKey = "INSTAFY_UI_TEST_PAGE_DIALOGS"
+
+// Buttons on the app's own page that open its dialogs, and one that opens a dialog from a frame
+// in it, each writing what the page heard back. For AppUITests/InstafyPageDialogTests only.
+private let pageDialogsUiTestScript = """
+(() => {
+  const panel = document.createElement("div");
+  Object.assign(panel.style, {
+    position: "fixed", left: "0", right: "0", bottom: "0", zIndex: "2147483647",
+    display: "flex", flexWrap: "wrap", gap: "8px", padding: "12px 12px 40px", background: "#fff",
+  });
+  const result = document.createElement("p");
+  result.textContent = "Dialog result: none";
+  const frame = document.createElement("iframe");
+  frame.title = "Dialog test frame";
+  Object.assign(frame.style, { width: "1px", height: "1px", border: "0" });
+  const add = (label, run) => {
+    const button = document.createElement("button");
+    button.textContent = label;
+    button.addEventListener("click", () => { result.textContent = "Dialog result: " + run(); });
+    panel.appendChild(button);
+  };
+  add("Page confirm", () => "confirm " + window.confirm("Confirm from the page"));
+  add("Page alert", () => { window.alert("Alert from the page"); return "alert closed"; });
+  add("Page prompt", () => "prompt " + window.prompt("Prompt from the page", "typed text"));
+  add("Frame confirm", () => "frame confirm " + frame.contentWindow.confirm("Confirm from a frame"));
+  panel.append(result, frame);
+  document.body.appendChild(panel);
+})();
+"""
+#endif
+
 private func resetNativeOtaForUiTestingIfNeeded() {
     guard nativeOtaDisabledForUiTesting() else {
         return
@@ -81,6 +114,28 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
 }
 
+/// Answers a page's dialog exactly once. The page waits until it hears back, and WebKit stops
+/// the app if it never does, so a dialog that goes away without a choice (UIKit wouldn't show
+/// it, or other code closed it) answers as a closed one: confirm false, prompt null.
+private final class PageDialogReply<Answer> {
+    private var reply: ((Answer) -> Void)?
+    private let unanswered: Answer
+
+    init(unanswered: Answer, _ reply: @escaping (Answer) -> Void) {
+        self.unanswered = unanswered
+        self.reply = reply
+    }
+
+    func send(_ answer: Answer) {
+        reply?(answer)
+        reply = nil
+    }
+
+    deinit {
+        reply?(unanswered)
+    }
+}
+
 class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandler, WKUIDelegate {
     private var audioEngine: AVAudioEngine?
     private var navigationExpiry: Timer?
@@ -116,19 +171,6 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
         return descriptor
     }
 
-    override func webViewConfiguration(for instanceConfiguration: InstanceConfiguration) -> WKWebViewConfiguration {
-        let configuration = super.webViewConfiguration(for: instanceConfiguration)
-        if nativeOtaDisabledForUiTesting() {
-            let script = WKUserScript(
-                source: "window.\(nativeOtaUiTestJavascriptFlag) = true;",
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: true
-            )
-            configuration.userContentController.addUserScript(script)
-        }
-        return configuration
-    }
-
     override func capacitorDidLoad() {
         super.capacitorDidLoad()
         // Match Studio's canvas while WebKit repaints the area uncovered by
@@ -140,6 +182,32 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
         }
         webView?.backgroundColor = studioCanvas
         webView?.scrollView.backgroundColor = studioCanvas
+        addUiTestScripts()
+    }
+
+    // Scripts the UI tests ask for. They go in here, before the first page loads: Capacitor
+    // replaces the script list of the configuration that webViewConfiguration(for:) returns,
+    // so a script added there never reached the page.
+    private func addUiTestScripts() {
+        guard let scripts = webView?.configuration.userContentController else {
+            return
+        }
+        if nativeOtaDisabledForUiTesting() {
+            scripts.addUserScript(WKUserScript(
+                source: "window.\(nativeOtaUiTestJavascriptFlag) = true;",
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            ))
+        }
+        #if DEBUG
+        if ProcessInfo.processInfo.environment[pageDialogsUiTestEnvironmentKey] == "1" {
+            scripts.addUserScript(WKUserScript(
+                source: pageDialogsUiTestScript,
+                injectionTime: .atDocumentEnd,
+                forMainFrameOnly: true
+            ))
+        }
+        #endif
     }
 
     override func viewDidLoad() {
@@ -454,6 +522,79 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
         @unknown default:
             decisionHandler(.prompt)
         }
+    }
+
+    // The page's own dialogs. Being the web view's UI delegate took alert, confirm and prompt
+    // from Capacitor's delegate, and a web view with no one to show them answers at once:
+    // confirm() false, so every "Are you sure?" step in Studio did nothing. The app's own page
+    // gets the system's alerts. A page in a frame, such as a site preview, gets the answer of a
+    // dialog nobody saw, as before, so it can't pass for the app. (Capacitor's cookie bridge
+    // also speaks through prompt(); it is off, see capacitor.config.ts.)
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping () -> Void
+    ) {
+        guard isOwnPage(frame, of: webView) else {
+            completionHandler()
+            return
+        }
+        let reply = PageDialogReply(unanswered: ()) { _ in completionHandler() }
+        let dialog = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        dialog.addAction(UIAlertAction(title: "OK", style: .default) { _ in reply.send(()) })
+        presentPageDialog(dialog)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        guard isOwnPage(frame, of: webView) else {
+            completionHandler(false)
+            return
+        }
+        let reply = PageDialogReply(unanswered: false, completionHandler)
+        let dialog = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        dialog.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in reply.send(false) })
+        dialog.addAction(UIAlertAction(title: "OK", style: .default) { _ in reply.send(true) })
+        presentPageDialog(dialog)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptTextInputPanelWithPrompt prompt: String,
+        defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (String?) -> Void
+    ) {
+        guard isOwnPage(frame, of: webView) else {
+            completionHandler(nil)
+            return
+        }
+        let reply = PageDialogReply<String?>(unanswered: nil, completionHandler)
+        let dialog = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
+        dialog.addTextField { field in
+            field.text = defaultText
+        }
+        dialog.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in reply.send(nil) })
+        dialog.addAction(UIAlertAction(title: "OK", style: .default) { [weak dialog] _ in
+            reply.send(dialog?.textFields?.first?.text ?? "")
+        })
+        presentPageDialog(dialog)
+    }
+
+    /// Shows a page's dialog over whatever the app shows now. If UIKit won't show it (another
+    /// screen is still on its way in or out), the dialog goes away unseen and its reply answers.
+    private func presentPageDialog(_ dialog: UIAlertController) {
+        var presenter: UIViewController = self
+        while let presented = presenter.presentedViewController, !presented.isBeingDismissed {
+            presenter = presented
+        }
+        presenter.present(dialog, animated: true)
     }
 
     private func startVoiceInputRecognition() {

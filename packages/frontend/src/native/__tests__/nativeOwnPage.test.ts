@@ -7,7 +7,8 @@ import { describe, expect, it } from "vitest";
  * Only the app's own page uses the phone apps' native side (docs/Capacitor.md, "The app's own
  * page"). The rules are native code, and no pull-request check builds the phone apps, so this
  * test keeps them wired in: Capacitor at a version that answers only the app's own page, the iOS
- * shell's handlers and camera answer behind the same check, and the frame rules on both phones.
+ * shell's handlers, camera answer and page dialogs behind the same check, and the frame rules on
+ * both phones.
  */
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const frontendRoot = path.resolve(__dirname, "..", "..", "..");
@@ -88,6 +89,19 @@ describe("the phone apps' native side answers only the app's own page", () => {
   it("answers camera and microphone requests only for the app's own page on iOS", () => {
     const answer = swiftFunction(appDelegate, "requestMediaCapturePermissionFor origin");
     expect(firstStatement(answer)).toBe("guard isOwnPage(frame, of: webView),");
+  });
+
+  it("shows the page's alert, confirm and prompt only for the app's own page on iOS", () => {
+    // Without them confirm() answers false at once and Studio's "Are you sure?" steps do nothing.
+    for (const dialog of [
+      "runJavaScriptAlertPanelWithMessage message",
+      "runJavaScriptConfirmPanelWithMessage message",
+      "runJavaScriptTextInputPanelWithPrompt prompt",
+    ]) {
+      expect(firstStatement(swiftFunction(appDelegate, dialog)), dialog).toBe(
+        "guard isOwnPage(frame, of: webView) else {",
+      );
+    }
   });
 
   it("puts the frame rules in place on both phones", () => {
