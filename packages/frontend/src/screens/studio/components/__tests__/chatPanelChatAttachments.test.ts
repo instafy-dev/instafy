@@ -27,7 +27,7 @@ function jsxProps(source: string, component: string): string {
   const start = source.indexOf(`<${component}\n`);
   expect(start).toBeGreaterThan(-1);
   // The element closes on its own line, at the indentation it opened with.
-  const indent = source.slice(source.lastIndexOf("\n", start) + 1, start);
+  const indent = source.slice(source.lastIndexOf("\n", start) + 1, start).match(/^\s*/)?.[0] ?? "";
   const end = source.indexOf(`\n${indent}/>`, start);
   expect(end).toBeGreaterThan(start);
   return source.slice(start, end);

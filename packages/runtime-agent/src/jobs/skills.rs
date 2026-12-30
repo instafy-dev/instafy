@@ -845,7 +845,7 @@ const SKILL_START_PROMPT_BODY: &str = "Start them now, in this conversation. Wor
 /// walkthrough ends before revealing a value.
 const SHOWING_THE_WAY: &str = "\
 When a missing value comes from the provider's screens and the skill declares the address where the person signs in, offer browser help once per setup. Follow instafy-integration-onboarding. Emit one request_browser action after the cards. Studio offers the choice to open it or enter the value themselves. Do not ask again in chat or navigate before they agree, even with browser tools. Skip the offer for working credentials or if they decline, pause or close it. Never guess an address. For multiple environments, wait for their choice before offering help.\n\n\
-Write the task as `Open <address>` using only the declared sign-in address. Studio supplies the walkthrough. The person signs in and chooses Let Octo continue. Stop on the list before revealing a value. Never enter, reveal, copy or record a secret in Instafy's browser. They open the value privately in their own browser tab and paste it into the secure card. Never ask for it in chat.";
+Write the task as `Open <address>` using only the declared sign-in address. Studio supplies the walkthrough. The person signs in on the page and chooses Let Octo continue if Studio hasn't resumed. Stop on the list before revealing a value. Never enter, reveal, copy or record a secret. The person uses Studio's Enter key privately if offered or their own browser tab, then pastes the key into the masked card. Never ask for it in chat.";
 
 /// The generic kickoff prompt handed to the model turn after an import with `--start`
 /// (`source = Some`) or for `/skills start <name>` (`source = None`, one path).
@@ -4167,7 +4167,7 @@ mod tests {
     /// The kickoff's own runtime need not host a browser. Studio
     /// determines availability when it presents the offer.
     #[test]
-    fn build_skill_start_prompt_walks_to_the_list_and_sends_the_value_to_the_persons_own_tab() {
+    fn build_skill_start_prompt_stops_at_the_list_and_keeps_key_entry_private() {
         let workspace = tempdir().expect("workspace");
         let books = [".agents/skills/books/SKILL.md".to_string()];
         let section_of = |prompt: &str| {
@@ -4191,7 +4191,7 @@ mod tests {
             "Stop on the list before revealing a value",
             "Let Octo continue",
             "Never enter, reveal, copy or record a secret",
-            "their own browser tab",
+            "Enter key privately if offered or their own browser tab",
         ] {
             assert!(section.contains(phrase), "{phrase}");
         }

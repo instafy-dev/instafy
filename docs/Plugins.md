@@ -142,7 +142,9 @@ For one that Connect should list, you need Git, Node.js, pnpm and a checkout of 
    Instafy takes no password, PIN or card number, not even an app password. A service that has nothing else gets
    no plugin. People can sign in on its website in Instafy's browser, and Octo works there.
 
-   Declare the address where people sign in so Octo can offer a walkthrough when a key is missing.
+   Declare one HTTPS settings address where people can sign in and find the key.
+   Use a simple path without credentials, a port, a query or a fragment. A site that returns
+   people to this exact address after sign-in can support automatic continuation on Desktop.
    If a service has several portals, say how to choose one. Octo offers the `Validation:` line as the
    first thing to try. For scheduled work, include the exact prompt in Getting started and name the plugin
    in that prompt. A scheduled run finds the guide by name and has no access to the original chat.
@@ -302,12 +304,21 @@ When you reopen a conversation, a setup card may appear before the message that
 requested it. Choose **Load older messages** to review that request. Only the
 latest verified request can offer a setup action.
 
-Setup checks for an existing connection first. When a plugin needs a key from a known site,
-**Yes, guide me** opens Instafy's browser to help find the settings. Sign in yourself and keep
-the key hidden there. People watching the shared browser can see its pages, and Octo receives
-page snapshots. Reveal the key in your own private tab and paste it into the masked field in
-Studio. **I’ll provide it myself** moves focus to the masked field or **Add secret**.
-You can also use the field directly. Never paste a key into chat.
+Setup checks for an existing connection first. If you need a key, **I’ll provide it myself**
+focuses the masked field or **Add secret**. For a guided setup, choose **Yes, guide me**.
+
+1. Sign in and complete any verification yourself. On **This device**, Octo can continue
+   once if Desktop detects your return to the setup page. Choose **Stay in control** to
+   opt out. If Octo is still waiting when you're done, choose **Let Octo continue**.
+2. Keep the key hidden during the walkthrough. Octo can read pages and others can watch
+   a shared browser. When Octo stops, choose **Enter key privately** if offered.
+   Wait for **Private setup**, check the site and paste the key into Studio’s
+   masked field. This [private view](Personal-Browser.md#manual-steps-and-continuation)
+   uses your signed-in profile and keeps the page out of Octo’s browser tools and tab sharing.
+3. If the private view is unavailable, including in the shared browser, open the settings
+   in your own unshared browser tab and paste the key into Studio’s card.
+   Never paste a key into chat.
+
 Sensitive fields use the browser’s native password control. Even if Studio warns
 that a pasted value includes extra words, it stays hidden until you choose to show it.
 

@@ -147,12 +147,13 @@ describe("SecretRequestEntry", () => {
     message: ChatMessage,
     detailRecord: Record<string, unknown> | null,
     projectId: string | null = "project-1",
+    privateEntry = false,
   ) => {
     await act(async () => {
       root.render(
         <CredentialSetupContext.Provider value={projectId === setupHost.projectId ? setupHost : null}>
           <BrowserRequestHostContext.Provider value={{ transport: "shared", personalAvailable: false, sharedUnavailable: false, cancelPendingGuide: mocks.cancelGuide }}>
-            <SecretRequestEntry message={message} projectId={projectId} details={detailRecord} />
+            <SecretRequestEntry message={message} projectId={projectId} details={detailRecord} privateEntry={privateEntry} />
           </BrowserRequestHostContext.Provider>
         </CredentialSetupContext.Provider>,
       );
@@ -913,7 +914,7 @@ describe("SecretRequestEntry", () => {
     expect(input?.value).toBe("inert-example");
   });
 
-  it("leaves a value the pack marked not sensitive unmasked", async () => {
+  it.each([false, true])("honors public values only outside private setup (private: %s)", async privateEntry => {
     const setting = {
       name: "FREEFINANCE_API_BASE_URL",
       valueLabel: "Base address",
@@ -924,10 +925,10 @@ describe("SecretRequestEntry", () => {
       metadata: { messageType: "secret_request", details: setting },
     });
     mocks.activeMessages.push(request);
-    await renderEntry(request, setting);
+    await renderEntry(request, setting, "project-1", privateEntry);
 
     const input = byTestId<HTMLInputElement>("secret-request-value-FREEFINANCE_API_BASE_URL");
-    expect(input?.type).toBe("text");
+    expect(input?.type).toBe(privateEntry ? "password" : "text");
     // Still not a login field, and still saved to the space's secrets.
     expect(input?.getAttribute("data-1p-ignore")).toBe("true");
     expect(text()).toContain("Saved in this space’s Secrets, never in the chat.");

@@ -2705,6 +2705,21 @@ app.whenReady().then(() => {
     });
   });
 
+  ipcMain.handle("instafy:personalBrowserSetPrivateEntry", async (event, payload) => {
+    assertAllowedCaller(event);
+    const lease = captureStudioRendererGeneration(event);
+    assertStudioRendererGenerationCurrent(lease);
+    const ownerId = requirePersonalBrowserOwnerId(payload?.ownerId);
+    const host = personalBrowserHost;
+    if (!host) throw new Error("Personal Browser host is unavailable.");
+    // The host revokes control synchronously. As with Pause, workspace
+    // restoration waits for the private browser worker to be suspended.
+    const status = await host.setPrivateEntry(ownerId, payload?.url, (projectId) =>
+      serializeDesktopRuntimeMutation(() => suspendPersonalBrowserRuntime(projectId)));
+    assertStudioRendererGenerationCurrent(lease);
+    return status;
+  });
+
   ipcMain.handle("instafy:personalBrowserSetBounds", async (event, payload) => {
     assertAllowedCaller(event);
     if (!personalBrowserHost) {
@@ -3027,10 +3042,15 @@ app.whenReady().then(() => {
           payload?.approvalMode,
           payload?.knownHosts,
           payload?.handoffId,
+          payload?.guidedSetupUrl,
+          payload?.afterSignIn,
         );
         if (preparedEpoch === null) return personalBrowserHost!.getStatus();
         try {
           await resumePersonalBrowserRuntime(projectId);
+          if (payload?.afterSignIn === true) {
+            await personalBrowserHost!.recheckPreparedSignIn(preparedEpoch);
+          }
         } catch (error) {
           if (personalBrowserHost!.isOwnedBy(ownerId)) {
             personalBrowserHost!.pauseAgentControl();
@@ -3047,6 +3067,18 @@ app.whenReady().then(() => {
         }
         return personalBrowserHost!.enablePreparedAgentControl(preparedEpoch);
       });
+    });
+  });
+
+  ipcMain.handle("instafy:personalBrowserConfirmSignIn", async (event, payload) => {
+    assertAllowedCaller(event);
+    const rendererLease = captureStudioRendererGeneration(event);
+    const ownerId = requirePersonalBrowserOwnerId(payload?.ownerId);
+    return serializePersonalBrowserMutation(async () => {
+      assertStudioRendererGenerationCurrent(rendererLease);
+      if (!personalBrowserHost?.isOwnedBy(ownerId) || !desktopRuntime?.personalBrowser ||
+          desktopRuntime.runtimeId !== payload?.runtimeId) return false;
+      return personalBrowserHost.confirmSignIn(payload?.handoffId, payload?.runtimeId);
     });
   });
 

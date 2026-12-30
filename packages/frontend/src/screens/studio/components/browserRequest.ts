@@ -35,6 +35,8 @@ export type BrowserRequest = {
   waitsForThePerson?: true;
   /** A walkthrough offered beside the same job's credential form. */
   credentialSetup?: true;
+  /** Single HTTPS destination validated by the worker for a credential walkthrough. */
+  setupUrl?: string;
 };
 
 /**
@@ -109,6 +111,20 @@ export type BrowserRequestHost = {
  */
 export const BrowserRequestHostContext = createContext<BrowserRequestHost | null>(null);
 
+// Only the worker's explicit destination can opt a card into private setup.
+// Never infer it from prose, a redirect or a URL supplied by the open page.
+function setupDestination(value: Record<string, unknown>, task: string): string | undefined {
+  const url = value.setupUrl;
+  if (value.credentialSetup !== true || value.routed || value.continueBuilding ||
+      typeof url !== "string" || url.length > 2048 || !url.startsWith("https://")) return;
+  try {
+    const site = new URL(url);
+    const [first, second] = task.matchAll(ADDRESS_PATTERN);
+    if (site.href === url && !site.username && !site.password && !site.port &&
+        !url.includes("?") && !url.includes("#") && first?.[0] === url && !second) return url;
+  } catch { /* Older and malformed offers keep the manual walkthrough. */ }
+}
+
 export function browserRequestFromMessage(message: ChatMessage): BrowserRequest | null {
   if (message.role !== "assistant") return null;
   if (getMessageType(message) !== "action_request") return null;
@@ -116,7 +132,9 @@ export function browserRequestFromMessage(message: ChatMessage): BrowserRequest 
   const value = details?.browserRequest as Record<string, unknown> | undefined;
   if (!value || typeof value.task !== "string" || !value.task.trim() || value.task.length > 8_000) return null;
   if (value.location !== "auto" && value.location !== "device" && value.location !== "workspace") return null;
+  const setupUrl = setupDestination(value, value.task);
   return {
+    ...(setupUrl ? { setupUrl } : {}),
     task: value.task.trim(),
     location: value.location,
     ...(value.continueBuilding === true ? { continueBuilding: true } : {}),

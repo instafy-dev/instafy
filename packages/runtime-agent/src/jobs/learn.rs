@@ -354,6 +354,7 @@ const LEGACY_INTEGRATION_ONBOARDING_SHA256: &[&str] = &[
     "65f4888cf08e0f0a1dafa225e8c47567ecbd103fcac784bbe591c1980cf67033", // v8
     "cad787aee9085ad1d38585a52250df6a87df61d66ca56226b0b20ef4e30937cb", // Before opt-in browser help for credentials.
     "4367aeb4f5c665997539569b0318186e1a7bfef348c1d100ca229126e244c0fb", // Before verifying saved access with the installed skill.
+    "a15ce3fcb0b24f4aaeb1fddc6ad6891acd32f80997a2a128f5bea151ffa680e9", // Before private key entry in Desktop.
 ];
 const BYOC_AI_CREDENTIALS_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),

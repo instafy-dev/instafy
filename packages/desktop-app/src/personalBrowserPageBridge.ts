@@ -135,7 +135,7 @@ const PAGE_SECRET_SIGNAL_SCRIPT = `
       if (!credentialContext && (uuidValuePattern.test(value) || hexValuePattern.test(value))) return false;
       return /[A-Za-z]/.test(value) && /[0-9]/.test(value) && valueEntropy(value) >= 3.5;
     };
-    const scanElements = (visit) => {
+    const scanElements = (visit, blockOnLimit = false) => {
       const roots = [document];
       let scanned = 0;
       while (roots.length > 0 && scanned < 20_000) {
@@ -147,7 +147,7 @@ const PAGE_SECRET_SIGNAL_SCRIPT = `
           if (element && element.shadowRoot && typeof element.shadowRoot.querySelectorAll === "function") {
             roots.push(element.shadowRoot);
           }
-          if (scanned >= 20_000) break;
+          if (scanned >= 20_000) return blockOnLimit;
         }
       }
       return false;
@@ -790,6 +790,35 @@ async function executeIsolated<T>(webContents: WebContents, code: string): Promi
     [{ code }],
     false,
   )) as T;
+}
+
+// A paused page is private. Test the return page in its isolated world and
+// return a single bit, never a snapshot, form data, or other page content.
+export async function signInDestinationReady(webContents: WebContents): Promise<boolean> {
+  return await executeIsolated<boolean>(webContents, buildPageScript({}, `
+    if (document.readyState !== "complete" || !document.body) return false;
+    const signals = pageSecretSignals();
+    if (!signals || signals.secretField || signals.secretCode || signals.maskedNearReveal) return false;
+    // Include offscreen controls and open shadow roots. We cannot tell what
+    // a visible frame contains, so leave a challenge in one to the person.
+    let interactive = false;
+    const blocked = scanElements(element => {
+      const tag = elementTag(element);
+      if (tag === "INPUT" && element.type === "hidden") return false;
+      if (tag === "INPUT" && (["password", "email"].includes(element.type) ||
+        /(?:^|\\s)(?:username|current-password|one-time-code|webauthn)(?:\\s|$)/i.test(element.autocomplete))) return true;
+      const role = elementAttribute(element, "role");
+      const action = tag === "BUTTON" || (tag === "A" && element.href) || role === "button";
+      const challenge = forbiddenTarget(element) || isDialog(element) || tag === "TEXTAREA" || element.isContentEditable ||
+        role === "textbox" || (tag === "INPUT" && !["search", "button", "checkbox", "radio", "submit"].includes(element.type));
+      if (!challenge && (!action || interactive)) return false;
+      const rect = element.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return false;
+      if (action) interactive = true;
+      return challenge;
+    }, true);
+    return !blocked && interactive;
+  `)) === true;
 }
 
 export async function snapshotPersonalBrowserPage(

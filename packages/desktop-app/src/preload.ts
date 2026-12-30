@@ -88,6 +88,7 @@ export type PersonalBrowserStatus = {
   canGoForward: boolean;
   agentControlEnabled: boolean;
   macComputerUse?: "off" | "choosing" | "active";
+  privateEntry?: boolean;
   approvalMode?: "ask" | "routine";
   approvalModes?: Array<"ask" | "routine">;
   /** 2: "routine" is the owner tier; reading and plain links are free, other steps ask. */
@@ -479,6 +480,8 @@ contextBridge.exposeInMainWorld("instafyDesktop", {
   }): Promise<PersonalBrowserStatus> => {
     return (await ipcRenderer.invoke("instafy:personalBrowserRelease", options)) as PersonalBrowserStatus;
   },
+  personalBrowserSetPrivateEntry: async (options: { ownerId: string; url: string | null }): Promise<PersonalBrowserStatus> =>
+    ipcRenderer.invoke("instafy:personalBrowserSetPrivateEntry", options),
   personalBrowserSetBounds: async (options: {
     occluded?: boolean;
     agentWorking?: boolean;
@@ -568,12 +571,20 @@ contextBridge.exposeInMainWorld("instafyDesktop", {
     knownHosts?: string[];
     /** The sign-in handoff that Let Octo continue resumes, when known. */
     handoffId?: string;
+    /** One authorized setup destination, and a later conditional resume for its handoff. */
+    guidedSetupUrl?: string;
+    afterSignIn?: boolean;
   }): Promise<PersonalBrowserStatus> => {
     return (await ipcRenderer.invoke(
       "instafy:personalBrowserSetAgentControlEnabled",
       options,
     )) as PersonalBrowserStatus;
   },
+  personalBrowserConfirmSignIn: (options: {
+    ownerId: string;
+    handoffId: string;
+    runtimeId: string;
+  }): Promise<boolean> => ipcRenderer.invoke("instafy:personalBrowserConfirmSignIn", options),
   personalBrowserClearData: async (options: {
     ownerId: string;
   }): Promise<PersonalBrowserStatus> => {

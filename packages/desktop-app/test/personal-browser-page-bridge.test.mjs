@@ -247,6 +247,25 @@ function expectationFor(descriptor) {
   };
 }
 
+test("the paused sign-in check returns only a readiness bit and refuses challenges and keys", async () => {
+  const h = createPageHarness();
+  h.document.readyState = "complete";
+  const ready = () => h.bridge.signInDestinationReady(h.webContents);
+  assert.equal(await ready(), false);
+  h.document.elements.push(new h.HTMLButtonElement({ text: "Settings" }));
+  assert.equal(await ready(), true);
+  for (const element of [
+    new h.HTMLInputElement({ type: "password" }),
+    new h.HTMLInputElement({ type: "text", autocomplete: "one-time-code" }),
+    new h.HTMLElement("div", { role: "dialog" }),
+    new h.HTMLElement("code", { text: "MixedCharactersDemoOnly8446239" }),
+  ]) {
+    h.document.elements.push(element);
+    assert.equal(await ready(), false);
+    h.document.elements.pop();
+  }
+});
+
 test("native descriptors retain external form ownership and respect the submission approval mode", async () => {
   const harness = createPageHarness();
   const form = new harness.HTMLFormElement({ "aria-label": "Details" });

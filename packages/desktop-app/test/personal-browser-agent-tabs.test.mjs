@@ -136,7 +136,8 @@ function fixture({ choose = async () => ({ response: 1 }), linkOnlyData = TEST_P
     destroy() {}
   }
   class WebContentsView {
-    constructor() {
+    constructor({ webPreferences }) {
+      this.preferences = webPreferences;
       this.webContents = new FakeContents(views, session);
       this.visible = true;
       this.bounds = null;
@@ -205,7 +206,7 @@ function fixture({ choose = async () => ({ response: 1 }), linkOnlyData = TEST_P
         return { pressed: true, targetChanged: false };
       },
     },
-    "./personalBrowserHumanInput": {},
+    "./personalBrowserHumanInput": require(path.join(packageRoot, "dist/personalBrowserHumanInput.js")),
     "./personalBrowserInputShield": { PersonalBrowserInputShield: InputShield },
     "./personalBrowserControlServer": { ...control, PersonalBrowserControlServer: ControlServer },
   };
@@ -507,6 +508,77 @@ test("sharing is scoped to the page on screen: an agent tab does not open into a
   await resume(host, "routine");
   await rejectsWith(host.handleControlOperation("open_tab", { url: "https://news.example.test/" }), "tab_share_active");
   await rejectsWith(host.handleControlOperation("select_tab", { tabId: "tab-2" }), "tab_share_active");
+});
+
+test("private key entry revokes control and never exposes the signed-in page to a tab, preview or tool", async () => {
+  const { host, views, personView } = fixture();
+  await resume(host);
+  const status = await host.setPrivateEntry("owner-fixture", "https://example.test/keys", async (projectId) => {
+    assert.equal(projectId, "project-fixture");
+    assert.equal(host.getControlCredentials(projectId), null);
+    assert.equal(host.getStatus().agentControlEnabled, false);
+    assert.equal(views[1].visible, false);
+  });
+  const page = views[1];
+  assert.equal(status.privateEntry, true);
+  assert.equal(page.preferences.partition, personView.preferences.partition);
+  assert.equal(page.preferences.sandbox, true);
+  assert.equal(page.preferences.nodeIntegration, false);
+  assert.equal(page.webContents.getURL(), "https://example.test/keys");
+  assert.deepEqual(views.map(view => view.visible), [false, true]);
+  page.webContents.title = "Never share this title";
+  page.webContents.emit("page-title-updated");
+  assert.equal(status.tabs.length, 1);
+  assert.doesNotMatch(JSON.stringify(host.getStatus()), /Never share|\/keys/);
+  await rejectsWith(host.handleControlOperation("snapshot", {}), "agent_control_paused");
+  await assert.rejects(resume(host), /privately/);
+  await assert.rejects(host.readPageForOwner("owner-fixture"), /privately/);
+  await assert.rejects(host.navigate("https://example.test/"), /privately/);
+  assert.throws(() => host.startTabShare("owner-fixture"), /privately/);
+  const bounds = { x: 10, y: 30, width: 900, height: 900, visible: true };
+  host.setBounds({ ...bounds, occluded: true });
+  assert.deepEqual(plain(page.bounds), { x: 10, y: 30, width: 790, height: 570 });
+  assert.equal(page.visible, false);
+  assert.equal(await host.captureOverlayPreview("owner-fixture"), undefined);
+  host.setBounds(bounds);
+  assert.equal(page.visible, true);
+  for (const address of ["https://example.test/secret", "https://docs.example.test/", "http://example.test/", "file:///"]) {
+    let blocked = false;
+    page.webContents.emit("will-redirect", { preventDefault() { blocked = true; } }, address);
+    assert.equal(blocked, address !== "https://example.test/secret");
+  }
+  await host.setPrivateEntry("owner-fixture", null);
+  assert.equal(page.webContents.destroyed, true);
+  assert.equal(personView.visible, true);
+  assert.equal(host.getStatus().agentControlEnabled, false);
+  await resume(host);
+  assert.equal((await host.handleControlOperation("snapshot", {})).snapshot.url, "https://example.test/");
+});
+
+test("private entry refuses incompatible contexts and a late worker stop cannot revive a closed view", async () => {
+  const { host, views } = fixture();
+  const start = () => host.setPrivateEntry("owner-fixture", "https://example.test/keys", async () => {});
+  await assert.rejects(host.setPrivateEntry("other", "https://example.test/"), /session changed/);
+  for (const url of ["https://example.test.evil.test/", "http://example.test/", "https://example.test/?state=secret", "about:blank"]) {
+    await assert.rejects(host.setPrivateEntry("owner-fixture", url), /secure setup/);
+  }
+  const { captureId } = host.startTabShare("owner-fixture");
+  await assert.rejects(start(), /Stop sharing/);
+  host.stopTabShare("owner-fixture", captureId);
+  assert.equal(views.length, 1);
+  let finish;
+  const opening = host.setPrivateEntry("owner-fixture", "https://example.test/keys", () =>
+    new Promise(resolve => { finish = resolve; }));
+  await assert.rejects(resume(host), /privately/);
+  host.show(false);
+  host.show(true);
+  finish();
+  assert.equal((await opening).privateEntry, undefined);
+  assert.equal(views[1].webContents.destroyed, true);
+  assert.deepEqual(views[1].webContents.loads, []);
+  await start();
+  host.release("owner-fixture");
+  assert.equal(views[2].webContents.destroyed, true);
 });
 
 test("clearing browser data closes every agent tab", async () => {

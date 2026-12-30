@@ -320,6 +320,43 @@ describe("Chat browser request handoff", () => {
     return { ...card, metadata: { ...card.metadata, jobId: "setup", agentHandle } };
   }
 
+  it("binds private setup to a live press, its exact site, user and credential job", async () => {
+    const site = "https://app.example.test/settings";
+    const original = window.instafyDesktop;
+    window.instafyDesktop = { personalBrowserSetPrivateEntry: vi.fn() } as unknown as typeof original;
+    try {
+      value.open = value.personalReady = true;
+      value.agentHandle = "octo";
+      value.auto = { currentUserId: "user-1", chatClientSessionId: "session", activeRunIds: new Set(),
+        blocked: null, heldByOther: false, plan: vi.fn(), revision: "" };
+      const form: ChatMessage = { id: "form", role: "assistant", content: "", timestamp: 0,
+        metadata: { messageType: "secret_request", jobId: "setup" } };
+      const card = request("device", { credentialSetup: true, setupUrl: site, task: TASK });
+      card.metadata = { ...card.metadata, jobId: "setup", agentHandle: "octo" };
+      value.messages = [form, card];
+      await render();
+      const press = await begin();
+      await advance();
+      expect(await press.result).toBeNull();
+      expect(value.continueTask).toHaveBeenCalledWith("personal", TASK, expect.objectContaining({
+        guide: { guidedSetupUrl: site },
+      }));
+      expect(lastState?.personalGuide).toBeNull();
+      const prompt: ChatMessage = { id: "press", role: "user", authorId: "user-1", content: "Opened", timestamp: 2,
+        metadata: { browserRequestOf: "job:setup" } };
+      value.messages = [form, card, prompt];
+      await render();
+      expect(lastState?.personalGuide?.requests).toEqual([form]);
+      value.messages = [form, card, { ...prompt, authorId: "someone-else" }];
+      await render();
+      expect(lastState?.personalGuide).toBeNull();
+      value.identity = "other-chat";
+      value.messages = [form, card, prompt];
+      await render();
+      expect(lastState?.personalGuide).toBeNull();
+    } finally { window.instafyDesktop = original; }
+  });
+
   async function pressAtLimit() {
     value.transport = "shared";
     value.agentHandle = "octo";

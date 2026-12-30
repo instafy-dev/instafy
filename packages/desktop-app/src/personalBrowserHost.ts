@@ -11,7 +11,9 @@ import {
 } from "electron";
 import { randomUUID } from "node:crypto";
 import type { MacComputerUse } from "./macComputerUse";
-import { requireHumanInputIndices, type PersonalBrowserHumanInputRequest } from "./personalBrowserHumanInput";
+import {
+  guidedSetupDestination, requireHumanInputIndices, watchGuidedSignIn, type PersonalBrowserHumanInputRequest,
+} from "./personalBrowserHumanInput";
 
 import {
   clickPersonalBrowserTarget,
@@ -21,6 +23,7 @@ import {
   personalBrowserTargetExpectation,
   pressPersonalBrowserTarget,
   scrollPersonalBrowserPage,
+  signInDestinationReady,
   snapshotPersonalBrowserPage,
   typeIntoPersonalBrowserTarget,
   type PersonalBrowserPageSnapshot,
@@ -48,6 +51,7 @@ import {
   classifyAddress,
   isEditable as isEditableStepTarget,
   isPlaceholderName,
+  isSignInField,
   refusalFor,
   stepLabels,
   type PersonalBrowserStepClassification,
@@ -140,10 +144,14 @@ export type PersonalBrowserStatus = {
   canGoForward: boolean;
   agentControlEnabled: boolean;
   macComputerUse?: MacComputerUse["state"];
+  /** A separate user-only page covers the tab. No URL or title from it leaves Desktop. */
+  privateEntry?: boolean;
   /** Revoked capability AND every already-dispatched host operation settled. */
   humanControlReady: boolean;
   takeoverRequestId?: string;
   humanInputRequest?: PersonalBrowserHumanInputRequest;
+  /** One verified return to a guided setup page. Never grants control by itself. */
+  signInCompletedHandoffId?: string;
   approvalMode: PersonalBrowserApprovalMode;
   approvalModes: PersonalBrowserApprovalMode[];
   /** 2: "routine" is the owner tier (see PERSONAL_BROWSER_APPROVAL_POLICY_VERSION). */
@@ -529,6 +537,7 @@ export class PersonalBrowserHost {
   private nextTabNumber = 1;
   private tabs: PersonalBrowserTab[] = [];
   private activeTab: PersonalBrowserTab = this.addTab("person");
+  private privateEntry: { view: WebContentsView; ready: boolean } | null = null;
   private humanInputRequest: PersonalBrowserHumanInputRequest | null = null;
   private currentState: PersonalBrowserState = "closed";
   private currentVisible = false;
@@ -555,6 +564,8 @@ export class PersonalBrowserHost {
   // The card's hosts for a routine run, shown in its start dialog.
   private runKnownHosts: string[] = [];
   private handoffResume: PersonalBrowserHandoffResume | null = null;
+  private guidedDestination: URL | null = null;
+  private signIn: ReturnType<typeof watchGuidedSignIn> | null = null;
   private controlEpoch = 0;
   private lastEmittedStatus = "";
   private releaseCloseTimer: ReturnType<typeof setTimeout> | null = null;
@@ -623,8 +634,11 @@ export class PersonalBrowserHost {
   }
 
   startTabShare(ownerId: string) {
+    this.assertNoPrivateEntry();
+    this.assertNoPendingSignIn();
     if (!this.currentVisible) throw new Error("Open your browser before sharing this tab.");
     const result = this.tabCapture.start(ownerId);
+    this.cancelGuidedSignIn();
     this.stopMacComputerUse();
     this.emitStatus();
     return result;
@@ -696,6 +710,7 @@ export class PersonalBrowserHost {
     if (this.ownerWindow === window) {
       return;
     }
+    this.destroyPrivateEntry();
     this.stopMacComputerUse();
     for (const tab of this.tabs) {
       if (tab.view && this.ownerWindow && !this.ownerWindow.isDestroyed()) {
@@ -720,6 +735,7 @@ export class PersonalBrowserHost {
     if (this.ownerWindow !== window) {
       return;
     }
+    this.destroyPrivateEntry();
     for (const tab of this.tabs) {
       if (tab.view && !window.isDestroyed()) {
         window.contentView.removeChildView(tab.view);
@@ -743,10 +759,13 @@ export class PersonalBrowserHost {
       ...(title ? { title } : {}),
       ...navigation,
       agentControlEnabled: this.agentControlEnabled,
+      ...(this.privateEntry?.ready ? { privateEntry: true } : {}),
       ...(this.macComputerUse ? { macComputerUse: this.macComputerUse.state } : {}),
       ...(this.takeoverRequestId ? { takeoverRequestId: this.takeoverRequestId } : {}),
       humanControlReady: this.currentState === "ready" && contents !== null && !this.agentControlEnabled && this.activeControlOperations === 0 && !this.tabCapture.controlActive,
       ...(this.humanInputRequest ? { humanInputRequest: this.humanInputRequest } : {}),
+      ...(this.signIn && this.currentProjectId && this.signInPageReady() && this.hasPendingHandoff(this.currentProjectId, this.signIn.handoffId)
+        ? { signInCompletedHandoffId: this.signIn.handoffId } : {}),
       approvalMode: this.approvalMode,
       approvalModes: ["ask", "routine"],
       approvalPolicyVersion: PERSONAL_BROWSER_APPROVAL_POLICY_VERSION,
@@ -781,6 +800,7 @@ export class PersonalBrowserHost {
     if (this.currentOwnerId !== ownerId) this.clearHumanInputGuidance();
 
     if (isDifferentIdentity || isDifferentOwner) {
+      this.destroyPrivateEntry();
       this.humanInputRequest = null;
       this.cancelReleaseExpiry();
       this.controlEpoch += 1;
@@ -820,6 +840,10 @@ export class PersonalBrowserHost {
         this.emitStatus();
       }
       if (targetUrl !== "about:blank" || this.getWebContents()?.getURL() === "") {
+        if (this.privateEntry) {
+          this.destroyPrivateEntry();
+          this.applyVisibility();
+        }
         await this.runHumanNavigation(() => this.requireWebContents().loadURL(targetUrl));
       }
       if (!this.isOpenOwnerCurrent(openEpoch, projectId, partition, ownerId)) {
@@ -859,6 +883,7 @@ export class PersonalBrowserHost {
     if (this.view) {
       const fitted = this.fitBoundsToOwner(bounds);
       for (const tab of this.tabs) tab.view?.setBounds(fitted);
+      this.privateEntry?.view.setBounds(fitted);
       this.applyVisibility();
     }
     this.emitStatus();
@@ -869,11 +894,11 @@ export class PersonalBrowserHost {
 
   async captureOverlayPreview(ownerId: string): Promise<string | undefined> {
     const contents = this.getWebContents();
-    if (!contents || !this.isOwnedBy(ownerId) || !this.currentOccluded || this.previewPending) return;
+    if (this.privateEntry || !contents || !this.isOwnedBy(ownerId) || !this.currentOccluded || this.previewPending) return;
     this.previewPending = true;
     try {
       let image = await contents.capturePage(undefined, { stayHidden: true });
-      if (!this.isOwnedBy(ownerId) || this.getWebContents() !== contents || !this.currentOccluded) return;
+      if (this.privateEntry || !this.isOwnedBy(ownerId) || this.getWebContents() !== contents || !this.currentOccluded) return;
       const { width, height } = image.getSize();
       if (!width || !height) return;
       const scale = Math.min(1, 1600 / width, 1200 / height);
@@ -985,7 +1010,11 @@ export class PersonalBrowserHost {
     requestedApprovalMode?: unknown,
     requestedKnownHosts?: unknown,
     requestedHandoffId?: unknown,
+    guidedSetupUrl?: unknown,
+    afterSignIn?: unknown,
   ): Promise<number | null> {
+    this.assertNoPrivateEntry();
+    this.assertNoPendingSignIn();
     if (this.tabCapture.controlActive) throw new Error("Take back tab control before enabling the agent.");
     if (!this.agentControlEnabled && this.activeControlOperations > 0) {
       throw new Error("The previous Personal Browser operation is still stopping. Wait for control to return before resuming.");
@@ -1010,9 +1039,20 @@ export class PersonalBrowserHost {
     const requestedHosts = approvalMode === "routine"
       ? normalizePersonalBrowserKnownHosts(Array.isArray(requestedKnownHosts) ? requestedKnownHosts : [])
       : [];
-    // Let Octo continue after a sign-in handoff keeps the run's mode and its
-    // hosts. A start that names a host the owner has not seen in a start
-    // dialog shows the dialog again.
+    // This conditional enable must never fall back to an ordinary Resume,
+    // even if the request raced a navigation, Pause or a newer handoff.
+    if (afterSignIn !== undefined && afterSignIn !== false) {
+      if (afterSignIn !== true || !this.signIn || requestedHandoffId !== this.signIn.handoffId ||
+          !this.hasPendingHandoff(projectId, requestedHandoffId) || !this.signInPageReady() ||
+          this.handoffResume?.approvalMode !== approvalMode ||
+          !requestedHosts.every(host => this.handoffResume?.knownHosts.includes(host))) {
+        throw new Error("The sign-in step changed. Continue manually when ready.");
+      }
+    } else {
+      this.cancelGuidedSignIn();
+    }
+    // Let Octo continue keeps the run's mode and its hosts. A start that
+    // names a host the owner has not seen shows the dialog again.
     const handoff = this.agentControlEnabled
       ? null
       : this.takeHandoffResume(projectId, requestedHandoffId);
@@ -1057,7 +1097,7 @@ export class PersonalBrowserHost {
       this.controlEpoch += 1;
       this.invalidateAgentSnapshot();
       const preparedEpoch = this.controlEpoch;
-      this.resetRunApprovals();
+      this.resetRunApprovals(afterSignIn === true);
       await this.controlServer.bindProject(projectId);
       if (!this.isOpenOwnerCurrent(preparedEpoch, projectId, partition, ownerId)) {
         this.controlServer.clearBinding();
@@ -1066,7 +1106,52 @@ export class PersonalBrowserHost {
     }
     this.approvalMode = approvalMode;
     this.runKnownHosts = approvalMode === "routine" ? knownHosts : [];
+    if (guidedSetupUrl && !requestedHandoffId && afterSignIn !== true) {
+      this.guidedDestination = guidedSetupDestination(guidedSetupUrl);
+    }
     return this.controlEpoch;
+  }
+
+  private signInPageReady() {
+    return this.currentVisible && !this.currentOccluded && this.ownerWindow?.isVisible() &&
+      this.currentState === "ready" && !this.privateEntry && !this.tabCapture.active &&
+      !this.activeControlOperations && this.signIn?.matches(this.getWebContents());
+  }
+
+  /** Enabling control may only start the bridge's worker. Keep the broker
+   * locked until Studio confirms the exact handoff on that live worker. */
+  async confirmSignIn(handoffId: unknown, runtimeId: unknown) {
+    if (!this.agentControlEnabled || !this.signIn || this.signIn.handoffId !== handoffId ||
+        !this.currentRuntimeId || runtimeId !== this.currentRuntimeId) return false;
+    return this.recheckPreparedSignIn(this.controlEpoch, this.currentRuntimeId);
+  }
+
+  async recheckPreparedSignIn(epoch: number, runtimeId?: string) {
+    const signIn = this.signIn;
+    const valid = signIn && this.signInPageReady() && await signIn.check() &&
+      signIn === this.signIn && this.signInPageReady();
+    if (!this.isControlEpoch(epoch)) return false;
+    if (!valid || (runtimeId && runtimeId !== this.currentRuntimeId)) {
+      if (this.agentControlEnabled) this.emergencyPauseAgentControl();
+      else this.pauseAgentControl();
+      return false;
+    }
+    if (runtimeId) this.cancelGuidedSignIn();
+    else signIn.waitForWorker();
+    return true;
+  }
+
+  private assertNoPendingSignIn() {
+    if (this.agentControlEnabled && this.signIn) {
+      throw new PersonalBrowserControlError(423, "agent_control_paused", "Waiting for sign-in confirmation.");
+    }
+  }
+
+  private cancelGuidedSignIn() {
+    this.guidedDestination = null;
+    const signIn = this.signIn;
+    this.signIn = null;
+    signIn?.stop();
   }
 
   private routineStartDialog(
@@ -1113,7 +1198,8 @@ export class PersonalBrowserHost {
     return handoff;
   }
 
-  private resetRunApprovals() {
+  private resetRunApprovals(preparingSignIn = false) {
+    if (!preparingSignIn) this.cancelGuidedSignIn();
     // Pause, Escape, Clear data, close and an owner or identity change all
     // pass through here, and each cancels a handoff's kept mode.
     this.handoffResume = null;
@@ -1125,6 +1211,7 @@ export class PersonalBrowserHost {
   }
 
   enablePreparedAgentControl(expectedEpoch: number): PersonalBrowserStatus {
+    this.assertNoPrivateEntry();
     if (!this.isControlEpoch(expectedEpoch)) {
       throw new Error("Personal Browser control changed while Resume was starting.");
     }
@@ -1229,6 +1316,7 @@ export class PersonalBrowserHost {
     }
     this.tabCapture.stop();
     this.invalidateAgentSnapshot();
+    this.cancelGuidedSignIn();
     this.activeTab = tab;
     if (this.agentActing()) tab.agentDriven = true;
     const owner = this.ownerWindow;
@@ -1251,7 +1339,7 @@ export class PersonalBrowserHost {
     this.tabs = this.tabs.filter((entry) => entry !== tab);
     resetTabApprovals(tab);
     tab.latestAgentSnapshot = null;
-    this.destroyTabView(tab);
+    this.destroyPageView(tab.view);
     this.emitStatus();
   }
 
@@ -1300,6 +1388,7 @@ export class PersonalBrowserHost {
    * no page is marked; the next send reads the page again.
    */
   async readPageForOwner(ownerId: string): Promise<PersonalBrowserSentPage> {
+    this.assertNoPrivateEntry();
     const contents = this.getWebContents();
     if (!this.isOwnedBy(ownerId) || this.currentState !== "ready" || !contents) {
       throw new Error("Personal Browser is not ready. Try again.");
@@ -1309,6 +1398,7 @@ export class PersonalBrowserHost {
       throw new Error("Open a web page first.");
     }
     const snapshot = await snapshotPersonalBrowserPage(contents, { links: MAX_SENT_PAGE_LINKS });
+    this.assertNoPrivateEntry();
     if (
       !this.isOwnedBy(ownerId) ||
       this.getWebContents() !== contents ||
@@ -1349,6 +1439,7 @@ export class PersonalBrowserHost {
     if (!this.isOwnedBy(expectedOwnerId)) {
       return this.getStatus();
     }
+    this.destroyPrivateEntry();
     this.clearHumanInputGuidance();
     this.tabCapture.stop();
     this.cancelReleaseExpiry();
@@ -1384,6 +1475,7 @@ export class PersonalBrowserHost {
   }
 
   async clearData(): Promise<PersonalBrowserStatus> {
+    this.destroyPrivateEntry();
     this.humanInputRequest = null;
     this.tabCapture.stop();
     // Agent tabs hold pages of the profile being cleared.
@@ -1441,11 +1533,78 @@ export class PersonalBrowserHost {
     this.createTabView(partition, this.activeTab);
   }
 
+  private assertNoPrivateEntry() {
+    if (this.privateEntry) throw new Error("Finish entering the key privately first.");
+  }
+
+  private destroyPrivateEntry() {
+    if (!this.privateEntry) return;
+    const { view } = this.privateEntry;
+    this.privateEntry = null;
+    this.destroyPageView(view);
+  }
+
   /**
-   * Builds the page of one tab. Its events update that tab's own state; the
-   * browser's state, error and status follow only the tab on screen.
+   * Never put the key page in the tab list. This view shares the signed-in
+   * profile but has no browser tools, sharing target, history or status events.
+   * Revoke before waiting for the worker. Release or hide during either await
+   * destroys this exact view, even when the owner later reopens the browser.
    */
-  private createTabView(partition: string, tab: PersonalBrowserTab): WebContentsView {
+  async setPrivateEntry(
+    ownerId: string,
+    url: unknown,
+    suspend: (projectId: string) => Promise<void>,
+  ): Promise<PersonalBrowserStatus> {
+    if (!this.isOwnedBy(ownerId)) throw new Error("The browser session changed.");
+    if (url === null) {
+      this.destroyPrivateEntry();
+      this.applyVisibility();
+      this.emitStatus();
+      return this.getStatus();
+    }
+    this.assertNoPrivateEntry();
+    const owner = this.ownerWindow;
+    const projectId = this.currentProjectId;
+    const partition = this.currentPartition;
+    if (!owner || owner.isDestroyed() || !owner.isVisible() || !projectId || !partition ||
+        !this.currentVisible || this.currentOccluded || this.currentState !== "ready" ||
+        this.tabCapture.active || this.activeControlOperations || this.currentBounds.agentWorking) {
+      throw new Error("Stop sharing and wait for the browser to be ready before entering a key.");
+    }
+    const destination = guidedSetupDestination(url);
+    if (!destination || destination.origin !== getPersonalBrowserOrigin(this.requireWebContents().getURL())) {
+      throw new Error("Open the secure setup site first.");
+    }
+    this.pauseAgentControl();
+    this.clearHumanInputGuidance();
+    const view = this.createPageView(partition, destination.origin);
+    const entry = { view, ready: false };
+    this.privateEntry = entry;
+    try {
+      view.setVisible(false);
+      owner.contentView.addChildView(view);
+      view.setBounds(this.fitBoundsToOwner(this.currentBounds));
+      this.applyVisibility();
+      await suspend(projectId);
+      if (this.privateEntry !== entry) return this.getStatus();
+      await this.navigateWithTimeout(() => view.webContents.loadURL(destination.href));
+      if (this.privateEntry !== entry) return this.getStatus();
+      entry.ready = true;
+      this.applyVisibility();
+      this.emitStatus();
+      return this.getStatus();
+    } catch {
+      if (this.privateEntry === entry) {
+        this.destroyPrivateEntry();
+        this.applyVisibility();
+        this.emitStatus();
+      }
+      // Navigation errors can contain private addresses.
+      throw new Error("Could not open private key entry. Try again or use the secure card.");
+    }
+  }
+
+  private createPageView(partition: string, privateOrigin?: string): WebContentsView {
     const view = new WebContentsView({
       webPreferences: {
         partition,
@@ -1458,20 +1617,36 @@ export class PersonalBrowserHost {
         devTools: false,
         navigateOnDragDrop: false,
         safeDialogs: true,
-        spellcheck: true,
+        spellcheck: !privateOrigin,
+        disableDialogs: Boolean(privateOrigin),
       },
     });
-    const isActive = () => this.activeTab === tab;
     this.configureSession(view.webContents.session);
     view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     view.webContents.on("will-attach-webview", (event) => event.preventDefault());
-    view.webContents.on("will-frame-navigate", (event) => {
+    const guard = (event: Event, url: string) => {
       try {
-        normalizePersonalBrowserUrl(event.url);
+        const origin = getPersonalBrowserOrigin(url);
+        if (privateOrigin && origin !== privateOrigin) event.preventDefault();
       } catch {
         event.preventDefault();
       }
-    });
+    };
+    view.webContents.on("will-frame-navigate", (event) => guard(event, event.url));
+    if (privateOrigin) {
+      view.webContents.on("will-navigate", guard);
+      view.webContents.on("will-redirect", guard);
+    }
+    return view;
+  }
+
+  /**
+   * Builds the page of one tab. Its events update that tab's own state; the
+   * browser's state, error and status follow only the tab on screen.
+   */
+  private createTabView(partition: string, tab: PersonalBrowserTab): WebContentsView {
+    const view = this.createPageView(partition);
+    const isActive = () => this.activeTab === tab;
     view.webContents.on("did-start-navigation", (details) => {
       // A new page load starts unmarked; its redirect hops share one mark.
       if (details?.isMainFrame && !details.isSameDocument) tab.pendingAgentDocumentPrivate = false;
@@ -1643,20 +1818,20 @@ export class PersonalBrowserHost {
   }
 
   private closeView() {
+    this.destroyPrivateEntry();
     const tabs = this.tabs;
     // A fresh person's tab replaces every tab, the agent's included.
     this.tabs = [];
     this.nextTabNumber = 1;
     this.activeTab = this.addTab("person");
     this.inputShield.destroy();
-    for (const tab of tabs) this.destroyTabView(tab);
+    for (const tab of tabs) this.destroyPageView(tab.view);
     if (tabs.some((tab) => tab.view) && this.ownerWindow && !this.ownerWindow.isDestroyed()) {
       this.ownerWindow.webContents.focus();
     }
   }
 
-  private destroyTabView(tab: PersonalBrowserTab) {
-    const view = tab.view;
+  private destroyPageView(view: WebContentsView | null) {
     if (!view) {
       return;
     }
@@ -1726,7 +1901,14 @@ export class PersonalBrowserHost {
       if (tab !== this.activeTab) tab.view?.setVisible(false);
     }
     if (!this.currentVisible) this.stopMacComputerUse();
-    this.view?.setVisible(this.currentVisible && !this.currentOccluded);
+    if (!this.currentVisible && this.signIn) {
+      if (this.agentControlEnabled) this.emergencyPauseAgentControl();
+      else this.cancelGuidedSignIn();
+    }
+    if (!this.currentVisible) this.destroyPrivateEntry();
+    const visible = this.currentVisible && !this.currentOccluded;
+    this.view?.setVisible(visible && !this.privateEntry);
+    this.privateEntry?.view.setVisible(visible && this.privateEntry.ready);
     this.syncInputShield();
     if ((!this.currentVisible || this.currentOccluded) && this.ownerWindow && !this.ownerWindow.isDestroyed()) {
       this.ownerWindow.webContents.focus();
@@ -1780,6 +1962,7 @@ export class PersonalBrowserHost {
 
   private emergencyPauseAgentControl() {
     // Escape also cancels a sign-in handoff's kept mode.
+    this.cancelGuidedSignIn();
     this.handoffResume = null;
     if (this.tabCapture.controlActive) { this.tabCapture.revokeControl(); return; }
     if (!this.agentControlEnabled) {
@@ -1818,6 +2001,7 @@ export class PersonalBrowserHost {
   }
 
   private assertHumanInputAvailable() {
+    this.assertNoPrivateEntry();
     if (this.tabCapture.controlActive) throw new Error("Take back tab control before navigating.");
     if (this.agentControlEnabled || this.activeControlOperations > 0) {
       throw new Error("Pause Personal Browser agent control and wait for active operations to stop before navigating manually.");
@@ -1840,14 +2024,27 @@ export class PersonalBrowserHost {
   }
 
   private async runHumanNavigation(operation: () => Promise<unknown> | unknown) {
+    this.cancelGuidedSignIn();
     this.invalidateAgentSnapshot();
     const navigationEpoch = ++this.humanNavigationEpoch;
     this.humanNavigationInFlight = true;
+    try {
+      await this.navigateWithTimeout(operation, () => this.stopInFlightNavigation());
+    } finally {
+      setTimeout(() => {
+        if (this.humanNavigationEpoch === navigationEpoch) {
+          this.humanNavigationInFlight = false;
+        }
+      }, 1_000).unref();
+    }
+  }
+
+  private async navigateWithTimeout(operation: () => Promise<unknown> | unknown, stop?: () => void) {
     let timeout: ReturnType<typeof setTimeout> | null = null;
     try {
       const timeoutPromise = new Promise<never>((_resolve, reject) => {
         timeout = setTimeout(() => {
-          this.stopInFlightNavigation();
+          stop?.();
           reject(new Error("Personal Browser navigation timed out."));
         }, PERSONAL_BROWSER_NAVIGATION_TIMEOUT_MS);
         timeout.unref();
@@ -1857,11 +2054,6 @@ export class PersonalBrowserHost {
       if (timeout) {
         clearTimeout(timeout);
       }
-      setTimeout(() => {
-        if (this.humanNavigationEpoch === navigationEpoch) {
-          this.humanNavigationInFlight = false;
-        }
-      }, 1_000).unref();
     }
   }
 
@@ -2271,6 +2463,8 @@ export class PersonalBrowserHost {
 
   private getPageBrokerStatus(): PersonalBrowserStatus & { linkOnlySite?: string } {
     const status = this.getStatus();
+    delete status.signInCompletedHandoffId;
+    delete status.privateEntry;
     // A page on a link-only site shows the agent its site's name only, and
     // only while it holds control in that tab: what the person browses
     // otherwise stays theirs, as for every other site.
@@ -2613,6 +2807,7 @@ export class PersonalBrowserHost {
   }
 
   private assertAgentControlReady() {
+    this.assertNoPendingSignIn();
     if (!this.agentControlEnabled) {
       throw new PersonalBrowserControlError(423, "agent_control_paused", "Personal Browser agent control is paused.");
     }
@@ -2665,6 +2860,7 @@ export class PersonalBrowserHost {
       throw new PersonalBrowserControlError(409, "mac_choosing", "Wait for the person to finish choosing a window.");
     }
     if (operation === "status") {
+      this.assertNoPendingSignIn();
       return { status: this.getBrokerStatus(), activity: this.stepActivity("status") };
     }
     this.assertAgentControlReady();
@@ -2800,6 +2996,7 @@ export class PersonalBrowserHost {
       const createdAtMs = Date.now();
       const handoffMode = this.approvalMode;
       const handoffHosts = this.runKnownHosts;
+      const destination = this.guidedDestination;
       this.humanInputRequest = {
         version: 1, handoffId: randomUUID(), origin, createdAtMs,
         expiresAtMs: createdAtMs + 600_000,
@@ -2816,12 +3013,23 @@ export class PersonalBrowserHost {
           knownHosts: handoffHosts,
           expiresAtMs: this.humanInputRequest.expiresAtMs,
         };
+        if (destination && !this.tabCapture.active && origin === destination.origin &&
+            contents.getURL() !== destination.href && observed.some(({ descriptor }) =>
+              isSignInField(descriptor) || (descriptor.tag === "input" && (descriptor.type === "email" ||
+                descriptor.inputMode === "email" || descriptor.autocomplete === "email")))) {
+          this.signIn = watchGuidedSignIn(contents, destination, this.humanInputRequest,
+            signInDestinationReady, () => {
+              // Navigation, user input or expiry while the worker starts.
+              if (this.signIn && this.agentControlEnabled) this.emergencyPauseAgentControl();
+              else this.emitStatus();
+            });
+        }
       }
       // Capture the id synchronously. A redirect can clear the field hints
       // while Desktop is still waiting to stop the browser worker.
       if (this.currentProjectId) this.onEmergencyPause(this.currentProjectId, this.humanInputRequest.handoffId);
       this.emitStatus();
-      return { humanInputRequired: true, message: "Control has been revoked. The user will fill the highlighted fields directly and explicitly start a fresh browser turn. Do not request or repeat their values." };
+      return { humanInputRequired: true, message: "Control has been revoked. End this turn now. The user completes this step directly. Wait for Studio to start a fresh turn. Do not request or repeat their values." };
     }
     if (operation === "scroll") {
       const amount = normalizePersonalBrowserScroll(payload);

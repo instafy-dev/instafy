@@ -373,11 +373,8 @@ export function SecretRequestEntry({
   message,
   projectId,
   details,
-}: {
-  message: ChatMessage;
-  projectId: string | null;
-  details: Record<string, unknown> | null;
-}) {
+  privateEntry,
+}: CredentialRequestProps) {
   const { openPanelTab, requestUrlPush } = useWorkspaceTabs();
   const parsed = useMemo(() => parseSecretRequestDetails(details), [details]);
   const { conversations = [] } = useConversations();
@@ -932,7 +929,7 @@ export function SecretRequestEntry({
       <InlineSecretsForm
         projectId={projectId}
         secrets={[
-          { name: secretName, valueLabel, sensitive: parsed.sensitive, valueHint: parsed.valueHint },
+          { name: secretName, valueLabel, sensitive: privateEntry || parsed.sensitive, valueHint: parsed.valueHint },
         ]}
         agentHandles={parsed.agentHandles}
         grants={grants}
@@ -967,13 +964,15 @@ export function SecretRequestEntry({
   );
 }
 
-type IntegrationRequestProps = {
+type CredentialRequestProps = {
+  /** Mask every field in private setup, even when a pack labels a value public. */
+  privateEntry?: boolean;
   message: ChatMessage;
   projectId: string | null;
   details: Record<string, unknown> | null;
 };
 
-export function IntegrationRequestEntry(props: IntegrationRequestProps) {
+export function IntegrationRequestEntry(props: CredentialRequestProps) {
   const { details } = props;
   const parsed = useMemo(() => parseIntegrationRequestDetails(details), [details]);
   // Older workers persisted integration hints without checking the destination.
@@ -988,7 +987,8 @@ function IntegrationRequestBody({
   projectId,
   details,
   parsed,
-}: IntegrationRequestProps & { parsed: ParsedIntegrationRequestDetails }) {
+  privateEntry,
+}: CredentialRequestProps & { parsed: ParsedIntegrationRequestDetails }) {
   const { openPanelTab, requestUrlPush } = useWorkspaceTabs();
   const { showStatus } = useStatus();
   const resumeAction = useMemo(() => parseGithubImportResumeAction(details), [details]);
@@ -1745,7 +1745,7 @@ function IntegrationRequestBody({
         {inlineSecrets.length > 0 ? (
           <InlineSecretsForm
             projectId={projectId}
-            secrets={inlineSecrets}
+            secrets={privateEntry ? inlineSecrets.map(secret => ({ ...secret, sensitive: true })) : inlineSecrets}
             agentHandles={parsed.agentHandles}
             grants={grants}
             onGrantsChanged={setGrants}
