@@ -23,6 +23,7 @@ import type { BrowserTransport, usePersonalBrowserBridge } from "./usePersonalBr
  */
 export type BrowserContinuationExtras = {
   assertGuideCurrent?: BrowserGuideGuard;
+  guide?: { guidedSetupUrl: string } | { afterSignIn: string };
   display?: string | null;
   metadata?: Record<string, unknown> | null;
   knownHosts?: readonly string[] | null;
@@ -30,6 +31,15 @@ export type BrowserContinuationExtras = {
 
 /** The metadata key naming the browser run a continuation continues. */
 export { BROWSER_CONTINUES_RUN_METADATA_KEY };
+
+// A guided turn targets the chosen agent. Append its notice only after
+// acceptance so a new message during preflight still cancels the walkthrough.
+function continuationAgent(handle: string, extras?: BrowserContinuationExtras | null) {
+  const agentHandles = [handle];
+  return extras?.assertGuideCurrent
+    ? { agentHandles, targetAgentHandles: [handle], onWaitingMessageNotSent: () => undefined, callerReportsDispatchErrors: true }
+    : { agentHandles };
+}
 
 function displayOptions(message: string, extras: BrowserContinuationExtras | null | undefined) {
   const display = extras?.display?.trim();
@@ -196,14 +206,7 @@ export function useChatBrowserHandoff(options: Options) {
     assertGuideCurrent?.();
     const shown = displayOptions(message, extras);
     await captured.onSubmit(captured.conversationId, shown.text, {
-      agentHandles: [captured.agentHandle],
-      ...(assertGuideCurrent && {
-        targetAgentHandles: [captured.agentHandle],
-        // Only append our own notice after acceptance. A new message
-        // during preflight must still cancel the walkthrough.
-        onWaitingMessageNotSent: () => undefined,
-        callerReportsDispatchErrors: true,
-      }),
+      ...continuationAgent(captured.agentHandle, extras),
       imageFiles: [],
       editorState: null,
       expectedLaneIdle: true,
@@ -258,11 +261,14 @@ export function useChatBrowserHandoff(options: Options) {
     const epoch = generation.current;
     assertCurrent(captured, epoch);
     if (captured.transport !== "personal") return false;
+    extras?.assertGuideCurrent?.();
     const previousRuntimeId = captured.personal.runtimeOverride?.runtimeId ?? captured.personal.status?.runtimeId;
     let resumedRuntimeId: string | null = null;
     try {
       const knownHosts = personalBrowserKnownHosts(captured.personal.status, approvalMode, extras?.knownHosts);
-      const resumed = knownHosts.length > 0
+      const resumed = extras?.guide
+        ? await captured.personal.setAgentControlEnabled(true, approvalMode, knownHosts, extras.guide)
+        : knownHosts.length > 0
         ? await captured.personal.setAgentControlEnabled(true, approvalMode, knownHosts)
         : await captured.personal.setAgentControlEnabled(true, approvalMode);
       resumedRuntimeId = resumed?.runtimeId ?? null;
@@ -293,15 +299,25 @@ export function useChatBrowserHandoff(options: Options) {
       resumedRuntimeId = runtimeOverride.runtimeId;
       const assertDispatchCurrent = () => {
         assertCurrent(captured, epoch);
+        extras?.assertGuideCurrent?.();
         if (latest.current.personal.runtimeOverride?.runtimeId !== resumedRuntimeId ||
           latest.current.personal.status?.agentControlEnabled !== true ||
           latest.current.personal.agentPhase !== "ready") {
           throw new Error("Personal Browser control changed before the task was sent. Take control again before continuing.");
         }
       };
+      if (extras?.guide && "afterSignIn" in extras.guide) {
+        // Startup can outlive the page that triggered the signal. Keep the
+        // broker locked until Desktop rechecks this worker and handoff.
+        assertDispatchCurrent();
+        if (!resumedRuntimeId || !await captured.personal.confirmSignIn(extras.guide.afterSignIn, resumedRuntimeId)) {
+          throw new Error("Sign-in needs another check. Continue on the page when ready.");
+        }
+        assertDispatchCurrent();
+      }
       const shown = displayOptions(message, extras);
       await captured.onSubmit(captured.conversationId, shown.text, {
-        agentHandles: [captured.agentHandle],
+        ...continuationAgent(captured.agentHandle, extras),
         imageFiles: [],
         editorState: null,
         expectedLaneIdle: true,
@@ -374,9 +390,15 @@ export function useChatBrowserHandoff(options: Options) {
         automatic,
       }), extras);
     }
+    if (extras?.guide) {
+      // A walkthrough may start on a browser that already has control.
+      const current = await captured.personal.setAgentControlEnabled(true, undefined, undefined, extras.guide);
+      assertCurrent(captured, epoch);
+      if (!current?.agentControlEnabled || current.runtimeId !== runtimeOverride.runtimeId) return false;
+    }
     const shown = displayOptions(message, extras);
     await captured.onSubmit(captured.conversationId, shown.text, {
-      agentHandles: [captured.agentHandle],
+      ...continuationAgent(captured.agentHandle, extras),
       imageFiles: [],
       editorState: null,
       expectedLaneIdle: true,
@@ -384,6 +406,7 @@ export function useChatBrowserHandoff(options: Options) {
       ...(shown.dispatchInput ? { dispatchInput: shown.dispatchInput } : {}),
       assertDispatchCurrent: () => {
         assertCurrent(captured, epoch);
+        extras?.assertGuideCurrent?.();
         if (latest.current.personal.runtimeOverride?.runtimeId !== runtimeOverride.runtimeId) {
           throw new Error("Browser control changed before the task was sent.");
         }

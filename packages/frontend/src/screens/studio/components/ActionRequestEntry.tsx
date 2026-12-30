@@ -418,6 +418,8 @@ export function ActionRequestEntry({
         title={<>Want help connecting to <span className="break-all" data-testid="browser-request-destination">{browserDestinations[0]}</span>?</>}
         description={shared
           ? "I’ll guide you to settings in the shared browser. Others can watch. Sign in yourself and reveal keys only in your own private tab."
+          : browserRequest.setupUrl && window.instafyDesktop?.personalBrowserSetPrivateEntry
+          ? "Sign in yourself. Octo can continue once when you’re back on this site. Use Enter key privately to save the key without showing it to Octo."
           : "I’ll guide you to settings in Instafy’s browser. Sign in yourself and reveal keys only in your own private tab."}
         actions={[
           {

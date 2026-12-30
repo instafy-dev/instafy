@@ -172,7 +172,7 @@ function Harness({ messages, busy, input, humanInput, performSubmit, onSubmit, c
   // same handoff as the card.
   const signIn = useBrowserHumanInput({
     identityKey: handoff.identityKey, request: humanInput, canTakeOver: false, humanControlConfirmed: true,
-    onTakeOver: async () => true, onContinue: handoff.continueShared,
+    onTakeOver: async () => true, onContinue: message => handoff.continueShared(message),
   });
   const submit = useChatSubmitFlow(submitOptions({
     activeConversationMessages: messages, browserSessionOpen: open, inputValue: input, isAssistantTyping: busy,

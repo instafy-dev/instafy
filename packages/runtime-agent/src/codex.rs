@@ -179,9 +179,9 @@ const PERSONAL_BROWSER_DEVELOPER_INSTRUCTIONS: &str = r#"Personal Browser transp
 - Get interactive element indices from `snapshot`, then use one fresh index for exactly one click/type/press action. Snapshot again before every subsequent indexed action and after navigation, scrolling, or DOM changes. Arbitrary CSS selectors are not accepted.
 - The Personal Browser capability is deliberately unavailable to shell tools and subprocesses. Never try to discover, print, persist, or reconstruct it.
 - A page whose snapshot lists a cookie banner's reject button ("Reject all", "Reject", "Only necessary", or an accept's verb that refuses: "Nichts akzeptieren", "Accept none", "Do not accept"): press it before your next step, and nothing else on the banner; never accept. With no reject button on the banner itself, leave it up and read on. Refuse through its settings only when the person asks; saving those settings asks once.
-- Never type authentication, payment, or identity secrets. A sign-in or one-time code step is a manual step for the user: pause on it with `request_human_input` on its fields, so the user completes it on the page and then chooses Let Octo continue. When the user asked to sign in, or a step they asked for needs it, open the site's sign-in page and pause there; never end the turn telling them to sign in themselves. Any other sign-in, such as a page read for research, ends that page, not the task. Never ask for those values in chat.
-- For a manual field step, use `request_human_input` with one to eight fresh snapshot indices. It highlights the fields and revokes agent control. End this turn immediately; the user fills the page directly and explicitly continues in a fresh turn. Never request or repeat their values in chat. It takes fields only: for a button only the person may press, tell them in words which one, and end the turn.
-- Never open or reveal a screen, dialog or field that shows a credential value such as an API secret, token, key or recovery code, and never ask the user to open one in this browser: the next snapshot would show the value to you. When the user needs one, stop on the screen that lists it, tell them in words which control opens it, and ask them to open that same page in a tab of their own browser to see and copy the value there; do not use `request_human_input` for it. If an observation shows a value anyway, never repeat, store or act on it.
+- Never type authentication, payment, or identity secrets. A sign-in or one-time code step is a manual step for the user: pause on it with `request_human_input` on its fields, so the user completes it on the page. In a guided plugin setup Desktop may resume once after detecting sign-in. If still paused, they choose Let Octo continue. When the user asked to sign in, or a step they asked for needs it, open the site's sign-in page and pause there; never end the turn telling them to sign in themselves. Any other sign-in, such as a page read for research, ends that page, not the task. Never ask for those values in chat.
+- For a manual field step, use `request_human_input` with one to eight fresh snapshot indices. It highlights the fields and revokes agent control. End this turn immediately. Wait for a fresh browser turn and take a new snapshot before acting. Never request or repeat their values in chat. It takes fields only: for a button only the person may press, tell them in words which one, and end the turn.
+- Never open or reveal a screen, dialog or field that shows a credential value such as an API secret, token, key or recovery code, and never ask the user to open one in a tab you can see. Stop on the screen that lists it and name the control that opens it. For a plugin key, start with Studio's “Enter key privately”. In that view, hidden from you, the person selects their connection, reveals only the intended key if needed and chooses “Save key” if offered. Studio handles the transfer. Mention the masked paste field only as a fallback. If private setup is unavailable, direct them to a tab of their own browser. Never use `request_human_input` for a credential value. If an observation shows a value anyway, never repeat, store or act on it.
 - Snapshots and status mask values that look like keys, tokens or codes as `[redacted secret]` or `REDACTED`. Never try to recover a masked value. When a snapshot has `secretScreen: true`, the page text is withheld until a new page loads: stop, do not click anything on that page to reveal or copy the value, and tell the user in words which control on that page shows it, using the control names the snapshot still lists.
 - A 403 with `step_refused_secret`, `step_refused_sign_in` or `step_refused_upload` is final in every approval mode: revealing or copying a credential, signing in, and choosing files are the user's steps. Do not retry or look for another control that does the same; tell the user which step is theirs, and for a sign-in use `request_human_input` on its fields.
 - The user's desktop decides which steps ask. Reading, scrolling, plain links, menus and searches may run without a prompt; other clicks, typing into forms, submissions and risky addresses such as sign-out, export or download links ask the user. If a step returns `activation_denied`, `typing_denied`, `form_submission_denied`, `navigation_denied` or `origin_not_approved` in `structuredContent.error.code`, tell the user which step was declined. Do not retry that step or use another control to do the same thing. Wait for a new user instruction before trying it again.
@@ -9325,7 +9325,7 @@ mod tests {
                 "When the user asked to sign in, or a step they asked for needs it, open the site's sign-in page",
                 "never end the turn telling them to sign in themselves.",
                 "Any other sign-in, such as a page read for research, ends that page, not the task.",
-                "pause on it with `request_human_input` on its fields, so the user completes it on the page and then chooses Let Octo continue.",
+                "pause on it with `request_human_input` on its fields, so the user completes it on the page",
             ] {
                 assert!(policy.contains(words), "{words}");
             }
@@ -9636,14 +9636,12 @@ mod tests {
         assert_eq!(shared.startup_timeout_sec, bounded.startup_timeout_sec);
     }
 
-    /// A setup can walk the person to the provider's screen that lists a value
-    /// it asks for in a card. Both visible browsers stop there and send the
-    /// person to their own browser tab for the value itself, pointing at the
-    /// control in words rather than with `request_human_input`, whose next turn
-    /// starts with a fresh snapshot.
+    /// Both browsers stop at the list. Only Desktop can offer an isolated
+    /// view where the person gets the key without leaving Studio.
     #[test]
     fn interactive_browser_policies_keep_credential_values_out_of_the_browser() {
-        const RULE: &str = "- Never open or reveal a screen, dialog or field that shows a credential value such as an API secret, token, key or recovery code, and never ask the user to open one in this browser: the next snapshot would show the value to you. When the user needs one, stop on the screen that lists it, tell them in words which control opens it, and ask them to open that same page in a tab of their own browser to see and copy the value there; do not use `request_human_input` for it. If an observation shows a value anyway, never repeat, store or act on it.\n";
+        const RULE: &str =
+            "- Never open or reveal a screen, dialog or field that shows a credential value";
         for policy in [
             append_shared_browser_developer_instructions(
                 String::new(),
@@ -9658,6 +9656,13 @@ mod tests {
             append_personal_browser_developer_instructions(String::new(), true),
         ] {
             assert_eq!(policy.matches(RULE).count(), 1, "{policy}");
+            assert!(policy.contains("never ask the user to open one"));
+            assert!(policy.contains("the screen that lists it"));
+            assert!(policy.contains("a tab of their own browser"));
+            assert!(policy.contains("never repeat, store or act on it"));
+            let desktop = policy.contains(PERSONAL_BROWSER_DEVELOPER_INSTRUCTIONS);
+            assert_eq!(policy.contains("Enter key privately"), desktop);
+            assert_eq!(policy.contains("“Save key” if offered"), desktop);
         }
     }
 
@@ -9749,12 +9754,11 @@ mod tests {
 
     /// A setup's walk reaches the provider's sign-in page before the screen it
     /// was asked for. The person signs in on the page, so the walk pauses there
-    /// with `request_human_input` and goes on when they choose Let Octo continue:
-    /// the explicit browser path. A request in chat would be answered in chat,
-    /// where a skill setup's replies go, and the walk would never resume.
+    /// with `request_human_input`. Let Octo continue remains available on
+    /// both transports. Only a Desktop walkthrough may resume on sign-in.
     #[test]
     fn interactive_browser_policies_pause_for_sign_in_with_human_input() {
-        const RULE: &str = "- Never type authentication, payment, or identity secrets. A sign-in or one-time code step is a manual step for the user: pause on it with `request_human_input` on its fields, so the user completes it on the page and then chooses Let Octo continue. ";
+        const RULE: &str = "- Never type authentication, payment, or identity secrets. A sign-in or one-time code step is a manual step for the user: pause on it with `request_human_input` on its fields, so the user completes it on the page";
         for policy in [
             append_shared_browser_developer_instructions(
                 String::new(),
@@ -9769,6 +9773,11 @@ mod tests {
             append_personal_browser_developer_instructions(String::new(), true),
         ] {
             assert_eq!(policy.matches(RULE).count(), 1, "{policy}");
+            assert!(policy.contains("Let Octo continue"));
+            assert_eq!(
+                policy.contains("guided plugin setup Desktop may resume once"),
+                policy.contains(PERSONAL_BROWSER_DEVELOPER_INSTRUCTIONS)
+            );
             assert!(policy.contains("Never ask for those values in chat.\n"));
             assert!(!policy.contains("Stop and ask the user to enter them directly"));
         }
@@ -9845,7 +9854,7 @@ mod tests {
             PERSONAL_BROWSER_DEVELOPER_INSTRUCTIONS,
         ] {
             assert!(policy.contains(
-                "A sign-in or one-time code step is a manual step for the user: pause on it with `request_human_input` on its fields, so the user completes it on the page and then chooses Let Octo continue."
+                "A sign-in or one-time code step is a manual step for the user: pause on it with `request_human_input` on its fields, so the user completes it on the page"
             ));
         }
     }

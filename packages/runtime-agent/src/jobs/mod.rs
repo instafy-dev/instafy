@@ -4918,7 +4918,7 @@ const BROWSER_CHOICE_CONTRACT: &str = "\nInstafy's browser:\n\
 - With only this card, `summary` shows unless the person or your earlier replies gave every address it opens: such a card opens by itself, but not on a page `instafy web read` couldn't read. `summary` never says a page opened, or what it shows, before a browser tool saw it, what the browser will submit, send or buy, or that you hand pages to the browser: the card says what happens next.\n\
 - Skip it when a tool or API is more reliable. Do not reopen it for a task after the person took it over, stopped it or pressed Deny there.\n\
 - Never tell the person to enable, turn on or allow it or its tools: emit `request_browser`.\n\
-- The person does their own sign-ins, codes and consent screens; for one they need, a browser turn opens its sign-in page and pauses there. Never type or ask for a credential. Never open, or ask them to open, a screen there that shows a secret value: stop on the list and have them open it in their own browser tab.\n";
+- The person does their own sign-ins, codes and consent screens; for one they need, a browser turn opens its sign-in page and pauses there. Never type or ask for a credential. Never open a secret or ask them to show it. Stop at the list. They use Studio's Enter key privately if offered or their own browser.\n";
 
 /// A turn nobody is watching as it happens: a scheduled automation or a
 /// space review. The controller stamps `automation` on every automation run
@@ -48625,6 +48625,7 @@ pub(crate) mod tests {
             assert_eq!(cards.len(), 2);
             let request = &cards[1].metadata.as_ref().unwrap()["details"]["browserRequest"];
             assert_eq!(request["credentialSetup"], true);
+            assert_eq!(request["setupUrl"], "https://keys.example/settings");
             assert_eq!(request["waitsForThePerson"], true);
             let task = request["task"].as_str().unwrap();
             assert!(task.starts_with("Open https://keys.example/settings "));
@@ -52248,9 +52249,9 @@ pub(crate) mod tests {
         assert!(prompt.contains(
             "emit one `request_browser` action after the `request_secret` or `request_integration` cards"
         ));
-        assert!(
-            prompt.contains("Tell the user to open that same page in a tab of their own browser")
-        );
+        assert!(prompt.contains("**Enter key privately**"));
+        assert!(prompt.contains("**Save key** if offered"));
+        assert!(prompt.contains("a private tab in their own browser"));
         // The kickoff's own section, once; the onboarding skill's section is
         // "## Showing the way in Instafy's browser".
         assert_eq!(prompt.matches("## Showing the way\n").count(), 1);

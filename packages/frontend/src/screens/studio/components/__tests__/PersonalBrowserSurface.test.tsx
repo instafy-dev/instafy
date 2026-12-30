@@ -6,6 +6,7 @@ import { Button } from "../../../../components/Button";
 import { StudioDialogModal } from "../../../../components/aria/StudioModal";
 import { ChatImageLightboxOverlay } from "../ChatPanelOverlays";
 import { ChatTextAttachment } from "../ChatTextAttachment";
+import { InlineSecretsForm } from "../InlineSecretsForm";
 import * as chatAttachments from "../../../../lib/chatAttachments";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -62,6 +63,7 @@ function createModel(): PersonalBrowserModel {
     clearData: vi.fn(async () => null),
     close: vi.fn(async () => null),
     closeTab: vi.fn(async () => null),
+    confirmSignIn: vi.fn(async () => false),
     goBack: vi.fn(async () => null),
     goForward: vi.fn(async () => null),
     navigate: vi.fn(async () => null),
@@ -1564,6 +1566,112 @@ describe("PersonalBrowserSurface", () => {
     await render();
     expect(container.textContent).not.toContain("Let Octo continue");
     expect(onContinue).not.toHaveBeenCalled();
+  });
+
+  function guidedSetup() {
+    const model = createModel();
+    const url = "https://example.com/settings/keys";
+    const guide = {
+      firstStep: true,
+      url,
+      form: <InlineSecretsForm projectId="project-1" secrets={[{ name: "SERVICE_KEY" }]}
+        grants={new Map()} onGrantsChanged={vi.fn()} />,
+    };
+    model.pendingHandoff = { handoffId: "sign-in", expiresAtMs: Date.now() + 600_000 };
+    const status = { ...model.status!, url, agentControlEnabled: false, humanControlReady: true };
+    const resume = vi.fn(async () => true);
+    const finish = vi.fn();
+    const setEntry = vi.fn(async ({ url }: { url: string | null }) => ({ ...status, privateEntry: Boolean(url) }));
+    window.instafyDesktop = { notify: vi.fn(), personalBrowserSetPrivateEntry: setEntry };
+    const render = (update: Partial<InstafyDesktopPersonalBrowserStatus> = {},
+      props: Partial<React.ComponentProps<typeof PersonalBrowserSurface>> = {}) => {
+      model.status = { ...status, ...update };
+      return act(async () => root.render(
+        <PersonalBrowserSurface active model={model} humanInputIdentityKey="conversation-a"
+          credentialGuide={guide} onContinueAfterHumanInput={resume} onFinishPrivateEntry={finish} {...props} />,
+      ));
+    };
+    const button = (label: string) => [...container.querySelectorAll("button")].find(el => el.textContent === label);
+    return { model, guide, resume, finish, setEntry, render, button };
+  }
+
+  it("continues once for the current sign-in only when the guide is visible, idle and back at its destination", async () => {
+    const { guide, render, resume } = guidedSetup();
+    const signal = { signInCompletedHandoffId: "sign-in" };
+    await render({ signInCompletedHandoffId: "previous-step" });
+    await render({ ...signal, ownerId: "another-owner" });
+    await render({ ...signal, url: "https://example.com/verify" });
+    await render({ ...signal, humanControlReady: false });
+    await render({ ...signal, sharing: true });
+    await render(signal, { credentialGuide: { ...guide, firstStep: false } });
+    await render(signal, { active: false });
+    await render(signal, { agentWorking: true });
+    await act(async () => { window.dispatchEvent(new Event("pagehide")); });
+    await render(signal);
+    expect(resume).not.toHaveBeenCalled();
+    await act(async () => { window.dispatchEvent(new Event("pageshow")); });
+    await render(signal);
+    expect(resume).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Take a fresh snapshot"), "ask", "sign-in");
+  });
+
+  it("keeps manual continuation after a failed automatic attempt without replaying the signal", async () => {
+    const { render, resume, button } = guidedSetup();
+    resume.mockResolvedValueOnce(false);
+    await render({ signInCompletedHandoffId: "sign-in" });
+    await render({ signInCompletedHandoffId: "sign-in" });
+    expect(resume).toHaveBeenCalledTimes(1);
+    await act(async () => button("Let Octo continue")!.click());
+    expect(resume).toHaveBeenCalledTimes(2);
+    expect(resume).toHaveBeenLastCalledWith(expect.stringContaining("Take a fresh snapshot"), "ask");
+  });
+
+  it("respects Stay in control across a redirect even when Desktop detects a completed sign-in", async () => {
+    const { render, resume, button } = guidedSetup();
+    await render({ url: "https://example.com/login" });
+    expect(button("Let Octo continue")!.title).toContain("only if Octo is still waiting");
+    await act(async () => button("Stay in control")!.click());
+    expect(button("Let Octo continue")!.title).not.toContain("only if Octo is still waiting");
+    await render({ signInCompletedHandoffId: "sign-in" });
+    expect(resume).not.toHaveBeenCalled();
+    await act(async () => button("Let Octo continue")!.click());
+    expect(resume).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Take a fresh snapshot"), "ask");
+  });
+
+  it("mounts the masked key form only after Desktop confirms a private page under human control", async () => {
+    const { model, guide, render, setEntry, button } = guidedSetup();
+    const open = () => button("Enter key privately");
+    const field = () => container.querySelector<HTMLInputElement>('[aria-label="SERVICE_KEY value"]');
+    await render();
+    expect(open()).toBeUndefined();
+    model.pendingHandoff = null;
+    await render({ sharing: true });
+    expect(open()).toBeUndefined();
+    await render({ url: "https://another.example.com/" });
+    expect(open()).toBeUndefined();
+    await render({ agentControlEnabled: true, humanControlReady: false });
+    await act(async () => open()!.click());
+    expect(setEntry).toHaveBeenCalledExactlyOnceWith({ ownerId: "owner-1", url: guide.url });
+    expect(field()).toBeNull();
+    await render({ privateEntry: true, humanControlReady: false });
+    expect(field()).toBeNull();
+    await render({ privateEntry: true });
+    expect(field()?.type).toBe("password");
+    expect(container.querySelector('[aria-label="Browser settings"]')).toBeNull();
+    await render({ privateEntry: true, sharing: true });
+    expect(field()).toBeNull();
+  });
+
+  it("closes private entry before returning to Chat when the guide ends with the browser still active", async () => {
+    const { model, render, setEntry, finish } = guidedSetup();
+    model.pendingHandoff = null;
+    await render({ privateEntry: true });
+    expect(finish).not.toHaveBeenCalled();
+    await render({ privateEntry: true }, { active: true, credentialGuide: null });
+    await render({ privateEntry: true }, { active: true, credentialGuide: null });
+    expect(setEntry).toHaveBeenCalledExactlyOnceWith({ ownerId: "owner-1", url: null });
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(setEntry.mock.invocationCallOrder[0]).toBeLessThan(finish.mock.invocationCallOrder[0]);
+    expect(container.querySelector('[aria-label="SERVICE_KEY value"]')).toBeNull();
   });
 
   it("keeps the explicit continuation when a sign-in redirect beats the first render", async () => {

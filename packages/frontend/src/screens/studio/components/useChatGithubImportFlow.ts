@@ -6,6 +6,7 @@ import {
 } from "../../../conversations/githubImportFollowup";
 import type { StatusIntent } from "../../../status/useStatus";
 import type { ChatMessage } from "../types";
+import { GITHUB_CONNECTOR } from "./connectors";
 import { useDeviceAuthFlow } from "./device-auth/useDeviceAuthFlow";
 import {
   executeGithubProjectImport,
@@ -106,7 +107,7 @@ export function useChatGithubImportFlow({
     }
     deviceAuthScopeKeyRef.current = activeScopeKey;
     clearGithubImportUi();
-    await beginGithubDeviceAuthFlow({ provider: "github" });
+    await beginGithubDeviceAuthFlow({ provider: GITHUB_CONNECTOR.auth.provider });
   }, [activeScopeKey, beginGithubDeviceAuthFlow, clearGithubImportUi, githubImportBusy]);
 
   const cancelGithubDeviceAuthSession = useCallback(async () => {

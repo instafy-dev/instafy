@@ -606,6 +606,7 @@ impl BrowserRequest {
             "Open {url} and guide me only to the API key settings. Pause for me to sign in myself. Stop before any secret is shown. Never reveal, copy or enter credentials or change anything."
         ));
         request["credentialSetup"] = json!(true);
+        request["setupUrl"] = json!(url.as_str());
         request["waitsForThePerson"] = json!(true);
         Some(card)
     }

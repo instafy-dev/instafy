@@ -44,6 +44,7 @@ export default defineConfig({
     smokeParentWatchdog: "src/smokeParentWatchdog.ts",
     codexCredentialBridge: "src/codexCredentialBridge.ts",
     personalBrowserIdentity: "src/personalBrowserIdentity.ts",
+    privateKeySave: "src/privateKeySave.ts",
     personalBrowserSecurity: "src/personalBrowserSecurity.ts",
     personalBrowserLinkOnly: "src/personalBrowserLinkOnly.ts",
     personalBrowserSearch: "src/personalBrowserSearch.ts",

@@ -1,8 +1,11 @@
 import type { ComponentType } from "react";
+import { pluginAuth, type ConnectorAuth } from "@instafy/sdk/plugin-auth";
 import { Cube, CubeScan, Discord, Github, Puzzle } from "iconoir-react";
 import { buildSkillImportMessage } from "../../../conversations/skillCommands";
 import pluginList from "../../../plugins/pluginList.json";
 import { FreeFinanceMark, NotionMark, SlackMark } from "./connectorMarks";
+
+export type { ConnectorAuth };
 
 // The static, first-party, build-time Connect list. What a plugin is, from its
 // version to what it can change, comes from the plugin's own small file:
@@ -77,6 +80,8 @@ export type ListedPlugin = {
 };
 
 export type SkillConnector = ProductConnectorBase & {
+  /** Reviewed by Studio and Desktop. A pack or model cannot choose a login method. */
+  auth?: ConnectorAuth;
   /** Specific phrases or file suffixes that warrant offering setup at Send. */
   offer?: { phrases: readonly string[]; extensions?: readonly string[] };
   kind: "skill";
@@ -105,7 +110,10 @@ export type SoonConnector = ProductConnectorBase & {
  * Routes to the existing GitHub import and device-login flow rather than a
  * skill import: it installs nothing, so it never carries the installation glyph.
  */
-export type GithubConnector = ProductConnectorBase & { kind: "github" };
+export type GithubConnector = ProductConnectorBase & {
+  kind: "github";
+  auth: Extract<ConnectorAuth, { kind: "oauth" }>;
+};
 
 export type ProductConnector = SkillConnector | SoonConnector | GithubConnector;
 
@@ -118,17 +126,33 @@ function pluginSource({ repo, path }: ListedPlugin, ref: string): string {
   return `https://github.com/${repo}/tree/${ref}/${path}`;
 }
 
+const reviewedAuth: Readonly<Partial<Record<string, ConnectorAuth>>> = pluginAuth;
+
 /** What the list knows about a plugin. An arbitrary import never supplies an install target or branding. */
 function plugin(name: keyof typeof pluginList.plugins) {
   const listed: ListedPlugin = pluginList.plugins[name];
+  const auth = reviewedAuth[name];
   return {
     id: name, kind: "skill" as const, skillName: name, plugin: listed,
     source: pluginSource(listed, listed.commit), secretNames: listed.settings,
+    auth: auth?.kind === "apiKey" && !listed.settings.includes(auth.setting) ? undefined : auth,
   };
 }
 
 export const CUSTOM_SKILL_IMPORT: OtherConnector = {
   id: "other", name: "Import custom skill", mark: Puzzle, kind: "other",
+};
+
+export const GITHUB_CONNECTOR: GithubConnector = {
+  id: "github",
+  name: "GitHub",
+  mark: Github,
+  kind: "github",
+  auth: pluginAuth.github,
+  category: "code",
+  featured: true,
+  keywords: ["repo", "git", "code", "pull request"],
+  linkHosts: ["github.com"],
 };
 
 export const CONNECTORS: readonly Connector[] = [
@@ -153,16 +177,7 @@ export const CONNECTORS: readonly Connector[] = [
     keywords: ["notes", "docs", "wiki", "database"],
     linkHosts: ["notion.so", "notion.com"],
   },
-  {
-    id: "github",
-    name: "GitHub",
-    mark: Github,
-    kind: "github",
-    category: "code",
-    featured: true,
-    keywords: ["repo", "git", "code", "pull request"],
-    linkHosts: ["github.com"],
-  },
+  GITHUB_CONNECTOR,
   {
     id: "discord",
     name: "Discord",

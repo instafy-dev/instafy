@@ -299,7 +299,8 @@ import { useAgentProfileCards, useChatAgentRoster } from "./useChatAgentRoster";
 import { useChatConversationInviteState } from "./useChatConversationInviteState";
 import { useChatOrgMembers } from "./useChatOrgMembers";
 import { useChatGithubImportFlow } from "./useChatGithubImportFlow";
-import { getMessageType } from "./chatMessageMetadata";
+import { extractMessageDetails, getMessageType } from "./chatMessageMetadata";
+import { IntegrationRequestEntry, SecretRequestEntry } from "./ChatCredentialRequestEntries";
 import {
   type AssistantAgentIdentity,
   type AssistantAvatarMotion,
@@ -6000,6 +6001,12 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     agentName: typingAgentDisplayName.replace(/^@/, ""),
     send: sendBrowserHandBack,
   });
+  const { personalGuide } = browserRequestState;
+  const visibleGuide = useRef<string | null>(null);
+  visibleGuide.current = browserVisible && browserTransport === "personal" && personalGuide?.firstStep
+    ? personalGuide.jobId : null;
+  const privateEntry = browserTransport === "personal" && browserVisible &&
+    personalBrowser.status?.privateEntry === true && personalBrowser.status.ownerId === personalBrowser.ownerId;
   const browserRequestAutoWaiting = browserRequestState.autoWaiting;
   useEffect(() => {
     setBrowserAutoWaiting(browserRequestAutoWaiting);
@@ -8026,6 +8033,21 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
               ) : null}
               <PersonalBrowserSurface
                 aiSetup={aiSetup}
+                credentialGuide={personalGuide && activeProjectId ? {
+                  url: personalGuide.url,
+                  firstStep: personalGuide.firstStep,
+                  form: personalGuide.requests.map(message => {
+                    const entryId = personalBrowser.status?.privateEntryId;
+                    const ownerId = personalBrowser.ownerId;
+                    const agent = personalGuide.agent;
+                    const target = entryId && ownerId && agent && personalGuide.requests.length === 1
+                      ? { entryId, ownerId, agent, url: personalGuide.url } : true;
+                    const Entry = getMessageType(message) === "secret_request" ? SecretRequestEntry : IntegrationRequestEntry;
+                    return <Entry key={entryId ? entryId + message.id : message.id} message={message} projectId={activeProjectId} privateEntry={target}
+                      details={extractMessageDetails(message.metadata)} />;
+                  }),
+                } : null}
+                onFinishPrivateEntry={handleBackToChat}
                 active={browserTransport === "personal" && browserVisible}
                 agentWorking={activeConversationRuns.some((run) =>
                   run.metadata?.browserTransport === "desktop-personal" &&
@@ -8044,7 +8066,17 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                   />
                 ) : null}
                 humanInputIdentityKey={browserHandoff.identityKey}
-                onContinueAfterHumanInput={browserHandoff.continuePersonalRun}
+                onContinueAfterHumanInput={(message, mode, afterSignIn) => afterSignIn
+                  ? browserHandoff.continuePersonal(message, mode, {
+                    display: "Sign-in detected. Continuing setup.",
+                    guide: { afterSignIn },
+                    assertGuideCurrent: () => {
+                      if (!personalGuide || visibleGuide.current !== personalGuide.jobId || document.hidden) {
+                        throw new Error("Setup changed. Return to this chat to continue.");
+                      }
+                    },
+                  })
+                  : browserHandoff.continuePersonalRun(message, mode)}
                 onPauseAgentControl={declineBrowserAutoStart}
                 onSendPage={canSendPages ? sendPersonalPage : undefined}
                 sendPagePending={sendPagePendingViewer === "personal"}
@@ -8264,7 +8296,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       {aiDialog}
       <CredentialsConnectModal {...gettingStartedConnectModalProps} engineChoices={connectEngineChoices} />
 
-      <ChatComposerSurface
+      {!privateEntry && <ChatComposerSurface
         continuousTyping={continuous.control}
         scrollbarInset={chatVisible ? chatScrollbarWidth : 0}
         composerRunStopController={runStop}
@@ -8600,7 +8632,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
             orgMembersLoading || projectCapabilitiesResolved === false,
           onOpenProjectSettings,
         }}
-      />
+      />}
       <ConnectSheet
         isOpen={connectSheetOpen}
         stage={connectSheet.state?.stage ?? "browse"}

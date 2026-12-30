@@ -147,12 +147,13 @@ describe("SecretRequestEntry", () => {
     message: ChatMessage,
     detailRecord: Record<string, unknown> | null,
     projectId: string | null = "project-1",
+    privateEntry: boolean | typeof privateTarget = false,
   ) => {
     await act(async () => {
       root.render(
         <CredentialSetupContext.Provider value={projectId === setupHost.projectId ? setupHost : null}>
           <BrowserRequestHostContext.Provider value={{ transport: "shared", personalAvailable: false, sharedUnavailable: false, cancelPendingGuide: mocks.cancelGuide }}>
-            <SecretRequestEntry message={message} projectId={projectId} details={detailRecord} />
+            <SecretRequestEntry message={message} projectId={projectId} details={detailRecord} privateEntry={privateEntry} />
           </BrowserRequestHostContext.Provider>
         </CredentialSetupContext.Provider>,
       );
@@ -277,6 +278,61 @@ describe("SecretRequestEntry", () => {
     expect(mocks.check).not.toHaveBeenCalled();
     expect(mocks.onSubmit).toHaveBeenCalledWith("conversation-thread", RUNTIME_REPLY);
     expect(text()).not.toContain("ntn_example");
+  });
+
+  const privateTarget = {
+    ownerId: "owner", entryId: "private-page", url: "https://app.notion.com/developers/connections", agent: "octo",
+  };
+
+  it("saves only on a press in the named private view, without returning a key to chat", async () => {
+    const save = vi.fn().mockResolvedValueOnce("needsPress").mockResolvedValueOnce("missing").mockResolvedValue("saved");
+    const previous = window.instafyDesktop;
+    window.instafyDesktop = { notify: vi.fn(), personalBrowserSavePrivateKey: save };
+    try {
+      const request = secretRequest();
+      request.metadata = { ...request.metadata, jobId: "setup-job", agentHandle: "octo" };
+      mocks.activeMessages.push(setupOpener(), request);
+      const button = () => byTestId<HTMLButtonElement>("private-key-save");
+      await renderEntry(request, details(), "project-1", privateTarget);
+      expect(save).not.toHaveBeenCalled();
+      expect(button()?.textContent).toBe("Save key");
+      expect(text()).toContain("@octo will then check the connection.");
+      expect(query("input")).toBeNull();
+      await act(async () => button()!.click());
+      expect(text()).toContain("focus the button and press Enter");
+      await act(async () => button()!.click());
+      expect(text()).toContain("Show just one API key");
+      expect(mocks.onSubmit).not.toHaveBeenCalled();
+      await act(async () => button()!.click());
+      expect(save).toHaveBeenLastCalledWith({
+        ownerId: "owner", entryId: "private-page", projectId: "project-1", name: PACK_DETAILS.name, agentHandle: "octo",
+      });
+      expect(mocks.createSecret).not.toHaveBeenCalled();
+      expect(mocks.updateSecret).not.toHaveBeenCalled();
+      expect(mocks.onSubmit).toHaveBeenCalledExactlyOnceWith("conversation-active", RUNTIME_REPLY,
+        expect.objectContaining({ dispatchInput: "/skills start notion", targetAgentHandles: ["octo"] }));
+    } finally { window.instafyDesktop = previous; }
+  });
+
+  it("uses the masked fallback for a different site, user or audience", async () => {
+    const previous = window.instafyDesktop;
+    window.instafyDesktop = { notify: vi.fn(), personalBrowserSavePrivateKey: vi.fn() };
+    try {
+      const request = secretRequest();
+      mocks.activeMessages.push(setupOpener(), request);
+      const fallback = () => {
+        expect(byTestId("private-key-save")).toBeNull();
+        expect(query<HTMLInputElement>("input")?.type).toBe("password");
+      };
+      await renderEntry(request, details(), "project-1", { ...privateTarget, url: "https://example.test/" });
+      fallback();
+      await renderEntry(request, details({ agentHandles: ["octo", "extra"] }), "project-1", privateTarget);
+      fallback();
+      mocks.activeMessages = [{ ...setupOpener(), authorId: "teammate" }, request];
+      await renderEntry(request, details(), "project-1", privateTarget);
+      fallback();
+      expect(window.instafyDesktop.personalBrowserSavePrivateKey).not.toHaveBeenCalled();
+    } finally { window.instafyDesktop = previous; }
   });
 
   it("returns from browser help to the approved installed plugin without sending the value or source", async () => {
@@ -913,7 +969,7 @@ describe("SecretRequestEntry", () => {
     expect(input?.value).toBe("inert-example");
   });
 
-  it("leaves a value the pack marked not sensitive unmasked", async () => {
+  it.each([false, true])("honors public values only outside private setup (private: %s)", async privateEntry => {
     const setting = {
       name: "FREEFINANCE_API_BASE_URL",
       valueLabel: "Base address",
@@ -924,10 +980,10 @@ describe("SecretRequestEntry", () => {
       metadata: { messageType: "secret_request", details: setting },
     });
     mocks.activeMessages.push(request);
-    await renderEntry(request, setting);
+    await renderEntry(request, setting, "project-1", privateEntry);
 
     const input = byTestId<HTMLInputElement>("secret-request-value-FREEFINANCE_API_BASE_URL");
-    expect(input?.type).toBe("text");
+    expect(input?.type).toBe(privateEntry ? "password" : "text");
     // Still not a login field, and still saved to the space's secrets.
     expect(input?.getAttribute("data-1p-ignore")).toBe("true");
     expect(text()).toContain("Saved in this space’s Secrets, never in the chat.");

@@ -21,6 +21,8 @@ import {
   MoreHoriz,
   Xmark,
 } from "iconoir-react";
+import { signInReturnUrl } from "@instafy/sdk/plugin-auth";
+import { useAppForeground } from "../../../mobile/appForeground";
 import { normalizeBrowserAddress, personalBrowserAddressInput } from "./browserAddress";
 import { BrowserAddressField } from "./BrowserAddressField";
 import { useBrowserAddressDraft } from "./useBrowserAddressDraft";
@@ -266,6 +268,8 @@ export function PersonalBrowserSurface({
   humanInputIdentityKey,
   historyUserId,
   onContinueAfterHumanInput,
+  credentialGuide,
+  onFinishPrivateEntry,
   onPauseAgentControl,
   onSendPage,
   sendPagePending = false,
@@ -280,7 +284,9 @@ export function PersonalBrowserSurface({
   locationOptions?: ReactNode;
   humanInputIdentityKey?: string;
   historyUserId?: string | null;
-  onContinueAfterHumanInput?: (message: string, approvalMode: "ask" | "routine") => Promise<boolean>;
+  onContinueAfterHumanInput?: (message: string, approvalMode: "ask" | "routine", afterSignIn?: string) => Promise<boolean>;
+  credentialGuide?: { url: string; firstStep: boolean; form: ReactNode } | null;
+  onFinishPrivateEntry?: () => void;
   /** The person paused agent control: the toolbar button or any Take over. */
   onPauseAgentControl?: () => void;
   /** Send page to Octo; absent when this person cannot add attachments here. */
@@ -519,7 +525,19 @@ export function PersonalBrowserSurface({
         : "Couldn’t confirm that Mac computer use stopped. Pause agent control.", "error", 5000);
     });
   }
+  const foreground = useAppForeground();
+  const [manualHandoff, setManualHandoff] = useState<string | null>(null);
+  const privateEntry = ownsNativeStatus && model.status?.privateEntry === true;
+  const setPrivateEntry = window.instafyDesktop?.personalBrowserSetPrivateEntry;
+  const [changingEntry, setChangingEntry] = useState(false);
+  const privateAvailable = Boolean(visible && ownsNativeStatus && setPrivateEntry && credentialGuide &&
+    !model.status?.sharing && !model.status?.tabControlActive && macUse !== "active" && macUse !== "choosing");
+  const pendingId = model.pendingHandoff?.handoffId;
+  const guidedSignIn = privateAvailable && !privateEntry && credentialGuide?.firstStep &&
+    pendingId && manualHandoff !== pendingId;
   const humanInputOptions = {
+    signInCompletedHandoffId: guidedSignIn && foreground && !agentWorking && !setup &&
+      model.status?.url === signInReturnUrl(credentialGuide.url) ? model.status?.signInCompletedHandoffId : undefined,
     identityKey: `${humanInputIdentityKey ?? ""}:${ownerId}`,
     pendingHandoff: ownsNativeStatus && model.status?.agentControlEnabled === false ? model.pendingHandoff : null,
     request: ownsNativeStatus && personalHumanInputRequest && personalHumanInputRequest.origin === browserPageOrigin(model.status?.url) ? personalHumanInputRequest : null,
@@ -535,9 +553,13 @@ export function PersonalBrowserSurface({
       const status = await model.setAgentControlEnabled(false);
       return status?.agentControlEnabled === false;
     },
-    onContinue: async (message: string) => onContinueAfterHumanInput
-      ? onContinueAfterHumanInput(message, routineApprovalAvailable ? selectedApprovalMode : "ask")
-      : false,
+    onContinue: async (message: string, afterSignIn?: string) => {
+      if (!onContinueAfterHumanInput) return false;
+      const mode = routineApprovalAvailable ? selectedApprovalMode : "ask";
+      return afterSignIn
+        ? onContinueAfterHumanInput(message, mode, afterSignIn)
+        : onContinueAfterHumanInput(message, mode);
+    },
   };
   const humanInputState = useBrowserHumanInput(humanInputOptions);
   const humanInputAvailable = ready && Boolean(humanInputIdentityKey && onContinueAfterHumanInput);
@@ -582,12 +604,55 @@ export function PersonalBrowserSurface({
     model.navigationError || model.agentError || model.clearDataState === "failed",
   );
 
+  const changePrivateEntry = useCallback(async (url: string | null) => {
+    if (!ownerId || !setPrivateEntry || changingEntry) return;
+    if (url) onPauseAgentControl?.();
+    setChangingEntry(true);
+    try {
+      const status = await setPrivateEntry({ ownerId, url });
+      if (status.ownerId !== ownerId || Boolean(status.privateEntry) !== Boolean(url)) throw new Error();
+    } catch {
+      showStatus(url
+        ? "Couldn’t open private setup. Keep the key hidden here and use your own private tab."
+        : "Couldn’t close private setup. Close the browser view.", "error", 5000);
+    } finally {
+      setChangingEntry(false);
+    }
+  }, [changingEntry, onPauseAgentControl, ownerId, setPrivateEntry, showStatus]);
+
+  // A new turn (including Save and continue) retires the guide. Never return
+  // a private page to a normal tab. Desktop also destroys it when hidden.
+  const closingGuide = useRef(false);
+  useEffect(() => {
+    if (!active || !privateEntry) {
+      closingGuide.current = false;
+    } else if (!credentialGuide && !closingGuide.current && !changingEntry) {
+      closingGuide.current = true;
+      // Switching to chat alone leaves the browser open in a split layout.
+      void changePrivateEntry(null);
+      onFinishPrivateEntry?.();
+    }
+  }, [active, changePrivateEntry, changingEntry, credentialGuide, onFinishPrivateEntry, privateEntry]);
+
   const content = (
     <BrowserToolsOverlayContext.Provider value={registerOverlay}>
     <div
       className={active ? "flex h-full min-h-0 flex-1 flex-col" : "hidden"}
       data-testid="personal-browser-surface"
     >
+      {privateEntry ? (
+        <div className="max-h-[45%] shrink-0 space-y-2 overflow-auto px-3 py-2" data-testid="private-credential-entry">
+          <div className="flex items-center justify-between gap-2">
+            <Text variant="bodyStrong">Private setup · {browserPageOrigin(credentialGuide?.url)}</Text>
+            <Button preset="inline" variant="outline" isDisabled={changingEntry}
+              onPress={() => void changePrivateEntry(null)}>Close private setup</Button>
+          </div>
+          <Text as="p" variant="caption" tone="muted">
+            Octo and other viewers can’t see this page. Check the site before revealing your key.
+          </Text>
+          {privateAvailable && model.status?.agentControlEnabled === false && model.status.humanControlReady && credentialGuide?.form}
+        </div>
+      ) : <>
       <BrowserChromeShell
         label="Personal browser controls"
         navigation={
@@ -834,9 +899,18 @@ export function PersonalBrowserSurface({
           appearance="bar"
           className="shrink-0"
           data-testid="browser-human-input-row"
-          actions={<BrowserHumanInputContinue {...humanInputControls} />}
+          actions={<>
+            {guidedSignIn && <Button preset="inline" variant="ghost"
+              onPress={() => {
+                setManualHandoff(pendingId);
+                if (humanInputState.busy === "continue") void model.setAgentControlEnabled(false);
+              }}>Stay in control</Button>}
+            <BrowserHumanInputContinue {...humanInputControls} guidedSignIn={Boolean(guidedSignIn)} />
+          </>}
         >
-          Finish this step on the page. Octo will wait until you choose to continue.
+          {guidedSignIn
+            ? "Sign in here. If Studio detects sign-in, Octo will continue once."
+            : "Finish this step on the page. Octo will wait until you choose to continue."}
         </InlineNotice>
       ) : null}
       {setup ? (
@@ -893,6 +967,16 @@ export function PersonalBrowserSurface({
         error={humanInputAvailable ? null : humanInputState.error}
         onTakeOver={() => void humanInputState.takeOver()}
       />
+      {privateAvailable && credentialGuide && !agentWorking && !pendingId && !humanInputState.busy &&
+        browserPageOrigin(model.status?.url) === browserPageOrigin(credentialGuide.url) ? (
+        <InlineNotice appearance="bar" className="shrink-0" actions={
+          <Button preset="inline" variant="primary" isDisabled={changingEntry} isPending={changingEntry}
+            onPress={() => void changePrivateEntry(credentialGuide.url)}>Enter key privately</Button>
+        }>
+          Open a private view before revealing your key.
+        </InlineNotice>
+      ) : null}
+      </>}
       <div className="flex min-h-0 flex-1 flex-col" data-testid="personal-browser-page-area">
       <StatusDock active={visible && ownsNativeStatus && typeof window.instafyDesktop?.personalBrowserSetBounds === "function"} ownerKey={ownerId} />
       <div
@@ -901,7 +985,7 @@ export function PersonalBrowserSurface({
         className="relative min-h-0 flex-1 overflow-hidden bg-slate-100 dark:bg-slate-950"
         data-testid="personal-browser-viewport"
       >
-        {visible && previewUrl ? <img alt="" aria-hidden src={previewUrl} className="pointer-events-none absolute inset-0 h-full w-full object-fill" data-testid="personal-browser-overlay-preview" /> : null}
+        {visible && !privateEntry && previewUrl ? <img alt="" aria-hidden src={previewUrl} className="pointer-events-none absolute inset-0 h-full w-full object-fill" data-testid="personal-browser-overlay-preview" /> : null}
         {!ready ? (
           <div className="absolute inset-0 flex min-h-0 items-center justify-center p-2">
             <Surface tone="default" radius="2xl" shadow="none"
