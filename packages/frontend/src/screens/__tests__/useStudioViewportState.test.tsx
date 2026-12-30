@@ -416,6 +416,28 @@ describe("Studio viewport and software-keyboard state", () => {
     await keyboardWillShow(336); await resize(464, 464);
   };
 
+  it.each([[null, 100], [140, 100], [80, 80]])("aligns a portrait turn starting at %s with the iPhone keyboard", async (startTime, expected) => {
+    capacitor.platform = "ios";
+    vi.stubGlobal("screen", { orientation: { type: "landscape-primary", angle: 90 } });
+    vi.stubGlobal("innerWidth", 800);
+    viewport.width = 800;
+    await resize(400, 400);
+    await render(); await focus();
+    await keyboardWillShow(208); await resize(192, 192);
+
+    container.className = "studio-context-layout";
+    container.dataset.rotating = "return";
+    const turn = { animationName: "studio-keyboard-turn", startTime };
+    const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+    Object.assign(container, { getAnimations: () => {
+      clock.mockReturnValue(140); // The saved chat took 40ms to rewrap.
+      return [turn];
+    } });
+
+    act(() => { window.dispatchEvent(new Event("keyboardDidHide")); });
+    expect(turn.startTime).toBe(expected);
+  });
+
   it("uses the incoming iPhone keyboard size before the first landscape show event", async () => {
     await openIosKeyboard();
     vi.stubGlobal("screen", { width: 400, height: 800, orientation: { type: "portrait-primary", angle: 0 } });
