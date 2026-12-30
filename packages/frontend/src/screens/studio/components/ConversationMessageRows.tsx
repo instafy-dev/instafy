@@ -313,6 +313,7 @@ const TranscriptRows = memo(function TranscriptRows({
   const showsSignInLine = useReplySignInLineGate(messages);
 
   const rows: JSX.Element[] = [];
+  const jobKeys = new Set<string>();
   const anchorMessageId = targetedMessageId ?? getConversationScrollAnchorMessageId(scrollSnapshotKey);
   const anchorIndex = anchorMessageId ? messages.findIndex((message) => message.id === anchorMessageId) : -1;
   const assistantContextMessages = allConversationMessages ?? messages;
@@ -474,6 +475,7 @@ const TranscriptRows = memo(function TranscriptRows({
             ? activeAssistantAvatarMotion.motion
             : "idle";
         const isAgentJobThreadMessage = normalizedMessageType === "agent_job_thread";
+        if (isAgentJobThreadMessage) jobKeys.add(message.id);
         // A chat opened at a turn's answer shows it in the turn's own row, as ever.
         // Any other message it is opened at says who wrote it, and all its words.
         const isOpenedMessage = message.id === targetedMessageId && !isAgentJobThreadMessage;
@@ -730,7 +732,7 @@ const TranscriptRows = memo(function TranscriptRows({
         <ChatSiteSettledProvider historyReady={historyReady} chatKey={conversationLocalId}>
           <ChatLaterChangesContext.Provider value={laterChanges}>
             <DeferredChatRows key={conversationLocalId} messageCount={messages.length}>
-              <ChatRowGroups rows={rows} />
+              <ChatRowGroups rows={rows} jobKeys={jobKeys} />
             </DeferredChatRows>
           </ChatLaterChangesContext.Provider>
         </ChatSiteSettledProvider>

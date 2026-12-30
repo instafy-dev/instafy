@@ -6,7 +6,7 @@ import { DeferredChatMessageRow } from "./DeferredChatMessageRow";
 const ROWS_PER_GROUP = 64;
 
 type Membership = { next: number; ids: number[]; byKey: Map<string, number> };
-type Group = { id: number | string; children: JSX.Element[] };
+type Group = { slot: number | string; children: JSX.Element[] };
 
 // Live history corrections can reorder otherwise stable messages.
 // Keep the longest nondecreasing subsequence of group indices so a moved row
@@ -33,7 +33,8 @@ function retainOrderedGroups(owners: (number | undefined)[]) {
   }
 }
 
-export function ChatRowGroups({ rows }: { rows: JSX.Element[] }) {
+export function ChatRowGroups({ rows, jobKeys }: { rows: JSX.Element[]; jobKeys: ReadonlySet<string> }) {
+  const focused = useRef<string | null>(null);
   // Retain only the last committed membership. Keying groups by array index
   // would remount open disclosures and focused controls on a history prepend.
   const prior = useRef<Membership>({ next: 0, ids: [], byKey: new Map() });
@@ -62,8 +63,8 @@ export function ChatRowGroups({ rows }: { rows: JSX.Element[] }) {
   for (const [index, row] of rows.entries()) {
     // A job can move to a newly loaded page when an earlier step arrives.
     // Move its keyed parent intact, including open details and pending actions.
-    if (row.type === DeferredChatMessageRow && row.props.message.messageType === "agent_job_thread") {
-      const thread = { id: `thread:${row.key}`, children: [row] };
+    if (row.key !== null && jobKeys.has(row.key)) {
+      const thread = { slot: `thread:${row.key}`, children: [row] };
       groups.push(thread);
       firstMessageGroup ??= thread;
       current = undefined;
@@ -80,7 +81,7 @@ export function ChatRowGroups({ rows }: { rows: JSX.Element[] }) {
       const id = owner === undefined || claimed.has(owner) ? membership.next++ : previous.ids[owner];
       if (owner !== undefined) claimed.add(owner);
       currentOwner = owner;
-      current = { id, children: [] };
+      current = { slot: membership.ids.length, children: [] };
       groups.push(current);
       membership.ids.push(id);
     }
@@ -89,9 +90,25 @@ export function ChatRowGroups({ rows }: { rows: JSX.Element[] }) {
     // A group with a timeline divider alone has no sized shell to paint.
     if (!firstMessageGroup && row.type === DeferredChatMessageRow) firstMessageGroup = current;
   }
+  // A thread inserted within a group or a large filter expansion splits
+  // one wrapper in two. Keep its original DOM parent around the focused row.
+  if (focused.current !== null) {
+    const before = previous.byKey.get(focused.current);
+    const after = membership.byKey.get(focused.current);
+    if (before !== undefined && after !== undefined && membership.ids[after] >= previous.next) {
+      const other = membership.ids.indexOf(previous.ids[before]);
+      if (other !== -1) membership.ids[other] = membership.ids[after];
+      membership.ids[after] = previous.ids[before];
+    }
+  }
   useLayoutEffect(() => { prior.current = membership; });
   return groups.map(group => (
-    <div key={group.id} className="chat-row-group space-y-2.5"
+    <div key={typeof group.slot === "number" ? membership.ids[group.slot] : group.slot}
+      className="chat-row-group space-y-2.5"
+      onFocusCapture={event => {
+        focused.current = event.target.closest<HTMLElement>("[data-chat-scroll-message-id]")?.dataset.chatScrollMessageId ?? null;
+      }}
+      onBlurCapture={() => { focused.current = null; }}
       data-chat-first-message-group={group === firstMessageGroup || undefined}>
       {group.children}
     </div>

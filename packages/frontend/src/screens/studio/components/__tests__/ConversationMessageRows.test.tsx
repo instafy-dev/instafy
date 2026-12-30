@@ -223,7 +223,7 @@ describe("ConversationMessageRows", () => {
       id: "saved-" + i, timestamp: 100 + i, content: "Answer " + i,
     }));
     history[70] = createMessage({
-      id: "agent-job-thread:job-1", timestamp: 170, messageType: "agent_job_thread",
+      id: "agent-job-thread:job-1", timestamp: 170,
       metadata: { messageType: "agent_job_thread", jobId: "job-1", threadMessages: [history[70]] },
     });
     const target = history[70].id;
@@ -241,6 +241,28 @@ describe("ConversationMessageRows", () => {
     original.forEach((node, i) => {
       expect(result[i === 70 ? 0 : i < 70 ? i + 1 : i]).toBe(node);
     });
+  });
+
+  it("keeps keyboard focus on an ordinary row when a job splits its group", async () => {
+    const history = Array.from({ length: 76 }, (_, i) => createMessage({
+      id: "saved-" + i, timestamp: 100 + i, content: "Answer " + i,
+    }));
+    const target = history[55].id;
+    const job = createMessage({
+      id: "agent-job-thread:job-1", timestamp: 200, messageType: "agent_job_thread",
+      metadata: { messageType: "agent_job_thread", jobId: "job-1", threadMessages: [history[70]] },
+    });
+    const shells = () => [...container.querySelectorAll<HTMLElement>("[data-chat-scroll-message-id]")];
+    await renderSpeakerBoundaryMessages([...history, job], target);
+    const original = shells();
+    original[55].focus();
+    await renderSpeakerBoundaryMessages([
+      ...history.slice(0, 30), { ...job, timestamp: 130 }, ...history.slice(30),
+    ], target);
+    const result = shells();
+    expect(result[30]).toBe(original[76]);
+    expect(result[56]).toBe(original[55]);
+    expect(document.activeElement).toBe(original[55]);
   });
 
   it("bounds layout groups when clearing a sparse history filter", async () => {
