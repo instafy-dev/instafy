@@ -17,8 +17,8 @@ final class InstafyKeyboardRotationTests: XCTestCase {
         let send = CGPoint(x: 378, y: 523 - 437).applying(transform)
         XCTAssertEqual(top.y, -437, accuracy: 0.01)
         XCTAssertEqual(send.x, 378)
-        // At the last narrow frame the button needs about 64 pt of clearance.
-        XCTAssertLessThan(send.y + 437, 523 - 64)
+        // At the last narrow frame the button needs about 110 pt of clearance.
+        XCTAssertLessThan(send.y + 437, 523 - 110)
     }
 
     func testLeavesOtherSizesAlone() {

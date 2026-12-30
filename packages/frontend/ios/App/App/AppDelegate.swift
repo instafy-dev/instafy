@@ -238,9 +238,11 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
                 let peak = InstafyKeyboardRotation.outgoingTransform(height: frame.height)
                 let rest = NSValue(caTransform3D: CATransform3DIdentity)
                 fit.values = [rest, NSValue(caTransform3D: CATransform3DMakeAffineTransform(peak)), rest]
-                fit.keyTimes = [0, 0.65, 1]
-                // The last portrait frame can still be visible 100 ms into a long chat turn.
-                fit.duration = 0.16
+                // Follow the accelerating keyboard until WebKit paints the wider chat.
+                // A long chat can still show the last portrait frame 130 ms into the turn.
+                fit.keyTimes = [0, 0.8, 1]
+                fit.timingFunctions = [CAMediaTimingFunction(name: .easeIn), CAMediaTimingFunction(name: .easeInEaseOut)]
+                fit.duration = 0.165
                 fit.isAdditive = true
                 webView.layer.add(fit, forKey: "keyboardRotation")
             }
