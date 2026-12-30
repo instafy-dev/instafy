@@ -369,11 +369,15 @@ describe("DeferredChatMessageRow", () => {
     await intersection(false);
     await animationFrame();
 
-    // WebKit can resize the transcript before reporting the new phone width.
+    // Several layout changes can arrive before WebKit reports the new phone width.
+    geometryEvents.length = 0;
+    rowWidth = 480;
+    await resize();
+    await render();
     rowWidth = 402;
     rowHeight = 220;
     await resize();
-    await render();
+    expect(geometryEvents).toEqual([]);
     expect(container.querySelectorAll("[data-body]")).toHaveLength(0);
     expect(animationFrames.size).toBe(1);
     if (turning) await render({ turning });
