@@ -23,15 +23,18 @@ using Codex, update the checkout condition in both `image-scan.yml` and
 | stage | what it does | rebuilt when |
 |---|---|---|
 | `node-runtime`, `browser-*-builder`, `cli-builder` | Node runtime, the Go helpers and the `instafy` CLI | their own package sources change |
-| `chef` | `cargo chef prepare` writes `recipe.json` from the manifests. runtime-agent's own sources are stubbed; openai-proxy-server is stubbed too, because it is only a dev-dependency | `Cargo.toml`/`Cargo.lock`, runtime-contracts, git-service, origin-http-server, `codex/codex-rs`, `codex/third_party/v8`, `proto` |
-| `builder-deps` | apt toolchain, rusty_v8 download, cargo config, then `cargo chef cook` (every dependency plus the path crates) | rusty_v8 download: `Cargo.lock`, `codex/third_party/v8`, `scripts/fetch-rusty-v8.sh`. Cook: anything the `chef` stage copies, `docker/runtime/cargo-config.toml`, `docker/runtime/cargo-source-stamps.sh` |
-| `builder` | one `cargo build` for runtime-agent, codex-code-mode-host and codex-linux-sandbox | the cook, runtime-agent's `Cargo.toml`/`Cargo.lock`, `src/`, `assets/instafy/`, `assets/*.js`, and the `packages/browser-action-policy/*.js` scripts the Shared Browser controller embeds |
+| `chef` | `cargo chef prepare` writes `recipe.json` using placeholders for runtime-agent, runtime-contracts, origin-http-server and the openai-proxy-server dev dependency | Package manifests, runtime-agent's lock, runtime-contracts' `build.rs`, git-service, `codex/codex-rs`, `codex/third_party/v8`, `proto` |
+| `builder-deps` | Install the toolchain, fetch rusty_v8 and run `cargo chef cook` with the real protobuf build script and empty contract and Origin libraries | The download depends on `Cargo.lock`, `codex/third_party/v8` and `scripts/fetch-rusty-v8.sh`. The cook depends on the `chef` inputs, `docker/runtime/cargo-config.toml` and `docker/runtime/cargo-source-stamps.sh` |
+| `builder` | Replace both libraries with their real sources before checking source stamps and building runtime-agent, codex-code-mode-host and codex-linux-sandbox | the cook, `packages/runtime-contracts/src/`, `packages/origin-http-server/src/`, runtime-agent's `Cargo.toml`/`Cargo.lock`, `src/`, `assets/instafy/`, `assets/skill-pack-space/`, `assets/*.js`, and the `packages/browser-action-policy/*.js` scripts the Shared Browser controller embeds |
 | `binary-export` | only the three binaries (`--target binary-export --output type=local,dest=...`) for hot-swapping into a running container | `builder` |
 | `browser-extensions` | downloads and checks the uBlock Origin Lite release once for both runtime images | `UBOLITE_*` arguments |
 | `runtime`, `runtime-webdev` | apt/Chromium and the browser host stack (X/VNC, window manager, `xdpyinfo`, ffmpeg), npm, the browser host's private Node and Playwright (base only), rathole, entrypoint, Go helpers, CLI, **then** the Rust binaries | each layer only by its own inputs; a binary change re-exports the binary layers and the few small layers after them |
 
-runtime-agent's tests and README are not in `builder`'s inputs, so editing them
-rebuilds nothing.
+The runtime uses Origin as a library. A fresh builder restoring the cooked layer
+compiles both real libraries as part of the application build. A warm local
+target can reuse either library when its inputs are unchanged. Keep new build
+scripts and any files they read in the dependency inputs. Changes confined to
+the agent or Origin README and top-level `tests/` directories leave these stages cached.
 
 ## The shared compiled cache
 

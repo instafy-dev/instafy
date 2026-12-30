@@ -176,7 +176,10 @@ COPY packages/runtime-agent/Cargo.toml packages/runtime-agent/Cargo.lock package
 RUN mkdir -p packages/runtime-agent/src \
     && printf 'pub fn cargo_chef_placeholder() {}\n' > packages/runtime-agent/src/lib.rs \
     && printf 'fn main() {}\n' > packages/runtime-agent/src/main.rs
-COPY packages/runtime-contracts/ packages/runtime-contracts/
+# Cook the dependency graph with the real protobuf build script. The application
+# stage replaces the empty contract and Origin libraries before building binaries.
+COPY packages/runtime-contracts/Cargo.toml packages/runtime-contracts/build.rs packages/runtime-contracts/
+RUN mkdir -p packages/runtime-contracts/src && : > packages/runtime-contracts/src/lib.rs
 # openai-proxy-server is only a dev-dependency: cargo resolves its manifest but
 # never compiles it for the image, so its sources stay out of the cook's key.
 COPY packages/openai-proxy-server/Cargo.toml packages/openai-proxy-server/Cargo.toml
@@ -184,7 +187,8 @@ RUN mkdir -p packages/openai-proxy-server/src \
     && printf '' > packages/openai-proxy-server/src/lib.rs \
     && printf 'fn main() {}\n' > packages/openai-proxy-server/src/main.rs
 COPY packages/git-service/ packages/git-service/
-COPY packages/origin-http-server/ packages/origin-http-server/
+COPY packages/origin-http-server/Cargo.toml packages/origin-http-server/
+RUN mkdir -p packages/origin-http-server/src && : > packages/origin-http-server/src/lib.rs
 COPY codex/codex-rs/ codex/codex-rs/
 # Checksums Codex pins for its sandboxed rusty_v8 builds (see scripts/fetch-rusty-v8.sh).
 COPY codex/third_party/v8/ codex/third_party/v8/
@@ -195,9 +199,8 @@ RUN cargo chef prepare --recipe-path /src/recipe.json
 ########################
 # Dependencies builder
 ########################
-# The recipe stubs only runtime-agent itself: cargo-chef keeps the out-of-tree
-# path crates (runtime-contracts, git-service, origin-http-server, codex-rs) as
-# real sources, so this layer is keyed on them too.
+# The dependency layer uses placeholders for runtime-agent, runtime-contracts
+# and origin-http-server. Changes to git-service and codex-rs still rebuild it.
 #
 # Both Rust builders compile into one target/ cache mount with a stable id, so
 # a local daemon keeps every compiled crate across builds, whatever happened to
@@ -269,9 +272,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # cook's layer came from an exported cache and this daemon's mount does not
 # hold that cook (a fresh publisher runner), the mount is first replaced with
 # the cooked copy. The per-commit compiled workspace stays out of every layer.
-# Only the runtime-agent files that are compiled in are copied here: the path
-# crates come from builder-deps exactly as they were cooked, and runtime-agent's
-# tests and README stay out, so changing them does not rerun this build. The
+# This stage replaces both library stubs and adds the runtime-agent files
+# compiled into the image. Tests and README stay out of the agent inputs. The
 # Shared Browser controller embeds the browser-action-policy scripts as source;
 # only their plain *.js files are copied, since the package has no build step.
 FROM builder-deps AS builder
@@ -279,6 +281,8 @@ ARG BUILD_PROFILE=dev
 ARG BUILD_ARTIFACT_DIR=debug
 ARG TARGETARCH
 WORKDIR /src
+COPY packages/runtime-contracts/src/ packages/runtime-contracts/src/
+COPY packages/origin-http-server/src/ packages/origin-http-server/src/
 COPY packages/runtime-agent/Cargo.toml packages/runtime-agent/Cargo.lock packages/runtime-agent/
 COPY packages/runtime-agent/src/ packages/runtime-agent/src/
 COPY packages/runtime-agent/assets/instafy/ packages/runtime-agent/assets/instafy/
@@ -297,6 +301,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
       find "$target" -mindepth 1 -maxdepth 1 -exec rm -rf {} +; \
       cp -a /src/cooked-target/. "$target/"; \
     fi; \
+    test -s packages/runtime-contracts/src/lib.rs; \
+    test -s packages/origin-http-server/src/lib.rs; \
     cargo-source-stamps prepare "$target" /src/packages/runtime-agent /src/packages/browser-action-policy /src/packages/runtime-contracts \
       /src/packages/openai-proxy-server /src/packages/git-service /src/packages/origin-http-server /src/codex/codex-rs /src/proto; \
     cargo build --profile ${BUILD_PROFILE} --manifest-path packages/runtime-agent/Cargo.toml --features code-mode-host -p runtime-agent -p codex-code-mode-host -p codex-linux-sandbox --locked; \
