@@ -20,16 +20,22 @@
 /* WebKit can combine the new width and height in one layout, skipping
    a transition. Animate from the previous visible height during a turn. */
 @keyframes studio-keyboard-turn {
-  from { height: var(--turn-height); min-height: var(--turn-height); }
+  from { height: var(--studio-rotation-start); min-height: var(--studio-rotation-start); }
 }
 .studio-context-layout[data-rotating="keyboard"] {
-  --turn-height: var(--studio-rotation-start);
   animation: studio-keyboard-turn 245ms cubic-bezier(.3, .15, .55, 1);
 }
 .studio-context-layout[data-rotating="return"] {
-  /* Leave room for the returning portrait header and a wrapping draft. */
-  --turn-height: calc((3 * var(--studio-rotation-start) + var(--studio-vh)) / 4);
-  animation: studio-keyboard-turn 245ms cubic-bezier(.72, 0, .7, 1);
+  animation: studio-keyboard-turn 280ms cubic-bezier(.68, 0, .7, 1);
+}
+/* Reveal the 56px header as the keyboard moves, leaving the first
+   narrow frame enough room for both the wrapping draft and Send. */
+@keyframes studio-return-header { from { margin-top: -3.5rem; } }
+.studio-context-layout[data-rotating="return"] .studio-context-workspace:has(.chat-composer-form:focus-within) > header {
+  animation: studio-return-header 210ms ease-in;
+}
+.studio-context-layout[data-rotating="return"] .chat-composer-form:focus-within {
+  max-block-size: var(--studio-vh);
 }
 /* A one-line landscape limit can scroll a wrapping draft on the first frame. */
 .studio-context-layout[data-rotating="return"] .chat-composer-text-row--inline[data-multiline] #studio-chat-input {

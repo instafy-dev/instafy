@@ -231,6 +231,18 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         if traitCollection.userInterfaceIdiom == .phone, let webView,
            let frame = InstafyKeyboardRotation.expandedFrame(webView.frame, turningTo: size) {
+            // The moving keyboard can overtake WebKit's last portrait paint.
+            // Fit that frame until the first landscape layout takes over.
+            if coordinator.isAnimated {
+                let fit = CAKeyframeAnimation(keyPath: "transform")
+                let peak = InstafyKeyboardRotation.outgoingTransform(height: frame.height)
+                let rest = NSValue(caTransform3D: CATransform3DIdentity)
+                fit.values = [rest, NSValue(caTransform3D: CATransform3DMakeAffineTransform(peak)), rest]
+                fit.keyTimes = [0, 0.65, 1]
+                fit.duration = 0.125
+                fit.isAdditive = true
+                webView.layer.add(fit, forKey: "keyboardRotation")
+            }
             webView.frame = frame
         }
         super.viewWillTransition(to: size, with: coordinator)
