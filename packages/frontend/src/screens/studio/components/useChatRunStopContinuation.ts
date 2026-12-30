@@ -1,9 +1,10 @@
 import { useCallback, useRef } from "react";
 import { carriedChoiceAnswer } from "../../../conversations/choiceAnswer";
-import { isAutomaticGoalStep } from "../../../conversations/conversationGoals";
+import { promptNoticeKind, spaceAccessReplyTo } from "./chatPromptNotice";
+import { extractMessageDetails, getMessageType } from "./chatMessageMetadata";
 import { didSendFailForPromptSentFromThisPage } from "../../../conversations/sentPromptRegistry";
 import type { ChatMessage } from "../types";
-import { isBrowserNoticePrompt, readBrowserHandBackOf } from "./browserHandBack";
+import { readBrowserHandBackOf } from "./browserHandBack";
 import {
   BROWSER_CONTINUES_RUN_METADATA_KEY,
   browserRequestFromMessage,
@@ -90,11 +91,13 @@ function promptOfRun(messages: readonly ChatMessage[], run: string): ChatMessage
 }
 
 /**
- * The card a prompt carries on: the one a browser turn continued, or the one
+ * The card a prompt carries on: a space or browser request, or the one
  * whose browser turn a hand-back took back to the building turn (the
  * controller's record on its stored prompt).
  */
 function cardKeyOf(prompt: ChatMessage): string | null {
+  const access = spaceAccessReplyTo(prompt);
+  if (access) return `space:${access}`;
   const continued = readBrowserRequestOf(prompt);
   if (continued) return continued;
   for (const record of promptRecords(prompt)) {
@@ -108,7 +111,10 @@ function cardKeyOf(prompt: ChatMessage): string | null {
 
 /** The run whose turn posted the card with this key. */
 function runOfCard(messages: readonly ChatMessage[], key: string): string | null {
-  const card = messages.find((message) => browserRequestFromMessage(message) !== null && browserRequestKey(message) === key);
+  const card = messages.find((message) => key.startsWith("space:")
+    ? key === `space:${message.id}` && message.role === "assistant" && !message.authorId &&
+      getMessageType(message) === "action_request" && extractMessageDetails(message.metadata)?.spaceAccess === true
+    : browserRequestFromMessage(message) !== null && browserRequestKey(message) === key);
   return card ? runOf(card) : null;
 }
 
@@ -159,7 +165,7 @@ function requestTrail(messages: readonly ChatMessage[], prompt: ChatMessage): {
  * Stop paused the goal, and the goal's own bar goes on with it.
  */
 function inPersonsOwnWords(request: ChatMessage): boolean {
-  return !isBrowserNoticePrompt(request) && !isLetOctoContinuePrompt(request) && !isAutomaticGoalStep(request) &&
+  return !promptNoticeKind(request) && !isLetOctoContinuePrompt(request) &&
     !promptRecords(request).some((record) =>
       record["siteIntent"] !== undefined || record["userInputRequestId"] !== undefined);
 }

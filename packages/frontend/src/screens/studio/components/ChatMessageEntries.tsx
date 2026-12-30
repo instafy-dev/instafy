@@ -13,14 +13,13 @@ import {
   useRef,
   useState,
 } from "react";
-import { Archery, Globe, MoreHoriz, WarningTriangle } from "iconoir-react";
+import { Archery, Globe, Link, MoreHoriz, WarningTriangle } from "iconoir-react";
 import { AttachmentThumbnail } from "../../../components/AttachmentThumbnail";
 import { Button } from "../../../components/Button";
 import { OWN_MESSAGE_BUBBLE_CLASS } from "../../../components/messageStyles";
 import { Surface } from "../../../components/Surface";
 import { Text } from "../../../components/Text";
 import { getSkillImportMessageLabel } from "../../../conversations/conversationAutoTitle";
-import { isAutomaticGoalStep } from "../../../conversations/conversationGoals";
 import { useConversations } from "../../../conversations/ConversationsProvider";
 import { withoutSilentRuns } from "../../../conversations/groupParticipation";
 import { downloadChatAttachment, isChatAttachmentStoragePath } from "../../../lib/chatAttachments";
@@ -32,7 +31,8 @@ import { useWorkspaceTabs } from "../../../workspace/WorkspaceTabsProvider";
 import type { ChatMessage } from "../types";
 import { MessageArtifactReference } from "./MessageArtifactReference";
 import { ActionRequestOrPreviewEntry } from "./ActionRequestOrPreviewEntry";
-import { isBrowserNoticePrompt, isUnsentBrowserNoticePrompt } from "./browserHandBack";
+import { isUnsentBrowserNoticePrompt } from "./browserHandBack";
+import { promptNoticeKind, type PromptNoticeKind } from "./chatPromptNotice";
 import { CHAT_BUBBLE_MAX_WIDTH } from "./chatBubbleWidth";
 import {
   LocalCapabilityInlineEntry,
@@ -466,44 +466,23 @@ function SkillImportMessageBody({ label, command }: { label: string; command: st
   );
 }
 
-/**
- * The record of a continuation sent to Instafy's browser for a
- * request_browser card: a muted one-line notice, "Octo opened Instafy's
- * browser for <host>", not a bubble the person wrote. The task it sent is
- * kept as the prompt's dispatched content.
- */
-export function BrowserRequestNoticeRow({ message }: { message: ChatMessage }) {
+/** A one-line record of a turn started on the person's behalf. */
+export function PromptNoticeRow({ message, kind }: { message: ChatMessage; kind: PromptNoticeKind }) {
+  const Mark = kind === "goal-step" ? Archery : kind === "space-access" ? Link : Globe;
+  // Older space approvals stored only the instructions sent to the agent.
+  const line = kind === "space-access" && !promptMetadataRecords(message.metadata).some(record => record.displayContent)
+    ? "Space connected" : message.content.trim();
   return (
     <div
       data-chat-message-id={message.id}
-      data-testid="chat-browser-request-notice"
+      data-testid={`chat-${kind}-notice`}
       className="flex justify-center px-2 py-0.5"
     >
       <Text as="div" variant="caption" tone="muted" className="flex min-w-0 items-center gap-1.5 text-center">
-        <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        <span className="min-w-0 break-words">{message.content.trim()}</span>
-      </Text>
-    </div>
-  );
-}
-
-/**
- * A goal going on by itself: a muted one-line notice, "Continuing the goal:
- * <objective>", with the goal bar's own mark, not a bubble of the person whose
- * goal it is. A chat can hold a hundred of these, so a long objective is cut
- * to the one line.
- */
-export function GoalStepNoticeRow({ message }: { message: ChatMessage }) {
-  const line = message.content.trim();
-  return (
-    <div
-      data-chat-message-id={message.id}
-      data-testid="chat-goal-step-notice"
-      className="flex justify-center px-2 py-0.5"
-    >
-      <Text as="div" variant="caption" tone="muted" className="flex min-w-0 items-center gap-1.5">
-        <Archery className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        <span className="min-w-0 truncate" title={line}>{line}</span>
+        <Mark className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        {kind === "browser-request"
+          ? <span className="min-w-0 break-words">{line}</span>
+          : <span className="min-w-0 truncate" title={line}>{line}</span>}
       </Text>
     </div>
   );
@@ -532,11 +511,9 @@ export function UserMessageBubble({
   onOpenImage,
   mentionableAgentHandles,
 }: UserMessageBubbleProps) {
-  if (isBrowserNoticePrompt(message)) {
-    return isUnsentBrowserNoticePrompt(message) ? null : <BrowserRequestNoticeRow message={message} />;
-  }
-  if (isAutomaticGoalStep(message)) {
-    return <GoalStepNoticeRow message={message} />;
+  const notice = promptNoticeKind(message);
+  if (notice) {
+    return isUnsentBrowserNoticePrompt(message) ? null : <PromptNoticeRow message={message} kind={notice} />;
   }
   return (
     <PersonMessageBubble

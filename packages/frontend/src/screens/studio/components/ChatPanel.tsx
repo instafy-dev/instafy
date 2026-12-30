@@ -83,7 +83,6 @@ import { useConversationParticipants } from "../../../conversations/useConversat
 import {
   buildConversationGoalHealth,
   buildGoalUnblockHelpPrompt,
-  isAutomaticGoalStep,
   isNonRecoverableRunErrorMessage,
   isPlainGoalResume,
   latestGoalAgentHandle,
@@ -205,6 +204,7 @@ import {
   ChatInvitePromptOverlay,
   ChatMessageMenuOverlay,
 } from "./ChatPanelOverlays";
+import { promptNoticeKind } from "./chatPromptNotice";
 import { ConversationMessageRows } from "./ConversationMessageRows";
 import { chatHistoryIn } from "./chatSiteContext";
 import { MultiAgentRunsContext } from "./MultiAgentPlanEntry";
@@ -7561,8 +7561,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                   : null;
               const humanSpeakerIdentity =
                 message.role === "user" && !isOwnUserMessage && isGroupHead && humanIdentity &&
-                // Nobody said a goal's next step, so its line names nobody.
-                !isAutomaticGoalStep(message) ? (
+                !promptNoticeKind(message) ? (
                   <HumanSpeakerIdentityLabel
                     projectId={activeProjectId}
                     avatarSeed={humanIdentity.avatarSeed}

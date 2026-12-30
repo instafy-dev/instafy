@@ -349,6 +349,7 @@ enum AgentRoutingPreflightRoute {
     Direct,
     /// Studio can offer one listed plugin. The card grants no permissions.
     PluginSetup(String),
+    RequestSpaceAccess,
     MultiAgentCandidate,
     CrossChatLookup,
     WriteCoordinationRequired,
@@ -5399,7 +5400,7 @@ fn browser_card_retry(
     plain_text: bool,
 ) -> Option<CodexFallbackSummaryKind> {
     // Neither kind of retry may restore a browser action suppressed by setup.
-    if automation_setup_requested(reply) {
+    if setup_requested(reply) {
         return None;
     }
     refused_browser_card(job, reply, outcome, changed_files).or_else(|| {
@@ -6015,12 +6016,27 @@ fn parse_workspace_file_change_requirement(
 
 #[cfg(test)]
 fn parse_agent_routing_preflight(value: &JsonValue) -> Option<AgentRoutingPreflight> {
-    parse_agent_routing_preflight_with_catalog(value, &[])
+    parse_agent_routing_preflight_with_catalog(value, &[], false)
+}
+
+// A setup card can end the turn only if it displaces no other work.
+fn only_setup_requested(answer: &JsonValue) -> bool {
+    answer["workspaceFileChangeRequirement"] == "none"
+        && answer["requiresContextLookup"] == false
+        && answer["requiresCommandExecution"] == false
+        && answer["deeperResearch"] == false
+        && answer["observationCommands"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+        && answer
+            .get("workerQuestionReply")
+            .is_some_and(JsonValue::is_null)
 }
 
 fn parse_agent_routing_preflight_with_catalog(
     value: &JsonValue,
     catalog: &[String],
+    space_access: bool,
 ) -> Option<AgentRoutingPreflight> {
     let object = value.as_object()?;
     let route = object.get("route").and_then(JsonValue::as_str)?;
@@ -6044,7 +6060,18 @@ fn parse_agent_routing_preflight_with_catalog(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let route = if route == "plugin_setup" {
+    let route = if route == "request_space_access" {
+        if space_access
+            && only_setup_requested(value)
+            && value["selectedSkills"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+        {
+            AgentRoutingPreflightRoute::RequestSpaceAccess
+        } else {
+            AgentRoutingPreflightRoute::CrossChatLookup
+        }
+    } else if route == "plugin_setup" {
         match plugin_setup::selection(value, catalog) {
             Some(id) => AgentRoutingPreflightRoute::PluginSetup(id),
             None => {
@@ -6128,6 +6155,7 @@ fn agent_routing_preflight_artifact(preflight: &AgentRoutingPreflight) -> JsonVa
         "route": match preflight.route {
             AgentRoutingPreflightRoute::Direct => "direct",
             AgentRoutingPreflightRoute::PluginSetup(_) => "plugin_setup",
+            AgentRoutingPreflightRoute::RequestSpaceAccess => "request_space_access",
             AgentRoutingPreflightRoute::MultiAgentCandidate => "multi_agent_candidate",
             AgentRoutingPreflightRoute::CrossChatLookup => "cross_chat_lookup",
             AgentRoutingPreflightRoute::WriteCoordinationRequired => "write_coordination_required",
@@ -6299,6 +6327,7 @@ fn agent_routing_preflight_metadata(preflight: &AgentRoutingPreflight) -> JsonVa
         // A card ends the job before the main turn, or runs direct where it was not offered.
         AgentRoutingPreflightRoute::Direct
         | AgentRoutingPreflightRoute::PluginSetup(_)
+        | AgentRoutingPreflightRoute::RequestSpaceAccess
         | AgentRoutingPreflightRoute::Browser { .. } => {}
     }
 
@@ -9382,6 +9411,7 @@ impl JobProcessor {
                     let preflight = parse_agent_routing_preflight_with_catalog(
                         &output.final_json,
                         &request.plugin_setup_catalog,
+                        request.space_access,
                     );
                     if preflight.is_none() {
                         warn!(
@@ -9416,6 +9446,13 @@ impl JobProcessor {
             Some(mut preflight) => {
                 if let AgentRoutingPreflightRoute::PluginSetup(id) = &preflight.route {
                     return Ok(plugin_setup::execution(id, &preflight));
+                }
+                if preflight.route == AgentRoutingPreflightRoute::RequestSpaceAccess {
+                    return Ok(routed_card_execution(
+                        SPACE_ACCESS_SUMMARY,
+                        space_access_card(),
+                        agent_routing_preflight_artifact(&preflight),
+                    ));
                 }
                 if let AgentRoutingPreflightRoute::Browser { continue_building } = preflight.route {
                     if browser_routes.is_some()
@@ -10317,8 +10354,7 @@ impl JobProcessor {
             .flatten();
 
         drop(codex_guard);
-        let mut outcome = extract_codex_outcome(&output.final_json)?;
-        user_input_request::validate_outcome_scope(job, &outcome)?;
+        let mut outcome = extract_job_outcome(job, &output.final_json)?;
         outcome.read_files = normalize_codex_read_files(&workspace_dir, outcome.read_files);
         held_pages.leave_out_returned(&workspace_dir, &mut outcome.files);
         let clean_ambient_decline = clean_ambient_participation_decline(
@@ -11219,11 +11255,7 @@ impl JobProcessor {
             );
             let retry_safety_check_downgrade_warning =
                 extract_safety_check_downgrade_warning(&retry_raw_messages);
-            let mut retry_outcome = match extract_codex_outcome(&retry_output.final_json).and_then(
-                |outcome| {
-                    user_input_request::validate_outcome_scope(job, &outcome).map(|()| outcome)
-                },
-            ) {
+            let mut retry_outcome = match extract_job_outcome(job, &retry_output.final_json) {
                 Ok(outcome) => outcome,
                 // As when it fails: it brings no card, and the first answer stands.
                 Err(error) if adds_a_missing_card => {
@@ -11735,8 +11767,7 @@ impl JobProcessor {
                 ));
 
                 let mut finalization_outcome =
-                    extract_codex_outcome(&finalization_output.final_json)?;
-                user_input_request::validate_outcome_scope(job, &finalization_outcome)?;
+                    extract_job_outcome(job, &finalization_output.final_json)?;
                 finalization_outcome.files.clear();
                 self.check_team_plan_actions(job, &mut finalization_outcome);
                 log_browser_requests_dropped_as_read(job, &finalization_output.final_json);
@@ -13540,7 +13571,7 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
                 - Do not create a `multi_agent_plan` for a narrow recovery question. Do not edit files.\n\
                 - If the active conversation already contains a recent matching team/workstream/lead answer, treat that as stronger evidence than older context cards or broader conversation search results. If multiple current runs match, say which one you used or ask one clarification.\n\
                 - Do not answer from raw runtime/session logs or `.codex-runtime*` artifacts unless the user explicitly asked to inspect runtime debug logs.\n\
-                - If lookup is empty or ambiguous, state exactly what was searched and ask one short clarification.\n",
+                - If a local lookup is empty or ambiguous, ask one short clarification.\n",
                     SECRET_REJECTION_CONTRACT,
                     "- Always finish with the required final JSON response.\n",
                 ]
@@ -13803,6 +13834,15 @@ Avoid creating dependency caches or stores in the canonical workspace root when 
                 &mut prompt_section_metrics,
                 "browserChoice",
                 BROWSER_CHOICE_CONTRACT,
+            );
+        }
+
+        if space_access_offered(job) && !final_output_mode.allow_plain_text_final_fallback() {
+            append_prompt_section(
+                &mut prompt,
+                &mut prompt_section_metrics,
+                "spaceAccess",
+                "\n- If an explicit cross-space request is blocked because a complete `--connected` list has no spaces or lacks a requested space, stop there. Return only { type: 'request_space_access' } in `actions`, without arguments. The picker explains access. Use a short access request as `summary`. Never ask for local work, empty chats or a failed or incomplete read.\n",
             );
         }
 
@@ -14193,6 +14233,7 @@ struct CodexSuggestedSecret {
 enum CodexAction {
     RequestBrowser(browser_request::BrowserRequest),
     RequestAutomationSetup,
+    RequestSpaceAccess,
     RequestUserInput(user_input_request::WorkerInputRequest),
     MultiAgentPlan {
         plan: JsonValue,
@@ -14855,6 +14896,25 @@ fn parse_line_range(value: &JsonValue) -> Option<LineRange> {
 
 const DEFAULT_CODEX_OUTCOME_SUMMARY: &str = "Codex automation completed the request.";
 
+// Only the controller can offer this picker on the current turn. A card from
+// an earlier turn in the same model thread is not permission to ask again.
+fn space_access_offered(job: &LeaseJob) -> bool {
+    job.payload["spaceAccessRequests"] == true
+        && !job_is_unattended(job)
+        && !browser_request_unsupported(job)
+}
+
+fn extract_job_outcome(job: &LeaseJob, value: &JsonValue) -> Result<CodexOutcome> {
+    let mut outcome = extract_codex_outcome(value)?;
+    user_input_request::validate_outcome_scope(job, &outcome)?;
+    if !space_access_offered(job) {
+        outcome
+            .actions
+            .retain(|a| !matches!(a, CodexAction::RequestSpaceAccess));
+    }
+    Ok(outcome)
+}
+
 fn extract_codex_outcome(value: &JsonValue) -> Result<CodexOutcome> {
     let mut summary = value
         .get("summary")
@@ -14888,7 +14948,7 @@ fn extract_codex_outcome(value: &JsonValue) -> Result<CodexOutcome> {
         summary = reply;
     }
     let mut actions = parse_codex_actions(value);
-    if !automation_setup_requested(value)
+    if !setup_requested(value)
         && let Some(request) = user_input_request::parse_action(value)?
     {
         if summary.trim().is_empty() || summary == DEFAULT_CODEX_OUTCOME_SUMMARY {
@@ -14978,28 +15038,29 @@ fn normalize_codex_outcome_summary_text(summary: &str) -> String {
 
 // Even a malformed setup request excludes other actions. Recognize the
 // parser's usual aliases here, but accept only the canonical spelling below.
-fn automation_setup_requested(value: &JsonValue) -> bool {
+fn setup_requested(value: &JsonValue) -> bool {
     value
         .get("actions")
         .and_then(JsonValue::as_array)
         .is_some_and(|actions| {
-            actions.iter().any(|action| {
-                action
-                    .get("type")
-                    .and_then(JsonValue::as_str)
-                    .is_some_and(|kind| {
-                        kind.trim()
-                            .replace('-', "_")
-                            .eq_ignore_ascii_case("request_automation_setup")
-                    })
-            })
+            requests_action(actions, "request_automation_setup")
+                || requests_action(actions, "request_space_access")
         })
+}
+
+fn requests_action(actions: &[JsonValue], kind: &str) -> bool {
+    actions.iter().any(|action| {
+        action
+            .get("type")
+            .and_then(JsonValue::as_str)
+            .is_some_and(|raw| raw.trim().replace('-', "_").eq_ignore_ascii_case(kind))
+    })
 }
 
 // A sparse setup request has only its type. Strict replies must also include
 // every other field in the action grammar, each set to null.
-fn automation_setup_without_arguments(map: &JsonMap<String, JsonValue>) -> bool {
-    if map.get("type").and_then(JsonValue::as_str) != Some("request_automation_setup") {
+fn setup_without_arguments(map: &JsonMap<String, JsonValue>, kind: &str) -> bool {
+    if map.get("type").and_then(JsonValue::as_str) != Some(kind) {
         return false;
     }
     if map.len() == 1 {
@@ -15037,11 +15098,20 @@ fn parse_codex_actions(value: &JsonValue) -> Vec<CodexAction> {
 
     // Owner review is the only possible result, including when a browser,
     // plan or credential action appears before the setup request.
-    if automation_setup_requested(value) {
+    if setup_requested(value) {
+        if let [request] = actions.as_slice()
+            && let Some(map) = request.as_object()
+            && setup_without_arguments(map, "request_space_access")
+        {
+            return vec![CodexAction::RequestSpaceAccess];
+        }
+        if requests_action(actions, "request_space_access") {
+            return Vec::new();
+        }
         return if actions
             .iter()
             .filter_map(JsonValue::as_object)
-            .any(automation_setup_without_arguments)
+            .any(|map| setup_without_arguments(map, "request_automation_setup"))
         {
             vec![CodexAction::RequestAutomationSetup]
         } else {
@@ -16535,6 +16605,18 @@ fn stream_settled_cards(
 /// (`groupParticipation.decision: "agent_evaluation"`): there the controller
 /// reads an empty reply as no answer, not as none to show.
 fn post_only_the_card(job: &LeaseJob, outcome: &mut CodexOutcome) {
+    // The picker already names the space and explains the grant. Leave a
+    // short reply in history even after the person dismisses the card.
+    if matches!(
+        outcome.actions.as_slice(),
+        [CodexAction::RequestSpaceAccess]
+    ) && outcome.files.is_empty()
+        && outcome.read_files.is_empty()
+        && outcome.snippet.is_none()
+    {
+        outcome.summary = SPACE_ACCESS_SUMMARY.to_string();
+        return;
+    }
     let only_a_card = !outcome.actions.is_empty()
         && outcome
             .actions
@@ -16677,6 +16759,20 @@ fn build_final_messages_from_outcome(
     messages
 }
 
+const SPACE_ACCESS_SUMMARY: &str = "I need read access to continue.";
+
+fn space_access_card() -> JobMessage {
+    JobMessage {
+        content: "Choose a space in Connected spaces to let me read its shared chat excerpts."
+            .to_string(),
+        message_type: Some("action_request".to_string()),
+        metadata: Some(json!({
+            "messageType": "action_request",
+            "details": { "spaceAccess": true },
+        })),
+    }
+}
+
 fn build_final_messages_from_actions(
     actions: &[CodexAction],
     workspace_dir: Option<&Path>,
@@ -16698,6 +16794,7 @@ fn build_final_messages_from_actions(
             CodexAction::RequestUserInput(_) => {}
             // The reply carries its own question ([`choice_question::close_reply`]).
             CodexAction::RequestChoice(_) => {}
+            CodexAction::RequestSpaceAccess => out.push(space_access_card()),
             CodexAction::RequestAutomationSetup => out.push(JobMessage {
                 content: "Open Automations to review an existing setup or save a private draft under Incoming reports. Event delivery needs separate setup.".to_string(),
                 message_type: Some("action_request".to_string()),
@@ -21729,6 +21826,7 @@ pub(crate) struct RoutingPreflightRequest {
     /// The browser skill's routing section, when the browser routes are offered.
     pub(crate) browser_routes: Option<String>,
     plugin_setup_catalog: Vec<String>,
+    space_access: bool,
     /// The history projection's counts.
     pub(crate) history_metrics: JsonValue,
 }
@@ -21800,19 +21898,32 @@ fn routing_preflight_request(
     } else {
         String::new()
     };
-    let plugin_setup_catalog = if interactive {
-        plugin_setup::catalog(job, prompt_text).unwrap_or_default()
+    let can_offer_setup = interactive
+        && job.payload["prompt_text"].as_str().map(str::trim) == Some(prompt_text.trim())
+        && !main_owns_ambient_participation(job)
+        && !message_carries_attachments(job)
+        && !conversation_began_with_skill_setup(job);
+    let plugin_setup_catalog = if can_offer_setup {
+        plugin_setup::catalog(job).unwrap_or_default()
     } else {
         Vec::new()
     };
     let setup = plugin_setup::hint(&plugin_setup_catalog);
+    let space_access = can_offer_setup
+        && space_access_offered(job)
+        && job.payload["spaceConnectionsEmpty"] == true;
+    let access = if space_access {
+        "\nThe controller confirmed this space has no connections. Choose `request_space_access` instead of `cross_chat_lookup` only when the latest request explicitly needs chats from another Instafy space and cannot proceed without access. Exclude local or implicit Home catch-ups, quoted requests, questions about connecting, and mixed work. Set `selectedSkills` and `observationCommands` to [], `workspaceFileChangeRequirement` to `none`, lookup, command and research flags false. Studio asks for approval.\n"
+    } else {
+        ""
+    };
     let home = if is_home_chat(job) {
         ROUTING_HOME_FACT
     } else {
         ""
     };
     let (prompt, history_metrics) = agent_routing_primary_prompt(
-        &format!("{shared_start}{pages}{views}{setup}{home}{rest}"),
+        &format!("{shared_start}{pages}{views}{setup}{home}{access}{rest}"),
         &job.payload,
     );
     RoutingPreflightRequest {
@@ -21820,6 +21931,7 @@ fn routing_preflight_request(
         shared_start,
         browser_routes,
         plugin_setup_catalog,
+        space_access,
         history_metrics,
     }
 }
@@ -23045,7 +23157,7 @@ fn context_recovery_lookup_section() -> String {
         - If an older CLI explicitly rejects `--transcript` as unknown, retry without that flag; truncated output is incomplete evidence.\n\
         - Do not substitute shell searches over raw runtime/session files such as `.codex-runtime*`, `.codex-runtime-fallback`, `.codex/sessions`, or runtime logs. Those files are debugging traces, not the user-facing conversation memory contract.\n\
         - Runtime jobs provide controller auth and project/conversation IDs through the environment; do not ask the user to sign in unless the CLI returns an auth error.\n\
-        - If lookup is empty or ambiguous, say what was searched and ask one short clarification. Always finish in the final response format required for this task.\n"
+        - Always finish in the final response format required for this task.\n"
         .to_string();
     // Focused lookups and their recovery turns skip the workspace skill snapshot.
     // Share the read policy without loading the scheduled delivery workflow.
@@ -47485,6 +47597,135 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn routing_can_offer_only_the_picker_on_a_confirmed_empty_interactive_turn() {
+        let tmp = tempdir().unwrap();
+        let prompt = "Check another space";
+        let mut job = test_lease_job(
+            Some("feature"),
+            json!({
+                "prompt_text":prompt,"spaceAccessRequests":true,
+                "metadata":{"spaceConnectionsEmpty":true}
+            }),
+        );
+        let request =
+            |job: &LeaseJob| routing_preflight_request(job, tmp.path(), prompt, None, false, false);
+        let ordinary = request(&job);
+        assert!(!ordinary.space_access);
+        job.payload["spaceConnectionsEmpty"] = json!(true);
+        let eligible = request(&job);
+        assert!(eligible.space_access);
+        assert_eq!(eligible.shared_start, ordinary.shared_start);
+        assert!(eligible.prompt.contains("request_space_access"));
+        assert!(!ordinary.prompt.contains("request_space_access"));
+
+        let answer = json!({
+            "route":"request_space_access", "selectedSkills":[],
+            "workspaceFileChangeRequirement":"none", "requiresContextLookup":false,
+            "requiresCommandExecution":false, "deeperResearch":false,
+            "observationCommands":[], "workerQuestionReply":null
+        });
+        let offered = |reply: &JsonValue, allow| {
+            parse_agent_routing_preflight_with_catalog(reply, &[], allow)
+                .is_some_and(|p| p.route == AgentRoutingPreflightRoute::RequestSpaceAccess)
+        };
+        assert!(offered(&answer, eligible.space_access));
+        assert!(!offered(&answer, ordinary.space_access));
+        for (field, other) in [
+            ("selectedSkills", json!(["untrusted"])),
+            ("requiresContextLookup", json!(true)),
+            ("requiresCommandExecution", json!(true)),
+            ("workspaceFileChangeRequirement", json!("required")),
+            ("workerQuestionReply", json!({})),
+        ] {
+            let mut mixed = answer.clone();
+            mixed[field] = other;
+            assert!(!offered(&mixed, true), "{field}");
+        }
+        job.payload["spaceAccessRequests"] = json!(false);
+        assert!(!request(&job).space_access);
+        job.payload["spaceAccessRequests"] = json!(true);
+        job.payload["metadata"]["automation"] = json!({});
+        assert!(!request(&job).space_access);
+    }
+
+    #[test]
+    fn space_access_after_a_connected_lookup_requires_the_current_lease() {
+        let tmp = tempdir().unwrap();
+        let processor = test_job_processor(tmp.path());
+        let reply = json!({"summary":"I couldn't check the requested space.",
+            "actions":[{"type":"request_space_access"}]});
+        let thread = json!({"defaultThreadId":"prior","historyReplayRequired":false});
+        let mut job = job_with_agent_routing_preflight(
+            &test_lease_job(
+                Some("feature"),
+                json!({"metadata":{"spaceAccessRequests":true}}),
+            ),
+            &test_agent_routing_preflight(AgentRoutingPreflightRoute::CrossChatLookup, true, false),
+        );
+        let check = |job: &LeaseJob, offered: bool| {
+            let (prompt, _, _) = processor
+                .build_prompt_with_text(
+                    &job.project_id.unwrap(),
+                    job,
+                    tmp.path(),
+                    "Catch me up across spaces",
+                    false,
+                    Some(&thread),
+                    &[],
+                    None,
+                    None,
+                )
+                .unwrap();
+            assert_eq!(prompt.contains("request_space_access"), offered);
+            let mut outcome = extract_job_outcome(job, &reply).unwrap();
+            post_only_the_card(job, &mut outcome);
+            let cards = build_final_messages_from_outcome(&outcome, None);
+            if offered {
+                assert!(prompt.contains("instafy conversation list --connected --json"));
+                assert!(prompt.contains("Skip local searches and clarification"));
+                assert_eq!(outcome.summary, "I need read access to continue.");
+                assert!(!prompt.contains("say what was searched"));
+                assert!(!outcome_defers_command_execution(&outcome));
+                assert_eq!(cards.len(), 1);
+                assert_eq!(cards[0].message_type.as_deref(), Some("action_request"));
+                assert_eq!(
+                    cards[0].metadata,
+                    Some(json!({
+                        "messageType":"action_request", "details":{"spaceAccess":true}
+                    }))
+                );
+            } else {
+                assert_eq!(outcome.summary, "I couldn't check the requested space.");
+                assert!(cards.is_empty());
+            }
+        };
+        check(&job, false);
+        job.payload["spaceAccessRequests"] = json!(true);
+        check(&job, true);
+        job.payload["homeChat"] = json!(true);
+        check(&job, true);
+        job.payload["metadata"]["automation"] = json!({});
+        check(&job, false);
+        job.payload["metadata"]["automation"] = JsonValue::Null;
+        job.payload["spaceAccessRequests"] = json!(false);
+        check(&job, false);
+    }
+
+    #[test]
+    fn space_access_rejects_mixed_requests() {
+        let request = json!({"type":"request_space_access"});
+        for other in [
+            request.clone(),
+            json!({"type":"request_automation_setup"}),
+            json!({"type":"request_secret","name":"API_KEY"}),
+            json!({"type":"request_user_input"}),
+        ] {
+            let reply = json!({"actions":[other,request]});
+            assert!(extract_codex_outcome(&reply).unwrap().actions.is_empty());
+        }
+    }
+
+    #[test]
     fn automation_setup_is_one_fixed_handoff_without_credential_requests() {
         let actions = parse_codex_actions(&json!({"actions": [
             {"type": "request_secret", "name": "EXAMPLE_TOKEN"},
@@ -47556,41 +47797,56 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn automation_setup_accepts_only_the_type_or_strict_schema_padding() {
+    fn automation_setup_and_space_access_accept_only_the_type_or_strict_schema_padding() {
         let schema = crate::codex::default_final_output_json_schema();
-        let required = schema["properties"]["actions"]["items"]["required"]
+        let fields = schema["properties"]["actions"]["items"]["required"]
             .as_array()
             .unwrap();
-        let sparse = json!({"type": "request_automation_setup"});
-        let mut strict = sparse.clone();
-        for field in required {
-            let key = field.as_str().unwrap();
-            if key != "type" {
-                strict[key] = JsonValue::Null;
+        for kind in ["request_automation_setup", "request_space_access"] {
+            let sparse = json!({"type": kind});
+            let mut strict = sparse.clone();
+            for field in fields {
+                let key = field.as_str().unwrap();
+                if key != "type" {
+                    strict[key] = JsonValue::Null;
+                }
             }
-        }
-        let actions = parse_codex_actions(&json!({"actions": [strict]}));
-        assert!(matches!(
-            actions.as_slice(),
-            [CodexAction::RequestAutomationSetup]
-        ));
-        for action in [sparse, strict] {
-            for (key, value) in [
-                ("url", json!("https://example.test/")),
-                ("provider", json!("github")),
-                ("requiredScopes", json!(["write"])),
-                ("token", json!("placeholder")),
-                ("automationId", json!("other")),
-                ("args", json!({})),
-                ("description", json!("do this")),
-                ("unknown", JsonValue::Null),
-            ] {
-                let mut invalid = action.clone();
-                invalid[key] = value;
-                let actions = parse_codex_actions(&json!({"actions": [
-                    invalid, {"type": "request_secret", "name": "EXAMPLE_TOKEN"}
-                ]}));
-                assert!(actions.is_empty(), "unexpected action for {key}");
+            for action in [sparse, strict] {
+                let actions = parse_codex_actions(&json!({"actions":[action]}));
+                assert!(matches!(
+                    (kind, actions.as_slice()),
+                    (
+                        "request_automation_setup",
+                        [CodexAction::RequestAutomationSetup]
+                    ) | ("request_space_access", [CodexAction::RequestSpaceAccess])
+                ));
+                for (key, value) in [
+                    ("url", json!("https://example.test/")),
+                    ("provider", json!("github")),
+                    ("requiredScopes", json!(["write"])),
+                    ("token", json!("placeholder")),
+                    ("automationId", json!("other")),
+                    ("targetProjectId", json!("other")),
+                    ("includeReviews", json!(true)),
+                    ("label", json!("approve")),
+                    ("args", json!({})),
+                    ("description", json!("do this")),
+                    ("unknown", JsonValue::Null),
+                ] {
+                    let mut invalid = action.clone();
+                    invalid[key] = value;
+                    assert!(
+                        parse_codex_actions(&json!({"actions": [invalid]})).is_empty(),
+                        "{kind} accepted {key}"
+                    );
+                    assert!(
+                        parse_codex_actions(&json!({"actions": [
+                            invalid, {"type": "request_secret", "name": "EXAMPLE_TOKEN"}
+                        ]}))
+                        .is_empty(),
+                        "{kind} restored an action beside {key}"
+                    );
+                }
             }
         }
     }

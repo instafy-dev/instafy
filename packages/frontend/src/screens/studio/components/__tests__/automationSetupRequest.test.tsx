@@ -69,6 +69,17 @@ describe("automation setup from a conversation", () => {
     expect(tabs.openPanelTab).not.toHaveBeenCalled();
   });
 
+  it("never runs model-supplied actions or preselects a target on a space request", async () => {
+    for (const extra of [{ targetProjectId: "other" }, { includeReviews: true },
+      { pluginSetup: "calendar" }, { actions: [{ eventName: "connect" }] }]) {
+      await render({ spaceAccess: true, ...extra });
+      expect(button()).toBeNull();
+      expect(container.textContent).toContain("unavailable");
+    }
+    await render({ spaceAccess: true }, "user");
+    expect(container.textContent).toContain("unavailable");
+  });
+
   it("refuses user-authored or mixed instructions without falling through to a generic action", async () => {
     await render({ automationSetup: true }, "user");
     expect(button()).toBeNull();

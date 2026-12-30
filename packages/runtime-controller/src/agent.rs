@@ -6466,12 +6466,19 @@ pub(crate) async fn lease_next_agent_job(
     // payload, and the payload of a turn that waited for none, stay as
     // dispatch built them.
     crate::message_turns::resume_after_waiting(transaction, project_id, &row, &mut payload).await?;
-    // Home is a routing hint for this lease, never an access grant or a
-    // caller-supplied property. Recheck the shortcut's audience on each lease.
+    // Compute hints for this lease only. None can grant access.
     if let Some(fields) = payload.as_object_mut() {
         fields.remove("homeChat");
-        if let Some(runtime) = runtime_id.filter(|_| row.get("selected_home")) {
-            if crate::space_connections::interactive_owner_turn(
+        fields.remove("spaceAccessRequests");
+        fields.remove("spaceConnectionsEmpty");
+        let home = row.get::<_, bool>("selected_home");
+        let may_ask = fields.get("metadata").is_some_and(|metadata| {
+            metadata[crate::dispatch::CONVERSATION_VISIBILITY_KEY] == "private"
+                && metadata["_controllerGoal"]["userTurn"] == true
+                && metadata.get("spaceAccessReply").is_none()
+        });
+        if let Some(runtime) = runtime_id.filter(|_| home || may_ask) {
+            if let Some(empty) = crate::space_connections::interactive_owner_connections_empty(
                 transaction,
                 row.get("id"),
                 *project_id,
@@ -6479,7 +6486,15 @@ pub(crate) async fn lease_next_agent_job(
             )
             .await?
             {
-                fields.insert("homeChat".into(), JsonValue::Bool(true));
+                if home {
+                    fields.insert("homeChat".into(), JsonValue::Bool(true));
+                }
+                if may_ask {
+                    fields.insert("spaceAccessRequests".into(), JsonValue::Bool(true));
+                    if empty {
+                        fields.insert("spaceConnectionsEmpty".into(), JsonValue::Bool(true));
+                    }
+                }
             }
         }
     }

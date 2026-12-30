@@ -141,6 +141,8 @@ impl Fixture {
         let leased = h.lease(h.space.runtime).await?;
         assert_eq!(leased["conversation_id"], review["conversationId"]);
         assert!(leased["payload"].get("homeChat").is_none());
+        assert!(leased["payload"].get("spaceAccessRequests").is_none());
+        assert!(leased["payload"].get("spaceConnectionsEmpty").is_none());
         let client = &leased["payload"]["metadata"]["client"];
         assert_eq!(client["timezone"], "Asia/Kathmandu");
         assert_eq!(client["locale"], "en-GB");
@@ -668,7 +670,7 @@ async fn home_hint_requires_the_current_private_home_and_a_person_turn() -> anyh
             let job = h.send(s.owner, chat, person()).await?;
             sql(
                 &h.pool,
-                "update agent_jobs set payload = payload || '{\"homeChat\":true}'::jsonb where id=$1",
+                "update agent_jobs set payload = payload || '{\"homeChat\":true,\"spaceAccessRequests\":true,\"spaceConnectionsEmpty\":true}'::jsonb where id=$1",
                 &[&job.id],
             )
             .await?;
@@ -690,6 +692,8 @@ async fn home_hint_requires_the_current_private_home_and_a_person_turn() -> anyh
             let lease = h.lease(s.runtime).await?;
             assert_eq!(lease["conversation_id"], json!(chat));
             assert!(lease["payload"].get("homeChat").is_none());
+            assert_eq!(lease["payload"]["spaceAccessRequests"] == true, chat == other);
+            assert_eq!(lease["payload"].get("spaceConnectionsEmpty").is_some(), chat == other);
             if chat == other {
                 let token = lease["controller_token"].as_str().unwrap();
                 assert!(f.read(token, "/conversations").await?.get("localChats").is_none());
@@ -697,6 +701,131 @@ async fn home_hint_requires_the_current_private_home_and_a_person_turn() -> anyh
             h.complete(s.runtime, job.id, json!({"outcome":"succeeded","summary":"Done"}))
                 .await?;
         }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn space_access_card_connects_once_for_a_private_turn_and_allows_the_follow_up(
+) -> anyhow::Result<()> {
+    with_space("connection-card", false, |h| async move {
+        let f = Fixture::new(h).await?;
+        let h = &f.h;
+        let s = &h.space;
+        let chat = s.log;
+        sql(
+            &h.pool,
+            "update conversations set visibility='private', root_conversation_id=id where id=$1",
+            &[&chat],
+        )
+        .await?;
+        let mut previous = Uuid::new_v4();
+        for turn in 0..4 {
+            let sent = h.send(s.owner, chat, person()).await?;
+            let lease = h.lease(s.runtime).await?;
+            assert_eq!(lease["payload"]["spaceAccessRequests"], true);
+            assert_eq!(lease["payload"]["spaceConnectionsEmpty"], true);
+            assert!(lease["payload"].get("homeChat").is_none());
+            let agent = h.agent_token(s.runtime).await?;
+            let (status, msg) = h.call("POST", "/agent/message", Some(&agent), Some(json!({
+                "job_id":sent.id, "message_type":"action_request", "content":"Connect a space",
+                "metadata":{"messageType":"action_request","details":{"spaceAccess":true}}
+            }))).await?;
+            assert_eq!(status, StatusCode::OK, "{msg}");
+            let card: Uuid = sql_one(
+                &h.pool,
+                "select last_message_id from conversations where id=$1",
+                &[&chat],
+            )
+            .await?;
+            h.complete(
+                s.runtime,
+                sent.id,
+                json!({"outcome":"succeeded","summary":"A connection is needed."}),
+            )
+            .await?;
+            // Supersede a card by a later attempt or a recorded user
+            // message that hasn't dispatched a job yet.
+            if turn == 0 {
+                sql(&h.pool, "update agent_jobs set lease_attempts=lease_attempts+1 where id=$1", &[&sent.id]).await?;
+            } else if turn == 1 {
+                sql(&h.pool, "insert into conversation_messages(id,project_id,conversation_id,created_by,role,content,metadata)
+                    values(gen_random_uuid(),$1,$2,$3,'user','Change of plan','{}'::jsonb)", &[&s.project_id,&chat,&s.owner]).await?;
+            }
+            if turn < 2 {
+                f.call(&f.token, "POST", "", Some(json!({"targetProjectId":f.target, "requestMessageId":card})), StatusCode::CONFLICT).await?;
+                continue;
+            }
+            f.call(
+                &f.token,
+                "POST",
+                "",
+                Some(json!({"targetProjectId":f.target, "requestMessageId":previous})),
+                StatusCode::CONFLICT,
+            )
+            .await?;
+            previous = card;
+        }
+        let body = json!({"targetProjectId":f.target,"requestMessageId":previous});
+        let mut reviews = body.clone();
+        reviews["includeReviews"] = json!(true);
+        f.call(&f.token, "POST", "", Some(reviews), StatusCode::BAD_REQUEST)
+            .await?;
+        f.call(
+            &h.token(s.member),
+            "POST",
+            "",
+            Some(body.clone()),
+            StatusCode::FORBIDDEN,
+        )
+        .await?;
+        assert_eq!(f.spaces(&f.token).await?, json!([]));
+        let grant = f
+            .call(&f.token, "POST", "", Some(body.clone()), StatusCode::OK)
+            .await?;
+        assert_eq!(grant["includeReviews"], false);
+        let accepted: Uuid = sql_one(
+            &h.pool,
+            "select (metadata->>'spaceAccessConnectionId')::uuid from conversation_messages where id=$1",
+            &[&previous],
+        ).await?;
+        assert_eq!(grant["id"], json!(accepted));
+        f.call(&f.token, "POST", "", Some(body), StatusCode::CONFLICT)
+            .await?;
+        // A later machine fallback notice would replace the preview under test.
+        h.state
+            .runtime_preferences
+            .set(s.project_id, Some(s.runtime), Some("user".into()), None)
+            .await;
+        let sent = h
+            .send(
+                s.owner,
+                chat,
+                json!({"spaceAccessReply":previous, "displayContent":"Connected Launch"}),
+            )
+            .await?;
+        let preview: String = sql_one(
+            &h.pool,
+            "select last_message_preview from conversations where id=$1",
+            &[&chat],
+        )
+        .await?;
+        assert_eq!(preview, "Connected Launch");
+        let lease = h.lease(s.runtime).await?;
+        assert!(lease["payload"].get("spaceAccessRequests").is_none());
+        assert!(lease["payload"].get("spaceConnectionsEmpty").is_none());
+        let token = lease["controller_token"].as_str().unwrap();
+        assert_eq!(
+            f.read(token, "/conversations").await?["spaces"][0]["projectId"],
+            json!(f.target)
+        );
+        h.complete(
+            s.runtime,
+            sent.id,
+            json!({"outcome":"succeeded","summary":"Done"}),
+        )
+        .await?;
         Ok(())
     })
     .await
@@ -712,6 +841,12 @@ async fn leased_home_turn_reads_only_while_private_and_cannot_manage_grants() ->
         let chat = f.home_chat().await?;
         let grant = f.connect(false).await?;
         let sent = h.send(s.owner, chat, person()).await?;
+        sql(
+            &h.pool,
+            "update agent_jobs set payload = payload || '{\"spaceConnectionsEmpty\":true}'::jsonb where id=$1",
+            &[&sent.id],
+        )
+        .await?;
         // Deleting a space can already hold the project row while waiting
         // for the job. The Home hint must not take these locks in reverse.
         let mut connection = h.pool.get().await?;
@@ -726,6 +861,8 @@ async fn leased_home_turn_reads_only_while_private_and_cannot_manage_grants() ->
             .await??;
         deleting.rollback().await?;
         assert_eq!(lease["payload"]["homeChat"], true);
+        assert_eq!(lease["payload"]["spaceAccessRequests"], true);
+        assert!(lease["payload"].get("spaceConnectionsEmpty").is_none());
         let token = lease["controller_token"].as_str().expect("leased turn");
         assert_eq!(
             f.spaces(token).await?,

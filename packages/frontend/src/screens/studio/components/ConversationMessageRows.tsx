@@ -1,11 +1,11 @@
 import { ChatRowGroups } from "./ChatRowGroups";
 import { ReplyRowText, useReplyRowLayout } from "./useReplyRowLayout";
-import { isAutomaticGoalStep } from "../../../conversations/conversationGoals";
+import { promptNoticeKind } from "./chatPromptNotice";
 import { usePromptSendFailureVersion } from "../../../conversations/sentPromptRegistry";
 import { isReplyDraftMessage } from "../../../conversations/replyDrafts";
 import { showsTurnEngineSpeakerLine } from "../../../conversations/runFailurePresentation";
 import { useChatTextSize } from "../../../theme/ThemeProvider";
-import { memo, useEffect, useMemo, type ComponentProps, type JSX, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { memo, useEffect, useMemo, type ComponentProps, type JSX, type MouseEvent as ReactMouseEvent } from "react";
 import type { ChatMessage } from "../types";
 import { isCurrentUserChatMessage } from "./chatMessageDetailHelpers";
 import { repeatedHandoffQuote } from "./agentHandoffDraft";
@@ -29,12 +29,11 @@ import type { ChatSpeakerMarker } from "./chatSpeakerMarker";
 import {
   AssistantMessageEntry,
   NotchedMessageShell,
-  BrowserRequestNoticeRow,
-  GoalStepNoticeRow,
+  PromptNoticeRow,
   extractChatAttachments,
   UserMessageBubble,
 } from "./ChatMessageEntries";
-import { isBrowserNoticePrompt, isUnsentBrowserNoticePrompt } from "./browserHandBack";
+import { isUnsentBrowserNoticePrompt } from "./browserHandBack";
 import {
   AssistantSpeakerIdentityLabel,
   TurnEngineSpeakerLine,
@@ -68,8 +67,8 @@ import { isRecord } from "../../../utils/isRecord";
  * opened). That line is nobody's bubble, though its prompt names a person.
  */
 function neighborInGroup(neighbor: ChatMessage | undefined): ChatMessage | null {
-  if (!neighbor || isAutomaticGoalStep(neighbor)) return null;
-  return isBrowserNoticePrompt(neighbor) && !isUnsentBrowserNoticePrompt(neighbor) ? null : neighbor;
+  if (!neighbor) return null;
+  return promptNoticeKind(neighbor) && !isUnsentBrowserNoticePrompt(neighbor) ? null : neighbor;
 }
 
 function stringField(value: unknown): string {
@@ -346,26 +345,18 @@ const TranscriptRows = memo(function TranscriptRows({
         }
         // A one-line notice has a row of its own too, so that a chat can be
         // opened at it and keep its place by it.
-        const pushNotice = (notice: ReactNode) => rows.push(
-          <DeferredChatMessageRow key={message.id} message={message} layoutKey="notice" eager eligible={false}
-            targeted={message.id === targetedMessageId} highlighted={message.id === highlightedMessageId}>
-            {notice}
-          </DeferredChatMessageRow>,
-        );
-        // A continuation sent to Instafy's browser for a card reads as a
-        // one-line notice, not as a message the person wrote. One whose
-        // dispatch failed shows nothing; a card keeps its button with the
-        // error. A chat opened at one shows it all the same: it was stored. A
-        // hand-back of what the browser found never comes here: its turn is
-        // part of the browser turn's row (routedBrowserFold.ts).
-        if (message.role === "user" && isBrowserNoticePrompt(message)) {
+        const notice = promptNoticeKind(message);
+        if (notice) {
+          // A refused browser send leaves the button on its card. A chat
+          // opened at this message still shows it, since it was stored.
           if (!isUnsentBrowserNoticePrompt(message) || message.id === targetedMessageId) {
-            pushNotice(<BrowserRequestNoticeRow message={message} />);
+            rows.push(
+              <DeferredChatMessageRow key={message.id} message={message} layoutKey="notice" eager eligible={false}
+                targeted={message.id === targetedMessageId} highlighted={message.id === highlightedMessageId}>
+                <PromptNoticeRow message={message} kind={notice} />
+              </DeferredChatMessageRow>,
+            );
           }
-          continue;
-        }
-        if (isAutomaticGoalStep(message)) {
-          pushNotice(<GoalStepNoticeRow message={message} />);
           continue;
         }
         const normalizedCurrentUserId = typeof currentUserId === "string" ? currentUserId.trim() : "";
