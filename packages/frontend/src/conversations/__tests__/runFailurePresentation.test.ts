@@ -709,7 +709,7 @@ describe("resolveRunFailureAutoRetryDelayMs", () => {
   });
 
   it("asks for the original question after a failed space access follow-up without resending the notice", () => {
-    const reply = { spaceAccessReply: "0b5ac612-ab56-440c-b917-57312450b257", choiceAnswer: { agentHandle: "helper" } };
+    const reply = { spaceAccessReply: crypto.randomUUID(), choiceAnswer: { agentHandle: "helper" } };
     for (const metadata of [reply, { prompt_metadata: { ...reply, dispatchContent: "What changed?" } }]) {
       const prompt = { content: "Connected Design", metadata };
       expect(retryInputRecovery(prompt)).toEqual({
