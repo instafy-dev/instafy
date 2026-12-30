@@ -3,6 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { KeyboardTurnContext } from "../../../useStudioViewportState";
 import type { ChatMessage } from "../../types";
 import { DeferredChatMessageRow, DeferredChatRows } from "../DeferredChatMessageRow";
 
@@ -108,8 +109,8 @@ describe("DeferredChatMessageRow", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  async function render(options: { eligible?: boolean; eager?: boolean; targeted?: boolean; layoutKey?: string; messageCount?: number } = {}) {
-    await act(async () => root.render(
+  async function render(options: { eligible?: boolean; eager?: boolean; targeted?: boolean; layoutKey?: string; messageCount?: number; turning?: boolean } = {}) {
+    const transcript = (
       <div data-testid="chat-message-scroll">
         <DeferredChatRows messageCount={options.messageCount ?? 400}>
           {messages.map((message) => <DeferredChatMessageRow
@@ -126,7 +127,10 @@ describe("DeferredChatMessageRow", () => {
             </article>
           </DeferredChatMessageRow>)}
         </DeferredChatRows>
-      </div>,
+      </div>
+    );
+    await act(async () => root.render(
+      <KeyboardTurnContext.Provider value={!!options.turning}>{transcript}</KeyboardTurnContext.Provider>,
     ));
   }
 
@@ -354,6 +358,39 @@ describe("DeferredChatMessageRow", () => {
     await act(async () => root.render(null));
     await render();
     expect(rows().map((row) => row.style.height)).toEqual(["220px", "220px", "220px"]);
+  });
+
+  it("keeps offscreen heights through a keyboard turn, showing any row that enters view", async () => {
+    const { Capacitor } = await import("@capacitor/core");
+    vi.spyOn(Capacitor, "getPlatform").mockReturnValue("ios");
+    await render();
+    await intersection(false);
+    await animationFrame();
+    await render({ turning: true });
+    vi.spyOn(window, "innerWidth", "get").mockReturnValue(874);
+    rowWidth = 750;
+    rowHeight = 90;
+    await act(async () => window.dispatchEvent(new Event("resize")));
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(0);
+    await resize();
+    await render({ turning: true });
+    await intersection(true, [rows()[0]]);
+    expect(rows().map(row => row.style.height)).toEqual(["", "120px", "120px"]);
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(1);
+    await render();
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(3);
+    await resize();
+    await intersection(false);
+    await animationFrame();
+    expect(rows().map(row => row.style.height)).toEqual(["90px", "90px", "90px"]);
+
+    // The return turn can commit before either observer reports a change.
+    vi.spyOn(window, "innerWidth", "get").mockReturnValue(1_280);
+    rowWidth = 640;
+    rowHeight = 120;
+    geometryEvents.length = 0;
+    await render();
+    expect(geometryEvents).toEqual(messages.map(message => `measure:${message.id}`));
   });
 
   it("discards a reserved iOS row height if the phone turns before it detaches", async () => {

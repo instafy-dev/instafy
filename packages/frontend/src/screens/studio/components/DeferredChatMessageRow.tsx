@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
+import { KeyboardTurnContext } from "../../useStudioViewportState";
 import type { ChatMessage } from "../types";
 import { chatScrollRows, firstRowBelow } from "./chatScrollRows";
 import "./DeferredChatMessageRow.css";
@@ -256,12 +257,20 @@ export function DeferredChatMessageRow({ message, layoutKey, eager, eligible, ta
   const context = useContext(DeferredRowsContext);
   const nodeRef = useRef<HTMLDivElement | null>(null);
   const cached = measurements.get(message);
-  const validMeasurement = cached?.layoutKey === layoutKey && cached.viewportWidth === window.innerWidth
+  // Rebuilding hundreds of offscreen bodies on the first width change
+  // can stall the composer behind the moving iPhone keyboard.
+  const turning = useContext(KeyboardTurnContext);
+  // Keep the observers attached when the turn starts.
+  const turningRef = useRef(turning);
+  useLayoutEffect(() => { turningRef.current = turning; }, [turning]);
+  const viewportWidth = turning && cached ? cached.viewportWidth : window.innerWidth;
+  const validMeasurement = cached?.layoutKey === layoutKey && cached.viewportWidth === viewportWidth
     ? cached : null;
   // Paint the opening window immediately, even on a warm mount. Once the
   // observer confirms a row is outside that window it can be deferred like
   // any other row. Otherwise the opening and current windows both stay live.
-  const observationKey = eager ? `opening:${layoutKey}` : layoutKey;
+  // Reobserve the settled width even when a row stayed outside the viewport.
+  const observationKey = `${eager ? "opening:" : ""}${layoutKey}:${viewportWidth}`;
   const [offscreenLayout, setOffscreenLayout] = useState(() => !eager && validMeasurement ? observationKey : null);
   const reserveHeight = Boolean(context?.enabled && eligible && !targeted && !highlighted &&
     offscreenLayout === observationKey && validMeasurement);
@@ -282,7 +291,7 @@ export function DeferredChatMessageRow({ message, layoutKey, eager, eligible, ta
 
   const measure = useCallback(() => {
     const node = nodeRef.current;
-    if (!node) return null;
+    if (!node || (turningRef.current && node.dataset.chatRowDeferred)) return null;
     const rect = node.getBoundingClientRect();
     if (node.dataset.chatRowDeferred) {
       const previous = measurements.get(message);

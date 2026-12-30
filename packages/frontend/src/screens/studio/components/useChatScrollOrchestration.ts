@@ -393,7 +393,10 @@ export function useChatScrollController({
         height: draft?.getBoundingClientRect().height ?? 0,
         characters: draft?.querySelector("[data-chat-reply-body]")?.textContent?.length ?? 0,
       } : undefined,
-      anchor: followsBottom ? null : readVisibleMessageAnchor(node, historyPaginationRef.current.pending, prior?.anchor),
+      // Offscreen rows may rewrap after a turn. Keep the unrounded
+      // fraction from the active anchor through that second correction.
+      anchor: followsBottom ? null : readVisibleMessageAnchor(node, historyPaginationRef.current.pending,
+        historyScrollAnchorRef.current.messageAnchor ?? prior?.anchor),
       revealedMessageId: activeMessageTargetRef.current,
       arrivals: arrivalHistoryRef.current,
     });

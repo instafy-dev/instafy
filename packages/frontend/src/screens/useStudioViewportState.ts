@@ -1,8 +1,10 @@
 import { Capacitor } from "@capacitor/core";
-import { useLayoutEffect, useState } from "react";
+import { createContext, useLayoutEffect, useState } from "react";
 import { flushSync } from "react-dom";
 import { isNativeKeyboardViewportOpen } from "../utils/keyboardViewport";
 import { resolveStudioViewportHeightPx, shouldResetStudioDocumentScroll } from "./studioViewport";
+
+export const KeyboardTurnContext = createContext(false);
 
 // Capacitor delays shrinking the web view until 200 ms after the opening
 // animation. Fall back to measured geometry if the expected resize never comes.
@@ -172,18 +174,16 @@ export function useStudioViewportState({
       let open = keyboardOpen;
       // While WebKit still reports portrait, fit the keyboard immediately.
       // Rewrapping long history can block even the first transition frame.
-      const widthChanged = innerWidth !== turnFromWidth;
-      if (turnFromWidth !== null && hasFocusedTextEditor() &&
-          (widthChanged || window.screen.orientation?.type.startsWith("portrait"))) {
-        // On return the portrait keyboard is already in place. Animating
-        // from the landscape height leaves a gap beneath the composer.
+      const fromWidth = turnFromWidth !== null && hasFocusedTextEditor() ? turnFromWidth : null;
+      const widthChanged = innerWidth !== fromWidth;
+      if (fromWidth !== null && (widthChanged || window.screen.orientation?.type.startsWith("portrait"))) {
         const target = widthChanged ? innerWidth : Math.max(window.screen.width, window.screen.height);
         const estimate = keyboardViewports.get(target);
-        rotating = innerWidth > turnFromWidth || (!widthChanged && estimate !== undefined);
+        rotating = innerWidth > fromWidth || (!widthChanged && estimate !== undefined);
         // iOS can report just 13px or the full screen before it reannounces
         // the keyboard. Use the last open size or share the screen on first turn.
         if (!keyboard) {
-          height = estimate ?? turnFromWidth / 2;
+          height = estimate ?? fromWidth / 2;
           open = true;
         }
       }
@@ -193,7 +193,10 @@ export function useStudioViewportState({
       // an IME resize cannot briefly squash the frame and scroll its form.
       const measured = resolveStudioViewportHeightPx(height);
       const viewportHeightPx = !trackKeyboard && !previewFocused && measured === window.innerHeight ? null : measured;
-      const rotationStartPx = rotating && open && turnFromWidth !== null ? keyboardViewports.get(turnFromWidth) : undefined;
+      // WebKit can switch to portrait before the keyboard starts moving.
+      const returning = fromWidth !== null && (innerWidth < fromWidth || window.screen.orientation?.type.startsWith("landscape"));
+      const rotationStartPx = open && fromWidth !== null && (rotating || returning)
+        ? keyboardViewports.get(fromWidth) : undefined;
       setState(previous => previous.rotating === rotating && previous.rotationStartPx === rotationStartPx &&
         previous.viewportHeightPx === viewportHeightPx &&
         previous.keyboardOpen === open && previous.previewKeyboardOpen === previewKeyboardOpen
