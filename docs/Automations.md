@@ -628,9 +628,10 @@ using synthetic data. A failed read grants no additional access.
 If your operator offers a one-time invitation, open **Report an issue** in
 the enrolled account and project. Choose **Join automation** to connect.
 This does not send anything. Studio checks the enrollment again before
-showing the optional steps field. Verify the steps before sending. You can
-still send a regular report without sharing steps. If delivery is uncertain,
-check **Support** for your report before trying again.
+showing the optional steps field. Studio checks the steps against the
+invitation before sending. Correct a mismatch or clear the field to send a
+regular report. If delivery is uncertain, check **Support** for your report
+before trying again. Switching projects keeps the open form on hold.
 
 The connection is off by default. On Unix, setting
 `INSTAFY_SUPPORT_RECEIPT_BRIDGE=true` on the controller registers a

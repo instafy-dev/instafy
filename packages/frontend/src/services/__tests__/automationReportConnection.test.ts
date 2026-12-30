@@ -3,7 +3,7 @@ import { createHash, webcrypto } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { currentSession, isCurrentAccountSelected, onSignedInPersonChange } from "../../auth/session";
 import { resolveControllerRequestContext } from "../runtimeController/core";
-import { claimAutomationReportReceipt, waitForAutomationReportReceipt } from "../automationReportReceipt";
+import { prepareAutomationReportReceipt, waitForAutomationReportReceipt } from "../automationReportReceipt";
 import { openAutomationReportReceipt } from "../automationReportConnection";
 
 vi.mock("../../auth/session", () => ({
@@ -29,7 +29,7 @@ let expiresAt: number;
 const invited = vi.fn();
 const connected = vi.fn();
 const flush = async () => { for (let i = 0; i < 16; ++i) await Promise.resolve(); };
-const submit = (text = steps) => claimAutomationReportReceipt(reporterId, projectId, text, () => true);
+const submit = (text = steps) => prepareAutomationReportReceipt(reporterId, projectId, text, () => true)?.claim();
 
 class Socket extends EventTarget {
   static OPEN = 1;
@@ -73,6 +73,21 @@ afterEach(() => {
   vi.useRealTimers();
   vi.resetAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("cannot spend an identical replacement invitation while checking the original steps", async () => {
+  const first = new AbortController();
+  const request = { reporterId, projectId, reproductionSha256 };
+  const old = waitForAutomationReportReceipt({ ...request, signal: first.signal });
+  const prepared = prepareAutomationReportReceipt(reporterId, projectId, steps, () => true);
+  const checking = prepared?.matches();
+  first.abort();
+  const next = waitForAutomationReportReceipt({ ...request, signal: session.signal });
+  expect(await old).toBeNull();
+  expect(await checking).toBe(true);
+  expect(prepared?.claim()).toBeUndefined();
+  await submit()?.(receipt);
+  expect(await next).toBe(JSON.stringify(receipt));
 });
 
 it("reserves before notifying the bridge, sends one exact reply and waits for server closure", async () => {

@@ -55,7 +55,7 @@ export function reserveAutomationReportReceipt({
 
 // Bind before the first await in the form. Never match a later invitation
 // to an older request. Receipt delivery cannot affect the submission itself.
-export function claimAutomationReportReceipt(
+export function prepareAutomationReportReceipt(
   reporterId: string,
   projectId: string | null,
   steps: string,
@@ -63,16 +63,31 @@ export function claimAutomationReportReceipt(
 ) {
   const claim = pending;
   if (!claim || claim.claimed || claim.reporterId !== reporterId || claim.projectId !== projectId || !steps) return;
-  claim.claimed = true;
-  return async (result: SubmitControllerBugReportResult | null) => {
+  // Joining the automation requires a match before sending. A typo must
+  // leave the original invitation available for correction.
+  const matches = async () => {
     try {
-      const receipt = result && supportReceipt(result);
-      if (!receipt || claim.signal.aborted) return claim.finish(null);
       const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(steps));
       const hex = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
-      claim.finish(hex === claim.reproductionSha256 && isUserSessionCurrent(reporterId) ? receipt : null);
+      return hex === claim.reproductionSha256;
     } catch {
-      claim.finish(null);
+      return false;
     }
+  };
+  return {
+    matches,
+    claim() {
+      if (pending !== claim || claim.claimed || claim.signal.aborted) return;
+      claim.claimed = true;
+      return async (result: SubmitControllerBugReportResult | null) => {
+        try {
+          const receipt = result && supportReceipt(result);
+          if (!receipt || claim.signal.aborted) return claim.finish(null);
+          claim.finish(await matches() && isUserSessionCurrent(reporterId) ? receipt : null);
+        } catch {
+          claim.finish(null);
+        }
+      };
+    },
   };
 }

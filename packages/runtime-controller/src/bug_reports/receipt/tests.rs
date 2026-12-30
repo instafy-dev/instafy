@@ -259,3 +259,95 @@ fn challenge_and_receipt_are_exact_and_bounded() {
         assert!(!valid_receipt(&malformed, NONCE));
     }
 }
+
+async fn heartbeat(client: &mut Client) {
+    client.feed(Frame::Pong(vec![3])).await.unwrap();
+    client.send(Frame::Ping(vec![9, 7])).await.unwrap();
+    assert_eq!(next(client).await, Frame::Pong(vec![9, 7]));
+}
+
+#[tokio::test]
+async fn heartbeats_do_not_interrupt_fragmented_reads_or_change_the_receipt() {
+    use tokio_tungstenite::tungstenite::protocol::frame::{
+        coding::{Data, OpCode},
+        Frame as Fragment,
+    };
+    let (mut client, mut peer) = connect(ConnectionLimiter::new()).await;
+    heartbeat(&mut client).await;
+    let id = Uuid::new_v4();
+    let token = issue_controller_token(&config(), &id).unwrap().token;
+    client.send(login(&token)).await.unwrap();
+    let mut greeting = [0; 46];
+    timeout(IO_TIME, peer.read_exact(&mut greeting))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(greeting.as_slice(), format!("reporter {id}\n").as_bytes());
+
+    peer.write_all(b"rea").await.unwrap();
+    heartbeat(&mut client).await;
+    peer.write_all(b"dy\n").await.unwrap();
+    assert_eq!(next(&mut client).await, Frame::Text("ready".into()));
+    let line = format!("submit {NONCE} {}", "a".repeat(64));
+    peer.write_all(&line.as_bytes()[..40]).await.unwrap();
+    heartbeat(&mut client).await;
+    peer.write_all(&format!("{line}\n").as_bytes()[40..])
+        .await
+        .unwrap();
+    assert_eq!(next(&mut client).await, Frame::Text(line));
+
+    let reply = format!("{NONCE} {RECEIPT}");
+    let fragment = |bytes: &[u8], kind, last| {
+        Frame::Frame(Fragment::message(bytes.to_vec(), OpCode::Data(kind), last))
+    };
+    client
+        .send(fragment(&reply.as_bytes()[..8], Data::Text, false))
+        .await
+        .unwrap();
+    heartbeat(&mut client).await;
+    client
+        .send(fragment(&reply.as_bytes()[8..], Data::Continue, true))
+        .await
+        .unwrap();
+    let mut bytes = vec![0; reply.len() + 1];
+    timeout(IO_TIME, peer.read_exact(&mut bytes))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(bytes, format!("{reply}\n").as_bytes());
+
+    heartbeat(&mut client).await;
+    peer.shutdown().await.unwrap();
+    assert!(matches!(next(&mut client).await, Frame::Close(_)));
+}
+
+#[tokio::test]
+async fn heartbeats_do_not_extend_the_reply_deadline() {
+    let (mut client, mut peer) = invited().await;
+    tokio::time::pause();
+    tokio::time::advance(REPLY_TIME - Duration::from_secs(30)).await;
+    tokio::time::resume();
+    heartbeat(&mut client).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
+    closed(&mut peer).await;
+}
+
+#[tokio::test]
+async fn heartbeats_cannot_hide_early_data_or_flood_the_wait() {
+    let (mut client, mut peer) = start_session(ConnectionLimiter::new()).await;
+    heartbeat(&mut client).await;
+    client
+        .send(Frame::Text(format!("{NONCE} {RECEIPT}")))
+        .await
+        .unwrap();
+    closed(&mut peer).await;
+
+    let (mut client, mut peer) = invited().await;
+    for _ in 0..256 {
+        client.feed(Frame::Ping(Vec::new())).await.unwrap();
+    }
+    client.flush().await.unwrap();
+    closed(&mut peer).await;
+}

@@ -89,6 +89,30 @@ async fn user(config: &AppConfig, headers: &HeaderMap) -> Option<Uuid> {
         .filter(|id| !id.is_nil())
 }
 
+// Axum answers Ping automatically. Consume controls inside the same read
+// so neither the caller's deadline nor a partial operator read restarts.
+// Bound bursts even when the socket has a continuous backlog of controls.
+async fn receive_text(ws: &mut WebSocket) -> Option<String> {
+    let mut window = tokio::time::Instant::now();
+    let mut controls = 0;
+    loop {
+        match ws.recv().await?.ok()? {
+            Message::Text(text) => return Some(text),
+            Message::Ping(_) | Message::Pong(_) => {
+                if window.elapsed() >= Duration::from_secs(1) {
+                    window = tokio::time::Instant::now();
+                    controls = 0;
+                }
+                controls += 1;
+                if controls > 64 {
+                    return None;
+                }
+            }
+            Message::Binary(_) | Message::Close(_) => return None,
+        }
+    }
+}
+
 async fn serve(
     ws: &mut WebSocket,
     config: AppConfig,
@@ -97,9 +121,7 @@ async fn serve(
 ) -> Option<()> {
     let mut headers = HeaderMap::new();
     {
-        let Message::Text(frame) = timeout(IO_TIME, ws.recv()).await.ok()??.ok()? else {
-            return None;
-        };
+        let frame = timeout(IO_TIME, receive_text(ws)).await.ok()??;
         let login: Login = serde_json::from_str(&frame).ok()?;
         if login.access_token.is_empty() || login.access_token.contains(char::is_whitespace) {
             return None;
@@ -158,7 +180,7 @@ async fn exchange(
 ) -> Option<()> {
     let mut peer = tokio::select! {
         biased;
-        _ = ws.recv() => return None,
+        _ = receive_text(ws) => return None,
         result = timeout(IO_TIME, async {
             let mut peer = connect.await.ok()?;
             peer.write_all(format!("reporter {reporter}\n").as_bytes()).await.ok()?;
@@ -174,7 +196,7 @@ async fn exchange(
     let mut invitation = [0; 109]; // "submit ", UUID, space, SHA-256, LF
     tokio::select! {
         biased;
-        _ = ws.recv() => return None,
+        _ = receive_text(ws) => return None,
         result = peer.read_exact(&mut invitation) => { result.ok()?; }
     }
     let line = std::str::from_utf8(&invitation).ok()?.strip_suffix('\n')?;
@@ -184,12 +206,10 @@ async fn exchange(
         .ok()?
         .ok()?;
     let mut byte = [0];
-    let Message::Text(reply) = tokio::select! (
+    let reply = tokio::select! {
         biased;
         _ = peer.read(&mut byte) => return None,
-        msg = timeout(REPLY_TIME, ws.recv()) => msg.ok()??.ok()?,
-    ) else {
-        return None;
+        msg = timeout(REPLY_TIME, receive_text(ws)) => msg.ok()??,
     };
     if !valid_receipt(&reply, challenge) {
         return None;
@@ -198,7 +218,7 @@ async fn exchange(
     // when the session is rechecked must win over the acknowledgement.
     tokio::select! {
         biased;
-        _ = ws.recv() => return None,
+        _ = receive_text(ws) => return None,
         _ = peer.read(&mut byte) => return None,
         result = user(config, headers) => { (result == Some(reporter)).then_some(())?; }
     }
@@ -210,7 +230,7 @@ async fn exchange(
         .ok()?;
     tokio::select! {
         biased;
-        _ = ws.recv() => None,
+        _ = receive_text(ws) => None,
         result = peer.read(&mut byte) => (result.ok()? == 0).then_some(()),
     }
 }

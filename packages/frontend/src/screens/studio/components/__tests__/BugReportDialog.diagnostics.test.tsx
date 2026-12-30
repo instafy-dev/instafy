@@ -254,14 +254,20 @@ describe("BugReportDialog diagnostic consent", () => {
   });
 
   describe("private automation invitation", () => {
-    const steps = "Open a file";
+    const steps = "Open a file 📁\nSave";
     const session = { currentUserId: "user-a", isUserSessionCurrent: () => true };
     const button = () => document.querySelector<HTMLButtonElement>('[data-testid="bug-report-join-automation"]');
     let connection: AutomationReportConnection;
     let disconnect: () => void;
+    // Keep SHA-256 inside act's microtasks. The deferred cases below control
+    // the scheduling explicitly, and the bridge suite uses native WebCrypto.
+    const hashSteps = vi.fn(async (algorithm: string, bytes: Uint8Array) => {
+      if (algorithm !== "SHA-256") throw new Error("Unexpected digest");
+      return Uint8Array.from(createHash("sha256").update(bytes).digest()).buffer;
+    });
 
     beforeEach(async () => {
-      vi.stubGlobal("crypto", webcrypto);
+      vi.stubGlobal("crypto", { subtle: { digest: hashSteps.mockClear() } });
       mocks.automationAvailable.mockImplementationOnce(async (_user, _project, _signal, offer) => {
         offer();
         return false;
@@ -361,6 +367,118 @@ describe("BugReportDialog diagnostic consent", () => {
       await act(async () => { finish(); await pending; });
       expect(getSteps()).toBeNull();
       expect(mocks.submitReport).not.toHaveBeenCalled();
+    });
+
+    it.each(["correct", "clear"])("keeps a mistyped invitation available to %s before the first POST", async action => {
+      await join();
+      const { reply } = await invite();
+      await setReportText(steps + ".", stepsField);
+      await submit();
+      expect(mocks.submitReport).not.toHaveBeenCalled();
+      expect(mocks.createRequestId).not.toHaveBeenCalled();
+      expect(connection.signal.aborted).toBe(false);
+      expect(getSteps()?.getAttribute("aria-invalid")).toBe("true");
+      expect(document.body.textContent).toContain("clear them to send a regular report");
+      await setReportText(action === "correct" ? "  " + steps + "  " : "", stepsField);
+      await submit();
+      expect(mocks.submitReport).toHaveBeenCalledOnce();
+      expect(mocks.createRequestId).toHaveBeenCalledOnce();
+      const payload = mocks.submitReport.mock.calls[0][0];
+      if (action === "correct") {
+        expect(payload.automationReproduction).toBe(steps);
+        expect(await reply).toBe(JSON.stringify(await mocks.submitReport.mock.results[0].value));
+        expect(hashSteps).toHaveBeenCalledTimes(3);
+      } else {
+        expect(payload).not.toHaveProperty("automationReproduction");
+        await renderDialog([], { ...session, open: false });
+        expect(await reply).toBeNull();
+      }
+    });
+
+    it.each(["description", "steps", "space", "account", "disconnect"])(
+      "drops a stale invitation check after a change to %s", async change => {
+        await join();
+        const { reply } = await invite();
+        let finish!: () => void;
+        const hash = new Promise<ArrayBuffer>(resolve => {
+          finish = () => resolve(Uint8Array.from(createHash("sha256").update(steps).digest()).buffer);
+        });
+        const digest = vi.fn(() => hash);
+        vi.stubGlobal("crypto", { subtle: { digest } });
+        await submit();
+        expect(digest).toHaveBeenCalledOnce();
+        expect(mocks.submitReport).not.toHaveBeenCalled();
+        if (change === "description") await setReportText("New text");
+        if (change === "steps") await setReportText("Different steps", stepsField);
+        if (change === "space") await renderDialog([], { ...session, projectId: "other" });
+        if (change === "account") await renderDialog([], { ...session, currentUserId: "user-b" });
+        if (change === "disconnect") await act(async () => disconnect());
+        await act(async () => finish());
+        expect(mocks.createRequestId).not.toHaveBeenCalled();
+        expect(mocks.submitReport).not.toHaveBeenCalled();
+        if (change === "description" || change === "steps") {
+          expect(connection.signal.aborted).toBe(false);
+          await setReportText(steps, stepsField);
+          await submit();
+          expect(mocks.submitReport).toHaveBeenCalledOnce();
+          expect(await reply).not.toBeNull();
+        } else {
+          expect(await reply).toBeNull();
+        }
+      },
+    );
+
+    it.each(["pending", "lost"])("keeps a %s invited submission on hold across space changes", async state => {
+      await join();
+      const { reply } = await invite();
+      await setReportText("Keep this draft");
+      let loseResponse!: () => void;
+      mocks.submitReport.mockReturnValueOnce(new Promise((_, reject) => {
+        loseResponse = () => reject(new Error("lost"));
+      }));
+      await submit();
+      expect(mocks.submitReport).toHaveBeenCalledOnce();
+      if (state === "lost") await act(async () => loseResponse());
+      await renderDialog([], { ...session, projectId: "other" });
+      expect(connection.signal.aborted).toBe(true);
+      if (state === "pending") await act(async () => loseResponse());
+      expect(await reply).toBeNull();
+      await submit();
+      expect(mocks.submitReport).toHaveBeenCalledOnce();
+      expect(mocks.createRequestId).toHaveBeenCalledOnce();
+      expect(document.body.textContent).toContain("Check Support before sending another report.");
+      await renderDialog();
+      await submit();
+      expect(mocks.submitReport).toHaveBeenCalledOnce();
+      expect(mocks.automationAvailable).toHaveBeenCalledTimes(2);
+
+      // A fresh dialog for this reporter can still send a normal report.
+      await renderDialog([], { ...session, open: false });
+      await renderDialog();
+      await submit();
+      expect(mocks.submitReport).toHaveBeenCalledTimes(2);
+      expect(mocks.submitReport.mock.calls[1][0]).not.toHaveProperty("automationReproduction");
+    });
+
+    it("does not hold a different reporter's form after a lost response", async () => {
+      await join();
+      const { reply } = await invite();
+      mocks.submitReport.mockRejectedValueOnce(new Error("lost"));
+      await submit();
+      expect(await reply).toBeNull();
+      await renderDialog([], { ...session, currentUserId: "user-b" });
+      await submit();
+      expect(mocks.submitReport).toHaveBeenCalledTimes(2);
+      expect(mocks.submitReport.mock.calls[1][0]).toMatchObject({ expectedUserId: "user-b" });
+    });
+
+    it("keeps ordinary reporting available across spaces when no invited steps were sent", async () => {
+      await join();
+      await renderDialog([], { ...session, projectId: "other" });
+      await submit();
+      expect(mocks.submitReport).toHaveBeenCalledOnce();
+      expect(mocks.submitReport.mock.calls[0][0]).toMatchObject({ projectId: "other" });
+      expect(mocks.submitReport.mock.calls[0][0]).not.toHaveProperty("automationReproduction");
     });
 
     it("holds the original request on a lost response and never offers to send it again", async () => {

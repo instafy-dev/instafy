@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -19,7 +20,7 @@ import { instafyBuildInfo } from "../../../config/buildInfo";
 import { UUID_PATTERN } from "../../../notifications/notificationContract";
 import type { BuildLogEntry } from "../../../types";
 import { controllerClient } from "../../../sdk/instafy";
-import { claimAutomationReportReceipt } from "../../../services/automationReportReceipt";
+import { prepareAutomationReportReceipt } from "../../../services/automationReportReceipt";
 import { useStatus } from "../../../status/useStatus";
 import { collectAppReleaseMetadata } from "../../../updates/releaseMetadata";
 import {
@@ -175,7 +176,16 @@ export function BugReportDialog({
     : null;
   const shareSteps = automation && !automation.signal.aborted;
   const automationReproduction = shareSteps ? trimOptional(automation.steps) : null;
-  const stepsError = shareSteps ? automationStepsError(automation.steps) : null;
+  const stepsError = shareSteps && automation.mismatch
+    ? "Check that the steps match the invitation exactly, or clear them to send a regular report."
+    : shareSteps ? automationStepsError(automation.steps) : null;
+
+  // The reporter may still edit the form while the invitation is being checked.
+  const draftRevision = useRef(0);
+  useLayoutEffect(() => {
+    draftRevision.current += 1;
+  }, [description, automationDraft, screenshots, includeDiagnostics, activeConversationId,
+    activeConversationLocalId, activeRuntimeId, controllerProjectMissing]);
 
   const attachFiles = useCallback(
     async (files: File[]) => {
@@ -350,10 +360,12 @@ export function BugReportDialog({
     // A retry can recover a previously committed request. Only an invitation
     // present before the original submission may receive its acknowledgment.
     let attempt = submissionAttemptsRef.current.get(submissionKey);
-    const deliver = automationReproduction && !attempt
-      ? claimAutomationReportReceipt(submissionUserId, activeProjectId, automationReproduction, isUserSessionCurrent)
+    const receipt = automationReproduction && !attempt
+      ? prepareAutomationReportReceipt(submissionUserId, activeProjectId, automationReproduction, isUserSessionCurrent)
       : undefined;
     const joined = automationReproduction ? automation?.invitation : undefined;
+    const revision = draftRevision.current;
+    let deliver = joined ? undefined : receipt?.claim();
     let confirmed: Awaited<ReturnType<typeof submitControllerBugReport>> = null;
     submissionInFlightRef.current = true;
     setSubmitting(true);
@@ -363,6 +375,17 @@ export function BugReportDialog({
           ? await collectAppReleaseMetadata().catch(() => null)
           : null;
         if (!isCurrentSubmission()) return;
+        if (joined && automation) {
+          if (!receipt) return joined.hold();
+          const matches = await receipt.matches();
+          if (!isCurrentSubmission() || revision !== draftRevision.current) return;
+          if (!matches) {
+            setAutomationDraft({ ...automation, mismatch: true });
+            return;
+          }
+          deliver = receipt.claim();
+          if (!deliver) return joined.hold();
+        }
         const payload: BugReportSubmissionPayload = {
           ...basePayload,
           metadata: includeDiagnostics
@@ -409,7 +432,7 @@ export function BugReportDialog({
         : error instanceof Error ? error.message : "Unable to submit issue report.";
       showStatus(nextMessage, "error", 4500);
     } finally {
-      if (!confirmed) joined?.hold();
+      if (!confirmed && deliver) joined?.hold();
       void deliver?.(confirmed);
       submissionInFlightRef.current = false;
       if (mountedRef.current) setSubmitting(false);
@@ -431,6 +454,7 @@ export function BugReportDialog({
     onOpenChange,
     onOpenReport,
     screenshots,
+    setAutomationDraft,
     showStatus,
     stepsError,
   ]);
@@ -581,7 +605,7 @@ export function BugReportDialog({
                   autoComplete="off"
                   disabled={submitting || !shareSteps}
                   value={automation.steps}
-                  onChange={(event) => setAutomationDraft({ ...automation, steps: event.target.value })}
+                  onChange={(event) => setAutomationDraft({ ...automation, steps: event.target.value, mismatch: false })}
                   radius="2xl"
                   rows={3}
                 />

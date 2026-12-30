@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { controllerClient } from "../../../sdk/instafy";
 
 interface AutomationDraft {
@@ -6,6 +6,7 @@ interface AutomationDraft {
   projectId: string | null;
   signal: AbortSignal;
   steps: string;
+  mismatch?: boolean;
   invitation?: { start: () => boolean; confirm: () => void; hold: () => void };
 }
 
@@ -15,16 +16,24 @@ export function useReportAutomation(isOpen: boolean, userId: string, projectId: 
   const [draft, setDraft] = useState<AutomationDraft | null>(null);
   const [invitation, setInvitation] = useState<Invitation>(null);
 
+  // The same open form keeps its description and screenshots across spaces.
+  // Revoking its connection cannot undo a POST that may already have arrived.
+  const attemptedBy = useRef<string | null>(null);
+
   // The dialog owns the lookup. Only a confirmed submission may keep its
   // separate receipt connection alive beyond the lifetime of the dialog.
   useLayoutEffect(() => {
     setDraft(null);
+    if (isOpen && userId === attemptedBy.current) {
+      setInvitation("uncertain");
+      return;
+    }
+    attemptedBy.current = null;
     setInvitation(null);
     if (!isOpen || !userId) return;
     const form = new AbortController();
     const initial = { userId, projectId, signal: form.signal, steps: "" };
     let connection: AbortController | undefined;
-    let attempted = false;
     let confirmed = false;
 
     function join() {
@@ -34,7 +43,7 @@ export function useReportAutomation(isOpen: boolean, userId: string, projectId: 
       setInvitation("waiting");
       function end() {
         session.abort();
-        if (!form.signal.aborted && !confirmed) setInvitation(attempted ? "uncertain" : "ended");
+        if (!form.signal.aborted && !confirmed) setInvitation(attemptedBy.current === userId ? "uncertain" : "ended");
       }
       // Load the optional transport only on the explicit click.
       async function connect() {
@@ -49,8 +58,8 @@ export function useReportAutomation(isOpen: boolean, userId: string, projectId: 
               ...initial, signal: session.signal,
               invitation: {
                 start() {
-                  if (attempted || session.signal.aborted) return false;
-                  attempted = true;
+                  if (attemptedBy.current || session.signal.aborted) return false;
+                  attemptedBy.current = userId;
                   return true;
                 },
                 confirm() { confirmed = true; },
