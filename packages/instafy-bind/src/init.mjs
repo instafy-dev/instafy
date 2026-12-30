@@ -114,6 +114,8 @@ export const STARTER_HTML = `<!doctype html>
   button.ghost { background: transparent; color: var(--muted); border: 1px solid var(--edge); min-height: 36px; padding: 0 12px; }
   button:disabled, form[aria-busy=true] button { color: var(--muted); background: var(--edge); cursor: not-allowed; }
   form[aria-busy=true] button:enabled { cursor: progress; }
+  #ask-reason { flex-basis: 100%; color: var(--muted); overflow-wrap: anywhere; }
+  #ask-reason:empty { display: none; }
   #status { flex-basis: 100%; color: var(--muted); min-height: 1.5em; }
   #pending { display: flex; align-items: center; gap: 8px; color: var(--muted); }
   #pending[hidden] { display: none; }
@@ -133,7 +135,8 @@ export const STARTER_HTML = `<!doctype html>
   <form id="f" data-instafy-action="hello" method="dialog">
     <input id="name" name="name" placeholder="Your name" aria-label="Your name" maxlength="40" required>
     <button>Say hello</button>
-    <button id="octo" data-instafy-action="ask_octo" hidden>Ask Octo</button>
+    <button id="octo" data-instafy-action="ask_octo" aria-describedby="ask-reason" hidden>Ask Octo</button>
+    <small id="ask-reason"></small>
     <output id="status" data-instafy-status></output>
   </form>
   <p id="pending" hidden><span class="skel"></span><button type="button" class="ghost" id="cancel">Cancel</button></p>
@@ -191,7 +194,7 @@ export const STARTER_HTML = `<!doctype html>
       const state = localAsk || bind.hostLayout?.caps.ask;
       ask.hidden = !bind.names.includes("ask_octo");
       ask.disabled = typeof state === "string";
-      ask.textContent = ask.disabled ? "Ask Octo · " + state : "Ask Octo";
+      $("ask-reason").textContent = ask.disabled && !ask.hidden ? state : "";
     };
     syncAsk();
     bind.on("layout", syncAsk);

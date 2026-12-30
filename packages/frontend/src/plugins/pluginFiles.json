@@ -243,25 +243,50 @@
   },
   "notion": {
     "files": {
-      ".instafy-pack.json": "36e6300a5eec78f75b0486b5077e7111a39d74a3",
+      ".instafy-pack.json": "eb075ca6274872f7f8d13d92be5e1b5f4188076f",
       "DASHBOARD.md": "70a00ea236b31fa8cde1dcd7a2a48d079d808590",
       "README.md": "c9290220f8d22638e37bdaa973e83071a01cb4c3",
       "SKILL.md": "434d8cdd1119704e6b7f9119d1ca8c172e7e1800",
-      "dashboard.mjs": "c9bb0ea8e277404715680b032c5a958b01af2d8e",
+      "dashboard.mjs": "2b2d3eba72ea39d6ec7adaba9df41dc48ee37793",
       "dashboard/board.css": "7b746e53530f5114c51f41a7321daf895617062d",
-      "dashboard/board.js": "29edaf9168b05ca129083489ec182e47e5f38c87",
+      "dashboard/board.js": "8f8b41bc4275da157b2a7ab93d2f924baf7b49c5",
       "dashboard/bound.json": "e9154f2269fc6f1fc7d6c4b23830392bc346b035",
       "dashboard/handlers/propose.mjs": "bada562d26104f2339293a3161ab28a34dc9828d",
       "dashboard/index.html": "3a02e30e04c118eb62eec503c70e4049c571b1ca",
       "notion.mjs": "963d4bb0ae2f2bc15afc91a9127c4933c476289e",
       "package.json": "a68e14b9b24f2179752f1acef1f3d8af77a80b07",
-      "test/dashboard-page.test.mjs": "e55af12e197881677963555162e4980601f77482",
-      "test/dashboard.test.mjs": "de49247760003860b00e48b301c2bd9cb3a05e41",
+      "test/dashboard-page.test.mjs": "3241b9f28394b787ed2dad99bda2ad7c5d160543",
+      "test/dashboard.test.mjs": "ddcde155603fac60adec6aa187314e4be1915685",
       "test/notion.test.mjs": "54b37e9488d07e2b06025244bf6c0e30a8d4eb8a"
     },
     "older": {
       ".instafy-pack.json": [
+        "36e6300a5eec78f75b0486b5077e7111a39d74a3",
         "0a79db1078d47d59e9592871a655cab73f85ba47"
+      ],
+      "dashboard.mjs": [
+        "c9bb0ea8e277404715680b032c5a958b01af2d8e",
+        "c6f3e4de4160d55f00df940471dae3e976986450",
+        "4d131a5677d6e8e44f0bf3d7fef1815645010824",
+        "5dda3ef359acc5b935dc3a93840d0d541bd71f9d",
+        "0b52c7a4a026c6f20973515102c0e37ba28d5214"
+      ],
+      "dashboard/board.js": [
+        "29edaf9168b05ca129083489ec182e47e5f38c87",
+        "68ecc1ec8718371a7f09a14048852cc7ac2d38f8",
+        "56d7299a134ff164154a22684d7ae8c9bcc3c903"
+      ],
+      "test/dashboard-page.test.mjs": [
+        "e55af12e197881677963555162e4980601f77482",
+        "ab41698a2cf4ec65c662049357340aeed58f5acb",
+        "e50539065d0d9af4939c17a4677afe4f8fbfe74b"
+      ],
+      "test/dashboard.test.mjs": [
+        "de49247760003860b00e48b301c2bd9cb3a05e41",
+        "480d490d2a98280c2882a7b9c334d3900a696e5a",
+        "6e91e5567ae3b36f5fe75780256e84bcb6e1c885",
+        "c6d2cb6fab8dfab112c349e3ad430f7eeb248c55",
+        "44ea331cfd91c6c1aa3fe66bccc420900b50f35b"
       ],
       "DASHBOARD.md": [
         "a9652b4c635e5f412c7684635eb63e9d62b9e249",
@@ -270,28 +295,12 @@
         "9d5a4072a505530d57d60ca4b94211fd815dc4fc",
         "88b77d90b6f2235866bda83243f6f9a0cb5b2bbe"
       ],
-      "dashboard.mjs": [
-        "c6f3e4de4160d55f00df940471dae3e976986450",
-        "4d131a5677d6e8e44f0bf3d7fef1815645010824",
-        "5dda3ef359acc5b935dc3a93840d0d541bd71f9d",
-        "0b52c7a4a026c6f20973515102c0e37ba28d5214"
-      ],
       "dashboard/board.css": [
         "74f8a9392174aa65d787a759a4002f8a5e84175e"
       ],
       "dashboard/index.html": [
         "487f68a092413820222804f29faf21a04920f109",
         "6f9cf67721b850460258cbee0fb7317beccde187"
-      ],
-      "test/dashboard-page.test.mjs": [
-        "ab41698a2cf4ec65c662049357340aeed58f5acb",
-        "e50539065d0d9af4939c17a4677afe4f8fbfe74b"
-      ],
-      "test/dashboard.test.mjs": [
-        "480d490d2a98280c2882a7b9c334d3900a696e5a",
-        "6e91e5567ae3b36f5fe75780256e84bcb6e1c885",
-        "c6d2cb6fab8dfab112c349e3ad430f7eeb248c55",
-        "44ea331cfd91c6c1aa3fe66bccc420900b50f35b"
       ],
       "package.json": [
         "01aa8dee61374c3c86dbfb9e33de2218beb1d9b3"
@@ -323,10 +332,6 @@
         "af38131a655b980ce41d35ac90e63190a8ed3afa",
         "425408de2314e6bbec1e4ee8d4606ed378a839b0",
         "69be82751c9b1e7071f938a632aa747e9547f7b2"
-      ],
-      "dashboard/board.js": [
-        "68ecc1ec8718371a7f09a14048852cc7ac2d38f8",
-        "56d7299a134ff164154a22684d7ae8c9bcc3c903"
       ],
       "README.md": [
         "97b62b30bcec75ee04ddc146f8fb2fdc991bc550"
