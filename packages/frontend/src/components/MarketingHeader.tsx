@@ -1,3 +1,4 @@
+import { Capacitor } from "@capacitor/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { MarketingMobileNav, type MarketingMobileNavItem } from "./MarketingMobileNav";
@@ -69,7 +70,10 @@ export function MarketingHeader({
   }, [menuOpen]);
 
   return (
-    <header className={`mx-auto flex w-full items-center justify-between py-4 md:py-6 ${gutterClassName}`}>
+    <header
+      className={`mx-auto flex w-full items-center justify-between py-4 md:py-6 ${gutterClassName}`}
+      style={{ marginTop: Capacitor.getPlatform() === "ios" ? "var(--instafy-safe-area-inset-top)" : undefined }}
+    >
       {/* The approved lockup: a 30px mark (28px on phones) beside a bold 20px
           wordmark (19px on phones), so the mark leads and the name follows. */}
       <Link to="/" className="flex shrink-0 items-center gap-2.5 whitespace-nowrap">

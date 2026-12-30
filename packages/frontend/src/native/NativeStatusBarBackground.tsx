@@ -1,9 +1,10 @@
 import { Capacitor } from "@capacitor/core";
 import { createPortal } from "react-dom";
 
-/** Keep scrolled content out of Android's transparent, edge-to-edge status area. */
+/** Keep scrolled content out of the system status area on edge-to-edge screens. */
 export function NativeStatusBarBackground() {
-  if (Capacitor.getPlatform() !== "android") return null;
+  const platform = Capacitor.getPlatform();
+  if (platform !== "android" && platform !== "ios") return null;
 
   // Paint only: native safe-area padding and keyboard scroll ownership stay with
   // the page. A body portal escapes route stacking contexts, follows the canvas
