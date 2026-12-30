@@ -1977,6 +1977,25 @@ async function suspendPersonalBrowserRuntime(projectId: string, handoffId?: stri
     restartOptions: runtime.restartOptions,
   };
   personalBrowserHost?.setRuntimeId(projectId, null);
+  if (handoffId && personalBrowserHost?.hasPendingHandoff(projectId, handoffId)) {
+    // The host already revoked control. Only wait for the turn to report the
+    // handoff once the controller has blocked new leases on this worker.
+    const control = createDesktopQuitWaitControl();
+    try {
+      const active = await withDesktopRuntimeTimeout(
+        fenceDesktopRuntimeForDrain(runtime), 1_000, "Personal Browser drain",
+      );
+      if (active > 0) {
+        // A confirmed fence has at least 15 seconds left, even if the next poll stalls.
+        await withDesktopRuntimeTimeout(
+          waitForDesktopRuntimeJobsToFinish(runtime, control), 14_000, "Personal Browser handoff",
+        );
+      }
+    } catch {
+      // Stop even if a status request stalls, and end polling when it returns.
+      control.choose("force");
+    }
+  }
   await stopAndDispositionDesktopRuntime(runtime, "personal_browser_suspended");
   if (desktopRuntime?.handle === runtime.handle) {
     desktopRuntime = null;

@@ -112,6 +112,61 @@ test("Personal host handoff revokes credentials before requesting runtime stop a
   await assert.rejects(host.handleControlOperation("request_human_input", { indices: [0] }), /fresh Personal Browser snapshot/);
 });
 
+test("only a live human input handoff lets the revoked browser turn finish before stopping its worker", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const main = ts.createSourceFile("main.ts", fs.readFileSync(path.join(packageRoot, "src/main.ts"), "utf8"), ts.ScriptTarget.ES2022);
+  const functions = main.statements.filter(node => ts.isFunctionDeclaration(node) &&
+    ["suspendPersonalBrowserRuntime", "waitForDesktopRuntimeJobsToFinish"].includes(node.name?.text));
+  const code = ts.transpileModule(functions.map(node => node.getText(main)).join("\n"), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const { createDesktopQuitWaitControl, withDesktopRuntimeTimeout } = require("../dist/desktopRuntimeActivity.js");
+  for (const [mode, expected] of [
+    ["finish", ["drain", "drain", "stop"]],
+    ["idle", ["drain", "stop"]],
+    ["rejected", ["drain", "stop"]],
+    ["stall", ["drain", "stop"]],
+    ["busy", ["drain", "drain", "stop"]],
+    ["revoked", ["stop"]],
+    ["pause", ["stop"]],
+  ]) {
+    const { host, pauses } = await fixture();
+    const projectId = "project-fixture";
+    host.setRuntimeId(projectId, "worker");
+    if (mode !== "pause") await host.handleControlOperation("request_human_input", { indices: [0] });
+    if (mode === "pause" || mode === "revoked") host.pauseAgentControl();
+    const calls = [];
+    const activeJobs = [1, 0];
+    const never = new Promise(() => {});
+    const shell = {
+      personalBrowserHost: host, pausedPersonalBrowserRuntime: null,
+      desktopRuntime: { projectId, personalBrowser: {}, handle: { exited: never, process: { exitCode: null, signalCode: null } } },
+      createDesktopQuitWaitControl, withDesktopRuntimeTimeout, waitForDesktopQuitPoll: async () => {}, desktopLog() {},
+      fenceDesktopRuntimeForDrain() {
+        calls.push(host.getStatus().runtimeId ? "still bound" : "drain");
+        if (mode === "rejected") throw new Error("could not drain");
+        if (mode === "stall" || (mode === "busy" && calls.length === 2)) return never;
+        return Promise.resolve(mode === "idle" ? 0 : activeJobs.shift());
+      },
+      stopAndDispositionDesktopRuntime() { calls.push("stop"); },
+    };
+    vm.runInNewContext(code, shell);
+    const stopping = shell.suspendPersonalBrowserRuntime(projectId, pauses[0]?.handoffId);
+    if (mode === "stall" || mode === "busy") {
+      await new Promise(resolve => setImmediate(resolve));
+      if (mode === "busy") {
+        t.mock.timers.tick(13_000);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(calls, ["drain", "drain"]);
+      }
+      t.mock.timers.tick(1_000);
+    }
+    await stopping;
+    assert.deepEqual(calls, expected, mode);
+    assert.equal(shell.desktopRuntime, null);
+  }
+});
+
 test("Personal host never publishes guidance after concurrent revocation during field resolution", async () => {
   let finish;
   const { host, pauses } = await fixture(() => new Promise((resolve) => { finish = resolve; }));

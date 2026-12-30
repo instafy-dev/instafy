@@ -131,15 +131,28 @@ it("shows only the ordinary worker Desktop restored while a saved computer is of
   await act(async () => { await operations!.refreshRuntimeStatuses(); });
   expect(mocks.showStatus).not.toHaveBeenCalled();
 
-  // The host has an id, but its process hasn't registered at the first read.
+  // A cold Desktop launch can take twelve seconds to register. The final
+  // status read must have time to answer before we ask about the saved pick.
   vi.useFakeTimers();
   await act(async () => finishRestore("restored"));
+  await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
+  // The preceding read is still returning the old list when the final check starts.
+  mocks.fetchStatus.mockImplementationOnce(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 7_500));
+    return { runtimes: [picked], preferredRuntimeId: "picked" };
+  });
+  await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
   expect(operations!.restoredStandInId).toBeNull();
   expect(mocks.showStatus).not.toHaveBeenCalled();
   runtimes = [picked, ready];
-  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  mocks.fetchStatus.mockImplementationOnce(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 750));
+    return { runtimes, preferredRuntimeId: "picked" };
+  });
+  await act(async () => { await vi.advanceTimersByTimeAsync(750); });
+  expect(mocks.showStatus).not.toHaveBeenCalled();
+  await act(async () => { await vi.advanceTimersByTimeAsync(750); });
   expect(operations!.restoredStandInId).toBe("restored");
-  // The registration deadline must not revive the stale prompt.
   await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
   expect(mocks.showStatus).not.toHaveBeenCalled();
 
@@ -162,16 +175,20 @@ it("shows only the ordinary worker Desktop restored while a saved computer is of
   expect(mocks.showStatus).toHaveBeenCalledTimes(2);
 });
 
-it.each(["missing", "stopped"])("warns once if the restored worker is %s", async (status) => {
+it.each(["missing", "stopped", "failed", "unrelated"])("warns once about an offline pick (%s worker)", async (status) => {
   vi.useFakeTimers();
   vi.stubGlobal("instafyDesktop", { restoreDesktopWorkspace: async () => "restored" });
   const picked = { ...machine("picked", "stopped"), provider: "self-hosted", isLocal: true, isPrivateSelfHosted: true };
   const runtimes = [picked];
-  if (status === "stopped") runtimes.push({ ...picked, isPreferred: false, runtimeId: "restored" });
+  if (status === "unrelated") {
+    runtimes.push({ ...picked, isPreferred: false, runtimeId: "other", status: "ready", health: "online" });
+  } else if (status !== "missing") {
+    runtimes.push({ ...picked, status, isPreferred: false, runtimeId: "restored" });
+  }
   mocks.fetchStatus.mockResolvedValue({ runtimes, preferredRuntimeId: "picked" });
   await renderMachines(true);
-  expect(mocks.showStatus).toHaveBeenCalledTimes(status === "stopped" ? 1 : 0);
-  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(mocks.showStatus).toHaveBeenCalledTimes(status === "missing" ? 0 : 1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(16_000); });
   expect(mocks.showStatus).toHaveBeenCalledTimes(1);
   const reads = mocks.fetchStatus.mock.calls.length;
   await act(async () => { await vi.advanceTimersByTimeAsync(500); });

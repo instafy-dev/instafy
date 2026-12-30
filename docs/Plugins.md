@@ -298,6 +298,10 @@ tool** yourself.
 If the first reply fails, **Retry** can suggest the same plugins that are
 still available for that request. It does not approve installation or browser access.
 
+When you reopen a conversation, a setup card may appear before the message that
+requested it. Choose **Load older messages** to review that request. Only the
+latest verified request can offer a setup action.
+
 Setup checks for an existing connection first. When a plugin needs a key from a known site,
 **Yes, guide me** opens Instafy's browser to help find the settings. Sign in yourself and keep
 the key hidden there. People watching the shared browser can see its pages, and Octo receives

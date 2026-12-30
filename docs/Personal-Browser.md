@@ -787,6 +787,10 @@ locked rather than falsely claiming control has returned.
 
 When a sign-in handoff pauses a browser that replaced the normal workspace on
 this computer, Desktop can start that workspace again while the person signs in.
+Desktop revokes browser access immediately. If the controller confirms within
+one second that it has blocked new jobs on the browser worker, the current turn
+gets up to 14 more seconds to report the handoff before the worker stops.
+An ordinary pause skips this wait.
 The agent still needs **Let Octo continue** to regain browser control. This lets
 Studio check installed files after saving a key while the browser remains paused.
 Opening a browser by itself creates no request to start a workspace.
