@@ -397,6 +397,48 @@ test("provider service installs the complete Docker CLI toolchain and patched ba
   }
 });
 
+test("both runtimes verify and replace only pnpm's bundled tar for node-gyp", () => {
+  const relativePath = "docker/runtime/Dockerfile";
+  const source = read(relativePath);
+  assert.equal(argumentDefaults(source).get("PNPM_TAR_VERSION"), "8.1.10");
+  assertPinnedChecksumArgument(
+    source,
+    "PNPM_TAR_SHA256",
+    "134ec412a04dfb0954f61f410dc4f740ed712d65715e87138de3c8c5b851e581",
+    relativePath,
+  );
+  const target = "*/node_modules/pnpm/dist/node_modules/tar";
+  const lookup = "find /usr -type d -path '" + target + "'";
+  const guard = 'case "$pt_dir" in /usr/' + target + ') ;; *) exit 1 ;; esac';
+  assert.doesNotMatch(source.replaceAll(lookup, "").replaceAll(guard, ""), /pnpm\/dist\/node_modules/u,
+    "pnpm's adapted node-gyp and undici must stay intact");
+  for (const stage of ["runtime", "runtime-webdev"]) {
+    const body = dockerfileStage(source, stage);
+    const steps = [
+      "\nARG PNPM_TAR_VERSION\n",
+      "\nARG PNPM_TAR_SHA256\n",
+      'npm install -g "pnpm@${PNPM_VERSION}"',
+      '"https://registry.npmjs.org/tar/-/tar-${PNPM_TAR_VERSION}.tgz"',
+      '--output /tmp/pnpm-tar.tgz &&',
+      '"${PNPM_TAR_SHA256}" /tmp/pnpm-tar.tgz | sha256sum --check --status &&',
+      'pt_dirs="$(' + lookup + ')" &&',
+      'test -n "$pt_dirs" &&',
+      "printf '%s\\n' \"$pt_dirs\" | while IFS= read -r pt_dir; do",
+      guard,
+      'rm -rf "$pt_dir" && mkdir -p "$pt_dir" &&',
+      'tar -xzf /tmp/pnpm-tar.tgz -C "$pt_dir" --strip-components=1 &&',
+      '"$pt_dir/package.json" "${PNPM_TAR_VERSION}" || exit 1',
+      'rm /tmp/pnpm-tar.tgz &&',
+    ];
+    let position = -1;
+    for (const step of steps) {
+      const next = body.indexOf(step);
+      assert.ok(next > position, stage + " missing or out of order " + step);
+      position = next;
+    }
+  }
+});
+
 test("runtime downloads verify architecture-bound checksums before extraction", () => {
   const relativePath = "docker/runtime/Dockerfile";
   const source = read(relativePath);
@@ -433,12 +475,12 @@ test("runtime downloads verify architecture-bound checksums before extraction", 
   );
   assert.equal(
     [...source.matchAll(/sha256sum --check --status/gu)].length,
-    13,
+    15,
     "runtime and webdev downloads must each verify their archive",
   );
   assert.equal(
     [...source.matchAll(/curl --proto '=https' --tlsv1\.2/gu)].length,
-    13,
+    15,
     "runtime release downloads must enforce HTTPS and TLS 1.2+",
   );
 
@@ -541,11 +583,6 @@ test("runtime downloads verify architecture-bound checksums before extraction", 
     )].length,
     2,
     "both runtime flavors must patch every npm root's undici",
-  );
-  assert.doesNotMatch(
-    source,
-    /pnpm\/dist\/node_modules/u,
-    "pnpm's own copies stay as released: its node-gyp is adapted to the undici 7 and tar 8 it ships",
   );
   // The Playwright base's OpenSSL must be upgraded to a fixed Ubuntu build.
   assert.equal(
