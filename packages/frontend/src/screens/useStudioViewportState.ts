@@ -246,11 +246,16 @@ export function useStudioViewportState({
     };
     const onKeyboardSettled = (event: Event) => {
       // Capacitor queues will-hide. During rotation did-hide arrives first.
-      // A previous turn can leave only measured geometry for the open keyboard.
-      if (event.type === "keyboardDidHide" && !hidePending && keyboardOpen &&
-          window.innerHeight < (closedHeights.get(viewportKey()) ?? 0) - 1) {
-        keyboardViewports.set(window.innerWidth, window.innerHeight);
-        turnFromWidth = window.innerWidth;
+      // WebKit can already have portrait dimensions while UIKit still reports
+      // landscape. Use the saved landscape height and keep the portrait one intact.
+      const { innerWidth, innerHeight, screen } = window;
+      const landscapeWidth = Math.max(screen.width, screen.height);
+      const narrowed = innerWidth < landscapeWidth && innerWidth < innerHeight && screen.orientation?.type.startsWith("landscape") &&
+        keyboardViewports.has(landscapeWidth) && hasFocusedTextEditor();
+      const shrunk = keyboardOpen && innerHeight < (closedHeights.get(viewportKey()) ?? 0) - 1;
+      if (event.type === "keyboardDidHide" && !hidePending && (narrowed || shrunk)) {
+        if (!narrowed) keyboardViewports.set(innerWidth, innerHeight);
+        turnFromWidth = narrowed ? landscapeWidth : innerWidth;
         // A long transcript can take several frames to rewrap. Time the
         // return from the keyboard event, including the layout work below.
         const startedAt = performance.now();
