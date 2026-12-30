@@ -51,6 +51,7 @@ const paths = {
 const failures = [];
 
 const capacitorConfig = read(paths.capacitorConfig);
+const appDelegate = read(paths.appDelegate);
 expectContains(
   capacitorConfig,
   "StatusBar: {",
@@ -62,9 +63,9 @@ expectContains(
   `${relative(paths.capacitorConfig)} must use a light initial status-bar background`,
 );
 expectContains(
-  capacitorConfig,
-  "overlaysWebView: false",
-  `${relative(paths.capacitorConfig)} must keep native content below the iOS status bar`,
+  appDelegate,
+  'statusBar["overlaysWebView"] = true',
+  `${relative(paths.appDelegate)} must keep the web view at the window origin through iOS rotation`,
 );
 expectContains(
   capacitorConfig,
@@ -129,7 +130,6 @@ for (const forwarding of [
 
 // The OS permission prompt can succeed even when Capacitor never receives
 // the APNs result. Guard both native callbacks alongside the entitlements.
-const appDelegate = read(paths.appDelegate);
 expectContains(
   appDelegate,
   ".capacitorDidRegisterForRemoteNotifications, object: deviceToken",

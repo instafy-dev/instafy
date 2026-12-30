@@ -346,11 +346,13 @@ color for the device's appearance. That color change requires a new app binary a
 does not follow a separate in-app appearance override.
 
 Login keeps the document as its only scroll owner and respects the shared native safe-area insets.
-On Android, a shared fixed backdrop paints the top status area using the page canvas, so scrolling
-content cannot show through the transparent system bar. It uses the existing top inset without
-adding layout padding or another scroller, sits below modal scrims, and disappears when the native
-top inset is zero. Browser and iOS status-area behavior is unchanged.
-Its spacing follows the visible viewport,
+The iOS bridge overrides the shared StatusBar setting before the first layout so the web view
+extends behind the status bar. This requires a new native build. CSS reserves the top inset
+so the header stays clear of the clock as the phone turns. Android keeps its existing setting.
+On iOS and Android, a fixed backdrop paints the status area using the page canvas so scrolling
+content cannot show through the system bar. It uses the existing top inset without adding
+layout padding or another scroller, sits below modal scrims and disappears when the inset is zero.
+Login spacing follows the visible viewport,
 so a software keyboard or short landscape window leaves less room for the logo and gaps without
 hiding sign-in choices. Focused email, password and verification-code fields retain their DOM nodes
 and drafts; the page reveals the field and its submit action together when they fit. Very short

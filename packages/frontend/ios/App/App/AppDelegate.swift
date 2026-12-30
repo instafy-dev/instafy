@@ -105,6 +105,17 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
         true
     }
 
+    // Keep the web view at the window origin. Otherwise the status bar plugin
+    // moves the old portrait header under the clock before WebKit can reflow it.
+    // Studio already reserves the safe area in CSS.
+    override func instanceDescriptor() -> InstanceDescriptor {
+        let descriptor = super.instanceDescriptor()
+        var statusBar = descriptor.pluginConfigurations["StatusBar"] as? [String: Any] ?? [:]
+        statusBar["overlaysWebView"] = true
+        descriptor.pluginConfigurations["StatusBar"] = statusBar
+        return descriptor
+    }
+
     override func webViewConfiguration(for instanceConfiguration: InstanceConfiguration) -> WKWebViewConfiguration {
         let configuration = super.webViewConfiguration(for: instanceConfiguration)
         if nativeOtaDisabledForUiTesting() {
