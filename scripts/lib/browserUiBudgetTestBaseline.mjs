@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { HOSTED_CHROMIUM_STEP } from "./sharedBrowserPrerequisitesTestBaseline.mjs";
 
 const count = (source, text) => source.split(text).length - 1;
 function replaceExactly(source, from, to) {
@@ -78,6 +79,10 @@ export function browserCobrowsingJob(job) {
   const checkout = job.indexOf("      - name: Checkout the tested revision\n");
   assert.ok(checkout > 0);
   let steps = replaceExactly(job.slice(checkout), "          submodules: recursive\n", "");
+  // This job runs only on hosted Ubuntu. The host checks must run unconditionally.
+  steps = replaceExactly(steps, "      - name: Install locked Chromium and operating-system dependencies\n"
+    + "        run: pnpm --filter @instafy/frontend exec playwright install --with-deps chromium\n",
+    replaceExactly(HOSTED_CHROMIUM_STEP, "        if: runner.environment == 'github-hosted'\n", ""));
   steps = replaceExactly(replaceExactly(steps, render, ""), renderResults, "");
   steps = replaceExactly(steps, "          name: browser-ui-rendering\n", "          name: shared-cobrowsing\n");
   return "    name: Shared Browser co-browsing\n    runs-on: ubuntu-24.04\n    timeout-minutes: 40\n    steps:\n" + steps;

@@ -248,7 +248,15 @@ test("the required co-browsing fixtures run once on a hosted runner alongside bo
   const job = jobSource("browser-cobrowsing");
   assert.ok(job.startsWith("    name: Shared Browser co-browsing\n    runs-on: ubuntu-24.04\n    timeout-minutes: 40\n    steps:\n"));
   for (const key of requiredJobs) assert.doesNotMatch(jobSource(key), /^    (?:needs|if|strategy|concurrency):/mu);
-  const install = job.indexOf("playwright install --with-deps chromium");
+  const install = job.indexOf([
+    "      - name: Install locked Chromium on the provisioned hosted image",
+    "        timeout-minutes: 10",
+    "        run: |",
+    "          pnpm --filter @instafy/frontend exec playwright install chromium",
+    "          node scripts/ensure-hosted-chromium-host.mjs install",
+    "",
+  ].join("\n"));
+  assert.doesNotMatch(job, /--with-deps|install-deps|apt-get/);
   const guards = job.indexOf("run: node --test scripts/shared-browser-cobrowsing-e2e.test.mjs\n");
   const fixture = job.indexOf("run: node scripts/shared-browser-cobrowsing-e2e.mjs\n");
   const upload = job.indexOf("      - name: Retain fixture-only results and failure traces\n        if: always()\n");
@@ -302,6 +310,9 @@ test("historical workflow proofs reverse only the reviewed Browser UI split and 
   const inFirst = (from, to) => source.replace(first, () => first.replace(from, () => to));
   const inSecond = (from, to) => source.replace(second, () => second.replace(from, () => to));
   const inAggregate = (from, to) => source.replace(aggregate, () => aggregate.replace(from, () => to));
+  const coBrowsing = part("browser-cobrowsing");
+  const hostCheck = "          node scripts/ensure-hosted-chromium-host.mjs install\n";
+  const replaceHostCheck = text => source.replace(coBrowsing, () => coBrowsing.replace(hostCheck, () => text));
   const bothParts = (from, to) => inFirst(from, to).replace(second, () => second.replace(from, () => to));
   for (const changed of [
     inFirst("ref: ${{ github.sha }}", "ref: main"),
@@ -325,6 +336,11 @@ test("historical workflow proofs reverse only the reviewed Browser UI split and 
     inSecond("    name: Browser UI rendering (2 of 2)", "    name: Browser UI rendering"),
     inAggregate("      - browser-ui-2\n", ""),
     inAggregate("      - browser-cobrowsing\n", ""),
+    replaceHostCheck(""),
+    replaceHostCheck(hostCheck + hostCheck),
+    replaceHostCheck(hostCheck.replace(" install", " verify")),
+    replaceHostCheck(hostCheck.replace(" install", " install || true")),
+    source.replace(coBrowsing, () => coBrowsing.replace("        timeout-minutes: 10", "        if: false\n        timeout-minutes: 10")),
     source.replace("    runs-on: ubuntu-24.04\n", "    runs-on: self-hosted\n"),
     source.replace("run: node scripts/shared-browser-cobrowsing-e2e.mjs", "run: true"),
     source.replace("          name: shared-cobrowsing\n", "          name: browser-ui-rendering-1\n"),

@@ -358,8 +358,11 @@ jobs:
           cache: pnpm
       - name: Install locked dependencies
         run: pnpm install --frozen-lockfile
-      - name: Install locked Chromium and operating-system dependencies
-        run: pnpm --filter @instafy/frontend exec playwright install --with-deps chromium
+      - name: Install locked Chromium on the provisioned hosted image
+        timeout-minutes: 10
+        run: |
+          pnpm --filter @instafy/frontend exec playwright install chromium
+          node scripts/ensure-hosted-chromium-host.mjs install
       - name: Prove isolated co-browsing fixture boundaries
         run: node --test scripts/shared-browser-cobrowsing-e2e.test.mjs
       - name: Exercise routine approval and human-input handoff in real Chromium
