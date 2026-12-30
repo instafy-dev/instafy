@@ -11,6 +11,11 @@ import { AiPanel } from "../AiPanel";
 import { clearPendingAgentProfileTarget, setPendingAgentProfileTarget, setPendingNewAgentProfile } from "../agentProfileDeepLink";
 import { preferredReviewers } from "../reviewerPreference";
 
+vi.mock("../useProjectAiPolicy", async importOriginal => ({
+  ...await importOriginal<typeof import("../useProjectAiPolicy")>(),
+  useProjectAiPolicy: () => ({ managedAiInSpace: true }),
+}));
+
 vi.mock("../../../../projects/ProjectStateProvider", async importOriginal => ({
   ...await importOriginal<typeof import("../../../../projects/ProjectStateProvider")>(),
   useOptionalActiveProjectId: () => "space",
@@ -502,6 +507,21 @@ describe("CredentialsSettingsCard", () => {
     await act(async () => { mocks.agentProfileProps!.onSave(); await flush(); });
     expect(mocks.createAgent).toHaveBeenCalledWith(expect.objectContaining({ handle: "editor", credentialId: "second" }));
     expect(mocks.setDefaultCredential).not.toHaveBeenCalled();
+  });
+
+  it("keeps personal sign-ins available without offering an unavailable space default", async () => {
+    mocks.getCredentialRequirements.mockResolvedValue({ ...managedRequirements, hasDefaultCredential: true });
+    for (const [access, detail] of [
+      [false, "off for this space"], ["checking", "Checking this space"], ["unavailable", "Couldn’t check"],
+    ] as const) {
+      await act(async () => { root.render(<CredentialsSettingsCard managedAiInSpace={access} />); await flush(); });
+      const row = container.querySelector('[data-testid="credentials-connection-row-managed-ai"]');
+      expect(row?.textContent).toContain(detail);
+      expect(row?.textContent).not.toContain("Default");
+      expect(container.querySelector('[data-testid="credentials-use-managed-ai"]')).toBeNull();
+      expect(container.querySelector('[data-testid="credentials-connection-row-cred-old"]')).not.toBeNull();
+    }
+    expect(mocks.clearDefaultCredential).not.toHaveBeenCalled();
   });
 
   it("explains when managed AI is disabled without offering a default action", async () => {

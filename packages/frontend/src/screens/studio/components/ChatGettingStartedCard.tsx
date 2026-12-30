@@ -68,6 +68,7 @@ interface ChatGettingStartedCardProps {
    */
   showConnectTools: boolean;
   managedAiOffer: GettingStartedManagedAiOffer | null;
+  spaceAiNotice?: string | null;
   selectedAi: "managed" | "connected" | null;
   /**
    * Label of the saved connection in use, once hydrated; null until then. Or
@@ -141,6 +142,7 @@ export function ChatGettingStartedCard({
   installedSkillNames,
   showConnectTools,
   managedAiOffer,
+  spaceAiNotice,
   selectedAi,
   connectedAiLabel,
   aiViewState,
@@ -349,7 +351,7 @@ export function ChatGettingStartedCard({
                 {aiChoiceHeading}
               </Text>
               <Text as="p" variant="caption" tone="muted" className="mt-0.5" data-testid="onboarding-ai-choice-line">
-                {aiChoiceLine}
+                {spaceAiNotice ? `${spaceAiNotice} ` : null}{aiChoiceLine}
               </Text>
               <div className={`mt-2 grid gap-2 ${managedAiChoice ? "@sm:grid-cols-2" : ""}`}>
                 {managedAiChoice ? (

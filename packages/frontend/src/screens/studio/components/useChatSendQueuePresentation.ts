@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from "react";
 import { resolveClientMessageIdFromMetadata } from "../../../conversations/conversationMessageUtils";
+import { readChoiceAnswerAgentHandle } from "../../../conversations/choiceAnswer";
 import type { ChatMessage } from "../types";
 import { goalTurnCommandText } from "../../../conversations/conversationGoals";
 import { queuedConnectorRequest } from "./connectorOffer";
@@ -18,6 +19,8 @@ type QueueSummaryItem = {
   handle: string;
   count: number;
 };
+
+export type HeldMessageRetry = (handles: readonly string[]) => NonNullable<QueuedChatPrompt["manualSend"]>;
 
 export function useChatSendQueuePresentation({
   activeConversationControllerId,
@@ -46,11 +49,11 @@ export function useChatSendQueuePresentation({
   currentRuntime: { isLikelyLocal?: boolean | null } | null;
   hostedRuntimeEnsuring: boolean;
   isAssistantTyping: boolean;
-  heldMessageRetry: NonNullable<QueuedChatPrompt["manualSend"]>;
+  heldMessageRetry: HeldMessageRetry;
   outOfCredits: boolean;
   resolvePromptAgentTargets: (
     input: string,
-    options: { useSticky: boolean; updateSticky?: boolean },
+    options: { useSticky: boolean; updateSticky?: boolean; answersAgentHandle?: string | null },
   ) => { targetHandles: string[] };
   runtimeControllerEnabled: boolean;
   runtimeEnsureError: string | null;
@@ -62,6 +65,13 @@ export function useChatSendQueuePresentation({
     (item: QueuedChatSendItem): string[] => {
       if (item.targetAgentHandles.length > 0) {
         return item.targetAgentHandles;
+      }
+      // Retry the same recipients submit will use, without changing the sticky
+      // recipient just because a held message is visible.
+      if (item.needsManualSend) {
+        return resolvePromptAgentTargets(item.message.trim(), {
+          useSticky: true, updateSticky: false, answersAgentHandle: readChoiceAnswerAgentHandle(item.metadata),
+        }).targetHandles;
       }
       return resolvePromptAgentTargets(item.message, { useSticky: false }).targetHandles;
     },
@@ -101,7 +111,7 @@ export function useChatSendQueuePresentation({
           ? item.errorMessage ?? "Send failed. Use send now to retry, or remove it."
           : item.reason ?? lacks(item),
       ...(item.retry?.at && !lacks(item) ? { note: "Couldn’t send this yet. Trying again soon." } : {}),
-      manualSend: item.needsManualSend ? heldMessageRetry : undefined,
+      manualSend: item.needsManualSend ? heldMessageRetry(queuedTargetHandlesByItemId.get(item.id) ?? []) : undefined,
       // An edit cannot change a saved goal or retain a setup approval for new words.
       ...(goalTurnCommandText(item.metadata) || queuedConnectorRequest(item.message, item.metadata)
         ? { editable: false } : {}),

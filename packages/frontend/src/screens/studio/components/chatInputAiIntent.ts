@@ -102,6 +102,19 @@ function turnEngineAiOf(agent: AgentAi | undefined) {
   return agent && !agent.credentialId ? turnEngineAgentAiOf(agent.provider) : null;
 }
 
+/** When the space disallows a managed default, a pinned personal connection
+ * still works without becoming the default for the person's other spaces. */
+export function targetsHaveOwnAi(
+  handles: readonly string[],
+  agents: AgentAiByHandle,
+  activeConnections: readonly { id: string }[],
+): boolean {
+  return handles.length > 0 && handles.every(handle => {
+    const agent = agents.get(handle);
+    return turnEngineAiOf(agent) !== null || activeConnections.some(connection => connection.id === agent?.credentialId);
+  });
+}
+
 /** The first of these agents that runs on no turn engine: the one an engine chosen where the chat asks for an AI is for. */
 export function firstAgentOffTurnEngines<Agent extends AgentAi>({
   targetAgentHandles,

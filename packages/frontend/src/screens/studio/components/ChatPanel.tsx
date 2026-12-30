@@ -55,6 +55,7 @@ import { formatConversationTranscript, resolveCopyableMessageContent, type ChatC
 import {
   firstAgentOffTurnEngines,
   messageRunsOnTurnEngines,
+  targetsHaveOwnAi,
   resolveChatInputCanRunAmbientParticipationPreflight,
   resolveChatInputHasBrowserTask,
   resolveChatInputRequiresAi,
@@ -4672,13 +4673,15 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     availableCredentials,
     closeAiOnboarding,
     credentialGateDetail,
+    spaceAiNotice,
+    offerFirstChatGptDefault,
     credentialInventoryStatus,
     credentialGateState: accountGate,
     credentialGateStateForBubble: accountGateForBubble,
     credentialRequirements,
     credentialsBusy,
     credentialsReady,
-    heldMessageRetry,
+    heldMessageRetry: accountRetry,
     managedAiAllowanceUsedUp,
     defaultAiCredential,
     handleSetDefaultCredentialFromChat,
@@ -4723,11 +4726,18 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const browserDraft = browserComposerActive && !editingQueuedItem && !workerQuestionReply.active ? deviceTarget : null;
   const connectedBrowserDraft = browserDraft?.kind === "personal" && deviceHandles !== null &&
     personalBrowserAiConnected(deviceHandles, agentByHandle, activeAiCredentials);
-  const draftCredentialsReady = credentialsReady || connectedBrowserDraft;
+  const targetsConnected = useCallback((handles: readonly string[]) =>
+    spaceAiNotice !== null && targetsHaveOwnAi(handles, agentByHandle, activeAiCredentials),
+  [spaceAiNotice, agentByHandle, activeAiCredentials]);
+  const heldMessageRetry = useCallback((handles: readonly string[]) =>
+    accountRetry.canUseAgentConnection && targetsConnected(handles) ? { waitReason: null } : accountRetry,
+  [accountRetry, targetsConnected]);
+  const connectedDraft = browserDraft ? connectedBrowserDraft : targetsConnected(composerTargetAgentHandles);
+  const draftCredentialsReady = credentialsReady || connectedDraft;
   // Keep the draft editable during device setup so the person can @mention
   // someone else. The account-wide default picker would lock a new chat.
   const deviceSetup = browserDraft?.kind === "managed" || browserDraft?.kind === "missing" || browserDraft?.kind === "engine";
-  const hideDraftGate = (connectedBrowserDraft || deviceSetup) && !answerNeedsAi && !pressNeedsAi;
+  const hideDraftGate = (connectedDraft || deviceSetup) && !answerNeedsAi && !pressNeedsAi;
   const credentialGateState = hideDraftGate ? null : accountGate;
   const credentialGateStateForBubble = hideDraftGate ? null : accountGateForBubble;
   const composingForAgents = Boolean(inputValue.trim() && (composerSelection.mentionedHandles.length || composerSelection.targetHandles.length > 1));
@@ -4825,9 +4835,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     notifyAiConfigChanged: emitAiConfigChanged,
     showStatus,
     onOpenAiManager: openAiManager,
-    offerFirstChatGptDefault: credentialRequirements.canDefaultFirstChatGpt === true &&
-      !agentDefaultAi.hasDefaultCredential && !availableCredentials.length &&
-      credentialRequirements.managedAi?.enabled === true && credentialRequirements.managedAi.available,
+    offerFirstChatGptDefault,
     // Connecting from chat chooses personal AI unless a personal default is already set.
     newConnectionDefault: () => !credentialRequirements.hasDefaultCredential && !defaultAiCredential,
   });
@@ -5021,7 +5029,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     hasUser: Boolean(user),
     requirementsResolved: credentialRequirements.requiresUserCredentials !== null,
     hasDefaultCredential: credentialRequirements.hasDefaultCredential,
-    credentialInventoryStatus,
+    credentialInventoryStatus: targetsConnected(plainMessageHandles) ? "ready" : credentialInventoryStatus,
     managedAi: credentialRequirements.managedAi,
     managedAiSelected: gettingStartedManagedAiSelected,
     agentsOnTurnEngine: plainMessageOnTurnEngine,
@@ -5530,6 +5538,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     createConversation,
     createOrgInvitation: createControllerOrgInvitationStrict,
     credentialsReady,
+    targetsConnected,
     managedAiAllowanceUsedUp,
     currentUserId,
     effectiveRuntimeId,
@@ -6511,7 +6520,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     const aiSetupState =
       activeAiCredentials.length === 0
         ? "missing"
-        : !defaultAiCredential
+        : !defaultAiCredential && !targetsConnected([getDefaultAssistantHandle()])
           ? "needs_default"
           : "ready";
     // Enabling turns on @octo. While its own AI is a turn engine (Claude Code)
@@ -6554,6 +6563,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     onAssistantEnabledChange,
     onRemoveAgentHandle,
     openAiOnboarding,
+    targetsConnected,
     targetsRunOnTurnEngines,
   ]);
   useEffect(() => {
@@ -6579,6 +6589,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
 
   const {
     queueEditPending,
+    editingRetry,
     handleCancelQueuedEdit,
     handleEditQueuedMessage,
     handleRequeueEditedMessage,
@@ -6586,7 +6597,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     handleSendEditedMessageNow,
     handleSendQueuedMessageNow,
   } = useChatSendQueueActions({
-    heldMessageReady: heldMessageRetry.waitReason === null,
+    heldMessageRetry,
     clearAcceptedDraft,
     credentialsReady,
     outOfCredits,
@@ -7743,6 +7754,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
                   installedSkillNames={installedSkills.names}
                   showConnectTools={!projectWriteDisabled && !toolSetupBlocker}
                   managedAiOffer={gettingStartedManagedAiOffer}
+                  spaceAiNotice={spaceAiNotice}
                   selectedAi={gettingStartedSelectedAi}
                   connectedAiLabel={gettingStartedConnectedAiLabel}
                   aiViewState={gettingStartedAiViewState}
@@ -8369,7 +8381,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         queueSurfaceProps={{
           totalQueuedCount,
           editingQueuedItem,
-          editingRetry: editingQueuedItem?.item.needsManualSend ? heldMessageRetry : undefined,
+          editingRetry,
           chatSendQueueExpanded,
           collapsedQueuedMessageSummary,
           queueCanSendNow,

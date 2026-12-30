@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, type ComponentProps } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readSelectValue } from "../../../../test-utils/select";
@@ -114,19 +115,22 @@ describe("ProjectSettingsSections", () => {
   it("disables project mutations for read-only members", async () => {
     await act(async () => {
       root.render(
-        <ProjectSettingsSections
-          {...createProps({
-            canWriteProject: false,
-            canShareProject: false,
-            showProjectBasics: true,
-          })}
-        />,
+        <QueryClientProvider client={new QueryClient()}>
+          <ProjectSettingsSections
+            {...createProps({
+              canWriteProject: false,
+              canShareProject: false,
+              showProjectBasics: true,
+            })}
+          />
+        </QueryClientProvider>,
       );
     });
 
     expect(
       document.querySelector<HTMLInputElement>('[data-testid="project-settings-name-input"]')?.disabled,
     ).toBe(true);
+    expect(container.querySelector('[data-testid="project-ai-policy"]')).not.toBeNull();
     expect(
       document.querySelector<HTMLButtonElement>('[data-testid="project-defaults-refresh"]')?.disabled,
     ).toBe(true);

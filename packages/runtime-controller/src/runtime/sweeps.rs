@@ -1747,6 +1747,9 @@ macro_rules! missed_helper_start {
 }
 
 /// Fails the queued jobs that the lease will never hand out:
+/// - a platform job whose space has since disabled managed AI, including a
+///   lapsed lease its runtime can no longer renew. Settle the run and refund
+///   any unused reserve as for the other undeliverable jobs;
 /// - those sent on their person's own AI connection that is gone since
 ///   (`sign_in_room::job_connection_is_gone!`), as `ai_connection_removed`;
 /// - those that run only once, holding device grants or running on their
@@ -1779,15 +1782,22 @@ async fn fail_jobs_that_can_no_longer_start(
                 missed_helper_start!(),
                 " then $6 when ",
                 crate::sign_in_room::job_connection_is_gone!("agent_jobs"),
-                " then $4
+                " then $4 when ",
+                crate::agent::policy_blocks_job!("agent_jobs"),
+                " then $7
                                       when payload ? 'required_runtime_id' then $5
                                       when lease_attempts > 0 then $1 else $2 end,
                  completed_at = now(),
+                 lease_expires_at = null,
                  active_input_ready_runtime_id = null,
                  active_input_ready_expires_at = null,
                  active_input_ready_turn_id = null,
                  updated_at = now()
-             where status = 'queued' and (",
+             where ((status = 'queued' or (status = 'leased' and
+                       (lease_expires_at is null or lease_expires_at <= statement_timestamp())))
+                     and ",
+                crate::agent::policy_blocks_job!("agent_jobs"),
+                ") or (status = 'queued' and (",
                 crate::device_grants::run_once_job_cannot_start!("$3"),
                 " or ",
                 missed_helper_start!(),
@@ -1802,7 +1812,7 @@ async fn fail_jobs_that_can_no_longer_start(
                            and r.status in ('ready', 'running')
                            and r.last_seen_at >= now() - interval '90 seconds'
                     )
-                )))
+                ))))
              returning id, project_id, run_id, conversation_id, session_id, prompt_id,
                        payload, error_message, lease_attempts, grant_ids, engine,
                        claude_code_login_id"
@@ -1814,6 +1824,7 @@ async fn fail_jobs_that_can_no_longer_start(
                 &AI_CONNECTION_REMOVED_MESSAGE,
                 &PLACEMENT_LOST_MESSAGE,
                 &HELPER_MISSED_START_MESSAGE,
+                &crate::project_ai_policy::DISABLED_MESSAGE,
             ],
         )
         .await
@@ -1828,6 +1839,10 @@ async fn fail_jobs_that_can_no_longer_start(
     let (connection_removed, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| {
         row.get::<_, Option<&str>>("error_message") == Some(AI_CONNECTION_REMOVED_MESSAGE)
     });
+    let (managed_disabled, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| {
+        row.get::<_, Option<&str>>("error_message")
+            == Some(crate::project_ai_policy::DISABLED_MESSAGE)
+    });
     let (placement_lost, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| {
         row.get::<_, Option<&str>>("error_message") == Some(PLACEMENT_LOST_MESSAGE)
     });
@@ -1840,6 +1855,11 @@ async fn fail_jobs_that_can_no_longer_start(
     let mut failed = Vec::new();
     for (rows, code, message) in [
         (missed, HELPER_MISSED_START, HELPER_MISSED_START_MESSAGE),
+        (
+            managed_disabled,
+            crate::project_ai_policy::DISABLED_CODE,
+            crate::project_ai_policy::DISABLED_MESSAGE,
+        ),
         (
             connection_removed,
             AI_CONNECTION_REMOVED_CODE,

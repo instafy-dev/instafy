@@ -32,6 +32,9 @@ use crate::tests::{
 };
 use crate::{agent, AppState};
 
+#[path = "project_ai_policy_job_tests.rs"]
+mod project_ai_policy_job_tests;
+
 const JOB_TOKEN_SECRET: &str = "platform-job-record-test-secret";
 /// The hosted provider the lease tests run on. A platform job never runs on a
 /// desktop or self-hosted runtime, so those tests use a hosted one.

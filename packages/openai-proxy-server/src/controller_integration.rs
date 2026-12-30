@@ -54,6 +54,10 @@ impl ControllerIntegration {
         }))
     }
 
+    pub(crate) async fn space_allows_managed_ai(&self, project_id: uuid::Uuid) -> Result<bool> {
+        self.client.space_allows_managed_ai(project_id).await
+    }
+
     pub(crate) async fn claim_persistent_model_request(
         &self,
         job: &crate::persistent::PersistentJob,

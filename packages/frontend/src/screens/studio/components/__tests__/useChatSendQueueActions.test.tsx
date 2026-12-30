@@ -90,7 +90,7 @@ function createOptions(overrides: Partial<HookOptions> = {}): HookOptions {
     activeConversationControllerId: "controller-conversation-1",
     activeConversationId: "conversation-local",
     chatHistoryLoading: false,
-    heldMessageReady: true,
+    heldMessageRetry: () => ({ waitReason: null }),
     chatSendQueue: [],
     clearAcceptedDraft: vi.fn(),
     credentialsReady: true,
@@ -813,7 +813,7 @@ describe("useChatSendQueueActions", () => {
   it("holds manual sends, including edits, before interrupting another reply", async () => {
     const item = createLocalItem({ needsManualSend: true });
     const options = createOptions({
-      chatSendQueue: [item], targetsOverlapActiveRuns: () => true, heldMessageReady: false,
+      chatSendQueue: [item], targetsOverlapActiveRuns: () => true, heldMessageRetry: () => ({ waitReason: "No AI" }),
     });
     const queue = await renderHook(options);
     await act(async () => queue.current?.handleSendQueuedMessageNow(item.id));
@@ -825,6 +825,37 @@ describe("useChatSendQueueActions", () => {
     expect(options.submitMessage).not.toHaveBeenCalled();
     expect(options.setChatSendQueue).not.toHaveBeenCalled();
     expect(options.clearAcceptedDraft).not.toHaveBeenCalled();
+  });
+
+  it("only lets the sender retry a held message for recipients with their own AI", async () => {
+    const item = createLocalItem({ needsManualSend: true });
+    const other = createLocalItem({ id: "other", needsManualSend: true, targetAgentHandles: ["octo", "missing"] });
+    const options = createOptions({
+      chatSendQueue: [item, other], credentialsReady: false,
+      heldMessageRetry: handles => ({ waitReason: handles.length === 1 && handles[0] === "octo" ? null : "No AI" }),
+      targetsOverlapActiveRuns: () => true,
+    });
+    const queue = await renderHook(options);
+    expect(options.submitMessage).not.toHaveBeenCalled();
+    await act(async () => queue.current?.handleSendQueuedMessageNow(other.id));
+    expect(options.interruptConversationRuns).not.toHaveBeenCalled();
+    expect(options.submitMessage).not.toHaveBeenCalled();
+    await act(async () => queue.current?.handleSendQueuedMessageNow(item.id));
+    expect(options.submitMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ targetAgentHandles: ["octo"], clientMessageId: item.id }), expect.anything(),
+    );
+    const editing = { ...options, chatSendQueue: [], editingQueuedItem: { item, targetAgentHandles: ["octo"] } };
+    const changed = await renderHook({
+      ...editing, inputValue: "@missing new words",
+      resolveQueuedItemTargets: edited => edited.targetAgentHandles.length ? edited.targetAgentHandles : ["missing"],
+    });
+    expect(changed.current?.editingRetry?.waitReason).toBe("No AI");
+    await act(async () => changed.current?.handleSendEditedMessageNow());
+    expect(options.submitMessage).toHaveBeenCalledTimes(1);
+    const original = await renderHook({ ...editing, inputValue: item.message });
+    expect(original.current?.editingRetry?.waitReason).toBeNull();
+    await act(async () => original.current?.handleSendEditedMessageNow());
+    expect(options.submitMessage).toHaveBeenCalledTimes(2);
   });
 
   it("keeps a refused message in its own queue across reload and sends only on request", async () => {

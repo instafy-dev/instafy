@@ -1005,6 +1005,11 @@ rejected.
 
 ## Where a run happens
 
+A space owner can [turn off Instafy AI](Credits-Billing.md#turn-off-instafy-ai-in-a-space)
+and still run an automation on a hosted machine with a personal AI connection. Configure
+the automation owner's connection before scheduling. If the run would require Instafy AI,
+the controller refuses it. Hosted machine and tunnel rates still apply.
+
 `runtimeMode` says which machine takes a run:
 
 - `auto` ("Any machine") takes the space's most recently updated machine that is up, its owner's

@@ -197,6 +197,7 @@ impl Drop for ChildGuard {
 
 #[derive(Clone)]
 struct ControllerStub {
+    managed_policy: Arc<Mutex<Option<StatusCode>>>,
     /// (credential id, authorization header) per lease request.
     leases: Arc<Mutex<Vec<(String, String)>>>,
     /// `None` models a controller without MANAGED_AI_OPENAI_API_KEY.
@@ -361,6 +362,26 @@ struct UpstreamStub {
     search_body_gate: Arc<tokio::sync::Notify>,
     search_body_dropped: Arc<AtomicUsize>,
     hold_search_body: Arc<std::sync::atomic::AtomicBool>,
+}
+
+async fn controller_managed_policy_stub(
+    State(stub): State<ControllerStub>,
+    headers: HeaderMap,
+    AxumJson(body): AxumJson<Value>,
+) -> impl IntoResponse {
+    if headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        != Some(format!("Bearer {LEASE_BEARER}").as_str())
+    {
+        return (StatusCode::UNAUTHORIZED, "");
+    }
+    if body == json!({"projectId":"11111111-1111-4111-8111-111111111111"}) {
+        if let Some(status) = *stub.managed_policy.lock().unwrap() {
+            return (status, "private controller error");
+        }
+    }
+    (StatusCode::NO_CONTENT, "")
 }
 
 async fn controller_lease_stub(
@@ -764,6 +785,7 @@ async fn spawn_stack_with_settings(
     .await?;
 
     let controller = ControllerStub {
+        managed_policy: Arc::default(),
         leases: Arc::new(Mutex::new(Vec::new())),
         managed_key: managed_key.map(str::to_string),
         pinned_model: pinned_model.map(str::to_string),
@@ -778,6 +800,10 @@ async fn spawn_stack_with_settings(
                 get(controller_lease_stub),
             )
             .route("/healthz", get(controller_health_stub))
+            .route(
+                "/internal/managed-ai/authorize",
+                post(controller_managed_policy_stub),
+            )
             .route(
                 "/internal/persistent-model-request/claim",
                 post(persistent_tests::claim),
@@ -4854,3 +4880,39 @@ mod persistent_tests;
 
 #[path = "proxy_flow/support_subscription_tests.rs"]
 mod support_subscription_tests;
+
+#[tokio::test]
+#[serial]
+async fn space_policy_covers_existing_tokens_and_cached_or_static_keys() -> Result<()> {
+    for use_static in [true, false] {
+        let (addr, controller, upstream, _env, _guards) = if use_static {
+            spawn_static_stack(Some(PINNED_MODEL)).await?
+        } else {
+            spawn_managed_stack(Some(MANAGED_STUB_KEY), Some(PINNED_MODEL), false).await?
+        };
+        let managed = proxy_token(Some(RUN_ID), None);
+        assert_eq!(chat_through_proxy(addr, &managed).await?.0, StatusCode::OK);
+        let leases = controller.leases.lock().unwrap().len();
+        for (verdict, expected) in [
+            (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN),
+            (StatusCode::OK, StatusCode::FAILED_DEPENDENCY),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                StatusCode::FAILED_DEPENDENCY,
+            ),
+        ] {
+            *controller.managed_policy.lock().unwrap() = Some(verdict);
+            let (status, body) = responses_through_proxy(addr, &managed, PINNED_MODEL).await?;
+            assert_eq!(status, expected, "{body}");
+            assert!(!body.contains("private controller error"));
+        }
+        assert_eq!(controller.leases.lock().unwrap().len(), leases);
+        assert_eq!(upstream.models.lock().unwrap().len(), 1);
+        let personal = proxy_token(Some(RUN_ID), Some(BYO_CREDENTIAL_ID));
+        assert_eq!(chat_through_proxy(addr, &personal).await?.0, StatusCode::OK);
+        let other =
+            proxy_token_in_project(Some(RUN_ID), None, "88888888-8888-4888-8888-888888888888");
+        assert_eq!(chat_through_proxy(addr, &other).await?.0, StatusCode::OK);
+    }
+    Ok(())
+}

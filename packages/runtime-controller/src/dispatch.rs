@@ -267,6 +267,10 @@ struct AgentTarget {
 }
 
 impl AgentTarget {
+    fn needs_platform_ai(&self) -> bool {
+        self.credential_id.is_none() && !self.claude_code
+    }
+
     /// The login a Claude Code target's stamps name, its session is looked
     /// for on, and its job takes while it has room
     /// ([`Self::claude_code_login`]).
@@ -868,6 +872,40 @@ pub(crate) async fn selects_only_claude_code_agents(
     Ok(saved == handles.len() as i64 && claude_code == saved)
 }
 
+/// Avoid starting a machine for a scheduled run that would need a disabled
+/// platform connection. Dispatch resolves the targets again under its own
+/// transaction, including all login, subscription and local-engine checks.
+pub(crate) async fn check_automation_ai_policy(
+    transaction: &Transaction<'_>,
+    project_id: &Uuid,
+    user_id: Uuid,
+    metadata: &JsonValue,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    if crate::project_ai_policy::allows_managed_ai(transaction, project_id).await?
+        || credentials::load_default_credential_id(transaction, Some(user_id))
+            .await?
+            .is_some()
+    {
+        return Ok(());
+    }
+
+    let targets = resolve_agent_targets(
+        transaction,
+        project_id,
+        Some(user_id),
+        extract_agent_selection_handles(metadata),
+        None,
+        true,
+        false,
+        &HashMap::new(),
+    )
+    .await?;
+    if targets.iter().any(AgentTarget::needs_platform_ai) {
+        return Err(crate::project_ai_policy::disabled());
+    }
+    Ok(())
+}
+
 /// The agents a dispatch's handles reach, for `user_id`, its person, each
 /// with the AI its turn runs on (docs/Local-Engine-Turns.md 11.20): for a
 /// turn that runs an AI (`ai_turn`), the agent's first AI and its backups are
@@ -1280,18 +1318,21 @@ pub(crate) fn a_hosted_runtime_would_take(error: &(StatusCode, Json<ApiError>)) 
 enum ManagedAiSkipReason {
     /// Its job would run on a private self-hosted runtime.
     SelfHostedRuntime,
+    SpacePolicy,
 }
 
 impl ManagedAiSkipReason {
     fn code(self) -> &'static str {
         match self {
             Self::SelfHostedRuntime => "self_hosted_runtime",
+            Self::SpacePolicy => crate::project_ai_policy::DISABLED_CODE,
         }
     }
 
     fn message(self) -> &'static str {
         match self {
             Self::SelfHostedRuntime => MANAGED_AI_SELF_HOSTED_RUNTIME_MESSAGE,
+            Self::SpacePolicy => crate::project_ai_policy::DISABLED_MESSAGE,
         }
     }
 }
@@ -3165,6 +3206,25 @@ pub(crate) async fn process_dispatch_prompt_timed(
         ensure_object(&mut request.metadata).remove("runtimePreference");
         research_runtime = Some(record);
     }
+    // Check the actual targets after defaults, backups, retries and delegation.
+    // This also covers service-role sends that never reserve a paid prompt.
+    // Hold that decision through the reserve and job inserts. Ambient turns
+    // must still deliver the person's message and any personal-AI jobs.
+    let platform_lane_ai_dispatch = ai_turn
+        && agent_runs
+            .iter()
+            .any(|(_, target)| target.needs_platform_ai());
+    let uses_managed_ai = platform_lane_ai_dispatch && !context.is_service_role;
+    let managed_disabled = platform_lane_ai_dispatch
+        && !crate::project_ai_policy::allows_managed_ai(&transaction, &project.id).await?;
+    if managed_disabled && !(uses_managed_ai && skill_mode_ambient_evaluation) {
+        return Err(crate::project_ai_policy::disabled());
+    }
+    let needs_space_runtime = !all_claude_code
+        && (!managed_disabled
+            || agent_runs
+                .iter()
+                .any(|(_, target)| target.credential_id.is_some()));
     let agent_handles_for_scope: Vec<String> = agent_runs
         .iter()
         .map(|(_, target)| target.handle.clone())
@@ -3414,9 +3474,9 @@ pub(crate) async fn process_dispatch_prompt_timed(
         .or(selected_runtime_provider.as_deref())
         .unwrap_or(default_provider_id.as_str());
 
-    let runtime_record = if all_claude_code {
-        // Its jobs wait for their person's own computer: no runtime of the
-        // space is ensured, started or launched for them.
+    let runtime_record = if !needs_space_runtime {
+        // Local-engine turns wait for their person's own computer, and
+        // skipped ambient participants need no machine.
         None
     } else if let Some(record) = strict_runtime_record.or(research_runtime) {
         // These targets were already validated under this
@@ -3535,31 +3595,20 @@ pub(crate) async fn process_dispatch_prompt_timed(
     request.runtime_updated_at = runtime_updated_at;
     request.runtime_display_name = runtime_display_name.clone();
 
-    // Terminal commands are executed directly by the selected runtime before
-    // the Codex/provider lane is entered. They must remain usable when the
-    // assistant is disabled or the user has not connected an AI credential,
-    // and must not consume an included-AI prompt or credit. A Claude Code
-    // agent's target has no credential and is not Instafy AI either: it has
-    // no unpin, no private runtime refusal, no managed gate, reserve or daily
-    // count.
-    let platform_lane_ai_dispatch = dispatch_requires_ai_access(&request.intent)
-        && agent_runs
-            .iter()
-            .any(|(_, target)| target.credential_id.is_none() && !target.claude_code);
-    let uses_managed_ai = platform_lane_ai_dispatch && !context.is_service_role;
-
     // The runtime alert below unpins this dispatch's queued jobs from its
     // runtime when that runtime is not dispatch-ready, and another runtime
     // then takes them. Set to that runtime when the alert will.
     let unpinned_runtime_id = match runtime_id {
-        Some(runtime_id) if platform_lane_ai_dispatch => dispatch_unpins_jobs_from_its_runtime(
-            &transaction,
-            &project.id,
-            runtime_record.as_ref(),
-            strict_runtime_id,
-        )
-        .await?
-        .then_some(runtime_id),
+        Some(runtime_id) if platform_lane_ai_dispatch && !managed_disabled => {
+            dispatch_unpins_jobs_from_its_runtime(
+                &transaction,
+                &project.id,
+                runtime_record.as_ref(),
+                strict_runtime_id,
+            )
+            .await?
+            .then_some(runtime_id)
+        }
         _ => None,
     };
 
@@ -3621,20 +3670,30 @@ pub(crate) async fn process_dispatch_prompt_timed(
         // For the same reason a managed participant whose job would run on a
         // private self-hosted runtime is skipped rather than refused. The
         // human's message and every BYO participant still go ahead.
-        for (run_id, _) in platform_runs_on_private_self_hosted_runtimes(
-            state,
-            &transaction,
-            &project.id,
-            &request.metadata,
-            &agent_runs,
-            runtime_id,
-            unpinned_runtime_id,
-        )
-        .await?
-        {
-            let reason = ManagedAiSkipReason::SelfHostedRuntime;
+        if !managed_disabled {
+            for (run_id, _) in platform_runs_on_private_self_hosted_runtimes(
+                state,
+                &transaction,
+                &project.id,
+                &request.metadata,
+                &agent_runs,
+                runtime_id,
+                unpinned_runtime_id,
+            )
+            .await?
+            {
+                managed_ai_skipped_runs.push((run_id, ManagedAiSkipReason::SelfHostedRuntime));
+            }
+        } else {
+            managed_ai_skipped_runs.extend(
+                agent_runs
+                    .iter()
+                    .filter(|(_, target)| target.needs_platform_ai())
+                    .map(|(run_id, _)| (*run_id, ManagedAiSkipReason::SpacePolicy)),
+            );
+        }
+        for &(run_id, reason) in &managed_ai_skipped_runs {
             skip_managed_ai_ambient_participant(&transaction, &project.id, &run_id, reason).await?;
-            managed_ai_skipped_runs.push((run_id, reason));
         }
         let map = ensure_object(&mut request.metadata);
         map.insert(
@@ -4561,9 +4620,8 @@ pub(crate) async fn process_dispatch_prompt_timed(
     if request.placement.is_some() {
         // The idle sweep settles a lost placement with a single retry message.
         // Do not announce a reconnect or offer a different machine here.
-    } else if all_claude_code {
-        // Its jobs need no runtime of the space's: they wait for their
-        // person's own computer, which Studio words on each turn's row.
+    } else if !needs_space_runtime {
+        // No machine to reconnect for local-engine or skipped ambient turns.
     } else if let Some(record) = runtime_record.as_ref() {
         match workspace::fetch_runtime_candidate_with_client(&*connection, &project.id, &record.id)
             .await

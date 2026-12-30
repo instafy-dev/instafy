@@ -276,6 +276,7 @@ export function AiCredentialsStatusBubble({
             </IconButton>
           ) : null}
         </div>
+        {resolvedDetail ? <Text as="p" variant="caption" tone="muted" className="mt-1">{resolvedDetail}</Text> : null}
         {intent === "connect" && defaultCredential ? (
           <Text as="p" variant="caption" tone="muted" className="mt-1 text-xs">
             Currently using: {resolveCredentialLabel(defaultCredential)}

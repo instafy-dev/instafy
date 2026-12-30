@@ -26,14 +26,24 @@ use crate::{internal_error, ApiError, AppState};
 use super::sweeps::REQUEUED_JOB_EXPIRY_SECONDS;
 
 /// Reuse the locked job and its run. A retry never advances its automation
-/// or creates another turn. Callers supply only controller-owned fields.
+/// or creates another turn. Callers have excluded local-engine and terminal
+/// jobs and supply the locked job's credential. Return false to settle the
+/// original attempt when its space no longer permits another managed turn.
 pub(crate) async fn requeue_failed_job(
     transaction: &Transaction<'_>,
     project_id: Uuid,
     job_id: Uuid,
+    credential_id: Option<Uuid>,
     reason: &str,
     changes: &JsonValue,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
+    if credential_id.is_none()
+        && !crate::project_ai_policy::allows_managed_ai(transaction, &project_id)
+            .await
+            .map_err(|(_, Json(error))| anyhow::anyhow!(error.message))?
+    {
+        return Ok(false);
+    }
     let requeued = transaction
         .execute(
             "update agent_jobs
@@ -61,7 +71,8 @@ pub(crate) async fn requeue_failed_job(
         .await
         .map_err(|(status, Json(error))| {
             anyhow::anyhow!("failed to requeue the run ({status}): {}", error.message)
-        })
+        })?;
+    Ok(true)
 }
 
 /// The longest stop reason a run records as given.

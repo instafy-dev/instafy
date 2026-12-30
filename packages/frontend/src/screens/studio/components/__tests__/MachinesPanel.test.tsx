@@ -7,6 +7,7 @@ import type { RuntimeMenuOption } from "../../../../runtime/useRuntimeMenu";
 import { MachinesPanel } from "../MachinesPanel";
 
 const mocks = vi.hoisted(() => ({
+  allowManagedAi: true,
   listMyAgents: vi.fn(),
   updateMyAgent: vi.fn(),
   getCredentialRequirements: vi.fn(),
@@ -24,6 +25,8 @@ vi.mock("../../../../projects/useProject", () => ({
   useProject: () => ({ canWriteProject: true, projectCapabilitiesResolved: true }),
 }));
 vi.mock("../../../../projects/useProjects", () => ({ useProjects: () => ({ activeProjectId: "project-a" }) }));
+vi.mock("../../../../providers/AuthProvider", () => ({ useAuth: () => ({ user: { id: "owner" } }) }));
+vi.mock("../useProjectAiPolicy", () => ({ useProjectAiPolicy: () => ({ managedAiInSpace: mocks.allowManagedAi }) }));
 vi.mock("../../../../services/runtimeController/agents", () => ({
   listMyAgents: mocks.listMyAgents,
   updateMyAgent: mocks.updateMyAgent,
@@ -105,6 +108,7 @@ describe("MachinesPanel: the machine each agent is listed under", () => {
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     mocks.menu = { runtimeOptions: [computer, hosted], currentRuntime: computer };
+    mocks.allowManagedAi = true;
     mocks.listMyAgents.mockReset().mockResolvedValue({ success: true, agents: [octo, onOwnAi, onClaudeCode] });
     mocks.getCredentialRequirements.mockReset().mockResolvedValue(requirements());
     container = document.createElement("div");
@@ -143,6 +147,13 @@ describe("MachinesPanel: the machine each agent is listed under", () => {
     expect(agentsIn("computer")).toEqual(["@reviewer", "@claude"]);
     expect(titleOf("reviewer")).toBe("@reviewer rides the shared machine (default)");
     expect(notes()).toEqual([{ machine: "computer", text: NOTE }]);
+  });
+
+  it("does not imply a hosted AI assignment in a space where Instafy AI is off", async () => {
+    mocks.allowManagedAi = false;
+    await renderPanel();
+    expect(agentsIn("hosted")).toEqual([]);
+    expect(notes()).toEqual([]);
   });
 
   it("is the same when the computer is only the one that is up", async () => {

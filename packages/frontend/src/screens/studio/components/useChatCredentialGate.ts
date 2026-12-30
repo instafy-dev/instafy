@@ -15,6 +15,7 @@ import {
 } from "./aiConnectWizardStorage";
 import { resolveAiCredentialGateState } from "./credentialGateState";
 import { canRestorePersistedAiOnboarding } from "./gettingStartedAiChoices";
+import { projectAiNotice, useProjectAiPolicy } from "./useProjectAiPolicy";
 
 const {
   getRequirements: getCredentialRequirements,
@@ -214,7 +215,7 @@ export function useChatCredentialGate({
         : null,
     [credentialGateCacheKey, currentUserId, runtimeControllerEnabled],
   );
-  const [credentialRequirements, setCredentialRequirements] = useState<CredentialRequirementState>(
+  const [accountRequirements, setCredentialRequirements] = useState<CredentialRequirementState>(
     () => cachedCredentialGate?.requirements ?? createDefaultCredentialRequirementState(runtimeControllerEnabled),
   );
   const [credentialGateStatus, setCredentialGateStatus] = useState<CredentialGateStatusState>(
@@ -228,6 +229,22 @@ export function useChatCredentialGate({
   // The commit that changes the key still carries the previous key's state,
   // so the key the state belongs to follows one commit behind.
   const [credentialStateKey, setCredentialStateKey] = useState(credentialGateCacheKey);
+  const { managedAiInSpace, refetch: refreshPolicy } = useProjectAiPolicy(
+    runtimeControllerEnabled && hasUser ? activeProjectId : null, currentUserId,
+  );
+  // The cache below can seed other spaces. Apply this space's policy only to
+  // the view used by the composer, roster, onboarding and held-message retry.
+  const credentialRequirements = useMemo<CredentialRequirementState>(() => {
+    if (!runtimeControllerEnabled || !activeProjectId || managedAiInSpace === true) return accountRequirements;
+    const needsConnection = !accountRequirements.hasDefaultCredential;
+    return {
+      ...accountRequirements,
+      managedAi: null,
+      requiresUserCredentials: needsConnection && (managedAiInSpace === "checking" || accountRequirements.requiresUserCredentials === null)
+        ? null : needsConnection,
+    };
+  }, [accountRequirements, activeProjectId, managedAiInSpace, runtimeControllerEnabled]);
+  const spaceAiNotice = activeProjectId && runtimeControllerEnabled ? projectAiNotice(managedAiInSpace) : null;
   const credentialsRequired =
     runtimeControllerEnabled && credentialRequirements.requiresUserCredentials !== false;
   const credentialsReady = !credentialsRequired || credentialGateStatus.status === "ready";
@@ -278,15 +295,15 @@ export function useChatCredentialGate({
     if (!runtimeControllerEnabled || credentialStateKey !== credentialGateCacheKey) {
       return;
     }
-    const requirementsResolved = credentialRequirements.requiresUserCredentials !== null;
+    const requirementsResolved = accountRequirements.requiresUserCredentials !== null;
     const gateResolved = credentialGateStatus.status !== "unknown" && credentialGateStatus.status !== "loading";
     if (!requirementsResolved && !gateResolved) {
       return;
     }
     const existing = readCredentialGateCache(credentialGateCacheKey);
     const nextRequirements = requirementsResolved
-      ? credentialRequirements
-      : (existing?.requirements ?? credentialRequirements);
+      ? accountRequirements
+      : (existing?.requirements ?? accountRequirements);
     const nextGateStatus = gateResolved
       ? credentialGateStatus
       : (existing?.gateStatus ?? credentialGateStatus);
@@ -307,7 +324,7 @@ export function useChatCredentialGate({
       gateStatus: { ...nextGateStatus },
       updatedAt: Date.now(),
     });
-  }, [credentialGateCacheKey, credentialGateStatus, credentialRequirements, credentialStateKey, runtimeControllerEnabled]);
+  }, [accountRequirements, credentialGateCacheKey, credentialGateStatus, credentialStateKey, runtimeControllerEnabled]);
 
   const openAiOnboarding = useCallback((options?: { mode?: AiConnectWizardMode }) => {
     const mode = options?.mode ?? "default";
@@ -669,8 +686,17 @@ export function useChatCredentialGate({
     if (requirementsPending || !credentialGateCacheKey || credentialStateKey !== credentialGateCacheKey) {
       return { waitReason: "Checking AI availability…" };
     }
-    const checkAgain = () => { void refreshCredentialRequirements(); };
+    const checkAgain = () => {
+      if (spaceAiNotice) void refreshPolicy();
+      void refreshCredentialRequirements();
+    };
     const { managedAi, hasDefaultCredential, error } = credentialRequirements;
+    if (!hasDefaultCredential && spaceAiNotice) {
+      return {
+        waitReason: `${spaceAiNotice} Choose a personal AI connection.`, checkAgain,
+        canUseAgentConnection: !error && credentialGateStatus.status === "needs_default",
+      };
+    }
     if (!hasDefaultCredential && isManagedAiAllowanceUsedUp(managedAi)) {
       const next = managedAi?.nextAvailableAt;
       return {
@@ -684,23 +710,22 @@ export function useChatCredentialGate({
       return { waitReason: null };
     }
     return { waitReason: "Message saved. Couldn’t verify AI availability.", checkAgain };
-  }, [credentialGateCacheKey, credentialRequirements, credentialStateKey, credentialsReady, refreshCredentialRequirements, requirementsPending]);
+  }, [credentialGateCacheKey, credentialGateStatus.status, credentialRequirements, credentialStateKey, credentialsReady, refreshCredentialRequirements, refreshPolicy, requirementsPending, spaceAiNotice]);
 
   const refreshCredentialGate = useCallback(() => {
     deleteCredentialGateCache(credentialGateCacheKey);
     lastCredentialCheckRef.current = 0;
     setCredentialRequirements(createDefaultCredentialRequirementState(runtimeControllerEnabled));
     setCredentialGateStatus(createDefaultCredentialGateStatusState(runtimeControllerEnabled));
+    if (activeProjectId && currentUserId && runtimeControllerEnabled) void refreshPolicy();
     void refreshCredentialRequirements();
     void refreshCredentials();
-  }, [credentialGateCacheKey, refreshCredentialRequirements, refreshCredentials, runtimeControllerEnabled]);
+  }, [activeProjectId, credentialGateCacheKey, currentUserId, refreshCredentialRequirements, refreshCredentials, refreshPolicy, runtimeControllerEnabled]);
 
   const credentialGateStateForBubble =
     credentialGateState === "checking" && !credentialGateCheckingVisible ? null : credentialGateState;
-  const credentialGateDetail = useMemo(
-    () => credentialGateResolution.detail,
-    [credentialGateResolution.detail],
-  );
+  const credentialGateDetail = credentialGateState === "missing" || credentialGateState === "needs_default"
+    ? spaceAiNotice : credentialGateResolution.detail;
 
   const canRestoreStoredAiOnboarding = useMemo(
     () =>
@@ -748,6 +773,12 @@ export function useChatCredentialGate({
     availableCredentials,
     closeAiOnboarding,
     credentialGateDetail,
+    spaceAiNotice,
+    // The opt-in controls an account-wide choice, even when the current
+    // space does not offer a managed turn.
+    offerFirstChatGptDefault: accountRequirements.canDefaultFirstChatGpt === true &&
+      !accountRequirements.hasDefaultCredential && !availableCredentials.length &&
+      accountRequirements.managedAi?.enabled === true && accountRequirements.managedAi.available,
     credentialInventoryStatus: credentialGateStatus.status,
     credentialGateState,
     credentialGateStateForBubble,
