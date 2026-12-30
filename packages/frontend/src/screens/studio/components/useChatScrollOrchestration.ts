@@ -858,7 +858,21 @@ export function useChatScrollController({
         scrollToBottom();
       }
     };
+    // WebKit can echo the last bottom it reported after several new pins
+    // have already been written. Correct that exact echo before the composer's
+    // scroll handler mistakes it for the reader scrolling up.
+    let reportedBottom: number | null = null;
+    const forgetBottom = () => { reportedBottom = null; };
+    const checkBottom = (event: Event) => {
+      if (event.target !== node) return;
+      const pin = pinnedScrollTopRef.current;
+      const top = node.scrollTop;
+      const echo = top === reportedBottom && pin !== null && top < pin;
+      reportedBottom = top === pin && top > 0 ? top : null;
+      if (echo && shouldAutoScrollRef.current) scrollToBottom({ follow: true });
+    };
     const start = () => {
+      forgetBottom();
       touching = true;
       window.clearTimeout(timer);
       touchScrollIdleRef.current ??= new Promise<void>(resolve => { finish = resolve; });
@@ -887,6 +901,10 @@ export function useChatScrollController({
     const options = { passive: true, signal: events.signal };
     // The last finger can belong to a second touch outside the transcript.
     const touchOptions = { ...options, capture: true };
+    node.addEventListener("scroll", checkBottom, touchOptions);
+    node.addEventListener("wheel", forgetBottom, touchOptions);
+    node.addEventListener("pointerdown", forgetBottom, touchOptions);
+    node.addEventListener("keydown", forgetBottom, touchOptions);
     node.addEventListener("touchstart", start, touchOptions);
     window.addEventListener("touchend", end, touchOptions);
     window.addEventListener("touchcancel", end, touchOptions);
