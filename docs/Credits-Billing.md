@@ -403,7 +403,7 @@ Starter guidance with the current defaults:
 
 ### Turn off Instafy AI in a space
 
-A space owner can open **Space settings → Overview → AI usage** and turn off
+A space owner can open **Space settings → Overview** and turn off
 **Allow Instafy AI**. Members can see the setting. Existing spaces start with it on.
 Turning it on leaves the deployment's AI settings, account limits and any stricter
 automation requirements in force.

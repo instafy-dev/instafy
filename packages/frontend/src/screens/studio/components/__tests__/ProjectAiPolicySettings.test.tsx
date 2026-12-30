@@ -74,6 +74,19 @@ describe("space AI policy", () => {
     expect(request).toHaveBeenCalledTimes(3);
   });
 
+  it("keeps the current explanation in the same row and associates it with the switch", async () => {
+    request.mockResolvedValueOnce(policy(true)).mockResolvedValueOnce(policy(false));
+    await render();
+    await vi.waitFor(() => expect(toggle()?.checked).toBe(true));
+    const explanation = () => document.getElementById(toggle()!.getAttribute("aria-describedby")!);
+    expect(explanation()?.textContent).toContain("team credits");
+    await act(async () => toggle()!.click());
+    await vi.waitFor(() => expect(toggle()?.checked).toBe(false));
+    expect(explanation()?.textContent).toContain("Your AI → Connections");
+    expect(explanation()?.textContent).toContain("tunnels");
+    expect(toggle()!.closest("label")?.contains(explanation())).toBe(true);
+  });
+
   it("drops owner access when the account changes and ignores a late save in another space", async () => {
     let finish!: (value: ReturnType<typeof policy>) => void;
     request.mockResolvedValueOnce(policy(true))
