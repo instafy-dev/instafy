@@ -348,6 +348,11 @@ The native web view paints the area behind the closing keyboard with Studio's ca
 color for the device's appearance. That color change requires a new app binary and
 does not follow a separate in-app appearance override.
 
+When an iPhone turns to landscape with the keyboard open, the native shell briefly
+fits the outgoing portrait view above the moving keyboard while WebKit reflows
+long chats. This requires a new native build. On return, Studio reveals the header
+as space opens above the draft. Neither change alters the keyboard resize policy.
+
 Login keeps the document as its only scroll owner and respects the shared native safe-area insets.
 The iOS bridge overrides the shared StatusBar setting before the first layout so the web view
 extends behind the status bar. This requires a new native build. CSS reserves the top inset

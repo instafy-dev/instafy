@@ -11,6 +11,15 @@ final class InstafyKeyboardRotationTests: XCTestCase {
         }
     }
 
+    func testOutgoingFrameKeepsTheTopFixedAndClearsSend() {
+        let transform = InstafyKeyboardRotation.outgoingTransform(height: 874)
+        let top = CGPoint(x: 0, y: -437).applying(transform)
+        let send = CGPoint(x: 378, y: 523 - 437).applying(transform)
+        XCTAssertEqual(top.y, -437, accuracy: 0.01)
+        XCTAssertEqual(send.x, 378)
+        XCTAssertLessThan(send.y + 437, 523 - 44)
+    }
+
     func testLeavesOtherSizesAlone() {
         let portrait = CGRect(x: 0, y: 0, width: 402, height: 874)
         let typing = CGRect(x: 0, y: 0, width: 874, height: 194)
