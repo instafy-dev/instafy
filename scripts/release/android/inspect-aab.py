@@ -227,6 +227,10 @@ def inspect(archive_path, trust_key_sha256, version_name, version_code, source_s
 
             require(any(SIGNATURE_BLOCK.fullmatch(name) for name in files), "unsigned-bundle")
             require(any(name.startswith("base/") for name in files), "missing-base-module")
+            require(
+                "base/root/META-INF/com/capacitorjs/core/verification.properties" not in files,
+                "capacitor-sdk-verification",
+            )
             for name in files:
                 leaf = name.rsplit("/", 1)[-1].lower()
                 require(leaf != "auth.json" and leaf != ".env" and not leaf.startswith(".env."), "credential-file")

@@ -139,6 +139,9 @@ test("fails closed with a fixed label for every contract violation", () => {
     ["unsigned-bundle", (o) => { o.omit = ["META-INF/UPLOAD.RSA"]; }],
     ["credential-file", (o) => { o.extra = { "base/assets/public/.env.production": "X=1" }; }],
     ["credential-file", (o) => { o.extra = { "base/root/auth.json": "{}" }; }],
+    ["capacitor-sdk-verification", (o) => {
+      o.extra = { "base/root/META-INF/com/capacitorjs/core/verification.properties": "fixture" };
+    }],
     ["private-marker", (o) => { o.extra = { "base/assets/public/internal/x.js": "" }; }],
     ["private-marker", (o) => { o.extra = { [`base/assets/${PRIVATE_PRODUCT}.json`]: "{}" }; }],
     ["private-marker", (o) => { o.extra = { "base/assets/composition-lock.json": "{}" }; }],
@@ -179,6 +182,12 @@ test("fails closed with a fixed label for every contract violation", () => {
 test("merged third-party kotlin internals outside base/assets are not private markers", () => {
   withFixture((o) => {
     o.extra = { "base/root/kotlin/internal/progressionUtil.kotlin_builtins": "x" };
+  }, (aab) => assert.equal(inspect(aab).status, 0));
+});
+
+test("other SDK resources remain eligible for the full artifact scan", () => {
+  withFixture((o) => {
+    o.extra = { "base/root/META-INF/com/capacitorjs/core/version.properties": "version=1" };
   }, (aab) => assert.equal(inspect(aab).status, 0));
 });
 

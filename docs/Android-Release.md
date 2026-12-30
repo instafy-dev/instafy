@@ -6,6 +6,11 @@
 ledger. The GitHub Release that carries `release-receipt.json` is created last and is the one-shot
 marker.
 
+The Android app excludes Capacitor’s [SDK ownership verification file](https://support.google.com/googleplay/android-developer/answer/12244916)
+from its packaged resources. The bundle inspector rejects a release if
+`base/root/META-INF/com/capacitorjs/core/verification.properties` reappears.
+Gitleaks still scans the complete signed bundle with the existing rules.
+
 ## The secret boundary
 
 The Play upload keystore and the Play service account sit in the `android-release` environment.
