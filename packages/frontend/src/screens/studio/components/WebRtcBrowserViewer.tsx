@@ -144,7 +144,8 @@ function withInitialViewport(urlValue: string, viewport: CdpScreencastViewport):
   return url.toString();
 }
 
-async function waitForIceGathering(peer: RTCPeerConnection): Promise<void> {
+async function waitForIceGathering(peer: RTCPeerConnection, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) throw signal.reason;
   if (peer.iceGatheringState === "complete") {
     return;
   }
@@ -159,11 +160,17 @@ async function waitForIceGathering(peer: RTCPeerConnection): Promise<void> {
         resolve();
       }
     };
+    const handleAbort = () => {
+      cleanup();
+      reject(signal.reason);
+    };
     const cleanup = () => {
       window.clearTimeout(timeout);
       peer.removeEventListener("icegatheringstatechange", handleChange);
+      signal.removeEventListener("abort", handleAbort);
     };
     peer.addEventListener("icegatheringstatechange", handleChange);
+    signal.addEventListener("abort", handleAbort);
   });
 }
 
@@ -401,7 +408,7 @@ export function WebRtcBrowserViewer({
         peer.addTransceiver("video", { direction: "recvonly" });
         const offer = await peer.createOffer();
         await peer.setLocalDescription(offer);
-        await waitForIceGathering(peer);
+        await waitForIceGathering(peer, abort.signal);
         if (!peer.localDescription || disposed) {
           return;
         }

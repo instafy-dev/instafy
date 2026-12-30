@@ -64,6 +64,12 @@ acknowledgement timeout performs the same promotion so a failed decoder cannot
 permanently stall Chromium. This prevents a navigation paint from being lost
 behind the initial blank frame on a higher-latency tunnel.
 
+The first picture and all visible frames are acknowledged immediately after
+painting. When the connected view is behind Chat, Studio waits 250 ms after
+painting before acknowledging the frame. The origin keeps the newest update
+during that pause. Returning to the view releases a pending acknowledgement
+immediately, without reopening the socket or changing control.
+
 Chromium's `sessionId` identifies the entire screencast session and is intentionally
 reused across its frames, so it remains internal to the origin and is used only for
 upstream `Page.screencastFrameAck` commands. The origin assigns each client-visible

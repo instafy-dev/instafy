@@ -581,6 +581,86 @@ describe("usePersonalBrowserBridge lifecycle", () => {
     expect(resultRef.current?.status?.state).toBe("ready");
   });
 
+  describe("desktop agent readiness", () => {
+    const ready = { runtimeId: "personal", status: "ready", health: "online" };
+    const starting = {
+      runtimes: [{ ...ready, runtimeId: "other" }, { ...ready, status: "starting" }],
+    };
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      let current = personalBrowserStatus();
+      window.instafyDesktop = {
+        notify: async () => undefined,
+        personalBrowserStatus: async () => current,
+        personalBrowserSetBounds: async () => current,
+        personalBrowserOpen: async ({ ownerId, projectId }) => {
+          current = personalBrowserStatus({ ownerId, projectId, state: "ready", agentControlEnabled: true });
+          return current;
+        },
+        startDesktopRuntime: async () => ({ pid: 42, runtimeId: ready.runtimeId }),
+      };
+      controllerMocks.fetchStatus.mockResolvedValue(starting);
+    });
+
+    afterEach(() => { vi.useRealTimers(); });
+
+    async function start() {
+      const resultRef: MutableRefObject<HookResult | null> = { current: null };
+      await act(async () => root.render(<Harness resultRef={resultRef} />));
+      expect(controllerMocks.fetchStatus).toHaveBeenCalledOnce();
+      expect(resultRef.current?.agentPhase).toBe("starting");
+      expect(resultRef.current?.runtimeOverride).toBeNull();
+      return resultRef;
+    }
+
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+    it("detects the matching worker early and stops checking once it is ready", async () => {
+      const result = await start();
+      await advance(200);
+      expect(controllerMocks.fetchStatus).toHaveBeenCalledTimes(2);
+      expect(result.current?.runtimeOverride).toBeNull();
+      controllerMocks.fetchStatus.mockResolvedValue({ runtimes: [ready] });
+      await advance(500);
+      expect(result.current?.runtimeOverride?.runtimeId).toBe(ready.runtimeId);
+      await advance(45_000);
+      expect(controllerMocks.fetchStatus).toHaveBeenCalledTimes(3);
+    });
+
+    it("skips a check missed during a slow response and cancels pending work on unmount", async () => {
+      await start();
+      const slow = deferred<typeof starting>();
+      controllerMocks.fetchStatus.mockReturnValueOnce(slow.promise);
+      await advance(900);
+      expect(controllerMocks.fetchStatus).toHaveBeenCalledTimes(2);
+      await act(async () => slow.resolve(starting));
+      await advance(599);
+      expect(controllerMocks.fetchStatus).toHaveBeenCalledTimes(2);
+      await advance(1);
+      expect(controllerMocks.fetchStatus).toHaveBeenCalledTimes(3);
+      await act(async () => root.unmount());
+      mounted = false;
+      await advance(45_000);
+      expect(controllerMocks.fetchStatus).toHaveBeenCalledTimes(3);
+    });
+
+    it.each([
+      { outcome: "still starting", calls: 33 },
+      { outcome: "unreachable", calls: 31 },
+    ])("keeps the 45 second deadline and bounded retries when $outcome", async ({ outcome, calls }) => {
+      if (outcome === "unreachable") controllerMocks.fetchStatus.mockRejectedValue(new Error("offline"));
+      const result = await start();
+      await advance(44_999);
+      expect(result.current?.agentPhase).toBe("starting");
+      await advance(1);
+      expect(result.current?.agentPhase).toBe("unavailable");
+      expect(result.current?.runtimeOverride).toBeNull();
+      await advance(45_000);
+      expect(controllerMocks.fetchStatus).toHaveBeenCalledTimes(calls);
+    });
+  });
+
   it("invalidates a runtime start when agent control is paused and retries after resume", async () => {
     const firstContext = deferred<ReturnType<typeof controllerRequestContext>>();
     const closed = personalBrowserStatus();

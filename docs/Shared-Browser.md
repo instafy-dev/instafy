@@ -3547,7 +3547,9 @@ unless the policy is `"covered"`.
   control the browser, Studio posts `POST browser/host/start` with
   `{"version": 1}`, then polls until the browser is ready, every 500 ms at first
   and less often while it keeps starting (two reads at each of 500 ms, 1 s,
-  then every 2 s; a start it asks for begins again at 500 ms), for at most
+  then every 2 s). When the host answers quickly and is still starting,
+  Studio checks once more halfway through the first one-second pause.
+  A new start request resets the delay to 500 ms. The total wait is capped at
   120 s. A viewer is told to ask a space builder, and a poisoned browser says
   the space's machine must restart first. A state Studio does not know is
   polled like `starting`, and so is a start refused with `machine_stopping` or

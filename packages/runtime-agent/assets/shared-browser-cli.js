@@ -693,8 +693,13 @@ async function livePages(browser) {
   return pages;
 }
 
-async function resolveExpectedPage(browser) {
-  const page = (await livePages(browser)).get(activePageId);
+async function resolveExpectedPage(browser, candidate = resolvedPage) {
+  // After an approval or a navigation, recheck the actual target every time.
+  // Try the previous page first so a step needn't attach to every other tab
+  // again. A closed or replaced page still goes through full discovery.
+  const current = candidate && browser.contexts().some((context) => context.pages().includes(candidate));
+  const matches = current && (await cdpTargetIdForPage(candidate).catch(() => "")) === activePageId;
+  const page = matches ? candidate : (await livePages(browser)).get(activePageId);
   if (page) {
     resolvedPage = page;
     return page;
@@ -8142,7 +8147,7 @@ async function selectTab(browser, tabs, tabId) {
   });
   tabs.lostCurrent = false;
   activePageId = tabId;
-  const page = await resolveExpectedPage(browser);
+  const page = await resolveExpectedPage(browser, tabs.pages.get(tabId));
   await page.bringToFront();
   return page;
 }
@@ -8887,7 +8892,7 @@ async function execute(browser, browserSession, method, requestPath, body) {
     );
   }
   chatTabStep = method === "POST" && CHAT_TAB_STEPS.has(requestPath) && !inAgentTab();
-  const page = await resolveExpectedPage(browser);
+  const page = await resolveExpectedPage(browser, tabs.pages.get(activePageId));
   // Waited for only if the step fails (pageWentOn).
   stepStart = { page, document: documentOf(page) };
   page.setDefaultTimeout(15_000);

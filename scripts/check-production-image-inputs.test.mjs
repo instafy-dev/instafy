@@ -8,6 +8,7 @@ import test from "node:test";
 // image inputs.
 import "./runtime-browser-host.test.mjs";
 import "./runtime-browser-cost.test.mjs";
+import "./local-browser-observe.test.mjs";
 import { isPackBinName } from "./install-skill-packs.mjs";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
