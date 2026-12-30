@@ -251,7 +251,14 @@ export function useStudioViewportState({
           window.innerHeight < (closedHeights.get(viewportKey()) ?? 0) - 1) {
         keyboardViewports.set(window.innerWidth, window.innerHeight);
         turnFromWidth = window.innerWidth;
+        // A long transcript can take several frames to rewrap. Time the
+        // return from the keyboard event, including the layout work below.
+        const startedAt = performance.now();
         flushSync(() => announce(null));
+        const layout = document.activeElement?.closest('.studio-context-layout[data-rotating="return"]');
+        const turn = layout?.getAnimations().find(animation =>
+          "animationName" in animation && animation.animationName === "studio-keyboard-turn");
+        if (turn && (turn.startTime === null || Number(turn.startTime) > startedAt)) turn.startTime = startedAt;
       } else if (event.type === "keyboardDidHide" || (keyboard && window.innerWidth !== turnFromWidth)) {
         // Keep the estimate until an opening at the new width or the timeout.
         turnFromWidth = null;

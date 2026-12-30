@@ -26,7 +26,8 @@
   animation: studio-keyboard-turn 245ms cubic-bezier(.3, .15, .55, 1);
 }
 .studio-context-layout[data-rotating="return"] {
-  animation: studio-keyboard-turn 280ms cubic-bezier(.68, 0, .7, 1);
+  /* Leave room for Send as the keyboard moves, then finish before the phone is upright. */
+  animation: studio-keyboard-turn 270ms cubic-bezier(.64, 0, .6, .48);
 }
 /* Reveal the 56px header as the keyboard moves, leaving the first
    narrow frame enough room for both the wrapping draft and Send. */
