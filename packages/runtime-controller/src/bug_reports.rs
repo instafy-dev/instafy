@@ -460,6 +460,13 @@ struct MarkBugReportMessagesReviewedResponse {
     needs_response: bool,
 }
 
+#[cfg(unix)]
+mod receipt;
+
+#[cfg(unix)]
+#[derive(Clone)]
+pub(crate) struct InvitationSocket(pub(crate) std::sync::Arc<std::path::Path>);
+
 pub(crate) fn router() -> Router<AppState> {
     let support = Router::new()
         .route(
@@ -492,6 +499,13 @@ pub(crate) fn router() -> Router<AppState> {
             get(list_support_report_messages).post(post_support_report_message),
         )
         .layer(DefaultBodyLimit::max(MAX_SUPPORT_REQUEST_BYTES));
+    #[cfg(unix)]
+    let support = receipt::routes(
+        support,
+        std::env::var("INSTAFY_SUPPORT_RECEIPT_BRIDGE")
+            .ok()
+            .as_deref(),
+    );
     Router::new()
         .merge(support)
         .route("/bug-reports", post(post_bug_report).get(list_bug_reports))
@@ -540,6 +554,7 @@ struct SupportAutomationQuery {
 async fn support_automation_availability(
     State(state): State<AppState>,
     headers: HeaderMap,
+    #[cfg(unix)] socket: Option<axum::Extension<InvitationSocket>>,
     Query(query): Query<SupportAutomationQuery>,
 ) -> Result<Json<JsonValue>, (StatusCode, Json<ApiError>)> {
     let context = authenticate_request(&state.config, &headers).await?;
@@ -563,6 +578,27 @@ async fn support_automation_availability(
         .await
         .map_err(|_| internal_error("support storage unavailable"))?
         .is_some();
+    // This hint does not authorize submission. Never open a probe connection
+    // to the single-use listener or query paused routes on ordinary installs.
+    #[cfg(unix)]
+    if let (false, Some(axum::Extension(socket))) = (available, socket) {
+        use std::os::unix::fs::FileTypeExt;
+        if tokio::fs::symlink_metadata(socket.0.as_ref())
+            .await
+            .is_ok_and(|metadata| metadata.file_type().is_socket())
+            && connection
+                .query_opt(
+                    crate::automations::support::INVITATION_ROUTE,
+                    &[&reporter, &query.project_id],
+                )
+                .await
+                .is_ok_and(|row| row.is_some())
+        {
+            return Ok(Json(
+                json!({"available": false, "invitationAvailable": true}),
+            ));
+        }
+    }
     Ok(Json(json!({"available": available})))
 }
 

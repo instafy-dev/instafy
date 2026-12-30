@@ -20,6 +20,7 @@ import { instafyBuildInfo } from "../../../config/buildInfo";
 import { UUID_PATTERN } from "../../../notifications/notificationContract";
 import type { BuildLogEntry } from "../../../types";
 import { controllerClient } from "../../../sdk/instafy";
+import { prepareAutomationReportReceipt } from "../../../services/automationReportReceipt";
 import { useStatus } from "../../../status/useStatus";
 import { collectAppReleaseMetadata } from "../../../updates/releaseMetadata";
 import {
@@ -34,6 +35,7 @@ import {
   type BugReportScreenshotDraft,
 } from "./bugReportDrafts";
 import { BugReportScreenshotModal } from "./BugReportScreenshotModal";
+import { useReportAutomation } from "./useReportAutomation";
 import { sanitizeBugReportLocation } from "./bugReportDiagnostics";
 
 const {
@@ -64,13 +66,6 @@ interface BugReportSubmissionAttempt {
   key: string;
   requestId: string;
   payload: BugReportSubmissionPayload;
-}
-
-interface AutomationDraft {
-  userId: string;
-  projectId: string | null;
-  signal: AbortSignal;
-  steps: string;
 }
 
 function automationStepsError(steps: string): string | null {
@@ -139,7 +134,8 @@ export function BugReportDialog({
   const [screenshots, setScreenshots] = useState<BugReportScreenshotDraft[]>([]);
   const [selectedScreenshotId, setSelectedScreenshotId] = useState<string | null>(null);
   const [includeDiagnostics, setIncludeDiagnostics] = useState(false);
-  const [automationDraft, setAutomationDraft] = useState<AutomationDraft | null>(null);
+  const { draft: automationDraft, setDraft: setAutomationDraft, invitation } =
+    useReportAutomation(isOpen, currentUserId, activeProjectId);
   const [submitting, setSubmitting] = useState(false);
   const { showStatus } = useStatus();
 
@@ -174,28 +170,22 @@ export function BugReportDialog({
     };
   }, [screenshots]);
 
-  // Invalidate a previous lookup and any in-flight diagnostic capture before
-  // a new space or account can use the form, even when switching back quickly.
-  useLayoutEffect(() => {
-    setAutomationDraft(null);
-    if (!isOpen || !currentUserId) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    void controllerClient.bugReports.automationAvailable(currentUserId, activeProjectId, signal)
-      .then((available) => {
-        if (available === true && !signal.aborted) {
-          setAutomationDraft({ userId: currentUserId, projectId: activeProjectId, signal, steps: "" });
-        }
-      });
-    return () => controller.abort();
-  }, [activeProjectId, currentUserId, isOpen]);
-
   const automation = isOpen && automationDraft?.userId === currentUserId &&
     automationDraft.projectId === activeProjectId && isUserSessionCurrent(currentUserId)
     ? automationDraft
     : null;
-  const automationReproduction = trimOptional(automation?.steps ?? "");
-  const stepsError = automation ? automationStepsError(automation.steps) : null;
+  const shareSteps = automation && !automation.signal.aborted;
+  const automationReproduction = shareSteps ? trimOptional(automation.steps) : null;
+  const stepsError = shareSteps && automation.mismatch
+    ? "Check that the steps match the invitation exactly, or clear them to send a regular report."
+    : shareSteps ? automationStepsError(automation.steps) : null;
+
+  // The reporter may still edit the form while the invitation is being checked.
+  const draftRevision = useRef(0);
+  useLayoutEffect(() => {
+    draftRevision.current += 1;
+  }, [description, automationDraft, screenshots, includeDiagnostics, activeConversationId,
+    activeConversationLocalId, activeRuntimeId, controllerProjectMissing]);
 
   const attachFiles = useCallback(
     async (files: File[]) => {
@@ -311,7 +301,7 @@ export function BugReportDialog({
       );
       return;
     }
-    if (stepsError || submissionInFlightRef.current) {
+    if (stepsError || invitation === "uncertain" || submissionInFlightRef.current) {
       return;
     }
     const submissionUserId = currentUserId;
@@ -367,15 +357,35 @@ export function BugReportDialog({
       expectedUserId: basePayload.expectedUserId,
     });
 
+    // A retry can recover a previously committed request. Only an invitation
+    // present before the original submission may receive its acknowledgment.
+    let attempt = submissionAttemptsRef.current.get(submissionKey);
+    const receipt = automationReproduction && !attempt
+      ? prepareAutomationReportReceipt(submissionUserId, activeProjectId, automationReproduction, isUserSessionCurrent)
+      : undefined;
+    const joined = automationReproduction ? automation?.invitation : undefined;
+    const revision = draftRevision.current;
+    let deliver = joined ? undefined : receipt?.claim();
+    let confirmed: Awaited<ReturnType<typeof submitControllerBugReport>> = null;
     submissionInFlightRef.current = true;
     setSubmitting(true);
     try {
-      let attempt = submissionAttemptsRef.current.get(submissionKey);
       if (!attempt) {
         const releaseMetadata = includeDiagnostics
           ? await collectAppReleaseMetadata().catch(() => null)
           : null;
         if (!isCurrentSubmission()) return;
+        if (joined && automation) {
+          if (!receipt) return joined.hold();
+          const matches = await receipt.matches();
+          if (!isCurrentSubmission() || revision !== draftRevision.current) return;
+          if (!matches) {
+            setAutomationDraft({ ...automation, mismatch: true });
+            return;
+          }
+          deliver = receipt.claim();
+          if (!deliver) return joined.hold();
+        }
         const payload: BugReportSubmissionPayload = {
           ...basePayload,
           metadata: includeDiagnostics
@@ -390,6 +400,12 @@ export function BugReportDialog({
         submissionAttemptsRef.current.set(submissionKey, attempt);
       }
 
+      if (joined) {
+        if (!joined.start()) return;
+        // A prior attempt may have arrived before this invitation existed.
+        // Keep the draft on hold without sending it or claiming its receipt.
+        if (!deliver) return joined.hold();
+      }
       const result = await submitControllerBugReport({
         ...attempt.payload,
         clientRequestId: attempt.requestId,
@@ -399,6 +415,8 @@ export function BugReportDialog({
       if (!reportId || !UUID_PATTERN.test(reportId)) {
         throw new Error("Couldn’t confirm the report was sent. Try again.");
       }
+      confirmed = result;
+      joined?.confirm();
       if (submissionAttemptsRef.current.get(attempt.key)?.requestId === attempt.requestId) {
         submissionAttemptsRef.current.delete(attempt.key);
       }
@@ -415,9 +433,12 @@ export function BugReportDialog({
       onOpenChange(false);
     } catch (error) {
       if (!isCurrentSubmission()) return;
-      const nextMessage = error instanceof Error ? error.message : "Unable to submit issue report.";
+      const nextMessage = joined ? "Check Support to see if your report arrived."
+        : error instanceof Error ? error.message : "Unable to submit issue report.";
       showStatus(nextMessage, "error", 4500);
     } finally {
+      if (!confirmed && deliver) joined?.hold();
+      void deliver?.(confirmed);
       submissionInFlightRef.current = false;
       if (mountedRef.current) setSubmitting(false);
     }
@@ -429,6 +450,7 @@ export function BugReportDialog({
     appLogs,
     automation,
     automationReproduction,
+    invitation,
     controllerProjectMissing,
     description,
     includeDiagnostics,
@@ -437,6 +459,7 @@ export function BugReportDialog({
     onOpenChange,
     onOpenReport,
     screenshots,
+    setAutomationDraft,
     showStatus,
     stepsError,
   ]);
@@ -543,6 +566,26 @@ export function BugReportDialog({
                 ))}
               </div>
             ) : null}
+            {invitation && isUserSessionCurrent(currentUserId) ? (
+              typeof invitation === "object" ? (
+                <div className="space-y-2">
+                  <Text variant="caption" tone="secondary">
+                    Join a private AI automation for this report. If you send reproduction steps,
+                    the operator can verify delivery using the report ID and submission time.
+                  </Text>
+                  <Button variant="outline" size="sm" isDisabled={submitting}
+                    data-testid="bug-report-join-automation" onPress={invitation.join}>
+                    Join automation
+                  </Button>
+                </div>
+              ) : (
+                <Text role="status" variant="caption">
+                  {invitation === "waiting" ? "Waiting for the automation. You can still send a regular report."
+                    : invitation === "uncertain" ? "We couldn’t confirm delivery. Check Support before sending another report."
+                    : "The connection ended. You can still send the report without the automation steps."}
+                </Text>
+              )
+            ) : null}
             {automation ? (
               <div className="space-y-2 py-2">
                 <Text
@@ -565,9 +608,9 @@ export function BugReportDialog({
                     : "bug-report-automation-help"}
                   aria-invalid={Boolean(stepsError)}
                   autoComplete="off"
-                  disabled={submitting}
+                  disabled={submitting || !shareSteps}
                   value={automation.steps}
-                  onChange={(event) => setAutomationDraft({ ...automation, steps: event.target.value })}
+                  onChange={(event) => setAutomationDraft({ ...automation, steps: event.target.value, mismatch: false })}
                   radius="2xl"
                   rows={3}
                 />
@@ -587,6 +630,7 @@ export function BugReportDialog({
                 {automationReproduction && !stepsError ? (
                   <Text variant="caption" className="mt-1 block">
                     Your reproduction steps will go to the private AI automation.
+                    {automation?.invitation ? " Its operator can verify the report ID and submission time." : null}
                   </Text>
                 ) : null}
               </div>
@@ -636,7 +680,7 @@ export function BugReportDialog({
               variant="primary"
               size="sm"
               radius="full"
-              isDisabled={submitting || Boolean(stepsError)}
+              isDisabled={submitting || Boolean(stepsError) || invitation === "uncertain"}
               data-testid="bug-report-submit"
             >
               {submitting ? "Sending…" : "Send report"}

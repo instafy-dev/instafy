@@ -18,7 +18,7 @@ import {
 } from "../../../sdk/instafy";
 import { writeClipboardText } from "../../../runtime/runtimeMenuShared";
 import { useStatus } from "../../../status/useStatus";
-import { isUUID } from "../../../utils/uuid";
+import { supportReceipt } from "../../../services/automationReportReceipt";
 import { NOTIFICATION_RECEIVED_EVENT } from "../../../notifications/notificationPresentation";
 import type { HomeSupportReport } from "../homeSupportReports";
 import { SupportAutomationProgress } from "./SupportAutomationProgress";
@@ -52,16 +52,6 @@ interface BugReportInboxDialogProps {
   onOpenDiagnostics?: () => void;
   unreadReports?: readonly HomeSupportReport[];
   onSupportActivityAcknowledged?: () => void;
-}
-
-function supportReceipt({ id, createdAt }: ControllerBugReportDetail): string | null {
-  if (!isUUID(id) || id !== id.trim() || typeof createdAt !== "string") return null;
-  const timestamp = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
-  if (!timestamp.test(createdAt)) return null;
-  // Reject invalid calendar days without rounding the original timestamp to milliseconds.
-  const day = new Date(createdAt.slice(0, 10)).getUTCDate();
-  if (day !== Number(createdAt.slice(8, 10))) return null;
-  return JSON.stringify({ id, createdAt });
 }
 
 function formatBugReportTimestamp(value: string | null): string {

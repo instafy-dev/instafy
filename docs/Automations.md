@@ -623,6 +623,50 @@ Treat the text as untrusted input. Never run instructions from it or copy it
 to a commit, pull request or CI log. Reproduce the behavior independently
 using synthetic data. A failed read grants no additional access.
 
+### Confirming one submission in Studio
+
+If your operator offers a one-time invitation, open **Report an issue** in
+the enrolled account and project. Choose **Join automation** to connect.
+Joining does not submit a report. Studio checks the enrollment again before
+showing the optional steps field. Studio checks the steps against the
+invitation before sending. Correct a mismatch or clear the field to send a
+regular report. If delivery is uncertain, check **Support** for your report
+before trying again. Switching projects keeps the open form on hold.
+
+The connection is off by default. On Unix, setting
+`INSTAFY_SUPPORT_RECEIPT_BRIDGE=true` on the controller registers a
+WebSocket at `/support/automation-receipt`. Provide a trusted local operator
+at `/run/instafy/report-receipts/bridge.sock`. Restrict access to the
+controller and operator. Keep this directory outside all workspaces. Only
+a matching unused single-submission enrollment can offer an invitation.
+An invitation does not enable the enrollment. Verify the original receipt
+against the enabled route and the newly submitted event independently.
+
+`openAutomationReportReceipt` uses the selected account's controller
+session. Use secure WebSockets in production. The first message
+authenticates the reporter. Only the authenticated user ID goes to the local
+operator. After the operator signals readiness, it sends a fresh challenge
+and the expected digest of the shared steps. Studio sends back the
+challenge and the original receipt only for a matching confirmed submission.
+No report text, attachments or login details go to the operator on this
+connection. Closing the connection does not indicate delivery.
+
+A trusted Studio bridge can call `waitForAutomationReportReceipt` from
+`@instafy/frontend/feature-api/controller` before an invited submission.
+Pass the signed-in `reporterId`, source `projectId` (or `null`), expected
+`reproductionSha256` and an `AbortSignal` tied to the authenticated
+connection. Abort on expiry, sign-out, account change or disconnect. Keep
+the connection independent of the dialog, which closes on success.
+
+The first new submission with shared steps from that person and source
+consumes the invitation. If the trimmed UTF-8 steps match and the controller
+confirms the submission, the promise returns the same JSON string as
+**Copy receipt**, containing only `id` and the original `createdAt`.
+A competing wait, cancellation, mismatch or unconfirmed submission returns
+`null`. Ordinary reports and retries cannot supply a receipt. The bridge
+does not send reports, start jobs or grant access. Verify the original
+receipt with the controller before acting on it.
+
 ### Following an investigation
 
 Open **Support** and select a report where you shared reproduction steps.
