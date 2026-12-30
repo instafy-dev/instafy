@@ -416,6 +416,27 @@ describe("Studio viewport and software-keyboard state", () => {
     await keyboardWillShow(336); await resize(464, 464);
   };
 
+  it("uses the incoming iPhone keyboard size before the first landscape show event", async () => {
+    await openIosKeyboard();
+    vi.stubGlobal("screen", { width: 400, height: 800, orientation: { type: "portrait-primary", angle: 0 } });
+    act(() => {
+      window.dispatchEvent(Object.assign(new Event("instafyKeyboardRotation"), { width: 800, height: 192 }));
+      window.dispatchEvent(new Event("keyboardDidHide"));
+    });
+    expect(state).toMatchObject({ rotating: true, rotationStartPx: 464, viewportHeightPx: 192 });
+    await keyboardWillHide();
+    vi.stubGlobal("innerWidth", 800);
+    viewport.width = 800;
+    await resize(400, 400);
+    expect(state).toMatchObject({ viewportHeightPx: 192, rotationStartPx: 464, keyboardOpen: true });
+    vi.stubGlobal("screen", { orientation: { type: "landscape-primary", angle: 90 } });
+    await keyboardWillShow(208);
+    window.dispatchEvent(new Event("keyboardDidShow"));
+    await resize(192, 192);
+    expect(state.viewportHeightPx).toBe(192);
+    expect(state.rotationStartPx).toBeUndefined();
+  });
+
   it.each([true, false])("clears the landscape keyboard before a delayed resize (announced %s)", async announced => {
     capacitor.platform = "ios";
     await render(); await focus();
@@ -470,6 +491,7 @@ describe("Studio viewport and software-keyboard state", () => {
     // The portrait announcement can arrive while WebKit is between sizes.
     await turn(400, height);
     expect(state.viewportHeightPx).toBe(464);
+    expect(state.rotationStartPx).toBeUndefined();
     vi.stubGlobal("screen", { orientation: { type: "portrait-primary", angle: 0 } });
     await keyboardWillShow(336);
     expect(state.viewportHeightPx).toBe(464);

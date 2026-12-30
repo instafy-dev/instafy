@@ -250,7 +250,7 @@ function StudioLayoutInner() {
   const location = useLocation();
   const [searchRequest, setSearchRequest] = useState<StudioSearchRequest & { key: string } | null>(null);
   const navigate = useNavigate();
-  const { viewportHeightPx, rotating, keyboardOpen, previewKeyboardOpen } = useStudioViewportState({
+  const { viewportHeightPx, rotating, rotationStartPx, keyboardOpen, previewKeyboardOpen } = useStudioViewportState({
     trackKeyboard: showTouchBottomDock,
     // A wide landscape phone can already show the view tabs in its header.
     trackPreviewKeyboard: touchLikeInput,
@@ -1906,7 +1906,7 @@ function StudioLayoutInner() {
     <ControllerNoticeActionsProvider value={controllerNoticeActionsValue}>
       <div
         className="studio-context-layout relative flex h-screen min-h-screen overflow-hidden bg-slate-50 dark:bg-[var(--color-studio-dark-canvas)]"
-        data-rotating={rotating}
+        data-rotating={rotationStartPx ? "keyboard" : rotating}
         data-native-ios={Capacitor.getPlatform() === "ios" || undefined}
         data-preview-keyboard={previewKeyboardOpen ? (shortPreview ? "short" : "open") : undefined}
         data-preview-field-only={previewFieldOnly || undefined}
@@ -1917,6 +1917,7 @@ function StudioLayoutInner() {
         data-titlebar-free={desktopTitleBarFree()}
         style={{
           ...viewportHeightStyle,
+          ...(rotationStartPx && { "--studio-rotation-start": `${rotationStartPx}px` }),
           paddingLeft: "var(--instafy-safe-area-inset-left)",
           paddingRight: "var(--instafy-safe-area-inset-right)",
           ...({ "--studio-context-top": desktopTitleBarFree() ? "0px" : "var(--instafy-safe-area-inset-top)", } as React.CSSProperties),

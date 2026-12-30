@@ -52,7 +52,7 @@ export function useStudioViewportState({
   trackKeyboard,
   trackPreviewKeyboard = trackKeyboard,
 }: { trackKeyboard: boolean; trackPreviewKeyboard?: boolean }) {
-  const [state, setState] = useState<{ viewportHeightPx: number | null; rotating?: boolean; keyboardOpen: boolean; previewKeyboardOpen: boolean }>({
+  const [state, setState] = useState<{ viewportHeightPx: number | null; rotating?: boolean; rotationStartPx?: number; keyboardOpen: boolean; previewKeyboardOpen: boolean }>({
     viewportHeightPx: null, keyboardOpen: false, previewKeyboardOpen: false,
   });
 
@@ -177,11 +177,13 @@ export function useStudioViewportState({
           (widthChanged || window.screen.orientation?.type.startsWith("portrait"))) {
         // On return the portrait keyboard is already in place. Animating
         // from the landscape height leaves a gap beneath the composer.
-        rotating = innerWidth > turnFromWidth;
+        const target = widthChanged ? innerWidth : Math.max(window.screen.width, window.screen.height);
+        const estimate = keyboardViewports.get(target);
+        rotating = innerWidth > turnFromWidth || (!widthChanged && estimate !== undefined);
         // iOS can report just 13px or the full screen before it reannounces
         // the keyboard. Use the last open size or share the screen on first turn.
         if (!keyboard) {
-          height = (widthChanged ? keyboardViewports.get(innerWidth) : undefined) ?? turnFromWidth / 2;
+          height = estimate ?? turnFromWidth / 2;
           open = true;
         }
       }
@@ -191,9 +193,11 @@ export function useStudioViewportState({
       // an IME resize cannot briefly squash the frame and scroll its form.
       const measured = resolveStudioViewportHeightPx(height);
       const viewportHeightPx = !trackKeyboard && !previewFocused && measured === window.innerHeight ? null : measured;
-      setState(previous => previous.rotating === rotating && previous.viewportHeightPx === viewportHeightPx &&
+      const rotationStartPx = rotating && open && turnFromWidth !== null ? keyboardViewports.get(turnFromWidth) : undefined;
+      setState(previous => previous.rotating === rotating && previous.rotationStartPx === rotationStartPx &&
+        previous.viewportHeightPx === viewportHeightPx &&
         previous.keyboardOpen === open && previous.previewKeyboardOpen === previewKeyboardOpen
-        ? previous : { viewportHeightPx, rotating, keyboardOpen: open, previewKeyboardOpen });
+        ? previous : { viewportHeightPx, rotating, rotationStartPx, keyboardOpen: open, previewKeyboardOpen });
     };
     const schedule = () => {
       if (frameId !== null) return;
@@ -213,6 +217,13 @@ export function useStudioViewportState({
       // WebKit can hold animation frames while the keyboard moves.
       if (frameId !== null && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(frameId);
       applyViewport();
+    };
+    const onKeyboardRotation = (event: Event) => {
+      const { width, height } = event as Event & { width: number; height: number };
+      if (width > height && height > 0) {
+        keyboardViewports.set(width, height);
+        if (turnFromWidth !== null) schedule();
+      }
     };
     const onKeyboardWillShow = (event: Event) => {
       const height = Number((event as Event & { keyboardHeight?: unknown }).keyboardHeight);
@@ -263,6 +274,7 @@ export function useStudioViewportState({
     viewport?.addEventListener("resize", schedule);
     viewport?.addEventListener("scroll", schedule);
     if (followsAnnouncedKeyboard) {
+      window.addEventListener("instafyKeyboardRotation", onKeyboardRotation);
       window.addEventListener("keyboardWillShow", onKeyboardWillShow);
       window.addEventListener("keyboardWillHide", onKeyboardWillHide);
       window.addEventListener("keyboardDidHide", onKeyboardSettled);
@@ -277,6 +289,7 @@ export function useStudioViewportState({
       window.removeEventListener("scroll", schedule);
       viewport?.removeEventListener("resize", schedule);
       viewport?.removeEventListener("scroll", schedule);
+      window.removeEventListener("instafyKeyboardRotation", onKeyboardRotation);
       window.removeEventListener("keyboardWillShow", onKeyboardWillShow);
       window.removeEventListener("keyboardWillHide", onKeyboardWillHide);
       window.removeEventListener("keyboardDidHide", onKeyboardSettled);
@@ -288,6 +301,7 @@ export function useStudioViewportState({
 
   return {
     rotating: state.rotating || undefined,
+    rotationStartPx: state.rotationStartPx,
     viewportHeightPx: state.viewportHeightPx,
     keyboardOpen: trackKeyboard && state.keyboardOpen,
     previewKeyboardOpen: (trackPreviewKeyboard && state.previewKeyboardOpen) || undefined,

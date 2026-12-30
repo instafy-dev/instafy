@@ -144,6 +144,8 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardTurning(_:)),
+                                               name: UIResponder.keyboardWillHideNotification, object: nil)
         bridge?.registerPluginInstance(InstafyARPlugin())
         bridge?.registerPluginInstance(InstafyCameraExtensionPlugin())
         bridge?.registerPluginInstance(InstafyLanDiscoveryBridgePlugin())
@@ -195,6 +197,18 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
             bridge?.webView?.configuration.userContentController.removeScriptMessageHandler(forName: nativeAudioSessionBridgeName)
         }
         stopAudioSessionMonitoring()
+    }
+
+    // On a turn UIKit reports the incoming keyboard height in the old portrait
+    // coordinates. Capacitor's next show event arrives after the animation.
+    @objc private func keyboardTurning(_ note: Notification) {
+        guard traitCollection.userInterfaceIdiom == .phone, let size = view.window?.bounds.size,
+              let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+              size.width > size.height, frame.width == size.height, frame.height > 0, frame.height < size.height else { return }
+        bridge?.triggerWindowJSEvent(
+            eventName: "instafyKeyboardRotation",
+            data: "{ \"width\": \(Int(size.width)), \"height\": \(Int(size.height - frame.height)) }"
+        )
     }
 
     // Studio listens for DeviceMotion samples only when reporting is enabled.
