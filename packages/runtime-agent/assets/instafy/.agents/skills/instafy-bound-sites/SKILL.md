@@ -30,7 +30,9 @@ need no binder. Keep tool-only work in chat.
    another site.
    Load `__bind/client.js`. An empty `<form data-instafy-action="vote"></form>` uses scalar fields from vote.
    Add named inputs and a submit button for custom HTML or call `instafyBind.intent("vote", params)`.
-   Use the same intent for all three. See `references/cheatsheet.md`.
+   Use the same intent for all three. If a form follows a long list, link to its heading (`tabindex="-1"`)
+   above the list on phones. Make disabled controls look inactive even on hover. Explain why beside them.
+   See `references/cheatsheet.md`.
 4. **Choose an executor per intent.** Every site needs at least one `script` intent: the binder runs script
    intents only, so an agent-only site is a page of dead buttons wherever no one can ask.
    - `script` (`handler: "handlers/x.mjs"`): deterministic reads of allowed pages, open data and public APIs.

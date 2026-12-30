@@ -232,7 +232,10 @@ html[data-host-title="shown"] .title {
   .btn.primary:hover { background: var(--if-accent-hover); }
   .btn.quiet:hover { background: var(--if-hover); }
 }
-.btn:disabled, .btn[aria-disabled="true"] { opacity: .6; cursor: default; }
+/* Override hover and press feedback while keeping the label legible. */
+.btn:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"]) {
+  color: var(--if-fg-2); background: var(--if-line); cursor: not-allowed; transform: none;
+}
 /* busy is not disabled-looking: "Checking…" is the one status people wait for, so it stays readable */
 .btn[aria-busy="true"] { opacity: 1; cursor: progress; }
 .btn[aria-busy="true"]::before {
@@ -282,7 +285,7 @@ html[data-host-title="shown"] .title {
 .table .trust .lead, .facts .trust .lead, .sortv .trust .lead { display: none; }
 /* a cell's value wraps between words (a long "J-Frame guidance for overpronation" never pushes the last columns out of
    the card); a number keeps its unit on its line through the value's own non-breaking spaces */
-.table .trust .v { white-space: normal; }
+.table .trust .v { display: block; white-space: normal; text-wrap: balance; }
 
 /* ---------- badge ---------- */
 .badge {
@@ -325,6 +328,14 @@ html[data-host-title="shown"] .title {
 .list > section { padding: var(--if-s3) var(--if-s4); }
 .list > section + section { border-top: 1px solid var(--if-line); }
 .list.cards > li { display: flex; flex-direction: column; gap: var(--if-s2); padding: var(--if-s4); }
+
+/* Shared by comparison and ranked rows. The direction follows the button's accessible state. */
+.btn.quiet.more-btn { color: var(--if-link); }
+.more-btn::after {
+  content: ""; width: 7px; height: 7px; flex: none;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-2px) rotate(45deg);
+}
+.more-btn[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
 
 /* ranked */
 .ranked > li.row { display: grid; grid-template-columns: 28px minmax(0, 1fr); column-gap: var(--if-s3); }
@@ -498,6 +509,9 @@ html[data-host-title="shown"] .in-studio { display: inline; }
   .trust a, .cap a, .lede a, .notes a, .facts a, .link-btn {
     display: inline-block; min-width: 44px; padding: 14px 8px; margin: -14px -8px;
   }
+  /* A price target extends 14px into the 8px gap. Leave the first label clear and grow it down over its value. */
+  .card-head:has(a) + .facts:has(dt a) { padding-top: 6px; }
+  .facts dt a { position: relative; padding: 0 4px 28px; margin: 0 -4px -28px; }
   /* a fact with a link under a checkbox row: the link's grown target stays clear of the row's own target (above and
      below); a fact without one keeps the note's 2 px */
   .item:has(> .item-fact, > .err) > .check { min-height: 44px; }

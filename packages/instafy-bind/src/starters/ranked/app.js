@@ -180,7 +180,8 @@
   function more(item) {
     var x = extras(item);
     return h("div", { "class": "more" },
-      x.facts.length ? h("dl", { "class": "facts" }, x.facts.map(function (d) {
+      // Restoring app.js can keep an older site.js without factGrid.
+      site.factGrid ? site.factGrid(x.facts) : x.facts.length ? h("dl", { "class": "facts" }, x.facts.map(function (d) {
         return h("div", null, h("dt", { text: d.label }), h("dd", null, site.trust(d.fact)));
       })) : null,
       x.sources.length ? h("p", { "class": "cap" }, "Sources: ", x.sources.map(function (s, i) {

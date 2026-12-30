@@ -112,6 +112,8 @@ export const STARTER_HTML = `<!doctype html>
   input { flex: 1 1 180px; min-height: 44px; padding: 0 14px; border: 1px solid var(--edge); border-radius: 16px; background: var(--card); color: inherit; font: inherit; }
   button { min-height: 44px; padding: 0 18px; border: 0; border-radius: 999px; background: var(--accent-fill); color: var(--accent-fg); font: inherit; font-weight: 600; cursor: pointer; }
   button.ghost { background: transparent; color: var(--muted); border: 1px solid var(--edge); min-height: 36px; padding: 0 12px; }
+  button:disabled, form[aria-busy=true] button { color: var(--muted); background: var(--edge); cursor: not-allowed; }
+  form[aria-busy=true] button:enabled { cursor: progress; }
   #status { flex-basis: 100%; color: var(--muted); min-height: 1.5em; }
   #pending { display: flex; align-items: center; gap: 8px; color: var(--muted); }
   #pending[hidden] { display: none; }
@@ -180,12 +182,20 @@ export const STARTER_HTML = `<!doctype html>
     formData.set("name", name);
     formData.set("ref", "greetings:" + slug(name));
   });
-  const syncAsk = () => { $("octo").hidden = !bind.names.includes("ask_octo"); };
-  bind.ready.then(({ connected }) => {
+  bind.ready.then(({ connected, byName }) => {
     if (!connected) $("status").textContent = "Showing saved results";
+    // A local agent executor can answer even if the host chat is read-only.
+    const localAsk = byName.ask_octo && byName.ask_octo.via !== "host";
+    const syncAsk = () => {
+      const ask = $("octo");
+      const state = localAsk || bind.hostLayout?.caps.ask;
+      ask.hidden = !bind.names.includes("ask_octo");
+      ask.disabled = typeof state === "string";
+      ask.textContent = ask.disabled ? "Ask Octo · " + state : "Ask Octo";
+    };
     syncAsk();
+    bind.on("layout", syncAsk);
   });
-  bind.on("layout", syncAsk);
   bind.on("records", render);
   bind.on("intent", event => { if (event.name !== "cancel") mine = event.id; });
   bind.on("pending", () => {

@@ -38,7 +38,7 @@ function control(key, field, required) {
   return label;
 }
 
-function render(form, def, slots) {
+function render(form, def, slots, submit) {
   const { properties = {}, required = [] } = def.params;
   const fields = Object.entries(properties).filter(([, field]) => !Object.hasOwn(field, "const"));
   if (slots.length) {
@@ -55,7 +55,6 @@ function render(form, def, slots) {
     return;
   }
   if (fields.some(([, field]) => !scalar(field))) return "Use the JavaScript client for complex fields.";
-  const submit = document.createElement("button");
   submit.type = "submit";
   submit.textContent = def.label || def.name;
   form.prepend(...fields.map(([key, field]) => control(key, field, required.includes(key))), submit);
@@ -98,6 +97,9 @@ export function mount(form, bind, definition) {
   const report = text => { status.textContent = text; };
   const slots = form.querySelectorAll("[data-instafy-field]");
   let generate = !form.children.length || slots.length > 0;
+  // Only manage the button we create. Page-owned buttons can have their own
+  // constraints or choose a different action on the same form.
+  const submit = generate && !slots.length ? document.createElement("button") : null;
   let busy = false, savedStatus, invalid;
   status.setAttribute("role", "status");
   if (!status.parentNode) form.append(status);
@@ -108,10 +110,11 @@ export function mount(form, bind, definition) {
     const def = definition();
     if (busy) return;
     if (generate && def?.params) {
-      invalid = render(form, def, slots);
+      invalid = render(form, def, slots, submit);
       generate = false;
     }
     const reason = invalid || (def?.params ? def.disabled : "This action is unavailable here.");
+    if (submit) submit.disabled = !!reason;
     if (reason) {
       savedStatus ??= status.textContent;
       report(reason);
@@ -119,6 +122,12 @@ export function mount(form, bind, definition) {
       report(savedStatus);
       savedStatus = undefined;
     }
+  }
+  function finish(text) {
+    busy = false;
+    form.removeAttribute("aria-busy");
+    report(text);
+    if (submit) refresh(); // Host permissions may have changed while sending.
   }
   refresh();
   form.addEventListener("submit", event => {
@@ -132,6 +141,7 @@ export function mount(form, bind, definition) {
     try {
       const params = formParams(current.params, new FormData(form, event.submitter), checks);
       busy = true;
+      if (submit) submit.disabled = true;
       form.setAttribute("aria-busy", "true");
       report("Sending…");
       bind.intent(current.name, params, {
@@ -143,15 +153,11 @@ export function mount(form, bind, definition) {
           }
           if (message.type === "progress") return report(message.progress?.message || "Working…");
           if (message.type === "results") return;
-          busy = false;
-          form.removeAttribute("aria-busy");
-          report(message.error?.message || message.reason || message.summary || (message.type === "done" ? "Done" : "Not sent."));
+          finish(message.error?.message || message.reason || message.summary || (message.type === "done" ? "Done" : "Not sent."));
         },
       });
     } catch (error) {
-      busy = false;
-      form.removeAttribute("aria-busy");
-      report(error.message);
+      finish(error.message);
     }
   });
   return refresh;
