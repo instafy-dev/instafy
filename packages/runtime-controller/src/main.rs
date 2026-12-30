@@ -84,6 +84,7 @@ mod origins;
 mod ota;
 mod persistent;
 mod previews;
+mod project_ai_policy;
 mod project_memory_origin;
 mod project_work_cancellation;
 mod projects;
@@ -613,6 +614,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(space_connections::router())
         .merge(recommendations::router())
         .merge(projects::router())
+        .merge(project_ai_policy::router())
         .merge(multi_agent_settings::router())
         .merge(my_profile::router())
         .merge(research_settings::router())

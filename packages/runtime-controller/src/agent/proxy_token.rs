@@ -62,19 +62,6 @@ pub(super) async fn renew(
     if row.get::<_, Option<String>>("engine").is_some() {
         return Err(crate::claude_code_lane::has_no_proxy());
     }
-    // Use the database clock *after* acquiring the row: transaction/statement
-    // start time could admit a lease that expired while this request waited.
-    let now: DateTime<Utc> = transaction
-        .query_one("select clock_timestamp()", &[])
-        .await
-        .map_err(|error| internal_error(format!("failed to read lease clock: {error}")))?
-        .get(0);
-    if row
-        .get::<_, Option<DateTime<Utc>>>("lease_expires_at")
-        .is_none_or(|expiry| expiry <= now)
-    {
-        return Err(inactive_lease());
-    }
     let project_id: Uuid = row.get("project_id");
     let run_id: Option<Uuid> = row.get("run_id");
     let credential_id: Option<Uuid> = row.get("credential_id");
@@ -102,6 +89,22 @@ pub(super) async fn renew(
     let support_subscription_only =
         crate::automations::subscription::check_job(&transaction, job_id, credential_id, &payload)
             .await?;
+    if credential_id.is_none() {
+        crate::project_ai_policy::require_managed_ai(&transaction, &project_id).await?;
+    }
+    // Use the database clock *after* acquiring the job and policy locks:
+    // statement start time could admit a lease that expired while we waited.
+    let now: DateTime<Utc> = transaction
+        .query_one("select clock_timestamp()", &[])
+        .await
+        .map_err(|error| internal_error(format!("failed to read lease clock: {error}")))?
+        .get(0);
+    if row
+        .get::<_, Option<DateTime<Utc>>>("lease_expires_at")
+        .is_none_or(|expiry| expiry <= now)
+    {
+        return Err(inactive_lease());
+    }
     let proxy = issue_proxy_envelope(
         &state.config,
         &project_id,

@@ -19,6 +19,7 @@ export const WORKSPACE_SURFACE_STUBS: Record<string, string> = {
   "/src/workspace/WorkspaceTabsProvider.tsx": exportsFrom("useWorkspaceTabs"),
   "/src/services/runtimeController/agents.ts": exportsFrom("listMyAgents, updateMyAgent, getPublicAgentProfile"),
   "/src/providers/AuthProvider.tsx": exportsFrom("useAuth"),
+  "/src/screens/studio/components/useProjectAiPolicy.ts": "export const useProjectAiPolicy = () => ({ managedAiInSpace: true }); export const projectAiNotice = () => null;",
   "/src/sdk/instafy.ts": exportsFrom("controllerClient"),
   "/src/code/useCode.ts": `export { useCode, useCodeUpdater } from "/tests/fixtures/workspace-surfaces/filesAdapters.ts";`,
   "/src/screens/studio/components/editorInlineCompletions.ts": `export const registerProxyInlineCompletionProviders = () => () => {};`,

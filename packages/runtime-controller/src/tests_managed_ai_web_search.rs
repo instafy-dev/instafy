@@ -549,6 +549,23 @@ async fn a_third_search_in_one_message_is_refused_across_its_jobs() -> anyhow::R
                 json!({"granted": 0, "limit": 2, "refused": "off"})
             )
         );
+        // A space can also block searches while a proxy holds an old grant.
+        state.config.managed_ai_native_web_search = true;
+        let sql = "insert into project_ai_policies(project_id, allow_managed_ai)
+                   values ($1, false)";
+        fixture
+            .pool
+            .get()
+            .await?
+            .execute(sql, &[&fixture.project_id])
+            .await?;
+        assert_eq!(
+            claim(&state, Check::of(lead), 1).await?,
+            (
+                StatusCode::OK,
+                json!({"granted": 0, "limit": 2, "refused": "off"})
+            )
+        );
         // Only the proxy's own bearer may ask.
         let mut wrong = state.clone();
         wrong.config.proxy_credential_lease_token = Some("another".into());

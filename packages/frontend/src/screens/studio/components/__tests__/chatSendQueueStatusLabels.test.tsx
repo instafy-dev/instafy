@@ -44,7 +44,7 @@ function Probe({ machine, item = QUEUED, items, recentMessages }: {
     activeConversationRun: null,
     chatSendQueue: items ?? [item],
     recentMessages,
-    heldMessageRetry: { waitReason: null },
+    heldMessageRetry: () => ({ waitReason: null }),
     aiMissing: false,
     currentRuntime: null,
     isAssistantTyping: false,

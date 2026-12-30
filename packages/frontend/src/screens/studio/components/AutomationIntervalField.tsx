@@ -4,6 +4,7 @@ import { Input } from "../../../components/Input";
 import { controllerClient } from "../../../sdk/instafy";
 import { getCredentialRequirements } from "../../../services/runtimeController/credentials";
 import { agentRunsOnInstafyAi } from "./agentMachine";
+import { useProjectAiPolicy } from "./useProjectAiPolicy";
 
 /** The controller repeats in whole hours: it refuses half an hour and reads 0 as 1. */
 export function isWholeHours(hours: number): boolean {
@@ -24,8 +25,9 @@ export function describeDailyPrompts(hours: number, dailyPrompts: number): strin
     : `That's ${runs} runs a day. Instafy AI includes ${dailyPrompts} prompts a day, and your chats use them too.`;
 }
 
-export function AutomationIntervalField({ id, userId, value, onChange }: {
+export function AutomationIntervalField({ id, projectId, userId, value, onChange }: {
   id: string;
+  projectId: string | null;
   userId: string | null;
   /** NaN while the field is empty. */
   value: number;
@@ -45,7 +47,8 @@ export function AutomationIntervalField({ id, userId, value, onChange }: {
       return onInstafyAi && defaultAi.managedAi ? defaultAi.managedAi.dailyPromptLimit : 0;
     },
   }).data ?? 0;
-  const hint = describeDailyPrompts(value, dailyPrompts);
+  const { managedAiInSpace } = useProjectAiPolicy(projectId, userId);
+  const hint = managedAiInSpace === true ? describeDailyPrompts(value, dailyPrompts) : null;
   const hintId = `${id}-hint`;
 
   return (

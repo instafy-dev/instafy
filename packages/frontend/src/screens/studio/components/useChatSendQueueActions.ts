@@ -26,6 +26,7 @@ import {
   type ServerQueuedChatSendItem,
 } from "./useChatServerSendQueue";
 import type { SubmitMessageFn } from "./useChatSubmitFlow";
+import type { HeldMessageRetry } from "./useChatSendQueuePresentation";
 import { onWorkspaceReconnect } from "./workspaceReconnect";
 
 // A press on a question's button goes to the agent that asked, whatever its
@@ -56,7 +57,7 @@ type UseChatSendQueueActionsOptions = {
   activeConversationId: string | null;
   /** The chat's messages from the controller are not here yet. */
   chatHistoryLoading: boolean;
-  heldMessageReady?: boolean;
+  heldMessageRetry: HeldMessageRetry;
   chatSendQueue: QueuedChatSendItem[];
   dispatchServerSendQueueEntryNow: (entryId: string) => Promise<boolean>;
   editingQueuedItem: EditingQueuedChatItem | null;
@@ -102,7 +103,7 @@ export function useChatSendQueueActions({
   activeConversationControllerId,
   activeConversationId,
   chatHistoryLoading,
-  heldMessageReady,
+  heldMessageRetry,
   chatSendQueue,
   clearAcceptedDraft,
   credentialsReady,
@@ -268,10 +269,9 @@ export function useChatSendQueueActions({
       }
       const serverItem = serverSendQueueItems.find((entry) => entry.id === queuedId) ?? null;
       const item = serverItem ?? chatSendQueue.find((entry) => entry.id === queuedId) ?? null;
-      if (!item || (item.needsManualSend && !heldMessageReady)) {
-        return;
-      }
+      if (!item) return;
       const itemTargetHandles = queuedTargetHandlesByItemId.get(item.id) ?? resolveQueuedItemTargets(item);
+      if (item.needsManualSend && heldMessageRetry(itemTargetHandles).waitReason !== null) return;
       if (!activeConversationControllerId) {
         showStatus("Sync this conversation before interrupting a run.", "warning", 4500);
         return;
@@ -312,7 +312,7 @@ export function useChatSendQueueActions({
       activeConversationId,
       chatSendQueue,
       dispatchServerSendQueueEntryNow,
-      heldMessageReady,
+      heldMessageRetry,
       interruptConversationRuns,
       queuedTargetHandlesByItemId,
       resolveQueuedItemTargets,
@@ -518,11 +518,20 @@ export function useChatSendQueueActions({
     return handleRequeueEditedMessage();
   }, [editingQueuedItem, handleRequeueEditedMessage]);
 
+  // An unchanged message keeps its saved recipients. Changed words can name
+  // different agents, so never use the original connection to unlock them.
+  const heldEdit = editingQueuedItem?.item.needsManualSend ? editingQueuedItem.item : null;
+  const editingRetry = heldEdit ? heldMessageRetry(resolveQueuedItemTargets(
+    heldEdit.message.trim() === inputValue.trim() ? heldEdit : {
+      ...heldEdit, message: inputValue.trim(), metadata: editedQueueMetadata(heldEdit, inputValue.trim()), targetAgentHandles: [],
+    },
+  )) : undefined;
+
   const handleSendEditedMessageNow = useCallback(async () => {
     if (!editingQueuedItem || editingQueuedItem.restoreOnly || queuedEditMutationRef.current) {
       return;
     }
-    if (editingQueuedItem.item.needsManualSend && !heldMessageReady) return;
+    if (editingRetry?.waitReason) return;
     if (currentComposerRef.current.imageAttachmentCount > 0 || currentComposerRef.current.sendingAttachment) {
       showStatus("Remove the images before sending this queued text message.", "warning", 4500);
       return;
@@ -595,7 +604,7 @@ export function useChatSendQueueActions({
     activeConversationId,
     clearAcceptedDraft,
     editingQueuedItem,
-    heldMessageReady,
+    editingRetry,
     inputEditorState,
     inputValue,
     latestInputValueRef,
@@ -689,6 +698,7 @@ export function useChatSendQueueActions({
 
   return {
     queueEditPending,
+    editingRetry,
     handleCancelQueuedEdit,
     handleEditQueuedMessage,
     handleRequeueEditedMessage,

@@ -86,6 +86,7 @@ import {
   type TurnEngineAgentAiRequestFields,
 } from "../../../features/frontendFeatureModule";
 import { useOptionalActiveProjectId } from "../../../projects/ProjectStateProvider";
+import { projectAiNotice, type ManagedAiInSpace } from "./useProjectAiPolicy";
 import { ConnectionUsage } from "./UsageWindowRows";
 import { suggestCreatedReviewer } from "./reviewerPreference";
 import type { FetchRuntimeStatusParams, FetchRuntimeStatusResult } from "../../../services/runtimeController/runtimes";
@@ -432,6 +433,7 @@ export type AiSettingsSection = "connections" | "agents";
 interface CredentialsSettingsCardProps {
   section?: AiSettingsSection;
   onOpenAgentProfile?: () => void;
+  managedAiInSpace?: ManagedAiInSpace;
 }
 
 export function CredentialsSettingsCard(props: CredentialsSettingsCardProps) {
@@ -439,7 +441,7 @@ export function CredentialsSettingsCard(props: CredentialsSettingsCardProps) {
   return <UserCredentialsSettingsCard key={user?.id ?? "signed-out"} {...props} />;
 }
 
-function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfile }: CredentialsSettingsCardProps) {
+function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfile, managedAiInSpace = true }: CredentialsSettingsCardProps) {
   const { user } = useAuth();
   const activeProjectId = useOptionalActiveProjectId();
   const mounted = useRef(true);
@@ -1033,7 +1035,7 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
     return null;
   }, [codexCredentials.length, credentialRequirements, defaultCodexCredential, user]);
   const managedAi = credentialRequirements?.managedAi;
-  const managedAiEnabled = managedAi?.enabled === true;
+  const managedAiEnabled = managedAi?.enabled === true && managedAiInSpace === true;
   const showManagedAi = Boolean(runtimeControllerEnabled && user &&
     credentialRequirements?.success && !credentialRequirements.error);
   const managedAiSelected = showManagedAi && managedAiEnabled &&
@@ -1044,7 +1046,9 @@ function UserCredentialsSettingsCard({ section = "connections", onOpenAgentProfi
   });
   const canSwitchToManagedAi = showManagedAi && managedAiEnabled && Boolean(defaultCodexCredential) &&
     canChooseManagedAi(managedAi);
-  const managedAiDetail = !managedAiEnabled
+  const managedAiDetail = managedAiInSpace !== true
+    ? projectAiNotice(managedAiInSpace) ?? "Checking this space’s AI settings…"
+    : !managedAiEnabled
     ? "Unavailable on this server."
     : managedAi?.dailyPromptLimit && managedAi.dailyPromptLimit > 0
       ? typeof managedAi.remainingPrompts === "number"

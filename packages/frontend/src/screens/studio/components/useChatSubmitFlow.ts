@@ -229,6 +229,7 @@ export function useChatSubmitFlow({
   createConversation,
   createOrgInvitation,
   credentialsReady,
+  targetsConnected,
   managedAiAllowanceUsedUp,
   currentUserId,
   effectiveRuntimeId,
@@ -324,6 +325,7 @@ export function useChatSubmitFlow({
     expiresAt?: string | null;
   }>;
   credentialsReady: boolean;
+  targetsConnected?: (handles: readonly string[]) => boolean;
   managedAiAllowanceUsedUp?: boolean;
   currentUserId: string | null;
   effectiveRuntimeId: string | null;
@@ -1227,7 +1229,8 @@ export function useChatSubmitFlow({
       consumeBrowserComposerTarget,
       createConversationId: () => createConversation().localId,
       createOrgInvitation,
-      credentialsReady: credentialsReady || deviceAi?.connected === true,
+      credentialsReady: credentialsReady || deviceAi?.connected === true ||
+        (personalBrowserRouting.kind === "standard" && targetsConnected?.(effectiveTargetAgentHandles) === true),
       currentUserId,
       focusInput: automatic ? () => {} : focusInput,
       handleOutOfCredits: () => {
@@ -1419,6 +1422,7 @@ export function useChatSubmitFlow({
     createConversation,
     createOrgInvitation,
     credentialsReady,
+    targetsConnected,
     managedAiAllowanceUsedUp,
     currentUserId,
     effectiveRuntimeId,

@@ -199,6 +199,20 @@ describe("useChatSubmitFlow and a message to agents on a turn engine", () => {
     expect(options.performSubmit).toHaveBeenCalledTimes(1);
   });
 
+  it.each([true, false])("checks a pinned connection at submit and keeps the separate credit check (out of credits %s)", async outOfCredits => {
+    const targetsConnected = vi.fn(() => true);
+    const options = createOptions({
+      inputValue: "@reviewer Hi",
+      outOfCredits,
+      targetsConnected,
+      resolvePromptAgentTargets: vi.fn(() => selection(["reviewer"], true)),
+    });
+    const { sent } = await submit(options);
+    expect(targetsConnected).toHaveBeenCalledWith(["reviewer"]);
+    expect(sent).toBe(!outOfCredits);
+    expect(options.performSubmit).toHaveBeenCalledTimes(outOfCredits ? 0 : 1);
+  });
+
   it("holds a message that also reaches an agent on the person's default AI, as before", async () => {
     const options = createOptions({
       inputValue: "@claude and @octo, compare your notes",

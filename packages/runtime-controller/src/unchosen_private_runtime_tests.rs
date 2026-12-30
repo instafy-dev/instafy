@@ -1070,6 +1070,48 @@ async fn an_automation_deleted_while_its_hosted_machine_starts_gets_no_run() -> 
     cleanup
 }
 
+#[tokio::test]
+async fn project_ai_policy_stops_managed_automations_before_starting_a_machine(
+) -> anyhow::Result<()> {
+    let pool = require_origin_test_pool("automation AI policy").await?;
+    let mut space = Space::seed(pool, "automation-ai-policy").await?;
+    let result: anyhow::Result<()> = async {
+        sql(
+            &space.managed.pool,
+            "insert into project_ai_policies (project_id, allow_managed_ai) values ($1, false)",
+            &[&space.managed.project_id],
+        )
+        .await?;
+        sql(
+            &space.managed.pool,
+            "delete from runtimes where id = $1",
+            &[&space.hosted()],
+        )
+        .await?;
+        let provider = spawn_recording_hosted_provider().await?;
+        space.reconfigure(|config| {
+            config.runtime_providers[0].endpoint = Some(provider.endpoint.clone())
+        });
+        assert_eq!(
+            space.run_automation("hosted", None, &["octo"]).await?,
+            Err(crate::project_ai_policy::DISABLED_MESSAGE.to_string())
+        );
+        assert!(provider.calls.lock().await.is_empty());
+        assert_eq!(space.rows_in("agent_jobs").await?, 0);
+
+        assert_eq!(
+            space.run_automation("auto", None, &[OWN_AI]).await?,
+            Ok(vec![Some(space.computer())]),
+        );
+        assert_eq!(space.charged_prompts().await?, 0);
+        Ok(())
+    }
+    .await;
+    let cleanup = space.managed.cleanup().await;
+    result?;
+    cleanup
+}
+
 /// A run its owner's daily limit refuses starts no hosted machine, and the
 /// automation says what it was refused for.
 #[tokio::test]

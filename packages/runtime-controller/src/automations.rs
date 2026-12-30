@@ -1295,6 +1295,13 @@ async fn authorize_automation_execution(
         .await?;
         crate::conversations::require_internal_review_anchor(&transaction, &id).await?;
     }
+    crate::dispatch::check_automation_ai_policy(
+        &transaction,
+        &record.project_id,
+        record.user_id,
+        &record.metadata,
+    )
+    .await?;
     transaction.commit().await.map_err(|error| {
         internal_error(format!(
             "failed to finalize automation permission check: {error}"

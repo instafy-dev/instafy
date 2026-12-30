@@ -32,6 +32,8 @@ import {
 } from "../../../runtime/useRuntimeMenu";
 import { useProject } from "../../../projects/useProject";
 import { useProjects } from "../../../projects/useProjects";
+import { useAuth } from "../../../providers/AuthProvider";
+import { useProjectAiPolicy } from "./useProjectAiPolicy";
 import {
   listMyAgents,
   updateMyAgent,
@@ -143,6 +145,8 @@ export function MachinesPanel() {
     refreshRuntimeStatuses,
   } = ops;
   const { activeProjectId } = useProjects();
+  const { user } = useAuth();
+  const { managedAiInSpace } = useProjectAiPolicy(activeProjectId, user?.id ?? null);
   // A viewer can't start a machine (the hosted ensure is off without write
   // access, as in RuntimeOperationsProvider), so the page neither offers the
   // hosted start nor says what starts one there.
@@ -193,7 +197,9 @@ export function MachinesPanel() {
       current = false;
     };
   }, []);
-  const runsOnInstafyAi = (agent: ControllerAgentProfile) => agentRunsOnInstafyAi(agent, defaultAi);
+  const runsOnInstafyAi = (agent: ControllerAgentProfile) =>
+    managedAiInSpace === "checking" ? agentRunsOnInstafyAi(agent, null)
+      : managedAiInSpace === true && agentRunsOnInstafyAi(agent, defaultAi);
 
   // Pin/unpin write path — the same updateMyAgent rail every agent setting
   // uses. Default stays unpinned (runtimeId null = ride the shared machine);

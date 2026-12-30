@@ -12,6 +12,7 @@ import { StudioDraftsProvider, useStudioDraftStore } from "../../../../workspace
 import { AutomationsPanel } from "../AutomationsPanel";
 
 const mocks = vi.hoisted(() => ({
+  allowManagedAi: true,
   role: "owner",
   proposal: vi.fn(), allowProposal: vi.fn(), revokeProposal: vi.fn(),
   connections: vi.fn(), revoke: vi.fn(), pendingOffer: vi.fn(), preview: vi.fn(), accept: vi.fn(),
@@ -51,6 +52,7 @@ vi.mock("../../../../features/turnEngineRegistry", async (importOriginal) => ({
 }));
 vi.mock("../../../../services/runtimeController/conversationStop", () => ({ stopConversationJobs: mocks.stopJobs }));
 vi.mock("../../../../services/runtimeController/credentials", () => ({ getCredentialRequirements: mocks.requirements }));
+vi.mock("../useProjectAiPolicy", () => ({ useProjectAiPolicy: () => ({ managedAiInSpace: mocks.allowManagedAi }) }));
 vi.mock("../SettingsShell", () => ({ SettingsShell: ({ children, actions }: { children: ReactNode; actions: ReactNode }) => <div>{actions}{children}</div> }));
 vi.mock("../../../../components/aria/StudioModal", () => ({ StudioDialogModal: ({ isOpen, children }: { isOpen: boolean; children: ReactNode }) => isOpen ? <div role="dialog">{children}</div> : null }));
 
@@ -104,6 +106,7 @@ describe("automation activity and thread navigation", () => {
     mocks.projectId = "project-a";
     mocks.userId = "user-a";
     mocks.role = "owner";
+    mocks.allowManagedAi = true;
     mocks.proposal.mockReset().mockResolvedValue(null);
     mocks.allowProposal.mockReset();
     mocks.revokeProposal.mockReset();
@@ -1622,6 +1625,15 @@ describe("automation activity and thread navigation", () => {
     await type("automation-runat-input", "2026-09-08T06:01");
     await press("automation-save-button");
     expect(mocks.update.mock.calls[0][0]).toMatchObject({ runAt: "2026-09-08T06:01", timezone: "America/New_York" });
+  });
+
+  it("omits the account allowance when Instafy AI is off for this space", async () => {
+    mocks.allowManagedAi = false;
+    mocks.list.mockResolvedValue([{ ...automation, scheduleKind: "hourly", intervalHours: 1 }]);
+    await render();
+    await choose("Edit");
+    await vi.waitFor(() => expect(queryClient.getQueryData(["automation-daily-prompts", "user-a"])).toBe(20));
+    expect(byTestId("automation-interval-hint")).toBeNull();
   });
 
   it("takes only whole hours as an interval, and says what every hour takes of the daily prompts", async () => {

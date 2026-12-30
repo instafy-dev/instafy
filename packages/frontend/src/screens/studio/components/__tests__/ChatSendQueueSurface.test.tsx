@@ -122,7 +122,7 @@ describe("ChatSendQueueSurface", () => {
         currentRuntime: null, hostedRuntimeEnsuring: false, isAssistantTyping: false,
         resolvePromptAgentTargets: () => ({ targetHandles: [] }), runtimeControllerEnabled: true,
         runtimeEnsureError: null, runtimeReady: true, sendingAttachment: false, waitingForPreferredRuntime: false,
-        heldMessageRetry: { waitReason: null }, aiMissing: false, outOfCredits: false, ...gates,
+        heldMessageRetry: () => ({ waitReason: null }), aiMissing: false, outOfCredits: false, ...gates,
       });
       return <ChatSendQueueSurface {...buildProps({ ...presentation, chatSendQueueExpanded: true, queueCanSendNow: true })} />;
     }
@@ -154,11 +154,13 @@ describe("ChatSendQueueSurface", () => {
       };
       const presentation = useChatSendQueuePresentation({
         activeConversationControllerId: "chat", activeConversationRun: null,
-        chatSendQueue: [{ ...item, needsManualSend: true }, { ...item, id: "b" }],
+        chatSendQueue: [{ ...item, needsManualSend: true }, { ...item, id: "b" },
+          { ...item, id: "personal", targetAgentHandles: ["personal"], needsManualSend: true }],
         currentRuntime: null, hostedRuntimeEnsuring: false, isAssistantTyping: false,
         resolvePromptAgentTargets: () => ({ targetHandles: [] }), runtimeControllerEnabled: true,
         runtimeEnsureError: null, runtimeReady: true, sendingAttachment: false, waitingForPreferredRuntime: false,
-        heldMessageRetry: { waitReason: reason }, aiMissing: false, outOfCredits: false,
+        heldMessageRetry: handles => ({ waitReason: handles[0] === "personal" ? null : reason }),
+        aiMissing: false, outOfCredits: false,
       });
       return <ChatSendQueueSurface {...buildProps({
         ...presentation, chatSendQueueExpanded: true, queueCanSendNow: true, onSendQueuedMessageNow: send,
@@ -170,6 +172,8 @@ describe("ChatSendQueueSurface", () => {
     expect(row()[0].textContent).toContain(waiting);
     expect(action(0)).toBeNull();
     expect(action(1)?.disabled).toBe(false);
+    expect(action(2)?.textContent).toBe("Send now");
+    expect(row()[2].textContent).not.toContain(waiting);
     await act(async () => root.render(<HeldQueue reason={null} />));
     expect(container.textContent).not.toContain(waiting);
     expect(container.querySelector('[data-testid="chat-send-queue-warning"]')).toBeNull();
@@ -441,7 +445,7 @@ describe("a message queued behind a turn a person's Stop cut off", () => {
       .filter((item): item is ServerQueuedChatSendItem => Boolean(item));
     const presentation = useChatSendQueuePresentation({
       activeConversationControllerId: entry.conversationId,
-      heldMessageRetry: { waitReason: null },
+      heldMessageRetry: () => ({ waitReason: null }),
       activeConversationRun: null,
       chatSendQueue,
       aiMissing: false,

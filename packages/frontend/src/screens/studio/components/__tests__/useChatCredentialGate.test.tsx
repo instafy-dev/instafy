@@ -5,6 +5,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { notifyManagedAiDispatch } from "../../../../conversations/managedAiAllowanceRefresh";
 import { useChatCredentialGate } from "../useChatCredentialGate";
+import type { ManagedAiInSpace } from "../useProjectAiPolicy";
+
+const access = vi.hoisted(() => ({ value: true as ManagedAiInSpace, refetch: vi.fn() }));
+vi.mock("../useProjectAiPolicy", async importOriginal => ({
+  ...await importOriginal<typeof import("../useProjectAiPolicy")>(),
+  useProjectAiPolicy: () => ({ managedAiInSpace: access.value, refetch: access.refetch }),
+}));
 
 const controllerMocks = vi.hoisted(() => ({
   getRequirements: vi.fn(),
@@ -87,6 +94,7 @@ describe("useChatCredentialGate cache seeding across spaces", () => {
   });
 
   afterEach(async () => {
+    access.value = true;
     await act(async () => root.unmount());
     container.remove();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
@@ -109,6 +117,59 @@ describe("useChatCredentialGate cache seeding across spaces", () => {
     });
     await act(async () => root.render(<Harness options={baseOptions()} />));
     expect(captured?.credentialRequirements.canDefaultFirstChatGpt).toBe(true);
+    access.value = false;
+    await act(async () => root.render(<Harness options={baseOptions()} />));
+    expect(captured?.credentialRequirements.managedAi).toBeNull();
+    expect(captured?.offerFirstChatGptDefault).toBe(true);
+  });
+
+  it("applies space policy after reading the shared account cache", async () => {
+    const options = baseOptions({ currentUserId: "member", inputRequiresAi: true });
+    resolvedRequirements();
+    controllerMocks.getRequirements.mockResolvedValue({
+      success: true, requiresUserCredentials: false, hasDefaultCredential: false, managedAi,
+    });
+    await act(async () => root.render(<Harness options={options} />));
+    expect(captured?.credentialsReady).toBe(true);
+    for (const state of ["checking", "unavailable", false] as const) {
+      access.value = state;
+      await act(async () => root.render(<Harness options={{ ...options, activeProjectId: "private" }} />));
+      expect(captured?.credentialsReady).toBe(false);
+      expect(captured?.credentialRequirements.managedAi).toBeNull();
+    }
+    expect(captured?.credentialGateState).toBe("missing");
+    expect(captured?.credentialGateDetail).toContain("off for this space");
+    expect(captured?.heldMessageRetry.waitReason).toContain("personal AI");
+    pendingRequirements();
+    access.value = true;
+    await remount({ ...options, activeProjectId: "another" });
+    expect(captured?.credentialsReady).toBe(true);
+    expect(captured?.credentialRequirements.managedAi?.available).toBe(true);
+  });
+
+  it("only offers personal retries after confirming the inventory and the current account", async () => {
+    access.value = false;
+    const options = baseOptions({ currentUserId: "personal-retry" });
+    resolvedRequirements();
+    controllerMocks.list.mockResolvedValue({ success: true, credentials: [{ id: "mine", kind: "codex_auth_json" }] });
+    await act(async () => root.render(<Harness options={options} />));
+    expect(captured?.heldMessageRetry.waitReason).toContain("personal AI");
+    expect(captured?.heldMessageRetry.canUseAgentConnection).toBe(true);
+    pendingRequirements();
+    await remount(options);
+    expect(captured?.heldMessageRetry.canUseAgentConnection).toBeFalsy();
+  });
+
+  it.each([false, "checking", "unavailable"] as const)("keeps personal access with space policy %s", async state => {
+    access.value = state;
+    resolvedRequirements();
+    controllerMocks.getRequirements.mockResolvedValue({
+      success: true, requiresUserCredentials: false, hasDefaultCredential: true, managedAi,
+    });
+    await act(async () => root.render(<Harness options={baseOptions({ currentUserId: "owner", inputRequiresAi: true })} />));
+    expect(captured?.credentialsReady).toBe(true);
+    expect(captured?.heldMessageRetry.waitReason).toBeNull();
+    expect(captured?.credentialRequirements.managedAi).toBeNull();
   });
 
   it("opens a new space on the same user's resolved answer instead of a cold check", async () => {

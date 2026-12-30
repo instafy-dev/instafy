@@ -736,6 +736,7 @@ function ProjectAutomationsPanel({ activeProjectId, userId }: { activeProjectId:
         ) : (
           <AutomationIntervalField
             id={`${fieldId}-interval`}
+            projectId={activeProjectId}
             userId={userId}
             value={draft.intervalHours}
             onChange={(intervalHours) => setDraft((prev) => ({ ...prev, intervalHours }))}

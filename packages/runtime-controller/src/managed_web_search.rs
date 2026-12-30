@@ -283,7 +283,7 @@ async fn claim(
     if !(1..=MAX_SEARCHES_PER_CLAIM).contains(&request.searches) {
         return Err(bad_request("searches must be between 1 and 4"));
     }
-    // The one live switch: read here on every search, not only when a job's grant is minted.
+    // The deployment and space can each refuse new searches after a grant was minted.
     if !state.config.managed_ai_native_web_search {
         return Ok(Json(Claimed::refused(Refusal::Off)));
     }
@@ -308,6 +308,9 @@ async fn claim(
     else {
         return Ok(Json(Claimed::refused(Refusal::Ended)));
     };
+    if !crate::project_ai_policy::allows_managed_ai(&tx, &request.project_id).await? {
+        return Ok(Json(Claimed::refused(Refusal::Off)));
+    }
     if has_not_answered(&payload) {
         return Ok(Json(Claimed::refused(Refusal::Undecided)));
     }

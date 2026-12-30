@@ -1742,6 +1742,41 @@ macro_rules! job_allows_spread {
 
 pub(crate) use job_allows_spread;
 
+// Use the stored job lane, never requester-supplied billing metadata. Both
+// terminal commands and a person's own local engine have no credential.
+macro_rules! platform_ai_job {
+    ($job:literal) => {
+        concat!(
+            "(",
+            $job,
+            ".credential_id is null and ",
+            $job,
+            ".engine is null
+             and lower(btrim(coalesce(",
+            $job,
+            ".intent, ''))) <> 'terminal_command')"
+        )
+    };
+}
+pub(crate) use platform_ai_job;
+
+// Drop blocked candidates before ordering so one can't starve a runnable
+// personal job. Admission rechecks under the policy lock before commit.
+macro_rules! policy_blocks_job {
+    ($job:literal) => {
+        concat!(
+            "(",
+            crate::agent::platform_ai_job!($job),
+            " and exists (select from project_ai_policies policy
+                where policy.project_id = ",
+            $job,
+            ".project_id
+                  and not policy.allow_managed_ai))"
+        )
+    };
+}
+pub(crate) use policy_blocks_job;
+
 // Both the idle check and the locked selector compare provider holds to
 // the database statement clock. A missing or non-numeric hold is absent.
 macro_rules! turn_retry_deadline_ms {
@@ -1865,6 +1900,9 @@ async fn lease_poll_preflight(
                 "
                           and not ",
                 crate::sign_in_room::job_connection_is_gone!("aj"),
+                "
+                          and not ",
+                policy_blocks_job!("aj"),
                 "
                           and not ",
                 runtime::waited_for_a_computer_just_back!("aj", "r"),
@@ -2733,7 +2771,7 @@ pub(crate) async fn agent_heartbeat(
 
     let row = transaction
         .query_typed_opt(
-            "update agent_jobs
+            concat!("update agent_jobs
              set heartbeat_at = statement_timestamp(),
                  lease_expires_at = greatest(
                      statement_timestamp() + interval '1 second' * $4,
@@ -2750,7 +2788,7 @@ pub(crate) async fn agent_heartbeat(
                -- (a computer that slept) is never renewed, and the sweep
                -- fails it (crate::claude_code_lane).
                and (engine is null or lease_expires_at > statement_timestamp())
-             returning lease_expires_at",
+             returning lease_expires_at, ", platform_ai_job!("agent_jobs")),
             typed![
                 &job_uuid,
                 &project_id,
@@ -2762,6 +2800,16 @@ pub(crate) async fn agent_heartbeat(
         .await
         .map_err(|error| internal_error(format!("failed to update heartbeat: {error}")))?;
 
+    // A late heartbeat could otherwise revive a lease that expired before
+    // the owner disabled managed AI. Roll back its update in that case.
+    if row.as_ref().is_some_and(|record| record.get::<_, bool>(1))
+        && !crate::project_ai_policy::allows_managed_ai(&transaction, &project_id).await?
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(ApiError::new("agent job lease is no longer active")),
+        ));
+    }
     let lease_expires_at: Option<DateTime<Utc>> = row.and_then(|record| record.get(0));
 
     if let Some(resources) = resources {
@@ -3552,6 +3600,11 @@ async fn apply_deferred_managed_ai_billing_on_first_visible_message(
     let Some(prompt_uuid) = prompt_id else {
         return Ok(None);
     };
+    // A reply may arrive after its lease expired and the owner switched
+    // managed AI off. Keep the message without creating a new reserve.
+    if !crate::project_ai_policy::allows_managed_ai(transaction, project_id).await? {
+        return Ok(None);
+    }
 
     let project = load_project_record(transaction, project_id).await?;
     let Some(org_id) = project.org_id else {
@@ -6138,14 +6191,8 @@ pub(crate) async fn lease_next_agent_job(
                             < extract(epoch from statement_timestamp()) + $13::int,
                         false
                   )
-                  and not (
-                        $10::bool
-                        and aj.credential_id is null
-                        and lower(btrim(coalesce(aj.intent, ''))) <> 'terminal_command'
-                        -- A local-engine turn has no credential and is not
-                        -- Instafy AI: it runs on its person's own runtime.
-                        and aj.engine is null
-                  )
+                  and not ($10::bool and ", platform_ai_job!("aj"), ")
+                  and not ", policy_blocks_job!("aj"), "
                   -- Both provider retry holds have to end before leasing.
                   and not coalesce(", turn_retry_deadline_ms!(), "
                         > extract(epoch from statement_timestamp()) * 1000, false)
@@ -6405,6 +6452,14 @@ pub(crate) async fn lease_next_agent_job(
     // the payload dispatch built, but the session to resume when the turn
     // waited for others (next).
     let engine: Option<String> = row.get("engine");
+    if credential_id.is_none()
+        && engine.is_none()
+        && crate::dispatch::dispatch_requires_ai_access(
+            row.get::<_, Option<&str>>("intent").unwrap_or_default(),
+        )
+    {
+        crate::project_ai_policy::require_managed_ai(transaction, project_id).await?;
+    }
     let mut payload: JsonValue = row.get("payload");
     // A turn that waited for others, on any engine, resumes the session or
     // thread those left, which dispatch read before they ended. The stored
