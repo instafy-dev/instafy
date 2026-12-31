@@ -48,6 +48,11 @@ function configureController() {
   // These are already idempotent esbuild initializers. Keep the CLI's Node
   // version check and optional diagnostics at startup.
   const mainSource = main.source
+    .replace('    yaml = require("./utilsBundle").yaml;', "")
+    .replace('    yaml2 = require("./utilsBundle").yaml;', "")
+    .replace(/parseAriaSnapshotUnsafe\(yaml2?,/g, 'parseAriaSnapshotUnsafe(require("./utilsBundle").yaml,')
+    .replace('    chokidar = require("./utilsBundle").chokidar;', "")
+    .replace("const watcher = chokidar.watch(", 'const watcher = require("./utilsBundle").chokidar.watch(')
     .replace("    init_program2();", "    init_bootstrap();")
     .replace("    init_tools2();", "")
     .replace("libCli: () => program_exports", "libCli: () => (init_program2(), program_exports)")
@@ -62,6 +67,13 @@ const instafySelection = instafyStep && new (require("node:async_hooks").AsyncLo
     // The callback stays in Node. No selectors or handles are saved for a
     // subsequent call, even if another query runs while this one awaits CDP.
     .replace("  return playwrightAPI;", `  if (instafyStep) {
+    // These two reads need fresh CDP replies, but no additional attachment.
+    // Keep ownership of the session in Playwright. No commands take arguments.
+    playwrightAPI.chromium._instafyPageInfo = (page, method) => {
+      if (method !== "Target.getTargetInfo" && method !== "Page.getFrameTree")
+        throw new Error("Unexpected page info method");
+      return CRPage.mainFrameSession(clientConnection.toImpl(page))._client.send(method);
+    };
     playwrightAPI.chromium._instafyControlHandles = (page, selector, select) =>
       instafySelection.run({ selector, select }, () => page.locator(selector).elementHandles());
   }
@@ -112,8 +124,24 @@ ${utils.source.slice(start, end)}
   return { ${bindings.join(", ")} };
 }
 ${utils.source.slice(end)}`;
+  // These CommonJS factories are already memoized by the bundler. Load
+  // optional developer tools through the original export getters on demand.
+  let deferred = utilsSource;
+  for (const [name, binding, factory] of [
+    ["yaml", "yaml", "dist4"],
+    ["json5", "json5", "lib"],
+    ["sourceMapSupport", "source_map_support", "source_map_support"],
+    ["enquirer", "enquirer", "enquirer"],
+    ["chokidar", "chokidar", "chokidar"],
+  ]) {
+    const load = `__toESM(require_${factory}())`;
+    deferred = deferred
+      .replace(`var import_${binding} = ${load};`, "")
+      .replace(`var ${name} = import_${binding}.default;`, "")
+      .replace(`${name}: () => ${name},`, `${name}: () => ${load}.default,`);
+  }
   fs.writeFileSync(main.file, notice + mainSource);
-  fs.writeFileSync(utils.file, notice + utilsSource);
+  fs.writeFileSync(utils.file, notice + deferred);
 }
 
 // An upgrade can still ship the stock package until its layout is reviewed.

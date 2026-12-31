@@ -1539,11 +1539,11 @@ Preparing a process costs an extra Playwright import if no step follows.
 
 Both runtime images build a private Playwright copy for the controller.
 It loads the Chromium API and protocol validators immediately. Playwright's
-CLI and its own MCP schemas initialize on first access. Instafy's
-MCP server handles browser actions without accessing either. This change
-adds no runtime code cache. The global Playwright package used by workspace
-tools is unchanged. See [Runtime image builds](Runtime-Image-Builds.md)
-for the version and integrity checks.
+CLI, MCP schemas and optional tools for YAML, JSON5, interactive prompts,
+source maps and file watching initialize on first use. Normal controller
+steps skip that work. There is no runtime code cache. The global Playwright
+package used by workspace tools is unchanged. See
+[Runtime image builds](Runtime-Image-Builds.md) for the version and integrity checks.
 
 The launcher reads exactly the embedded source length supplied by the
 runtime binary and loads the validated Playwright package. It then waits
@@ -2645,6 +2645,13 @@ restores the defaults before classifying controls and checking fingerprints.
 Missing policy stays missing. The names of hidden controls and controls beyond
 the list limit still take part in the secret-screen check.
 
+When Chromium describes a selector result as an array of at most 200 elements,
+the controller can read the original handles directly. It counts the handles
+it receives. When every control fits, a snapshot skips ranking and
+checks visibility during description. A missing or larger array description
+triggers a live count.
+The description never determines which controls to include or mask.
+
 When a selector matches more than 200 controls, the private controller can
 inspect Playwright's original array in Chromium's isolated world. It checks
 the same first 5,000 matches and counts any remaining ones as before. Only
@@ -2664,7 +2671,10 @@ Tab discovery checks live CDP target IDs until it finds the run's page and
 every tab in its record. If another tab joins the record during discovery,
 the controller repeats the popup check and scans all pages.
 Within a guarded step on the same Playwright page, the controller can use
-the guard's CDP connection for fresh target and document checks. It keeps
+the guard's CDP connection for fresh target and document checks. Outside
+the guard the private controller uses Playwright's existing page session for
+two read-only calls, `Target.getTargetInfo` and `Page.getFrameTree`. Stock
+Playwright opens a temporary session for each check. The controller keeps
 no identity answers across approvals, navigations or steps.
 
 A snapshot lists what a person can see. A control or run of text is left out

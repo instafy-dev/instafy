@@ -2041,6 +2041,18 @@ export async function runSharedBrowserPageReadingFixture() {
       assert.ok(!JSON.stringify(reading).includes(KEY_LIKE), "The key reached the reading");
       assert.equal(reading.interactiveElements.length + reading.omittedControls, 251, "The copy button was lost");
     }
+    // A short list skips ranking but still checks a hidden control's name.
+    await runPage.goto(`${sites().site}/reading/key-name`);
+    await runPage.evaluate(() => {
+      document.querySelector("button").hidden = true;
+      for (const link of document.querySelectorAll("a")) link.remove();
+    });
+    reading = await ok("GET", "/v1/snapshot");
+    assert.equal(reading.secretScreen, true, "The hidden button's name must withhold the page");
+    assert.equal(reading.visibleText, "");
+    assert.ok(!JSON.stringify(reading).includes(KEY_LIKE), "The key reached the reading");
+    assert.deepEqual(reading.interactiveElements, []);
+    assert.equal(reading.omittedControls, 1);
     // A code drawn in boxes of its own reads with a line break between its
     // groups, and is masked as one.
     reading = await read("/reading/code-boxes");

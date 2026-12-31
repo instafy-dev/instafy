@@ -1283,6 +1283,10 @@ test("the private browser package scopes transport changes to local steps and pr
         }
         const { chromium } = require("playwright");
         assert.equal(typeof chromium._instafyControlHandles, ${compressed} ? "undefined" : "function");
+        assert.equal(typeof chromium._instafyPageInfo, ${compressed} ? "undefined" : "function");
+        if (!${compressed}) {
+          assert.throws(() => chromium._instafyPageInfo({}, "Runtime.evaluate"), /Unexpected page info method/u);
+        }
       `], {
         cwd: path.join(root, "playwright"), encoding: "utf8",
         env: { ...process.env, INSTAFY_SHARED_BROWSER_PAGE_ID: pageId, DEBUG: debug, PWDEBUG: pwdebug },
@@ -1294,13 +1298,28 @@ test("the private browser package scopes transport changes to local steps and pr
     const init = "function instafyInitMcp() {";
     const text = fs.readFileSync(utils, "utf8");
     assert.ok(text.includes(init));
-    fs.writeFileSync(utils, text.replace(init, init + " ++globalThis.schemaLoads;"));
+    // Count calls inside the original CommonJS factories so we also catch
+    // eager imports through Playwright's own consumers.
+    const tools = [
+      "yaml/dist/index.js", "json5/lib/index.js", "source-map-support/source-map-support.js",
+      "enquirer/index.js", "chokidar/index.js",
+    ];
+    let marked = text.replace(init, init + " ++globalThis.schemaLoads;");
+    const lines = text.split("\n");
+    for (const tool of tools) {
+      const entry = lines.find((line) => line.startsWith(`  "node_modules/${tool}"(`));
+      assert.ok(entry, tool);
+      marked = marked.replace(entry, entry + ` globalThis.toolLoads.push("${tool}");`);
+    }
+    fs.writeFileSync(utils, marked);
     const check = spawnSync(process.execPath, ["-e", `
       const assert = require("node:assert/strict");
       globalThis.schemaLoads = 0;
+      globalThis.toolLoads = [];
       const { chromium } = require("playwright");
       assert.equal(typeof chromium.connectOverCDP, "function");
       assert.equal(globalThis.schemaLoads, 0);
+      assert.deepEqual(globalThis.toolLoads, []);
       const bundle = require("playwright-core/lib/coreBundle");
       assert.equal(typeof bundle.libCli.decorateProgram, "function");
       assert.ok(bundle.tools.browserTools.length);
@@ -1317,6 +1336,13 @@ test("the private browser package scopes transport changes to local steps and pr
       assert.equal(utils.ListToolsRequestSchema.safeParse({method: "tools/list"}).success, true);
       assert.equal(utils.ListToolsRequestSchema.safeParse({method: "invalid"}).success, false);
       assert.equal(globalThis.schemaLoads, 1);
+      assert.deepEqual(globalThis.toolLoads.sort(), ${JSON.stringify(tools.sort())});
+      assert.equal(utils.yaml, utils.yaml);
+      assert.equal(utils.yaml.parse("value: 12").value, 12);
+      assert.equal(utils.json5.parse("{value: 12,}").value, 12);
+      assert.equal(typeof utils.chokidar.watch, "function");
+      assert.equal(typeof utils.sourceMapSupport.install, "function");
+      assert.equal(typeof utils.enquirer.prompt, "function");
     `, fromTest.resolve("playwright")], { cwd: path.join(root, "playwright"), encoding: "utf8" });
     assert.equal(check.status, 0, check.stderr);
     // Even the same version with different bytes must not be rewritten.

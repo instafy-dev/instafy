@@ -33,10 +33,11 @@ using Codex, update the checkout condition in both `image-scan.yml` and
 Both images run `docker/runtime/install-browser-playwright.cjs` at build time.
 It copies Playwright to `/opt/instafy/browser-host/node_modules` and verifies
 that Playwright and its core resolve inside that directory. For Playwright
-1.61.1 it checks both bundle digests before deferring the CLI and MCP schema
-initializers. A mismatch fails the build. Other versions keep the stock
-implementation. Review the upstream module boundaries and exercise the browser
-and deferred exports before updating the transformation for a new version.
+1.61.1 it checks both bundle digests before deferring the CLI, MCP schemas
+and optional utility modules until first use. A mismatch fails the build.
+Other versions keep the stock implementation. Review the upstream module
+boundaries and exercise the browser and deferred exports before updating
+the transformation for a new version.
 
 runtime-agent's tests and README are not in `builder`'s inputs, so editing them
 rebuilds nothing.
