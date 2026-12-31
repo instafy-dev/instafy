@@ -17,8 +17,10 @@ final class InstafyKeyboardRotationTests: XCTestCase {
         let send = CGPoint(x: 378, y: 523 - 437).applying(transform)
         XCTAssertEqual(top.y, -437, accuracy: 0.01)
         XCTAssertEqual(send.x, 378)
-        // At the last narrow frame the button needs about 110 pt of clearance.
-        XCTAssertLessThan(send.y + 437, 523 - 110)
+        // At 40° the shrinking layer is 664 pt tall and the keyboard starts
+        // 54 pt below its center. The old portrait paint can still be visible.
+        let rim = CGPoint(x: 378, y: 523 - 332).applying(transform)
+        XCTAssertLessThanOrEqual(rim.y, 54 - 8)
     }
 
     func testLeavesOtherSizesAlone() {
