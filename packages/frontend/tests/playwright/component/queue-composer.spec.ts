@@ -208,6 +208,21 @@ for (const theme of ["light", "dark"]) {
   });
 }
 
+test("the iPhone keyboard uncovers the dark chat background", async ({ page }) => {
+  const { errors } = await openFixture(page, { width: 402, theme: "dark", reopen: "studio" });
+  await openSavedChat(page).click();
+  const body = page.locator("body");
+  await expect(body).toHaveCSS("background-color", "rgb(20, 20, 20)");
+  await page.locator("#root").evaluate(shell => {
+    shell.className = "studio-context-layout";
+    shell.dataset.nativeIos = "true";
+  });
+  await expect(body).toHaveCSS("background-color", "rgb(29, 29, 29)");
+  await page.evaluate(() => document.documentElement.classList.remove("dark"));
+  await expect(body).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  expect(errors).toEqual([]);
+});
+
 test("the first wide iPhone draft fits while the keyboard turns", async ({ page }) => {
   const { errors } = await openFixture(page, { width: 874, reopen: "studio", draft: "Will it rain?" });
   await openSavedChat(page).click();

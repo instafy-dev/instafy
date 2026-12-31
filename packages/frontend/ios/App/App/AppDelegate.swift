@@ -173,15 +173,6 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
 
     override func capacitorDidLoad() {
         super.capacitorDidLoad()
-        // Match Studio's canvas while WebKit repaints the area uncovered by
-        // the closing keyboard. The default system background flashes black.
-        let studioCanvas = UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 20 / 255, green: 20 / 255, blue: 20 / 255, alpha: 1)
-                : .white
-        }
-        webView?.backgroundColor = studioCanvas
-        webView?.scrollView.backgroundColor = studioCanvas
         addUiTestScripts()
     }
 
@@ -212,7 +203,7 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        NotificationCenter.default.addObserver(self, selector: #selector(keyboardTurning(_:)),
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillHide(_:)),
                                                name: UIResponder.keyboardWillHideNotification, object: nil)
         bridge?.registerPluginInstance(InstafyARPlugin())
         bridge?.registerPluginInstance(InstafyCameraExtensionPlugin())
@@ -285,9 +276,16 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
         stopAudioSessionMonitoring()
     }
 
-    // On a turn UIKit reports the incoming keyboard height in the old portrait
-    // coordinates. Capacitor's next show event arrives after the animation.
-    @objc private func keyboardTurning(_ note: Notification) {
+    @objc private func keyboardWillHide(_ note: Notification) {
+        // Capacitor copied the page background to the window on show. Match it
+        // while WebKit repaints the area newly exposed by the shrinking keyboard.
+        if let backdrop = webView?.window?.backgroundColor {
+            webView?.backgroundColor = backdrop
+            webView?.scrollView.backgroundColor = backdrop
+        }
+
+        // On a turn UIKit reports the incoming keyboard height in the old portrait
+        // coordinates. Capacitor's next show event arrives after the animation.
         guard traitCollection.userInterfaceIdiom == .phone, let size = view.window?.bounds.size,
               let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
               size.width > size.height, frame.width == size.height, frame.height > 0, frame.height < size.height else { return }
