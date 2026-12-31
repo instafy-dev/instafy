@@ -380,6 +380,37 @@ describe("Studio viewport and software-keyboard state", () => {
     expect(frames.size).toBe(0);
   });
 
+  it("moves only a focused chat with the iPhone keyboard, including after blur", async () => {
+    capacitor.platform = "ios";
+    await render(); await focus();
+    container.className = "chat-composer-form";
+    expect(state.keyboardMotion).toBeUndefined();
+    await keyboardWillShow(336);
+    expect(state.keyboardMotion).toBe("opening");
+    await act(async () => { window.dispatchEvent(new Event("keyboardDidShow")); });
+    await resize(464, 464);
+    expect(state.keyboardMotion).toBeUndefined();
+    container.querySelector("input")!.blur();
+    await keyboardWillHide(); await resize(800, 800);
+    expect(state.keyboardMotion).toBe("closing");
+    // WebKit can briefly echo a keyboard-sized viewport after restoring.
+    await resize(470, 470);
+    expect(state.viewportHeightPx).toBe(800);
+    await resize(800, 800);
+    await act(async () => { window.dispatchEvent(new Event("keyboardDidHide")); });
+    expect(state.keyboardMotion).toBeUndefined();
+  });
+
+  it("reverses an opening before the web view shrinks and ignores late completion", async () => {
+    capacitor.platform = "ios";
+    container.className = "chat-composer-form";
+    await render(); await focus(); await keyboardWillShow(336);
+    await keyboardWillHide();
+    await act(async () => { window.dispatchEvent(new Event("keyboardDidShow")); });
+    expect(state.keyboardMotion).toBe("closing");
+    expect(state.viewportHeightPx).toBe(800);
+  });
+
   it("moves to an iPhone keyboard as it starts to open, before the app's web view shrinks", async () => {
     capacitor.platform = "ios";
     await render(); await focus();

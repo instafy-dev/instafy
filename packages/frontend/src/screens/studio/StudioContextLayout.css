@@ -17,6 +17,22 @@
   }
 }
 
+/* Keep the transcript and draft together as the keyboard covers or
+   reveals the home indicator. Rotation has its own sizing animation. */
+@media (prefers-reduced-motion: no-preference) {
+  .studio-context-layout[data-native-ios][data-keyboard-moving]:not([data-rotating]) {
+    /* The keyboard is already moving by the first WebKit paint. */
+    --keyboard-timing: 300ms cubic-bezier(.15, .64, .25, 1) -10ms;
+    /* Give UIKit time to expand the web view past the old keyboard edge. */
+    &[data-keyboard-moving="closing"] {
+      --keyboard-timing: 260ms cubic-bezier(.32, .04, .18, 1);
+    }
+    &, & [data-testid="chat-panel-root"] {
+      transition: height var(--keyboard-timing), min-height var(--keyboard-timing);
+    }
+  }
+}
+
 /* WebKit can combine the new width and height in one layout, skipping
    a transition. Animate from the previous visible height during a turn. */
 @keyframes studio-keyboard-turn {

@@ -1061,10 +1061,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const { showComposerNavigationButton, showTouchBottomDock, touchLikeInput } = useStudioNavigationPosture();
   const panelOwnsSafeArea = showTouchBottomDock && chatVisible && !splitSurfaces && Capacitor.getPlatform() === "ios";
   const compactBrowserViewport = !isAtLeastSmallViewport;
-  const [browserPanelSize, setBrowserPanelSize] = useState<{
-    width: number;
-    height: number;
-  } | null>(null);
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root) {
@@ -1075,11 +1071,6 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         return;
       }
       setSurfaceWidth(width);
-      setBrowserPanelSize((current) =>
-        current && current.width === width && current.height === height
-          ? current
-          : { width, height },
-      );
     };
     const rect = root.getBoundingClientRect();
     updateSize(Math.round(rect.width), Math.round(rect.height));
@@ -1098,13 +1089,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     observer.observe(root);
     return () => observer.disconnect();
   }, [jobThread]);
+  const browserWidth = splitSurfaces ? surfaceWidth * surfaces.ratio : surfaceWidth;
   const compactBrowserBar = shouldUseCompactBrowserChrome({
-    containerWidth: browserPanelSize ? (splitSurfaces ? browserPanelSize.width * surfaces.ratio : browserPanelSize.width) : null,
+    containerWidth: browserWidth || null,
     compactViewport: compactBrowserViewport,
   });
   const compactSharedBrowserViewport =
-    browserPanelSize !== null
-      ? (splitSurfaces ? browserPanelSize.width * surfaces.ratio : browserPanelSize.width) < ADAPTIVE_SHARED_BROWSER_WIDTH_PX
+    surfaceWidth > 0
+      ? browserWidth < ADAPTIVE_SHARED_BROWSER_WIDTH_PX
       : compactBrowserViewport;
   const pinChatMessagesToBottom = !messageTargetActive && shouldPinChatMessagesToBottom({
     hasMoreHistory,

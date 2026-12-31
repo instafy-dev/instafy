@@ -343,7 +343,8 @@ plugin with native viewport resizing and requires an updated native binary. Olde
 shells and Safari keep their system behavior; Android's keyboard policy is unchanged.
 
 On iPhone, Studio responds to Capacitor's `keyboardWillShow` and `keyboardWillHide`
-window events so the composer moves as the animation starts. Studio drops the bottom
+window events. In chat, the transcript and draft move together as the keys open or
+close. Reduce Motion skips that transition. Studio drops the bottom
 safe-area inset while the keyboard covers the home indicator and restores it on dismissal.
 The native web view paints the area behind the closing keyboard with Studio's canvas
 color for the device's appearance. That color change requires a new app binary and

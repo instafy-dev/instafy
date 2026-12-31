@@ -60,6 +60,7 @@ export function useStudioViewportState({
   trackKeyboard,
   trackPreviewKeyboard = trackKeyboard,
 }: { trackKeyboard: boolean; trackPreviewKeyboard?: boolean }) {
+  const [keyboardMotion, setKeyboardMotion] = useState<"opening" | "closing">();
   const [state, setState] = useState<{ viewportHeightPx: number | null; rotating?: boolean; rotationStartPx?: number; keyboardOpen: boolean; previewKeyboardOpen: boolean }>({
     viewportHeightPx: null, keyboardOpen: false, previewKeyboardOpen: false,
   });
@@ -83,6 +84,7 @@ export function useStudioViewportState({
     const keyboardViewports = new Map<number, number>();
     let turnFromWidth: number | null = null;
     let hidePending = false;
+    let chatKeyboard = false;
     let keyboard: NativeKeyboard | null = null;
     let leadTimer: ReturnType<typeof setTimeout> | null = null;
     let dismissed: { frame: Element; width: number; height: number } | null = null;
@@ -116,7 +118,11 @@ export function useStudioViewportState({
         else {
           const key = viewportKey();
           if (keyboard?.key !== key) keyboard = null;
-          if (keyboard && "closingAtHeight" in keyboard && Math.abs(window.innerHeight - keyboard.closingAtHeight) > 1) {
+          // During dismissal WebKit can echo an intermediate height even
+          // after restoring the full chat. Ignore that echo until did-hide.
+          if (keyboard && "closingAtHeight" in keyboard &&
+            (innerHeight < keyboard.closingAtHeight - 1 ||
+              innerHeight > (chatKeyboard && hidePending ? keyboard.fullHeight : keyboard.closingAtHeight) + 1)) {
             keyboard = null;
           }
 
@@ -132,7 +138,7 @@ export function useStudioViewportState({
             if (target === innerHeight) keyboardViewports.set(innerWidth, target);
           } else if (prediction) {
             // Give the composer its room back before the descending keyboard
-            // uncovers it. The first web view resize ends the prediction.
+            // uncovers it.
             height = Math.max(height, closedHeight - offsetTop);
           }
           const editorFocused = trackKeyboard && hasFocusedTextEditor();
@@ -222,19 +228,26 @@ export function useStudioViewportState({
       frameId = typeof window.requestAnimationFrame === "function"
         ? window.requestAnimationFrame(applyViewport) : (applyViewport(), null);
     };
-    const announce = (next: NativeKeyboard | null) => {
+    const announce = (next: NativeKeyboard | null, direction?: "opening" | "closing") => {
+      const motion = chatKeyboard && turnFromWidth === null ? direction : undefined;
       keyboard = next;
       if (leadTimer !== null) clearTimeout(leadTimer);
-      leadTimer = next || turnFromWidth !== null ? setTimeout(() => {
+      leadTimer = next || motion || turnFromWidth !== null ? setTimeout(() => {
         turnFromWidth = null;
         leadTimer = null;
+        setKeyboardMotion(undefined);
         // An open keyboard still needs its original height for dismissal.
         if (keyboard && "closingAtHeight" in keyboard) keyboard = null;
         schedule();
       }, NATIVE_KEYBOARD_LEAD_MS) : null;
       // WebKit can hold animation frames while the keyboard moves.
       if (frameId !== null && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(frameId);
-      applyViewport();
+      const update = () => {
+        setKeyboardMotion(motion);
+        applyViewport();
+      };
+      if (motion) flushSync(update);
+      else update();
     };
     const keyboardHasShrunkView = () =>
       keyboardOpen && window.innerHeight < (closedHeights.get(viewportKey()) ?? 0) - 1;
@@ -267,7 +280,9 @@ export function useStudioViewportState({
       // is still growing. Use the closed height for the returning orientation.
       const prior = turnFromWidth !== null && window.innerWidth < turnFromWidth ? closedHeights.get(key) : undefined;
       const fullHeight = keyboard?.key === key ? keyboard.fullHeight : prior ?? window.innerHeight;
-      announce({ key, fullHeight, keyboardHeight: height });
+      // Blur usually precedes will-hide, so remember who opened the keyboard.
+      chatKeyboard = !!document.activeElement?.closest(".chat-composer-form");
+      announce({ key, fullHeight, keyboardHeight: height }, "opening");
     };
     const onKeyboardSettled = (event: Event) => {
       // Capacitor queues will-hide. During rotation did-hide arrives first.
@@ -293,6 +308,9 @@ export function useStudioViewportState({
         // Keep the estimate until an opening at the new width or the timeout.
         turnFromWidth = null;
       }
+      // A late did-hide must not cut short a new opening (and vice versa).
+      const settled = event.type === "keyboardDidHide" ? "closing" : "opening";
+      setKeyboardMotion(current => current === settled ? undefined : current);
       hidePending = false;
     };
     const onKeyboardWillHide = () => {
@@ -300,7 +318,7 @@ export function useStudioViewportState({
       const key = viewportKey();
       announce(keyboard?.key === key && window.innerHeight < keyboard.fullHeight - 1
         ? { key, fullHeight: keyboard.fullHeight, closingAtHeight: window.innerHeight }
-        : null);
+        : null, "closing");
     };
     const followsAnnouncedKeyboard = trackKeyboard && runsInIosApp();
     schedule();
@@ -334,12 +352,16 @@ export function useStudioViewportState({
       window.removeEventListener("keyboardWillHide", onKeyboardWillHide);
       window.removeEventListener("keyboardDidHide", onKeyboardSettled);
       window.removeEventListener("keyboardDidShow", onKeyboardSettled);
-      if (leadTimer !== null) clearTimeout(leadTimer);
+      if (leadTimer !== null) {
+        clearTimeout(leadTimer);
+        setKeyboardMotion(undefined);
+      }
       if (frameId !== null && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(frameId);
     };
   }, [trackKeyboard, trackPreviewKeyboard]);
 
   return {
+    keyboardMotion,
     rotating: state.rotating || undefined,
     rotationStartPx: state.rotationStartPx,
     viewportHeightPx: state.viewportHeightPx,
