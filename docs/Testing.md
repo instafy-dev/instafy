@@ -1943,7 +1943,7 @@ Android system Back, native keyboard ordering, iPhone Safari/WKWebView and the p
 shell still need explicit smoke checks against the candidate assets.
 
 The three mobile navigation viewport cases use the production header, overview-only dock policy,
-destination bar and compact picker. They verify no extra bottom row in a conversation, stable
+destination bar and compact picker. They verify that conversations omit the overview bar, stable
 Home/Chats/Spaces overview destinations, direct-entry Chats fallback, exact Back/Forward visits,
 remote-only space selection without legacy store mutation, and retained input/picker geometry
 across simulated keyboard transitions. Project access/data and the retained draft are inert

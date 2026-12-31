@@ -42,18 +42,23 @@ test.describe("Narrow-phone Studio density", () => {
 
     // The rounded composer has a 44px touch row, 6px padding above and
     // below, and two 1px borders. The form adds an 8px safe-area floor:
-    // about 58px for the surface and 66px overall. Its trailing slot holds
-    // the microphone while empty, then Send when a draft is present.
+    // about 58px for the surface and 66px while typing. The 48px navigation
+    // row below it is visible only with the keyboard dismissed.
     const composer = page.getByTestId("chat-composer-overlay");
     const surface = page.getByTestId("chat-composer-surface");
     const input = page.getByTestId("chat-input");
     const voice = page.getByTestId("chat-voice-input-button");
     const send = page.getByTestId("chat-send-button");
-    await expectHeightBetween(composer, 64, 68);
+    const chatDock = page.getByTestId("mobile-chat-dock");
+    await expect(chatDock).toBeVisible();
+    await expectHeightBetween(composer, 112, 116);
     await expectHeightBetween(surface, 56, 60);
     await expect(input).toHaveCSS("font-size", "16px");
     await expect(page.getByTestId("chat-home-button-mobile")).toHaveCount(0);
-    await expectHeightBetween(page.getByTestId("chat-composer-navigation-button"), 44, 44);
+    for (const id of ["mobile-chat-dock-home", "chat-composer-navigation-button", "mobile-chat-dock-space"]) {
+      await expectHeightBetween(chatDock.getByTestId(id), 48, 48);
+    }
+    await expect(page.getByTestId("chat-composer-leading-controls").getByTestId("composer-action-menu-trigger")).toBeVisible();
     await expectHeightBetween(page.getByTestId("composer-action-menu-trigger"), 44, 44);
     await expectHeightBetween(voice, 44, 44);
     await expect(send).toHaveCount(0);
@@ -65,6 +70,7 @@ test.describe("Narrow-phone Studio density", () => {
     // in the same position and retains the full 44px touch target.
     await input.fill("Density check");
     await expect(input.locator("p").last()).toHaveText("Density check");
+    await expect(chatDock).toBeHidden();
     await expectHeightBetween(send, 44, 44);
     await expect(voice).toHaveCount(0);
     await expectHeightBetween(composer, 64, 68);
@@ -72,13 +78,16 @@ test.describe("Narrow-phone Studio density", () => {
     const draftSendBox = await send.boundingBox();
     expect(draftSendBox).not.toBeNull();
     expect(Math.abs(draftSendBox!.x - restVoiceBox!.x)).toBeLessThan(1);
-    expect(Math.abs(draftSendBox!.y - restVoiceBox!.y)).toBeLessThan(1);
+    expect(Math.abs(draftSendBox!.y - restVoiceBox!.y - 48)).toBeLessThan(1);
     expect(draftSendBox!.width).toBe(restVoiceBox!.width);
     await input.press("ControlOrMeta+a");
     await input.press("Backspace");
     await expect(send).toHaveCount(0);
     await expectHeightBetween(voice, 44, 44);
     await expectHeightBetween(composer, 64, 68);
+    await input.blur();
+    await expect(chatDock).toBeVisible();
+    await expectHeightBetween(composer, 112, 116);
     const restoredVoiceBox = await voice.boundingBox();
     expect(restoredVoiceBox).not.toBeNull();
     expect(Math.abs(restoredVoiceBox!.x - restVoiceBox!.x)).toBeLessThan(1);
@@ -103,12 +112,12 @@ test.describe("Narrow-phone Studio density", () => {
       document.documentElement.style.removeProperty("--safe-area-inset-bottom");
     });
     await expectHeightBetween(studioHeader, 56, 58);
-    await expectHeightBetween(composer, 64, 68);
+    await expectHeightBetween(composer, 112, 116);
 
     await page.setViewportSize({ width: 374, height: 649 });
     await expectHeightBetween(studioHeader, 56, 58);
     await expectHeightBetween(headerPicker, 48, 48);
-    await expectHeightBetween(composer, 64, 68);
+    await expectHeightBetween(composer, 112, 116);
     await page.setViewportSize({ width: 360, height: 649 });
 
     await headerPicker.click();

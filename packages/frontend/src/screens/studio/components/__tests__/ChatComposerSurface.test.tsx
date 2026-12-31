@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatComposerSurface, type ContinuousTypingControl } from "../ChatComposerSurface";
 import { ChatNewMessagesButton } from "../ChatNewMessagesButton";
+import { MobileChatDock } from "../MobileChatDock";
 import type { ChatRunStopController } from "../useChatRunStop";
 import { ConversationSurfaceTabs } from "../../../../workspace/ConversationSurfaceLayout";
 import { CHAT_COMPOSER_COLUMN_CLASS_NAME } from "../ChatColumn";
@@ -1218,7 +1219,7 @@ describe("ChatComposerSurface", () => {
     expect(container.querySelector('[data-testid="chat-input"]')).toBe(editor);
   });
 
-  it("uses a navigation menu for the bottom sheet while retaining the one-row mobile layout and draft", async () => {
+  it("keeps the compact pointer switcher when there is no touch dock", async () => {
     const onOpenNavigation = vi.fn();
     const onSubmit = vi.fn();
     for (const keyboardOpen of [false, true]) {
@@ -1237,6 +1238,43 @@ describe("ChatComposerSurface", () => {
     }
     expect(onOpenNavigation).toHaveBeenCalledTimes(2);
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("puts Home, Recent and Space chats below the editor and keeps the same draft and leading + while typing", async () => {
+    const onOpenHome = vi.fn();
+    const onOpenChatNavigation = vi.fn();
+    const onSubmit = vi.fn();
+    const renderDock = (chatDockMode: "visible" | "typing" | "reading", nativeKeyboardOpen = false) => renderLayout({
+      showComposerNavigationButton: true, composerNavigationDestination: "sheet",
+      touchLikeInput: true, compactBrowserViewport: true, chatDockMode, nativeKeyboardOpen,
+      chatInputProps: { value: "Keep this draft" } as never,
+      onSubmit,
+      mobileChatDock: <MobileChatDock onOpenHome={onOpenHome} onOpenChatNavigation={onOpenChatNavigation} hasUnreadChats />,
+    });
+    await act(async () => renderDock("visible"));
+    const editor = container.querySelector('[data-testid="chat-input"]');
+    const { navigation, menu, leading, textRow } = layoutNodes();
+    expect(leading?.firstElementChild).toBe(menu);
+    expect(textRow?.contains(navigation)).toBe(false);
+    expect(navigation?.getAttribute("aria-label")).toBe("Recent, unread chats");
+    const dock = container.querySelector('[data-testid="mobile-chat-dock"]')!;
+    expect(dock.querySelectorAll('[data-testid="chat-composer-navigation-badge"]')).toHaveLength(1);
+    const buttons = Array.from(dock.querySelectorAll("button"));
+    expect(buttons.map(button => button.textContent)).toEqual(["Home", "Recent", "Space chats"]);
+    for (const button of buttons) await act(async () => button.click());
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onOpenHome).toHaveBeenCalledOnce();
+    expect(onOpenChatNavigation.mock.calls).toEqual([["recent"], ["space"]]);
+    await act(async () => renderDock("reading"));
+    expect(dock.closest(".invisible")).not.toBeNull();
+    await act(async () => renderDock("typing"));
+    expect(layoutNodes().navigation).toBeNull();
+    await act(async () => renderDock("typing", true));
+    expect(layoutNodes().navigation).toBeNull();
+    await act(async () => renderDock("visible"));
+    expect(layoutNodes().navigation?.textContent).toBe("Recent");
+    expect(layoutNodes().leading?.firstElementChild).toBe(menu);
+    expect(container.querySelector('[data-testid="chat-input"]')).toBe(editor);
   });
 
   it("keeps an icon-only Chats destination in the writing row through keyboard and draft changes", async () => {

@@ -504,7 +504,7 @@ test.describe.serial("Projects - multi workspace flow", () => {
   });
 
   test("new projects persist across refresh", async ({ page }) => {
-    await expect(page.getByTestId("sidebar-browse-teams")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("sidebar-recent-button")).toBeVisible({ timeout: 30_000 });
 
     const projectNameA = `Persist A ${Date.now()}`;
     const projectNameB = `Persist B ${Date.now()}`;

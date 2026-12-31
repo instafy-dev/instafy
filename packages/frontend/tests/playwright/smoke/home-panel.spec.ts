@@ -27,9 +27,8 @@ test.describe("Home", () => {
           if (isHome(response) && response.request().method() === "POST") creations.push(response);
         });
 
-        if (phone) await page.getByTestId("chat-composer-navigation-button").tap();
         const lookup = lookupHome();
-        await page.getByTestId(phone ? "mobile-navigation-home" : "sidebar-home-button").click();
+        await page.getByTestId(phone ? "mobile-chat-dock-home" : "sidebar-home-button").click();
         const initial = await lookup;
         expect(initial.personalSpace).toBe(true);
         let home = initial.home;

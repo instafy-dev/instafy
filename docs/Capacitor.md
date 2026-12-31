@@ -304,10 +304,11 @@ cannot verify the phone's motion sensors.
 
 Studio's compact layouts keep Back and Forward together in the header, including
 Home, account settings and search results. Touch conversations put that pair in the header's
-More menu. The **Switch chats** icon in the composer and the conversation title
-open the same sheet without sending or clearing the draft. The **Recent chats**
-heading opens the current space's full history. Home, team, space and Search
-stay above the bottom safe area while chats scroll. Check that dragging the
+More menu. The conversation title and **Recent** below the composer open the same
+sheet without sending or clearing the draft. The **Recent chats** heading opens
+the current space's full history. **Space chats** switches the list in place and
+shows the space picker. Home, Recent and Space chats stay above the bottom
+safe area while chats scroll. Check that dragging the
 handle up shows more chats when available, dragging down closes the sheet, and
 neither gesture opens a chat. The native app uses one login.
 Unavailable history directions are dimmed and
@@ -322,13 +323,13 @@ for registered dismissible surfaces; the sidebar is lower priority than its nati
 When no registered surface remains, Capacitor's normal Back behavior is restored. Physical checks
 must separately verify keyboard dismissal, drill-in dismissal and underlying route navigation.
 
-Only Home, Chats history and Spaces overviews have a bottom destination bar; conversations,
-job threads, editors and settings details do not, even with the keyboard closed. The touch
-composer's Chats control remains in its writing row with the keyboard open; no second row is added.
-In a compact touch chat, scrolling toward earlier messages hides the empty composer.
-Scroll toward newer messages or return to the bottom to bring it back. A draft, focused
-editor or view selector keeps it visible. The jump to new messages stays above the
-home indicator and the last reply stays clear of the returning composer.
+The overview bar offers Home, Chats and Spaces. Touch conversations have their
+own shortcuts below the input. Focusing the input hides the shortcuts. Scrolling
+toward earlier messages hides the shortcuts first, then the empty composer.
+Scroll toward newer messages, tap the transcript or return to the bottom to
+bring the controls back. A draft, focused editor or view selector keeps the
+composer visible. The jump to new messages stays above the home indicator
+and the last reply stays clear of the returning composer.
 When the software keyboard leaves a touch conversation less than 240px of visible height,
 the org/space header yields so the conversation header and composer do not overlap. It returns
 when the keyboard closes or the viewport has enough room again.
@@ -376,8 +377,8 @@ Visual-only keyboard resizing adds temporary bottom scroll range, removed when t
 Touch fields retain 16px text in portrait and landscape. Verify errors, password confirmation and
 keyboard dismissal on the native candidate as well as the simulated viewport fixture.
 
-The compact navigation drawer opens from the fixed sidebar button at the far left of the header;
-its labeled tools and account controls scroll with the list in short landscape windows.
+The sidebar button at the far left of the header opens the current space's chats
+and tools. In short landscape windows the tools and account scroll with the list.
 The conversation title opens the chat sheet separately. An overview's bar
 yields to a resized software keyboard.
 The viewport observer leaves the native keyboard's resize and accessory settings unchanged.
@@ -387,8 +388,8 @@ with scrolling. Its search stays mounted beside Close; section switching and For
 while the software keyboard is open so short landscape viewports can still show results.
 Verify portrait/landscape, actual input, first-Back keyboard dismissal, second-Back picker dismissal,
 retained composer draft/focus and its own home-indicator inset on each native platform. Verify
-that chat has no destination bar before/during/after typing and that all three overview screens
-share the same destinations. Browser viewport
+that the chat shortcuts hide during typing and return on keyboard dismissal. Check
+that all three overview screens share the same destinations. Browser viewport
 simulation cannot replace those checks or establish physical one-hand comfort.
 
 Focused phone tasks use the shared `MobileFocusDialog` surface: a single header with Back

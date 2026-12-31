@@ -5,8 +5,8 @@ import type { LeftDrawerPanel } from "../useStudioLayoutChromeState";
 
 export type MobileOverviewSection = "home" | "chat" | "projects";
 
-/** Only section overviews own a bottom destination bar. A conversation (even
- * an empty one), editor or settings detail keeps its content/composer space. */
+/** Section overviews use the Studio dock. Conversations own their compact
+ * navigation inside the composer so it follows focus and reading state. */
 export function resolveMobileOverviewSection(
   activeTab: WorkspaceTabState | null,
   leftDrawer: LeftDrawerPanel | null,
@@ -63,7 +63,7 @@ export function useStudioNavigationPosture() {
   const touchLikeInput = useTouchLikeInput();
 
   // Compact conversations open navigation from the composer at either input posture.
-  // Only touch-like overview screens also use the bottom destination dock.
+  // Only touch layouts have a bottom row of shortcuts.
   const showComposerNavigationButton = !isLargeScreen;
   const showTouchBottomDock = touchLikeInput && !isLargeScreen;
   // This is layout eligibility, not dock visibility: only overview surfaces

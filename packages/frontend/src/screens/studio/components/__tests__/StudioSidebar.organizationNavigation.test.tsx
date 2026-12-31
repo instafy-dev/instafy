@@ -153,20 +153,25 @@ describe("StudioSidebar organization navigation", () => {
       { id: "machines", label: "Machines" }, { id: "credits", label: "Credits" },
     ].map(item => ({ ...item, icon: () => <span />, accent: "" })) as ComponentProps<typeof StudioSidebar>["moreItems"],
   });
-  it("groups creation with recents and keeps Home and labeled tools separate on phones", async () => {
+  it("puts the current space first in the phone drawer and leaves recents in the sheet", async () => {
     fixture.desktop = false;
     const props = { ...secondaryNavigationProps(), navigationToggleExternal: true,
-      onOpenConversationHistory: vi.fn(), recentChats: <ul><li>Release notes</li></ul> };
-    await render(props);
-    expect(container.querySelector('[data-testid="sidebar-team-header"]')?.textContent).toContain("Home");
-    expect(container.querySelector('[data-testid="sidebar-team-header"]')?.textContent).not.toContain("New chat");
+      onOpenConversationHistory: vi.fn(), chatList: <ul><li>Release notes</li></ul> };
+    await render({ ...props, navigationHeaderPortalTarget: headerPortal, recentActive: false });
+    expect(headerPortal.querySelector('[data-testid="sidebar-team-menu-trigger"]')).not.toBeNull();
+    expect(headerPortal.querySelector('[data-testid="sidebar-space-button"]')).not.toBeNull();
+    expect(headerPortal.querySelector('[data-testid="space-identity"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-team-header"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-home-button"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-recent-button"]')).toBeNull();
     const actions = () => container.querySelector('[data-testid="sidebar-chat-row"]')!;
     expect(actions().textContent).toContain("New chat");
-    expect(actions().textContent).toContain("Recent chats");
+    expect(actions().querySelector('[data-testid="sidebar-nav-history"]')?.textContent).toBe("Chats");
+    expect(actions().nextElementSibling?.textContent).toContain("Release notes");
     const tools = container.querySelector('[data-testid="sidebar-work-tools"]')!;
     expect(Array.from(tools.querySelectorAll("button"), button => button.textContent))
       .toEqual(["Files", "Changes", "Automations", "More"]);
-    await render({ ...props, mobileSheet: true, mobileSheetContent: props.recentChats });
+    await render({ ...props, mobileSheet: true, recentActive: true, mobileSheetContent: props.chatList });
     expect(container.querySelectorAll('[data-testid="sidebar-new-chat"]')).toHaveLength(1);
     const scrollport = container.querySelector('[data-testid="sidebar-chat-switcher"]')!;
     expect(scrollport.textContent).toContain("Release notes");
@@ -180,7 +185,7 @@ describe("StudioSidebar organization navigation", () => {
   it("keeps history and New chat above recents and the space tools reachable in one row", async () => {
     const onOpenConversationHistory = vi.fn();
     const props = { ...secondaryNavigationProps(), mobileOverlay: false, onOpenConversationHistory,
-      recentChats: <ul data-testid="sidebar-recent-chats"><li>Release notes</li></ul> };
+      chatList: <ul data-testid="sidebar-recent-chats"><li>Release notes</li></ul> };
     await render(props);
     const tools = container.querySelector('[data-testid="sidebar-work-tools"]')!;
     expect(Array.from(tools.querySelectorAll("button"), button => button.getAttribute("aria-label")))
@@ -208,7 +213,7 @@ describe("StudioSidebar organization navigation", () => {
   it("keeps cross-login shortcuts on Home without actions for the last selected space", async () => {
     const props = { ...secondaryNavigationProps(), mobileOverlay: false, hideContext: true,
       activePanel: "home" as const, onOpenConversationHistory: vi.fn(),
-      recentChats: <ul data-testid="sidebar-recent-chats"><li>From another login</li></ul> };
+      chatList: <ul data-testid="sidebar-recent-chats"><li>From another login</li></ul> };
     await render(props);
     expect(container.querySelector('[data-testid="sidebar-recent-chats"]')?.textContent).toContain("From another login");
     for (const id of ["sidebar-work-tools", "sidebar-nav-history", "sidebar-new-chat", "sidebar-no-selected-space"]) {
@@ -216,7 +221,7 @@ describe("StudioSidebar organization navigation", () => {
     }
     await render({ ...props, collapsed: true });
     expect(container.querySelector('[data-testid="sidebar-context-navigation"]')).toBeNull();
-    await render({ ...props, recentChats: undefined });
+    await render({ ...props, chatList: undefined });
     expect(container.querySelector('[data-testid="sidebar-context-navigation"]')).toBeNull();
   });
   const mockSidebarHeight = (initialHeight: number) => {
