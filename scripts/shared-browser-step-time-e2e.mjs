@@ -207,6 +207,8 @@ async function describerCountingSocket(browserSocketUrl) {
   const target = new URL(browserSocketUrl);
   let sent = 0;
   let adopted = 0;
+  let attached = 0;
+  let counts = 0;
   const sockets = new Set();
   const server = net.createServer((client) => {
     const upstream = net.connect(Number(target.port), target.hostname);
@@ -256,6 +258,8 @@ async function describerCountingSocket(browserSocketUrl) {
           const message = Buffer.concat(parts).toString("utf8");
           if (message.includes(DESCRIBER_SOURCE)) sent += 1;
           if (message.includes('"method":"DOM.resolveNode"')) adopted += 1;
+          if (message.includes('"method":"Target.attachToTarget"')) attached += 1;
+          if (message.includes('"(elements) => elements.length"')) counts += 1;
           parts = [];
         }
       }
@@ -274,7 +278,9 @@ async function describerCountingSocket(browserSocketUrl) {
     url: url.toString(),
     sent: () => sent,
     adopted: () => adopted,
-    reset: () => { sent = 0; adopted = 0; },
+    attached: () => attached,
+    counts: () => counts,
+    reset: () => { sent = 0; adopted = 0; attached = 0; counts = 0; },
     close: () => new Promise((resolve) => {
       for (const socket of sockets) socket.destroy();
       server.close(resolve);
@@ -553,13 +559,20 @@ export async function runSharedBrowserStepTimeFixture() {
     // for every control: a choice on a journey planner took 12 s where a read
     // of the page took 6.5 s, as a choice or a click reads the page twice (its
     // check, then its result). Counted on the browser's own socket.
-    await ok("POST", "/v1/navigate", { url: `${origin}/planner` });
     const { webSocketDebuggerUrl } = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
     const counted = await describerCountingSocket(webSocketDebuggerUrl);
     let planner;
     let chose;
     try {
+      const small = await ok("GET", "/v1/snapshot", null, [], { cdpUrl: counted.url });
+      assert.deepEqual(small.payload.interactiveElements, slow.payload.interactiveElements);
+      assert.equal(counted.sent(), 1);
+      assert.equal(counted.attached(), 0, "A reading reuses the page session for live tab and document checks");
+      assert.equal(counted.counts(), 0, "Short arrays need no separate size probe");
+      counted.reset();
+      await ok("POST", "/v1/navigate", { url: `${origin}/planner` });
       planner = await ok("GET", "/v1/snapshot", null, [], { cdpUrl: counted.url });
+      assert.equal(counted.counts(), 1, "Dense control selection checks the actual array length");
       assert.equal(planner.payload.interactiveElements.length, 200, "The page's first 200 shown controls are observed");
       assert.ok(planner.payload.omittedControls > 250, `The hidden ones are counted (${planner.payload.omittedControls})`);
       assert.equal(counted.sent(), 1, `One read sent the describer once (${counted.sent()} times)`);

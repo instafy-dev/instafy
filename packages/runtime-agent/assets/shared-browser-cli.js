@@ -687,6 +687,7 @@ async function writeStdout(value) {
 async function pageInfo(page, method) {
   const guarded = runningStepGuard?.sessionFor(page);
   if (guarded) return await guarded.send(method);
+  if (typeof chromium._instafyPageInfo === "function") return await chromium._instafyPageInfo(page, method);
   const session = await page.context().newCDPSession(page);
   try {
     return await session.send(method);
@@ -2247,7 +2248,10 @@ function listInPage(rule, rules, describe, request) {
       if (record[key] === defaults[i][1]) delete record[key];
     }
   };
-  const glances = elements.map((element) => {
+  // Snapshots need even hidden names for masking. When every control
+  // fits, describe checks visibility and ranking would read layout twice.
+  // Target checks still filter hidden nodes before reading their names.
+  const glances = request.omitted && elements.length <= request.limit ? [] : elements.map((element) => {
     let shown = true;
     try {
       shown = rule.elementShown(element);
@@ -2288,7 +2292,7 @@ function listInPage(rule, rules, describe, request) {
     if (rest.length > room) rest = rest.filter((ordinal) => !glances[ordinal].off);
     kept = [...first.slice(0, request.limit), ...rest.slice(0, room)].sort((a, b) => a - b);
   }
-  const listed = new Set(kept.slice(0, request.limit));
+  const listed = glances.length ? new Set(kept.slice(0, request.limit)) : null;
   // Reuse the heading index and card headings for this synchronous list only.
   const pass = { cards: new Map(), headings: null };
   // What a reading says of the controls it leaves out (leftOutOf): whether
@@ -2322,7 +2326,7 @@ function listInPage(rule, rules, describe, request) {
   };
   return elements.map((element, ordinal) => {
     try {
-      if (listed.has(ordinal)) {
+      if (!listed || listed.has(ordinal)) {
         const described = describe(element, request.sources, undefined, pass);
         if (described && typeof described === "object") {
           described.framed = framedIn(element);
@@ -3947,9 +3951,10 @@ function typedListFieldsInPage(request) {
       }
     }
   } catch (_) {
-    return found;
+    // Keep any marks we found before the read failed.
   }
-  return found;
+  // An empty remote array would need two more CDP calls to read and release.
+  return found.length ? found : null;
 }
 
 // Marks the field of a step with a digest of what it holds now (`held`), when
@@ -4097,10 +4102,11 @@ function fieldRowsInPage(rules, request) {
   try {
     const field = rules.focusedField(document);
     const selector = String((request && request.selector) || "");
-    if (!field || !selector) return [];
-    return rules.listOf(field).rows.filter((row) => !row.matches(selector) && !row.querySelector(selector));
+    if (!field || !selector) return null;
+    const rows = rules.listOf(field).rows.filter((row) => !row.matches(selector) && !row.querySelector(selector));
+    return rows.length ? rows : null;
   } catch (_) {
-    return [];
+    return null;
   }
 }
 const FIELD_ROWS_IN_PAGE = new Function(
@@ -4203,6 +4209,11 @@ async function collectInteractiveElements(page, hiddenNames = null, leftNames = 
   // position on a document that may already have changed.
   let selection = null;
   const select = async (group) => {
+    // Chromium already describes short arrays on the handle. Use that
+    // hint only to take the ordinary path, which counts the actual handles.
+    // Always measure before selecting or accounting for omitted controls.
+    const hint = /^Array\((\d+)\)$/.exec(group.preview());
+    if (hint && Number(hint[1]) <= MAX_INTERACTIVE_ELEMENTS) return null;
     const count = await group.evaluate((elements) => elements.length);
     if (count <= MAX_INTERACTIVE_ELEMENTS) return null;
     // The withholding mark lives on the main-world document. An isolated
@@ -4242,7 +4253,9 @@ async function collectInteractiveElements(page, hiddenNames = null, leftNames = 
     // Plain list rows follow the page's controls. Keep the regular bulk
     // evaluation for focused fields, scoped notices and stock Playwright.
     handles = [...matches.slice(0, MAX_JUDGED_CONTROLS), ...(within ? [] : await fieldRowsOf(page))];
-    described = await page.evaluate(DESCRIBE_ALL_IN_PAGE, { ...request, elements: handles }).catch(() => null);
+    described = handles.length
+      ? await page.evaluate(DESCRIBE_ALL_IN_PAGE, { ...request, elements: handles }).catch(() => null)
+      : [];
   }
   // A page that could not answer for all of them at once is asked for each
   // control on its own, in page order.
@@ -4483,7 +4496,7 @@ function recordObservedFields(snapshotId, url, interactive) {
 // asked about. Only the latest reading is kept; a step that names another
 // checks the whole page, as before.
 async function recordObservedControls(page, snapshotId, url, interactive, names) {
-  const arounds = await page
+  const arounds = interactive.length === 0 ? [] : await page
     .evaluate(AROUND_ALL_IN_PAGE, {
       kind: "around-all",
       elements: interactive.map(({ locator }) => locator),
