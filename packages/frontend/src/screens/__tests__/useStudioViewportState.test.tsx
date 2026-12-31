@@ -471,16 +471,17 @@ describe("Studio viewport and software-keyboard state", () => {
       viewport.width = 800;
       await resize(400, 400);
     };
+    container.className = "studio-context-layout";
     const turn = { animationName: "studio-keyboard-turn", startTime: null };
     if (order === "resize before hint") {
       await widen();
-      container.className = "studio-context-layout";
       container.dataset.rotating = "keyboard";
       Object.assign(container, { getAnimations: () => [turn] });
     }
     act(() => {
-      window.dispatchEvent(Object.assign(new Event("instafyKeyboardRotation"), { width: 800, height: 192 }));
+      window.dispatchEvent(Object.assign(new Event("instafyKeyboardRotation"), { width: 800, height: 192, keyboardOnLeft: true }));
     });
+    expect(container.hasAttribute("data-keyboard-left")).toBe(true);
     if (order === "resize") {
       expect(state).toMatchObject({ rotating: true, rotationStartPx: 464, viewportHeightPx: 192 });
       await widen();

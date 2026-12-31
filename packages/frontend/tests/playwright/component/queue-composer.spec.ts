@@ -208,6 +208,33 @@ for (const theme of ["light", "dark"]) {
   });
 }
 
+test("the first wide iPhone draft fits while the keyboard turns", async ({ page }) => {
+  const { errors } = await openFixture(page, { width: 874, reopen: "studio", draft: "Will it rain?" });
+  await openSavedChat(page).click();
+  await editor(page).focus();
+  const send = page.getByTestId("chat-send-button");
+  const right = () => send.evaluate(node => node.getBoundingClientRect().right);
+  const settled = await right();
+  expect(settled).toBeGreaterThan(402);
+  const firstPaint = () => send.evaluate(button => {
+    const shell = document.getElementById("root")!;
+    shell.className = "studio-context-layout";
+    shell.dataset.nativeIos = "true";
+    shell.dataset.rotating = "keyboard";
+    const right = button.getBoundingClientRect().right;
+    delete shell.dataset.rotating;
+    return right;
+  });
+  const turning = await firstPaint();
+  expect(turning).toBeGreaterThan(0);
+  expect(turning).toBeLessThanOrEqual(402);
+  expect(await right()).toBeCloseTo(settled);
+  await page.setViewportSize({ width: 1024, height: 768 });
+  expect(await firstPaint()).toBeCloseTo(await right());
+  await expect(editor(page)).toBeFocused();
+  expect(errors).toEqual([]);
+});
+
 test("turning an iPhone upright ignores stale side insets even with the keyboard open", async ({ page }) => {
   // Keep the draft on one line even with Linux fonts and classic scrollbars.
   const { errors } = await openFixture(page, { width: 402, reopen: "studio", draft: "Will it rain?" });
