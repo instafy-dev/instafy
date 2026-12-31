@@ -1969,6 +1969,13 @@ node --test scripts/shared-browser-cobrowsing-e2e.test.mjs
 node scripts/shared-browser-cobrowsing-e2e.mjs
 ```
 
+The page-reading and step-time fixtures run their controllers with a fresh
+private copy of Playwright built by the runtime image installer. The fixture
+driver uses stock Playwright. The step-time fixture counts Chromium node
+adoptions on a 535-control planner to catch a return to transferring every
+match. Page reading checks an indexed click after scrolling past 1,000 seats,
+a custom control's label and a withheld page's action messages.
+
 The fixture creates two loopback websites and a disposable browser profile. It
 executes the production approval/tool scripts, grants routine browsing once,
 checks real field outlines at desktop and phone widths, waits for tool exit,

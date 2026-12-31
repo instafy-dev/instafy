@@ -1,7 +1,8 @@
 // Image build only. Keep the global Playwright used by workspace tools intact.
 // The controller needs the in-process API on every step. Playwright 1.61.1
 // also initializes its CLI and constructs a separate MCP SDK's schemas on import.
-// Defer those two entry points and their shared schema block until accessed.
+// Defer the two entry points and their shared schema block until accessed.
+// Only the controller opts into the local transport and control selection changes.
 "use strict";
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
@@ -54,7 +55,28 @@ function configureController() {
     // One controller process serves one step. Keep normal Playwright
     // behavior for other consumers of the private package and for debugging.
     .replace('"use strict";', `"use strict";
-const instafyStep = !!process.env.INSTAFY_SHARED_BROWSER_PAGE_ID && !process.env.DEBUG && !process.env.PWDEBUG;`)
+const instafyStep = !!process.env.INSTAFY_SHARED_BROWSER_PAGE_ID && !process.env.DEBUG && !process.env.PWDEBUG;
+const instafySelection = instafyStep && new (require("node:async_hooks").AsyncLocalStorage)();`)
+    // Give this one locator call a chance to narrow Playwright's own
+    // isolated array before it creates and adopts individual element handles.
+    // The callback stays in Node. No selectors or handles are saved for a
+    // subsequent call, even if another query runs while this one awaits CDP.
+    .replace("  return playwrightAPI;", `  if (instafyStep) {
+    playwrightAPI.chromium._instafyControlHandles = (page, selector, select) =>
+      instafySelection.run({ selector, select }, () => page.locator(selector).elementHandles());
+  }
+  return playwrightAPI;`)
+    .replace("const properties = await arrayHandle.internalGetProperties();\n        arrayHandle.dispose();",
+      `const selection = instafyStep && instafySelection.getStore();
+        let subset, properties;
+        try {
+          if (selection && !scope && selector === selection.selector && resolved.info.world === "utility")
+            subset = await selection.select(arrayHandle);
+          properties = await (subset || arrayHandle).internalGetProperties();
+        } finally {
+          subset?.dispose();
+          arrayHandle.dispose();
+        }`)
     // Playwright otherwise asks Chromium for a debug string on every
     // handle, both before and after adopting it into the page. The controller
     // uses the handles themselves and describes controls independently.

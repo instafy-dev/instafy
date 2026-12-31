@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
-import { fixtureEnvironment, policyScriptNames } from "./shared-browser-cobrowsing-e2e.mjs";
+import { fixtureEnvironment, installFixturePlaywright, policyScriptNames } from "./shared-browser-cobrowsing-e2e.mjs";
 
 // Real-browser proof that one Shared Browser step has one time limit: the
 // production controller script, composed as runtime-agent composes it, drives
@@ -48,7 +48,6 @@ const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 const frontendRequire = createRequire(path.join(repositoryRoot, "packages/frontend/package.json"));
 const playwrightRequire = createRequire(frontendRequire.resolve("@playwright/test"));
 const { chromium } = playwrightRequire("playwright");
-const playwrightDirectory = fs.realpathSync(path.dirname(playwrightRequire.resolve("playwright/package.json")));
 const executablePath = chromium.executablePath();
 // Retained with the co-browsing fixture's results, whose CI step runs this one.
 const resultDirectory = path.join(repositoryRoot, "packages/frontend/test-results/browser-ci/shared-cobrowsing");
@@ -207,6 +206,7 @@ const DESCRIBER_SOURCE = "function describeInPage(";
 async function describerCountingSocket(browserSocketUrl) {
   const target = new URL(browserSocketUrl);
   let sent = 0;
+  let adopted = 0;
   const sockets = new Set();
   const server = net.createServer((client) => {
     const upstream = net.connect(Number(target.port), target.hostname);
@@ -253,7 +253,9 @@ async function describerCountingSocket(browserSocketUrl) {
         if (control) continue;
         parts.push(payload);
         if (final) {
-          if (Buffer.concat(parts).toString("utf8").includes(DESCRIBER_SOURCE)) sent += 1;
+          const message = Buffer.concat(parts).toString("utf8");
+          if (message.includes(DESCRIBER_SOURCE)) sent += 1;
+          if (message.includes('"method":"DOM.resolveNode"')) adopted += 1;
           parts = [];
         }
       }
@@ -271,7 +273,8 @@ async function describerCountingSocket(browserSocketUrl) {
   return {
     url: url.toString(),
     sent: () => sent,
-    reset: () => { sent = 0; },
+    adopted: () => adopted,
+    reset: () => { sent = 0; adopted = 0; },
     close: () => new Promise((resolve) => {
       for (const socket of sockets) socket.destroy();
       server.close(resolve);
@@ -312,6 +315,7 @@ export async function runSharedBrowserStepTimeFixture() {
   const cutAt = new Map();
   let holdListingScript = true;
   try {
+    const playwrightDirectory = installFixturePlaywright(temporary, environment);
     const requests = [];
     server = createServer((request, response) => {
       const url = new URL(request.url, "http://fixture.invalid");
@@ -559,6 +563,9 @@ export async function runSharedBrowserStepTimeFixture() {
       assert.equal(planner.payload.interactiveElements.length, 200, "The page's first 200 shown controls are observed");
       assert.ok(planner.payload.omittedControls > 250, `The hidden ones are counted (${planner.payload.omittedControls})`);
       assert.equal(counted.sent(), 1, `One read sent the describer once (${counted.sent()} times)`);
+      // Allow unrelated lookups (e.g. body) but catch adopting all 535
+      // controls if the isolated read ever silently falls back.
+      assert.ok(counted.adopted() <= 210, `Too many elements adopted for one read (${counted.adopted()})`);
       const from = planner.payload.interactiveElements.find((element) => element.tag === "select" && element.chosen === "Trindade");
       assert.ok(from, "The first list is observed");
       counted.reset();

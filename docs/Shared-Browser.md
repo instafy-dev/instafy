@@ -2645,6 +2645,21 @@ restores the defaults before classifying controls and checking fingerprints.
 Missing policy stays missing. The names of hidden controls and controls beyond
 the list limit still take part in the secret-screen check.
 
+When a selector matches more than 200 controls, the private controller can
+inspect Playwright's original array in Chromium's isolated world. It checks
+the same first 5,000 matches and counts any remaining ones as before. Only
+the controls selected for the list need individual element handles. Playwright
+takes those exact nodes from the original array into the page's main world,
+so a reordering during the read cannot redirect an action to a new node.
+The selection and heading index live for one read. Target checks skip unused
+descriptions of omitted controls. Snapshots still read their names.
+
+The regular path handles focused text fields and their suggestion rows,
+scoped cookie settings, custom elements with page-defined properties, and
+documents with a withholding mark or an inconclusive withholding check. The
+mark is on the main-world document and cannot be read from the isolated world.
+Debug mode and stock Playwright also use the regular path.
+
 Tab discovery checks live CDP target IDs until it finds the run's page and
 every tab in its record. If another tab joins the record during discovery,
 the controller repeats the popup check and scans all pages.

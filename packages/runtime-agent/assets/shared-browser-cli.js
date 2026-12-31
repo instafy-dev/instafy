@@ -863,14 +863,15 @@ function shownRuleInPage() {
     ) {
       const style = styleOf(node);
       if (style.display === "contents") continue;
-      const holdsFixed =
+      const holdsFixed = (position === "fixed" || position === "absolute") && (
         style.transform !== "none" ||
         style.perspective !== "none" ||
         style.filter !== "none" ||
         (style.backdropFilter || "none") !== "none" ||
         /\b(?:layout|paint|strict|content)\b/.test(style.contain || "") ||
         /\b(?:transform|perspective|filter)\b/.test(style.willChange || "") ||
-        (style.containerType || "normal") !== "normal";
+        (style.containerType || "normal") !== "normal"
+      );
       const holds =
         position === "fixed"
           ? holdsFixed
@@ -879,9 +880,10 @@ function shownRuleInPage() {
             : true;
       if (holds) {
         position = style.position;
-        const box = boxOf(node);
-        const x = overflowAxis(style.overflowX, box.width);
-        const y = overflowAxis(style.overflowY, box.height);
+        const { overflowX, overflowY } = style;
+        const box = overflowX === "visible" && overflowY === "visible" ? null : boxOf(node);
+        const x = box && overflowAxis(overflowX, box.width);
+        const y = box && overflowAxis(overflowY, box.height);
         if (x === "clip") {
           left = Math.max(left, box.left);
           right = Math.min(right, box.right);
@@ -1335,7 +1337,10 @@ function shownTextInPage(rule, request) {
         : node.tagName === "SLOT"
           ? node.assignedNodes({ flatten: true })
           : node.childNodes;
-      for (const child of children) walk(child, depth + 1);
+      for (const child of children) {
+        if (stopped) break;
+        walk(child, depth + 1);
+      }
     }
     if (block) flush();
   };
@@ -1505,6 +1510,7 @@ function describeInPage(rule, forms, names, element, sources, mode, pass) {
       element.getAttribute("title"), field ? "" : drawnText(), element.getAttribute("name"),
     ].map((value) => bounded(value, 240)).find(Boolean) || "";
   };
+  if (mode === "hidden") return { name: checkedName() };
   if (mode === "name") return { name: checkedName(), label: leftLabel() };
   let shown = true;
   try {
@@ -1613,7 +1619,8 @@ function describeInPage(rule, forms, names, element, sources, mode, pass) {
     // The nearest heading before the element, within six levels of it and not
     // inside a dialog the element is outside of.
     let heading = "";
-    const headings = Array.from(document.querySelectorAll(headingSelector));
+    const headings = pass?.headings ?? Array.from(document.querySelectorAll(headingSelector));
+    if (pass) pass.headings = headings;
     let low = 0;
     let high = headings.length - 1;
     let found = -1;
@@ -1973,7 +1980,7 @@ function describeInPage(rule, forms, names, element, sources, mode, pass) {
       }
       if (!row) {
         try {
-          card = names.cardHeadingOf(element, 60, pass);
+          card = names.cardHeadingOf(element, 60, pass?.cards);
         } catch (_) {
           card = "";
         }
@@ -2225,9 +2232,9 @@ const DESCRIBE_IN_PAGE = new Function(
 // lists the free ones; past the limit the rest are left out in page order.
 // Neither depends on how many controls lie below the view. Each control the
 // list holds is described on its own (`describe`, DESCRIBE_IN_PAGE); every
-// other one is reported with its name alone, for the secret-screen check, as
-// `shown: false` or, shown and left out, `left: true`. One that cannot be
-// described is null.
+// other one in a snapshot is reported with its name for the secret-screen
+// check as `shown: false` or, shown and left out, `left: true`. One that
+// cannot be described is null.
 function listInPage(rule, rules, describe, request) {
   const elements = request.elements;
   // Playwright serializes even an empty attribute as a named property for
@@ -2251,6 +2258,7 @@ function listInPage(rule, rules, describe, request) {
         shown = true;
       }
     }
+    if (!shown) return { shown };
     let above = false;
     let off = false;
     try {
@@ -2281,9 +2289,8 @@ function listInPage(rule, rules, describe, request) {
     kept = [...first.slice(0, request.limit), ...rest.slice(0, room)].sort((a, b) => a - b);
   }
   const listed = new Set(kept.slice(0, request.limit));
-  // What the parts of the page around the listed controls answer for a
-  // card's heading, shared between them for this one list (cardHeadingOf).
-  const pass = new Map();
+  // Reuse the heading index and card headings for this synchronous list only.
+  const pass = { cards: new Map(), headings: null };
   // What a reading says of the controls it leaves out (leftOutOf): whether
   // one is a form field, and whether it sits in the page's menu, header or
   // footer, as it says of the ones it lists.
@@ -2331,10 +2338,16 @@ function listInPage(rule, rules, describe, request) {
         }
         return described;
       }
-      const { name, label } = describe(element, request.sources, "name");
-      const facts = { name, label, field: fieldKind(element), framed: framedIn(element) };
-      if (glances[ordinal].shown) return { shown: true, left: true, ...facts };
-      return { shown: false, why: whyHidden(element), ...facts };
+      // Target checks consume only listed controls. Snapshots still check
+      // every omitted name for secrets, including the ones never displayed.
+      if (!request.omitted) return null;
+      const field = fieldKind(element);
+      if (glances[ordinal].shown) {
+        const { name, label } = describe(element, request.sources, "name");
+        return { shown: true, left: true, name, label, field };
+      }
+      const { name } = describe(element, request.sources, "hidden");
+      return { shown: false, name, field, framed: framedIn(element), why: whyHidden(element) };
     } catch (_) {
       return null;
     }
@@ -2346,17 +2359,29 @@ function listInPage(rule, rules, describe, request) {
 // this synchronous read, inside the per-control error boundary. Keep each
 // control's visibility caches local and every later read independent.
 const DESCRIBE_ALL_IN_PAGE = new Function(
-  "request",
-  `const makeRule = ${shownRuleInPage};
+  "request", "selection",
+  `const rules = (${fieldListRulesInPage})();
+  if (selection) {
+    // Focused fields can contribute additional rows. Custom elements can
+    // expose labels and form ownership through main-world getters.
+    if (rules.focusedField(document)) return null;
+    const elements = request.slice(0, selection.judged);
+    if (elements.some((node) => node.localName.includes("-") || node.hasAttribute("is"))) return null;
+    request = { ...selection, elements };
+  }
+  const makeRule = ${shownRuleInPage};
   const describeControl = ${describeInPage};
   let forms, names;
   const describe = (element, sources, mode, pass) => describeControl(
-    makeRule(),
+    mode ? null : makeRule(),
     forms ??= (${formSubmission.formSubmissionRulesInPage})(),
     names ??= (${actionPolicy.controlNameRulesInPage})(),
     element, sources, mode, pass,
   );
-  return (${listInPage})(makeRule(), (${fieldListRulesInPage})(), describe, request);`,
+  const entries = (${listInPage})(makeRule(), rules, describe, request);
+  // Only the isolated world has a trusted JSON implementation. Its records
+  // contain plain data, so avoid Playwright's per-property wire encoding.
+  return selection ? JSON.stringify(entries) : entries;`,
 );
 // Runs inside the page, joined in front of the page functions that name a
 // part of it (a click's cover, clickLandingInPage; what covers a page's main
@@ -4168,23 +4193,57 @@ const CONTROL_DEFAULTS = {
 // where the page's controls before the notice could take all of the list's
 // room. Its entries' indices are its own, never a snapshot's.
 async function collectInteractiveElements(page, hiddenNames = null, leftNames = null, accepts = null, left = null, within = null) {
+  const request = {
+    sources: PAGE_POLICY_SOURCES, limit: MAX_INTERACTIVE_ELEMENTS, defaults: CONTROL_DEFAULTS,
+    omitted: Boolean(hiddenNames || leftNames || left),
+  };
+  // On large pages, inspect Playwright's original array in its isolated
+  // world. Only the listed elements need individual handles in the main
+  // world. Keep the same array through adoption, never look them up again by
+  // position on a document that may already have changed.
+  let selection = null;
+  const select = async (group) => {
+    const count = await group.evaluate((elements) => elements.length);
+    if (count <= MAX_INTERACTIVE_ELEMENTS) return null;
+    // The withholding mark lives on the main-world document. An isolated
+    // look cannot see it, so never use one for a marked or unreadable page.
+    if (await documentWithheld(page)) return null;
+    const judged = Math.min(count, MAX_JUDGED_CONTROLS);
+    const encoded = await group.evaluate(DESCRIBE_ALL_IN_PAGE, { ...request, judged }).catch(() => null);
+    if (!encoded) return null;
+    const entries = JSON.parse(encoded);
+    if (!Array.isArray(entries) || entries.length !== judged) return null;
+    const indices = [];
+    for (let i = 0; i < entries.length; i += 1) {
+      if (entries[i]?.shown === true && !entries[i].left) indices.push(i);
+    }
+    const subset = await group.evaluateHandle((elements, indices) => indices.map((i) => elements[i]), indices);
+    selection = { count, entries, indices };
+    return subset;
+  };
   const matches = within
     ? await (async () => within.$$(INTERACTIVE_SELECTOR))().catch(() => [])
-    : await page.locator(INTERACTIVE_SELECTOR).elementHandles();
-  const judged = matches.slice(0, MAX_JUDGED_CONTROLS);
+    : typeof chromium._instafyControlHandles === "function"
+      ? await chromium._instafyControlHandles(page, INTERACTIVE_SELECTOR, select)
+      : await page.locator(INTERACTIVE_SELECTOR).elementHandles();
+  const count = selection?.count ?? matches.length;
+  const unjudged = Math.max(0, count - MAX_JUDGED_CONTROLS);
   if (leftNames) {
-    for (let ordinal = judged.length; ordinal < matches.length; ordinal += 1) leftNames.push("");
+    for (let i = 0; i < unjudged; i += 1) leftNames.push("");
   }
-  if (left) left.unjudged = matches.length - judged.length;
-  // The rows of the list the focused field opened that are no controls of
-  // their own (a planner's stops drawn as plain rows) come after the page's
-  // controls: a type step names them, and a click takes them.
-  const handles = [...judged, ...(within ? [] : await fieldRowsOf(page))];
-  const described = await page
-    .evaluate(DESCRIBE_ALL_IN_PAGE, {
-      elements: handles, sources: PAGE_POLICY_SOURCES, limit: MAX_INTERACTIVE_ELEMENTS, defaults: CONTROL_DEFAULTS,
-    })
-    .catch(() => null);
+  if (left) left.unjudged = unjudged;
+  let handles, described;
+  if (selection) {
+    if (matches.length !== selection.indices.length) throw new Error("The page's controls changed while reading");
+    handles = new Array(selection.entries.length);
+    selection.indices.forEach((ordinal, index) => { handles[ordinal] = matches[index]; });
+    described = selection.entries;
+  } else {
+    // Plain list rows follow the page's controls. Keep the regular bulk
+    // evaluation for focused fields, scoped notices and stock Playwright.
+    handles = [...matches.slice(0, MAX_JUDGED_CONTROLS), ...(within ? [] : await fieldRowsOf(page))];
+    described = await page.evaluate(DESCRIBE_ALL_IN_PAGE, { ...request, elements: handles }).catch(() => null);
+  }
   // A page that could not answer for all of them at once is asked for each
   // control on its own, in page order.
   const together = Array.isArray(described) && described.length === handles.length;
