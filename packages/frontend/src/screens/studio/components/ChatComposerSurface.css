@@ -1,3 +1,8 @@
+/* Capacitor samples the body to paint behind the keyboard. */
+html.dark body:has(.studio-context-layout[data-native-ios] .chat-composer-form) {
+  background-color: var(--color-studio-dark-panel);
+}
+
 .chat-composer-form {
   /* Enlarged text plus a short keyboard viewport can exceed the whole screen.
      Keep the form's top reachable; normal composers do not gain a scrollbar.
