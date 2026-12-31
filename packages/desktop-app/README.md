@@ -13,6 +13,13 @@ This package wraps the Instafy Studio web app in an Electron shell. The macOS bu
 - **Self-hosted runtime**: the “Connect your own machine” help dialog includes a start/stop button when running inside the desktop app.
   - The first time you start a runtime, the app may prompt you to select the `runtime-agent` binary (or set `INSTAFY_RUNTIME_AGENT_BIN`).
 
+## Back and Forward
+
+Use **⌘[** and **⌘]** on macOS or **Alt+Left** and **Alt+Right** on Windows and
+Linux to move through Studio history in the current window. These shortcuts
+stay within the current Studio document and leave keyboard input to editors,
+dialogs and embedded browsers.
+
 ## Mac computer use
 
 Select **Browser → This device**. If prompted,

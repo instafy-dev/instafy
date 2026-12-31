@@ -2,7 +2,7 @@
 
 import { act, lazy, Suspense, type ComponentType } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { BrowserRouter, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RequireAuth } from "../RequireAuth";
 import { StudioEntryBoundary, StudioEntryFrame } from "../StudioEntryFrame";
@@ -52,6 +52,7 @@ describe("RequireAuth entry handoff", () => {
 
   afterEach(async () => {
     await act(async () => root.unmount());
+    window.history.replaceState(null, "", "/");
     container.remove();
     vi.useRealTimers();
     vi.unstubAllGlobals();
@@ -214,6 +215,41 @@ describe("RequireAuth entry handoff", () => {
     await render(destination);
     const login = container.querySelector('[data-testid="login-destination"]')?.textContent ?? "";
     expect(new URLSearchParams(login.split("?")[1]).get("redirect")).toBe(destination);
+    expect(loadProtectedPage).not.toHaveBeenCalled();
+  });
+
+  it("keeps a direct Studio link for its owner but drops it before another login mounts the space", async () => {
+    const url = "/studio?projectId=first-space&conversationControllerId=first-chat";
+    const entry = { idx: 2, key: "visit", usr: { instafyFromChat: "source" } };
+    window.history.replaceState(entry, "", url);
+    const opened: string[] = [];
+    function Destination() {
+      const location = useLocation();
+      opened.push(location.pathname + location.search);
+      return null;
+    }
+    const open = async (id: string) => {
+      auth.loading = false;
+      auth.user = { id };
+      await act(async () => root.render(
+        <BrowserRouter key={id}><RequireAuth><Destination /></RequireAuth></BrowserRouter>,
+      ));
+    };
+    await open("first");
+    expect(opened).toEqual([url]);
+    expect(window.history.state).toMatchObject(entry);
+    opened.length = 0;
+    await open("second");
+    expect(opened).toEqual(["/studio"]);
+    expect(window.history.state.idx).toBe(2);
+  });
+
+  it("does not pass a previous login's Studio destination to sign-in", async () => {
+    window.history.replaceState({ idx: 0, instafyStudioOwner: "previous" }, "", "/studio?projectId=old");
+    auth.loading = false;
+    await render("/studio?projectId=old");
+    const destination = container.querySelector('[data-testid="login-destination"]')?.textContent ?? "";
+    expect(new URLSearchParams(destination.split("?")[1]).get("redirect")).toBe("/studio");
     expect(loadProtectedPage).not.toHaveBeenCalled();
   });
 

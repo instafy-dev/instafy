@@ -735,6 +735,17 @@ describe("mergeAndSortMessages", () => {
 });
 
 describe("mapControllerMessageToChat", () => {
+  it("preserves the exact stored fields of a bare space access request", () => {
+    for (const details of [{ spaceAccess: true }, { spaceAccess: true, extra: "untrusted" }]) {
+      const mapped = mapControllerMessageToChat({
+        ...storedGoalStep(), role: "assistant", createdBy: null,
+        metadata: { messageType: "action_request", details },
+      });
+      expect(mapped.messageType).toBe("action_request");
+      expect(mapped.metadata?.details).toEqual(details);
+    }
+  });
+
   it("prefers stored display content for user prompts when controller content is augmented", () => {
     const mapped = mapControllerMessageToChat({
       id: "12121212-1212-1212-1212-121212121212",

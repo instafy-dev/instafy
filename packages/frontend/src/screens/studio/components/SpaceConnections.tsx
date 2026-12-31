@@ -44,10 +44,13 @@ export function SpaceTargetSelect({ available, value, busy, onChange, inline }: 
   inline?: boolean;
 }) {
   const id = useId();
-  return <Field label="Connect a space" labelClassName={inline ? "sr-only" : undefined} htmlFor={id}>
+  const change = inline && value !== "";
+  return <Field label={change ? "Change space" : "Connect a space"} labelClassName={inline ? "sr-only" : undefined}
+    className={change ? "shrink-0 pointer-coarse:-my-3" : undefined} htmlFor={id}>
     <Select id={id} value={value} disabled={busy} data-testid="space-target-select"
+      actionLabel={change ? "Change" : undefined}
       onChange={event => onChange(event.target.value)}>
-      <option value="">Choose a space</option>
+      {!change && <option value="">Choose a space</option>}
       {available.map(space => <option key={space.id} value={space.id}>{space.label}</option>)}
     </Select>
   </Field>;

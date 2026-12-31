@@ -390,6 +390,8 @@ import { ChatNewMessagesButton } from "./ChatNewMessagesButton";
 import { useConversationOnScreen } from "./useConversationOnScreen";
 import { useMessageContext } from "../../../conversations/useMessageContext";
 import { useStudioNavigation } from "../../../navigation/useStudioNavigation";
+import { useStudioChatReference } from "../../../navigation/StudioListNavigation";
+import { isDefaultConversationTitle } from "../../../conversations/conversationAutoTitle";
 import { openedMessageRowId, revealCanonicalMessageTarget } from "./messageContextPresentation";
 import { ChatScrollSnapshotBoundary } from "./ChatScrollSnapshotBoundary";
 import { artifactScrollVisit, chatReadingLocation, chatScrollSnapshotKey, resolveChatScrollHistoryVisit } from "./chatScrollHistory";
@@ -728,6 +730,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const { showStatus } = useStatus();
   const {
     activeProjectId,
+    activeProjectName,
     projectInitialized,
     projectAccessPending,
     projectAccessBlocked,
@@ -797,12 +800,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   }, [activeConversationId, conversations]);
   const goToStudio = useStudioNavigation();
   const { resolveConversationLocalId } = useConversationMessageMetadata();
-  const openConnectedChat = useConnectedChatOpener(activeProjectId, conversationsProjectKey, activeConversationId, location.key, goToStudio);
-  const openReferencedMessage = useCallback<ConversationMessageOpener>((reference) =>
-    "connectedProjectId" in reference ? openConnectedChat(reference) : openConversationMessageReference(reference, {
-      activeProjectId, conversationsProjectKey, resolveConversationLocalId,
-    }, goToStudio),
-  [activeProjectId, conversationsProjectKey, goToStudio, openConnectedChat, resolveConversationLocalId]);
+  const { rememberChat, chatReturn } = useStudioChatReference();
   const searchReturn = useStudioSearchReturn();
   const messageQueryClient = useQueryClient();
   const { tabs: workspaceTabs, keepTabOpen, openPanelTab, openConversationTab, openJobThreadTab, requestUrlPush, peekUrlNavigation } = useWorkspaceTabs();
@@ -848,8 +846,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const returnToLatestMessages = useCallback(() => {
     if (!activeProjectId || !activeConversationId) return;
     goToStudio({ kind: "conversation", projectId: activeProjectId, conversationId: activeConversationId,
-      conversationControllerId: activeConversationControllerId }, { replace: true, searchOriginToken: searchReturn.originToken ?? undefined });
-  }, [activeProjectId, activeConversationId, activeConversationControllerId, goToStudio, searchReturn.originToken]);
+      conversationControllerId: activeConversationControllerId }, {
+      replace: true, searchOriginToken: searchReturn.originToken ?? undefined, fromChatVisit: chatReturn?.fromChatVisit,
+    });
+  }, [activeProjectId, activeConversationId, activeConversationControllerId, goToStudio, searchReturn.originToken, chatReturn?.fromChatVisit]);
   const leaveOpenedMessage = useCallback(() => {
     if (messageTargetActive) returnToLatestMessages();
   }, [messageTargetActive, returnToLatestMessages]);
@@ -987,7 +987,14 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       path: selectedFile.path, projectId: activeProjectId, line: selectedFile.line, markdownView: selectedFile.markdownView,
     }
   ) : null, [activeProjectId, fileOpenRequest, selectedFile, surfaceScope]);
-  useEffect(() => { if (messageTargetActive) selectSurface("chat"); }, [messageTargetActive, location.key, selectSurface]);
+  // A referenced chat may have last shown a file or preview. Wait for the
+  // destination to own its saved views, then let the user switch tabs freely.
+  const referenceVisit = chatReturn && savedScope ? chatScrollHistoryVisit?.key : undefined;
+  const openedReference = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (messageTargetActive || (referenceVisit && referenceVisit !== openedReference.current)) selectSurface("chat");
+    openedReference.current = referenceVisit;
+  }, [messageTargetActive, referenceVisit, location.key, selectSurface]);
   // Whether this chat's Browser view shows a prompt, kept with the chat the
   // view said it for: a chat the person goes to never reads the prompt of
   // the one they left (useChatViewApprovalPending).
@@ -1188,6 +1195,24 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     [chatSendQueue, serverSendQueueItems],
   );
   const { projectList } = useProjects();
+  const sourceVisit = chatScrollHistoryVisit?.key;
+  const sourceTitle = activeConversationEntry?.title;
+  const sourceSpace = projectList.find(project => project.id === activeProjectId)?.isPersonalHome ? "Home" : activeProjectName;
+  const followReference = useCallback<typeof goToStudio>((destination, options) => {
+    if (!sourceVisit || !rememberChat || destination.kind !== "conversation") return goToStudio(destination, options);
+    // A connected chat may finish validation after the user has gone Back.
+    const fromChatVisit = rememberChat(sourceVisit, {
+      title: sourceTitle && !isDefaultConversationTitle(sourceTitle) ? sourceTitle.trim() : null,
+      space: destination.projectId === activeProjectId ? null : sourceSpace,
+    });
+    if (fromChatVisit) goToStudio(destination, { ...options, fromChatVisit });
+  }, [activeProjectId, goToStudio, rememberChat, sourceSpace, sourceTitle, sourceVisit]);
+  const openConnectedChat = useConnectedChatOpener(activeProjectId, conversationsProjectKey, activeConversationId, location.key, followReference);
+  const openReferencedMessage = useCallback<ConversationMessageOpener>((reference) =>
+    "connectedProjectId" in reference ? openConnectedChat(reference) : openConversationMessageReference(reference, {
+      activeProjectId, conversationsProjectKey, resolveConversationLocalId,
+    }, followReference),
+  [activeProjectId, conversationsProjectKey, followReference, openConnectedChat, resolveConversationLocalId]);
   const { billing: creditBilling, controllerEnabled: creditsControllerEnabled } = useCredits();
   const {
     members: projectMembers,
@@ -7672,7 +7697,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         hidden={!chatVisible}
         className={chatVisible ? "flex h-full min-h-0 flex-col" : "hidden"}
       >
-      <ChatMessageContextToolbar />
+      <ChatMessageContextToolbar showChatReturn={!conversationWorkspace || showComposerNavigationButton} />
       {activeProjectId && currentUserId ? (
         <LocalBrowserSharing
           key={`${activeProjectId}:${currentUserId}`}
@@ -7687,6 +7712,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
       <OpeningStatusRef.Provider value={openingStatus}>
       <ChatTranscriptViewport
         ariaLabel={conversationLabel}
+        onSwipeBack={chatVisible && !messageMenu && !imageLightbox ? chatReturn?.onPress : undefined}
+        visitKey={location.key}
         onSkipPositionRestore={showPositionRecovery ? skipPositionRestore : undefined}
         identityLayout={chatTranscriptIdentityLayout}
         onScrollbarWidthChange={setChatScrollbarWidth}

@@ -19,7 +19,7 @@ import {
 } from "react-aria-components";
 import { Check } from "iconoir-react";
 import { ControlChevron } from "./ControlChevron";
-import { iconButtonStyles } from "./Button";
+import { buttonStyles, iconButtonStyles } from "./Button";
 import { FieldLabelContext } from "./Field";
 import { StudioListBox, StudioListBoxItem } from "./aria/StudioListBox";
 import { StudioPopover } from "./aria/StudioPopover";
@@ -58,6 +58,8 @@ export type SelectProps = Omit<React.SelectHTMLAttributes<HTMLSelectElement>, "s
   native?: boolean;
   /** A compact native picker uses the shared quiet icon-button target around this glyph. */
   nativeTrigger?: ReactNode;
+  /** Show a quiet action when the selected value is already visible next to the picker. */
+  actionLabel?: string;
 };
 
 type OptionSpec = { value: string; label: string; disabled: boolean };
@@ -120,6 +122,7 @@ function NativeSelect(
     selectClassName,
     native,
     nativeTrigger,
+    actionLabel,
     ...props
   }: SelectProps,
   ref: React.ForwardedRef<HTMLSelectElement>,
@@ -127,6 +130,7 @@ function NativeSelect(
   // Consumed by Select's branch above; pulled out here only so it never lands
   // on the element as an unknown attribute.
   void native;
+  void actionLabel;
   if (nativeTrigger !== undefined) {
     return (
       <label
@@ -182,6 +186,7 @@ function StyledSelect({
   selectClassName,
   native,
   nativeTrigger,
+  actionLabel,
   children,
   value,
   defaultValue,
@@ -265,18 +270,19 @@ function StyledSelect({
         id={id}
         data-value={current}
         {...passthrough}
-        className={composeRenderProps(selectClassName, (extra) =>
+        className={actionLabel ? buttonStyles("text", "muted", "none", "sm", "lg") : composeRenderProps(selectClassName, (extra) =>
           [CONTROL_TRIGGER_BASE, CONTROL_SIZE_CLASSES[size], ICON_PADDING[size], CONTROL_RADIUS_CLASSES[radius], CONTROL_TONE_CLASSES[tone], "w-full", extra]
             .filter(Boolean)
             .join(" "),
         )}
       >
-        <SelectValue className="min-w-0 flex-1 truncate data-[placeholder]:text-slate-400 dark:data-[placeholder]:text-slate-500" />
-        <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2" aria-hidden="true">
-          <ControlChevron />
-        </span>
+        <SelectValue className={actionLabel ? "sr-only" : "min-w-0 flex-1 truncate data-[placeholder]:text-slate-400 dark:data-[placeholder]:text-slate-500"} />
+        {actionLabel ? <span aria-hidden="true">{actionLabel}</span> :
+          <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2" aria-hidden="true">
+            <ControlChevron />
+          </span>}
       </Button>
-      <StudioPopover placement="bottom start" layout="form">
+      <StudioPopover placement={actionLabel ? "bottom end" : "bottom start"} layout={actionLabel ? "menu" : "form"} joinTrigger>
         <StudioListBox
           className="max-h-[inherit] overflow-y-auto"
           items={options}

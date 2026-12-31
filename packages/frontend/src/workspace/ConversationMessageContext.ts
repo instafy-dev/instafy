@@ -4,7 +4,7 @@ import type { StudioDestination, StudioNavigationOptions } from "../navigation/s
 export interface ConversationMessageReference {
   projectId: string | null | undefined;
   conversationControllerId: string;
-  messageId: string;
+  messageId?: string;
 }
 
 export type ConnectedChatReference = Omit<ConversationMessageReference, "messageId"> & { connectedProjectId: string };
@@ -26,11 +26,11 @@ export function openConversationMessageReference(
 ): boolean {
   const projectId = reference.projectId?.trim();
   const conversationControllerId = reference.conversationControllerId.trim();
-  const messageId = reference.messageId.trim();
+  const messageId = reference.messageId?.trim();
   if (!projectId || projectId !== scope.activeProjectId || projectId !== scope.conversationsProjectKey
-    || !conversationControllerId || !messageId) return false;
+    || !conversationControllerId || (reference.messageId !== undefined && !messageId)) return false;
   const conversationId = scope.resolveConversationLocalId(conversationControllerId)?.trim();
   if (!conversationId) return false;
-  navigate({ kind: "conversation", projectId, conversationId, conversationControllerId, messageId }, { forceNewVisit: true });
+  navigate({ kind: "conversation", projectId, conversationId, conversationControllerId, messageId }, messageId ? { forceNewVisit: true } : undefined);
   return true;
 }

@@ -1565,13 +1565,13 @@ const MessageContentBody = memo(function MessageContentBody({
         // Never reinterpret a refused connected reference in the current space.
         return;
       }
-      const localConversationId = resolveConversationLocalId(conversationId)?.trim() ?? "";
       const exactMessageId = reference.kind === "message" ? reference.messageId?.trim() : null;
-      if (exactMessageId && openConversationMessage?.({ projectId, conversationControllerId: conversationId, messageId: exactMessageId })) {
+      if (openConversationMessage?.({ projectId, conversationControllerId: conversationId, messageId: exactMessageId || undefined })) {
         return;
       }
-      // A rejected source must not silently jump to the latest message in another scope.
-      if (!localConversationId || exactMessageId && openConversationMessage) {
+      // Only standalone renderers without a route owner use the tab fallback.
+      const localConversationId = !openConversationMessage && resolveConversationLocalId(conversationId)?.trim();
+      if (!localConversationId) {
         const referenceKindLabel =
           reference.kind === "conversation" ? "conversation" : reference.kind === "thread" ? "thread" : "message";
         const label =

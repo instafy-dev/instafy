@@ -10,6 +10,7 @@ import {
 import { Button } from "../../../components/Button";
 import { ChatEntryPlaceholder } from "../../../components/StudioEntryFrame";
 import { ChatLoadingPill } from "./ChatLoadingPill";
+import { useChatSwipeBack } from "./useChatSwipeBack";
 import "./ChatTranscriptViewport.css";
 import "./ChatReadingLayout.css";
 
@@ -51,6 +52,8 @@ export function ChatTranscriptViewport({
   identityLayout = "participants",
   onContextMenu,
   onScroll,
+  onSwipeBack,
+  visitKey,
   onScrollbarWidthChange,
   scrollContainerRef,
   scrollPaddingBottom,
@@ -62,6 +65,8 @@ export function ChatTranscriptViewport({
   identityLayout?: "solo" | "participants";
   onContextMenu?: MouseEventHandler<HTMLDivElement>;
   onScroll?: () => void;
+  onSwipeBack?: () => void;
+  visitKey?: string;
   onScrollbarWidthChange?: (width: number) => void;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
   /** Only a specific saved reading position may obscure a loaded transcript. */
@@ -69,6 +74,7 @@ export function ChatTranscriptViewport({
   scrollPaddingBottom?: CSSProperties["paddingBottom"] | null;
 }) {
   const [scrollbarWidth, setScrollbarWidth] = useState(0);
+  useChatSwipeBack(scrollContainerRef, onSwipeBack, visitKey);
   // Only the transcript itself can move the composer or request history.
   // Keep the passive listener ahead of the reading-position snapshot, even
   // when a new page replaces the callback during a swipe.

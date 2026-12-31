@@ -9,7 +9,39 @@ import type {
   SerialPortProbeResult,
 } from "@instafy/sdk/hardware-provider";
 
-if (process.platform === "darwin" && process.isMainFrame) listenForStudioControls(ipcRenderer);
+if (process.isMainFrame) {
+  if (process.platform === "darwin") listenForStudioControls(ipcRenderer);
+  window.addEventListener("keydown", handleStudioHistoryKey);
+}
+
+// Keep shortcuts in this renderer. A guest page, another window or a previous
+// account's document must never become the target of an app-wide accelerator.
+function handleStudioHistoryKey(event: KeyboardEvent) {
+  if (!event.isTrusted || event.defaultPrevented || event.repeat || event.isComposing ||
+      event.ctrlKey || event.shiftKey) return;
+  const mac = process.platform === "darwin";
+  if (event.metaKey !== mac || event.altKey === mac) return;
+  const delta = event.key === (mac ? "[" : "ArrowLeft") ? -1
+    : event.key === (mac ? "]" : "ArrowRight") ? 1 : 0;
+  if (!delta || !/^\/studio\/?$/.test(location.pathname)) return;
+  const target = event.composedPath()[0];
+  if (!(target instanceof Element) || target.closest(
+    'input,textarea,select,[contenteditable],[role="textbox"],[role="combobox"],dialog,[role="dialog"],' +
+    '[data-testid="personal-browser-surface"],[data-testid="browser-session-modal"],[data-testid="local-browser-share-viewer"]',
+  ) || document.querySelector('[aria-modal="true"]')) return;
+
+  // Use Chromium's document history even when the compact header hides its
+  // controls. Stay inside Studio and leave Back/Forward blocking to the router.
+  const navigation = (window as Window & {
+    navigation?: { currentEntry: NavigationHistoryEntry | null; entries(): NavigationHistoryEntry[] };
+  }).navigation;
+  const current = navigation?.currentEntry;
+  if (!current) return;
+  const next = navigation.entries()[current.index + delta];
+  if (!next?.sameDocument || !next.url || !/^\/studio\/?$/.test(new URL(next.url).pathname)) return;
+  event.preventDefault();
+  window.history.go(delta);
+}
 
 type DesktopNotificationPayload = {
   title: string;

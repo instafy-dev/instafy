@@ -13,7 +13,8 @@ export interface HomeListState {
 export const DEFAULT_HOME_LIST_STATE: HomeListState = { teamFilter: "all", needsExpanded: false, recentLimit: 24, activityPages: 1 };
 
 type ListKind = "home" | "chats";
-type Visit = { key: string; index: number; kind: ListKind | "conversation" | null };
+type ChatSource = { title: string | null; space: string | null };
+type Visit = { key: string; index: number; kind: ListKind | "conversation" | null; chat?: ChatSource };
 const EMPTY_RECENT_CHATS: readonly string[] = [];
 function newOwner(userId: string | null) {
   return { userId, states: new Map<string, Record<string, unknown>>(), visits: new Map<number, Visit>(), origins: new Map<string, Visit>(), previous: null as Visit | null, recentChats: EMPTY_RECENT_CHATS, lastChat: null as string | null };
@@ -86,8 +87,9 @@ export function useStudioListNavigation(userId: string | null) {
         }
       }
       const next: Visit = { key: visitKey, index, kind: kindFor(location.search) };
-      if (navigationType === "PUSH" && previous && previous.index < index
-        && (previous.kind === "home" || previous.kind === "chats") && next.kind === "conversation") {
+      const fromChat = previous?.chat && previous.index + 1 === index && location.state?.instafyFromChat === previous.key;
+      if (navigationType === "PUSH" && previous && previous.index < index && next.kind === "conversation"
+        && (fromChat || previous.kind === "home" || previous.kind === "chats")) {
         currentOwner.origins.set(visitKey, previous);
       }
       currentOwner.visits.set(index, next);
@@ -112,21 +114,37 @@ export function useStudioListNavigation(userId: string | null) {
     currentOwner.states.set(visitKey, { ...states, [name]: next });
     update();
   }, [currentOwner, userId, visitKey]);
+  const rememberChat = useCallback((key: string, chat: ChatSource) => {
+    const visit = currentOwner.previous;
+    if (!userId || overlay || owner.current !== currentOwner || visit?.key !== key || key !== visitKey ||
+      visit.index !== index || indexFor(location.key) !== index) return;
+    visit.chat = chat;
+    return key;
+  }, [currentOwner, index, location.key, overlay, userId, visitKey]);
   const saved = currentOwner.origins.get(visitKey);
   const origin = userId && !overlay && index !== null && saved && saved.index < index
     && currentOwner.visits.get(saved.index)?.key === saved.key ? saved : null;
   const pending = useRef<string | null>(null);
   if (pending.current !== location.key) pending.current = null;
-  const returnToList = useCallback(() => {
+  const returnToOrigin = useCallback(() => {
     if (!origin || owner.current !== currentOwner || indexFor(location.key) !== index || pending.current === location.key) return;
     pending.current = location.key;
     void navigate(origin.index - index!);
   }, [currentOwner, index, location.key, navigate, origin]);
-  return { getState, setState, returnToList, recentChatKeys: currentOwner.recentChats, scrollIdentity: userId ? JSON.stringify([userId, visitKey]) : null, returnLabel: origin ? origin.kind === "home" ? "Back to Activity" : "Back to chats" : null };
+  const chatReturn = origin?.chat && location.state?.instafyFromChat === origin.key && kindFor(location.search) === "conversation"
+    ? { ...origin.chat, fromChatVisit: origin.key, onPress: returnToOrigin } : null;
+  return { getState, setState, returnToList: returnToOrigin, rememberChat, chatReturn, recentChatKeys: currentOwner.recentChats,
+    scrollIdentity: userId ? JSON.stringify([userId, visitKey]) : null,
+    returnLabel: origin?.kind === "home" ? "Back to Activity" : origin?.kind === "chats" ? "Back to chats" : null };
 }
 
 const StudioListContext = createContext<ReturnType<typeof useStudioListNavigation> | null>(null);
 export const StudioListNavigationProvider = StudioListContext.Provider;
+
+export function useStudioChatReference() {
+  const owner = useContext(StudioListContext);
+  return { rememberChat: owner?.rememberChat, chatReturn: owner?.chatReturn };
+}
 
 /** Standalone surfaces still work without a Studio owner (including component previews). */
 export function useStudioListState<T>(name: string, initial: T, perVisit = true): [T, (value: SetStateAction<T>) => void] {

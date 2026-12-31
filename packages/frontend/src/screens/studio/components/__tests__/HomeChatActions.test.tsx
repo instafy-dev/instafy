@@ -5,7 +5,7 @@ import { invalidateAccountNavigation } from "../../../../navigation/accountNavig
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connectionNamesKey } from "../ConnectedSpaceName";
-import { SpaceAccessCard } from "../SpaceAccessCard";
+import { ActionRequestOrPreviewEntry } from "../ActionRequestOrPreviewEntry";
 import type { ChatMessage } from "../../types";
 import { HomeChatActions, ManageSpaceConnections, SpaceAccessPicker, useHomeAccount } from "../HomeChatActions";
 
@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   listResult: vi.fn(), onOpen: vi.fn(), unavailable: vi.fn(), showStatus: vi.fn(), fetch: vi.fn(),
 }));
 vi.mock("../../../../conversations/useConversation", () => ({ useConversation: mocks.useConversation }));
+vi.mock("../../../../workspace/WorkspaceTabsProvider", () => ({ useWorkspaceTabs: vi.fn() }));
+vi.mock("../../../../projects/useProjects", () => ({ useProjects: vi.fn() }));
 vi.mock("../../../../projects/ProjectStateProvider", () => ({ useOptionalActiveProjectId: () => host }));
 vi.mock("../../../../providers/AuthProvider", () => ({
   useAuth: () => ({ user: { id: mocks.userId }, session: { user: { id: mocks.userId }, access_token: mocks.token } }),
@@ -258,9 +260,11 @@ describe("Private Home chat and connected spaces", () => {
       conversations: [{ localId: conversationId, visibility, lifecycleStatus: "active" }],
     });
     await act(async () => root.render(<QueryClientProvider client={client}>
-      <SpaceAccessCard message={messages.find(m => m.id === card.id) ?? card} projectId={host} />
+      <ActionRequestOrPreviewEntry message={messages.find(m => m.id === card.id) ?? card}
+        details={{ spaceAccess: true }} projectId={host} />
     </QueryClientProvider>));
   };
+  const visibleAccessCard = () => document.querySelector(".space-access-card > *");
 
   it("connects once on approval, then resumes the same chat and agent with one stable send", async () => {
     reply({ connections: [] });
@@ -289,7 +293,9 @@ describe("Private Home chat and connected spaces", () => {
     expect(mocks.fetch).not.toHaveBeenCalled();
     reply({ connections: [] });
     await access();
+    expect(visibleAccessCard()).toBe(byId("space-access-card"));
     await click("space-access-dismiss");
+    expect(visibleAccessCard()).toBeNull();
     expect(mocks.fetch).toHaveBeenCalledTimes(1);
     expect(submit).not.toHaveBeenCalled();
   });
@@ -317,11 +323,16 @@ describe("Private Home chat and connected spaces", () => {
     reply({ connections: [] });
     await access();
     reply({ ...connection, includeReviews: false });
-    submit.mockRejectedValueOnce(new Error("Busy"));
+    let fail!: (reason: Error) => void;
+    submit.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
     await click("space-access-approve");
+    expect(visibleAccessCard()?.textContent).toContain("Space connected. Continuing…");
+    await act(async () => fail(new Error("Busy")));
+    expect(visibleAccessCard()?.textContent).toContain("Couldn’t continue the chat.");
     const retry = [...document.querySelectorAll("button")].find(button => button.textContent === "Retry");
     reply({ connections: [{ ...connection, includeReviews: false }] });
     await act(async () => retry!.click());
+    expect(visibleAccessCard()).toBeNull();
     expect(submit).toHaveBeenCalledTimes(2);
     expect(submit.mock.calls.map(([, line]) => line)).toEqual(["Connected Design", "Connected Design"]);
     expect(submit.mock.calls[0][2].clientMessageId).toBe(submit.mock.calls[1][2].clientMessageId);
@@ -335,7 +346,7 @@ describe("Private Home chat and connected spaces", () => {
     await act(async () => resume!.click());
     expect(mocks.fetch).toHaveBeenCalledExactlyOnceWith(hostConnections, expect.objectContaining({ method: "GET" }));
     expect(submit).not.toHaveBeenCalled();
-    expect(document.body.textContent).toContain("Check Connected spaces");
+    expect(visibleAccessCard()?.textContent).toContain("Check Connected spaces");
   });
 
   it("uses the confirmed name as display text only", async () => {
@@ -359,8 +370,8 @@ describe("Private Home chat and connected spaces", () => {
   it("shows a single eligible space inline and leaves consent to an explicit press", async () => {
     reply({ connections: [] });
     await pickSpace();
-    expect(document.body.textContent).toContain("private chats in Personal Home");
-    expect(document.body.textContent).toContain("shared chats in Design · Personal until you disconnect");
+    expect(byId("space-access-card")!.textContent).toContain("Connect Design?");
+    expect(document.body.textContent).toContain("In your private Home chats, AI can read excerpts from shared chats in Design until you disconnect.");
     expect(byId("space-target-select")).toBeNull();
     expect(document.querySelector('input[type="checkbox"]')).toBeNull();
     expect(approve).not.toHaveBeenCalled();
@@ -382,25 +393,30 @@ describe("Private Home chat and connected spaces", () => {
     await pickSpace();
     await click("space-access-approve");
     expect(approve).not.toHaveBeenCalled();
+    await act(async () => byId("space-target-select")!.focus());
     await click("space-target-select");
     expect([...document.querySelectorAll('[role="option"]')].map(item => item.textContent))
       .toEqual(["Choose a space", "Launch · Team", "Reading · Team"]);
     await act(async () => option(plan)!.click());
-    expect(document.body.textContent).toContain("private chats in Planning · Team");
+    await vi.waitFor(() => expect(document.activeElement).toBe(byId("space-target-select")));
+    expect(document.body.textContent).toContain("private Planning chats");
+    expect(document.body.textContent).toContain("Connect Launch?");
     await click("space-access-approve");
     expect(approve).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: plan, label: "Launch · Team" }));
   });
 
-  it("doesn't suggest the only remaining space if the user named an existing connection", async () => {
+  it.each(["Design", "Planning", "Member"])("doesn't substitute the only eligible space when %s is unavailable", async name => {
     const project = { ownerUserId: owner, status: "active", projectType: "customer" };
     mocks.listResult.mockResolvedValueOnce({ status: "success", projects: [
       { ...project, projectId: host, projectName: "Planning" },
       { ...project, projectId: target, projectName: "Design" },
       { ...project, projectId: crypto.randomUUID(), projectName: "Reading" },
+      { ...project, projectId: crypto.randomUUID(), projectName: "Member", ownerUserId: other },
     ] });
     reply({ connections: [connection] });
-    await pickSpace(host, "What happened in Design?");
+    await pickSpace(host, `What happened in ${name}?`);
     expect(byId("space-target-select")).not.toBeNull();
+    expect(byId("space-target-select")!.textContent).toContain("Choose a space");
     await click("space-access-approve");
     expect(approve).not.toHaveBeenCalled();
   });
@@ -422,8 +438,37 @@ describe("Private Home chat and connected spaces", () => {
     expect(approve).not.toHaveBeenCalled();
     await pickSpace(host, "Has the application been released in launch (WEB)?");
     expect(approve).not.toHaveBeenCalled();
+    expect(byId("space-access-card")!.textContent).toContain("Connect Launch (web)?");
+    const change = byId("space-target-select")!;
+    expect(change.querySelector('[aria-hidden="true"]')?.textContent).toBe("Change");
+    expect(change.getAttribute("aria-labelledby")?.split(" ").map(id => document.getElementById(id)?.textContent))
+      .toEqual(expect.arrayContaining(["Change space", "Launch (web) · Personal"]));
     await click("space-access-approve");
     expect(approve).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: target }));
+  });
+
+  it("opens Change in one press and disambiguates names before approving a different target", async () => {
+    const project = { ownerUserId: owner, status: "active", projectType: "customer", orgName: "North" };
+    const south = crypto.randomUUID();
+    mocks.listResult.mockResolvedValueOnce({ status: "success", projects: [
+      { ...project, projectId: host, projectName: "Planning" },
+      { ...project, projectId: target, projectName: "Design" },
+      { ...project, projectId: crypto.randomUUID(), projectName: "Archive" },
+      { ...project, projectId: south, projectName: "Archive", orgName: "South" },
+    ] });
+    reply({ connections: [] });
+    await pickSpace(host, "Check Design");
+    await act(async () => byId("space-target-select")!.focus());
+    await click("space-target-select");
+    expect(option(target)!.getAttribute("aria-selected")).toBe("true");
+    expect(option(south)!.textContent).toBe("Archive · South");
+    await act(async () => option(south)!.click());
+    await vi.waitFor(() => expect(document.activeElement).toBe(byId("space-target-select")));
+    expect(byId("space-access-card")!.textContent).toContain("Connect Archive · South?");
+    expect(document.body.textContent).toContain("shared chats in Archive · South until you disconnect");
+    expect(approve).not.toHaveBeenCalled();
+    await click("space-access-approve");
+    expect(approve).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: south }));
   });
 
   it("keeps unavailable connections and other accounts out of the chat picker", async () => {
@@ -434,7 +479,7 @@ describe("Private Home chat and connected spaces", () => {
     expect(dismiss).toHaveBeenCalledOnce();
     reply({ connections: [] });
     await pickSpace(target);
-    expect(document.body.textContent).toContain("private chats in Design");
+    expect(document.body.textContent).toContain("private Design chats");
     mocks.selected = false;
     await click("space-access-approve");
     expect(approve).not.toHaveBeenCalled();

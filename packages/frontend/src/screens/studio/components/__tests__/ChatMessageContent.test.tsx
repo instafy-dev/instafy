@@ -161,6 +161,21 @@ describe("ChatMessageContent", () => {
       .toEqual(["@custom-agent", "@supplied-agent", "@octo"]);
   });
 
+  it("routes ordinary chat links through the current owner without bypassing a refusal", async () => {
+    const open = vi.fn(() => false);
+    const chat = "f72f60cc-91c3-4629-9870-8d0b46618ff1";
+    resolveConversationByController.mockReturnValue({ localId: "wrong-chat" });
+    await act(async () => root.render(
+      <ConversationMessageContext.Provider value={open}>
+        <MessageContent projectId="current" content={`See [[conversation:${chat}|Review]].`} />
+      </ConversationMessageContext.Provider>,
+    ));
+    container.querySelector<HTMLButtonElement>('[data-testid="chat-message-inline-reference"]')!.click();
+    expect(open).toHaveBeenCalledWith({ projectId: "current", conversationControllerId: chat });
+    expect(openConversationTab).not.toHaveBeenCalled();
+    expect(showStatusMock).toHaveBeenCalledOnce();
+  });
+
   it("keeps a connected citation scoped even when a local ID appears to match", async () => {
     const open = vi.fn(() => false);
     const target = "e9aac03b-ab7d-4596-89a6-aeac5744b723";

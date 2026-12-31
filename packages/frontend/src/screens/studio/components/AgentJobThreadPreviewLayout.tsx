@@ -1,6 +1,6 @@
 import { ReplyRowText } from "./useReplyRowLayout";
 import { useEffect, useId, useLayoutEffect, useMemo, useState } from "react";
-import type { CSSProperties, ComponentType, MouseEvent, MutableRefObject } from "react";
+import type { CSSProperties, ComponentType, MouseEvent, MutableRefObject, ReactNode } from "react";
 import {
   Activity,
   ClipboardCheck,
@@ -283,6 +283,7 @@ export type AgentJobThreadPreviewLayoutProps = {
   showHeaderAvatar: boolean;
   assistantAvatarMotion: AssistantAvatarMotion;
   showHeaderIdentity?: boolean;
+  threadSpeaker?: ReactNode;
   /**
    * True when the surrounding row's speaker header already shows the terminal
    * run-status marker; the preview then skips its own status caption so run
@@ -395,6 +396,7 @@ export function AgentJobThreadPreviewLayout({
   showHeaderAvatar,
   assistantAvatarMotion,
   showHeaderIdentity = true,
+  threadSpeaker,
   runStatusShownInEntryHeader = false,
   activity,
   earlierAttempts = NO_EARLIER_ATTEMPTS,
@@ -649,6 +651,9 @@ export function AgentJobThreadPreviewLayout({
     !["", "completed", "thinking", "reasoning"].includes(normalizeThreadPlaceholderText(previewText));
   const showSummaryBody = isCompleted && (hasUsefulFinalSummary || hasUsefulPreview || terminalStatusMarker !== null);
   const showReplyBody = showSummaryBody && (runFailurePresentation === null || showFailureBlock);
+  // Only a visible access card or its status replaces this saved runtime line.
+  const spaceAccessFallback = cards.length > 0 && !terminalStatusMarker && !runFailurePresentation &&
+    (hasUsefulFinalSummary ? finalSummaryDisplayContent : previewText).trim() === "I need read access to continue.";
   // The reply as the model writes it, until it lands. A failed turn whose
   // resend writes its reply before it shows anything else keeps its "Trying
   // again…" line (it holds focus after a press on Try again, until the turn
@@ -711,7 +716,7 @@ export function AgentJobThreadPreviewLayout({
     branchThreads.length === 0 &&
     shownReplyNotes.length === 0;
   if (isEmptySettledTurn) {
-    return null;
+    return threadSpeaker ?? null;
   }
 
   const renderThreadPreviewNotch = (offsetPx = THREAD_SPINE_DEFAULT_NOTCH_OFFSET_PX) =>
@@ -939,7 +944,12 @@ export function AgentJobThreadPreviewLayout({
       </div>
     );
 
-  return (
+  // Keep the Details button mounted while the last running label settles.
+  // An interruption, another heading or an engine attribution needs its own row.
+  const sharedHeading = Boolean(threadSpeaker) && showActivityLine && isCompleted &&
+    !lineLive && !holdingLastLabel && !lineStopNotice && !terminalStatusMarker &&
+    !turnEngineSpeakerLine && !showThreadPreviewHeader;
+  const preview = (
     // Clip only the horizontal axis: wide previews must not widen the chat,
     // but a vertical clip cut off the focus rings of the file chips, Review
     // changes and Undo that sit on this bubble's bottom edge. One axis clip
@@ -1019,7 +1029,8 @@ export function AgentJobThreadPreviewLayout({
         ) : null}
 
         {showActivityLine ? (
-          <div className="relative py-1">
+          <div className={sharedHeading ? "chat-turn-heading relative flex flex-wrap items-center gap-x-2" : "relative py-1"}>
+            {sharedHeading ? threadSpeaker : null}
             {renderThreadPreviewNotch()}
             {/* A stopped turn is one row: its line, then who stopped it when
                 it was someone else, and Continue, as a failed turn's block
@@ -1046,6 +1057,7 @@ export function AgentJobThreadPreviewLayout({
         {showReplyBody ? (
           <div
             className={`chat-thread-reply relative ${showActivityLine ? "pt-1" : "pt-2"} pb-0`}
+            data-space-access-fallback={spaceAccessFallback || undefined}
             data-workflow-spine-notch-anchor={hideThreadSpine ? "true" : undefined}
           >
             {renderThreadPreviewNotch()}
@@ -1180,4 +1192,5 @@ export function AgentJobThreadPreviewLayout({
       </div>
     </div>
   );
+  return <>{sharedHeading ? null : threadSpeaker}{preview}</>;
 }
