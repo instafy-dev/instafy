@@ -81,11 +81,11 @@ afterEach(async () => {
 });
 
 describe("recent chats across logins", () => {
-  it("orders visits and replies together while keeping identical destinations and read state separate", async () => {
+  it("uses visits for inclusion without changing activity or read state across logins", async () => {
     visits = [{ projectId, conversationId: second, visitedAt: 300 }, { projectId, conversationId: uuid(99), visitedAt: 400 }];
     await render({ notifications: [reply(shared, 100, { eventName: "run.failed" })] });
-    expect(output.chats.map(chat => [chat.title, chat.at, chat.unread])).toEqual([
-      ["Older", 300, false], ["Other login", 250, true], ["First login", 100, false],
+    expect(output.chats.map(chat => [chat.title, chat.at, chat.visitedAt, chat.unread])).toEqual([
+      ["Older", 50, 300, false], ["Other login", 250, undefined, true], ["First login", 100, undefined, false],
     ]);
     expect(mocks.activity).toHaveBeenCalledTimes(2);
     expect(mocks.activity).toHaveBeenCalledWith(expect.objectContaining({
@@ -93,7 +93,9 @@ describe("recent chats across logins", () => {
     }));
     visits = [{ projectId, conversationId: shared, visitedAt: 500 }];
     await act(async () => visitChange());
-    expect(output.chats[0]).toMatchObject({ account: active, at: 500, unread: false });
+    expect(output.chats[0]).toMatchObject({ account: active, at: 100, visitedAt: 500, unread: false });
+    await render({ notifications: [reply(shared, 450)] });
+    expect(output.chats[0]).toMatchObject({ account: active, at: 450, visitedAt: 500, unread: true });
     expect(mocks.activity).toHaveBeenCalledTimes(2);
   });
 

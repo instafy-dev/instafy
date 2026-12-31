@@ -29,10 +29,10 @@ describe("Studio recent chats", () => {
   let root: Root;
   const rows = () => [...host.querySelectorAll<HTMLButtonElement>('[data-testid="sidebar-recent-chat"]')];
   const click = async (index: number) => { await act(async () => { rows()[index].click(); }); };
-  const render = async (picker = false, unavailable = false, loading = false, visit = 1) => {
+  const render = async (picker = false, unavailable = false, loading = false, visit = 1, visibleId = "chat") => {
     await act(async () => root.render(<MemoryRouter><StudioRecentChats key={visit}
       userId="a" feed={{ ...fixture, loading, unavailable }} onOpen={fixture.onOpen} mobile={picker}
-      activeProjectId="project" visibleConversationId="chat"
+      activeProjectId="project" visibleConversationId={visibleId}
       picker={picker ? { activeId: "active", onSelect: fixture.onSelect, tabs: [
         { id: "active", projectId: "project", controllerId: "chat", conversationId: "local", orgKey: "org",
           title: here.title, spaceName: here.projectName, preview: false },
@@ -89,8 +89,10 @@ describe("Studio recent chats", () => {
   it("hides stale unread state only for the visible desktop chat", async () => {
     fixture.chats = [{ ...here, unread: true }, other, { ...here, projectId: "another", unread: true }];
     await render();
-    expect(rows().map(row => row.dataset.unread)).toEqual(["false", "true", "true"]);
-    expect(rows()[0].getAttribute("aria-label")).not.toContain("Unread");
+    const read = rows().filter(row => row.dataset.unread === "false");
+    expect(read).toHaveLength(1);
+    expect(read[0].getAttribute("aria-current")).toBe("page");
+    expect(read[0].getAttribute("aria-label")).not.toContain("Unread");
   });
 
   it("rechecks the destination, guards unfinished work and leaves marking read to the chat", async () => {
@@ -181,6 +183,46 @@ describe("Studio recent chats", () => {
     const active = host.querySelector<HTMLButtonElement>('[data-testid="mobile-navigation-chat-tab-active"]')!;
     await act(async () => active.click());
     expect(fixture.onSelect).toHaveBeenCalledWith("active");
+  });
+
+  it("keeps desktop visits in place, including ties, but moves a new reply up", async () => {
+    const older = { ...here, conversationId: "older", title: "Older", at: 1 };
+    const tied = { ...here, conversationId: "tied", title: "Tied" };
+    fixture.chats = [here, tied, older];
+    await render();
+    const initial = rows();
+    await click(2);
+    fixture.chats = [{ ...older, visitedAt: 4 }, tied, here];
+    await render(false, false, false, 1, "older");
+    expect(rows()).toEqual(initial);
+    expect(initial[2].getAttribute("aria-current")).toBe("page");
+    fixture.chats = [{ ...older, at: 5, unread: true }, tied, here];
+    await render();
+    expect(rows()[0]).toBe(initial[2]);
+    expect(rows()[0].dataset.unread).toBe("true");
+  });
+
+  it("keeps the eight shortcuts in place when opening an older unread chat", async () => {
+    const recent = Array.from({ length: 8 }, (_, index) => ({
+      ...here, conversationId: String(index), at: 10 - index, title: `Chat ${index}`,
+    }));
+    fixture.chats = [...recent, { ...here, unread: true }];
+    await render(false, false, false, 1, "0");
+    const before = rows();
+    await click(8);
+    fixture.chats = [...recent, here];
+    await render();
+    expect(rows()).toEqual(before);
+    expect(before[8].dataset.unread).toBe("false");
+    fixture.chats = [{ ...here, visitedAt: 20 }, ...recent];
+    await render();
+    expect(rows()).toEqual(before);
+    // A navigation guard may decline a subsequent press.
+    await click(0);
+    expect(rows()).toEqual(before);
+    fixture.chats = recent;
+    await render();
+    expect(rows()).toEqual(before.slice(0, 8));
   });
 
   it("keeps older unread chats visible after the short recent list", async () => {

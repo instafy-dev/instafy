@@ -55,8 +55,6 @@ type FilesExplorerTreeProps = {
   touchDensity?: boolean;
 };
 
-const MARKDOWN_OUTLINE_INDENT_REM = 1.625;
-
 export function FilesExplorerTree({
   rootPath,
   entriesMap,
@@ -140,57 +138,41 @@ export function FilesExplorerTree({
             ? renderDirectoryStatus?.(normalizedEntryPath) ?? null
             : null;
 
-        const renderMarkdownOutlineNodes = (
-          nodes: MarkdownOutlineTreeItem[],
-          outlineDepth = 1,
-        ): ReactNode => (
+        const renderMarkdownOutlineNodes = (nodes: MarkdownOutlineTreeItem[]): ReactNode => (
           <ul className="space-y-1">
             {nodes.map((section) => {
               const sectionKey = `${normalizedEntryPath}:${section.slug}`;
               const hasChildren = section.children.length > 0;
               const isSectionExpanded = !collapsedMarkdownSectionKeys.has(sectionKey);
-              const sectionRowSurfaceClassName = `${LIST_ROW_SURFACE_BASE} ${listRowSurfaceToneClassName(false)} ${LIST_ROW_FOCUS_WITHIN_RING} w-full ${touchDensity ? "px-3" : "px-2.5"} text-slate-500 dark:text-slate-400`;
+              const sectionRowSurfaceClassName = `${LIST_ROW_SURFACE_BASE} ${listRowSurfaceToneClassName(false)} ${LIST_ROW_FOCUS_WITHIN_RING} w-full ${touchDensity ? "px-3.5" : "px-2.5"} text-slate-500 dark:text-slate-400`;
 
               return (
                 <li key={sectionKey}>
-                  <div className="group">
-                    <div style={{ marginLeft: `${outlineDepth * MARKDOWN_OUTLINE_INDENT_REM}rem` }}>
-                      <div
-                        className={`grid min-w-0 grid-cols-[1.25rem_minmax(0,1fr)] items-center gap-1.5 ${sectionRowSurfaceClassName}`}
-                      >
-                        <TreeRowMarkerSlot>
-                          {hasChildren ? (
-                            <TreeDisclosureButton
-                              expanded={isSectionExpanded}
-                              className={disclosureClassName}
-                              onPress={() =>
-                                onToggleMarkdownSectionCollapse(normalizedEntryPath, section.slug)
-                              }
-                              label={
-                                isSectionExpanded
-                                  ? `Collapse ${section.title}`
-                                  : `Expand ${section.title}`
-                              }
-                              title={isSectionExpanded ? "Collapse section" : "Expand section"}
-                            />
-                          ) : null}
-                        </TreeRowMarkerSlot>
-                        <button
-                          type="button"
-                          onClick={() => void onSelectMarkdownSection(entry, section)}
-                          className={`min-w-0 rounded-[inherit] border-0 bg-transparent ${touchDensity ? "py-2 text-sm leading-5" : `py-1.5 ${DRAWER_LIST_ROW_TEXT_CLASS}`} text-left text-slate-500 focus-visible:outline-none dark:text-slate-400`}
-                          data-testid={`files-markdown-heading-${entry.path.replace(/[^a-zA-Z0-9]/g, "-")}-${section.slug.replace(/[^a-zA-Z0-9]/g, "-")}`}
-                        >
-                          <span className="truncate">{section.title}</span>
-                        </button>
-                      </div>
-                    </div>
-                    {hasChildren && isSectionExpanded ? (
-                      <div className="mt-1">
-                        {renderMarkdownOutlineNodes(section.children, outlineDepth + 1)}
-                      </div>
-                    ) : null}
+                  <div className={`flex items-center gap-1.5 ${sectionRowSurfaceClassName}`}>
+                    <TreeRowMarkerSlot className={markerClassName}>
+                      {hasChildren ? (
+                        <TreeDisclosureButton
+                          expanded={isSectionExpanded}
+                          className={disclosureClassName}
+                          onPress={() => onToggleMarkdownSectionCollapse(normalizedEntryPath, section.slug)}
+                          label={isSectionExpanded ? `Collapse ${section.title}` : `Expand ${section.title}`}
+                          title={isSectionExpanded ? "Collapse section" : "Expand section"}
+                        />
+                      ) : null}
+                    </TreeRowMarkerSlot>
+                    <button
+                      type="button"
+                      onClick={() => void onSelectMarkdownSection(entry, section)}
+                      title={section.title}
+                      className={`min-w-0 flex-1 truncate border-0 bg-transparent ${touchDensity ? "py-2 text-sm leading-5" : `py-1.5 ${DRAWER_LIST_ROW_TEXT_CLASS}`} text-left text-slate-500 focus-visible:outline-none dark:text-slate-400`}
+                      data-testid={`files-markdown-heading-${entry.path.replace(/[^a-zA-Z0-9]/g, "-")}-${section.slug.replace(/[^a-zA-Z0-9]/g, "-")}`}
+                    >
+                      {section.title}
+                    </button>
                   </div>
+                  {hasChildren && isSectionExpanded ? (
+                    <div className="mt-1 pl-3">{renderMarkdownOutlineNodes(section.children)}</div>
+                  ) : null}
                 </li>
               );
             })}
@@ -293,7 +275,7 @@ export function FilesExplorerTree({
                 ) : null}
               </div>
               {entry.kind === "directory" && !folderNavigates && isExpanded ? (
-                <div className={touchDensity ? "mt-1.5 pl-2" : "mt-2 pl-2"}>
+                <div className={touchDensity ? "mt-1.5 pl-3" : "mt-1 pl-3"}>
                   {childListingStatus ? (
                     <div
                       className={touchDensity ? "px-3.5 py-2" : "px-2.5 py-1"}
@@ -306,14 +288,17 @@ export function FilesExplorerTree({
                 </div>
               ) : null}
               {isMarkdownEntry && isMarkdownExpanded ? (
-                <div className="mt-2">
+                <div className="mt-1">
                   {isMarkdownOutlineLoading ? (
                     <div className="inline-flex items-center gap-2 px-2.5 py-1.5 text-xs text-slate-500 dark:text-slate-400">
                       <Spinner aria-hidden="true" size="xs" tone="slate" />
                       <span>Loading sections…</span>
                     </div>
                   ) : markdownOutlineTree.length > 0 ? (
-                    renderMarkdownOutlineNodes(markdownOutlineTree)
+                    // Align the first heading with the filename, one marker and gap in.
+                    <div className={touchDensity ? "pl-[2.375rem]" : "pl-[1.625rem]"}>
+                      {renderMarkdownOutlineNodes(markdownOutlineTree)}
+                    </div>
                   ) : (
                     <Text as="div" variant="caption" tone="muted" className="px-2.5 py-1">
                       No headings in this file yet.
@@ -327,7 +312,7 @@ export function FilesExplorerTree({
       };
 
       return (
-        <ul className={depth === 0 ? (touchDensity ? "space-y-1.5" : "space-y-1") : touchDensity ? "mt-1 space-y-1.5 pl-2" : "mt-1 space-y-1 pl-2"}>
+        <ul className={touchDensity ? "space-y-1.5" : "space-y-1"}>
           {shouldShowCreateFolderRow ? (
             <li key={`__create-folder-${normalizedPath || "root"}`}>
               <div className={`flex items-center gap-2 rounded-lg border border-slate-200 bg-white ${createRowClassName} text-slate-700 shadow-sm shadow-slate-900/5 ${DARK_DIVIDER_BORDER_CLASS} ${DARK_PANEL_BG_CLASS} dark:text-slate-100 dark:shadow-none`}>
@@ -462,7 +447,7 @@ export function FilesExplorerTree({
                 </div>
               </Button>
               {settingsExpanded ? (
-                <ul className="mt-1 space-y-1 pl-2">
+                <ul className="mt-1 space-y-1 pl-3">
                   {instafyEntries.map((entry) => renderEntryNode(entry, depth + 1))}
                 </ul>
               ) : null}

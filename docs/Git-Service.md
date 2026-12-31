@@ -785,9 +785,10 @@ In a conversation, **Use in chat** attaches the selected document, GLB or
 map revision to the composer. It closes the comparison without saving or
 sending. See [Work from a saved version](Artifact-Context.md#work-from-a-saved-version).
 
-- **History**: saved versions read from the default origin, 20 per page with Show more where
-  the origin pages history. Each version can be reviewed or reverted; Revert saves a new version
-  that undoes it (`POST /git/revert-commit {commit, base}`) and never rewrites history.
+- **History** lists saved versions from the default origin, 20 per page with Show more where
+  the origin pages history. Select a version anywhere on its row to expand or collapse its
+  details. **Review version** opens the changes. **Revert** undoes those changes
+  in a new version (`POST /git/revert-commit {commit, base}`) and never rewrites history.
   After Revert, Restore or Use this version saves a new version, Studio asks
   the single ready machine serving the hosted space to follow that version.
   This updates the current folder even when another machine saved the work

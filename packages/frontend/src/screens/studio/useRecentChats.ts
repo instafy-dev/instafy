@@ -12,7 +12,7 @@ import { PROJECT_ACCESS_REFRESH_EVENT, type ProjectAccessRefreshEventDetail } fr
 import { startGatedInterval } from "../../runtime/pollingGate";
 import { controllerClient, type NotificationInboxItem } from "../../sdk/instafy";
 import { isAccountSwitchingAllowed } from "../../services/runtimeController/core";
-import { authorizedChats, updateChatRecency, type ChatMetadata, type RecentChat } from "./recentChats";
+import { authorizedChats, recentChatTime, updateChatRecency, type ChatMetadata, type RecentChat } from "./recentChats";
 
 export type { RecentChat } from "./recentChats";
 
@@ -219,7 +219,7 @@ export function useRecentChats({ userId, accessToken, signedIn, inboxItems, noti
       chats.push(...rows.chats);
       if (rows.latestMissing > snapshot.requestedAt && rows.latestMissing <= Date.now()) missing.push(account);
     }
-    return { chats: chats.sort((a, b) => b.at - a.at), missing };
+    return { chats: chats.sort((a, b) => recentChatTime(b) - recentChatTime(a)), missing };
   }, [accounts, snapshots, inboxItems, notifications, visibleConversationId]);
   useEffect(() => { if (missing.length) actions.current?.refresh(missing); }, [missing]);
 
