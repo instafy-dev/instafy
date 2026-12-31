@@ -89,6 +89,13 @@ run title. The automatic build uses `false` and publishes the commit-specific
 indexes. An explicit `true` also requests updates to `latest` and `webdev`.
 The title describes the request. Verify the sealed manifest for the result.
 
+The service and runtime publishers retry a failed push of the same scanned
+image up to three times, after 5, 10 and 15 seconds. They accept only Docker's
+`unknown blob` response or a list containing only
+`manifest blob unknown: blob unknown to registry` errors after recognized
+layer progress. Mixed failures and unfamiliar output stop the push. Only a
+successful attempt can supply the digest for the registry visibility check.
+
 Exported layer caches (the registry cache in CI) never contain cache mounts.
 Release builds therefore also copy the cooked target into the `builder-deps`
 layer at `/src/cooked-target`. `builder` fills an empty mount from that copy
