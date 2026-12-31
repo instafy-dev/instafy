@@ -25,6 +25,24 @@
 .studio-context-layout[data-rotating="keyboard"] {
   animation: studio-keyboard-turn 245ms cubic-bezier(.3, .15, .55, 1);
 }
+/* WebKit can paint the wide draft while the screen is still nearly
+   upright. Keep it near portrait width through the diagonal and tuck
+   both ends inside the rotating screen before expanding it. */
+@keyframes studio-widen-draft {
+  0%, 70% { width: 46%; }
+  28% { translate: none; }
+  48%, 62% { transform: translateX(10%) scale(.7); }
+  70% { translate: var(--draft-turn-offset, 0px) -44px; }
+}
+@media (width < 1024px) {
+  @container chat-reading-area (width > 520px) {
+    .studio-context-layout[data-keyboard-left] .chat-composer-form { --draft-turn-offset: 40cqw; }
+    .studio-context-layout[data-native-ios][data-rotating="keyboard"] .chat-composer-form:focus-within {
+      margin-inline-start: 0;
+      animation: studio-widen-draft 245ms ease-in-out;
+    }
+  }
+}
 .studio-context-layout[data-rotating="return"] {
   /* Leave room for Send as the keyboard moves, then finish before the phone is upright. */
   animation: studio-keyboard-turn 270ms cubic-bezier(.64, 0, .6, .48);

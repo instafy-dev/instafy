@@ -291,9 +291,10 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
         guard traitCollection.userInterfaceIdiom == .phone, let size = view.window?.bounds.size,
               let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
               size.width > size.height, frame.width == size.height, frame.height > 0, frame.height < size.height else { return }
+        let keyboardOnLeft = view.window?.windowScene?.interfaceOrientation == .landscapeLeft
         bridge?.triggerWindowJSEvent(
             eventName: "instafyKeyboardRotation",
-            data: "{ \"width\": \(Int(size.width)), \"height\": \(Int(size.height - frame.height)) }"
+            data: "{ \"width\": \(Int(size.width)), \"height\": \(Int(size.height - frame.height)), \"keyboardOnLeft\": \(keyboardOnLeft) }"
         )
     }
 

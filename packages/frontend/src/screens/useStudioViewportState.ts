@@ -239,8 +239,10 @@ export function useStudioViewportState({
     const keyboardHasShrunkView = () =>
       keyboardOpen && window.innerHeight < (closedHeights.get(viewportKey()) ?? 0) - 1;
     const onKeyboardRotation = (event: Event) => {
-      const { width, height } = event as Event & { width: number; height: number };
+      const { width, height, keyboardOnLeft } = event as Event & { width: number; height: number; keyboardOnLeft?: boolean };
       if (width > height && height > 0) {
+        // WebKit can still report portrait on the first wide paint.
+        document.activeElement?.closest(".studio-context-layout")?.toggleAttribute("data-keyboard-left", !!keyboardOnLeft);
         keyboardViewports.set(width, height);
         // A long chat may start rewrapping before the hide event arrives.
         if (turnFromWidth !== null) schedule();
