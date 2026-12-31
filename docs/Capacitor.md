@@ -344,7 +344,9 @@ shells and Safari keep their system behavior; Android's keyboard policy is uncha
 
 On iPhone, Studio responds to Capacitor's `keyboardWillShow` and `keyboardWillHide`
 window events. In chat, the transcript and draft move together as the keys open or
-close. Reduce Motion skips that transition. Studio drops the bottom
+close. In portrait, tapping the editor starts the motion before the resize event
+so the first keyboard frame clears Send. This requires an updated iPhone build
+and skips attached hardware keyboards. Reduce Motion skips both stages. Studio drops the bottom
 safe-area inset while the keyboard covers the home indicator and restores it on dismissal.
 In a chat, the page background matches the panel behind the composer. Capacitor
 copies it to the window when the keyboard opens. The iPhone shell uses that

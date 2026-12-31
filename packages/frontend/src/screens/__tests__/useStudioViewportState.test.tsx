@@ -384,13 +384,16 @@ describe("Studio viewport and software-keyboard state", () => {
     capacitor.platform = "ios";
     await render(); await focus();
     container.className = "chat-composer-form";
+    const input = container.querySelector("input")!;
+    input.dataset.keyboardTap = "";
     expect(state.keyboardMotion).toBeUndefined();
     await keyboardWillShow(336);
     expect(state.keyboardMotion).toBe("opening");
     await act(async () => { window.dispatchEvent(new Event("keyboardDidShow")); });
     await resize(464, 464);
     expect(state.keyboardMotion).toBeUndefined();
-    container.querySelector("input")!.blur();
+    expect(input.hasAttribute("data-keyboard-tap")).toBe(false);
+    input.blur();
     await keyboardWillHide(); await resize(800, 800);
     expect(state.keyboardMotion).toBe("closing");
     // WebKit can briefly echo a keyboard-sized viewport after restoring.
