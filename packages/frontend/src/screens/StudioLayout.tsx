@@ -1938,6 +1938,7 @@ function StudioLayoutInner() {
     <ControllerNoticeActionsProvider value={controllerNoticeActionsValue}>
       <div
         className="studio-context-layout relative flex h-screen min-h-screen overflow-hidden bg-slate-50 dark:bg-[var(--color-studio-dark-canvas)]"
+        data-keyboard-open={keyboardOpen || undefined}
         data-keyboard-moving={keyboardMotion}
         data-rotating={rotationStartPx ? (rotating ? "keyboard" : "return") : rotating}
         data-native-ios={Capacitor.getPlatform() === "ios" || undefined}

@@ -17,12 +17,30 @@
   }
 }
 
+/* The first keyboard frame can cover Send before keyboardWillShow reaches
+   WebKit. Start the chat on tap and hand off to the measured resize. */
+@keyframes studio-keyboard-start {
+  from { transform: translateY(0); }
+  33%, 100% { transform: translateY(-80px); }
+}
+@media (prefers-reduced-motion: no-preference) and (orientation: portrait) {
+  .studio-context-layout[data-native-ios]:not([data-rotating], [data-keyboard-moving], [data-keyboard-open])
+    [data-testid="chat-panel-root"]:has(#studio-chat-input[data-keyboard-tap]:focus) {
+    animation: studio-keyboard-start 170ms linear;
+  }
+}
+
 /* Keep the transcript and draft together as the keyboard covers or
    reveals the home indicator. Rotation has its own sizing animation. */
 @media (prefers-reduced-motion: no-preference) {
   .studio-context-layout[data-native-ios][data-keyboard-moving]:not([data-rotating]) {
     /* The keyboard is already moving by the first WebKit paint. */
     --keyboard-timing: 300ms cubic-bezier(.15, .64, .25, 1) -10ms;
+    @media (orientation: portrait) {
+      &[data-keyboard-moving="opening"]:has([data-keyboard-tap]) {
+        --keyboard-timing: 310ms cubic-bezier(.15, .64, .25, 1) -23ms;
+      }
+    }
     /* Give UIKit time to expand the web view past the old keyboard edge. */
     &[data-keyboard-moving="closing"] {
       --keyboard-timing: 260ms cubic-bezier(.32, .04, .18, 1);

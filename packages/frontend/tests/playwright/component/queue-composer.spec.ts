@@ -223,6 +223,39 @@ test("the iPhone keyboard uncovers the dark chat background", async ({ page }) =
   expect(errors).toEqual([]);
 });
 
+test("the iPhone draft gets a head start only before the software keyboard moves", async ({ page }) => {
+  const { errors } = await openFixture(page, { width: 402, reopen: "studio", draft: "Will it rain?" });
+  await openSavedChat(page).click();
+  const input = editor(page);
+  await input.evaluate(node => {
+    const shell = document.getElementById("root")!;
+    shell.className = "studio-context-layout";
+    shell.dataset.nativeIos = "true";
+    node.closest("form")!.parentElement!.dataset.testid = "chat-panel-root";
+  });
+  const panel = page.getByTestId("chat-panel-root");
+  await input.click();
+  await expect(panel).toHaveCSS("animation-name", "none");
+  await input.blur();
+  await page.evaluate(() => { document.documentElement.dataset.iphoneKeyboard = ""; });
+  await input.focus();
+  await expect(panel).toHaveCSS("animation-name", "none");
+  await input.blur();
+  await input.click();
+  await expect(panel).toHaveCSS("animation-name", "studio-keyboard-start");
+  await page.locator("#root").evaluate(node => { node.dataset.keyboardMoving = "opening"; });
+  await expect(panel).toHaveCSS("animation-name", "none");
+  await page.locator("#root").evaluate(node => {
+    node.dataset.keyboardOpen = "true";
+    delete node.dataset.keyboardMoving;
+  });
+  await expect(panel).toHaveCSS("animation-name", "none");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.locator("#root").evaluate(node => { delete node.dataset.keyboardOpen; });
+  await expect(panel).toHaveCSS("animation-name", "none");
+  expect(errors).toEqual([]);
+});
+
 test("the first wide iPhone draft fits while the keyboard turns", async ({ page }) => {
   const { errors } = await openFixture(page, { width: 874, reopen: "studio", draft: "Will it rain?" });
   await openSavedChat(page).click();
