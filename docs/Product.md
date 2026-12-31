@@ -222,9 +222,11 @@ without changing the current workspace tab. On mobile, Chats remains a destinati
 Chats and Files reveal their filters on demand from the header. The Files filter
 matches names and paths in already-loaded folders and states that scope beside the
 input. Closing it clears the query; Escape returns focus to its toggle. File
-breadcrumbs appear only below the workspace root. On mobile, Files shares the
-navigation header, with secondary file actions in its More menu. Collapsed navigation keeps these headers inside
-the pane so the team and space pickers remain usable. Phone layouts retain their
+breadcrumbs appear only below the workspace root. In Files, expand a Markdown
+file to see its headings. Hover over a shortened heading to read the full text.
+On mobile, Files shares the navigation header, with secondary file actions in
+its More menu. Collapsed navigation keeps these headers inside the pane so the
+team and space pickers remain usable. Phone layouts retain their
 full-screen lists and navigation.
 
 Narrow layouts use a single working header for the current chat or page. Activity has
@@ -723,8 +725,10 @@ mobile presentation does not add a sidebar-history entry. Dismissal returns to t
 app visit, or removes only the picker from a direct-entry URL. Ordinary mobile sidebar drill-ins
 still use their own one-level Back behavior.
 
-**Recent chats** shows the eight latest conversations across signed-in accounts,
-plus older unread conversations. The order uses chat activity and local visits.
+**Recent chats** uses chat activity and local visits to pick eight conversations
+across signed-in accounts. It also shows older unread conversations. The desktop
+sidebar orders them by chat activity. Opening a chat leaves it in place, while
+a new message can move it up. An older unread chat stays visible while you read it.
 Each row shows the chat and space, with an email only for another login. A blue dot
 means unread. Full history, Home and Activity stay scoped to the current account.
 While a mobile picker is open, updates change dots in place and new rows appear at

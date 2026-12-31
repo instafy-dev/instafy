@@ -353,7 +353,7 @@ describe("HistoryDrawer: Unsaved work", () => {
   });
 
   it.each([
-    ["source-control-history-review", { kind: "savedVersion", commit: HEAD, routing: "default" }],
+    ["source-control-history-review-inline", { kind: "savedVersion", commit: HEAD, routing: "default" }],
     ["unsaved-work-review", { kind: "unsavedWork", ref: RECOVERY }],
   ] as const)("replaces compact History with the selected review for %s", async (button, expected) => {
     let chrome: ReturnType<typeof useStudioLayoutChromeState>;
@@ -367,6 +367,11 @@ describe("HistoryDrawer: Unsaved work", () => {
     }
     await act(async () => root.render(<BrowserRouter><CompactHistory /></BrowserRouter>));
     await flush();
+    if (expected.kind === "savedVersion") {
+      await press(container, "source-control-history-toggle");
+      expect(q(container, "source-control-drawer")).not.toBeNull();
+      expect(mocks.requestUrlNavigation).not.toHaveBeenCalled();
+    }
     expect(q(container, button)).not.toBeNull();
     await press(container, button);
     expect(q(container, "source-control-drawer")).toBeNull();

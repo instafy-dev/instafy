@@ -15,7 +15,13 @@ export interface RecentChat {
   conversationId: string;
   title: string;
   unread: boolean;
+  /** Latest chat activity, independent of when someone opened the chat. */
   at: number;
+  visitedAt?: number;
+}
+
+export function recentChatTime(chat: RecentChat) {
+  return Math.max(chat.at, chat.visitedAt ?? 0);
 }
 
 export type ChatMetadata = RecentChat & { orgId: string | null };
@@ -48,8 +54,8 @@ export function authorizedChats(account: StudioAccount, items: readonly RecentCh
   return [...chats.values()];
 }
 
-/** Join within one login. A visit can move a chat, but only the owning
- * account's inbox and notification state decide whether it is read. */
+/** Visits can qualify older chats for the shortlist. Only the owning
+ * account's inbox and notifications update activity and unread state. */
 export function updateChatRecency(
   authorized: readonly ChatMetadata[],
   visits: readonly RecentChatVisit[],
@@ -58,16 +64,21 @@ export function updateChatRecency(
 ) {
   const chats = new Map(authorized.map(chat => [key(chat.projectId, chat.conversationId), { ...chat }]));
   let latestMissing = 0;
-  function update(projectId: string, conversationId: string, at: number, unread: boolean) {
+  function lookup(projectId: string, conversationId: string, at: number) {
     const chat = chats.get(key(projectId, conversationId));
-    if (!chat) {
-      if (Number.isFinite(at)) latestMissing = Math.max(latestMissing, at);
-      return;
-    }
+    if (!chat && Number.isFinite(at)) latestMissing = Math.max(latestMissing, at);
+    return chat;
+  }
+  function update(projectId: string, conversationId: string, at: number, unread: boolean) {
+    const chat = lookup(projectId, conversationId, at);
+    if (!chat) return;
     if (Number.isFinite(at)) chat.at = Math.max(chat.at, at);
     if (unread) chat.unread = true;
   }
-  for (const visit of visits) update(visit.projectId, visit.conversationId, visit.visitedAt, false);
+  for (const visit of visits) {
+    const chat = lookup(visit.projectId, visit.conversationId, visit.visitedAt);
+    if (chat) chat.visitedAt = visit.visitedAt;
+  }
   for (const item of inboxItems) update(item.projectId, item.conversationId, Date.parse(item.lastMessageAt), true);
   for (const item of notifications) {
     if (item.eventName !== "conversation.reply" || typeof item.resourceId !== "string") continue;

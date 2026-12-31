@@ -2102,7 +2102,7 @@ export function FilesPanel({
         ) : null}
 
         <div
-          className="mt-3 min-h-0 flex-1 overflow-y-auto"
+          className="-mx-4 mt-1 min-h-0 flex-1 overflow-y-auto scroll-py-1 px-2 py-1"
           data-testid="files-explorer-scroll"
           onContextMenu={(event) => {
             event.preventDefault();

@@ -7,6 +7,7 @@ import { Text } from "../../../components/Text";
 import {
   LIST_ROW_FOCUS_RING,
   LIST_ROW_SURFACE_BASE,
+  LIST_ROW_SURFACE_IDLE,
 } from "../../../components/listRowStyles";
 import { DARK_DIVIDER_BORDER_CLASS } from "../../../theme/darkSurfaces";
 import { useConversations } from "../../../conversations/ConversationsProvider";
@@ -840,29 +841,37 @@ export function HistoryDrawer({
                     const parsed = parseSavedVersionSubject(entry.subject);
                     const author = resolveHistoryAuthor(entry);
                     const isExpanded = expanded.has(entry.commit);
+                    const detailsId = `${savedVersionsLabelId}-${entry.commit}`;
                     const reverting = revertingCommit === entry.commit;
                     return (
                       <div
                         key={entry.commit}
-                        className={[LIST_ROW_SURFACE_BASE, "pl-1 pr-2 py-1.5"].join(" ")}
                         data-testid="source-control-history-entry"
                         data-expanded={isExpanded ? "true" : "false"}
                       >
-                        <div className="flex items-center gap-2">
-                          <button
-                            ref={(element) => {
-                              if (element) {
-                                rowButtonsRef.current.set(entry.commit, element);
-                              } else {
-                                rowButtonsRef.current.delete(entry.commit);
-                              }
-                            }}
-                            type="button"
-                            className={[
-                              "flex min-w-0 flex-1 flex-col items-start gap-1 rounded-lg px-1 text-left @min-[36rem]:flex-row @min-[36rem]:items-center @min-[36rem]:gap-3",
-                              LIST_ROW_FOCUS_RING,
-                            ].join(" ")}
-                            onClick={() => openSavedVersion(entry)}
+                        <button
+                          ref={(element) => {
+                            if (element) {
+                              rowButtonsRef.current.set(entry.commit, element);
+                            } else {
+                              rowButtonsRef.current.delete(entry.commit);
+                            }
+                          }}
+                          type="button"
+                          className={[
+                            "flex w-full items-center gap-2 py-1.5 pl-1 pr-2 text-left pointer-coarse:min-h-11",
+                            LIST_ROW_SURFACE_BASE,
+                            LIST_ROW_SURFACE_IDLE,
+                            LIST_ROW_FOCUS_RING,
+                          ].join(" ")}
+                          onClick={() => toggleExpanded(entry.commit)}
+                          data-testid="source-control-history-toggle"
+                          aria-expanded={isExpanded}
+                          aria-controls={isExpanded ? detailsId : undefined}
+                          title={isExpanded ? "Collapse saved version details" : "Expand saved version details"}
+                        >
+                          <span
+                            className="flex min-w-0 flex-1 flex-col items-start gap-1 px-1 @min-[36rem]:flex-row @min-[36rem]:items-center @min-[36rem]:gap-3"
                             data-testid="source-control-history-review"
                           >
                             <Text
@@ -903,29 +912,16 @@ export function HistoryDrawer({
                                 </Badge>
                               ) : null}
                             </Text>
-                          </button>
-                          <IconButton
-                            variant="ghost"
-                            size="xs"
-                            radius="full"
-                            onPress={() => toggleExpanded(entry.commit)}
-                            data-testid="source-control-history-toggle"
-                            aria-expanded={isExpanded}
-                            aria-label={isExpanded ? "Collapse saved version details" : "Expand saved version details"}
-                            title={isExpanded ? "Collapse" : "Expand"}
-                            tone="muted"
-                          >
-                            <NavArrowRight
-                              className={`h-4 w-4 shrink-0 text-slate-500 transition-transform dark:text-slate-500 ${
-                                isExpanded ? "rotate-90" : ""
-                              }`}
-                              aria-hidden="true"
-                            />
-                          </IconButton>
-                        </div>
+                          </span>
+                          <NavArrowRight
+                            className={`mx-1 h-4 w-4 shrink-0 text-slate-500 transition-transform ${isExpanded ? "rotate-90" : ""}`}
+                            aria-hidden="true"
+                          />
+                        </button>
                         {isExpanded ? (
                           <div
-                            className={`mt-2 border-t border-slate-200/70 pt-2 text-xs text-slate-500 ${DARK_DIVIDER_BORDER_CLASS} dark:text-slate-400`}
+                            id={detailsId}
+                            className={`ml-1 mr-2 mt-0.5 border-t border-slate-200/70 pb-1.5 pt-2 text-xs text-slate-500 ${DARK_DIVIDER_BORDER_CLASS} dark:text-slate-400`}
                           >
                             <div className="text-slate-600 dark:text-slate-300">{parsed.fullSubject}</div>
                             <div className="mt-2 flex flex-wrap items-center gap-2">

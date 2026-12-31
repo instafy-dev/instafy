@@ -1147,7 +1147,7 @@ export function StudioSidebar({
         aria-expanded={desktopRail ? isConversationHistoryActive : undefined}
         aria-label={`${chatHeading}, browse all chats in this space`} title="Browse all chats in this space"
         onPress={() => runDestination(onOpenConversationHistory)}
-        className={`min-w-0 flex-1 justify-start gap-1 !px-2 text-xs ${!desktopRail ? "!min-h-11" : ""} ${getSidebarRowToneClass(isConversationHistoryActive)}`}>
+        className={`min-w-0 flex-1 justify-start gap-1 !px-2 text-xs data-[pressed]:!translate-y-0 data-[pressed]:!scale-100 ${!desktopRail ? "!min-h-11" : ""} ${getSidebarRowToneClass(isConversationHistoryActive)}`}>
         <span className="truncate">{chatHeading}</span>
         <NavArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
       </Button> : <h2 className="px-2 py-2 text-xs font-medium">{chatHeading}</h2>}
@@ -1430,7 +1430,8 @@ export function StudioSidebar({
             {spaceControl}
           </li> : null}
           {recentLayout ? <>
-            <li className="flex shrink-0 items-center gap-1 px-2" data-testid="sidebar-chat-row">{chatActions}</li>
+            {/* New chat can disappear while access to another space is checked. */}
+            <li className="flex min-h-8 shrink-0 items-center gap-1 px-2 pointer-coarse:min-h-11" data-testid="sidebar-chat-row">{chatActions}</li>
             <li className={`min-h-12 flex-1 scroll-pb-4 overflow-y-auto overflow-x-hidden px-2 pb-4 [mask-image:linear-gradient(to_top,transparent,#000_1rem)] forced-colors:[mask-image:none] ${mobileTools ? "[@media(max-height:500px)]:flex-none [@media(max-height:500px)]:overflow-visible" : ""}`}>{recentChats}</li>
           </> : null}
           {homeShortcuts ? null : selectedTeamHasActiveSpace ? <SidebarPanelGroup strip={recentLayout}>

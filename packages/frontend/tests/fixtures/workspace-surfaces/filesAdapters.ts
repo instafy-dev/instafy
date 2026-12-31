@@ -6,7 +6,7 @@ const contents: Record<string, string> = {
   "README.md": "# Project workspace\n\nA small example project for reviewing Files on mobile and desktop.\n\n## Getting started\n\nOpen **docs** to browse the project notes, or use the filter to find a loaded file.\n\n- The explorer keeps its own scroll area.\n- File previews use the available workspace.\n- On mobile, Back returns to the file list.\n\n## Navigation checklist\n\n1. Expand a folder.\n2. Open that folder using its arrow action on desktop, or tap it on mobile.\n3. Return to Root using the breadcrumb.\n\n## Notes\n\nThese files are local preview data. No workspace or backend is changed.\n",
   "docs/guide.md": "# Workspace guide\n\nKeep project context close to the conversation.\n\n## Files and folders\n\nUse the explorer for navigating a project. The filter searches folders that have already loaded.\n\n## Mobile preview\n\nThe back button returns to the same file list.\n",
   "docs/release-checklist.md": "# Release checklist\n\n- Review changes.\n- Check small and large layouts.\n- Verify keyboard navigation.\n",
-  "docs/product-navigation-review-with-a-deliberately-long-file-name-for-small-screens.md": "# Long filename review\n\nThe filename stays available without pushing file controls outside a narrow screen.\n",
+  "docs/product-navigation-review-with-a-deliberately-long-file-name-for-small-screens.md": "# Long filename review\n\nThe filename stays available without pushing file controls outside a narrow screen.\n\n## Navigating to a section with a deliberately long heading in the file explorer\n\n### Keyboard shortcuts\n",
   "src/App.tsx": "export function App() {\n  return <main>Hello, workspace.</main>;\n}\n",
   "src/styles/theme.css": ":root {\n  color-scheme: light dark;\n}\n",
 };

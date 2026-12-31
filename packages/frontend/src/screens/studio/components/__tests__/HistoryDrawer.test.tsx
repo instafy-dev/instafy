@@ -191,7 +191,7 @@ describe("HistoryDrawer", () => {
     await render();
     expect(q(container, "history-error")).toBeNull();
     expect(q(container, "history-stale-notice")).not.toBeNull();
-    expect(q(container, "source-control-history-review")).not.toBeNull();
+    expect(q(container, "source-control-history-toggle")).not.toBeNull();
     await expandFirst();
     expect(q<HTMLButtonElement>(container, "source-control-history-revert")?.disabled).toBe(true);
     const calls = mocks.fetchHistory.mock.calls.length;
@@ -716,7 +716,9 @@ describe("HistoryDrawer", () => {
     // The row kept is the newest setup version, which holds the space as its setup left it.
     const rows = Array.from(container.querySelectorAll('[data-testid="source-control-history-entry"]'));
     expect(rows[1]?.querySelector('[data-testid="history-author"]')?.textContent).toBe("Instafy user");
-    await act(async () => rows[1]?.querySelector<HTMLButtonElement>('[data-testid="source-control-history-review"]')?.click());
+    await act(async () => q(rows[1]!, "source-control-history-summary")?.click());
+    expect(mocks.openGitReviewTab).not.toHaveBeenCalled();
+    await act(async () => q(rows[1]!, "source-control-history-review-inline")?.click());
     expect(mocks.openGitReviewTab).toHaveBeenCalledWith(expect.objectContaining({ commit: hex(2) }));
   });
 
@@ -757,9 +759,24 @@ describe("HistoryDrawer", () => {
     );
   });
 
-  it("opens a saved version review pinned to the origin", async () => {
+  it("toggles details from the whole row and opens the pinned review only on Review version", async () => {
     await render();
-    await act(async () => q<HTMLButtonElement>(container, "source-control-history-review")?.click());
+    const row = q(container, "source-control-history-entry")!;
+    const toggle = q<HTMLButtonElement>(row, "source-control-history-toggle")!;
+    expect(row.querySelectorAll("button")).toHaveLength(1);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => q(row, "source-control-history-summary")?.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const details = document.getElementById(toggle.getAttribute("aria-controls")!);
+    expect(details?.contains(q(row, "source-control-history-short-commit"))).toBe(true);
+    await act(async () => q(row, "source-control-history-metadata")?.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(q(row, "source-control-history-review-inline")).toBeNull();
+    await act(async () => toggle.click());
+    expect(mocks.openGitReviewTab).not.toHaveBeenCalled();
+    expect(mocks.requestUrlPush).not.toHaveBeenCalled();
+    await act(async () => q(row, "source-control-history-review-inline")?.click());
+    expect(mocks.openGitReviewTab).toHaveBeenCalledOnce();
     expect(mocks.openGitReviewTab).toHaveBeenCalledWith(
       expect.objectContaining({
         kind: "savedVersion",

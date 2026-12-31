@@ -2,6 +2,26 @@ import { expect, test, type Locator } from "@playwright/test";
 
 const fixture = "/tests/fixtures/context-hierarchy/index.html?sidebar=actual";
 
+test("recent chats stay put through a press, a visit and a space access check", async ({ page }) => {
+  await page.goto(`${fixture}&recents=1`);
+  const rows = page.getByTestId("sidebar-recent-chat");
+  const newChat = page.getByTestId("sidebar-new-chat");
+  await expect(newChat).toBeVisible();
+  const website = rows.filter({ hasText: "Website" });
+  const before = await website.boundingBox();
+  await website.hover();
+  await page.mouse.down();
+  await expect(website).toHaveAttribute("data-pressed", "true");
+  expect(await website.boundingBox()).toEqual(before);
+  await page.mouse.up();
+  await expect(website).toHaveAttribute("aria-current", "page");
+  await expect(newChat).toHaveCount(0);
+  expect(await website.boundingBox()).toEqual(before);
+  await rows.first().press("Enter");
+  await expect(newChat).toBeVisible();
+  expect(await website.boundingBox()).toEqual(before);
+});
+
 test("the first paint respects a saved collapse and rail-only destinations before React starts", async ({ page }) => {
   await page.route("**/src/main.tsx*", route => route.fulfill({ contentType: "application/javascript", body: "" }));
   await page.addInitScript(() => localStorage.setItem("instafy.sidebar.collapsed.v1", "1"));
