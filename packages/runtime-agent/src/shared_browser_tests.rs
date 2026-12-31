@@ -14305,9 +14305,6 @@ fn check_link_only_case(
 #[test]
 fn every_case_in_the_readers_shared_table_is_stopped_or_let_through_at_the_redirect_hop() {
     let cases: JsonValue = serde_json::from_str(LINK_ONLY_CASES).expect("cases JSON");
-    let fixture = EmbeddedControllerFixture::new().with_site_policy();
-    fixture.prepare_routine_start("page-target");
-    let mut authority_since = std::time::Instant::now();
     let bundled = cases["bundled"].as_array().expect("bundled cases");
     let space_cases = cases["spaceCopy"]["cases"].as_array().expect("space cases");
     // Both kinds are in the explicit test policy table: sites refused and sites that load.
@@ -14321,9 +14318,6 @@ fn every_case_in_the_readers_shared_table_is_stopped_or_let_through_at_the_redir
             "{kind}"
         );
     }
-    for case in bundled {
-        check_link_only_case(&fixture, case, false, &mut authority_since);
-    }
     // Combine explicit policy entries to exercise strictest-match behavior.
     let mut policy: JsonValue = serde_json::from_str(EXPLICIT_SITE_POLICY).unwrap();
     for field in ["sites", "wrappers"] {
@@ -14334,7 +14328,27 @@ fn every_case_in_the_readers_shared_table_is_stopped_or_let_through_at_the_redir
                 .extend(extra.iter().cloned());
         }
     }
-    fixture.write_space_link_only(&policy.to_string());
+    let policy = policy.to_string();
+
+    // Each worker owns a controller, approval state and fetch log. Pair the
+    // last space case with the first bundled case so the same fixture still
+    // sees both consecutive refusals after the policy change.
+    let (left, right) = bundled.split_at(bundled.len() / 2);
+    let (first, last) = space_cases.split_at(space_cases.len() / 2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| check_redirects(left, last, &policy));
+        check_redirects(right, first, &policy);
+    });
+}
+
+fn check_redirects(bundled: &[JsonValue], space_cases: &[JsonValue], policy: &str) {
+    let fixture = EmbeddedControllerFixture::new().with_site_policy();
+    fixture.prepare_routine_start("page-target");
+    let mut authority_since = std::time::Instant::now();
+    for case in bundled {
+        check_link_only_case(&fixture, case, false, &mut authority_since);
+    }
+    fixture.write_space_link_only(policy);
     for case in space_cases {
         check_link_only_case(&fixture, case, false, &mut authority_since);
     }
