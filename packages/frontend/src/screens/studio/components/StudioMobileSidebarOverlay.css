@@ -1,0 +1,20 @@
+@media (prefers-reduced-motion: no-preference) {
+  .studio-sidebar-backdrop:has(> [data-slide]) {
+    /* Keep the moving panel opaque so the chat never shows through its labels. */
+    transition: background-color 230ms ease, backdrop-filter 230ms ease;
+  }
+  .studio-sidebar-backdrop:has(> [data-slide]):is([data-entering], [data-exiting]) {
+    background-color: transparent;
+    backdrop-filter: blur(0px);
+  }
+  .studio-sidebar-backdrop > [data-slide] {
+    transition: transform 230ms cubic-bezier(.22, .72, .28, 1);
+  }
+  .studio-sidebar-backdrop > [data-slide]:is([data-entering], [data-exiting]) {
+    transform: translateX(-100%);
+  }
+  .studio-sidebar-backdrop > [data-slide][data-exiting] {
+    pointer-events: none;
+    transition-timing-function: ease-in-out;
+  }
+}

@@ -1,27 +1,46 @@
-import { useRef, useState, type ReactNode } from "react";
+import { Capacitor } from "@capacitor/core";
+import { memo, useRef, useState, type ReactNode } from "react";
 import { useMobileSidebarViewport } from "./useMobileSidebarViewport";
 import { Dialog, Modal, ModalOverlay } from "react-aria-components";
 import { DARK_RAIL_SURFACE_CLASS } from "../../../theme/darkSurfaces";
 import { Button } from "../../../components/Button";
 import { NavArrowDown } from "iconoir-react";
+import "./StudioMobileSidebarOverlay.css";
 
-// Keep the shell’s status bar inset fixed. Changing it resizes the whole
-// web view under the drawer and shifts the chat on open and close.
-export function StudioMobileSidebarOverlay({
-  children,
-  contextBar,
-  onClose,
-  presentation = "side",
-  pickerSize,
-  showCloseFooter = true,
-}: {
+type SidebarProps = {
+  isOpen?: boolean;
   children: ReactNode;
   contextBar?: ReactNode;
   onClose: () => void;
   presentation?: "side" | "bottom";
   pickerSize?: { count?: number; filter: boolean };
   showCloseFooter?: boolean;
-}) {
+};
+
+// Let React Aria finish the exit before unmounting the panel. Keep the
+// shell’s status bar inset fixed so the chat underneath stays in place.
+export function StudioMobileSidebarOverlay(props: SidebarProps) {
+  return (
+    <ModalOverlay
+      isOpen={props.isOpen ?? true}
+      onOpenChange={(open) => { if (!open) props.onClose(); }}
+      isDismissable
+      className="studio-sidebar-backdrop fixed inset-0 z-[70] bg-slate-900/30 backdrop-blur-sm"
+      data-testid="mobile-sidebar-overlay"
+    >
+      <SidebarPanel {...props} />
+    </ModalOverlay>
+  );
+}
+
+const SidebarPanel = memo(function SidebarPanel({
+  children,
+  contextBar,
+  onClose,
+  presentation = "side",
+  pickerSize,
+  showCloseFooter = true,
+}: SidebarProps) {
   const bottomSheet = presentation === "bottom";
   const picker = bottomSheet && !showCloseFooter;
   // Freeze the opening height so a late login or a filter can't move a tap target.
@@ -39,19 +58,13 @@ export function StudioMobileSidebarOverlay({
     : `min(${expandedRows * 3}rem, ${openingRows * 3}rem + ${Math.max(0, -dragOffset)}px)`;
 
   return (
-    <ModalOverlay
-      isOpen
-      onOpenChange={(open) => { if (!open) onClose(); }}
-      isDismissable
-      className="fixed inset-0 z-[70] bg-slate-900/30 backdrop-blur-sm"
-      data-testid="mobile-sidebar-overlay"
-    >
       <Modal
         className={`${picker ? "studio-chat-sheet" : ""} ${bottomSheet
           ? "absolute inset-x-0 bottom-0 mx-auto h-[min(36rem,78dvh)] w-full max-w-lg overflow-hidden rounded-t-[1.75rem] border border-b-0 border-slate-200/70 shadow-2xl"
           : "absolute inset-y-0 left-0 max-w-[calc(100vw-2rem)] border-r border-slate-200/70"} bg-slate-50 outline-none ${DARK_RAIL_SURFACE_CLASS}`}
         data-testid="mobile-sidebar-surface"
         data-presentation={presentation}
+        data-slide={!bottomSheet && Capacitor.getPlatform() === "ios" || undefined}
         style={bottomSheet ? {
           ...sheetStyle,
           ...(picker ? {
@@ -120,6 +133,7 @@ export function StudioMobileSidebarOverlay({
           </div>
         </Dialog>
       </Modal>
-    </ModalOverlay>
   );
-}
+// Closing resets navigation. Keep the outgoing view and its presentation
+// intact until the portal disappears, including when leaving a bottom sheet.
+}, (_, next) => next.isOpen === false);
