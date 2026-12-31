@@ -553,12 +553,12 @@ jobs:
               mv "$attempt_log" "$push_log"
               push_succeeded=true
               break
+            else
+              push_status=("${PIPESTATUS[@]}")
             fi
-            terminal_error="$(
-              tr -d '\r' < "$attempt_log" |
-                awk 'NF { terminal = $0 } END { print terminal }'
-            )"
-            if [[ "$terminal_error" != "unknown blob" ]]; then
+            # A killed Docker client or failed tee can leave a partial error list.
+            if (( push_status[0] != 1 || push_status[1] != 0 )) ||
+               ! node scripts/lib/dockerPushDigest.mjs --retryable "$attempt_log"; then
               echo "::error::GHCR push failed with a non-retryable response."
               exit 1
             fi

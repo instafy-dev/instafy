@@ -245,8 +245,9 @@ test("removing only the finite routing, builder, cache, scanner-host and registr
   // remains serialized at job scope.
   // The services publisher now tests Git edge on the scanned image and
   // checks that same local image ID before each push attempt.
-  const pins = ["77c167d23cdedc845e1ef9ccc6c71827f177f197e52a2eb33995820e5d51e389",
-    "80b8f535fe57621f801ef72c188fc131a75ed88506f6a355190ee2e3cf92c81a", "749921c0499b4dc2c6301b00bd9f18269ece01fc7dff4a992ee8bb8cd6cf2cf3"];
+  // Both publishers now check the full push response for unknown blobs.
+  const pins = ["1b1ef0ba343dda25756fe909a1f6fcae36d291f0be193d6fd986c6168ee7ee9c",
+    "582bcb278f2bb1c5e04c80447033c1d6a7a7e8fa671419b612e7ded4b3fe23e8", "749921c0499b4dc2c6301b00bd9f18269ece01fc7dff4a992ee8bb8cd6cf2cf3"];
   for (const [index, file] of files.entries()) assert.equal(createHash("sha256").update(reconstruct(file, read(file))).digest("hex"), pins[index]);
   const enrolled = fs.readFileSync(path.join(root, "scripts/check-public-release-workflows.test.mjs"), "utf8");
   assert.match(enrolled, /import "\.\/check-image-build-routing\.test\.mjs";/u);
