@@ -18,12 +18,13 @@ let heightRef: MutableRefObject<number> | null = null;
 let pinnedRef: MutableRefObject<number | null> | null = null;
 const box = { width: 1152, height: 848, scrollHeight: 1578 };
 
-function Harness({ requestOlderMessages, loading, failed, openedWindow = null, mobile = false, inputValue = "" }: {
+function Harness({ requestOlderMessages, loading, failed, openedWindow = null, mobile = false, hasChatDock = mobile, inputValue = "" }: {
   requestOlderMessages?: () => void;
   loading?: "older" | "newer";
   failed?: "older" | "newer";
   openedWindow?: string | null;
   mobile?: boolean;
+  hasChatDock?: boolean;
   inputValue?: string;
 }) {
   const composerOverlayRef = useRef<HTMLDivElement | null>(null);
@@ -44,6 +45,7 @@ function Harness({ requestOlderMessages, loading, failed, openedWindow = null, m
     browserSessionOpen: false,
     chatSendQueueExpanded: false,
     compactBrowserViewport: mobile,
+    hasChatDock,
     composerGhostSuggestionRemainder: null,
     composerOverlayRef,
     editingQueuedItemActive: false,
@@ -176,6 +178,15 @@ it("keeps a focused input or draft visible while reading history", async () => {
   await scrollEvent(60);
   expect(state!.chatDockMode).toBe("reading");
   expect(state!.composerAutoHidden).toBe(false);
+});
+
+it("skips the focus transition when there is no chat dock to hide", async () => {
+  await act(async () => root.render(<Harness mobile hasChatDock={false} inputValue="draft" />));
+  const input = container.querySelector("textarea")!;
+  await act(async () => input.focus());
+  expect(state!.chatDockMode).toBe("visible");
+  await act(async () => input.blur());
+  expect(input).not.toBe(document.activeElement);
 });
 
 it("returns the dock when the software keyboard closes while the editor keeps focus", async () => {

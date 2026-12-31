@@ -6867,6 +6867,10 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     ? composerGhostSuggestion?.remainder ?? null : null;
   const visibleCompletion = completionEligible ? (continuous.control.enabled ? autoCompletion : manualCompletion) : null;
 
+  const mobileChatDock = showTouchBottomDock && chatVisible && onOpenHome && onOpenChatNavigation ? (
+    <MobileChatDock onOpenHome={onOpenHome} onOpenChatNavigation={onOpenChatNavigation}
+      hasUnreadChats={Boolean(hasUnreadChats)} active={personalHome ? "home" : undefined} />
+  ) : null;
   const {
     browserModalBottomInset,
     chatScrollPaddingBottom,
@@ -6883,6 +6887,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     browserSessionOpen,
     chatSendQueueExpanded,
     compactBrowserViewport: showComposerNavigationButton && chatVisible,
+    hasChatDock: mobileChatDock !== null,
     composerGhostSuggestionRemainder: visibleCompletion,
     composerOverlayRef,
     editingQueuedItemActive: Boolean(editingQueuedItem),
@@ -8531,10 +8536,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         voiceStatusMessage={voiceStatusMessage}
         providerTriggerNoticeProps={providerTriggerNoticeProps}
         showComposerNavigationButton={showComposerNavigationButton && Boolean(onOpenChatNavigation)}
-        mobileChatDock={showTouchBottomDock && chatVisible && onOpenHome && onOpenChatNavigation ? (
-          <MobileChatDock onOpenHome={onOpenHome} onOpenChatNavigation={onOpenChatNavigation}
-            hasUnreadChats={Boolean(hasUnreadChats)} active={personalHome ? "home" : undefined} />
-        ) : null}
+        mobileChatDock={mobileChatDock}
         chatDockMode={chatDockMode}
         composerNavigationDestination="sheet"
         onOpenNavigation={() => onOpenChatNavigation?.()}

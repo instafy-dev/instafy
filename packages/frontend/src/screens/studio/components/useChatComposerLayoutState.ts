@@ -38,6 +38,7 @@ type UseChatComposerLayoutStateOptions = {
   browserSessionOpen: boolean;
   chatSendQueueExpanded: boolean;
   compactBrowserViewport: boolean;
+  hasChatDock?: boolean;
   composerGhostSuggestionRemainder: string | null;
   composerOverlayRef: MutableRefObject<HTMLDivElement | null>;
   editingQueuedItemActive: boolean;
@@ -74,6 +75,7 @@ export function useChatComposerLayoutState({
   browserSessionOpen,
   chatSendQueueExpanded,
   compactBrowserViewport,
+  hasChatDock = false,
   composerGhostSuggestionRemainder,
   composerOverlayRef,
   editingQueuedItemActive,
@@ -290,6 +292,7 @@ export function useChatComposerLayoutState({
       return;
     }
 
+    if (!hasChatDock) setAwaitingKeyboard(false);
     let blurTimer: number | null = null;
     let frameId: number | null = null;
     const closedViewportHeightByOrientation = new Map<string, number>();
@@ -353,7 +356,9 @@ export function useChatComposerLayoutState({
     const handleFocusIn = (event: FocusEvent) => {
       if (event.target instanceof HTMLElement && event.target.closest(".chat-composer-form")) {
         showComposer();
-        setAwaitingKeyboard(isKeyboardRelevantNode(event.target));
+        // Only a mounted dock needs to hide before the viewport resizes.
+        // Re-rendering a bare editor on blur can restore its Lexical caret.
+        if (hasChatDock) setAwaitingKeyboard(isKeyboardRelevantNode(event.target));
       }
       if (!isKeyboardRelevantNode(event.target)) {
         return;
@@ -396,7 +401,7 @@ export function useChatComposerLayoutState({
         window.cancelAnimationFrame(frameId);
       }
     };
-  }, [rootRef, showComposer, touchLikeInput]);
+  }, [hasChatDock, rootRef, showComposer, touchLikeInput]);
 
   useEffect(() => {
     const overlay = composerOverlayRef.current;
