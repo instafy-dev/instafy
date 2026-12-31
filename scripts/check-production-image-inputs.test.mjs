@@ -1281,6 +1281,8 @@ test("the private browser package scopes transport changes to local steps and pr
         for (const url of ["ws://127.0.0.1/", "wss://localhost/", "ws://[::1]/"]) {
           assert.equal(deflate(url), ${compressed} ? original : false);
         }
+        const { chromium } = require("playwright");
+        assert.equal(typeof chromium._instafyControlHandles, ${compressed} ? "undefined" : "function");
       `], {
         cwd: path.join(root, "playwright"), encoding: "utf8",
         env: { ...process.env, INSTAFY_SHARED_BROWSER_PAGE_ID: pageId, DEBUG: debug, PWDEBUG: pwdebug },

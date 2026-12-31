@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { fixtureEnvironment, policyScriptNames } from "./shared-browser-cobrowsing-e2e.mjs";
+import { fixtureEnvironment, installFixturePlaywright, policyScriptNames } from "./shared-browser-cobrowsing-e2e.mjs";
 
 // Real-browser proof that a page's reading says what it cannot read, and what
 // a person sees chosen or turned off, so Octo never has to guess. The
@@ -179,7 +179,6 @@ const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 const frontendRequire = createRequire(path.join(repositoryRoot, "packages/frontend/package.json"));
 const playwrightRequire = createRequire(frontendRequire.resolve("@playwright/test"));
 const { chromium } = playwrightRequire("playwright");
-const playwrightDirectory = fs.realpathSync(path.dirname(playwrightRequire.resolve("playwright/package.json")));
 const executablePath = chromium.executablePath();
 // Retained with the co-browsing fixture's results, whose CI step runs this one.
 const resultDirectory = path.join(repositoryRoot, "packages/frontend/test-results/browser-ci/shared-cobrowsing");
@@ -437,6 +436,15 @@ const ORDER = `<h1>Order</h1><form action="/order" method="post">
 <label>Email <input name="email"></label><label>Notes <textarea name="notes"></textarea></label><button type="submit">Place order</button></form>`;
 const LINKS = `<h1>Stops</h1>${Array.from({ length: STOPS }, (_, index) =>
   `<p><a href="/stop/${index + 1}">Stop ${index + 1}</a></p>`).join("")}<p><a href="/stops?page=2">Next page</a></p>`;
+// After scrolling past the first thousand seats (every tenth hidden), the
+// last block still has a full reading of disabled seats before the free ones.
+const DENSE_SEATS = `<main>${Array.from({ length: 1_000 }, (_, index) =>
+  `<div${index % 10 === 9 ? " hidden" : ""}><button>Seat ${index + 1}</button></div>`).join("")}
+<section style="min-height:100vh;margin-top:24px">
+<div style="display:grid;grid-template-columns:repeat(16,1fr)">${"<button disabled>Taken</button>".repeat(200)}</div>
+${"<div>".repeat(16)}<button>Seat A</button><button>Seat B</button><button>Seat C</button>${"</div>".repeat(16)}
+<p id="picked"></p></section></main>
+<script>document.addEventListener("click", (event) => document.getElementById("picked").append(event.target.textContent));</script>`;
 // Sign-in, card and code fields inside another site's frame and inside a
 // shadow root, each holding a value; and a page that shows a key in a shadow
 // root's read-only field.
@@ -1046,7 +1054,8 @@ const ROW_KEYS = (keys) => `<h1>Developer settings</h1>${keys.slice(0, -1).map((
 // controls: an edit icon and a "+".
 const WITHHELD_ROWS = (key) => `<h1>Backup codes</h1><p>Each code works once.</p><pre><code>${key}</code></pre>
 <div><p><span>river stone</span></p><p><button type="button" class="icon-pencil"><svg width="16" height="16"><path d="M4 8h8"/></svg></button>
-<button type="button">+</button></p></div>`;
+<button type="button">+</button></p></div>
+${"<button hidden>Unavailable</button>".repeat(201)}`;
 // A planner whose field says it opens a list and names none, beside a "Sort
 // by" list: it draws its stops as a person types and other stops as the
 // pointer comes to them.
@@ -1425,6 +1434,7 @@ export async function runSharedBrowserPageReadingFixture() {
   let server;
   let context;
   try {
+    const playwrightDirectory = installFixturePlaywright(temporary, environment);
     // One server answers for both fixture sites and records each request.
     const requests = [];
     const answeredLate = new Set();
@@ -1461,6 +1471,7 @@ export async function runSharedBrowserPageReadingFixture() {
       "site.test /reading/essay": page("Essay", ESSAY),
       "site.test /reading/archive": page("Archive", ARCHIVE),
       "site.test /reading/links": page("Stops", LINKS),
+      "site.test /reading/dense-seats": page("Seats", DENSE_SEATS),
       "site.test /reading/order": page("Order", ORDER),
       "site.test /reading/secrets": page("Checkout", SECRETS),
       "site.test /reading/shadow-key": page("Settings", SHADOW_KEY),
@@ -1965,6 +1976,27 @@ export async function runSharedBrowserPageReadingFixture() {
     assert.ok(bottom.interactiveElements.every((entry) => entry.label === "Next page" || Number(/^Stop (\d+)$/.exec(entry.label)?.[1]) > 600),
       `Controls scrolled past were listed: ${bottom.interactiveElements[0].label}`);
     assert.equal(bottom.omittedControls, STOPS + 1 - bottom.interactiveElements.length);
+    // A compact index at the end of a large page still acts on the exact
+    // control the reading named, through both kinds of omission.
+    await runPage.goto(`${sites().site}/reading/dense-seats`);
+    await runPage.evaluate(() => document.querySelector("section").scrollIntoView());
+    reading = await ok("GET", "/v1/snapshot");
+    assert.deepEqual(reading.interactiveElements.map((entry) => entry.label), ["Seat A", "Seat B", "Seat C"]);
+    assert.equal(reading.leftOut.hiddenByPage, 100);
+    assert.equal(reading.leftOut.listFull, 1_100);
+    assert.equal(reading.omittedControls, 1_200);
+    await ok("POST", "/v1/click", { index: control(reading, "Seat B").index, snapshotId: reading.snapshotId });
+    assert.equal(await runPage.locator("#picked").textContent(), "Seat B", "Only the middle free seat was clicked once");
+    // A custom element's labels getter belongs to the page's own world.
+    await runPage.evaluate(() => {
+      customElements.define("seat-picker", class extends HTMLElement {
+        get labels() { return [document.querySelector("#seat-label")]; }
+      });
+      document.querySelector("section").insertAdjacentHTML("afterbegin",
+        '<span id="seat-label">Pick seats</span><seat-picker tabindex="0" style="display:block;height:30px"></seat-picker>');
+    });
+    reading = await ok("GET", "/v1/snapshot");
+    assert.ok(reading.interactiveElements.some((entry) => entry.label === "Pick seats"), "The custom control lost its label");
     // A closed list's options never crowd a form's fields out of the list.
     reading = await read("/reading/order");
     assert.deepEqual(reading.interactiveElements.map((entry) => entry.label), ["City", "Email", "Notes", "Place order"]);

@@ -61,6 +61,17 @@ export function fixtureEnvironment(source, directory) {
   };
 }
 
+// The driver always uses stock Playwright. The page-reading and step-time
+// controllers use the same private copy as the runtime images.
+export function installFixturePlaywright(temporary, environment) {
+  const root = path.join(temporary, "node_modules");
+  const install = spawnSync(process.execPath, [
+    path.join(repositoryRoot, "docker/runtime/install-browser-playwright.cjs"), path.dirname(playwrightDirectory), root,
+  ], { env: environment, encoding: "utf8" });
+  assert.equal(install.status, 0, install.stderr);
+  return path.join(root, "playwright");
+}
+
 const fixtureHtml = `<!doctype html><html lang="en"><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
 <title>Disposable co-browsing fixture</title>
