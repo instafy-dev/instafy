@@ -473,9 +473,9 @@ async fn malformed_success_and_connection_failure_are_retryable_gateway_errors()
         .await?;
         assert_eq!(mock.calls.load(Ordering::SeqCst), 1);
     }
-    let closed = TcpListener::bind("127.0.0.1:0").await?;
-    let endpoint = format!("http://{}/v1/responses", closed.local_addr()?);
-    drop(closed);
+    // Binding port zero allocates a different port, so another mock cannot
+    // take over this endpoint between choosing it and sending the request.
+    let endpoint = "http://127.0.0.1:0/v1/responses".to_owned();
     let (addr, _proxy) = proxy(api_credentials(endpoint)).await?;
     assert_error(
         request(addr).await?,
@@ -904,14 +904,12 @@ async fn fail_renewals() -> Result<()> {
     };
     send_until_renewal_fails(&mut env, unsaved, &refresh_endpoint, "token_expired", 1).await?;
 
-    // The sign-in service cannot be reached.
-    let closed = TcpListener::bind("127.0.0.1:0").await?;
-    let refresh_endpoint = format!("http://{}/oauth/token", closed.local_addr()?);
-    drop(closed);
+    // No listener can inherit port zero when the upstream and proxy start.
+    let refresh_endpoint = "http://127.0.0.1:0/oauth/token";
     send_until_renewal_fails(
         &mut env,
         login.credentials()?,
-        &refresh_endpoint,
+        refresh_endpoint,
         "token_expired",
         1,
     )
