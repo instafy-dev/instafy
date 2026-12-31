@@ -90,6 +90,24 @@ describe("list origins and visit state", () => {
     expect(navigation.chatReturn?.title).toBe("Budget");
   });
 
+  it("keeps a reference across Files visits without changing browser Back or leaking it to another chat", async () => {
+    await push("projectId=work&conversationControllerId=one");
+    const fromChatVisit = navigation.rememberChat(location.key, { title: "Budget", space: "Work" });
+    await act(async () => open({ kind: "conversation", projectId: "team", conversationControllerId: "two" }, { fromChatVisit }));
+    await act(async () => open({ kind: "drawer", workspaceTab: "files" }));
+    expect(navigation.chatReturn?.title).toBe("Budget");
+    await act(async () => open({ kind: "drawer", workspaceTab: null }));
+    expect(navigation.chatReturn?.title).toBe("Budget");
+    await move(() => { void navigate(-1); });
+    expect(location.search).toContain("workspaceTab=files");
+    await move(() => { void navigate(1); });
+    await move(navigation.chatReturn!.onPress);
+    expect(location.search).toContain("conversationControllerId=one");
+    await move(() => { void navigate(1); });
+    await push("projectId=team&conversationControllerId=three", { state: { instafyResumeChat: true } });
+    expect(navigation.chatReturn).toBeNull();
+  });
+
   it("keeps the return path when an exact message gives way to the latest messages in that chat", async () => {
     await push("projectId=work&conversationControllerId=one");
     const fromChatVisit = navigation.rememberChat(location.key, { title: "Budget", space: null });

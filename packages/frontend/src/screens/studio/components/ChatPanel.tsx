@@ -989,7 +989,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   ) : null, [activeProjectId, fileOpenRequest, selectedFile, surfaceScope]);
   // A referenced chat may have last shown a file or preview. Wait for the
   // destination to own its saved views, then let the user switch tabs freely.
-  const referenceVisit = chatReturn && savedScope ? chatScrollHistoryVisit?.key : undefined;
+  const referenceVisit = savedScope && chatScrollHistoryVisit ? chatReturn?.fromChatVisit : undefined;
   const openedReference = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (messageTargetActive || (referenceVisit && referenceVisit !== openedReference.current)) selectSurface("chat");

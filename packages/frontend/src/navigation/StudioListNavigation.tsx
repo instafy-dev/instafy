@@ -14,7 +14,7 @@ export const DEFAULT_HOME_LIST_STATE: HomeListState = { teamFilter: "all", needs
 
 type ListKind = "home" | "chats";
 type ChatSource = { title: string | null; space: string | null };
-type Visit = { key: string; index: number; kind: ListKind | "conversation" | null; chat?: ChatSource };
+type Visit = { key: string; index: number; kind: ListKind | "conversation" | null; conversation: string | null; chat?: ChatSource };
 const EMPTY_RECENT_CHATS: readonly string[] = [];
 function newOwner(userId: string | null) {
   return { userId, states: new Map<string, Record<string, unknown>>(), visits: new Map<number, Visit>(), origins: new Map<string, Visit>(), previous: null as Visit | null, recentChats: EMPTY_RECENT_CHATS, lastChat: null as string | null };
@@ -25,6 +25,13 @@ function kindFor(search: string): Visit["kind"] {
   if (params.get("workspaceTab") === "history") return "chats";
   if ((!params.has("panel") || params.get("panel") === "chat") && !params.has("workspaceTab") && (params.has("conversationId") || params.has("conversationControllerId"))) return "conversation";
   return null;
+}
+function conversationFor(search: string) {
+  const params = new URLSearchParams(search);
+  const project = params.get("projectId");
+  const chat = params.get("conversationControllerId") || params.get("conversationId");
+  return project && chat && (params.get("panel") || "chat") === "chat"
+    ? JSON.stringify([project, chat, params.get("jobId")]) : null;
 }
 function indexFor(key: string): number | null {
   const state = window.history.state;
@@ -86,11 +93,19 @@ export function useStudioListNavigation(userId: string | null) {
           currentOwner.states.delete(visit.key);
         }
       }
-      const next: Visit = { key: visitKey, index, kind: kindFor(location.search) };
-      const fromChat = previous?.chat && previous.index + 1 === index && location.state?.instafyFromChat === previous.key;
-      if (navigationType === "PUSH" && previous && previous.index < index && next.kind === "conversation"
-        && (fromChat || previous.kind === "home" || previous.kind === "chats")) {
-        currentOwner.origins.set(visitKey, previous);
+      const next: Visit = { key: visitKey, index, kind: kindFor(location.search), conversation: conversationFor(location.search) };
+      if (navigationType === "PUSH" && previous && previous.index < index) {
+        const fromChat = previous.chat && previous.index + 1 === index && location.state?.instafyFromChat === previous.key;
+        // Drawers are real browser visits. A tab or drawer in the same chat
+        // keeps the original return target without rewriting those entries.
+        const resumed = previous.index + 1 === index && location.state?.instafyResumeChat === true
+          && next.conversation && next.conversation === previous.conversation
+          ? currentOwner.origins.get(previous.key) : null;
+        if (fromChat && next.kind === "conversation") currentOwner.origins.set(visitKey, { ...previous, kind: "conversation" });
+        else if (resumed?.kind === "conversation" && resumed.chat) currentOwner.origins.set(visitKey, resumed);
+        else if (next.kind === "conversation" && (previous.kind === "home" || previous.kind === "chats")) {
+          currentOwner.origins.set(visitKey, previous);
+        }
       }
       currentOwner.visits.set(index, next);
       currentOwner.previous = next;
@@ -131,7 +146,7 @@ export function useStudioListNavigation(userId: string | null) {
     pending.current = location.key;
     void navigate(origin.index - index!);
   }, [currentOwner, index, location.key, navigate, origin]);
-  const chatReturn = origin?.chat && location.state?.instafyFromChat === origin.key && kindFor(location.search) === "conversation"
+  const chatReturn = origin?.kind === "conversation" && origin.chat && conversationFor(location.search)
     ? { ...origin.chat, fromChatVisit: origin.key, onPress: returnToOrigin } : null;
   return { getState, setState, returnToList: returnToOrigin, rememberChat, chatReturn, recentChatKeys: currentOwner.recentChats,
     scrollIdentity: userId ? JSON.stringify([userId, visitKey]) : null,
