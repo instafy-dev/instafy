@@ -1,13 +1,29 @@
 // Warm only the runtime build. The fixture still builds and resolves its own
 // artifact, runs every assertion and owns its normal cleanup.
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { fixtureCargoEnvironment, installCancellationSignalHandlers,
   reportCargoCompilerErrors, runOwnedProcess } from "./browser-profile-e2e.mjs";
 import { reserveSupabasePorts, resolveSupabaseStartMode } from "./lib/supabaseStartMode.mjs";
 
+// A setup failure skips the fixture that normally writes the uploaded result.
+// Never persist child output, touch an earlier receipt or claim a browser proof.
+function saveFailure(root, lane, stage, durationMs) {
+  let directory = root;
+  for (const part of ["packages", "frontend", "test-results", "browser-ci", "shared-" + lane]) {
+    directory = path.join(directory, part);
+    if (!fs.existsSync(directory)) fs.mkdirSync(directory, { mode: 0o700 });
+    assert.ok(fs.lstatSync(directory).isDirectory());
+  }
+  const receipt = { schemaVersion: 1, lane: lane === "profile" ? "shared-profile-runtime-lifecycle" : "shared-studio",
+    status: "failed", stage, durationMs, proof: [] };
+  fs.writeFileSync(path.join(directory, "result.json"), JSON.stringify(receipt) + "\n", { flag: "wx", mode: 0o600 });
+}
+
 export async function startSharedBrowser(lane, {
-  env = process.env, events = process, run = runOwnedProcess, reserve = reserveSupabasePorts, log = console.log,
+  env = process.env, events = process, run = runOwnedProcess, reserve = reserveSupabasePorts, log = console.log, receiptRoot,
 } = {}) {
   assert.ok(lane === "profile" || lane === "studio");
   assert.equal(env.CI, "true");
@@ -38,8 +54,15 @@ export async function startSharedBrowser(lane, {
   const { signal } = cancellation;
   const remove = installCancellationSignalHandlers(cancellation, events);
   const started = performance.now();
+  let failedStage;
   async function prepare(command, args, options) {
-    const output = await run(command, args, { ...options, signal });
+    let output;
+    try {
+      output = await run(command, args, { ...options, signal });
+    } catch (error) {
+      if (!signal.aborted) failedStage ??= command === "cargo" ? "setup-runtime" : "setup-supabase";
+      throw error;
+    }
     if (command === "pnpm") summarize(output);
     log("[shared-browser] " + lane + " " + command + " finished in " + Math.round(performance.now() - started) + " ms");
   }
@@ -52,8 +75,13 @@ export async function startSharedBrowser(lane, {
     await Promise.all(children);
     signal.throwIfAborted();
   } catch (error) {
+    const stage = failedStage ?? (signal.aborted ? "setup-cancelled" : "setup");
     cancellation.abort();
     await Promise.allSettled(children);
+    if (receiptRoot) {
+      try { saveFailure(receiptRoot, lane, stage, Math.round(performance.now() - started)); }
+      catch { log("[shared-browser] setup failure receipt unavailable"); }
+    }
     throw error;
   } finally {
     remove();
@@ -62,5 +90,5 @@ export async function startSharedBrowser(lane, {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   assert.equal(process.argv.length, 3);
-  await startSharedBrowser(process.argv[2]);
+  await startSharedBrowser(process.argv[2], { receiptRoot: fileURLToPath(new URL("../", import.meta.url)) });
 }

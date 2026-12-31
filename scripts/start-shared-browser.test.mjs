@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { startSharedBrowser } from "./start-shared-browser.mjs";
 
@@ -11,7 +13,7 @@ const env = {
 };
 const nextTurn = () => new Promise(resolve => setImmediate(resolve));
 
-function launch(lane, portsFree = true) {
+function launch(lane, portsFree = true, receiptRoot) {
   const events = new EventEmitter();
   const children = new Map();
   let reserved = false;
@@ -26,7 +28,7 @@ function launch(lane, portsFree = true) {
     children.set(command, { args, ...options, resolve, reject });
   });
   const logs = [];
-  const result = startSharedBrowser(lane, { env, run, reserve, events, log: text => logs.push(text) });
+  const result = startSharedBrowser(lane, { env, run, reserve, events, receiptRoot, log: text => logs.push(text) });
   return { events, children, result, logs };
 }
 
@@ -70,17 +72,31 @@ for (const [lane, first, last] of [["profile", "pnpm", "cargo"], ["studio", "car
   });
 }
 
-for (const stop of ["cargo", "pnpm", "SIGINT", "SIGTERM"]) {
-  test(stop + " aborts unfinished startup and waits for cleanup", async () => {
-    const { children, events, result } = launch("profile");
+function output(t, lane) {
+  const root = fs.mkdtempSync(path.join(tmpdir(), "shared-setup-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const frontend = path.join(root, "packages/frontend");
+  fs.mkdirSync(frontend, { recursive: true });
+  const file = path.join(frontend, "test-results/browser-ci/shared-" + lane, "result.json");
+  return { root, frontend, file };
+}
+
+for (const [stop, lane, stage] of [
+  ["cargo", "profile", "setup-runtime"], ["cargo", "studio", "setup-runtime"],
+  ["pnpm", "profile", "setup-supabase"], ["SIGINT", "studio", "setup-cancelled"], ["SIGTERM", "profile", "setup-cancelled"],
+]) {
+  test(lane + " " + stop + " aborts setup and writes only a failed receipt after cleanup", async t => {
+    const { root, file } = output(t, lane);
+    const { children, events, result } = launch(lane, true, root);
     let settled = false;
     const rejected = assert.rejects(result, stop.startsWith("SIG") ? /abort/i : /failed/);
     rejected.then(() => { settled = true; });
     await nextTurn();
-    if (children.has(stop)) children.get(stop).reject(new Error(stop + " failed"));
+    if (children.has(stop)) children.get(stop).reject(new Error(stop + " failed with private fixture details"));
     else events.emit(stop);
     await nextTurn();
     assert.equal(settled, false);
+    assert.equal(fs.existsSync(file), false);
     for (const child of children.values()) {
       assert.equal(child.signal.aborted, true);
       // Even if both processes race cancellation and exit successfully, fail the step.
@@ -88,6 +104,39 @@ for (const stop of ["cargo", "pnpm", "SIGINT", "SIGTERM"]) {
     }
     await rejected;
     assert.deepEqual(events.eventNames(), []);
+    const receipt = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.ok(Number.isSafeInteger(receipt.durationMs) && receipt.durationMs >= 0);
+    assert.deepEqual(receipt, { schemaVersion: 1, lane: lane === "profile" ? "shared-profile-runtime-lifecycle" : "shared-studio",
+      status: "failed", stage, durationMs: receipt.durationMs, proof: [] });
+    assert.deepEqual(fs.readdirSync(path.dirname(file)), ["result.json"]);
+  });
+}
+
+test("successful setup leaves receipts to the browser fixture", async t => {
+  const { root, file } = output(t, "studio");
+  const { children, result } = launch("studio", true, root);
+  for (const child of children.values()) child.resolve();
+  await result;
+  assert.equal(fs.existsSync(file), false);
+});
+
+for (const obstacle of ["existing receipt", "symlink"]) {
+  test(obstacle + " cannot redirect a write or mask the original failure", async t => {
+    const { root, frontend, file } = output(t, "profile");
+    const other = path.join(root, "other");
+    fs.mkdirSync(other);
+    if (obstacle === "symlink") fs.symlinkSync(other, path.join(frontend, "test-results"), "dir");
+    else {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "original");
+    }
+    const { result, children, logs } = launch("profile", false, root);
+    const original = new Error("failed with private fixture details");
+    children.get("pnpm").reject(original);
+    await assert.rejects(result, error => error === original);
+    assert.deepEqual(fs.readdirSync(other), []);
+    if (obstacle === "existing receipt") assert.equal(fs.readFileSync(file, "utf8"), "original");
+    assert.equal(logs.at(-1), "[shared-browser] setup failure receipt unavailable");
   });
 }
 
