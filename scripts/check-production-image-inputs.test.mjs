@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -703,9 +704,12 @@ test("both runtime images carry the browser host stack and one shared uBlock dow
     'npm install -g "playwright@${PLAYWRIGHT_VERSION}"',
     "host_root=/opt/instafy/browser-host;",
     'install -m 0755 "$(command -v node)" "${host_root}/bin/node";',
-    'cp -a "${global_root}/playwright" "${host_root}/node_modules/playwright";',
-    'env -u NODE_PATH "${host_root}/bin/node" -e',
-    'if (!resolved.startsWith(root + "/")) throw new Error(');
+    'env -u NODE_PATH "${host_root}/bin/node" /tmp/install-browser-playwright.cjs');
+  for (const stage of ["runtime", "runtime-webdev"]) {
+    assertOrdered(dockerfileStage(source, stage), stage,
+      "source=docker/runtime/install-browser-playwright.cjs",
+      'env -u NODE_PATH', '/tmp/install-browser-playwright.cjs "$(npm root -g)"');
+  }
 });
 
 test("tunnel broker verifies the selected Rathole asset", () => {
@@ -1235,11 +1239,95 @@ test("both runtime images record the global Playwright directory for startup", (
   }
 });
 
+test("the private browser package defers Playwright tools and preserves their API", () => {
+  const frontend = createRequire(path.join(repositoryRoot, "packages/frontend/package.json"));
+  const fromTest = createRequire(frontend.resolve("@playwright/test"));
+  const source = path.dirname(path.dirname(fromTest.resolve("playwright/package.json")));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "instafy-controller-")));
+  const installer = path.join(repositoryRoot, "docker/runtime/install-browser-playwright.cjs");
+  const root = path.join(dir, "node_modules");
+  const install = (from, to) => spawnSync(process.execPath, [installer, from, to], { encoding: "utf8" });
+  try {
+    const result = install(source, root);
+    assert.equal(result.status, 0, result.stderr);
+    const load = createRequire(path.join(root, "playwright/index.js"));
+    const utils = load.resolve("playwright-core/lib/utilsBundle");
+    assert.ok(utils.startsWith(root + path.sep));
+    // Count actual initialization of the private SDK. A plain import of
+    // chromium must not pay for any of the schema constructors.
+    const init = "function instafyInitMcp() {";
+    const text = fs.readFileSync(utils, "utf8");
+    assert.ok(text.includes(init));
+    fs.writeFileSync(utils, text.replace(init, init + " ++globalThis.schemaLoads;"));
+    const check = spawnSync(process.execPath, ["-e", `
+      const assert = require("node:assert/strict");
+      globalThis.schemaLoads = 0;
+      const { chromium } = require("playwright");
+      assert.equal(typeof chromium.connectOverCDP, "function");
+      assert.equal(globalThis.schemaLoads, 0);
+      const bundle = require("playwright-core/lib/coreBundle");
+      assert.equal(typeof bundle.libCli.decorateProgram, "function");
+      assert.ok(bundle.tools.browserTools.length);
+      const utils = require("playwright-core/lib/utilsBundle");
+      const original = require("node:module").createRequire(process.argv[1]);
+      const types = object => Object.entries(object).map(([name, value]) => [name, typeof value]);
+      assert.deepEqual(types(utils), types(original("playwright-core/lib/utilsBundle")));
+      const stock = original("playwright-core/lib/coreBundle");
+      assert.deepEqual(types(bundle.tools), types(stock.tools));
+      const schemas = (tools, z) => tools.browserTools.map(({ schema }) => ({
+        ...schema, inputSchema: z.toJSONSchema(schema.inputSchema, { io: "input", unrepresentable: "any" }),
+      }));
+      assert.deepEqual(schemas(bundle.tools, utils.z), schemas(stock.tools, original("playwright-core/lib/utilsBundle").z));
+      assert.equal(utils.ListToolsRequestSchema.safeParse({method: "tools/list"}).success, true);
+      assert.equal(utils.ListToolsRequestSchema.safeParse({method: "invalid"}).success, false);
+      assert.equal(globalThis.schemaLoads, 1);
+    `, fromTest.resolve("playwright")], { cwd: path.join(root, "playwright"), encoding: "utf8" });
+    assert.equal(check.status, 0, check.stderr);
+    // Even the same version with different bytes must not be rewritten.
+    const altered = install(root, path.join(dir, "second/node_modules"));
+    assert.notEqual(altered.status, 0);
+    assert.match(altered.stderr, /Unexpected Playwright coreBundle/u);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the image installer leaves other Playwright versions intact and rejects external core modules", () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "instafy-alternate-playwright-")));
+  const source = path.join(dir, "source");
+  const pkg = path.join(source, "playwright");
+  const core = path.join(pkg, "node_modules/playwright-core");
+  const install = (name) => spawnSync(process.execPath, [
+    path.join(repositoryRoot, "docker/runtime/install-browser-playwright.cjs"), source,
+    path.join(dir, name, "node_modules"),
+  ], { encoding: "utf8" });
+  try {
+    fs.mkdirSync(core, { recursive: true });
+    fs.writeFileSync(path.join(pkg, "index.js"), 'module.exports = require("playwright-core");');
+    fs.writeFileSync(path.join(core, "package.json"), '{"version":"2.0.0"}');
+    const api = "module.exports = {chromium: {connectOverCDP() {}}};";
+    fs.writeFileSync(path.join(core, "index.js"), api);
+    const stock = install("stock");
+    assert.equal(stock.status, 0, stock.stderr);
+    assert.equal(fs.readFileSync(path.join(dir, "stock/node_modules/playwright/node_modules/playwright-core/index.js"), "utf8"), api);
+
+    const external = path.join(dir, "external");
+    fs.renameSync(core, external);
+    fs.symlinkSync(external, core, "dir");
+    const escape = install("escape");
+    assert.notEqual(escape.status, 0);
+    assert.match(escape.stderr, /Playwright resolved outside the browser host/u);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("runtime startup uses the image's Playwright root and falls back to npm for other layouts", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "instafy-runtime-modules-"));
   try {
     const root = path.join(dir, "node_modules");
     const record = path.join(dir, "root");
+    const host = path.join(dir, "host/node_modules");
     const called = path.join(dir, "called");
     fs.mkdirSync(path.join(root, "playwright"), { recursive: true });
     fs.writeFileSync(path.join(root, "playwright/package.json"), "{}");
@@ -1251,8 +1339,9 @@ test("runtime startup uses the image's Playwright root and falls back to npm for
     assert.ok(end > 0);
     const script = entrypoint.slice(0, end)
       .replace("/usr/local/share/instafy-global-node-modules", record)
+      .replace("/opt/instafy/browser-host/node_modules", host)
       + 'printf "%s\\n" "$NODE_PATH" "${INSTAFY_SHARED_BROWSER_TRUSTED_NODE_MODULES_ROOT:-}" "${INSTAFY_SHARED_BROWSER_PLAYWRIGHT_PATH:-}"';
-    const run = (expected, probe, extra = {}, command = "") => {
+    const run = (expected, probe, extra = {}, command = "", controller = expected) => {
       fs.rmSync(called, { force: true });
       const result = spawnSync("bash", ["-c", script, "entrypoint", command], {
         encoding: "utf8",
@@ -1266,12 +1355,15 @@ test("runtime startup uses the image's Playwright root and falls back to npm for
       assert.equal(result.status, 0, result.stderr);
       assert.equal(fs.existsSync(called), probe);
       assert.equal(result.stdout, expected
-        ? `/existing:${expected}\n${expected}\n${expected}/playwright\n`
+        ? `/existing:${expected}\n${controller}\n${controller}/playwright\n`
         : "/existing\n\n\n");
     };
     run("/custom/node_modules", true);
     fs.writeFileSync(record, `${root}\n`);
     run(root, false);
+    fs.mkdirSync(path.join(host, "playwright"), { recursive: true });
+    fs.writeFileSync(path.join(host, "playwright/package.json"), "{}");
+    run(root, false, {}, "", host);
     run("", false, {}, "start-browser-host");
     run("/custom/node_modules", true, { npm_config_prefix: "/custom" });
     fs.rmSync(path.join(root, "playwright/package.json"));
