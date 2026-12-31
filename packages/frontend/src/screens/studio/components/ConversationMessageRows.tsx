@@ -22,7 +22,7 @@ import {
   shouldShowAssistantIdentityForMessage,
 } from "./chatAssistantIdentity";
 import { shouldAssistantMessagesShareVisualGroup } from "./assistantMessageGrouping";
-import { ChatBubbleRow } from "./ChatBubbleRow";
+import { ChatBubbleRow, ChatBubbleSpeaker } from "./ChatBubbleRow";
 import { ChatSiteContext, ChatSiteSettledProvider, ChatSiteSoFarContext, conversationSite, useKnownChatSite } from "./chatSiteContext";
 import { ChatLaterChangesContext, conversationLaterChanges } from "./chatLaterChanges";
 import type { ChatSpeakerMarker } from "./chatSpeakerMarker";
@@ -524,6 +524,22 @@ const TranscriptRows = memo(function TranscriptRows({
         const threadTerminalStatusMarker = showInlineNarrowSpeakerIdentity
           ? resolveThreadTerminalStatusMarker(message)
           : null;
+        const inlineSpeakerIdentity = showInlineNarrowSpeakerIdentity && !quietSoloReply ? (
+          <AssistantSpeakerIdentityLabel
+            handle={assistantHandleForMessage}
+            timestamp={message.timestamp}
+            metadata={messageMetadata}
+            agentIdentity={messageAgentIdentity}
+            motion={messageAssistantAvatarMotion}
+            avatarVisibility={usesAssistantAvatarRail ? "always" : "narrow"}
+            statusMarker={threadTerminalStatusMarker}
+          />
+        ) : null;
+        // A standalone turn can lay its speaker and activity out together.
+        // Multi-agent workflows keep the speaker on their shared avatar rail.
+        const threadSpeaker = isAgentJobThreadMessage && !usesAssistantAvatarRail && inlineSpeakerIdentity
+          ? <ChatBubbleSpeaker>{inlineSpeakerIdentity}</ChatBubbleSpeaker>
+          : null;
         const showNotch = isGroupTail && (trimmedContent.length > 0 || hasFileChanges || hasImageAttachments);
         const hasOwnUserStartBoundaryRisk =
           trimmedContent.length >= 96 ||
@@ -571,6 +587,7 @@ const TranscriptRows = memo(function TranscriptRows({
               showNotch={showNotch}
               showAgentIdentityAvatar={showAssistantIdentityAvatar}
               showAgentThreadHeaderIdentity={false}
+              threadSpeaker={threadSpeaker}
               runStatusShownInEntryHeader={threadTerminalStatusMarker !== null}
               defaultPlanExpanded={firstPlanMessageId !== null && message.id === firstPlanMessageId}
               onRequestActions={onRequestActions}
@@ -628,17 +645,6 @@ const TranscriptRows = memo(function TranscriptRows({
               avatarVisibility="narrow"
             />
           ) : null;
-        const inlineSpeakerIdentity = showInlineNarrowSpeakerIdentity && !quietSoloReply ? (
-          <AssistantSpeakerIdentityLabel
-            handle={assistantHandleForMessage}
-            timestamp={message.timestamp}
-            metadata={messageMetadata}
-            agentIdentity={messageAgentIdentity}
-            motion={messageAssistantAvatarMotion}
-            avatarVisibility={usesAssistantAvatarRail ? "always" : "narrow"}
-            statusMarker={threadTerminalStatusMarker}
-          />
-        ) : null;
         // A reply a turn engine ran says so in one line under its header
         // (docs/Local-Engine-Turns.md 5.7), and so does the one the viewer's
         // own sign-in ran, once they have more than one (11.20). Where the
@@ -696,7 +702,7 @@ const TranscriptRows = memo(function TranscriptRows({
             align={isLeftAligned ? "left" : "right"}
             avatar={avatar}
             collapseAvatarOnNarrow={avatar !== null}
-            speakerIdentity={speakerIdentity}
+            speakerIdentity={threadSpeaker ? null : speakerIdentity}
             narrowSpeakerIdentity={narrowSpeakerIdentity}
             speakerMarker={speakerMarker}
             onContextMenu={

@@ -18,33 +18,35 @@ export function useStudioNavigation(beforeNavigation?: (action: () => void) => v
   // descendants use the same continuation through the provider.
   const runNavigation = beforeNavigation ?? contextNavigation;
   return useCallback((destination: StudioDestination, options?: StudioNavigationOptions) => {
-    const ownsReplacement = () => {
+    const ownsVisit = () => {
       const entry = window.history.state;
       return (entry?.key ?? "default") === renderedEntry.current.key && entry?.idx === renderedEntry.current.index
         && Number.isSafeInteger(entry?.idx) && entry.idx >= 0
         && getStudioVisitKey({ key: entry?.key ?? "default", state: entry?.usr }) === visitKey;
     };
-    // Reject stale replacements before the continuation can close restored search.
-    if (options?.replace && !ownsReplacement()) return;
+    // Reject stale actions before the continuation can close restored search.
+    const needsCurrentVisit = options?.replace || options?.fromChatVisit;
+    if (needsCurrentVisit && !ownsVisit()) return;
     runNavigation(() => {
-      if (options?.replace) {
-        // Replacement owns the initiating destination. A delayed click must not
-        // overwrite a source reached by Back. Closing a drawer retains the same
-        // canonical visit while publishing a new rendered Router entry.
-        if (!ownsReplacement()) return;
-      }
+      // Closing a drawer retains the visit, while Back can change it.
+      if (needsCurrentVisit && !ownsVisit()) return;
       // A second click may precede Router's next render. Chain from the committed
       // browser URL, never a closure holding the preceding visit's search.
       const search = buildStudioDestinationSearch(window.location.search, destination);
       if (!options?.forceNewVisit && window.location.pathname === "/studio" && window.location.search === search) return;
-      // Do not carry an overlay or the previous visit's scroll key into a new destination.
-      void navigate({ pathname: "/studio", search }, {
-        replace: options?.replace,
-        // Toggling a drawer keeps the current transcript in view, even on a fresh history entry.
-        state: options?.searchOriginToken
-          ? { instafySearchOriginToken: options.searchOriginToken }
-          : destination.kind === "drawer" ? { instafyResumeChat: true } : null,
-      });
+      // Only carry the relevant origin. Leaving an exact message for the
+      // latest in that chat retains the visit but has its own scroll key.
+      let state;
+      if (options?.fromChatVisit && destination.kind === "conversation") {
+        state = options.replace
+          ? { instafyFromChat: options.fromChatVisit, instafyVisitKey: visitKey }
+          : { instafyFromChat: options.fromChatVisit, instafyResumeChat: !destination.messageId };
+      } else if (options?.searchOriginToken) {
+        state = { instafySearchOriginToken: options.searchOriginToken };
+      } else {
+        state = destination.kind === "drawer" ? { instafyResumeChat: true } : null;
+      }
+      void navigate({ pathname: "/studio", search }, { replace: options?.replace, state });
     });
   }, [navigate, runNavigation, visitKey]);
 }

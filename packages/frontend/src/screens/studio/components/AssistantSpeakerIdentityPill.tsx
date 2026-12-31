@@ -86,7 +86,7 @@ export function AssistantSpeakerIdentityLabel({
 
   const label = (
     <div
-      className="inline-flex max-w-full items-center gap-2 text-xs text-slate-500 dark:text-slate-400"
+      className="inline-flex min-w-0 max-w-full items-center gap-2 text-xs text-slate-500 dark:text-slate-400"
       data-agent-handle={normalizedHandle}
     >
       {/* Preserve the exact observed agent when the avatar gutter is collapsed. */}

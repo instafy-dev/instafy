@@ -1371,6 +1371,33 @@ describe("ConversationMessageRows", () => {
     ).toEqual(["octo", "octo", "octo"]);
   });
 
+  it("shares the speaker row with a finished turn's Details button and keeps it in place when opened", async () => {
+    const step = createMessage({ id: "step", timestamp: 1, content: "Opened the map", messageType: "mcp_tool_call",
+      metadata: { jobId: "job-1", source: "agent", kind: "update", outcome: "in_progress",
+        messageType: "mcp_tool_call", details: { tool: "navigate", status: "completed" } } });
+    const answer = createMessage({ id: "answer", content: "The station is nearby.", timestamp: 2,
+      metadata: { source: "agent", jobId: "job-1", outcome: "succeeded" } });
+    const turn = createMessage({ id: "agent-job-thread:job-1", timestamp: 1, messageType: "agent_job_thread",
+      metadata: { messageType: "agent_job_thread", jobId: "job-1", agent: { handle: "octo" }, threadMessages: [step, answer] } });
+    await renderSpeakerBoundaryMessages([turn], undefined, undefined, "solo");
+
+    const heading = container.querySelector(".chat-turn-heading")!;
+    expect(container.querySelectorAll('[data-testid="chat-speaker-inline"]')).toHaveLength(1);
+    expect(heading.querySelector("[data-agent-handle]")?.classList.contains("min-w-0")).toBe(true);
+    expect(heading.querySelector('button[data-testid="chat-speaker-agent-profile"]')?.textContent).toContain("Octo");
+    expect(heading.querySelector("time")).toBeTruthy();
+    const details = heading.querySelector<HTMLButtonElement>('button[data-testid="turn-activity-line"]')!;
+    expect(details.getAttribute("aria-expanded")).toBe("false");
+    details.focus();
+    await act(async () => details.click());
+    expect(document.activeElement).toBe(details);
+    expect(details.getAttribute("aria-expanded")).toBe("true");
+    const panel = document.getElementById(details.getAttribute("aria-controls")!);
+    expect(panel).not.toBeNull();
+    expect(heading.contains(panel)).toBe(false);
+    expect(container.querySelector('[data-chat-reply-body]')?.textContent).toBe(answer.content);
+  });
+
   it("uses the chat speaker row instead of a nested run-preview identity header", async () => {
     const message = createMessage({
       id: "failed-run",

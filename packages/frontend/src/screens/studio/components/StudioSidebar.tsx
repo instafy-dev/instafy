@@ -1137,7 +1137,7 @@ export function StudioSidebar({
     label={desktopChatActions && !groupedChatActions ? undefined : "New chat"}
     isDisabled={mobileDrillInOpen}
     runAction={runSidebarChatAction}
-    className={groupedChatActions ? `!w-auto !min-w-0 shrink-0 gap-1 !px-2 !text-xs ${!desktopRail ? "!min-h-11" : ""}`
+    className={groupedChatActions ? `!w-auto shrink-0 gap-1 !px-2 !text-xs @max-[15rem]/chat-actions:[&>span]:hidden ${!desktopRail ? "!min-h-11 !min-w-11" : ""}`
       : desktopChatActions ? "shrink-0"
       : "!h-11 !w-auto !min-h-11 min-w-0 flex-1 justify-start gap-2 px-3"}
   /> : null;
@@ -1150,7 +1150,7 @@ export function StudioSidebar({
         className={`min-w-0 flex-1 justify-start gap-1 !px-2 text-xs data-[pressed]:!translate-y-0 data-[pressed]:!scale-100 ${!desktopRail ? "!min-h-11" : ""} ${getSidebarRowToneClass(isConversationHistoryActive)}`}>
         <span className="truncate">{chatHeading}</span>
         <NavArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-      </Button> : <h2 className="px-2 py-2 text-xs font-medium">{chatHeading}</h2>}
+      </Button> : <h2 className="min-w-0 truncate px-2 py-2 text-xs font-medium">{chatHeading}</h2>}
     {!homeShortcuts && selectedTeamHasActiveSpace ? newChatAction : null}
   </>;
   // A selected-team/account/page change discards any open menu, including
@@ -1419,7 +1419,7 @@ export function StudioSidebar({
         </div> : null}
         {mobileSheet && mobileSheetContent ? <div className="studio-chat-picker-body flex min-h-0 flex-1 flex-col px-2" data-sidebar-scrollport=""
           inert={mobileDrillInOpen || undefined} aria-hidden={mobileDrillInOpen || undefined}>
-          <div className="flex shrink-0 items-center gap-1 py-1" data-testid="sidebar-chat-row">{chatActions}</div>
+          <div className="@container/chat-actions flex shrink-0 items-center gap-1 py-1" data-testid="sidebar-chat-row">{chatActions}</div>
           <div className="studio-chat-picker-list min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain" data-testid="sidebar-chat-switcher" data-sidebar-scrollport="">
             {mobileSheetContent}
           </div>
@@ -1431,7 +1431,7 @@ export function StudioSidebar({
           </li> : null}
           {recentLayout ? <>
             {/* New chat can disappear while access to another space is checked. */}
-            <li className="flex min-h-8 shrink-0 items-center gap-1 px-2 pointer-coarse:min-h-11" data-testid="sidebar-chat-row">{chatActions}</li>
+            <li className="@container/chat-actions flex min-h-8 shrink-0 items-center gap-1 px-2 pointer-coarse:min-h-11" data-testid="sidebar-chat-row">{chatActions}</li>
             <li className={`min-h-12 flex-1 scroll-pb-4 overflow-y-auto overflow-x-hidden px-2 pb-4 [mask-image:linear-gradient(to_top,transparent,#000_1rem)] forced-colors:[mask-image:none] ${mobileTools ? "[@media(max-height:500px)]:flex-none [@media(max-height:500px)]:overflow-visible" : ""}`}>{recentChats}</li>
           </> : null}
           {homeShortcuts ? null : selectedTeamHasActiveSpace ? <SidebarPanelGroup strip={recentLayout}>

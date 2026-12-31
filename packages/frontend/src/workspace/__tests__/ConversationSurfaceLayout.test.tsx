@@ -30,7 +30,8 @@ describe("ConversationSurfaceTabs", () => {
     await act(async () => root.render(<ConversationSurfaceTabs {...props} split={false} />));
     expect(container.textContent).not.toContain("Participants");
     await act(async () => root.render(<ConversationSurfaceTabs {...props} resources={[]} activeId="chat" split={false} />));
-    expect(container.querySelector('[data-testid="conversation-chat-toolbar"]')?.textContent).toBe("ChatParticipants");
+    expect(container.querySelector('[data-testid="conversation-chat-toolbar"]')?.textContent).toBe("Participants");
+    expect(container.querySelector('[data-testid="conversation-subtabs"]')?.classList.contains("border-b")).toBe(false);
   });
 
   it("exposes the selected surface as an accessible tab", async () => {

@@ -391,7 +391,7 @@ test("only a focused Studio main frame with a user gesture can request a private
   const userActivation = { isActive: false };
   let focused = true;
   vm.runInNewContext(readFileSync(new URL("../dist/preload.js", import.meta.url), "utf8"), {
-    module: { exports: {} }, process, window: { navigator: { userActivation } }, document: { hasFocus: () => focused },
+    module: { exports: {} }, process, window: { navigator: { userActivation }, addEventListener() {} }, document: { hasFocus: () => focused },
     require(name) {
       assert.equal(name, "electron");
       return {

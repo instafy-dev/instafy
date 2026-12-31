@@ -4,6 +4,7 @@ import { modelFormat } from "../ar/modelFile";
 import { useConversations } from "../conversations/ConversationsProvider";
 import { useStudioNavigationPosture } from "../screens/studio/useStudioNavigationPosture";
 import { ConversationRoster } from "../screens/studio/components/ConversationRoster";
+import { ChatReferenceBack } from "../screens/studio/components/ChatMessageContextToolbar";
 import { useChatParticipantsSnapshot, EMPTY_CHAT_PARTICIPANTS_SNAPSHOT } from "../screens/studio/components/chatParticipantsStore";
 import { useCode } from "../code/useCode";
 import { endOwnPresentation } from "../screens/studio/components/previewHost/followStore";
@@ -84,8 +85,10 @@ export function ConversationWorkspaceViews({ placement = "header" }: { placement
   const activeId = baseView ? (surfaces.activeId === "browser" && !hasBrowser ? "chat" : surfaces.activeId) : activeTab.id;
   const resourceId = conversationResourceId(surfaces, hasBrowser);
   const canSplit = baseView && width >= 1024 && (hasBrowser || surfaces.files.length > 0 || surfaces.previews.length > 0);
+  const chatNavigation = isLargeScreen && baseView && (activeId === "chat" || (canSplit && surfaces.split))
+    ? <ChatReferenceBack /> : null;
   return <div ref={root} className="min-w-0 shrink-0 empty:hidden" data-testid="conversation-workspace-views" data-placement={placement}>
-    <ConversationSurfaceTabs chatPanelId="conversation-workspace-chat" chatActions={chatActions} resources={resources}
+    <ConversationSurfaceTabs chatPanelId="conversation-workspace-chat" chatActions={chatActions} chatNavigation={chatNavigation} resources={resources}
       presentation={besideComposer ? "composer" : "header"}
       activeId={activeId} resourceId={resourceId} split={canSplit && surfaces.split} wide={canSplit} ratio={surfaces.ratio}
       onSelect={id => {
@@ -95,5 +98,6 @@ export function ConversationWorkspaceViews({ placement = "header" }: { placement
         openConversationTab(conversationId);
       }}
       onSplitChange={split => conversationSurfaces.update(scope, state => ({ ...state, split }))} />
+    {resources.length > 0 && chatNavigation}
   </div>;
 }

@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { BrowserRouter, useLocation, useNavigate, type NavigateOptions } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_HOME_LIST_STATE, useStudioListNavigation } from "../StudioListNavigation";
+import { useStudioNavigation } from "../useStudioNavigation";
 
 const savedUser = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 vi.mock("../../auth/accountSlots", () => ({
@@ -22,9 +23,11 @@ describe("list origins and visit state", () => {
   let location: ReturnType<typeof useLocation>;
   let navigation: ReturnType<typeof useStudioListNavigation>;
   let user = "user-a";
+  let open: ReturnType<typeof useStudioNavigation>;
   function Harness() {
     navigate = useNavigate(); location = useLocation();
     navigation = useStudioListNavigation(user);
+    open = useStudioNavigation();
     return null;
   }
   const render = async () => { await act(async () => root.render(<BrowserRouter><Harness /></BrowserRouter>)); };
@@ -63,6 +66,89 @@ describe("list origins and visit state", () => {
     await move(() => { void navigate(1); });
     expect(navigation.returnLabel).toBe("Back to Activity");
   });
+  it("walks back through nested references, including a canonicalized space switch, and supports Forward", async () => {
+    await push("projectId=work&conversationControllerId=one");
+    const first = navigation.rememberChat(location.key, { title: "Budget", space: "Work" });
+    await act(async () => open({ kind: "conversation", projectId: "team", conversationControllerId: "two" }, { fromChatVisit: first }));
+    expect(JSON.stringify(window.history.state)).not.toContain("Budget");
+    const second = location.key;
+    await push("projectId=team&conversationControllerId=two&conversationId=local", {
+      replace: true, state: { ...location.state, instafyVisitKey: second },
+    });
+    expect(navigation.chatReturn).toMatchObject({ title: "Budget", space: "Work" });
+    expect(navigation.returnLabel).toBeNull();
+    const fromChatVisit = navigation.rememberChat(second, { title: "Invoices", space: null });
+    await act(async () => open({ kind: "conversation", projectId: "team", conversationControllerId: "three" }, { fromChatVisit }));
+    expect(navigation.chatReturn).toMatchObject({ title: "Invoices", space: null });
+    await move(navigation.chatReturn!.onPress);
+    expect(location.search).toContain("conversationControllerId=two");
+    expect(navigation.chatReturn?.title).toBe("Budget");
+    await move(navigation.chatReturn!.onPress);
+    expect(location.search).toContain("conversationControllerId=one");
+    expect(navigation.chatReturn).toBeNull();
+    await move(() => { void navigate(1); });
+    expect(navigation.chatReturn?.title).toBe("Budget");
+  });
+
+  it("keeps a reference across Files visits without changing browser Back or leaking it to another chat", async () => {
+    await push("projectId=work&conversationControllerId=one");
+    const fromChatVisit = navigation.rememberChat(location.key, { title: "Budget", space: "Work" });
+    await act(async () => open({ kind: "conversation", projectId: "team", conversationControllerId: "two" }, { fromChatVisit }));
+    await act(async () => open({ kind: "drawer", workspaceTab: "files" }));
+    expect(navigation.chatReturn?.title).toBe("Budget");
+    await act(async () => open({ kind: "drawer", workspaceTab: null }));
+    expect(navigation.chatReturn?.title).toBe("Budget");
+    await move(() => { void navigate(-1); });
+    expect(location.search).toContain("workspaceTab=files");
+    await move(() => { void navigate(1); });
+    await move(navigation.chatReturn!.onPress);
+    expect(location.search).toContain("conversationControllerId=one");
+    await move(() => { void navigate(1); });
+    await push("projectId=team&conversationControllerId=three", { state: { instafyResumeChat: true } });
+    expect(navigation.chatReturn).toBeNull();
+  });
+
+  it("keeps the return path when an exact message gives way to the latest messages in that chat", async () => {
+    await push("projectId=work&conversationControllerId=one");
+    const fromChatVisit = navigation.rememberChat(location.key, { title: "Budget", space: null });
+    const chat = { kind: "conversation", projectId: "work", conversationControllerId: "two" } as const;
+    await act(async () => open({ ...chat, messageId: "older" }, { fromChatVisit, forceNewVisit: true }));
+    expect(location.search).toContain("messageId=older");
+    await act(async () => open(chat, { replace: true, fromChatVisit: navigation.chatReturn?.fromChatVisit }));
+    expect(location.search).not.toContain("messageId");
+    expect(navigation.chatReturn?.title).toBe("Budget");
+    await move(navigation.chatReturn!.onPress);
+    expect(location.search).toContain("conversationControllerId=one");
+  });
+
+  it("rejects a late reference when browser history has moved ahead of the Router", async () => {
+    await push("projectId=space-a&conversationId=one");
+    const source = location.key;
+    const destination = { kind: "conversation", projectId: "team", conversationId: "two" } as const;
+    window.history.replaceState({ idx: 0, key: "home" }, "", "/studio?panel=home");
+    expect(navigation.rememberChat(source, { title: "Budget", space: "Work" })).toBeUndefined();
+    await act(async () => open(destination, { fromChatVisit: source }));
+    expect(window.location.search).toBe("?panel=home");
+  });
+
+  it("requires a reference from the current visit and drops return actions on account change", async () => {
+    await push("projectId=space-a&conversationId=one");
+    const chat = { title: "Private", space: null };
+    const previous = navigation.rememberChat(location.key, chat);
+    await push("projectId=space-a&conversationId=two");
+    expect(navigation.chatReturn).toBeNull();
+    expect(navigation.rememberChat(previous!, chat)).toBeUndefined();
+    const fromChatVisit = navigation.rememberChat(location.key, chat);
+    await act(async () => open({ kind: "conversation", projectId: "space-a", conversationId: "three" }, { fromChatVisit }));
+    const back = navigation.chatReturn!.onPress;
+    user = "user-b";
+    await render();
+    expect(navigation.chatReturn).toBeNull();
+    const go = vi.spyOn(window.history, "go").mockImplementation(() => undefined);
+    back();
+    expect(go).not.toHaveBeenCalled();
+  });
+
   it("keeps Chats query and filter on Back, but starts a fresh visit clean", async () => {
     await push("projectId=space-a&workspaceTab=history&conversationId=chat-a");
     await act(async () => {

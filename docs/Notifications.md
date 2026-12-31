@@ -296,6 +296,8 @@ Dismissing the offer leaves the device switch available in Settings.
 Open the account menu and choose **Add account** to sign in again. The same
 menu lists other signed-in accounts. A switch reloads Studio with the selected
 login, after checking for unsaved work. Each tab keeps its own selection.
+If Back or Forward reaches a Studio visit from another login, Studio opens
+the current account's starting page and leaves its selection unchanged.
 Signing out leaves other logins available on the sign-in screen. Only keep
 accounts signed in together on a device you control. Anyone with access to
 that browser profile can resume those accounts.

@@ -9,7 +9,8 @@ The first time you choose Home, Instafy creates a personal space with its
 own files, agent settings, runtime and billing. Its default private chat
 starts as **General**. You can rename it in chat history. Home still opens
 the same chat after you rename it.
-You can start other chats there with **New chat**. If the default chat is
+You can start other chats there with **New chat**. When the sidebar is
+narrow, use **+** beside **Recent chats**. If the default chat is
 archived, hidden or deleted, opening Home creates a new private chat in the
 same space. Visiting Activity or following a bookmark alone creates nothing.
 
@@ -33,10 +34,11 @@ connections. A new Home starts with none.
 You can also ask from a private one-on-one chat in **any space you own**.
 For example, ask “What’s blocking the launch in the Design space?” If a
 connection is missing, the agent can offer **Connect a space?** in the chat.
-Studio suggests a space if your message names it uniquely. When no name
-matches, it can suggest the only available space. If the name is ambiguous
-or already connected, you choose explicitly.
-Check the names, then press
+Studio shows the suggested space in the question when your message names
+it uniquely. Choose **Change** to pick another available space. When no
+name matches, Studio can suggest the only available space. If the name is
+ambiguous or already connected, you choose explicitly.
+Check the names and the scope of access, then press
 **Connect & continue**. Studio saves the same one-way connection as the
 space menu and asks the same agent to continue in that chat. **Not now**
 leaves access unchanged. A typed answer never grants access.
@@ -57,7 +59,12 @@ Octo can answer in the same conversation with links back to the source chats.
 Links in the current space show just the chat title. For another connected
 space, the link includes its name when available, such as **Design review › Mobile
 checkout**. Selecting a source rechecks the connection and opens the chat in its own space.
-Use Back to return to the briefing.
+After following a chat link, use the arrow below the title to return to
+the previous chat. It shows the chat name and, when you crossed spaces,
+the space name. On a touchscreen you can also swipe right across the
+conversation. Each step takes you back one link. Opening a chat directly
+or reloading it shows no return arrow. You can still use the browser’s
+Back and Forward buttons to revisit earlier pages.
 
 In an assistant paragraph or list item, three or more adjacent connected chat links
 appear as the first chat and a **+N** button. Expand the group to see the

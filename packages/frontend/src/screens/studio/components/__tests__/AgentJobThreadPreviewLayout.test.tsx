@@ -993,6 +993,21 @@ describe("AgentJobThreadPreviewLayout", () => {
     });
   });
 
+  it("only lets the picker replace the exact access fallback and preserves additional context", async () => {
+    const card = createMessage({ messageType: "action_request", metadata: { details: { spaceAccess: true } } });
+    const render = async (content: string) => {
+      await act(async () => root.render(<AgentJobThreadPreviewLayout {...createProps({
+        cards: [card], finalSummaryMessage: createMessage({ id: "summary", content }),
+      })} />));
+    };
+    const fallback = "I need read access to continue.";
+    await render(fallback);
+    expect(container.querySelector("[data-space-access-fallback]")?.textContent).toBe(fallback);
+    await render(`${fallback} The notes are private.`);
+    expect(container.querySelector("[data-space-access-fallback]")).toBeNull();
+    expect(container.textContent).toContain("The notes are private.");
+  });
+
   it("keeps cards in the turn's default view, outside Details", async () => {
     const card = createMessage({
       id: "team-plan",

@@ -85,8 +85,6 @@ export function SpaceAccessCard({ message, projectId }: { message: ChatMessage; 
       id: "retry", label: retrying ? "Retry" : "Continue", onPress: () => void continueRequest(),
     }]} description={retrying ? "Couldn’t continue the chat." : null} />;
   }
-  return <ChatActionCard title="Connect a space?" actions={[]} testId="space-access-card">
-    <SpaceAccessPicker account={account} projectId={projectId} question={prompt.content} busy={state === "saving" || isAssistantTyping}
-      onApprove={space => void continueRequest(space.id)} onDismiss={() => setState("closed")} />
-  </ChatActionCard>;
+  return <SpaceAccessPicker account={account} projectId={projectId} question={prompt.content} busy={state === "saving" || isAssistantTyping}
+    onApprove={space => void continueRequest(space.id)} onDismiss={() => setState("closed")} />;
 }

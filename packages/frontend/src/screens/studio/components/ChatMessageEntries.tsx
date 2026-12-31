@@ -660,6 +660,7 @@ function AgentJobThreadPreviewEntry({
   onMessageContextMenu,
   showHeaderAvatar = true,
   showHeaderIdentity = true,
+  threadSpeaker,
   hideThreadSpine = false,
   runStatusShownInEntryHeader = false,
 }: {
@@ -669,6 +670,7 @@ function AgentJobThreadPreviewEntry({
   onMessageContextMenu?: (event: MouseEvent<HTMLDivElement>, messageId: string) => void;
   showHeaderAvatar?: boolean;
   showHeaderIdentity?: boolean;
+  threadSpeaker?: ReactNode;
   hideThreadSpine?: boolean;
   runStatusShownInEntryHeader?: boolean;
 }) {
@@ -699,7 +701,7 @@ function AgentJobThreadPreviewEntry({
   );
 
   if (!previewState) {
-    return null;
+    return threadSpeaker ?? null;
   }
 
   return (
@@ -711,6 +713,7 @@ function AgentJobThreadPreviewEntry({
       ChatFileChangeList={ChatFileChangeList}
       onMessageContextMenu={onMessageContextMenu}
       showHeaderIdentity={showHeaderIdentity}
+      threadSpeaker={threadSpeaker}
       runStatusShownInEntryHeader={runStatusShownInEntryHeader}
     />
   );
@@ -854,6 +857,7 @@ export type AssistantMessageEntryProps = {
   defaultPlanExpanded?: boolean;
   showAgentIdentityAvatar?: boolean;
   showAgentThreadHeaderIdentity?: boolean;
+  threadSpeaker?: ReactNode;
   onRequestActions?: (messageId: string, anchorRect: DOMRect | null) => void;
   onRequestActionsAtPoint?: (messageId: string, clientX: number, clientY: number) => void;
   onMessageContextMenu?: (event: MouseEvent<HTMLDivElement>, messageId: string) => void;
@@ -879,6 +883,7 @@ export function AssistantMessageEntry({
   defaultPlanExpanded,
   showAgentIdentityAvatar = true,
   showAgentThreadHeaderIdentity = true,
+  threadSpeaker,
   onRequestActions,
   onRequestActionsAtPoint,
   onMessageContextMenu,
@@ -1099,6 +1104,7 @@ export function AssistantMessageEntry({
         onMessageContextMenu={onMessageContextMenu}
         showHeaderAvatar={showAgentIdentityAvatar}
         showHeaderIdentity={showAgentThreadHeaderIdentity}
+        threadSpeaker={threadSpeaker}
         hideThreadSpine={useOuterWorkflowSpine}
         runStatusShownInEntryHeader={runStatusShownInEntryHeader}
       />
