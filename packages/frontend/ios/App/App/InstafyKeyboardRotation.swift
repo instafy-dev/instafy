@@ -13,4 +13,13 @@ enum InstafyKeyboardRotation {
         guard size.width > size.height, frame.width == size.height, frame.maxY < size.width else { return nil }
         return CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: size.width - frame.minY)
     }
+
+    // The last wide paint can outlive the start of the portrait turn.
+    // Ease toward the leading edge and the receding keyboard. Use the same
+    // scale on both axes to preserve the shape of the text and controls.
+    static func returningTransform(_ frame: CGRect, turningTo size: CGSize) -> CGAffineTransform? {
+        guard size.height > size.width, frame.width == size.height, frame.maxY < size.width else { return nil }
+        let scale: CGFloat = 0.6
+        return CGAffineTransform(translationX: -size.width * 0.15, y: size.width * 0.125).scaledBy(x: scale, y: scale)
+    }
 }
