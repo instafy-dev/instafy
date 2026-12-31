@@ -1,6 +1,7 @@
 import UIKit
 import Capacitor
 import WebKit
+import GameController
 import AVFoundation
 import Speech
 import AVFAudio
@@ -174,6 +175,26 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
     override func capacitorDidLoad() {
         super.capacitorDidLoad()
         addUiTestScripts()
+        if traitCollection.userInterfaceIdiom == .phone {
+            webView?.configuration.userContentController.addUserScript(WKUserScript(
+                source: """
+                document.documentElement.toggleAttribute('data-iphone-keyboard',
+                    (sessionStorage.iphoneKeyboard ?? '\(GCKeyboard.coalesced == nil)') === 'true');
+                """,
+                injectionTime: .atDocumentEnd, forMainFrameOnly: true
+            ))
+            for name in [Notification.Name.GCKeyboardDidConnect, .GCKeyboardDidDisconnect] {
+                NotificationCenter.default.addObserver(self, selector: #selector(updateKeyboardMode), name: name, object: nil)
+            }
+        }
+    }
+
+    // Remember hot-plug changes across page reloads, only for this web view.
+    @objc private func updateKeyboardMode() {
+        webView?.evaluateJavaScript("""
+            sessionStorage.iphoneKeyboard = document.documentElement.toggleAttribute(
+                'data-iphone-keyboard', \(GCKeyboard.coalesced == nil));
+            """)
     }
 
     // Scripts the UI tests ask for. They go in here, before the first page loads: Capacitor
