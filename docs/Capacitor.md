@@ -54,8 +54,8 @@ Only the app's own page uses the phone apps' native side: the web view's main fr
 app serves Studio from (`capacitor://localhost` on iOS, `https://localhost` on Android, or a development
 build's server). Capacitor answers plugin calls only from there (8.7 and later), and so do the iOS
 shell's own handlers (voice input, the audio session, the screen) and its camera and microphone answer.
-On iOS the page's alert, confirm and prompt dialogs show only for it too; a page in a frame gets the
-answer of a dialog nobody saw (confirm false).
+On both phones the page's alert, confirm and prompt dialogs show only for it too; a page in a frame
+gets the answer of a dialog nobody saw (confirm false).
 A page Studio shows in a frame, such as a site preview, a page preview or a provider's panel, gets
 nothing from the native side, and the app's own pages are never shown in a frame. What a frame opens
 reaches the system only as a web address, mail, a call or a message, never as another app's link or one
@@ -66,7 +66,8 @@ so none can move the app's own page.
 The rules are in `ios/App/App/InstafyOwnPage.swift` (tests: `AppUITests/InstafyOwnPageTests.swift`, and
 `AppUITests/InstafyPageDialogTests.swift` for the dialogs) and
 `android/app/src/main/java/dev/instafy/studio/InstafyFramePolicy.java` (tests:
-`InstafyFramePolicyTest.java`, `./gradlew :app:testDebugUnitTest`).
+`InstafyFramePolicyTest.java`, `./gradlew :app:testDebugUnitTest`, and `InstafyPageDialogTest.java` on a
+device or emulator for the dialogs).
 `src/native/__tests__/nativeOwnPage.test.ts` keeps them wired in and Studio's frames sandboxed. They
 reach people with new builds of the phone apps; an update of the web bundle can't change them.
 
