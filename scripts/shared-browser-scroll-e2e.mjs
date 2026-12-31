@@ -287,6 +287,11 @@ ${STATE('{ part: Math.round(document.getElementById("frame").contentDocument.scr
   "/scroll-lock": page(`${ARTICLE}${MAP()}`, "<style>body{overflow:hidden}</style>"),
   // D.
   "/article": page(ARTICLE),
+  "/drawn": page(ARTICLE + `<script>addEventListener("scroll", () => {
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      document.querySelectorAll("p")[16].textContent = "The next section is ready";
+    }));
+  }, { once: true });</script>`),
   "/smooth": page(ARTICLE, "<style>html{scroll-behavior:smooth}</style>"),
   // E. Each moves on to the same page on other.test, or at "/moved" on
   // site.test, both of which look the same and do not move on.
@@ -582,6 +587,11 @@ export async function runSharedBrowserScrollFixture() {
       assert.equal(state.wheels.length, 1, `${name}: a second wheel came: ${JSON.stringify(state.wheels)}`);
     }
 
+    // Check the reading returned by the command, independently of the
+    // final position measured later.
+    const drawn = await scrolled("drawn", "/drawn");
+    assert.match(drawn.payload.visibleText, /The next section is ready/u);
+    assert.equal(drawn.state.wheels.length, 1);
     // E. A page that moves on at the wheel to a site the person never
     // allowed, one that looks the same, at once, 100 ms on, or 50 ms after
     // it scrolled itself, gets no second wheel there; nor does one that

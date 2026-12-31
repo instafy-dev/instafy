@@ -2630,6 +2630,13 @@ Playwright only from the image-installed absolute module path and runs from the
 runtime-agent binary directory, never from project `node_modules`. Actions
 return concrete observed page state, including the final URL and title.
 
+Tab discovery checks live CDP target IDs until it finds the run's page and
+every tab in its record. If another tab joins the record during discovery,
+the controller repeats the popup check and scans all pages.
+Within a guarded step on the same Playwright page, the controller can use
+the guard's CDP connection for fresh target and document checks. It keeps
+no identity answers across approvals, navigations or steps.
+
 A snapshot lists what a person can see. A control or run of text is left out
 when it is not rendered or is transparent, sits under `aria-hidden="true"` or
 `inert`, lies wholly where the page cannot be scrolled to (a closed off-canvas
@@ -2653,7 +2660,10 @@ never took: they ended on a guess, one that a planner gave no route. The same do
 loader id: at the same address, or at one the page wrote into its address
 bar itself (a search that puts its words there and draws its list after). A
 new document is read once it has loaded and settled, one at the same address
-too (a link to the page it is on). The reading compared is what the reading
+too (a link to the page it is on). Between looks, a document load can wake
+the controller early when the loader ID confirms a new document. A temporary
+change to the text on the same page gets the usual settling time.
+The reading compared is what the reading
 itself shows: the text a person can see, by the reading's own rule, so a
 section that slides open, a menu that fades in or a drawer or carousel item
 that moves into view counts; what the fields a person can see hold, never a
@@ -2908,7 +2918,9 @@ and a page's "Sort by" under a search. An option turned off (a list's
 "Searching…" or "No matching stops" row) is none, and the step keeps looking
 past it. It looks for up to 3 seconds when the field says it opens a list (a
 combobox, `aria-autocomplete`, `aria-haspopup`, `aria-expanded`) and 0.6
-seconds otherwise, until the options stop changing. Its `done` names how many
+seconds otherwise, until the options stop changing. Each look checks the
+visible options together in the page, including those in open shadow roots.
+The final reading assigns the indices. Its `done` names how many
 there are and the first four, by the names and indices of the reading it
 answers with: "Typed 7 characters into
 "From". A page's reading never shows typed text. 3 suggestions under "From":
@@ -2967,7 +2979,10 @@ first line asks for that step and link too. A frame's site is an address,
 never page text: it is put in after the text is masked and judged, so a
 random-looking ad server's name
 makes no secret screen. A canvas's label is page text and is masked as the
-rest is. A page with more text than the reading holds is read from
+rest is. A scroll samples the view for comparison only if the page has a
+safe corner for a possible second wheel. It waits for two drawn frames
+before comparing, then rechecks the document and site before that wheel.
+A page with more text than the reading holds is read from
 where it is scrolled to: the text starts at the first line in view after the
 lines scrolled past, and text pinned in view (a fixed or sticky header) moves
 neither, so a skip link or a banner that scrolls away before a pinned header
