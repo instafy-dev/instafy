@@ -563,9 +563,11 @@ async fn completion_stores_only_authorized_connected_references() -> anyhow::Res
         let list = f.read(lease["controller_token"].as_str().unwrap(), "/conversations").await?;
         let citation = list["spaces"][0]["chats"][0]["citation"].as_str().unwrap();
         assert!(citation.starts_with("[[conversation:~"));
-        let text = format!("See {citation}. Here [[conversation:{home}|Home]]. Skip [[conversation:{}/{source}|Design review]].", Uuid::new_v4());
+        let labeled = citation.replace("]]", "|Design review]]");
+        let text = format!("See {citation} and {labeled}. Here [[conversation:{home}|Home]]. Skip [[conversation:{}/{source}|Design review]].", Uuid::new_v4());
         h.complete(s.runtime, job, json!({"outcome":"succeeded","summary":text})).await?;
-        let expected = format!("See [[conversation:{}/{source}|Design review]]. Here [[conversation:{home}|Home]]. Skip (source unavailable).",f.target);
+        let link = format!("[[conversation:{}/{source}|Design review]]", f.target);
+        let expected = format!("See {link} and {link}. Here [[conversation:{home}|Home]]. Skip (source unavailable).");
         let matches: bool = sql_one(
             &h.pool,
             "select j.summary=$2 and r.last_message=$2 and m.content=$2

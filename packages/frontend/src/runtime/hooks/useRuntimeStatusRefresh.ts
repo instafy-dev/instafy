@@ -95,6 +95,7 @@ export function useRuntimeStatusRefresh({
       return;
     }
     answerProjectIdRef.current = answerProjectId;
+    runtimeStatusAbortRef.current?.abort();
     cancelScheduledRefresh();
     setRuntimeStatusAnswer(null);
   }, [answerProjectId, cancelScheduledRefresh]);
@@ -174,6 +175,7 @@ export function useRuntimeStatusRefresh({
   // runtime store has it once React renders the dispatch, which is after a
   // caller's `await` has gone on.
   const readRuntimeStatuses = useCallback(async (): Promise<ControllerRuntimeStatusEntry[] | null> => {
+    if (answerProjectIdRef.current !== answerProjectId) return null;
     runtimeStatusAbortRef.current?.abort();
     const abortController = new AbortController();
     runtimeStatusAbortRef.current = abortController;
@@ -298,6 +300,7 @@ export function useRuntimeStatusRefresh({
       }
       setRuntimeStatusesResolved(true);
     } catch (error) {
+      if (abortController.signal.aborted) return null;
       if (import.meta.env.DEV) {
         console.warn("refreshRuntimeStatuses failed", error);
       }
@@ -340,6 +343,7 @@ export function useRuntimeStatusRefresh({
     return read;
   }, [
     activeProjectId,
+    answerProjectId,
     allowPreferenceMutation,
     cancelScheduledRefresh,
     debugLog,

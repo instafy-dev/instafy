@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 
-import { act } from "react";
+import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ControllerRuntimeStatusEntry } from "../../sdk/instafy";
 
 const mocks = vi.hoisted(() => ({
+  activeProjectId: "space",
   start: vi.fn(),
   ensure: vi.fn(),
   fetchStatus: vi.fn(),
@@ -30,15 +31,16 @@ vi.mock("../../sdk/instafy", async () => {
   };
 });
 vi.mock("../../projects/useProject", () => ({
-  useProject: () => ({ activeProjectId: "space", projectInitialized: true, canWriteProject: true }),
+  useProject: () => ({ activeProjectId: mocks.activeProjectId, projectInitialized: true, canWriteProject: true }),
 }));
 vi.mock("../../status/useStatus", () => ({ useStatus: () => ({ showStatus: mocks.showStatus, hideStatus: mocks.hideStatus }) }));
 vi.mock("../hooks/useRuntimeControllerSync", () => ({ useRuntimeControllerSync: () => {} }));
 
 import { useRestoreDesktopWorkspace } from "../desktopSpaceStart";
 import { clearRestoredAwaitingIntent, markRestoredAwaitingIntent } from "../idlePauseRegistry";
-import { RuntimeOperationsProvider, useRuntimeOperations } from "../RuntimeOperationsProvider";
-import { RuntimeStateProvider } from "../RuntimeStateProvider";
+import { useRuntimeOperations } from "../RuntimeOperationsProvider";
+import { RuntimeProvider } from "../RuntimeProvider";
+import { useRuntimeState } from "../RuntimeStateProvider";
 
 function machine(runtimeId: string, status: "stopped" | "requested") {
   return {
@@ -72,16 +74,15 @@ let root: Root;
 async function renderMachines(desktop: boolean) {
   await act(async () => {
     root.render(
-      <RuntimeStateProvider>
-        <RuntimeOperationsProvider>
-          <Machines desktop={desktop} />
-        </RuntimeOperationsProvider>
-      </RuntimeStateProvider>,
+      <RuntimeProvider>
+        <Machines desktop={desktop} />
+      </RuntimeProvider>,
     );
   });
 }
 
 beforeEach(async () => {
+  mocks.activeProjectId = "space";
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   let other = machine("other", "stopped");
   mocks.fetchStatus.mockImplementation(async () => ({
@@ -106,10 +107,32 @@ afterEach(async () => {
     root.unmount();
   });
   clearRestoredAwaitingIntent("space");
+  clearRestoredAwaitingIntent("second");
   vi.useRealTimers();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
   delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+});
+
+it("never pairs a space with the previous space's machine, including the first commit and Back", async () => {
+  const seen: Array<Array<string | null>> = [];
+  function Observer() {
+    const { preferredRuntimeId, sessionRuntimeId } = useRuntimeState();
+    const { effectiveRuntimeId } = useRuntimeOperations();
+    useLayoutEffect(() => {
+      seen.push([preferredRuntimeId, sessionRuntimeId, effectiveRuntimeId]);
+    });
+    return null;
+  }
+  await act(async () => operations!.setSessionRuntimeOverride("other"));
+  for (const [space, runtimeId] of [["second", "next"], ["space", "picked"]]) {
+    seen.length = 0;
+    mocks.activeProjectId = space;
+    mocks.fetchStatus.mockResolvedValue({ runtimes: [machine(runtimeId, "stopped")], preferredRuntimeId: runtimeId });
+    await act(async () => root.render(<RuntimeProvider><Observer /></RuntimeProvider>));
+    expect(seen[0]).toEqual([null, null, null]);
+    expect(seen.at(-1)).toEqual([runtimeId, null, runtimeId]);
+  }
 });
 
 it("shows only the ordinary worker Desktop restored while a saved computer is offline", async () => {

@@ -5,6 +5,7 @@ import {
   useMemo,
   useReducer,
   useRef,
+  useState,
   type Dispatch,
   type ReactNode,
 } from "react";
@@ -41,8 +42,10 @@ const RuntimeStateContext = createContext<RuntimeStateContextValue | null>(null)
 
 export function RuntimeStateProvider({
   children,
+  projectId = null,
 }: {
   children: ReactNode;
+  projectId?: string | null;
 }) {
   const initialStateRef = useRef<RuntimeStoreState | null>(null);
   if (!initialStateRef.current) {
@@ -53,6 +56,14 @@ export function RuntimeStateProvider({
     runtimeReducer,
     initialStateRef.current as RuntimeStoreState,
   );
+  // A child can request workspace access on the first commit in the new
+  // space. Drop the old machine selection before rendering those children.
+  const [runtimeProject, setRuntimeProject] = useState(projectId);
+  if (runtimeProject !== projectId) {
+    setRuntimeProject(projectId);
+    dispatch({ type: "setRuntimeStatuses", statuses: [], preferredRuntimeId: null });
+    dispatch({ type: "setSessionRuntime", runtimeId: null });
+  }
 
   const setRuntime = useCallback((runtime: RuntimeState) => {
     dispatch({ type: "setRuntime", runtime });
