@@ -1239,7 +1239,7 @@ test("both runtime images record the global Playwright directory for startup", (
   }
 });
 
-test("the private browser package defers Playwright tools and preserves their API", () => {
+test("the private browser package scopes transport changes to local steps and preserves Playwright tools", () => {
   const frontend = createRequire(path.join(repositoryRoot, "packages/frontend/package.json"));
   const fromTest = createRequire(frontend.resolve("@playwright/test"));
   const source = path.dirname(path.dirname(fromTest.resolve("playwright/package.json")));
@@ -1253,6 +1253,40 @@ test("the private browser package defers Playwright tools and preserves their AP
     const load = createRequire(path.join(root, "playwright/index.js"));
     const utils = load.resolve("playwright-core/lib/utilsBundle");
     assert.ok(utils.startsWith(root + path.sep));
+    // Exercise the private transport without opening any sockets. A normal
+    // consumer or debug session must keep the original Playwright settings.
+    const main = fs.readFileSync(load.resolve("playwright-core/lib/coreBundle"), "utf8");
+    assert.ok(main.includes("if (!instafyStep) this._initializePreview().catch"));
+    for (const [pageId, debug, pwdebug, compressed] of [
+      ["fixture", "", "", false],
+      ["", "", "", true],
+      ["fixture", "pw:api", "", true],
+      ["fixture", "", "1", true],
+    ]) {
+      const transport = spawnSync(process.execPath, ["-e", `
+        const assert = require("node:assert/strict");
+        const utils = require.resolve("playwright-core/lib/utilsBundle");
+        class Socket {
+          constructor(url, protocols, options) { this.options = options; }
+          on() {}
+          addEventListener() {}
+        }
+        const api = require(utils);
+        require.cache[utils].exports = { ...api, ws: Socket };
+        const { WebSocketTransport } = require("playwright-core/lib/coreBundle").server;
+        const deflate = (url) => new WebSocketTransport(null, url, url, {})._ws.options.perMessageDeflate;
+        const original = deflate("ws://browser.example/");
+        assert.ok(original && typeof original === "object");
+        assert.equal(deflate("ws://localhost.example/"), original);
+        for (const url of ["ws://127.0.0.1/", "wss://localhost/", "ws://[::1]/"]) {
+          assert.equal(deflate(url), ${compressed} ? original : false);
+        }
+      `], {
+        cwd: path.join(root, "playwright"), encoding: "utf8",
+        env: { ...process.env, INSTAFY_SHARED_BROWSER_PAGE_ID: pageId, DEBUG: debug, PWDEBUG: pwdebug },
+      });
+      assert.equal(transport.status, 0, transport.stderr);
+    }
     // Count actual initialization of the private SDK. A plain import of
     // chromium must not pay for any of the schema constructors.
     const init = "function instafyInitMcp() {";

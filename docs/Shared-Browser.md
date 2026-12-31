@@ -2630,6 +2630,21 @@ Playwright only from the image-installed absolute module path and runs from the
 runtime-agent binary directory, never from project `node_modules`. Actions
 return concrete observed page state, including the final URL and title.
 
+For the image's private Playwright 1.61.1 copy, the installer verifies both
+bundle hashes before making changes. Other versions keep stock behavior.
+In a controller step (`INSTAFY_SHARED_BROWSER_PAGE_ID` set), Playwright
+skips the debug preview string for each element handle and disables message
+compression on the loopback connection to Chromium. Setting `DEBUG` or
+`PWDEBUG` keeps both Playwright defaults. Connections to remote browsers
+keep their compression settings. Website traffic is unaffected.
+
+Snapshots and action results still use Playwright's original element handles.
+When the page describes controls in bulk, it leaves out attributes, policy
+facts and name hints that exactly match their defaults. The controller
+restores the defaults before classifying controls and checking fingerprints.
+Missing policy stays missing. The names of hidden controls and controls beyond
+the list limit still take part in the secret-screen check.
+
 Tab discovery checks live CDP target IDs until it finds the run's page and
 every tab in its record. If another tab joins the record during discovery,
 the controller repeats the popup check and scans all pages.

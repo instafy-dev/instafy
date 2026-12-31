@@ -41,8 +41,8 @@ import { fixtureEnvironment, policyScriptNames } from "./shared-browser-cobrowsi
 // 6. Password, card and one-time-code fields inside a frame or a shadow root
 //    never reach the reading with what they hold, a key in a shadow root's
 //    read-only field still makes the page a secret screen, as does a key in a
-//    control's name the list leaves out, and a code drawn in boxes of their
-//    own is masked.
+//    control's name the list leaves out, even when the page overrides its
+//    selector. A code drawn in boxes of their own is masked.
 // 7. A click acts on the control itself: a section a page marks open is no
 //    control, and a click whose middle lands on a form's button or a frame
 //    inside the control is refused, sending and asking nothing.
@@ -457,6 +457,16 @@ const KEY_NAME = `<h1>Deploy settings</h1><p>Project alpha</p><button aria-label
 ${Array.from({ length: 250 }, (_, index) => `<p><a href="/deploy/${index + 1}">Deploy ${index + 1}</a></p>`).join("")}`;
 const CODE_BOXES = `<h1>Sign in</h1><p>Your sign-in code</p>
 <div style="display:flex;gap:8px"><span>${CODE.slice(0, 3)}</span><span>${CODE.slice(3)}</span></div><p>It expires in 10 minutes.</p>`;
+// The slotted button is the host's light child. The two shadow roots
+// contribute controls before the next sibling in the document.
+const SHADOW_ORDER = `<button>Sunday</button><div id="week"><button>Monday</button></div>
+<button>Friday</button><p id="picked"></p>
+<script>
+const week = document.getElementById("week").attachShadow({ mode: "open" });
+week.innerHTML = '<slot></slot><button>Tuesday</button><div></div><button>Thursday</button>';
+week.querySelector("div").attachShadow({ mode: "open" }).innerHTML = "<button>Wednesday</button>";
+document.addEventListener("click", (event) => document.getElementById("picked").append(event.composedPath()[0].textContent));
+</script>`;
 // A section a page marks open as its toggle is, a control around a form's
 // button that fills it, and one around another site's frame.
 const SECTIONS = `<h1>Account</h1>
@@ -1456,6 +1466,7 @@ export async function runSharedBrowserPageReadingFixture() {
       "site.test /reading/shadow-key": page("Settings", SHADOW_KEY),
       "site.test /reading/key-name": page("API keys", KEY_NAME),
       "site.test /reading/code-boxes": page("Sign in", CODE_BOXES),
+      "site.test /reading/shadow-order": page("Week", SHADOW_ORDER),
       "site.test /reading/sections": page("Account", SECTIONS),
       "site.test /reading/banner": page("Bookshop", BANNER("bookshop_consent")),
       "site.test /reading/banner-look": page("Bookshop", BANNER("bookshop_look_consent")),
@@ -1981,12 +1992,23 @@ export async function runSharedBrowserPageReadingFixture() {
     assert.ok(!JSON.stringify(reading).includes(KEY_LIKE), "The key reached the reading");
     // A key only a control's name holds, first read with that control
     // scrolled past and left out of the list, still makes a secret screen.
-    await runPage.goto(`${sites().site}/reading/key-name`);
-    await runPage.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-    reading = await ok("GET", "/v1/snapshot");
-    assert.equal(reading.secretScreen, true, "A key in a name the list left out made no secret screen");
-    assert.equal(reading.visibleText, "");
-    assert.ok(!JSON.stringify(reading).includes(KEY_LIKE), "The key reached the reading");
+    // Load a fresh document each time so the first reading's withholding
+    // mark can't hide a missed control when the page filters its own queries.
+    for (const override of [false, true]) {
+      await runPage.goto(`${sites().site}/reading/key-name`);
+      await runPage.evaluate((override) => {
+        if (override) {
+          const query = document.querySelectorAll.bind(document);
+          document.querySelectorAll = (selector) => query(selector.includes("button") ? `:is(${selector}):not(button)` : selector);
+        }
+        window.scrollTo(0, document.documentElement.scrollHeight);
+      }, override);
+      reading = await ok("GET", "/v1/snapshot");
+      assert.equal(reading.secretScreen, true, "A key in a name the list left out made no secret screen");
+      assert.equal(reading.visibleText, "");
+      assert.ok(!JSON.stringify(reading).includes(KEY_LIKE), "The key reached the reading");
+      assert.equal(reading.interactiveElements.length + reading.omittedControls, 251, "The copy button was lost");
+    }
     // A code drawn in boxes of its own reads with a line break between its
     // groups, and is masked as one.
     reading = await read("/reading/code-boxes");
@@ -1994,6 +2016,11 @@ export async function runSharedBrowserPageReadingFixture() {
     assert.ok(!reading.visibleText.includes(CODE.slice(0, 3)), "A code in boxes of its own was read");
 
     // 7. A click acts on the control itself.
+    reading = await read("/reading/shadow-order");
+    assert.deepEqual(reading.interactiveElements.map((entry) => entry.label),
+      ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]);
+    await ok("POST", "/v1/click", { index: control(reading, "Wednesday").index, snapshotId: reading.snapshotId });
+    assert.equal(await runPage.locator("#picked").textContent(), "Wednesday", "The nested button alone was clicked once");
     reading = await read("/reading/sections");
     assert.deepEqual(
       reading.interactiveElements.map((entry) => entry.tag),

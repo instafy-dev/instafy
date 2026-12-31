@@ -2230,6 +2230,16 @@ const DESCRIBE_IN_PAGE = new Function(
 // described is null.
 function listInPage(rule, rules, describe, request) {
   const elements = request.elements;
+  // Playwright serializes even an empty attribute as a named property for
+  // every control. Only omit exact defaults on complete descriptions. Keep
+  // missing policy, field shapes and the names of omitted controls intact.
+  const omitDefaults = (record, defaults) => {
+    if (!record) return;
+    for (let i = 0; i < defaults.length; i += 1) {
+      const key = defaults[i][0];
+      if (record[key] === defaults[i][1]) delete record[key];
+    }
+  };
   const glances = elements.map((element) => {
     let shown = true;
     try {
@@ -2309,6 +2319,11 @@ function listInPage(rule, rules, describe, request) {
         const described = describe(element, request.sources, undefined, pass);
         if (described && typeof described === "object") {
           described.framed = framedIn(element);
+          if (described.shown === true) {
+            omitDefaults(described, request.defaults.attributes);
+            omitDefaults(described.policy, request.defaults.policy);
+            omitDefaults(described.nameHints, request.defaults.hints);
+          }
           if (described.shown === false) {
             described.field = fieldKind(element);
             described.why = whyHidden(element);
@@ -4116,6 +4131,22 @@ function leftOutFacts(entry) {
   };
 }
 
+// Defaults for the bulk transfer only. Restore the attributes before the
+// normal description and fingerprint checks. The existing policy and name
+// readers already restore their own defaults and validate every value.
+const CONTROL_ATTRIBUTES = {
+  expanded: null, area: "", optionCount: null, disabled: false, checked: false, selected: false,
+  role: "", idAttribute: "", ariaLabel: "", ariaLabelledBy: "", ariaLabelledByText: "",
+  placeholder: "", nameAttribute: "", titleAttribute: "", valueAttribute: "", href: "",
+  inputType: "", autocomplete: "", inputMode: "", formAction: "", formMethod: "",
+  formTarget: "", formEnctype: "", formActionText: "", labels: "",
+};
+const CONTROL_DEFAULTS = {
+  attributes: Object.entries(CONTROL_ATTRIBUTES),
+  policy: Object.entries(policyFactsOf({})),
+  hints: Object.entries(nameHintsOf({})),
+};
+
 // The controls a person can see, in document order. Snapshots and actions
 // both index this list, so an index means the same control in both. The page
 // is asked once for its controls and once to judge and describe them all
@@ -4150,7 +4181,9 @@ async function collectInteractiveElements(page, hiddenNames = null, leftNames = 
   // controls: a type step names them, and a click takes them.
   const handles = [...judged, ...(within ? [] : await fieldRowsOf(page))];
   const described = await page
-    .evaluate(DESCRIBE_ALL_IN_PAGE, { elements: handles, sources: PAGE_POLICY_SOURCES, limit: MAX_INTERACTIVE_ELEMENTS })
+    .evaluate(DESCRIBE_ALL_IN_PAGE, {
+      elements: handles, sources: PAGE_POLICY_SOURCES, limit: MAX_INTERACTIVE_ELEMENTS, defaults: CONTROL_DEFAULTS,
+    })
     .catch(() => null);
   // A page that could not answer for all of them at once is asked for each
   // control on its own, in page order.
@@ -4173,7 +4206,8 @@ async function collectInteractiveElements(page, hiddenNames = null, leftNames = 
     const locator = handles[ordinal];
     // The shown rule in describeInPage covers what Playwright's isVisible
     // checks (rendered, visibility visible, a box with a size).
-    const description = await describeElement(locator, elements.length, hiddenNames, entry, left);
+    const attributes = entry?.shown === true ? { ...CONTROL_ATTRIBUTES, ...entry } : entry;
+    const description = await describeElement(locator, elements.length, hiddenNames, attributes, left);
     if (!description) {
       continue;
     }
