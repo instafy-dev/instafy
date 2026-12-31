@@ -229,13 +229,16 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
-        if traitCollection.userInterfaceIdiom == .phone, let webView,
-           let frame = InstafyKeyboardRotation.expandedFrame(webView.frame, turningTo: size) {
-            // The moving keyboard can overtake WebKit's last portrait paint.
-            // Fit that frame until the first landscape layout takes over.
-            if coordinator.isAnimated {
-                let fit = CAKeyframeAnimation(keyPath: "transform")
-                let peak = InstafyKeyboardRotation.outgoingTransform(height: frame.height)
+        if traitCollection.userInterfaceIdiom == .phone, let webView {
+            let expanded = InstafyKeyboardRotation.expandedFrame(webView.frame, turningTo: size)
+            let peak = expanded.map { InstafyKeyboardRotation.outgoingTransform(height: $0.height) }
+                ?? InstafyKeyboardRotation.returningTransform(webView.frame, turningTo: size)
+            if coordinator.isAnimated, let peak {
+                // On return the scroll view narrows before WebKit reflows. Fit its
+                // contents inside the shrinking clip, keeping the view itself in place.
+                let returning = expanded == nil
+                let layer = returning ? webView.scrollView.layer : webView.layer
+                let fit = CAKeyframeAnimation(keyPath: returning ? "sublayerTransform" : "transform")
                 let rest = NSValue(caTransform3D: CATransform3DIdentity)
                 fit.values = [rest, NSValue(caTransform3D: CATransform3DMakeAffineTransform(peak)), rest]
                 // Follow the accelerating keyboard until WebKit paints the wider chat.
@@ -244,9 +247,9 @@ class InstafyBridgeViewController: CAPBridgeViewController, WKScriptMessageHandl
                 fit.timingFunctions = [CAMediaTimingFunction(name: .easeIn), CAMediaTimingFunction(name: .easeInEaseOut)]
                 fit.duration = 0.25
                 fit.isAdditive = true
-                webView.layer.add(fit, forKey: "keyboardRotation")
+                layer.add(fit, forKey: "keyboardRotation")
             }
-            webView.frame = frame
+            if let expanded { webView.frame = expanded }
         }
         super.viewWillTransition(to: size, with: coordinator)
     }

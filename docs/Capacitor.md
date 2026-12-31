@@ -350,8 +350,10 @@ does not follow a separate in-app appearance override.
 
 When an iPhone turns to landscape with the keyboard open, the native shell briefly
 fits the outgoing portrait view above the moving keyboard while WebKit reflows
-long chats. This requires a new native build. On return, Studio reveals the header
-as space opens above the draft. Neither change alters the keyboard resize policy.
+long chats. On return, the shell briefly fits the wide content inside the narrowing
+view until WebKit paints the portrait chat. Studio reveals the header as space opens
+above the draft. Both native animations require a new iOS build and leave the
+keyboard resize policy unchanged.
 
 Login keeps the document as its only scroll owner and respects the shared native safe-area insets.
 The iOS bridge overrides the shared StatusBar setting before the first layout so the web view
