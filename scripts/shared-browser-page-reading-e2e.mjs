@@ -754,6 +754,8 @@ const DRAWS = `<h1>Journey planner</h1>
 <button type="button" onclick="setTimeout(() => { document.getElementById('route').textContent = 'Route: Line A towards Senhor de Matosinhos, 5 stops'; }, 5000)">Plan the slow way</button>
 <button type="button" onclick="document.getElementById('route').textContent = 'Fares: Z2 1.40 euros'">Show fares</button>
 <button type="button">Check for delays</button>
+<button type="button" onclick="setTimeout(() => { document.getElementById('route').textContent = 'Loading'; }, 330); setTimeout(() => { document.getElementById('route').textContent = 'Route ready'; }, 690)">Two stages</button>
+<button type="button" onclick="setTimeout(() => location.assign('/reading/visit'), 330)">Delayed visit</button>
 <button type="button" onclick="window.scrollTo(0, document.body.scrollHeight)">Go to the end</button>
 <a href="/reading/visit">Plan your visit</a> <a href="/reading/draws">Start over</a></p>
 <p id="route"></p><div style="height:3000px"></div><p>End of the planner</p>`;
@@ -794,8 +796,9 @@ const DRAW_ROUTE = "setTimeout(() => { document.getElementById('route').textCont
 // A planner whose fields open their stop lists only as keys are pressed, as a
 // person types, never on a value set alone, and send nothing until its button
 // is pressed: "From" is a combobox that names its list and fills it 1.2 s
-// after the key (a site's answer); "To" names none, and its options show
-// 0.3 s after the key, under it.
+// after the key (a site's answer). "To" names none. Its shadow root and
+// options appear together near the end of the shorter 0.6 s wait.
+const HARBOUR_STOPS = ["Harbour", "Harbour (Metro)", ...Array.from({ length: 48 }, (_, index) => `Harbour Pier ${index + 1}`)];
 const KEY_LISTS = `<h1>Journey planner</h1>
 <form action="/reading/journey" method="get">
 <p><label for="from">From</label><input id="from" name="from" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="from-stops" autocomplete="off"></p>
@@ -804,7 +807,7 @@ const KEY_LISTS = `<h1>Journey planner</h1>
 <div id="to-stops"></div>
 <p><button>Plan journey</button></p></form>
 <script>
-const STOPS = ["Central Station", "Central Square", "Old Central Park", "Harbour", "Harbour (Metro)", "Old Town"];
+const STOPS = ["Central Station", "Central Square", "Old Central Park", "Old Town", ...${JSON.stringify(HARBOUR_STOPS)}];
 const matching = (text) => STOPS.filter((stop) => stop.toLowerCase().includes(text.toLowerCase().slice(0, 4)));
 const from = document.getElementById("from");
 const fromStops = document.getElementById("from-stops");
@@ -820,8 +823,10 @@ const to = document.getElementById("to");
 to.addEventListener("keyup", () => {
   const text = to.value;
   setTimeout(() => {
-    document.getElementById("to-stops").innerHTML = matching(text).map((stop) => '<button type="button" role="option">' + stop + '</button>').join(" ");
-  }, 300);
+    const host = document.getElementById("to-stops");
+    const root = host.shadowRoot || host.attachShadow({ mode: "open" });
+    root.innerHTML = matching(text).map((stop) => '<button type="button" role="option">' + stop + '</button>').join(" ");
+  }, 500);
 });
 </script>`;
 // A stop list a planner draws under its field as a person types, which keeps
@@ -2479,6 +2484,15 @@ export async function runSharedBrowserPageReadingFixture() {
     assert.match(drawn.visibleText, /Route: Line D towards Hospital São João, 2 stops/u, "the click read the page before its route was drawn");
     // Every click says what it hit and what changed.
     assert.equal(drawn.done, 'Clicked "Plan journey": the page changed.');
+    // A temporary update between looks isn't a new document. Returning as
+    // soon as that update settles would report only "Loading".
+    reading = await read("/reading/draws");
+    const staged = await ok("POST", "/v1/click", { index: control(reading, "Two stages").index, snapshotId: reading.snapshotId });
+    assert.match(staged.visibleText, /Route ready/u);
+    reading = await read("/reading/draws");
+    const delayed = await ok("POST", "/v1/click", { index: control(reading, "Delayed visit").index, snapshotId: reading.snapshotId });
+    assert.equal(new URL(delayed.url).pathname, "/reading/visit");
+    assert.equal(delayed.done, 'Clicked "Delayed visit": a new page opened.');
     // b. One whose route comes 5 s after it reads that route itself: its
     // step looks for as long as the snapshot it once left to the turn, which
     // turns never took. One whose page still reads as it did 6 s on says so,
@@ -2631,10 +2645,11 @@ export async function runSharedBrowserPageReadingFixture() {
     );
     const typedToStop = await ok("POST", "/v1/type", { index: control(typedRefined, "To").index, snapshotId: typedRefined.snapshotId, text: "Harbour" });
     const toStops = typedToStop.interactiveElements.filter((entry) => entry.role === "option" && entry.tag === "button");
-    assert.deepEqual(toStops.map((entry) => entry.label), ["Harbour", "Harbour (Metro)"]);
+    assert.deepEqual(toStops.map((entry) => entry.label), HARBOUR_STOPS, "the late shadow list was missed or reordered");
+    const namedStops = toStops.slice(0, 4).map(({ label, index }) => `"${label}" (index ${index})`);
     assert.equal(
       typedToStop.done,
-      `Typed 7 characters into "To". A page's reading never shows typed text. 2 suggestions under "To": ${toStops.map((entry) => `"${entry.label}" (index ${entry.index})`).join(", ")}. Click one. Nothing was sent yet.`,
+      `Typed 7 characters into "To". A page's reading never shows typed text. 50 suggestions under "To": ${namedStops.join(", ")}, …. Click one. Nothing was sent yet.`,
       "a field that names no list did not name the options that came under it",
     );
     // A text that ends on a key of its own (a new line) is set, never typed:

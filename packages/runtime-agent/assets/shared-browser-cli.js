@@ -682,24 +682,33 @@ async function writeStdout(value) {
   });
 }
 
-async function cdpTargetIdForPage(page) {
-  const context = page.context();
-  const session = await context.newCDPSession(page);
+// Read live facts each time. While the step guards this exact page we
+// already hold a CDP session for it. Only the guard may detach that session.
+async function pageInfo(page, method) {
+  const guarded = runningStepGuard?.sessionFor(page);
+  if (guarded) return await guarded.send(method);
+  const session = await page.context().newCDPSession(page);
   try {
-    const response = await session.send("Target.getTargetInfo");
-    return String(response?.targetInfo?.targetId || "").trim();
+    return await session.send(method);
   } finally {
     await session.detach().catch(() => {});
   }
 }
 
-// Every page in the browser by its CDP target id.
-async function livePages(browser) {
+async function cdpTargetIdForPage(page) {
+  const response = await pageInfo(page, "Target.getTargetInfo");
+  return String(response?.targetInfo?.targetId || "").trim();
+}
+
+// A page's URL or position cannot identify a tab. Check CDP ids in order
+// and stop opening sessions once every target of interest is accounted for.
+async function livePages(browser, wanted) {
   const pages = new Map();
   for (const page of browser.contexts().flatMap((context) => context.pages())) {
     const targetId = await cdpTargetIdForPage(page).catch(() => "");
-    if (targetId && !pages.has(targetId)) {
+    if (targetId && (!wanted || wanted.has(targetId)) && !pages.has(targetId)) {
       pages.set(targetId, page);
+      if (pages.size === wanted?.size) break;
     }
   }
   return pages;
@@ -711,7 +720,7 @@ async function resolveExpectedPage(browser, candidate = resolvedPage) {
   // again. A closed or replaced page still goes through full discovery.
   const current = candidate && browser.contexts().some((context) => context.pages().includes(candidate));
   const matches = current && (await cdpTargetIdForPage(candidate).catch(() => "")) === activePageId;
-  const page = matches ? candidate : (await livePages(browser)).get(activePageId);
+  const page = matches ? candidate : (await livePages(browser, new Set([activePageId]))).get(activePageId);
   if (page) {
     resolvedPage = page;
     return page;
@@ -3176,8 +3185,18 @@ function fieldListRulesInPage() {
   const MAX_NODES = 2_000;
   const LIST_ROLES = ["listbox", "grid", "tree", "menu"];
   const TEXT_TYPES = ["text", "search", "email", "url", "tel", "number"];
+  // listOf, showsAt and the page's visible options often describe the same
+  // nodes. Share DOM reads only within this synchronous look. The next one
+  // starts fresh even if only CSS, focus or an open shadow root changed.
+  const once = (read) => {
+    const values = new Map();
+    return (node) => {
+      if (!values.has(node)) values.set(node, read(node));
+      return values.get(node);
+    };
+  };
   const wordsOf = (element) => String(element.textContent || "").replace(/\s+/g, " ").trim();
-  const shown = (element) => {
+  const shown = once((element) => {
     try {
       const box = element.getBoundingClientRect();
       if (!(box.width > 0 && box.height > 0)) return false;
@@ -3186,7 +3205,7 @@ function fieldListRulesInPage() {
     } catch (_) {
       return false;
     }
-  };
+  });
   const inside = (element, list) => {
     for (let node = element, depth = 0; node && depth < 512; node = node.parentNode || node.host, depth += 1) {
       if (node === list) return true;
@@ -3195,7 +3214,7 @@ function fieldListRulesInPage() {
   };
   const placedOver = (node) =>
     ["absolute", "fixed"].includes(node.ownerDocument.defaultView.getComputedStyle(node).position);
-  const optionsOf = (list) => Array.from(list.querySelectorAll("[role=option]")).filter(shown);
+  const optionsOf = once((list) => Array.from(list.querySelectorAll("[role=option]")).filter(shown));
   // Words folded for a loose match: case, accents and ae, oe, ue aside.
   const folded = (text) => String(text || "").normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase()
     .replace(/ae/g, "a").replace(/oe/g, "o").replace(/ue/g, "u").replace(/\u00df/g, "ss")
@@ -3205,7 +3224,7 @@ function fieldListRulesInPage() {
     const starts = folded(held).filter((word) => word.length >= 3 && /\p{L}/u.test(word)).map((word) => word.slice(0, 3));
     return starts.length > 0 && rows.some((row) => folded(wordsOf(row)).some((word) => starts.some((start) => word.startsWith(start))));
   };
-  const plainRowsOf = (list) => {
+  const plainRowsOf = once((list) => {
     const items = Array.from(list.querySelectorAll("li"))
       .filter((item) => !item.querySelector("li") && shown(item) && wordsOf(item));
     if (items.length) return items;
@@ -3219,8 +3238,8 @@ function fieldListRulesInPage() {
       queue.push(...kids);
     }
     return best;
-  };
-  const drawnAgainst = (field) => {
+  });
+  const drawnAgainst = once((field) => {
     const doc = field.ownerDocument;
     const view = doc.defaultView;
     const box = field.getBoundingClientRect();
@@ -3233,17 +3252,20 @@ function fieldListRulesInPage() {
       return (rect.top >= box.bottom - 2 && rect.top <= box.bottom + GAP) ||
         (rect.bottom <= box.top + 2 && rect.bottom >= box.top - GAP);
     };
+    const checked = new Set();
     for (const y of [box.bottom + 6, box.bottom + GAP, box.top - 6, box.top - GAP]) {
       for (const x of [box.left + box.width / 4, box.left + box.width / 2]) {
         if (x < 0 || y < 0 || x >= view.innerWidth || y >= view.innerHeight) continue;
         for (let node = at(x, y), depth = 0; node && depth < 32; node = node.parentElement, depth += 1) {
           if (node === doc.body || node === doc.documentElement || node.contains(field)) break;
+          if (checked.has(node)) continue;
+          checked.add(node);
           if (placedOver(node) && against(node.getBoundingClientRect())) return node;
         }
       }
     }
     return null;
-  };
+  });
   // Whether a list a field names pops up at it.
   const popsUp = (list, field) => {
     if (LIST_ROLES.includes(String(list.getAttribute("role") || "").toLowerCase().trim())) return true;
@@ -3257,8 +3279,7 @@ function fieldListRulesInPage() {
     const answer = { named: false, expanded: false, lists: [], rows: [] };
     const combobox = field.closest("[role=combobox]");
     const named = [];
-    for (const node of [field, combobox]) {
-      if (!node) continue;
+    for (const node of (combobox && combobox !== field ? [field, combobox] : [field])) {
       const attribute = (name) => String(node.getAttribute(name) || "").toLowerCase().trim();
       if (attribute("role") === "combobox" || ["list", "both", "inline"].includes(attribute("aria-autocomplete")) ||
         (attribute("aria-haspopup") !== "" && attribute("aria-haspopup") !== "false") || node.hasAttribute("aria-expanded")) {
@@ -3308,7 +3329,7 @@ function fieldListRulesInPage() {
       ...(drawn ? rowsOf(drawn, true) : named.flatMap((list) => rowsOf(list, false))),
       ...(combobox && combobox !== field ? optionsOf(combobox) : []),
     ];
-    answer.rows = rows.filter((row, index) => rows.indexOf(row) === index).slice(0, MAX_ROWS);
+    answer.rows = Array.from(new Set(rows)).slice(0, MAX_ROWS);
     return answer;
   };
   // The focused element, inside open shadow roots too, when it is a field
@@ -3368,12 +3389,12 @@ function fieldListRulesInPage() {
     return [...list.lists, ...(drawn ? [drawn] : [])].some((popup) =>
       (popup === combobox && combobox !== field ? optionsOf(popup) : picks(popup)).some(on));
   };
-  return { listOf, showsAt, focusedField, standIns, inside, MAX_ROWS };
+  return { listOf, showsAt, focusedField, standIns, inside, shown, MAX_ROWS };
 }
 
 // Runs inside the page through Playwright, with fieldListRulesInPage's rules
 // joined in front (FIELD_LIST_IN_PAGE), so it must not use anything from this
-// file's scope. Of `request.elements`, the options a person can see and choose
+// file's scope. Of the options or reading's controls, those a person can see and choose
 // in the list `field` opens as they type (a combobox's suggestions, a
 // planner's stops): its options and rows (fieldListRulesInPage), or the
 // control that stands for a row (a stop's link). When the field, or the
@@ -3395,23 +3416,21 @@ function fieldListRulesInPage() {
 // stands for, whose number is `unlisted`) and of every option shown
 // (`shown`), a row's own words for the control that stands for it. Those
 // words never leave the step: it only compares them.
-function fieldListInPage(rules, field, request) {
+function fieldListInPage(rules, subject, request) {
   const answer = {
     kind: "field-list", named: false, expanded: false, showing: false, own: false, listed: [], fresh: [], ownWords: [],
     freshWords: [], shown: [], unlisted: { own: 0, fresh: 0 },
   };
   try {
-    const elements = Array.isArray(request && request.elements) ? request.elements.slice(0, 400) : [];
+    // evaluateAll supplies the options in page order. For the final reading
+    // we instead have the field and the reading's own indexed controls.
+    const polling = Array.isArray(subject);
+    const field = polling ? request.field : subject;
+    const elements = (polling ? subject : request.elements).slice(0, 400);
     const before = new Set(Array.isArray(request && request.before) ? request.before.slice(0, 400) : []);
     const doc = field.ownerDocument;
     const view = doc.defaultView;
     const wordsOf = (element) => String(element.textContent || "").replace(/\s+/g, " ").trim().slice(0, 200);
-    const shown = (element) => {
-      const box = element.getBoundingClientRect();
-      if (!(box.width > 0 && box.height > 0)) return false;
-      const style = view.getComputedStyle(element);
-      return style.visibility !== "hidden" && style.display !== "none";
-    };
     const focused = rules.focusedField(doc);
     const fields = [field];
     if (request && request.typed === true && focused && focused !== field && focused instanceof view.Element) {
@@ -3434,7 +3453,7 @@ function fieldListInPage(rules, field, request) {
     // A row stands for itself, or the control given inside it that draws
     // the stop does (its link, beside a button that saves it): the reading
     // lists that control, so the step names it and a click takes it.
-    const given = elements.filter((element) => element instanceof view.Element && shown(element));
+    const given = elements.filter((element) => element instanceof view.Element && rules.shown(element));
     const stands = rules.standIns(rows, given, fields);
     const rowOf = new Map(Array.from(stands, ([row, element]) => [element, row]));
     const options = given.filter((element) => element.matches("[role=option]") || rowOf.has(element));
@@ -3451,12 +3470,16 @@ function fieldListInPage(rules, field, request) {
     const ownLoose = ownOf(usableLoose);
     const freshLoose = freshOf(usableLoose);
     answer.own = lists.length > 0;
-    answer.listed = elements.map((element) => own.includes(element));
-    answer.fresh = elements.map((element) => fresh.includes(element));
+    if (!polling) {
+      const listed = new Set(own);
+      const added = new Set(fresh);
+      answer.listed = elements.map((element) => listed.has(element));
+      answer.fresh = elements.map((element) => added.has(element));
+    }
     answer.ownWords = [...own, ...ownLoose].map(said);
     answer.freshWords = [...fresh, ...freshLoose].map(said);
     answer.unlisted = { own: ownLoose.length, fresh: freshLoose.length };
-    answer.shown = [...options, ...loose].map(said);
+    if (!typed) answer.shown = [...options, ...loose].map(said);
     // A list the field doesn't name may be the one it opened.
     if (typed && usable.some((option) => option.matches("[role=option]") && !before.has(said(option)))) {
       answer.showing = true;
@@ -3474,12 +3497,16 @@ const FIELD_LIST_IN_PAGE = new Function(
   `return (${fieldListInPage})((${fieldListRulesInPage})(), ...args);`,
 );
 
-// What fieldListInPage answers for the type step's field of `elements`, once
-// the step typed or before (`typed`), or null when the page cannot say in
-// time.
+// Evaluate the visible options together in the page, keeping Playwright's
+// ordering and open shadow roots without creating a remote handle for each
+// match on each look. Always pass the original field handle. The reading's
+// controls are already handles, and older adapters can supply handles too.
 async function fieldListOf(target, elements, before, typed) {
   return await within(FIELD_READ_MS, (async () => {
-    const answer = await target.locator.evaluate(FIELD_LIST_IN_PAGE, { kind: "field-list", elements, before, typed });
+    const request = { kind: "field-list", before, typed };
+    const answer = Array.isArray(elements)
+      ? await target.locator.evaluate(FIELD_LIST_IN_PAGE, { ...request, elements })
+      : await elements.evaluateAll(FIELD_LIST_IN_PAGE, { ...request, field: target.locator });
     return answer && answer.kind === "field-list" &&
       ["listed", "fresh", "ownWords", "freshWords", "shown"].every((key) => Array.isArray(answer[key]))
       ? answer
@@ -3489,7 +3516,9 @@ async function fieldListOf(target, elements, before, typed) {
 
 // The page's options, for a look at the list a field opens.
 async function shownOptions(page) {
-  return (await page.locator(FIELD_LIST_OPTIONS).elementHandles().catch(() => [])).slice(0, MAX_FIELD_LIST_OPTIONS);
+  const options = page.locator(FIELD_LIST_OPTIONS);
+  if (typeof options.evaluateAll === "function") return options;
+  return (await options.elementHandles().catch(() => [])).slice(0, MAX_FIELD_LIST_OPTIONS);
 }
 
 // What the page shows before a type step types: the words of every option
@@ -3516,21 +3545,23 @@ async function optionsShownBefore(page, target) {
 // turn wrote that the planner did not accept its step (a local test, Nov 23).
 async function fieldListAfterTyping(page, target, before) {
   const started = Date.now();
+  const original = before.own.join("\n");
   let last = null;
   for (;;) {
     const now = await fieldListOf(target, await shownOptions(page), before.shown, true);
     if (!now) return { set: null, empty: false };
     const set = now.own ? "listed" : "fresh";
     const words = (now.own ? now.ownWords : now.freshWords).join("\n");
-    const came = words !== "" && words !== (now.own ? before.own.join("\n") : "");
+    const came = words !== "" && words !== (now.own ? original : "");
     if (came && last === words) return { set, empty: false };
     const waited = Date.now() - started;
-    if (waited >= (now.named || now.expanded || came ? FIELD_LIST_WAIT_MS : FIELD_LIST_QUIET_MS) || stepClock.isUp()) {
+    const budget = now.named || now.expanded || came ? FIELD_LIST_WAIT_MS : FIELD_LIST_QUIET_MS;
+    if (waited >= budget || stepClock.isUp()) {
       if (came) return { set, empty: false };
       return { set: null, empty: waited >= FIELD_LIST_WAIT_MS && openedEmpty(now) };
     }
     last = came ? words : null;
-    await page.waitForTimeout(FIELD_LIST_EVERY_MS).catch(() => {});
+    await page.waitForTimeout(Math.min(FIELD_LIST_EVERY_MS, budget - waited)).catch(() => {});
   }
 }
 
@@ -3726,6 +3757,7 @@ function shownPartsInPage(rule, request) {
   const dialog = "dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]";
   const list = "[role=listbox], [role=menu], [role=tree], [role=grid]";
   const item = "[role=option], [role=menuitem], [role=menuitemcheckbox], [role=menuitemradio], [role=treeitem]";
+  const selectors = [["dialogs", dialog], ["lists", list], ["items", item]];
   try {
     const roots = [document];
     let seen = 0;
@@ -3735,7 +3767,7 @@ function shownPartsInPage(rule, request) {
       for (let node = walker.nextNode(); node && seen < 50_000; node = walker.nextNode()) {
         seen += 1;
         if (node.shadowRoot) roots.push(node.shadowRoot);
-        for (const [key, selector] of [["dialogs", dialog], ["lists", list], ["items", item]]) {
+        for (const [key, selector] of selectors) {
           if (parts[key] < limit && node.matches(selector) && rule.elementShown(node)) parts[key] += 1;
         }
       }
@@ -4469,16 +4501,12 @@ function withholdDocumentInPage(request) {
 // new document and stays across same-document history changes; page scripts
 // cannot set it. Null when it cannot be read.
 async function documentIdentity(page) {
-  let session = null;
   try {
-    session = await page.context().newCDPSession(page);
-    const response = await session.send("Page.getFrameTree");
+    const response = await pageInfo(page, "Page.getFrameTree");
     const loaderId = String(response?.frameTree?.frame?.loaderId || "");
     return /^[A-Za-z0-9_-]{1,128}$/.test(loaderId) ? loaderId : null;
   } catch (_) {
     return null;
-  } finally {
-    if (session) await session.detach().catch(() => {});
   }
 }
 
@@ -7228,10 +7256,11 @@ function animationsSettledInPage(request) {
       })
     : [];
   if (!running.length) return true;
+  let timer;
   return Promise.race([
     Promise.all(running.map((animation) => animation.finished.catch(() => null))).then(() => true),
-    new Promise((resolve) => setTimeout(() => resolve(false), timeoutMs)),
-  ]);
+    new Promise((resolve) => { timer = setTimeout(() => resolve(false), timeoutMs); }),
+  ]).finally(() => clearTimeout(timer));
 }
 
 // The site's answers that an address has no page: a guessed address, or a page
@@ -7369,7 +7398,6 @@ function pageReadingInPage(rule, shownText, request) {
   if (!body) return "";
   const shown = shownText(rule, { limit: request.limit, window: request.window });
   const states = [];
-  const ARIA_STATES = ["aria-checked", "aria-pressed", "aria-selected", "aria-expanded"];
   const MAX_JUDGED = 2_000;
   let visited = 0;
   let judged = 0;
@@ -7398,8 +7426,13 @@ function pageReadingInPage(rule, shownText, request) {
       } else if (tag === "SELECT") {
         state = Array.from(node.selectedOptions || [], (option) => option.index).join(",");
       }
-      const aria = ARIA_STATES.map((name) => node.getAttribute(name));
-      if (aria.some((value) => value !== null)) state = `${state === null ? "" : state}\u0002${aria.join(",")}`;
+      const checked = node.getAttribute("aria-checked");
+      const pressed = node.getAttribute("aria-pressed");
+      const selected = node.getAttribute("aria-selected");
+      const expanded = node.getAttribute("aria-expanded");
+      if (checked !== null || pressed !== null || selected !== null || expanded !== null) {
+        state = `${state === null ? "" : state}\u0002${[checked, pressed, selected, expanded].join(",")}`;
+      }
       if (state !== null && seen(node)) states.push(state);
       if (node.shadowRoot) visit(node.shadowRoot);
     }
@@ -7506,6 +7539,20 @@ const UNCHANGED_EVERY_MS = 250;
 // in the reading the result gives too (stillAsBefore).
 const PAGE_UNCHANGED = `The page still reads as it did before this step, ${UNCHANGED_LOOK_MS / 1000} seconds after it: this result is the page as it is now.`;
 
+// A delayed navigation can finish between looks. Wake on a newly loaded
+// document, never on a DOM mutation (a temporary loading message may come
+// before the result). Remove the listener even if the page never loads.
+async function waitForNextLook(page, ms) {
+  let loaded;
+  const event = new Promise((resolve) => { loaded = () => resolve(true); });
+  page.on("domcontentloaded", loaded);
+  try {
+    return await within(ms, event, false);
+  } finally {
+    page.off("domcontentloaded", loaded);
+  }
+}
+
 // The page's reading as a step finds it (pageReadingInPage), or null when the
 // page cannot say in time.
 async function readingOf(page) {
@@ -7602,7 +7649,11 @@ async function settleAfterAction(page, before = null) {
       return false;
     }
     if (last) return true;
-    await page.waitForTimeout(UNCHANGED_EVERY_MS).catch(() => {});
+    const wait = Math.min(UNCHANGED_EVERY_MS, Math.max(0, until - Date.now()));
+    if ((await waitForNextLook(page, wait)) && (await newDocument(false))) {
+      await settle();
+      return false;
+    }
   }
 }
 
@@ -7772,7 +7823,7 @@ function wheelReachInPage({ x, y, at, settle }) {
       while (text.length < 64 && walker.nextNode()) text += walker.currentNode.nodeValue.replace(/\s+/g, " ");
       return text.slice(0, 64);
     };
-    const shows = [
+    const samples = () => [
       [at.x, at.y],
       [at.x, at.y / 2],
       [at.x, at.y * 1.5],
@@ -7791,9 +7842,12 @@ function wheelReachInPage({ x, y, at, settle }) {
         hit.currentSrc ? String(hit.currentSrc).slice(-80) : textOf(hit),
       ].join(" ");
     });
+    // Only the first look needs a candidate corner. No text comparison
+    // will be made at all if it doesn't find one.
+    if (settle) return { kind: "wheel-reach", offsets, shows: samples(), corner: null };
     const pinched = Boolean(window.visualViewport) && window.visualViewport.scale !== 1;
     if (overPage || pinched || !((open(page.overflowY) && roomY(root)) || (open(page.overflowX) && roomX(root)))) {
-      return { kind: "wheel-reach", offsets, shows, corner: null };
+      return { kind: "wheel-reach", offsets, shows: [], corner: null };
     }
     const takes = (overflow, room, chaining) => scrolls(overflow) && (room || chaining === "contain" || chaining === "none");
     const takesWheel = (node, style) =>
@@ -7823,25 +7877,29 @@ function wheelReachInPage({ x, y, at, settle }) {
       const hit = hitAt(left, top);
       return hit && !insideShown(hit) && !(typedIn && focused.contains(hit)) && !around(left, top, takesWheel);
     });
-    return { kind: "wheel-reach", offsets, shows, corner: corner ? { x: corner[0], y: corner[1] } : null };
+    return { kind: "wheel-reach", offsets, shows: corner ? samples() : [], corner: corner ? { x: corner[0], y: corner[1] } : null };
   };
   if (!settle) return read();
   // A page nobody sees draws no frame: it is not waited for, and its answer
   // is not taken for settled. Nor is that of a page that drew none in time.
-  if (document.visibilityState !== "visible") return { ...read(), settled: false };
+  if (document.visibilityState !== "visible") return null;
   return new Promise((resolve) => {
-    const late = setTimeout(() => resolve({ ...read(), settled: false }), 500);
+    let pending;
+    const late = setTimeout(() => {
+      cancelAnimationFrame(pending);
+      resolve(null);
+    }, 500);
     let frames = 0;
     const frame = () => {
       frames += 1;
       if (frames < 2) {
-        requestAnimationFrame(frame);
+        pending = requestAnimationFrame(frame);
         return;
       }
       clearTimeout(late);
       resolve({ ...read(), settled: true });
     };
-    requestAnimationFrame(frame);
+    pending = requestAnimationFrame(frame);
   });
 }
 
@@ -8067,10 +8125,19 @@ async function snapshotAfterStep(page, withholding) {
 // person closed one). The tab a command acts on is the record's current tab.
 // A window a page in one of Octo's tabs opened by itself since the last step
 // is closed first (see closeWindowsOpenedFromOctoTabs).
-async function prepareTabs(browser, browserSession) {
-  const closedWindows = await closeWindowsOpenedFromOctoTabs(browserSession, approvalProtocol.readTabs());
-  const pages = await livePages(browser);
+async function prepareTabs(browser, browserSession, useCurrentPage) {
+  const before = approvalProtocol.readTabs();
+  const wanted = new Set([EXPECTED_BROWSER_PAGE_ID, ...before.tabs.map((tab) => tab.tabId)]);
+  let closedWindows = await closeWindowsOpenedFromOctoTabs(browserSession, before);
+  let pages = await livePages(browser, wanted);
   let registry = approvalProtocol.readTabs();
+  // Never prune a tab added while discovery was in flight as if it had
+  // closed. Recheck popups and do the full scan for a changed target set.
+  if (registry.tabs.some((tab) => !wanted.has(tab.tabId))) {
+    closedWindows += await closeWindowsOpenedFromOctoTabs(browserSession, registry);
+    pages = await livePages(browser);
+    registry = approvalProtocol.readTabs();
+  }
   const open = registry.tabs.filter((tab) => pages.has(tab.tabId));
   let currentTabId = registry.currentTabId;
   const lostCurrent = currentTabId !== null && !open.some((tab) => tab.tabId === currentTabId);
@@ -8086,6 +8153,14 @@ async function prepareTabs(browser, browserSession) {
     // A window comes to the front when it opens; once it is closed, the tab
     // Octo acts on comes back to the front, never a neighbouring person's tab.
     await frontOctoTab(tabs);
+  } else if (useCurrentPage && !before.tabs.length && !registry.tabs.length) {
+    // Discovery just checked the run page's exact CDP id and we re-read
+    // authority after it. No other tab, approval or navigation intervened.
+    const page = pages.get(EXPECTED_BROWSER_PAGE_ID);
+    if (page && !page.isClosed()) {
+      resolvedPage = page;
+      tabs.currentPage = page;
+    }
   }
   return tabs;
 }
@@ -8288,7 +8363,7 @@ async function executeTabCommand(browser, method, requestPath, body, tabs) {
     }
     const previousTabId = tabs.registry.currentTabId;
     activePageId = EXPECTED_BROWSER_PAGE_ID;
-    const runPage = await resolveExpectedPage(browser);
+    const runPage = await resolveExpectedPage(browser, tabs.pages.get(EXPECTED_BROWSER_PAGE_ID));
     // The tab opens blank in the run's own browser context, where every
     // viewer sees it, and is recorded before anything asks or loads, so the
     // end of the run closes it whatever happens next.
@@ -8896,8 +8971,9 @@ function addressOnly(page) {
 
 async function execute(browser, browserSession, method, requestPath, body) {
   approvalProtocol.authority();
-  const tabs = await prepareTabs(browser, browserSession);
-  if (requestPath.startsWith("/v1/tabs")) {
+  const tabCommand = requestPath.startsWith("/v1/tabs");
+  const tabs = await prepareTabs(browser, browserSession, !tabCommand && typeof body.tabId !== "string");
+  if (tabCommand) {
     if (!opensInChatTab(method, requestPath, body, tabs) || (await chatPageKept(browser))) {
       return await executeTabCommand(browser, method, requestPath, body, tabs);
     }
@@ -8915,7 +8991,7 @@ async function execute(browser, browserSession, method, requestPath, body) {
     );
   }
   chatTabStep = method === "POST" && CHAT_TAB_STEPS.has(requestPath) && !inAgentTab();
-  const page = await resolveExpectedPage(browser, tabs.pages.get(activePageId));
+  const page = tabs.currentPage ?? await resolveExpectedPage(browser, tabs.pages.get(activePageId));
   // Waited for only if the step fails (pageWentOn).
   stepStart = { page, document: documentOf(page) };
   page.setDefaultTimeout(15_000);
@@ -9128,6 +9204,7 @@ async function guardStepDocuments(page) {
   }
   let released = null;
   const guard = {
+    sessionFor: (candidate) => candidate === page && !released ? session : null,
     // The sites the tab may send a form to from now on (stepPostOrigins).
     limitFormPosts: (origins) => {
       postOrigins = origins === null ? null : new Set(origins.filter(Boolean));

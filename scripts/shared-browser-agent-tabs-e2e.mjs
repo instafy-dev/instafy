@@ -494,8 +494,15 @@ export async function runSharedBrowserAgentTabsFixture() {
     await ok("POST", "/v1/tabs/select", { tabId: last.tabId });
     const closedLast = await ok("POST", "/v1/tabs/close", { tabId: last.tabId });
     assert.equal(closedLast.agentTabsOpen, 0);
+    assert.deepEqual(closedLast.tabs.map((tab) => tab.tabId), [runPageId]);
     assert.equal(await hasFocus(runPage), true, "After Octo closes its last tab, the run's page is in front");
     assert.equal(runPage.url(), `${research.origin}/`, "The person's page was not touched by Octo's tabs");
+    // Both remaining pages have the same address. Even with no agent tabs,
+    // a new step must act on this run's target rather than the focused one.
+    assert.equal(personsTab.url(), runPage.url());
+    await personsTab.bringToFront();
+    await ok("GET", "/v1/status");
+    assert.equal(await hasFocus(runPage), true, "A same-address tab must not stand in for the run's page");
 
     // 11b. A tab opened at an address the site answers 404 or 410 for (a
     // guessed review address, a page that is gone, with a not-found page or
