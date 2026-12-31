@@ -2148,8 +2148,9 @@ function StudioLayoutInner() {
             </div>
           </div>
 
-          {!search.open && !isLargeScreen && (mobileSidebarOpen || routeOwnedMobileWorkspaceDrawer) ? (
-            <StudioMobileSidebarOverlay presentation={mobileBottomNavigation ? "bottom" : "side"}
+          {!search.open && !isLargeScreen ? (
+            <StudioMobileSidebarOverlay isOpen={mobileSidebarOpen || routeOwnedMobileWorkspaceDrawer}
+              presentation={mobileBottomNavigation ? "bottom" : "side"}
               pickerSize={mobileBottomNavigation && recentChats
                 ? mobileChatPickerSize({ userId: currentUserId, feed: recentFeed, picker: mobileChatPicker })
                 : undefined}

@@ -422,7 +422,8 @@ not the keyboard or the message-send behavior.
 
 The mobile sidebar fills the available web view and keeps its controls inside
 the safe area. On iOS the status bar keeps its normal inset and theme color so
-the chat stays in place when the drawer opens or closes. On iPhone, toggle
+the chat stays in place while the sidebar slides in from the left or back
+out. Reduce Motion skips the slide and backdrop fade. On iPhone, toggle
 navigation in both orientations and after returning from a native screen.
 Check for movement under the drawer and around the home indicator.
 
