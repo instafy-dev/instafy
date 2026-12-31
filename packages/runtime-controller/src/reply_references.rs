@@ -315,7 +315,7 @@ fn parse(text: &str, now: DateTime<Utc>, proposal: bool) -> Result<Prepared<'_>,
                 let Some((body, tail)) = fields.split_once("]]") else {
                     out.push_str(NO_SOURCE);
                     rest = if rest.ends_with('\n') { "\n" } else { "" };
-                    break;
+                    continue;
                 };
                 let (target, label) = body.split_once('|').unwrap_or((body, ""));
                 let (project, chat) = match target.split_once('/') {
@@ -494,6 +494,10 @@ mod tests {
 
     #[test]
     fn malformed_markers_stop_at_the_next_chip_or_line() {
+        assert_eq!(
+            reply("[[conversation:broken|Title\nNext line".into(), now()),
+            "(source unavailable)\nNext line"
+        );
         let text = "At [[time:broken\nNext [[time:oops [[conversation:123|Today]]";
         assert_eq!(
             reply(text.into(), now()),
