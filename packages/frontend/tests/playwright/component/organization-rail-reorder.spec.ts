@@ -32,7 +32,7 @@ async function mountRail(page: Page, overflow = false, titleBarFree = false) {
         const [selectionCount,setSelectionCount]=R.useState(0);
         const browseButtonRef=R.useRef(null);
         return h('main',{className:'studio-context-layout','data-wide':true,'data-linked-navigation':true,
-          'data-titlebar-free':${titleBarFree},style:{display:'flex',height:'${overflow ? 440 : 640}px'}},
+          'data-titlebar-free':${titleBarFree},style:{display:'flex',height:'${overflow ? 440 : 640}px',background:'var(--studio-navigation-surface)'}},
           h(StudioOrganizationRail,{
             userId:'rail-test-user',organizations,selectedOrgKey:selected,homeActive:selected==='home',
             titleBarFree:${titleBarFree},browseButtonRef,
@@ -95,6 +95,39 @@ async function activateMenuItemWithKeyboard(page: Page, testId: string) {
 
 test.describe("mouse and keyboard", () => {
   test.use({ hasTouch: false, viewport: { width: 1280, height: 800 } });
+
+  test("selected Home meets the Mac window controls without a notch", async ({ page }) => {
+    await mountRail(page, false, true);
+    const home = page.getByTestId("sidebar-home-button");
+    const initial = (await home.boundingBox())!;
+    await home.click();
+    await expect(home).toHaveAttribute("aria-current", "page");
+    await page.mouse.down();
+    await expect(home).toHaveAttribute("data-pressed", "true");
+    expect(await home.boundingBox()).toEqual(initial);
+    await page.mouse.up();
+    await page.mouse.move(300, 300);
+    expect(await home.boundingBox()).toEqual(initial);
+
+    // The top edge of the selection should continue straight across the
+    // rail boundary. Check the paint on both sides, including the two masks.
+    const rail = (await page.getByTestId("sidebar-organization-rail").boundingBox())!;
+    const png = await page.screenshot({
+      scale: "css",
+      clip: { x: rail.x + rail.width - 6, y: initial.y - 4, width: 12, height: 8 },
+    });
+    const [above, below] = await page.evaluate(async base64 => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${base64}`;
+      await image.decode();
+      const context = document.createElement("canvas").getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      return [0, 4].map(y => [...new Set(new Uint32Array(context.getImageData(0, y, 12, 4).data.buffer))]);
+    }, png.toString("base64"));
+    expect(above).toHaveLength(1);
+    expect(below).toHaveLength(1);
+    expect(above).not.toEqual(below);
+  });
 
   test("the curved join follows selection without a separate left marker", async ({ page }) => {
     await mountRail(page);

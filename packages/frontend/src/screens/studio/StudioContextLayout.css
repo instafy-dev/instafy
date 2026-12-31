@@ -316,6 +316,7 @@
   background: var(--studio-organization-surface, var(--color-slate-50));
 }
 .studio-context-layout[data-wide="true"][data-titlebar-free="true"] [data-testid="sidebar-organization-rail"]::before {
+  --studio-native-cap-height: var(--studio-context-height);
   --studio-native-cap-foot: #000;
   content: "";
   position: absolute;
@@ -324,19 +325,32 @@
   left: 100%;
   top: 0;
   width: calc(3 * var(--studio-navigation-bend));
-  height: calc(var(--studio-context-height) + var(--studio-navigation-bend));
+  height: calc(var(--studio-native-cap-height) + var(--studio-navigation-bend));
   /* Two rectangles, the cap's outward turn, then inward turns at its foot
      and at the window's top edge. The mask shapes one flat surface. */
   mask:
-    linear-gradient(#000, #000) left top / calc(2 * var(--studio-navigation-bend)) calc(var(--studio-context-height) - var(--studio-navigation-bend)) no-repeat,
-    linear-gradient(#000, #000) left top / var(--studio-navigation-bend) var(--studio-context-height) no-repeat,
+    linear-gradient(#000, #000) left top / calc(2 * var(--studio-navigation-bend)) calc(var(--studio-native-cap-height) - var(--studio-navigation-bend)) no-repeat,
+    linear-gradient(#000, #000) left top / var(--studio-navigation-bend) var(--studio-native-cap-height) no-repeat,
     radial-gradient(circle at top left, #000 calc(var(--studio-navigation-bend) - 0.5px), transparent var(--studio-navigation-bend))
-      var(--studio-navigation-bend) calc(var(--studio-context-height) - var(--studio-navigation-bend)) / var(--studio-navigation-bend) var(--studio-navigation-bend) no-repeat,
+      var(--studio-navigation-bend) calc(var(--studio-native-cap-height) - var(--studio-navigation-bend)) / var(--studio-navigation-bend) var(--studio-navigation-bend) no-repeat,
     radial-gradient(circle at bottom right, transparent calc(var(--studio-navigation-bend) - 0.5px), var(--studio-native-cap-foot) var(--studio-navigation-bend))
-      left var(--studio-context-height) / var(--studio-navigation-bend) var(--studio-navigation-bend) no-repeat,
+      left var(--studio-native-cap-height) / var(--studio-navigation-bend) var(--studio-navigation-bend) no-repeat,
     radial-gradient(circle at bottom right, transparent calc(var(--studio-navigation-bend) - 0.5px), #000 var(--studio-navigation-bend))
       calc(2 * var(--studio-navigation-bend)) top / var(--studio-navigation-bend) var(--studio-navigation-bend) no-repeat;
   background: var(--studio-organization-surface, var(--color-slate-50));
+}
+/* Home sits directly below the window controls. Meet the top of its centered
+   h-11 button with a single flat edge, trimming both opposing curves. */
+.studio-context-layout[data-wide="true"][data-titlebar-free="true"][data-linked-navigation="true"] [data-testid="sidebar-organization-rail"]:has([data-testid="sidebar-home-button"][aria-current="page"])::before {
+  --studio-native-cap-height: calc(var(--studio-context-height) + (var(--studio-context-height) - 2.75rem) / 2);
+  --studio-native-cap-foot: transparent;
+}
+.studio-context-layout[data-wide="true"][data-titlebar-free="true"][data-linked-navigation="true"] [data-testid="sidebar-home-button"][aria-current="page"] {
+  translate: none;
+  scale: none;
+}
+.studio-context-layout[data-wide="true"][data-titlebar-free="true"][data-linked-navigation="true"] [data-testid="sidebar-home-button"][aria-current="page"]::after {
+  mask: linear-gradient(transparent 14px, #000 14px);
 }
 /* The global working-surface corner occupies this same area. Let its shared
    arc supply the fill and outline instead of covering the stroke with the cap. */
