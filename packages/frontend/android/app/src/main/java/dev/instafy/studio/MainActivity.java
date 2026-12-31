@@ -35,6 +35,7 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
         if (getBridge() != null) {
             InstafyWebViewClient.install(getBridge());
+            InstafyWebChromeClient.install(getBridge());
         }
         paintWebViewWithLaunchCanvas();
         boolean isDebuggable =
