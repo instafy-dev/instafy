@@ -37,21 +37,32 @@ function bundle(name, digest) {
   return { file, source };
 }
 
-function deferTools() {
+function configureController() {
   // Review both exact inputs together. Never rewrite a new upstream layout
   // by guessing from variable names or an install-time version string.
   const main = bundle("coreBundle", "6be5c2ea035554e9b184b1dbc7aa5e7f1fb428dd1b5c202022858dcfae9bee27");
   const utils = bundle("utilsBundle", "1295945f0054d2504c9b751945b15aa3c672530ad5a340f3f9636e5e238f304a");
-  const notice = "// Modified by Instafy to initialize Playwright CLI and MCP tools on first use.\n";
+  const notice = "// Modified by Instafy for private controller transport, handle previews and lazy CLI/MCP initialization.\n";
 
-  // These are already idempotent esbuild initializers. Leave the entire
-  // browser, protocol validation and transport initialization path eager.
-  // Keep the CLI's Node version check and optional diagnostics at startup.
+  // These are already idempotent esbuild initializers. Keep the CLI's Node
+  // version check and optional diagnostics at startup.
   const mainSource = main.source
     .replace("    init_program2();", "    init_bootstrap();")
     .replace("    init_tools2();", "")
     .replace("libCli: () => program_exports", "libCli: () => (init_program2(), program_exports)")
-    .replace("tools: () => tools_exports", "tools: () => (init_tools2(), tools_exports)");
+    .replace("tools: () => tools_exports", "tools: () => (init_tools2(), tools_exports)")
+    // One controller process serves one step. Keep normal Playwright
+    // behavior for other consumers of the private package and for debugging.
+    .replace('"use strict";', `"use strict";
+const instafyStep = !!process.env.INSTAFY_SHARED_BROWSER_PAGE_ID && !process.env.DEBUG && !process.env.PWDEBUG;`)
+    // Playwright otherwise asks Chromium for a debug string on every
+    // handle, both before and after adopting it into the page. The controller
+    // uses the handles themselves and describes controls independently.
+    .replace("this._initializePreview().catch", "if (!instafyStep) this._initializePreview().catch")
+    // The local CDP socket carries many small messages per control. Leave
+    // remote connections and the browser's own web traffic alone.
+    .replace("perMessageDeflate: perMessageDeflate2\n",
+      'perMessageDeflate: instafyStep && ["localhost", "127.0.0.1", "[::1]"].includes(new URL(url2).hostname) ? false : perMessageDeflate2\n');
 
   // All Zod and MCP SDK definitions are contiguous in this release. Keep
   // their source together in the same module, with a single shared instance
@@ -85,7 +96,7 @@ ${utils.source.slice(end)}`;
 
 // An upgrade can still ship the stock package until its layout is reviewed.
 if (require(privateModule("playwright-core/package.json", pkg)).version === "1.61.1") {
-  deferTools();
+  configureController();
 } else {
   console.warn("Using stock Playwright for this version");
 }
