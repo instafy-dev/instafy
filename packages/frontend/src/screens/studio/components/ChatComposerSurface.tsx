@@ -146,6 +146,8 @@ type ChatComposerSurfaceProps = {
   voiceStatusMessage: string;
   providerTriggerNoticeProps: ComponentProps<typeof ProviderTriggerNotice> | null;
   showComposerNavigationButton: boolean;
+  mobileChatDock?: ReactNode;
+  chatDockMode?: "visible" | "reading" | "typing";
   composerNavigationDestination?: "drawer" | "chats" | "sheet";
   composerNavigationLabel?: string;
   onOpenNavigation: () => void;
@@ -363,6 +365,8 @@ export function ChatComposerSurface({
   voiceStatusMessage,
   providerTriggerNoticeProps,
   showComposerNavigationButton,
+  mobileChatDock,
+  chatDockMode = "visible",
   composerNavigationDestination = "drawer",
   composerNavigationLabel = "Back to chats",
   onOpenNavigation,
@@ -413,6 +417,8 @@ export function ChatComposerSurface({
   }, [composerOverlayRef, draftExpanded]);
   const gutter = Math.max(0, scrollbarInset);
   const composerHidden = composerAutoHidden && !draftExpanded && !viewNavigation;
+  const dock = !draftExpanded && !nativeKeyboardOpen && chatDockMode !== "typing" && mobileChatDock;
+  const dockRetracted = dock && chatDockMode === "reading";
   const latestAction = typeof aboveComposer === "function" ? aboveComposer(() => setDraftExpanded(false)) : aboveComposer;
   const showLatestBar = latestAction && !draftExpanded;
   // A read-only composer swallows keystrokes at the Lexical layer; flash the
@@ -654,6 +660,7 @@ export function ChatComposerSurface({
   }, [compactLayout, onCompactLayoutChange, showSavedMessageControls]);
   const mobileChatsNavigation = showComposerNavigationButton && composerNavigationDestination === "chats";
   const compactNavigationLayout = showComposerNavigationButton && composerNavigationDestination !== "drawer";
+  const menuOnRight = compactNavigationLayout && !mobileChatDock;
   const foldSuggestionIntoMenu = showMobileGhostSuggestionAcceptButton;
   const imageUploadDisabled =
     mutationDisabled || editingQueueMessage || sendingAttachment || onboardingInputLocked || Boolean(imageUploadUnavailableReason);
@@ -1098,7 +1105,7 @@ export function ChatComposerSurface({
   );
   const switchChats = composerNavigationDestination === "sheet";
   const navigationLabel = mobileChatsNavigation ? composerNavigationLabel : switchChats ? "Switch chats" : "Open navigation";
-  const navigationButtonNode = showComposerNavigationButton ? (
+  const navigationButtonNode = showComposerNavigationButton && !mobileChatDock ? (
     <IconButton
       type="button"
       onPress={onOpenNavigation}
@@ -1215,8 +1222,8 @@ export function ChatComposerSurface({
     <>
       <div
         ref={composerOverlayRef}
-        className={`chat-composer-reading-area pointer-events-none absolute inset-x-0 bottom-0 z-20 transition-transform duration-200 ease-out ${
-          composerHidden ? "translate-y-full" : "translate-y-0"
+        className={`chat-composer-reading-area pointer-events-none absolute inset-x-0 bottom-0 z-20 transition-transform duration-200 ease-out motion-reduce:transition-none ${
+          composerHidden ? "translate-y-full" : dockRetracted ? "translate-y-12" : "translate-y-0"
         } ${draftExpanded ? "top-0 pt-2" : ""} ${belowWebPage ? DARK_CANVAS_CLASS : ""}`}
         data-testid="chat-composer-overlay"
         data-expanded={draftExpanded || undefined}
@@ -1674,7 +1681,7 @@ export function ChatComposerSurface({
                     data-testid="chat-composer-leading-controls"
                   >
                     {navigationButtonNode}
-                    {!compactNavigationLayout ? actionMenuNode : null}
+                    {!menuOnRight ? actionMenuNode : null}
                   </div>
                 ) : null}
                 <div
@@ -1717,7 +1724,7 @@ export function ChatComposerSurface({
                       />
                     )}
                     {inlinePicker ? picker : null}
-                    {compactNavigationLayout ? actionMenuNode : null}
+                    {menuOnRight ? actionMenuNode : null}
                     <ChatComposerRunActions {...runStopActionProps}
                       primaryAction={<>{voiceStripNode}{renderSendButton()}</>} />
                   </div>
@@ -1785,6 +1792,9 @@ export function ChatComposerSurface({
               ) : null}
             </Surface>
           </div>
+          {/* Slide by the dock's height while reading. Removing the row would
+              shrink the transcript's measured scroll range during the drag. */}
+          {dock ? <div className={dockRetracted ? "invisible" : undefined}>{dock}</div> : null}
         </form>
         </div>
         {queuedMessageCount > 0 && !queueEditingItem && openSavedMessagePanel !== "queue" ? (

@@ -176,7 +176,7 @@ describe("StudioRecentSpaces", () => {
 
   it("shows only a chosen image or icon beside the compact space name, even after an image fails", async () => {
     const space = { id: "current", name: "Website", color: "blue", avatarUrl: "https://example.test/website.png" };
-    const props = { presentation: "path" as const, compactPath: true };
+    const props = { presentation: "path" as const, compactPath: "sheet" as const };
     const identity = () => container.querySelector('[data-testid="sidebar-space-button"] [data-testid="space-identity"]');
     await render({ ...props, spaces: [space] });
     const image = identity()!.querySelector("img")!;

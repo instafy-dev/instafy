@@ -11,7 +11,7 @@ import { Input } from "../components/Input";
 import { LoadingStatus } from "../components/LoadingStatus";
 import { TreeDisclosureButton, TreeRowMarkerSlot } from "../components/TreeDisclosureButton";
 import { useConversations } from "../conversations/ConversationsProvider";
-import { isEmptyConversationPlaceholder } from "../conversations/conversationState";
+import { useConversationRows, type ChatListFilter } from "./useConversationRows";
 import { isToolRootThread } from "../conversations/conversationMetadata";
 import type { ConversationLifecycleStatus } from "../conversations/ConversationsProvider";
 import { MenuItemContent } from "../components/MenuItemContent";
@@ -33,8 +33,6 @@ import { statusBehavior } from "../status/statusBehavior";
 import { useStudioDesktopLayout } from "../screens/studio/useStudioDesktopLayout";
 import { DrawerHeader } from "../components/DrawerHeader";
 import { SearchInput } from "../components/SearchInput";
-
-type ChatListFilter = ConversationLifecycleStatus | "tools";
 
 export interface ConversationHistoryTabProps {
   headerPortalTarget?: HTMLElement | null;
@@ -127,74 +125,9 @@ export function ConversationHistoryTab({
     return { openIds, tabIdByConversationId, previewIds };
   }, [tabs]);
 
-  const conversationTreeIndex = useMemo(() => {
-    const byId = new Map(conversations.map((conversation) => [conversation.localId, conversation] as const));
-    const indexById = new Map(conversations.map((conversation, index) => [conversation.localId, index] as const));
-    const localIdByControllerId = new Map<string, string>();
-    conversations.forEach((conversation) => {
-      if (conversation.controllerId) {
-        localIdByControllerId.set(conversation.controllerId, conversation.localId);
-      }
-    });
-    const childrenById = new Map<string, string[]>();
-    const parentLocalIdById = new Map<string, string | null>();
-
-    conversations.forEach((conversation) => {
-      const parentControllerId = conversation.parentConversationId;
-      if (!parentControllerId) {
-        parentLocalIdById.set(conversation.localId, null);
-        return;
-      }
-      const parentLocalId = localIdByControllerId.get(parentControllerId) ?? null;
-      if (!parentLocalId || parentLocalId === conversation.localId) {
-        parentLocalIdById.set(conversation.localId, null);
-        return;
-      }
-      parentLocalIdById.set(conversation.localId, parentLocalId);
-      const existing = childrenById.get(parentLocalId) ?? [];
-      existing.push(conversation.localId);
-      childrenById.set(parentLocalId, existing);
-    });
-
-    childrenById.forEach((children, parentId) => {
-      const sorted = [...children].sort((a, b) => {
-        const aIndex = indexById.get(a) ?? Number.POSITIVE_INFINITY;
-        const bIndex = indexById.get(b) ?? Number.POSITIVE_INFINITY;
-        return aIndex - bIndex;
-      });
-      childrenById.set(parentId, sorted);
-    });
-
-    const roots = conversations
-      .filter((conversation) => {
-        return parentLocalIdById.get(conversation.localId) === null;
-      })
-      .map((conversation) => conversation.localId)
-      .sort((a, b) => {
-        const aIndex = indexById.get(a) ?? Number.POSITIVE_INFINITY;
-        const bIndex = indexById.get(b) ?? Number.POSITIVE_INFINITY;
-        return aIndex - bIndex;
-      });
-
-    return { byId, childrenById, roots, parentLocalIdById };
-  }, [conversations]);
-
-  const activeThreadPath = useMemo(() => {
-    const path = new Set<string>();
-    if (!activeConversationId) {
-      return path;
-    }
-    let current: string | null = activeConversationId;
-    while (current) {
-      if (path.has(current)) {
-        break;
-      }
-      path.add(current);
-      const parentConversationId: string | null = conversationTreeIndex.parentLocalIdById.get(current) ?? null;
-      current = parentConversationId && parentConversationId !== current ? parentConversationId : null;
-    }
-    return path;
-  }, [activeConversationId, conversationTreeIndex.parentLocalIdById]);
+  const { conversationTreeIndex, visibleRows, historyPending } = useConversationRows({
+    conversations, activeConversationId, remoteConversationHistoryResolved, expanded, query, filter,
+  });
 
   const collectConversationSubtreeIds = useMemo(() => {
     const childrenById = conversationTreeIndex.childrenById;
@@ -220,69 +153,6 @@ export function ConversationHistoryTab({
       return result;
     };
   }, [conversationTreeIndex.childrenById]);
-
-  type ConversationTreeNode = { id: string; children: ConversationTreeNode[] };
-
-  const filteredTree = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    const { byId, childrenById, roots } = conversationTreeIndex;
-
-    const walk = (id: string, depth: number): ConversationTreeNode | null => {
-      const conversation = byId.get(id) ?? null;
-      if (!conversation) {
-        return null;
-      }
-      // An active tool root thread is listed under "From tools" instead of Active; a nested one stays with its chat.
-      const listedStatus: ChatListFilter =
-        conversation.lifecycleStatus === "active" && isToolRootThread(conversation) ? "tools" : conversation.lifecycleStatus;
-      const childStatus = filter === "tools" ? "active" : filter;
-      if (depth === 0 ? listedStatus !== filter : conversation.lifecycleStatus !== childStatus) {
-        return null;
-      }
-      const nextChildren = (childrenById.get(id) ?? [])
-        .map((childId) => walk(childId, depth + 1))
-        .filter((child): child is ConversationTreeNode => child !== null);
-      const matches = needle.length === 0 ? true : conversation.title.toLowerCase().includes(needle);
-      if (needle.length > 0 && !matches && nextChildren.length === 0) {
-        return null;
-      }
-      return { id, children: nextChildren };
-    };
-
-    return roots.map((id) => walk(id, 0)).filter((node): node is ConversationTreeNode => node !== null);
-  }, [conversationTreeIndex, filter, query]);
-
-  const visibleRows = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    const forceExpand = needle.length > 0;
-    const rows: Array<{ id: string; depth: number; hasChildren: boolean; expanded: boolean }> = [];
-
-    const walk = (node: ConversationTreeNode, depth: number) => {
-      const isExpanded = forceExpand || activeThreadPath.has(node.id) || Boolean(expanded[node.id]);
-      rows.push({
-        id: node.id,
-        depth,
-        hasChildren: node.children.length > 0,
-        expanded: isExpanded
-      });
-      if (node.children.length === 0 || !isExpanded) {
-        return;
-      }
-      node.children.forEach((child) => walk(child, depth + 1));
-    };
-
-    filteredTree.forEach((node) => walk(node, 0));
-    return rows;
-  }, [activeThreadPath, expanded, filteredTree, query]);
-
-  // A space we have not opened yet starts with a single local placeholder
-  // while its real conversations are still being fetched. Listing that
-  // placeholder — or worse, "No conversations found." — makes an org the
-  // viewer does have chats in look empty until they reload.
-  const historyPending = useMemo(
-    () => !remoteConversationHistoryResolved && conversations.every(isEmptyConversationPlaceholder),
-    [conversations, remoteConversationHistoryResolved],
-  );
 
   // The marker gutter exists for structure (disclosure arrows, nesting, the
   // private-chat lock). A flat list of public chats does not reserve that column.

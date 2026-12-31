@@ -14,8 +14,7 @@ interface MobileBottomDockProps {
   onProjectsPress: () => void;
 }
 
-/** Stable section destinations on overview screens, never history actions or
- * an extra row beneath a conversation's composer. */
+/** Stable section destinations for overview screens. */
 export function MobileBottomDock({
   activeSlot,
   homeAttentionCount,

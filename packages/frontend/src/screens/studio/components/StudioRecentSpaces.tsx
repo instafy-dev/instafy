@@ -4,6 +4,7 @@ import { Check, Folder, Link, Plus } from "iconoir-react";
 import { AttentionBadge } from "../../../components/AttentionBadge";
 import { Button } from "../../../components/Button";
 import { ControlChevron } from "../../../components/ControlChevron";
+import { OctoMark } from "../../../components/OctoMark";
 import { SpaceIdentity } from "../../../components/SpaceIdentity";
 import { SearchInput } from "../../../components/SearchInput";
 import { StudioDialogPopover } from "../../../components/aria/StudioPopover";
@@ -55,6 +56,7 @@ export interface StudioRecentSpacesProps {
   attentionCounts?: Readonly<Record<string, number>>;
   onSelectSpace: (id: string) => void;
   onBrowseAll: () => void;
+  onBrowseTeams?: () => void;
   onManageConnections?: () => void;
   /** Opens the "Create a new space" dialog; the last item of the list when given. */
   onNewSpace?: () => void;
@@ -66,7 +68,7 @@ export interface StudioRecentSpacesProps {
   triggerRef?: RefObject<HTMLButtonElement | null>;
   presentation?: "inline" | "path";
   /** Show the name and any chosen artwork. Per-space counts stay in the menu. */
-  compactPath?: boolean;
+  compactPath?: "drawer" | "sheet";
 }
 
 export function StudioRecentSpaces({
@@ -77,6 +79,7 @@ export function StudioRecentSpaces({
   attentionCounts,
   onSelectSpace,
   onBrowseAll,
+  onBrowseTeams,
   onManageConnections,
   onNewSpace,
   collapsed,
@@ -86,7 +89,7 @@ export function StudioRecentSpaces({
   iconClassName,
   triggerRef,
   presentation = "inline",
-  compactPath = false,
+  compactPath,
 }: StudioRecentSpacesProps) {
   const listId = useId();
   const searchId = useId();
@@ -165,23 +168,19 @@ export function StudioRecentSpaces({
           {normalizedQuery ? "No spaces match your search." : usePopover ? "No spaces in this team." : "No recent spaces in this team."}
         </p>
       )}
-      <Button
-        variant="ghost"
-        size="sm"
-        radius="lg"
-        fullWidth
-        data-testid="sidebar-browse-all-spaces"
-        className="mt-1 min-h-9 px-2.5 text-left focus-visible:ring-offset-0"
-        onPress={() => {
-          setPopoverOpen(false);
-          onBrowseAll();
-        }}
-      >
-        <span className="flex w-full min-w-0 items-center justify-between gap-2 text-sm font-normal text-slate-600 dark:text-slate-400">
-          <span className="truncate">Browse all spaces</span>
-          <ControlChevron direction="right" />
-        </span>
-      </Button>
+      {[
+        { id: "sidebar-browse-all-spaces", label: "Browse all spaces", action: onBrowseAll },
+        { id: "sidebar-browse-teams", label: "Browse teams", action: onBrowseTeams },
+      ].map(({ id, label, action }) => action && (
+        <Button key={id} variant="ghost" size="sm" radius="lg" fullWidth data-testid={id}
+          className="mt-1 min-h-9 px-2.5 text-left focus-visible:ring-offset-0"
+          onPress={() => { setPopoverOpen(false); action(); }}>
+          <span className="flex w-full min-w-0 items-center justify-between gap-2 text-sm font-normal text-slate-600 dark:text-slate-400">
+            <span className="truncate">{label}</span>
+            <ControlChevron direction="right" />
+          </span>
+        </Button>
+      ))}
       {onManageConnections && currentSpace ? (
         <Button variant="ghost" size="sm" radius="lg" fullWidth
           data-testid="sidebar-space-connections"
@@ -232,7 +231,9 @@ export function StudioRecentSpaces({
       onPress={usePopover ? undefined : () => onExpandedChange(!expanded)}
       className={`${pathPresentation ? "studio-breadcrumb-trigger" : ""} group/item relative min-w-0 py-1.5 transition focus-visible:ring-offset-0 data-[pressed]:!translate-y-0 data-[pressed]:!scale-100 ${rowClassName}`}
     >
-      {pathPresentation && currentSpace ? <SpaceIdentity
+      {compactPath === "drawer" && currentSpace?.isPersonalHome ? (
+        <OctoMark className="size-6 shrink-0 text-brand-ink dark:text-brand-paper" />
+      ) : pathPresentation && currentSpace ? <SpaceIdentity
         name={spaceName(currentSpace)} icon={currentSpace.icon} color={currentSpace.color} avatarUrl={currentSpace.avatarUrl}
         showInitial={!compactPath && !currentSpace.isPersonalHome} className="!h-5 !w-5 !rounded-md !text-xs"
       /> : null}
@@ -259,7 +260,7 @@ export function StudioRecentSpaces({
       <DialogTrigger isOpen={popoverOpen} onOpenChange={open => { setQuery(""); setPopoverOpen(open); }}>
         {trigger}
         <StudioDialogPopover
-          placement={!pathPresentation ? "right top" : compactPath ? "top" : "bottom start"}
+          placement={!pathPresentation ? "right top" : compactPath === "sheet" ? "top" : "bottom start"}
           layout="menu"
           joinTrigger
           className="w-72 max-h-[min(32rem,calc(100dvh-2rem))]"

@@ -438,6 +438,7 @@ import {
   resolveHumanChatIdentity,
 } from "./chatHumanIdentity";
 import { ChatComposerSurface } from "./ChatComposerSurface";
+import { MobileChatDock } from "./MobileChatDock";
 import { AgentRoutePreview, savedChangeAction } from "./AgentRoutePreview";
 import { preferredReviewers } from "./reviewerPreference";
 import { useComposerAgentOptions } from "./useComposerAgentOptions";
@@ -1050,7 +1051,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const handleBackToChat = useCallback(() => {
     setBrowserSubtab("chat");
   }, [setBrowserSubtab]);
-  const { onOpenProjectSettings, onOpenChatNavigation, hasUnreadChats } = useWorkspaceControls();
+  const { onOpenProjectSettings, onOpenChatNavigation, onOpenHome, hasUnreadChats } = useWorkspaceControls();
   const activeConversationEntry = useMemo(() => {
     if (!activeConversationId) {
       return null;
@@ -1189,7 +1190,8 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
   const { projectList } = useProjects();
   const sourceVisit = chatScrollHistoryVisit?.key;
   const sourceTitle = activeConversationEntry?.title;
-  const sourceSpace = projectList.find(project => project.id === activeProjectId)?.isPersonalHome ? "Home" : activeProjectName;
+  const personalHome = projectList.find(project => project.id === activeProjectId)?.isPersonalHome;
+  const sourceSpace = personalHome ? "Home" : activeProjectName;
   const followReference = useCallback<typeof goToStudio>((destination, options) => {
     if (!sourceVisit || !rememberChat || destination.kind !== "conversation") return goToStudio(destination, options);
     // A connected chat may finish validation after the user has gone Back.
@@ -6869,6 +6871,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     browserModalBottomInset,
     chatScrollPaddingBottom,
     composerAutoHidden,
+    chatDockMode,
     composerOverlayHeight,
     handleScroll,
     nativeKeyboardOpen,
@@ -6879,7 +6882,7 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
     browserModeActive,
     browserSessionOpen,
     chatSendQueueExpanded,
-    compactBrowserViewport,
+    compactBrowserViewport: showComposerNavigationButton && chatVisible,
     composerGhostSuggestionRemainder: visibleCompletion,
     composerOverlayRef,
     editingQueuedItemActive: Boolean(editingQueuedItem),
@@ -8528,6 +8531,11 @@ export function ChatPanel({ jobThread }: { jobThread?: ChatPanelJobThread | null
         voiceStatusMessage={voiceStatusMessage}
         providerTriggerNoticeProps={providerTriggerNoticeProps}
         showComposerNavigationButton={showComposerNavigationButton && Boolean(onOpenChatNavigation)}
+        mobileChatDock={showTouchBottomDock && chatVisible && onOpenHome && onOpenChatNavigation ? (
+          <MobileChatDock onOpenHome={onOpenHome} onOpenChatNavigation={onOpenChatNavigation}
+            hasUnreadChats={Boolean(hasUnreadChats)} active={personalHome ? "home" : undefined} />
+        ) : null}
+        chatDockMode={chatDockMode}
         composerNavigationDestination="sheet"
         onOpenNavigation={() => onOpenChatNavigation?.()}
         hasUnreadChats={hasUnreadChats}

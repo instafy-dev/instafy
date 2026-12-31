@@ -27,12 +27,17 @@ function block(startText: string, endText: string): string {
 }
 
 describe("StudioLayout's presses on a chat", () => {
+  it("pushes history and clears the covering drawer only on compact screens before opening a chat", () => {
+    const prepare = block("const prepareChatNavigation = useCallback(", "const openChatFromPress = useCallback(");
+    expect(prepare).toMatch(/requestHistoryPush\(\);\s*if \(!isLargeScreen\) setLeftDrawer\(null\);/);
+  });
+
   it("opens a chat of this space in the press, with a history entry, and another space's through the address", () => {
     const opener = block("const openChatFromPress = useCallback(", "\n  // The chats where a prompt");
     expect(opener).toContain("openChat(destination, {");
     expect(opener).toContain("navigate: navigateToDestination,");
     expect(opener).toMatch(
-      /open: \(conversationId, openOptions\) => runStudioNavigation\(\(\) => \{\s*requestHistoryPush\(\);\s*openConversationTab\(conversationId, openOptions\);\s*\}\)/,
+      /open: \(conversationId, openOptions\) => runStudioNavigation\(\(\) => \{\s*prepareChatNavigation\(\);\s*openConversationTab\(conversationId, openOptions\);\s*\}\)/,
     );
   });
 
@@ -55,7 +60,7 @@ describe("StudioLayout's presses on a chat", () => {
   // automationWorkspaceRouting.integration.test.tsx covers what happens then.
   it("opens a chat just made at once: a history entry, then the chat with its tab", () => {
     expect(layout).toMatch(/useStartNewChat\(\{\s*activeProjectId,\s*beforeOpen: prepareNewChat,\s*\}\)/);
-    expect(block("const prepareNewChat = useCallback(", "\n  const createFreshConversation = ")).toContain("requestHistoryPush();");
+    expect(block("const prepareNewChat = useCallback(", "\n  const createFreshConversation = ")).toContain("prepareChatNavigation();");
     expect(block("const handlePrivateConversationCreated = useCallback(", "\n  const handleCreatePrivateConversation = ")).toMatch(
       /\{\s*prepareNewChat\(\);\s*openConversationTab\(conversation\.localId, \{ fallbackConversation: conversation \}\);\s*\}/,
     );

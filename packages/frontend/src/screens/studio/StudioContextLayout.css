@@ -159,6 +159,13 @@
    in the workspace. Reclaim only the separate Studio navigation row. */
 .studio-context-layout[data-wide="true"][data-preview-keyboard="short"] { --studio-context-height: 0px; }
 .studio-context-layout[data-wide="true"][data-preview-keyboard="short"] .studio-context-header { display: none; }
+/* The keyboard can leave less height than the fixed actions alone. Let
+   the whole rail scroll while the header is hidden. */
+.studio-context-layout[data-wide="true"][data-preview-keyboard="short"] [data-testid="sidebar-organization-rail"] {
+  overflow-y: auto;
+  scrollbar-width: none;
+  & [data-testid="sidebar-team-rail-list"] { flex: none; mask-image: none; }
+}
 .studio-context-layout[data-wide="false"][data-preview-keyboard="short"] .studio-context-workspace { padding-top: var(--studio-context-top); }
 .studio-context-layout[data-wide="true"] [data-testid="sidebar-context-navigation"],
 .studio-context-layout[data-wide="true"] .studio-context-drawer {
@@ -175,17 +182,6 @@
 [data-testid="mobile-left-drawer-overlay"][hidden] { display: none; }
 .studio-context-search-screen { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .studio-context-search-mobile { padding: calc(8px + var(--instafy-safe-area-inset-top)) 8px 8px; background: var(--color-slate-50); border-bottom: 1px solid var(--color-slate-200); }
-.studio-context-mobile-picker[hidden] { display: none; }
-.studio-context-mobile-picker { border-bottom: 1px solid var(--color-slate-200); }
-.studio-context-mobile-picker[data-position="bottom"] {
-  border-bottom: 0;
-  border-top: 1px solid var(--color-slate-200);
-  padding-inline: clamp(4px, calc(10vw - 28px), 12px);
-}
-@media (max-width: 359px) {
-  .studio-context-mobile-picker[data-position="bottom"] { gap: 0; }
-  .studio-context-mobile-picker[data-position="bottom"] .sidebar-path-space .text-sm { font-size: 13px; }
-}
 /* Fit whole two-line rows in landscape. If the keyboard leaves less than
    one row, use all remaining space and scroll the actions with the list. */
 @supports (height: round(down, 5px, 2px)) {
@@ -200,7 +196,6 @@
   .studio-chat-picker-list { flex: none; overflow: visible; }
 }
 .dark .studio-context-header, .dark .studio-context-search-mobile { background: var(--color-studio-dark-rail); border-color: var(--color-studio-dark-divider); color: var(--color-slate-100); }
-.dark .studio-context-mobile-picker { border-color: var(--color-studio-dark-divider); }
 @media (pointer: coarse) {
   .studio-context-slot .studio-search-field { min-height: 48px; }
   .studio-context-header .studio-desktop-search-trigger { min-height: 44px; min-width: 44px; }
@@ -315,7 +310,7 @@
   background: var(--studio-navigation-divider);
 }
 
-/* A flat neutral bridge connects Home or the selected team to its controls. The
+/* A flat neutral bridge connects the selected rail item to its controls. The
    wider, eased shoulders flow into the 64px rail edge instead of ending as
    a colored button. Keep the actual logo's identity color and focus ring. */
 .studio-context-layout[data-linked-navigation="true"] [data-testid="sidebar-organization-rail"],

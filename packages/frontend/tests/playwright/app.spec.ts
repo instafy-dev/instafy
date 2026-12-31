@@ -171,7 +171,7 @@ test.afterEach(async ({ page }) => {
 
   /*   await expect(page.getByText(/Pick a quick action/i)).toBeVisible();  TODO later */
     await expect(page.getByTestId("chat-input")).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId("sidebar-browse-teams")).toBeVisible();
+    await expect(page.getByTestId("sidebar-recent-button")).toBeVisible();
     await openTeamDirectory(page);
     await expect(page.getByTestId("sidebar-project-switcher-menu")).toBeVisible();
     await expect(page.getByTestId("sidebar-project-new")).toBeVisible();
@@ -298,6 +298,24 @@ test.afterEach(async ({ page }) => {
     await expect(page.getByTestId("project-read-only-notice")).toHaveCount(0);
     await expect(page.getByTestId("chat-input")).toHaveAttribute("aria-readonly", "false");
     await expect(page.getByTestId("chat-input")).toHaveAttribute("contenteditable", "true");
+  });
+
+  loadsStudioTest("switching between Recent and Space chats keeps the current draft and address", async ({ page }) => {
+    await page.goto("/studio");
+    const input = page.getByTestId("chat-input");
+    await expect(input).toBeVisible({ timeout: 30_000 });
+    const recent = page.getByTestId("sidebar-recent-button");
+    await expect(recent).toHaveAttribute("aria-current", "page");
+    await input.fill("Unsent draft");
+    const current = page.url();
+    await recent.click();
+    await expect(page.getByTestId("sidebar-space-chats")).toBeVisible();
+    await expect(page.getByTestId("sidebar-recent-chats")).toHaveCount(0);
+    await expect(page).toHaveURL(current);
+    await recent.click();
+    await expect(page.getByTestId("sidebar-recent-chats")).toBeVisible();
+    await expect(input).toHaveText("Unsent draft");
+    await expect(page).toHaveURL(current);
   });
 
   loadsStudioTest("workspace tab switches add browser history", async ({ page }) => {

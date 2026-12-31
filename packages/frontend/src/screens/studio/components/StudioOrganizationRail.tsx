@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { ArrowUp, ArrowDown, Compass, Group, Plus, Settings } from "iconoir-react";
+import { ArrowUp, ArrowDown, ClockRotateRight, Compass, Group, Plus, Settings } from "iconoir-react";
 import { AttentionBadge } from "../../../components/AttentionBadge";
 import { IconButton } from "../../../components/Button";
 import { OctoMark } from "../../../components/OctoMark";
@@ -44,6 +44,8 @@ export interface StudioOrganizationRailProps {
   selectedOrgKey: string;
   pendingOrgKey?: string | null;
   homeActive: boolean;
+  recentActive?: boolean;
+  onToggleRecent?: () => void;
   homeAttentionCount?: number;
   orgAttentionCounts?: Record<string, number>;
   titleBarFree: boolean;
@@ -64,6 +66,8 @@ export function StudioOrganizationRail({
   selectedOrgKey,
   pendingOrgKey,
   homeActive,
+  recentActive,
+  onToggleRecent,
   homeAttentionCount = 0,
   orgAttentionCounts = {},
   titleBarFree,
@@ -80,6 +84,7 @@ export function StudioOrganizationRail({
   const reorderDescriptionId = useId();
   const { orderedOrganizations, moveOrganization } = useOrganizationRailOrder(userId, organizations);
   const teams = orderedOrganizations.filter(org => org.key !== "all");
+  const recentSelected = Boolean(onToggleRecent && recentActive);
   const reorderEnabled = Boolean(userId) && teams.length > 1;
   const suppressSelection = useRef(false);
   const [reorderStatus, setReorderStatus] = useState("");
@@ -108,7 +113,7 @@ export function StudioOrganizationRail({
     movedTriggerRef.current = null;
     if (trigger?.isConnected) trigger.focus({ preventScroll: true });
   }, [orderedOrganizations]);
-  useEffect(() => { setContextOrgKey(null); }, [selectedOrgKey, homeActive]);
+  useEffect(() => { setContextOrgKey(null); }, [selectedOrgKey, homeActive, recentSelected]);
   useEffect(() => {
     if (!contextOrg || !hasContextActions) setContextOrgKey(null);
   }, [contextOrg, hasContextActions]);
@@ -134,7 +139,7 @@ export function StudioOrganizationRail({
 
   return (
     <nav
-      aria-label="Home and teams"
+      aria-label={onToggleRecent ? "Home, recent chats and teams" : "Home and teams"}
       data-testid="sidebar-organization-rail"
       className={[
         "relative flex h-full min-h-0 w-[var(--studio-organization-width)] shrink-0 flex-col items-center pb-4 text-slate-600 dark:text-slate-300",
@@ -147,9 +152,9 @@ export function StudioOrganizationRail({
       {titleBarFree ? <div aria-hidden="true" data-rail-surface=""
         className={`absolute inset-x-0 bottom-0 z-0 border-r border-slate-200/70 bg-slate-50 ${DARK_RAIL_SURFACE_CLASS}`}
         style={{ top: `var(--studio-context-height, ${DESKTOP_TITLE_BAR_HEIGHT_PX}px)` }} /> : null}
-      <div className="flex h-[var(--studio-context-height,60px)] shrink-0 items-center">
+      <div className="flex h-[var(--studio-context-height,60px)] min-h-11 shrink-0 items-center">
         <IconButton variant="ghost" size="sm" radius="lg" onPress={onHome}
-          aria-label="Open Home chat" title="Open Home chat" aria-current={homeActive ? "page" : undefined}
+          aria-label="Open Home chat" title="Open Home chat" aria-current={homeActive && !recentSelected ? "page" : undefined}
           aria-describedby={homeAttentionCount > 0 ? homeAttentionId : undefined}
           data-testid="sidebar-home-button" data-org-accent="slate"
           className={RAIL_ITEM_CLASS}>
@@ -160,6 +165,11 @@ export function StudioOrganizationRail({
         </IconButton>
         {homeAttentionCount > 0 ? <span id={homeAttentionId} className="sr-only">{unreadUpdatesDescription(homeAttentionCount)} across teams</span> : null}
       </div>
+      {onToggleRecent ? <IconButton variant="ghost" size="sm" radius="lg" onPress={onToggleRecent}
+        aria-label="Recent chats" title="Recent chats across all spaces" aria-current={recentSelected ? "page" : undefined}
+        data-testid="sidebar-recent-button" data-org-accent="slate" className={`${RAIL_ITEM_CLASS} mt-3 shrink-0`}>
+        <ClockRotateRight className="h-5 w-5" aria-hidden="true" />
+      </IconButton> : null}
       <span id={reorderDescriptionId} className="sr-only">Drag to reorder. For keyboard controls, open the team menu with Shift+F10 and choose Move up or Move down.</span>
       <span role="status" className="sr-only">{reorderStatus}</span>
       <DndContext sensors={sensors} collisionDetection={closestCenter}
@@ -203,7 +213,7 @@ export function StudioOrganizationRail({
             aria-keyshortcuts={hasContextActions ? "Shift+F10" : undefined}
             aria-describedby={reorderEnabled ? reorderDescriptionId : undefined}
             aria-label={`${org.label}${attention > 0 ? `, ${unreadUpdatesDescription(attention)}` : ""}`}
-            title={reorderEnabled ? `${org.label} · Drag to reorder` : org.label} aria-current={selected && !homeActive ? "page" : undefined}
+            title={reorderEnabled ? `${org.label} · Drag to reorder` : org.label} aria-current={selected && !homeActive && !recentSelected ? "page" : undefined}
             data-org-accent={normalizeOrgAccent(org.accentColor) ?? "slate"}
             aria-busy={pending || undefined} data-testid={`sidebar-team-${org.key}`}
             className={`${RAIL_ITEM_CLASS} shrink-0 ${reorderEnabled ? "cursor-grab active:cursor-grabbing" : ""}`}>
@@ -262,10 +272,10 @@ export function StudioOrganizationRail({
           aria-label="New team" title="New team" data-testid="sidebar-org-new" onPress={onCreateOrganization}>
           <Plus className="h-5 w-5" aria-hidden="true" />
         </IconButton> : null}
-        <IconButton ref={browseButtonRef} variant="ghost" size="sm" radius="lg" className="h-11 w-11"
+        {!onToggleRecent ? <IconButton ref={browseButtonRef} variant="ghost" size="sm" radius="lg" className="h-11 w-11"
           aria-label="Browse teams" title="Browse teams" data-testid="sidebar-browse-teams" onPress={onBrowseOrganizations}>
           <Compass className="h-5 w-5" aria-hidden="true" />
-        </IconButton>
+        </IconButton> : null}
         {account}
       </div>
     </nav>
