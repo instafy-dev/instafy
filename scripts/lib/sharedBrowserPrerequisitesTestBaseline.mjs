@@ -75,12 +75,41 @@ export function withoutPathResolvedCmake(file, source) {
   return source;
 }
 
+// Reverse only the reviewed startup branches for historical byte comparisons.
+export function withoutSharedStartupOverlap(source) {
+  const flag = '          SUPABASE_BROWSER_TEST: "1"\n';
+  for (const [key, lane] of [["shared-profile-lifecycle", "profile"], ["shared-studio", "studio"]]) {
+    const block = flag + [
+      '          SHARED_BROWSER_RUNNER: ${{ runner.environment }}',
+      '        run: |',
+      '          case "$SHARED_BROWSER_RUNNER" in',
+      '            github-hosted)',
+      '              node --test scripts/start-shared-browser.test.mjs',
+      '              node scripts/start-shared-browser.mjs ' + lane,
+      '              ;;',
+      '            self-hosted)',
+      '              pnpm supabase:up',
+      '              ;;',
+      '            *) exit 1 ;;',
+      '          esac',
+      '',
+    ].join("\n");
+    const job = source.split("\n  " + key + ":\n")[1]?.split(/\n  [\w-]+:\n/u)[0];
+    assert.ok(job?.includes(block), key);
+    assert.equal(count(source, block), 1);
+    source = source.replace(block, flag + "        run: |\n          pnpm supabase:up\n");
+  }
+  assert.doesNotMatch(source, /SHARED_BROWSER_RUNNER|start-shared-browser/u);
+  return source;
+}
+
 // Test-only inverse for the two prerequisite budget increases. Use only when
 // reconstructing historical whole-workflow hashes; current workflow contracts
 // inspect the actual budgets, commands and job placement without normalization.
 // The later hosted Chromium split and PATH-resolved CMake are reversed first, exactly.
 export function withoutSharedPrerequisiteTimeout(file, source) {
   if (file !== "browser-e2e.yml") return source;
+  source = withoutSharedStartupOverlap(source);
   source = withoutPathResolvedCmake(file, withoutHostedChromiumInstall(file, source));
   assert.equal(source.split(step).length - 1, 2, "exactly two Shared prerequisite steps must remain");
   assert.equal(source.split(current).length - 1, 2, "both Shared prerequisite steps must have the reviewed 10-minute budget");
