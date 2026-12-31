@@ -79,12 +79,6 @@ export function useHostedRuntimeProjectEffects({
     markRestoredAwaitingIntent(normalizedProjectId);
     lastPreferredRuntimeIdRef.current = null;
     preferenceClearRequestedRef.current = false;
-    dispatch({
-      type: "setRuntimeStatuses",
-      statuses: [],
-      preferredRuntimeId: null,
-    });
-    dispatch({ type: "setSessionRuntime", runtimeId: null });
     setRuntimeStatusesResolved(false);
     autoEnsureHostedRef.current = false;
     latestReadyHostedRuntimeRef.current = null;
@@ -94,7 +88,6 @@ export function useHostedRuntimeProjectEffects({
   }, [
     activeProjectId,
     autoEnsureHostedRef,
-    dispatch,
     lastPreferredRuntimeIdRef,
     latestReadyHostedRuntimeRef,
     pendingHostedRuntimeRecoveryRef,

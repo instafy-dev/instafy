@@ -315,7 +315,7 @@ fn parse(text: &str, now: DateTime<Utc>, proposal: bool) -> Result<Prepared<'_>,
                 let Some((body, tail)) = fields.split_once("]]") else {
                     out.push_str(NO_SOURCE);
                     rest = if rest.ends_with('\n') { "\n" } else { "" };
-                    break;
+                    continue;
                 };
                 let (target, label) = body.split_once('|').unwrap_or((body, ""));
                 let (project, chat) = match target.split_once('/') {
@@ -325,12 +325,10 @@ fn parse(text: &str, now: DateTime<Utc>, proposal: bool) -> Result<Prepared<'_>,
                 // Compact citations encode all 128 bits. No prefix matching,
                 // title lookup, or fallback to another space.
                 let id = match chat.trim().strip_prefix('~') {
-                    Some(raw) if project.is_none() && !body.contains('|') && raw.len() == 22 => {
-                        URL_SAFE_NO_PAD
-                            .decode(raw)
-                            .ok()
-                            .and_then(|bytes| Uuid::from_slice(&bytes).ok())
-                    }
+                    Some(raw) if project.is_none() && raw.len() == 22 => URL_SAFE_NO_PAD
+                        .decode(raw)
+                        .ok()
+                        .and_then(|bytes| Uuid::from_slice(&bytes).ok()),
                     Some(_) => None,
                     None => Uuid::parse_str(chat.trim()).ok(),
                 };
@@ -496,6 +494,10 @@ mod tests {
 
     #[test]
     fn malformed_markers_stop_at_the_next_chip_or_line() {
+        assert_eq!(
+            reply("[[conversation:broken|Title\nNext line".into(), now()),
+            "(source unavailable)\nNext line"
+        );
         let text = "At [[time:broken\nNext [[time:oops [[conversation:123|Today]]";
         assert_eq!(
             reply(text.into(), now()),
@@ -573,20 +575,28 @@ mod tests {
         let other = Uuid::new_v4();
         let raw = URL_SAFE_NO_PAD.encode(chat.as_bytes());
         let visible = HashMap::from([(chat, (other, "There".to_owned()))]);
-        let compact = format!("[[conversation:~{raw}]]");
-        let prepared = parse(&compact, now(), false).unwrap();
-        assert_eq!(
-            prepared.finish(Uuid::nil(), &visible),
-            format!("[[conversation:{other}/{chat}|There]]")
-        );
-        assert!(opener(&compact, now()).is_err());
-        assert_eq!(reply(compact, now()), NO_SOURCE);
+        for label in ["", "|There"] {
+            let compact = format!("[[conversation:~{raw}{label}]]");
+            let prepared = parse(&compact, now(), false).unwrap();
+            assert_eq!(
+                prepared.finish(Uuid::nil(), &visible),
+                format!("[[conversation:{other}/{chat}|There]]")
+            );
+            assert!(opener(&compact, now()).is_err());
+            assert_eq!(reply(compact, now()), NO_SOURCE);
+        }
         for bad in [
             raw[..21].to_string(),
             format!("{raw}="),
-            format!("{raw}|There"),
+            format!("{raw}|Wrong"),
         ] {
-            assert_eq!(reply(format!("[[conversation:~{bad}]]"), now()), NO_SOURCE);
+            let text = format!("[[conversation:~{bad}]]");
+            assert_eq!(
+                parse(&text, now(), false)
+                    .unwrap()
+                    .finish(Uuid::nil(), &visible),
+                NO_SOURCE
+            );
         }
         let qualified = format!("[[conversation:{other}/~{raw}]]");
         assert_eq!(

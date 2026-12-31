@@ -501,12 +501,17 @@ describe("live origins come only from a status answer for the current project", 
     let lateAnswerA!: (value: unknown) => void;
     mocks.fetchStatus.mockImplementationOnce(() => new Promise((resolve) => (lateAnswerA = resolve)));
     await render({ projectId: SPACE_A, ready: true });
+    const refreshA = current().refresh;
 
-    // B is still being checked, so nothing aborts A's request.
+    // B is still being checked, so its status request cannot supersede A's yet.
     await render({ projectId: SPACE_B, ready: false });
-    await act(async () => lateAnswerA(answer()));
+    await act(async () => lateAnswerA(answer(running(LIVE))));
     await settle();
+    // Work started in A can also try to refresh after it finishes.
+    await act(async () => refreshA());
+    expect(mocks.fetchStatus).toHaveBeenCalledTimes(1);
     expect(current().answer).toBeNull();
+    expect(current().statuses).toEqual([]);
 
     // Back in A, the late answer says nothing about what runs there now.
     await render({ projectId: SPACE_A, ready: false });
