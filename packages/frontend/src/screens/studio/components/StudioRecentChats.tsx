@@ -3,6 +3,7 @@ import { useLocation } from "react-router-dom";
 import { switchAccount } from "../../../auth/session";
 import { Button } from "../../../components/Button";
 import { SearchInput } from "../../../components/SearchInput";
+import type { ConversationState } from "../../../conversations/conversationState";
 import { ChatListButton } from "./ChatListButton";
 import { beginAccountNavigation } from "../../../navigation/accountNavigation";
 import { useStudioGuardedAccountChange } from "../../../navigation/StudioDraftNavigationGuard";
@@ -23,6 +24,10 @@ type RecentChatProps = {
   feed: ReturnType<typeof useRecentChats>;
   mobile?: boolean;
   picker?: Picker;
+  activeSpace?: {
+    conversations: readonly Pick<ConversationState, "controllerId" | "visibility">[];
+    tabs: readonly OrganizationChatTab[];
+  };
   activeProjectId: string | null;
   visibleConversationId: string | null;
   onOpen: (destination: Extract<StudioDestination, { kind: "conversation" }>) => void;
@@ -91,7 +96,7 @@ export function mobileChatPickerSize({ userId, feed, picker }: Pick<RecentChatPr
   };
 }
 
-export function StudioRecentChats({ userId, feed, mobile, activeProjectId, visibleConversationId, onOpen, picker }: RecentChatProps) {
+export function StudioRecentChats({ userId, feed, mobile, activeProjectId, visibleConversationId, onOpen, picker, activeSpace }: RecentChatProps) {
   const { chats, loading, unavailable, refresh, revalidate } = feed;
   const { showStatus } = useStatus();
   const guard = useStudioGuardedAccountChange();
@@ -172,6 +177,10 @@ export function StudioRecentChats({ userId, feed, mobile, activeProjectId, visib
       {visible.map(row => {
         const { key, chat, tab } = row;
         const here = chat?.account.userId === userId;
+        // Desktop tabs supply status only. Keep the authorized feed's title, selection and navigation.
+        const local = chat && here && chat.projectId === activeProjectId ? activeSpace : undefined;
+        const status = tab ?? local?.tabs.find(item => item.projectId === chat?.projectId && item.controllerId === chat.conversationId);
+        const privateChat = local?.conversations.some(item => item.controllerId === chat?.conversationId && item.visibility === "private");
         const selected = tab ? tab.id === picker?.activeId : key === selectedKey;
         const account = !chat || here ? null : chat.account.email || "Other account";
         const title = tab?.title || chat?.title || "New chat";
@@ -180,7 +189,7 @@ export function StudioRecentChats({ userId, feed, mobile, activeProjectId, visib
         // The feed can lag the open chat by a read batch. Keep picker badges intact.
         const unread = Boolean(tab?.badge || (chat?.unread && (mobile || !selected)));
         return <li key={key}>
-          <ChatListButton title={title} tab={tab} space={space} account={account} selected={selected}
+          <ChatListButton title={title} tab={status} privateChat={privateChat} space={space} account={account} selected={selected}
             testId={tab ? `mobile-navigation-chat-tab-${tab.id}` : "sidebar-recent-chat"}
             unread={unread} pending={pending === key} onPress={() => { void open(row); }} />
         </li>;

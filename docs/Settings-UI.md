@@ -1146,6 +1146,9 @@ Content and toolbar boundaries have one owner:
   no rule above them: the team list and **Recent chats** fade out there instead.
   On desktop the sidebar's space tools share the composer's bottom edge, 8px from
   the bottom of the window.
+- In the desktop sidebar, **Recent chats** and **Space chats** show a lock for
+  private chats loaded in the current space. Open chats also show unsent drafts
+  and replies in progress. These cues stay with the current account and space.
 - A Browser or site preview that fills the desktop view ends 8px above the
   composer. In dark mode the canvas color surrounds the composer there, so an
   empty page ends without an edge.

@@ -1585,6 +1585,8 @@ function StudioLayoutInner() {
   if (recentActive && canListChats) {
     chatList = <StudioRecentChats key={currentUserId} userId={currentUserId} feed={recentFeed} mobile={!isLargeScreen}
       activeProjectId={activeProjectId} visibleConversationId={visibleConversationControllerId}
+      activeSpace={isLargeScreen && spaceAvailable && conversationsProjectKey === activeProjectId
+        ? { conversations, tabs: organizationTabActions.tabs } : undefined}
       picker={mobileBottomNavigation ? mobileChatPicker : undefined}
       onOpen={destination => openChatFromPress(destination, { restoreWorkspace: false })} />;
   } else if (!recentActive && spaceAvailable && (canListChats || !isLargeScreen)) {
