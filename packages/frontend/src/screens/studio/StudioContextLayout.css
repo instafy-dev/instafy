@@ -73,6 +73,8 @@
     .studio-context-layout[data-keyboard-left] .chat-composer-form { --draft-turn-offset: 40cqw; }
     .studio-context-layout[data-native-ios][data-rotating="keyboard"] .chat-composer-form:focus-within {
       margin-inline-start: 0;
+      /* Anchor Send while the draft rewraps, before WebKit scrolls to the caret. */
+      align-content: unsafe end;
       animation: studio-widen-draft 245ms ease-in-out;
     }
   }

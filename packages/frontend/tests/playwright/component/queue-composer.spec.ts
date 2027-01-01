@@ -257,7 +257,9 @@ test("the iPhone draft gets a head start only before the software keyboard moves
 });
 
 test("the first wide iPhone draft fits while the keyboard turns", async ({ page }) => {
-  const { errors } = await openFixture(page, { width: 874, reopen: "studio", draft: "Will it rain?" });
+  const draft = "Take a map and a spare raincoat on the long trail. ".repeat(5);
+  const { errors, cdp } = await openFixture(page, { width: 874, reopen: "studio", draft });
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
   await openSavedChat(page).click();
   await editor(page).focus();
   const send = page.getByTestId("chat-send-button");
@@ -269,16 +271,21 @@ test("the first wide iPhone draft fits while the keyboard turns", async ({ page 
     shell.className = "studio-context-layout";
     shell.dataset.nativeIos = "true";
     shell.dataset.rotating = "keyboard";
-    const right = button.getBoundingClientRect().right;
+    // WebKit can wrap the full portrait draft before scrolling to its caret.
+    shell.dataset.shortKeyboard = "true";
+    shell.style.setProperty("--studio-vh", "194px");
+    const form = button.closest("form")!.getBoundingClientRect();
+    const { top, right, bottom } = button.getBoundingClientRect();
     delete shell.dataset.rotating;
-    return right;
+    return { right, clearance: Math.min(top - form.top, form.bottom - bottom) };
   });
   const turning = await firstPaint();
-  expect(turning).toBeGreaterThan(0);
-  expect(turning).toBeLessThanOrEqual(402);
+  expect(turning.right).toBeGreaterThan(0);
+  expect(turning.right).toBeLessThanOrEqual(402);
+  expect(turning.clearance).toBeGreaterThanOrEqual(0);
   expect(await right()).toBeCloseTo(settled);
   await page.setViewportSize({ width: 1024, height: 768 });
-  expect(await firstPaint()).toBeCloseTo(await right());
+  expect((await firstPaint()).right).toBeCloseTo(await right());
   await expect(editor(page)).toBeFocused();
   expect(errors).toEqual([]);
 });
