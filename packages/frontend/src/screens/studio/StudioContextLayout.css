@@ -51,6 +51,12 @@
   }
 }
 
+/* UIKit briefly reports a closed keyboard while changing orientation.
+   The studio viewport keeps the open state across that gap. */
+.studio-context-layout[data-native-ios][data-keyboard-open] .chat-composer-form .mobile-chat-dock {
+  display: none;
+}
+
 /* WebKit can combine the new width and height in one layout, skipping
    a transition. Animate from the previous visible height during a turn. */
 @keyframes studio-keyboard-turn {
