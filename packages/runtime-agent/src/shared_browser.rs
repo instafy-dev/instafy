@@ -30,6 +30,10 @@ use uuid::Uuid;
 
 use crate::job_cancel::JobCancelSignal;
 
+mod prewarm;
+mod row_changes;
+pub(crate) use row_changes::activity_page;
+
 pub const ACTIONS_FILE_ENV: &str = "INSTAFY_BROWSER_ACTIONS_FILE";
 pub const BROWSER_SESSION_ENV: &str = "INSTAFY_ENABLE_BROWSER_SESSION";
 pub const CDP_PORT_ENV: &str = "INSTAFY_PLAYWRIGHT_CDP_PORT";
@@ -4013,10 +4017,18 @@ enum SharedBrowserMcpExecutionFailure {
     Other(anyhow::Error),
 }
 
+/// Run-local state shared by calls in the serialized browser lane.
+#[derive(Default)]
+struct BrowserLane {
+    standby: Option<PreparedController>,
+    prewarm: prewarm::PrewarmPolicy,
+    reading: Option<row_changes::Reading>,
+}
+
 #[derive(Clone)]
 struct SharedBrowserMcpServer {
     tools: Arc<Vec<Tool>>,
-    action_lock: Arc<AsyncMutex<Option<PreparedController>>>,
+    action_lock: Arc<AsyncMutex<BrowserLane>>,
     terminal_consent_failure: Arc<AsyncMutex<Option<&'static str>>>,
     /// The step kind of the call that latched the terminal failure, for its
     /// own result only.
@@ -4057,7 +4069,7 @@ impl SharedBrowserMcpServer {
     fn new() -> Self {
         Self {
             tools: Arc::new(shared_browser_mcp_tools()),
-            action_lock: Arc::new(AsyncMutex::new(None)),
+            action_lock: Arc::default(),
             terminal_consent_failure: Arc::new(AsyncMutex::new(None)),
             terminal_step: Arc::new(AsyncMutex::new(None)),
             terminal_answered: Arc::new(AtomicBool::new(false)),
@@ -4260,7 +4272,7 @@ impl SharedBrowserMcpServer {
 impl ServerHandler for SharedBrowserMcpServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
-            "Use only this tab's latest reading if it lists the target. A normal action can return it. Take a snapshot if missing, stale or timed out. With rows=true, controlRows lists [index, label, tag, optional extra fields object] instead of interactiveElements.",
+            "Use only this tab's latest reading if it lists the target. A normal action can return it. Take a snapshot if missing, stale or timed out. With rows=true, controlRows lists [index, label, tag, optional extra fields object] instead of interactiveElements. Only pass rowsSince with a complete prior rowSet. Replace changedRows by index or use the new full list.",
         )
     }
 
@@ -4280,7 +4292,7 @@ impl ServerHandler for SharedBrowserMcpServer {
         _context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> std::result::Result<CallToolResponse, McpError> {
         let tool = request.name.to_string();
-        let (browser_request, rows) = match browser_call(&tool, request.arguments) {
+        let (browser_request, format) = match browser_call(&tool, request.arguments) {
             Ok(browser_request) => browser_request,
             // A tool the browser doesn't offer is no step of it.
             Err(error) if !self.tools.iter().any(|offered| offered.name == tool) => {
@@ -4302,23 +4314,37 @@ impl ServerHandler for SharedBrowserMcpServer {
         // serialize every browser observation and mutation through the same
         // lane. This also prevents a second tool call from changing the page
         // while the first call is waiting for its exact one-shot decision.
-        let mut standby = self.action_lock.lock().await;
+        let mut lane = self.action_lock.lock().await;
+        // A cancelled or failed step leaves no base or pending standby behind.
+        let mut previous = std::mem::take(&mut *lane);
+        let started = std::time::Instant::now();
         match self
-            .execute_with_failure_latch(&browser_request, || async {
-                let payload = execute_request(&browser_request, standby.take()).await?;
-                // Only an active run gets a standby. Never prepare on discovery,
-                // a latched refusal, an error, a handoff or a tab close.
-                if !matches!(
-                    browser_request.path.as_str(),
-                    "/v1/request-human-input" | "/v1/tabs/close"
-                ) {
-                    *standby = Some(PreparedController::start());
-                }
-                Ok(payload)
+            .execute_with_failure_latch(&browser_request, || {
+                execute_request(&browser_request, previous.standby.take())
             })
             .await
         {
-            Ok(payload) => Ok(successful_tool_result(&tool, payload, rows).into()),
+            Ok(payload) => {
+                if can_prepare_after(&browser_request, &payload) {
+                    if previous
+                        .prewarm
+                        .after_success(started, std::time::Instant::now())
+                    {
+                        lane.standby = Some(PreparedController::start());
+                    }
+                    lane.prewarm = previous.prewarm;
+                }
+                let mut result = successful_tool_result(&tool, payload, format.rows);
+                if format.rows {
+                    lane.reading = row_changes::present(
+                        &mut result,
+                        &browser_request,
+                        previous.reading.as_ref(),
+                        format.since.as_deref(),
+                    );
+                }
+                Ok(result.into())
+            }
             Err(SharedBrowserMcpExecutionFailure::TerminalConsent(code)) => {
                 let step = self.terminal_step.lock().await.take();
                 // The first such answer is the call that ended the run's.
@@ -4574,8 +4600,7 @@ pub(crate) fn shared_browser_mcp_tools() -> Vec<Tool> {
         "type": "string",
         "minLength": 1,
         "maxLength": MAX_PAGE_ID_BYTES,
-        "pattern": "^[A-Za-z0-9_-]+$",
-        "description": "A tab id from list_tabs."
+        "pattern": "^[A-Za-z0-9_-]+$"
     });
     let target_properties = json!({
         "index": { "type": "integer", "minimum": 0, "maximum": MAX_TARGET_INDEX },
@@ -4604,13 +4629,13 @@ pub(crate) fn shared_browser_mcp_tools() -> Vec<Tool> {
         ),
         Tool::new(
             Cow::Borrowed("status"),
-            Cow::Borrowed("Check browser readiness, page identity and loading state."),
+            Cow::Borrowed("Check readiness, page identity and loading."),
             schema(json!({ "type": "object", "properties": {}, "additionalProperties": false })),
         ),
         Tool::new(
             Cow::Borrowed("snapshot"),
             Cow::Borrowed(
-                "Read the visible title, URL, text and indexed controls. With tabId, switch to that tab and read it in one step. A normal action result listing the target is already a snapshot. omittedControls counts hidden controls and those beyond 200. A cookie notice's accept is never listed and counts there too: it is never pressed. leftOut breaks down hiddenByPage (try opening menus) and listFull (try scrolling), with listFullNames naming fields first. expanded marks open/closed toggles, area the page region. Selects show chosen and options count. checked, selected and disabled appear only when true. Same-site links are paths. With rows=true, controlRows gives [index,label,tag,optional extra fields object] instead of interactiveElements.",
+                "Read title, URL, text and indexed controls. tabId switches tabs first. Normal action results already include a reading. omittedControls counts hidden controls and those past 200. A cookie notice's accept is never listed and counts there too: it is never pressed. leftOut shows hiddenByPage (open menus) and listFull (scroll), listFullNames fields first. expanded marks toggles, area the page region. Selects show chosen and options count. checked, selected and disabled appear only when true. Same-site links are paths. rows=true gives controlRows [index,label,tag,extras?].",
             ),
             schema(json!({
                 "type": "object",
@@ -4621,7 +4646,7 @@ pub(crate) fn shared_browser_mcp_tools() -> Vec<Tool> {
         Tool::new(
             Cow::Borrowed("navigate"),
             Cow::Borrowed(
-                "Open a credential-free HTTP(S) URL or a same-site path. With tabId, switch to that tab and navigate.",
+                "Open a credential-free HTTP(S) URL or same-site path. tabId switches tabs first.",
             ),
             schema(json!({
                 "type": "object",
@@ -4636,7 +4661,7 @@ pub(crate) fn shared_browser_mcp_tools() -> Vec<Tool> {
         Tool::new(
             Cow::Borrowed("click"),
             Cow::Borrowed(
-                "Click a listed control using the same reading’s index and snapshotId. Shows the AI cursor and ticker.",
+                "Click a listed index with its snapshotId, showing the AI cursor and ticker.",
             ),
             schema(json!({
                 "type": "object",
@@ -4707,14 +4732,14 @@ pub(crate) fn shared_browser_mcp_tools() -> Vec<Tool> {
         Tool::new(
             Cow::Borrowed("list_tabs"),
             Cow::Borrowed(
-                "List the chosen tab and Octo’s tabs, marking the active one. Address and title require site approval in that tab. Refer to Octo’s tabs by their stable label, as in prompts.",
+                "List available tabIds, active tab and stable labels. Name Octo’s tabs by label. Site approval in that tab reveals address and title.",
             ),
             schema(json!({ "type": "object", "properties": {}, "additionalProperties": false })),
         ),
         Tool::new(
             Cow::Borrowed("open_tab"),
             Cow::Borrowed(
-                "Open and select a visible tab for a full credential-free HTTP(S) URL. Approval is per tab. Octo can have three tabs, closed at turn end unless the person keeps them.",
+                "Open and select a visible tab for a full credential-free HTTP(S) URL. Approval is per tab. Limit three. They close at turn end unless kept.",
             ),
             schema(json!({
                 "type": "object",
@@ -4725,9 +4750,7 @@ pub(crate) fn shared_browser_mcp_tools() -> Vec<Tool> {
         ),
         Tool::new(
             Cow::Borrowed("select_tab"),
-            Cow::Borrowed(
-                "Switch to a tab from list_tabs without reading it. To switch and read, use snapshot with tabId instead.",
-            ),
+            Cow::Borrowed("Switch without reading. Use snapshot with tabId to read too."),
             schema(json!({
                 "type": "object",
                 "properties": { "tabId": tab_id.clone() },
@@ -4748,9 +4771,13 @@ pub(crate) fn shared_browser_mcp_tools() -> Vec<Tool> {
     ];
     for tool in &mut tools {
         if offers_control_rows(&tool.name) {
-            Arc::make_mut(&mut tool.input_schema)
+            let properties = Arc::make_mut(&mut tool.input_schema)
                 .get_mut("properties")
-                .expect("browser tool properties")["rows"] = json!({ "type": "boolean" });
+                .expect("browser tool properties");
+            properties["rows"] = json!({ "type": "boolean" });
+            if offers_row_changes(&tool.name) {
+                properties["rowsSince"] = json!({ "type": "string" });
+            }
         }
     }
     tools
@@ -4763,12 +4790,22 @@ fn offers_control_rows(name: &str) -> bool {
     )
 }
 
+fn offers_row_changes(name: &str) -> bool {
+    matches!(name, "click" | "type" | "choose" | "press" | "scroll")
+}
+
+#[derive(Debug)]
+struct PageFormat {
+    rows: bool,
+    since: Option<String>,
+}
+
 // A presentation choice belongs to the MCP response only. Strip it before
 // validating the controller request, including the GET form of snapshot.
 fn browser_call(
     name: &str,
     mut arguments: Option<JsonObject>,
-) -> Result<(SharedBrowserRequest, bool)> {
+) -> Result<(SharedBrowserRequest, PageFormat)> {
     let rows = if offers_control_rows(name)
         && let Some(value) = arguments.as_mut().and_then(|args| args.remove("rows"))
     {
@@ -4778,7 +4815,26 @@ fn browser_call(
     } else {
         false
     };
-    Ok((mcp_tool_request(name, arguments)?, rows))
+    let since = if rows
+        && offers_row_changes(name)
+        && let Some(value) = arguments.as_mut().and_then(|args| args.remove("rowsSince"))
+    {
+        let id = value
+            .as_str()
+            .filter(|s| {
+                s.len() == 16
+                    && s.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+            .context("Shared Browser rowsSince must be a rowSet from the last reading")?;
+        Some(id.to_owned())
+    } else {
+        None
+    };
+    Ok((
+        mcp_tool_request(name, arguments)?,
+        PageFormat { rows, since },
+    ))
 }
 
 /// Encode the controller's already masked, ordered controls after all step,
@@ -5051,6 +5107,15 @@ fn validate_request_body(path: &str, body: &JsonValue) -> Result<()> {
     Ok(())
 }
 
+// No speculative controller for the end of a run or a withheld page.
+fn can_prepare_after(request: &SharedBrowserRequest, payload: &JsonValue) -> bool {
+    !matches!(
+        request.path.as_str(),
+        "/v1/request-human-input" | "/v1/tabs/close"
+    ) && payload.get("secretScreen") != Some(&JsonValue::Bool(true))
+        && payload.get("terminalConsent").is_none()
+}
+
 /// A fresh, single-use Node process for this MCP server only. Load the
 /// embedded code and Playwright during the gap between actions. The task
 /// owns no request and cannot dispatch one, even if a caller is cancelled.
@@ -5063,7 +5128,7 @@ struct PreparedController {
 
 impl PreparedController {
     fn start() -> Self {
-        Self::prepare(launch_controller(), Duration::from_secs(8))
+        Self::prepare(launch_controller(), prewarm::LIFETIME)
     }
 
     fn prepare(

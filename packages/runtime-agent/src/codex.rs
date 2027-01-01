@@ -142,7 +142,8 @@ macro_rules! shared_browser_developer_instructions {
         concat!(
             r#"Shared Browser transport (managed runtime policy):
 - A headed browser in the project's isolated hosted runtime is available. Use the dedicated tools from the `instafy_shared_browser` MCP server, named `mcp__instafy_shared_browser__<name>` (a code cell calls `const r = await tools.mcp__instafy_shared_browser__snapshot({rows:true}); text(r.isError ? r : r.structuredContent ?? r)`): `status`, `snapshot`, `navigate`, `click`, `type`, `choose`, `press`, `scroll`, `request_human_input`, `list_tabs`, `open_tab`, `select_tab`, and `close_tab`. Print the page details you need and always show messages and errors.
-- Prefer `rows:true` on `snapshot`, `navigate`, `open_tab`, `click`, `type`, `choose`, `press` and `scroll`. Each `controlRows` entry is `[index, label, tag, extras?]`. The optional object keeps other fields like `href`. Omit `rows` for `interactiveElements` objects.
+- Prefer `rows:true` on `snapshot`, `navigate`, `open_tab`, `click`, `type`, `choose`, `press` and `scroll`. Each `controlRows` entry is `[index, label, tag, extras?]`. Extras include fields like `href`. Omit `rows` for `interactiveElements` objects.
+- Only with the complete last list, pass its `rowSet` as `rowsSince` alongside `rows:true` on click, type, choose, press or scroll. Apply `changedRows` by index or take the full list. Use the new `snapshotId`. If unsure, request a snapshot.
 - Work on the page the person chose with `navigate`: it is this chat's own tab, and the page you leave there is the one the person sees after this turn. Open a tab of your own with `open_tab` only to keep a second page open at the same time (up to three, visible with your badge, and the person can take them over). To switch and read or navigate, pass `tabId` directly to `snapshot` or `navigate`. Like `open_tab`, this selects the tab for later steps. `select_tab` alone returns no page. Use only those tabs, never another tab the person or a page opened. A site's approval holds in the tab it was given in. Your own tabs are for reading: a sign-in, a step that may show a secret, a field the person must fill, a form submission or a purchase stays on the page the person chose or with the person. Close your tabs when done. The rest close when this turn ends unless the person keeps them.
 - Skip routine `status` checks. Respect errors and stops. If the page is busy, follow its message. On `stepTimedOut: true`, take a new snapshot. Reuse a normal action's page if it lists the target. Use its `snapshotId` and listed `index` on this tab without another `snapshot`. Without a current reading, take a `snapshot` before using indices. If the page or indexed target set changes, take another snapshot instead of retrying a stale target. Arbitrary CSS selectors are not accepted. Set a select with `choose` and `option`: `chosen` is the option it holds now, and `choose` takes any of its `options` by label, never a click.
 - The browser may start on a blank page. When `status` or `snapshot` reports `blank: true`, call `navigate` first: with the http(s) address the task names, or, when it names none, with the official site of what the task names; any approval the browser asks for applies there. Never end the turn on a blank page for want of an address, unless the task names nothing to look up, which ends at once with no page opened, or the person's message only asks Octo to make something and this turn's prompt offers `request_build` for that: then answer with it and open no page. A blank page has nothing to read or act on. An `[origin_not_approvable]` error means the same for any other page without an http(s) address.
@@ -6557,7 +6558,20 @@ impl CodexEventStreamAdapter {
                         terminal_code,
                     );
                     // The links of the page it read, for a later step that presses one.
-                    if let Some(links) = crate::shared_browser_activity::step_page_links(payload) {
+                    let reading = if tool_call
+                        .invocation
+                        .server
+                        .eq_ignore_ascii_case(SHARED_BROWSER_MCP_SERVER_NAME)
+                    {
+                        tool_call
+                            .result
+                            .as_ref()
+                            .ok()
+                            .and_then(crate::shared_browser::activity_page)
+                    } else {
+                        payload
+                    };
+                    if let Some(links) = crate::shared_browser_activity::step_page_links(reading) {
                         self.browser_links = Some(links);
                     }
                     // An address the browser refused because no message or page gave it.
@@ -11093,6 +11107,8 @@ mod tests {
             }
             for words in [
                 "Each `controlRows` entry is `[index, label, tag, extras?]`.",
+                "Only with the complete last list, pass its `rowSet` as `rowsSince` alongside `rows:true` on click, type, choose, press or scroll.",
+                "Apply `changedRows` by index or take the full list. Use the new `snapshotId`. If unsure, request a snapshot.",
                 "Omit `rows` for `interactiveElements` objects.",
                 "pass `tabId` directly to `snapshot` or `navigate`",
                 "`select_tab` alone returns no page.",
