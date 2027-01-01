@@ -1741,6 +1741,21 @@ final class AppUITests: XCTestCase {
     }
   }
 
+  // Start in a saved chat with no draft and the software keyboard enabled.
+  func testTapEmptyChatComposer() {
+    let app = launchApp()
+    waitForStudio(app)
+    let input = chatInputElement(app)
+    XCTAssertTrue(input.waitForExistence(timeout: 10))
+    XCTAssertFalse(chatSendControlElement(app).exists)
+    XCTAssertFalse(app.keyboards.firstMatch.exists)
+    input.tap()
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+    app.typeText("x")
+    XCTAssertTrue(chatSendControlElement(app).waitForExistence(timeout: 3))
+    app.typeText(XCUIKeyboardKey.delete.rawValue)
+  }
+
   func testCaptureMobileLayoutSurfaces() throws {
     let device = XCUIDevice.shared
     device.orientation = .portrait

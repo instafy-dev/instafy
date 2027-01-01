@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { Capacitor } from "@capacitor/core";
 import { act, useRef, type MutableRefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -189,7 +190,8 @@ it("skips the focus transition when there is no chat dock to hide", async () => 
   expect(input).not.toBe(document.activeElement);
 });
 
-it("returns the dock when the software keyboard closes while the editor keeps focus", async () => {
+it.each(["ios", "web"])("keeps the dock stable through a tap and keyboard resize on %s", async platform => {
+  const mockPlatform = vi.spyOn(Capacitor, "getPlatform").mockReturnValue(platform);
   vi.useFakeTimers();
   const viewport = Object.assign(new EventTarget(), { height: window.innerHeight, offsetTop: 0 });
   vi.stubGlobal("visualViewport", viewport);
@@ -198,7 +200,7 @@ it("returns the dock when the software keyboard closes while the editor keeps fo
     await act(async () => { await vi.advanceTimersByTimeAsync(50); });
     const editor = container.querySelector("textarea")!;
     await act(async () => editor.focus());
-    expect(state!.chatDockMode).toBe("typing");
+    expect(state!.chatDockMode).toBe(platform === "ios" ? "visible" : "typing");
     const resize = (height: number) => act(async () => {
       viewport.height = height;
       viewport.dispatchEvent(new Event("resize"));
@@ -211,6 +213,7 @@ it("returns the dock when the software keyboard closes while the editor keeps fo
     expect(document.activeElement).toBe(editor);
     expect(state!.chatDockMode).toBe("visible");
   } finally {
+    mockPlatform.mockRestore();
     vi.unstubAllGlobals();
     vi.useRealTimers();
   }

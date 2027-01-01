@@ -356,9 +356,11 @@ export function useChatComposerLayoutState({
     const handleFocusIn = (event: FocusEvent) => {
       if (event.target instanceof HTMLElement && event.target.closest(".chat-composer-form")) {
         showComposer();
-        // Only a mounted dock needs to hide before the viewport resizes.
-        // Re-rendering a bare editor on blur can restore its Lexical caret.
-        if (hasChatDock) setAwaitingKeyboard(isKeyboardRelevantNode(event.target));
+        // On iPhone the click follows focus. Moving the field before that
+        // click turns the same tap into a background dismissal.
+        if (hasChatDock && Capacitor.getPlatform() !== "ios") {
+          setAwaitingKeyboard(isKeyboardRelevantNode(event.target));
+        }
       }
       if (!isKeyboardRelevantNode(event.target)) {
         return;
