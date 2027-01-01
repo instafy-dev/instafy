@@ -57,6 +57,7 @@ function createRowObserver(enabled: boolean): RowObserver {
     // order and synchronously mount just the destination before paint.
     const start = firstRowBelow(ordered, viewport.top);
     if (!start) return;
+    const atBottom = Math.abs(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop) <= 1;
     flushSync(() => {
       for (let i = start.index; i < ordered.length; i++) {
         const node = ordered[i];
@@ -65,6 +66,8 @@ function createRowObserver(enabled: boolean): RowObserver {
         if (node.hasAttribute("data-chat-row-deferred")) rows.get(node)?.update(true);
       }
     });
+    // After narrowing the column, a jump to the end can reveal taller rows.
+    if (atBottom && scroller) scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
   };
   let resize: ResizeObserver | null = null;
   let observingWindowResize = false;
@@ -145,11 +148,14 @@ function createRowObserver(enabled: boolean): RowObserver {
           for (const entry of entries) {
             const row = rows.get(entry.target);
             if (!row) continue;
-            // WebKit can resize the rows a frame before announcing a keyboard
-            // turn. Recheck empty shells together once the viewport catches up.
-            if (ios && entry.target.getAttribute("data-chat-row-deferred") === "true") {
-              pending.set(entry.target, "resize");
-              scheduleMeasurement();
+            // A sidebar resize changes every shell's width. Keep its estimated
+            // height until the body returns to overscan and can reflow.
+            if (entry.target.getAttribute("data-chat-row-deferred") === "true") {
+              // WebKit can resize before announcing a keyboard turn.
+              if (ios) {
+                pending.set(entry.target, "resize");
+                scheduleMeasurement();
+              }
               continue;
             }
             const rect = row.measure();

@@ -193,8 +193,13 @@ describe("DeferredChatMessageRow", () => {
     await render();
     await intersection(false);
     const scroller = container.querySelector<HTMLElement>('[data-testid="chat-message-scroll"]')!;
-    rows()[0].getBoundingClientRect = () => rect(rowWidth, rowHeight, -500);
-    const destination = rows()[1];
+    for (const row of rows()) row.getBoundingClientRect = () => rect(rowWidth, rowHeight, -500);
+    const destination = rows()[2];
+    // The last message wraps onto more lines after the sidebar opens.
+    Object.defineProperties(scroller, {
+      clientHeight: { value: 700 },
+      scrollHeight: { get: () => destination.dataset.chatRowDeferred ? 3_700 : 3_820 },
+    });
     destination.getBoundingClientRect = () => rect(rowWidth, rowHeight, 280);
 
     await act(async () => {
@@ -205,6 +210,7 @@ describe("DeferredChatMessageRow", () => {
       scroller.scrollTop = 3_000;
       scroller.dispatchEvent(new Event("scroll"));
       expect(destination.querySelector("[data-body]")).not.toBeNull();
+      expect(scroller.scrollTop).toBe(3_120);
       expect(container.querySelectorAll("[data-body]")).toHaveLength(1);
     });
   });
@@ -341,23 +347,26 @@ describe("DeferredChatMessageRow", () => {
     expect(container.querySelectorAll("[data-body]")).toHaveLength(3);
   });
 
-  it("reveals and remeasures a warm transcript when the chat column width changes", async () => {
+  it("keeps offscreen bodies deferred on a sidebar resize and remeasures them as they return", async () => {
     await render();
     await intersection(false);
+    geometryEvents.length = 0;
     rowWidth = 400;
     rowHeight = 220;
     await resize();
+    await animationFrame();
 
-    expect(container.querySelectorAll("[data-body]")).toHaveLength(3);
-    // Revealing the bodies changes each observed row's height from 120 to 220.
-    // A real ResizeObserver delivers that layout change in its next batch.
+    expect(geometryEvents).toEqual([]);
+    expect(container.querySelectorAll("[data-body]")).toHaveLength(0);
+    const [returning] = rows();
+    await intersection(true, [returning]);
+    expect(returning.querySelector("[data-body]")).not.toBeNull();
+    expect(returning.style.height).toBe("");
+
+    // The resized body now measures 220px. Unvisited rows keep their estimates.
     await resize();
     await intersection(false);
-    expect(rows().map((row) => row.style.height)).toEqual(["220px", "220px", "220px"]);
-
-    await act(async () => root.render(null));
-    await render();
-    expect(rows().map((row) => row.style.height)).toEqual(["220px", "220px", "220px"]);
+    expect(rows().map((row) => row.style.height)).toEqual(["220px", "120px", "120px"]);
   });
 
   it.each([true, false])("checks an early iOS column resize on the next frame (keyboard turn: %s)", async turning => {
