@@ -207,6 +207,10 @@ export function useStudioViewportState({
           height = estimate ?? fromWidth / 2;
           open = true;
         }
+      } else if (fromWidth !== null && !keyboard) {
+        // A quick return can start while the wide web view is still full height.
+        height = keyboardViewports.get(fromWidth) ?? height;
+        open = true;
       }
       // Let 100dvh follow a desktop resize in the same frame. A pixel override
       // would leave the composer at the old bottom until React commits. For a
@@ -296,8 +300,12 @@ export function useStudioViewportState({
       const from = innerWidth === portrait && screen.orientation?.type.startsWith("landscape") ? landscape
         : innerWidth === landscape && screen.orientation?.type.startsWith("portrait") ? portrait : null;
       const swapped = from !== null && keyboardViewports.has(from) && hasFocusedTextEditor();
-      if (earlyHide && (swapped || keyboardHasShrunkView())) {
-        if (!swapped) keyboardViewports.set(innerWidth, innerHeight);
+      // UIKit can turn back before Capacitor applies the announced wide height.
+      const returningEarly = innerWidth === landscape && keyboardOpen &&
+        keyboardViewports.has(landscape) && keyboardViewports.has(portrait) && hasFocusedTextEditor();
+      const shrunk = keyboardHasShrunkView();
+      if (earlyHide && (swapped || returningEarly || shrunk)) {
+        if (!swapped && shrunk) keyboardViewports.set(innerWidth, innerHeight);
         turnFromWidth = swapped ? from : innerWidth;
         // Count the frame spent rewrapping the chat if the width changed first.
         turnStartedAt.current = Number((swapped ? document.timeline?.currentTime : null) ?? performance.now());
