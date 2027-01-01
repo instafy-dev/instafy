@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -9,6 +10,8 @@ import test from "node:test";
 // image inputs.
 import "./runtime-browser-host.test.mjs";
 import "./runtime-browser-cost.test.mjs";
+import "./benchmark-browser-playwright.test.mjs";
+import "./playwright-upgrades.test.mjs";
 import "./local-browser-observe.test.mjs";
 import { isPackBinName } from "./install-skill-packs.mjs";
 
@@ -1349,6 +1352,61 @@ test("the private browser package scopes transport changes to local steps and pr
     const altered = install(root, path.join(dir, "second/node_modules"));
     assert.notEqual(altered.status, 0);
     assert.match(altered.stderr, /Unexpected Playwright coreBundle/u);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the private Playwright rewrite rejects missing, duplicate and reversed targets before writing either bundle", () => {
+  const frontend = createRequire(path.join(repositoryRoot, "packages/frontend/package.json"));
+  const fromTest = createRequire(frontend.resolve("@playwright/test"));
+  const stock = createRequire(fromTest.resolve("playwright"));
+  const installer = read("docker/runtime/install-browser-playwright.cjs");
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "instafy-rewrite-")));
+  const source = path.join(dir, "source");
+  const root = path.join(dir, "node_modules");
+  const digest = text => createHash("sha256").update(text).digest("hex");
+  const file = (base, name) => path.join(base, "playwright-core/lib", name + ".js");
+  try {
+    // Only the entry points, manifests and two bundles are needed before the rewrite succeeds.
+    for (const name of ["playwright", "playwright-core"]) {
+      fs.mkdirSync(path.join(source, name), { recursive: true });
+      fs.copyFileSync(stock.resolve(name), path.join(source, name, "index.js"));
+      fs.copyFileSync(stock.resolve(name + "/package.json"), path.join(source, name, "package.json"));
+    }
+    fs.mkdirSync(path.join(source, "playwright-core/lib"));
+    const core = fs.readFileSync(stock.resolve("playwright-core/lib/coreBundle"), "utf8");
+    const utils = fs.readFileSync(stock.resolve("playwright-core/lib/utilsBundle"), "utf8");
+    const start = "// node_modules/zod/index.js\nvar zod_exports = {};";
+    const end = "// packages/playwright-core/src/utilsBundle.ts\nvar colors = import_safe.default;";
+    const yaml = "parseAriaSnapshotUnsafe(yaml,";
+    const yaml2 = "parseAriaSnapshotUnsafe(yaml2,";
+    // First check each digest guard. Then simulate reviewing new bytes
+    // without updating the rewrite for the changed upstream layout.
+    for (const [name, changed, expected] of [
+      ["coreBundle", core + "\n"],
+      ["utilsBundle", utils + "\n"],
+      ["coreBundle", core.replace(yaml2, ""), /missing target .*parseAriaSnapshotUnsafe\(yaml2,/u],
+      ["coreBundle", core.replace(yaml2, yaml), /duplicate target .*parseAriaSnapshotUnsafe\(yaml,/u],
+      ["utilsBundle", utils.replace("Client: () => Client,", "Client: () => Client2,"), /missing target .*Client: /u],
+      ["utilsBundle", utils.replace(start, start + "\n" + start), /duplicate target .*zod/u],
+      ["utilsBundle", end + "\n" + utils.replace(end, ""), /reversed MCP boundaries/u],
+      ["utilsBundle", utils.replace("yaml: () => yaml,", ""), /missing target .*yaml: /u],
+    ]) {
+      const original = name === "coreBundle" ? core : utils;
+      assert.ok(changed !== original, `Stale ${name} test fixture`);
+      fs.writeFileSync(file(source, "coreBundle"), name === "coreBundle" ? changed : core);
+      fs.writeFileSync(file(source, "utilsBundle"), name === "utilsBundle" ? changed : utils);
+      const input = expected ? installer.replace(digest(original), digest(changed)) : installer;
+      const result = spawnSync(process.execPath, ["-", source, root], { input, encoding: "utf8" });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, expected ?? new RegExp("Unexpected Playwright " + name, "u"));
+      for (const bundle of ["coreBundle", "utilsBundle"]) {
+        assert.ok(fs.readFileSync(file(root, bundle)).equals(fs.readFileSync(file(source, bundle))),
+          `A failed rewrite changed ${bundle}`);
+      }
+      fs.rmSync(root, { recursive: true });
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
