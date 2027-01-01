@@ -1364,7 +1364,9 @@ Docker Hub as the fallback.
   check refuses any changed digest. Official `library/` images are read from
   `public.ecr.aws/docker/library` first, which serves the same digests without
   Docker Hub's anonymous limit, and from Docker Hub only when ECR Public fails.
-  `docker/dockerfile` and `moby/buildkit` come from Docker Hub. It skips images
+  The mirror pulls `moby/buildkit` from Docker Hub. Service builds use the
+  Dockerfile frontend bundled with that pinned builder, avoiding an extra
+  registry request before the first build step. The mirror skips images
   whose manifest, tag and child manifests GHCR already serves, retries rate
   limits with backoff, and then proves anonymously that every digest, tag and
   child manifest resolves. A copy cut short by a rate limit fails the run and is
