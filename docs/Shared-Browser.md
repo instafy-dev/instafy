@@ -2282,15 +2282,43 @@ supports tool search, and in a code-mode turn they were then left out of the
 `exec` tool's description, so every fresh browser turn's first step listed
 `ALL_TOOLS` to find them. The bounded browser servers opt out of that
 (`omit_tools_from = ["deferred"]`), as the device broker of a granted turn does,
-and the run text names the tools as a turn calls them
-(`text(await tools.mcp__instafy_shared_browser__snapshot({}))` in a code cell).
-That example prints the step's whole result, and the run text says to print it,
-or only the part a turn needs of a page the step returned: a step that failed or
-returned no page has only its message (no page, so no `title` or `visibleText`),
-and a turn that printed only those two fields read an address with no page and a
-site it couldn't reach as "undefined undefined". A page is not printed whole by
-rule: a cell that printed three whole pages passed code mode's output limit and
-lost the middle one.
+and the run text names the tools as a turn calls them. The Shared Browser
+example in a code cell is
+
+```js
+const r = await tools.mcp__instafy_shared_browser__snapshot({rows:true});
+text(r.isError ? r : r.structuredContent ?? r);
+```
+
+This keeps the full error when a call fails. On success it prints the
+structured result, including any message, without repeating the step summary.
+For large results a cell can print the details it needs, keeping any messages
+and errors. Printing just the title and visible text can hide a failure, and
+printing multiple complete pages can exceed the cell's output limit.
+
+A normal Shared Browser action can already return the fresh reading needed
+for the next step. Use the index and `snapshotId` together from the latest
+reading of the active tab that lists the target. For a known tab,
+`snapshot({tabId})` selects and reads it in one step. `select_tab` by itself
+returns tab information. The controller still checks every target against
+the live page. A changed page, a stale target, a timed-out step or resuming
+after human input needs a new reading. Follow busy, withheld and stop
+messages first. No explicit read is suppressed or answered from a cache.
+The separate Personal Browser still requires a fresh snapshot before each
+indexed action.
+
+Shared Browser MCP calls to `snapshot`, `navigate`, `open_tab`, `click`,
+`type`, `choose`, `press` and `scroll` accept an optional boolean `rows`.
+Omitting it or passing `false` keeps the original `interactiveElements`
+objects. With `true`, the server can replace that field with `controlRows`.
+Each row has the explicit index, label and tag, followed by an object of
+all remaining attributes when present. For example, `[7,"Times","a",{"href":"/times"}]`
+represents `{"index":7,"label":"Times","tag":"a","href":"/times"}`.
+The compact form preserves order, omission counts, masking, activity data
+and the rest of the response. It needs no earlier snapshot to decode.
+The server consumes the option before validating the underlying action
+and converts controls only after the controller returns a masked result.
+An unfamiliar control shape keeps the original list intact.
 
 A step's result holds its page once. The page, with everything else the step
 returned, is the result's `structuredContent`, and its text is one line that

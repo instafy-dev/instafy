@@ -4260,7 +4260,7 @@ impl SharedBrowserMcpServer {
 impl ServerHandler for SharedBrowserMcpServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
-            "Control the visible Instafy Shared Browser through bounded, instrumented actions. Take a fresh snapshot before using element indices.",
+            "Use only this tab's latest reading if it lists the target. A normal action can return it. Take a snapshot if missing, stale or timed out. With rows=true, controlRows lists [index, label, tag, optional extra fields object] instead of interactiveElements.",
         )
     }
 
@@ -4280,7 +4280,7 @@ impl ServerHandler for SharedBrowserMcpServer {
         _context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> std::result::Result<CallToolResponse, McpError> {
         let tool = request.name.to_string();
-        let browser_request = match mcp_tool_request(&tool, request.arguments) {
+        let (browser_request, rows) = match browser_call(&tool, request.arguments) {
             Ok(browser_request) => browser_request,
             // A tool the browser doesn't offer is no step of it.
             Err(error) if !self.tools.iter().any(|offered| offered.name == tool) => {
@@ -4318,7 +4318,7 @@ impl ServerHandler for SharedBrowserMcpServer {
             })
             .await
         {
-            Ok(payload) => Ok(successful_tool_result(&tool, payload).into()),
+            Ok(payload) => Ok(successful_tool_result(&tool, payload, rows).into()),
             Err(SharedBrowserMcpExecutionFailure::TerminalConsent(code)) => {
                 let step = self.terminal_step.lock().await.take();
                 // The first such answer is the call that ended the run's.
@@ -4502,7 +4502,10 @@ fn network_failure_tool_result(failure: &NetworkFailure) -> CallToolResult {
 /// model reads the page once. With the payload as the text too, a cell printed
 /// every page twice: in a 22-page browser turn, half of what its steps sent,
 /// and 7 of its pages were cut at the cell's output limit.
-fn successful_tool_result(tool: &str, payload: JsonValue) -> CallToolResult {
+fn successful_tool_result(tool: &str, mut payload: JsonValue, rows: bool) -> CallToolResult {
+    if rows {
+        present_control_rows(&mut payload);
+    }
     let mut result = CallToolResult::success(vec![ContentBlock::text(step_line(tool, &payload))]);
     result.structured_content = Some(payload);
     result
@@ -4583,7 +4586,7 @@ pub(crate) fn shared_browser_mcp_tools() -> Vec<Tool> {
             "pattern": "^[0-9a-f]{64}$"
         }
     });
-    vec![
+    let mut tools = vec![
         Tool::new(
             Cow::Borrowed("request_human_input"),
             Cow::Borrowed(
@@ -4601,15 +4604,13 @@ pub(crate) fn shared_browser_mcp_tools() -> Vec<Tool> {
         ),
         Tool::new(
             Cow::Borrowed("status"),
-            Cow::Borrowed(
-                "Read Shared Browser readiness and current page identity, and whether the page has loaded.",
-            ),
+            Cow::Borrowed("Check browser readiness, page identity and loading state."),
             schema(json!({ "type": "object", "properties": {}, "additionalProperties": false })),
         ),
         Tool::new(
             Cow::Borrowed("snapshot"),
             Cow::Borrowed(
-                "Read what a person can see on the page: title, URL, visible text, and indexed interactive elements. Controls a person cannot see yet, such as those in closed menus and drawers, are left out, as are those past the first 200; `omittedControls` counts them, and `leftOut` says how many the page hides (`hiddenByPage`: opening a menu may show them) and how many are past the full list (`listFull`: scrolling reaches them, and `listFullNames` names the first, form fields first). A cookie notice's accept is never listed and counts there too: it is never pressed. `expanded` tells whether a toggle is open, `area` is the part of the page a control sits in, a select's `chosen` is the option it holds and `options` how many it has, `checked` and `selected` mark what the page shows chosen and `disabled` a control it turned off (each only when true), and links on the page's own site are paths. With `tabId`, that tab becomes the one later tools act on first.",
+                "Read the visible title, URL, text and indexed controls. With tabId, switch to that tab and read it in one step. A normal action result listing the target is already a snapshot. omittedControls counts hidden controls and those beyond 200. A cookie notice's accept is never listed and counts there too: it is never pressed. leftOut breaks down hiddenByPage (try opening menus) and listFull (try scrolling), with listFullNames naming fields first. expanded marks open/closed toggles, area the page region. Selects show chosen and options count. checked, selected and disabled appear only when true. Same-site links are paths. With rows=true, controlRows gives [index,label,tag,optional extra fields object] instead of interactiveElements.",
             ),
             schema(json!({
                 "type": "object",
@@ -4620,7 +4621,7 @@ pub(crate) fn shared_browser_mcp_tools() -> Vec<Tool> {
         Tool::new(
             Cow::Borrowed("navigate"),
             Cow::Borrowed(
-                "Navigate the visible page to a credential-free HTTP(S) URL, or to a path on the current page's site such as a snapshot link's href. With `tabId`, that tab becomes the one later tools act on first.",
+                "Open a credential-free HTTP(S) URL or a same-site path. With tabId, switch to that tab and navigate.",
             ),
             schema(json!({
                 "type": "object",
@@ -4635,7 +4636,7 @@ pub(crate) fn shared_browser_mcp_tools() -> Vec<Tool> {
         Tool::new(
             Cow::Borrowed("click"),
             Cow::Borrowed(
-                "Click one element from a fresh snapshot, emitting the visible AI cursor and action ticker.",
+                "Click a listed control using the same reading’s index and snapshotId. Shows the AI cursor and ticker.",
             ),
             schema(json!({
                 "type": "object",
@@ -4647,7 +4648,7 @@ pub(crate) fn shared_browser_mcp_tools() -> Vec<Tool> {
         Tool::new(
             Cow::Borrowed("type"),
             Cow::Borrowed(
-                "Type non-sensitive text into one observed element, optionally submitting it.",
+                "Type non-sensitive text into a listed control, optionally submitting it.",
             ),
             schema(json!({
                 "type": "object",
@@ -4664,7 +4665,7 @@ pub(crate) fn shared_browser_mcp_tools() -> Vec<Tool> {
         Tool::new(
             Cow::Borrowed("choose"),
             Cow::Borrowed(
-                "Choose one option of a select from a fresh snapshot by the option's label, as the open list shows it. Use it instead of clicking the list. Choosing does not send the form, though some pages send it when a list changes; the form's own button sends it. When no option has that label, the error lists the options.",
+                "Set a select by the option's label. Use it instead of clicking the list. Some sites submit on change. Otherwise the form's own button sends it. Missing labels list options.",
             ),
             schema(json!({
                 "type": "object",
@@ -4679,7 +4680,7 @@ pub(crate) fn shared_browser_mcp_tools() -> Vec<Tool> {
         ),
         Tool::new(
             Cow::Borrowed("press"),
-            Cow::Borrowed("Press one allowlisted key on one element from a fresh snapshot."),
+            Cow::Borrowed("Press one allowlisted key on a listed control."),
             schema(json!({
                 "type": "object",
                 "properties": {
@@ -4693,7 +4694,7 @@ pub(crate) fn shared_browser_mcp_tools() -> Vec<Tool> {
         ),
         Tool::new(
             Cow::Borrowed("scroll"),
-            Cow::Borrowed("Scroll the visible page by bounded horizontal and vertical deltas."),
+            Cow::Borrowed("Scroll the visible page by bounded deltas."),
             schema(json!({
                 "type": "object",
                 "properties": {
@@ -4706,14 +4707,14 @@ pub(crate) fn shared_browser_mcp_tools() -> Vec<Tool> {
         Tool::new(
             Cow::Borrowed("list_tabs"),
             Cow::Borrowed(
-                "List the tabs this run may use: the page the person chose and the tabs Octo opened, with which one later tools act on. A tab's address and title show once its site is approved in that tab. Each of Octo's tabs has a `label` (\"Octo's tab 2\") that it keeps while it is open; the person's prompts and browser use the same label, so name tabs by it.",
+                "List the chosen tab and Octo’s tabs, marking the active one. Address and title require site approval in that tab. Refer to Octo’s tabs by their stable label, as in prompts.",
             ),
             schema(json!({ "type": "object", "properties": {}, "additionalProperties": false })),
         ),
         Tool::new(
             Cow::Borrowed("open_tab"),
             Cow::Borrowed(
-                "Open a full credential-free HTTP(S) address in a new visible tab of the shared browser and act on it from now on. Octo may have at most three tabs of its own open; they close when this turn ends unless the person keeps them. The site's approval applies in that tab only.",
+                "Open and select a visible tab for a full credential-free HTTP(S) URL. Approval is per tab. Octo can have three tabs, closed at turn end unless the person keeps them.",
             ),
             schema(json!({
                 "type": "object",
@@ -4725,7 +4726,7 @@ pub(crate) fn shared_browser_mcp_tools() -> Vec<Tool> {
         Tool::new(
             Cow::Borrowed("select_tab"),
             Cow::Borrowed(
-                "Bring one tab from list_tabs to the front and act on it from now on. Take a fresh snapshot there before using element indices.",
+                "Switch to a tab from list_tabs without reading it. To switch and read, use snapshot with tabId instead.",
             ),
             schema(json!({
                 "type": "object",
@@ -4736,9 +4737,7 @@ pub(crate) fn shared_browser_mcp_tools() -> Vec<Tool> {
         ),
         Tool::new(
             Cow::Borrowed("close_tab"),
-            Cow::Borrowed(
-                "Close one tab Octo opened in this turn. The page the person chose, their other tabs and tabs they kept are never closed.",
-            ),
+            Cow::Borrowed("Close only a tab Octo opened this turn and the person has not kept."),
             schema(json!({
                 "type": "object",
                 "properties": { "tabId": tab_id },
@@ -4746,7 +4745,78 @@ pub(crate) fn shared_browser_mcp_tools() -> Vec<Tool> {
                 "additionalProperties": false
             })),
         ),
-    ]
+    ];
+    for tool in &mut tools {
+        if offers_control_rows(&tool.name) {
+            Arc::make_mut(&mut tool.input_schema)
+                .get_mut("properties")
+                .expect("browser tool properties")["rows"] = json!({ "type": "boolean" });
+        }
+    }
+    tools
+}
+
+fn offers_control_rows(name: &str) -> bool {
+    matches!(
+        name,
+        "snapshot" | "navigate" | "open_tab" | "click" | "type" | "choose" | "press" | "scroll"
+    )
+}
+
+// A presentation choice belongs to the MCP response only. Strip it before
+// validating the controller request, including the GET form of snapshot.
+fn browser_call(
+    name: &str,
+    mut arguments: Option<JsonObject>,
+) -> Result<(SharedBrowserRequest, bool)> {
+    let rows = if offers_control_rows(name)
+        && let Some(value) = arguments.as_mut().and_then(|args| args.remove("rows"))
+    {
+        value
+            .as_bool()
+            .context("Shared Browser rows must be a boolean")?
+    } else {
+        false
+    };
+    Ok((mcp_tool_request(name, arguments)?, rows))
+}
+
+/// Encode the controller's already masked, ordered controls after all step,
+/// consent and snapshot checks. Each row is self-contained. No previous
+/// reading or cached page state is needed to recover every field.
+fn present_control_rows(payload: &mut JsonValue) {
+    let Some(page) = payload.as_object_mut() else {
+        return;
+    };
+    if page.contains_key("controlRows")
+        || !page
+            .get("interactiveElements")
+            .and_then(JsonValue::as_array)
+            .is_some_and(|elements| {
+                elements.iter().all(|element| {
+                    element["index"].is_u64()
+                        && element["label"].is_string()
+                        && element["tag"].is_string()
+                })
+            })
+    {
+        return;
+    }
+    let Some(JsonValue::Array(mut controls)) = page.remove("interactiveElements") else {
+        return;
+    };
+    for control in &mut controls {
+        let fields = control.as_object_mut().expect("checked control");
+        let mut row = Vec::with_capacity(4);
+        for key in ["index", "label", "tag"] {
+            row.push(fields.remove(key).expect("checked field"));
+        }
+        if !fields.is_empty() {
+            row.push(control.take());
+        }
+        *control = JsonValue::Array(row);
+    }
+    page.insert("controlRows".to_owned(), JsonValue::Array(controls));
 }
 
 fn mcp_tool_request(name: &str, arguments: Option<JsonObject>) -> Result<SharedBrowserRequest> {

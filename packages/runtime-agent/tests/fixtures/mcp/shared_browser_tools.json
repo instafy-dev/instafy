@@ -33,7 +33,7 @@
     },
     {
       "name": "status",
-      "description": "Read Shared Browser readiness and current page identity, and whether the page has loaded.",
+      "description": "Check browser readiness, page identity and loading state.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -42,10 +42,13 @@
     },
     {
       "name": "snapshot",
-      "description": "Read what a person can see on the page: title, URL, visible text, and indexed interactive elements. Controls a person cannot see yet, such as those in closed menus and drawers, are left out, as are those past the first 200; `omittedControls` counts them, and `leftOut` says how many the page hides (`hiddenByPage`: opening a menu may show them) and how many are past the full list (`listFull`: scrolling reaches them, and `listFullNames` names the first, form fields first). A cookie notice's accept is never listed and counts there too: it is never pressed. `expanded` tells whether a toggle is open, `area` is the part of the page a control sits in, a select's `chosen` is the option it holds and `options` how many it has, `checked` and `selected` mark what the page shows chosen and `disabled` a control it turned off (each only when true), and links on the page's own site are paths. With `tabId`, that tab becomes the one later tools act on first.",
+      "description": "Read the visible title, URL, text and indexed controls. With tabId, switch to that tab and read it in one step. A normal action result listing the target is already a snapshot. omittedControls counts hidden controls and those beyond 200. A cookie notice's accept is never listed and counts there too: it is never pressed. leftOut breaks down hiddenByPage (try opening menus) and listFull (try scrolling), with listFullNames naming fields first. expanded marks open/closed toggles, area the page region. Selects show chosen and options count. checked, selected and disabled appear only when true. Same-site links are paths. With rows=true, controlRows gives [index,label,tag,optional extra fields object] instead of interactiveElements.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "rows": {
+            "type": "boolean"
+          },
           "tabId": {
             "description": "A tab id from list_tabs.",
             "maxLength": 256,
@@ -59,10 +62,13 @@
     },
     {
       "name": "navigate",
-      "description": "Navigate the visible page to a credential-free HTTP(S) URL, or to a path on the current page's site such as a snapshot link's href. With `tabId`, that tab becomes the one later tools act on first.",
+      "description": "Open a credential-free HTTP(S) URL or a same-site path. With tabId, switch to that tab and navigate.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "rows": {
+            "type": "boolean"
+          },
           "tabId": {
             "description": "A tab id from list_tabs.",
             "maxLength": 256,
@@ -84,7 +90,7 @@
     },
     {
       "name": "click",
-      "description": "Click one element from a fresh snapshot, emitting the visible AI cursor and action ticker.",
+      "description": "Click a listed control using the same reading’s index and snapshotId. Shows the AI cursor and ticker.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -92,6 +98,9 @@
             "maximum": 199,
             "minimum": 0,
             "type": "integer"
+          },
+          "rows": {
+            "type": "boolean"
           },
           "snapshotId": {
             "maxLength": 64,
@@ -109,7 +118,7 @@
     },
     {
       "name": "type",
-      "description": "Type non-sensitive text into one observed element, optionally submitting it.",
+      "description": "Type non-sensitive text into a listed control, optionally submitting it.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -117,6 +126,9 @@
             "maximum": 199,
             "minimum": 0,
             "type": "integer"
+          },
+          "rows": {
+            "type": "boolean"
           },
           "snapshotId": {
             "maxLength": 64,
@@ -142,7 +154,7 @@
     },
     {
       "name": "choose",
-      "description": "Choose one option of a select from a fresh snapshot by the option's label, as the open list shows it. Use it instead of clicking the list. Choosing does not send the form, though some pages send it when a list changes; the form's own button sends it. When no option has that label, the error lists the options.",
+      "description": "Set a select by the option's label. Use it instead of clicking the list. Some sites submit on change. Otherwise the form's own button sends it. Missing labels list options.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -155,6 +167,9 @@
             "maxLength": 500,
             "minLength": 1,
             "type": "string"
+          },
+          "rows": {
+            "type": "boolean"
           },
           "snapshotId": {
             "maxLength": 64,
@@ -173,7 +188,7 @@
     },
     {
       "name": "press",
-      "description": "Press one allowlisted key on one element from a fresh snapshot.",
+      "description": "Press one allowlisted key on a listed control.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -202,6 +217,9 @@
             ],
             "type": "string"
           },
+          "rows": {
+            "type": "boolean"
+          },
           "snapshotId": {
             "maxLength": 64,
             "minLength": 64,
@@ -219,10 +237,13 @@
     },
     {
       "name": "scroll",
-      "description": "Scroll the visible page by bounded horizontal and vertical deltas.",
+      "description": "Scroll the visible page by bounded deltas.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "rows": {
+            "type": "boolean"
+          },
           "x": {
             "maximum": 10000.0,
             "minimum": -10000.0,
@@ -239,7 +260,7 @@
     },
     {
       "name": "list_tabs",
-      "description": "List the tabs this run may use: the page the person chose and the tabs Octo opened, with which one later tools act on. A tab's address and title show once its site is approved in that tab. Each of Octo's tabs has a `label` (\"Octo's tab 2\") that it keeps while it is open; the person's prompts and browser use the same label, so name tabs by it.",
+      "description": "List the chosen tab and Octo’s tabs, marking the active one. Address and title require site approval in that tab. Refer to Octo’s tabs by their stable label, as in prompts.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -248,10 +269,13 @@
     },
     {
       "name": "open_tab",
-      "description": "Open a full credential-free HTTP(S) address in a new visible tab of the shared browser and act on it from now on. Octo may have at most three tabs of its own open; they close when this turn ends unless the person keeps them. The site's approval applies in that tab only.",
+      "description": "Open and select a visible tab for a full credential-free HTTP(S) URL. Approval is per tab. Octo can have three tabs, closed at turn end unless the person keeps them.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "rows": {
+            "type": "boolean"
+          },
           "url": {
             "maxLength": 4096,
             "minLength": 1,
@@ -266,7 +290,7 @@
     },
     {
       "name": "select_tab",
-      "description": "Bring one tab from list_tabs to the front and act on it from now on. Take a fresh snapshot there before using element indices.",
+      "description": "Switch to a tab from list_tabs without reading it. To switch and read, use snapshot with tabId instead.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -286,7 +310,7 @@
     },
     {
       "name": "close_tab",
-      "description": "Close one tab Octo opened in this turn. The page the person chose, their other tabs and tabs they kept are never closed.",
+      "description": "Close only a tab Octo opened this turn and the person has not kept.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

@@ -10564,7 +10564,7 @@ async function main() {
       stepPageWentOn = await pageWentOn(error);
       throw error;
     }
-    await writeStdout(`${JSON.stringify({ ok: true, ...result }, null, 2)}\n`);
+    await writeStdout(`${JSON.stringify({ ok: true, ...result })}\n`);
   } finally {
     await browser.close().catch(() => {});
   }

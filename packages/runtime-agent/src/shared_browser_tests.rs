@@ -8571,6 +8571,140 @@ async fn model_view(result: CallToolResult) -> ModelView {
     }
 }
 
+#[test]
+fn control_rows_only_change_the_response_format_of_page_tools() {
+    for (name, args) in [
+        ("snapshot", json!({})),
+        ("snapshot", json!({"tabId": "tab-2"})),
+        ("navigate", json!({"url":"https://example.test/"})),
+        ("open_tab", json!({"url":"https://example.test/"})),
+        ("click", json!({"index":0, "snapshotId": SNAPSHOT_ID})),
+        (
+            "press",
+            json!({"index":1, "snapshotId": SNAPSHOT_ID, "key":"Enter"}),
+        ),
+        (
+            "choose",
+            json!({"index":2, "snapshotId": SNAPSHOT_ID, "option":"São Bento"}),
+        ),
+        (
+            "type",
+            json!({"index":3, "snapshotId": SNAPSHOT_ID, "text":"Oslo"}),
+        ),
+        ("scroll", json!({"y":280})),
+    ] {
+        let (ordinary, rows) = browser_call(name, args.as_object().cloned()).unwrap();
+        assert!(!rows);
+        for enabled in [true, false] {
+            let mut input = args.clone();
+            input["rows"] = json!(enabled);
+            let (request, rows) = browser_call(name, input.as_object().cloned()).unwrap();
+            assert_eq!(rows, enabled);
+            assert_eq!(request.method, ordinary.method);
+            assert_eq!(request.path, ordinary.path);
+            assert_eq!(request.body, ordinary.body, "{name}");
+        }
+    }
+    for (name, args) in [
+        ("snapshot", json!({"rows":"true"})),
+        ("navigate", json!({"rows":true,"url":"file:///tmp/test"})),
+        ("click", json!({"rows":true,"index":0,"snapshotId":"stale"})),
+        (
+            "click",
+            json!({"rows":true,"index":0,"snapshotId":SNAPSHOT_ID,"selector":"button"}),
+        ),
+        ("status", json!({"rows":true})),
+        ("list_tabs", json!({"rows":true})),
+        ("select_tab", json!({"rows":true,"tabId":"tab-2"})),
+        ("close_tab", json!({"rows":true,"tabId":"tab-2"})),
+        (
+            "request_human_input",
+            json!({"rows":true,"indices":[0],"snapshotId":SNAPSHOT_ID}),
+        ),
+    ] {
+        assert!(
+            browser_call(name, args.as_object().cloned()).is_err(),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn control_rows_round_trip_every_field_and_keep_activity_and_stop_signals() {
+    use crate::shared_browser_activity::step_page_links;
+    let original = json!({
+        "ok": true, "snapshotId": SNAPSHOT_ID, "url": "https://example.test/route/",
+        "visibleText": "Times", "secretScreen": false, "omittedControls": 42,
+        "leftOut": {"hiddenByPage": 42}, "done": "Read the page.",
+        "interactiveElements": [
+            {"index":0, "label":"Map", "tag":"button"},
+            {"index":17, "label":"City", "tag":"input", "inputType":"search", "area":"search"},
+            {"index":9, "label":"Times\n[\"index\", 32]", "tag":"a", "href":"/times", "expanded":false},
+            {"index":3, "label":"Stop", "tag":"select", "chosen":"São Bento", "options":0, "disabled":true},
+            {"index":4, "label":"Other", "tag":"textarea", "role":"searchbox"},
+            {"index":5, "label":"[redacted secret]", "tag":"input", "futureField":{"a":1}, "checked":true}
+        ]
+    });
+    let server = SharedBrowserMcpServer::new();
+    let (read, rows) = browser_call("snapshot", json!({"rows":true}).as_object().cloned()).unwrap();
+    let result = server
+        .execute_with_failure_latch(&read, || async { Ok(original.clone()) })
+        .await
+        .unwrap();
+    let view = model_view(successful_tool_result("snapshot", result, rows)).await;
+    let mut page: JsonValue = serde_json::from_str(&view.direct).unwrap();
+    assert_eq!(page["controlRows"][0], json!([0, "Map", "button"]));
+    assert_eq!(page["controlRows"][2][3]["expanded"], false);
+    assert_eq!(
+        step_page_links(Some(&page)),
+        step_page_links(Some(&original))
+    );
+    assert!(page.get("interactiveElements").is_none());
+    assert_eq!(server.latest_snapshot().as_deref(), Some(SNAPSHOT_ID));
+    let target = json!({"index":page["controlRows"][2][0], "snapshotId":page["snapshotId"]});
+    let (click, rows) = browser_call("click", target.as_object().cloned()).unwrap();
+    assert_eq!(click.body.as_ref().unwrap()["index"], 9);
+    let next = server
+        .execute_with_failure_latch(&click, || async { Ok(original.clone()) })
+        .await
+        .unwrap();
+    let default_view = model_view(successful_tool_result("click", next, rows)).await;
+    assert_eq!(default_view.direct, original.to_string());
+    assert_eq!(view.structured, Some(page.to_string()));
+    assert!(view.direct.len() < original.to_string().len());
+    let rows = page.as_object_mut().unwrap().remove("controlRows").unwrap();
+    let controls = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let mut fields = row.get(3).cloned().unwrap_or_else(|| json!({}));
+            fields["index"] = row[0].clone();
+            fields["label"] = row[1].clone();
+            fields["tag"] = row[2].clone();
+            fields
+        })
+        .collect();
+    page["interactiveElements"] = JsonValue::Array(controls);
+    assert_eq!(page, original);
+
+    let mut withheld = json!({"secretScreen":true, "message":"Stop here.", "visibleText":"", "interactiveElements":[]});
+    present_control_rows(&mut withheld);
+    assert_eq!(
+        withheld,
+        json!({"secretScreen":true, "message":"Stop here.", "visibleText":"", "controlRows":[]})
+    );
+    for original in [
+        json!({"message":"Nothing was done."}),
+        json!({"interactiveElements":[{"index":1,"label":"Missing tag"}]}),
+        json!({"interactiveElements":[], "controlRows":"existing"}),
+    ] {
+        let mut payload = original.clone();
+        present_control_rows(&mut payload);
+        assert_eq!(payload, original);
+    }
+}
+
 /// Every way a model reads a step's result holds the page it returned once: a
 /// code cell's `text(r)` and `text(r.structuredContent)`, and a call made
 /// outside a cell, which gets the structured content alone. The text was the
@@ -8616,7 +8750,7 @@ async fn every_way_a_model_reads_a_step_holds_its_page_once() {
         ("type", page(json!({ "done": typed })), typed),
         ("click", page(json!({ "done": clicked })), clicked),
     ] {
-        let view = model_view(successful_tool_result(tool, payload.clone())).await;
+        let view = model_view(successful_tool_result(tool, payload.clone(), false)).await;
         assert_eq!(
             view.cell.matches(PAGE_TEXT).count(),
             1,
@@ -8634,7 +8768,7 @@ async fn every_way_a_model_reads_a_step_holds_its_page_once() {
     // about it say what happened, and the signal stays for the runtime.
     let withheld = "This page appears to show a credential value, so its text is withheld until a new page loads. Do not try to reveal, copy or read the value. Stop here and tell the user in words which control on this page shows it; they can open the page in their own browser to see it.";
     let secret = page(json!({ "visibleText": "", "secretScreen": true, "message": withheld }));
-    let view = model_view(successful_tool_result("click", secret.clone())).await;
+    let view = model_view(successful_tool_result("click", secret.clone(), false)).await;
     let line = serde_json::to_string(&format!("{withheld} Its result is in structuredContent."))
         .expect("the line as JSON");
     assert!(view.cell.contains(&line), "{}", view.cell);
@@ -8694,7 +8828,7 @@ async fn the_runtime_reads_each_steps_signals_from_its_result() {
     let mut adapter = crate::codex::CodexEventStreamAdapter::default();
     let projected = adapter.collect(&end(
         "navigate",
-        read(successful_tool_result("navigate", page(false))).await,
+        read(successful_tool_result("navigate", page(false), false)).await,
     ));
     assert_eq!(projected[0]["item"]["status"], "completed");
     assert_eq!(projected[0]["item"]["browserStep"]["host"], "maker.example");
@@ -8706,7 +8840,7 @@ async fn the_runtime_reads_each_steps_signals_from_its_result() {
 
     adapter.collect(&end(
         "navigate",
-        read(successful_tool_result("navigate", page(true))).await,
+        read(successful_tool_result("navigate", page(true), false)).await,
     ));
     assert!(adapter.browser_secret_screen());
 
@@ -16233,7 +16367,7 @@ async fn mcp_wire_offers_the_bounded_operations_and_refuses_any_other_call() {
             "protocolVersion": "2025-06-18",
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "rmcp", "version": "3.6.0" },
-            "instructions": "Control the visible Instafy Shared Browser through bounded, instrumented actions. Take a fresh snapshot before using element indices.",
+            "instructions": "Use only this tab's latest reading if it lists the target. A normal action can return it. Take a snapshot if missing, stale or timed out. With rows=true, controlRows lists [index, label, tag, optional extra fields object] instead of interactiveElements.",
         }),
         "{}",
         wire.initialized
@@ -16264,8 +16398,13 @@ async fn mcp_wire_offers_the_bounded_operations_and_refuses_any_other_call() {
             "Shared Browser status does not accept arguments",
         ),
         (
+            "snapshot",
+            json!({ "rows": "true" }),
+            "Shared Browser rows must be a boolean",
+        ),
+        (
             "click",
-            json!({ "index": 3 }),
+            json!({ "index": 3, "rows": true }),
             "This snapshotId isn't one this browser gave in this run, and it has given none yet: take a snapshot first. Nothing was done on the page.",
         ),
         (
@@ -16623,7 +16762,7 @@ async fn mcp_wire_carries_each_kind_of_browser_result_whole() {
     // A step's payload, with one line that says what the step did.
     let payload = json!({ "ok": true, "url": "https://example.test/", "title": "Example" });
     assert_eq!(
-        wire_result(successful_tool_result("navigate", payload.clone())).await,
+        wire_result(successful_tool_result("navigate", payload.clone(), false)).await,
         json!({
             "content": [{
                 "type": "text",

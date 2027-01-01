@@ -411,7 +411,7 @@ pub(crate) struct PageLinks {
 /// kind, never by its words: a search field (`inputType` `search`, or the `searchbox` role), or a
 /// field in the page's search area, as the browser's policy judges one by its structure
 /// (`isSearchField`, browser-action-policy).
-fn is_search_box(element: &JsonValue) -> bool {
+fn is_search_box(tag: &str, element: &JsonValue) -> bool {
     let field = |name: &str| {
         element
             .get(name)
@@ -419,7 +419,7 @@ fn is_search_box(element: &JsonValue) -> bool {
             .map(|value| value.trim().to_ascii_lowercase())
             .unwrap_or_default()
     };
-    let (tag, role) = (field("tag"), field("role"));
+    let (tag, role) = (tag.trim().to_ascii_lowercase(), field("role"));
     if tag == "textarea" {
         return false;
     }
@@ -430,7 +430,7 @@ fn is_search_box(element: &JsonValue) -> bool {
 }
 
 /// The links of the page a browser step's answer read: its `snapshotId` and each of its
-/// `interactiveElements` with an `href`. The browser lists a link on the page's own site as a
+/// controls with an `href`, in object or row form. A same-site link is listed as a
 /// path, which is kept in full when the answer names the page's address. None for an answer
 /// with no reading of a page.
 pub(crate) fn step_page_links(payload: Option<&JsonValue>) -> Option<PageLinks> {
@@ -440,29 +440,52 @@ pub(crate) fn step_page_links(payload: Option<&JsonValue>) -> Option<PageLinks> 
         .get("url")
         .and_then(JsonValue::as_str)
         .and_then(http_url);
-    let elements = payload.get("interactiveElements")?.as_array()?;
-    let search_boxes = elements
-        .iter()
-        .filter(|element| is_search_box(element))
-        .filter_map(|element| element.get("index")?.as_u64())
-        .collect();
-    let links = elements
-        .iter()
-        .filter_map(|element| {
-            let index = element.get("index")?.as_u64()?;
-            let href = element.get("href")?.as_str()?.trim();
-            if href.is_empty() || href.len() > MAX_URL_CHARS {
-                return None;
-            }
-            let address = match &page {
-                Some(page) if href.starts_with(['/', '?', '#']) => {
-                    page.join(href).ok()?.to_string()
-                }
-                _ => href.to_string(),
+    let mut search_boxes = Vec::new();
+    let mut links = Vec::new();
+    // Read the same fields from the original objects and the optional MCP
+    // rows. Never infer a control index from its position in a list.
+    let (elements, rows) = match payload.get("interactiveElements") {
+        Some(elements) => (elements.as_array()?, false),
+        None => (payload.get("controlRows")?.as_array()?, true),
+    };
+    for element in elements {
+        let (index, tag, fields) = if rows {
+            let Some(row) = element.as_array() else {
+                continue;
             };
-            Some((index, address))
-        })
-        .collect();
+            (
+                row.first(),
+                row.get(2),
+                row.get(3).unwrap_or(&JsonValue::Null),
+            )
+        } else {
+            (element.get("index"), element.get("tag"), element)
+        };
+        let Some(index) = index.and_then(JsonValue::as_u64) else {
+            continue;
+        };
+        if is_search_box(tag.and_then(JsonValue::as_str).unwrap_or_default(), fields) {
+            search_boxes.push(index);
+        }
+        let Some(href) = fields
+            .get("href")
+            .and_then(JsonValue::as_str)
+            .map(str::trim)
+        else {
+            continue;
+        };
+        if href.is_empty() || href.len() > MAX_URL_CHARS {
+            continue;
+        }
+        let address = match &page {
+            Some(page) if href.starts_with(['/', '?', '#']) => {
+                let Ok(url) = page.join(href) else { continue };
+                url.to_string()
+            }
+            _ => href.to_string(),
+        };
+        links.push((index, address));
+    }
     Some(PageLinks {
         reading,
         links,
