@@ -47,18 +47,22 @@
         --keyboard-timing: 310ms cubic-bezier(.15, .64, .25, 1) -33ms;
       }
     }
+    &, & [data-testid="chat-panel-root"] {
+      transition: height var(--keyboard-timing), min-height var(--keyboard-timing);
+    }
     /* Give UIKit time to expand the web view past the old keyboard edge. */
     &[data-keyboard-moving="closing"] {
       --keyboard-timing: 230ms cubic-bezier(.44, .22, .46, 1);
+      /* The home inset and dock can return a few frames late. Finish
+         both before the viewport stops to avoid pulling the draft back up. */
+      & [data-testid="chat-panel-root"] {
+        transition-duration: 150ms;
+      }
       & .chat-composer-form .mobile-chat-dock {
         overflow: clip;
-        /* The row can mount late. Finish before the viewport settles. */
         animation: studio-restore-dock var(--keyboard-timing);
         animation-duration: 150ms;
       }
-    }
-    &, & [data-testid="chat-panel-root"] {
-      transition: height var(--keyboard-timing), min-height var(--keyboard-timing);
     }
   }
 }

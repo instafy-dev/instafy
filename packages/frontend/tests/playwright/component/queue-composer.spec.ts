@@ -245,6 +245,33 @@ test("the iPhone chat dock stays out of the draft during a keyboard turn", async
   expect(errors).toEqual([]);
 });
 
+test("a late iPhone home inset cannot pull the draft back up after dismissal", async ({ page }) => {
+  const { errors } = await openFixture(page, { width: 402, reopen: "studio" });
+  const bottoms = await page.locator("#root").evaluate(root => {
+    const shell = root.appendChild(document.createElement("div"));
+    shell.className = "studio-context-layout";
+    shell.dataset.nativeIos = "true";
+    shell.style.height = "539px";
+    const panel = shell.appendChild(document.createElement("div"));
+    panel.dataset.testid = "chat-panel-root";
+    panel.style.height = "100%";
+    panel.getBoundingClientRect();
+    shell.dataset.keyboardMoving = "closing";
+    shell.style.height = "874px";
+    panel.style.height = "calc(100% - 26px)";
+    const resize = shell.getAnimations()[0];
+    const inset = panel.getAnimations()[0];
+    // WebKit can restore the inset a few frames after the viewport starts growing.
+    return [190, 220, 230, 270].map(ms => {
+      resize.currentTime = ms;
+      inset.currentTime = ms - 40;
+      return panel.getBoundingClientRect().bottom;
+    });
+  });
+  expect(bottoms).toEqual([...bottoms].sort((a, b) => a - b));
+  expect(errors).toEqual([]);
+});
+
 test("the iPhone keyboard uncovers the dark chat background", async ({ page }) => {
   const { errors } = await openFixture(page, { width: 402, theme: "dark", reopen: "studio" });
   await openSavedChat(page).click();
