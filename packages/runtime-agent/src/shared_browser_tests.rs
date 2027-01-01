@@ -8572,6 +8572,80 @@ async fn model_view(result: CallToolResult) -> ModelView {
 }
 
 #[test]
+fn rows_since_never_changes_controller_arguments_or_applies_to_a_fresh_read() {
+    let tools = shared_browser_mcp_tools();
+    for tool in &tools {
+        let offered = tool.input_schema["properties"].get("rowsSince").is_some();
+        assert_eq!(
+            offered,
+            matches!(
+                tool.name.as_ref(),
+                "click" | "type" | "press" | "choose" | "scroll"
+            )
+        );
+    }
+    let key = "0123456789abcdef";
+    for (name, args) in [
+        ("click", json!({"index":0,"snapshotId":SNAPSHOT_ID})),
+        (
+            "type",
+            json!({"index":0,"snapshotId":SNAPSHOT_ID,"text":"City"}),
+        ),
+        (
+            "press",
+            json!({"index":0,"snapshotId":SNAPSHOT_ID,"key":"Enter"}),
+        ),
+        (
+            "choose",
+            json!({"index":0,"snapshotId":SNAPSHOT_ID,"option":"Paris"}),
+        ),
+        ("scroll", json!({"y":200})),
+    ] {
+        let mut input = args.clone();
+        input["rows"] = json!(true);
+        input["rowsSince"] = json!(key);
+        let (request, format) = browser_call(name, input.as_object().cloned()).unwrap();
+        assert_eq!(format.since.as_deref(), Some(key));
+        assert_eq!(request.body, Some(args));
+    }
+    for (name, args) in [
+        ("snapshot", json!({"rows":true,"rowsSince":key})),
+        (
+            "navigate",
+            json!({"rows":true,"rowsSince":key,"url":"https://example.test/"}),
+        ),
+        ("scroll", json!({"y":200,"rowsSince":key})),
+        ("scroll", json!({"y":200,"rows":true,"rowsSince":true})),
+        ("scroll", json!({"y":200,"rows":true,"rowsSince":"bad"})),
+        ("click", json!({"index":1,"rows":true,"rowsSince":key})),
+        (
+            "click",
+            json!({"snapshotId":SNAPSHOT_ID,"index":1,"selector":"button","rows":true,"rowsSince":key}),
+        ),
+    ] {
+        assert!(
+            browser_call(name, args.as_object().cloned()).is_err(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn standby_is_skipped_for_stops_even_when_a_page_is_returned() {
+    let (mut request, _) = browser_call("snapshot", None).unwrap();
+    assert!(can_prepare_after(&request, &json!({"secretScreen":false})));
+    assert!(!can_prepare_after(&request, &json!({"secretScreen":true})));
+    assert!(!can_prepare_after(
+        &request,
+        &json!({"terminalConsent":{"terminal":true}})
+    ));
+    for path in ["/v1/request-human-input", "/v1/tabs/close"] {
+        request.path = path.to_owned();
+        assert!(!can_prepare_after(&request, &json!({"ok":true})));
+    }
+}
+
+#[test]
 fn control_rows_only_change_the_response_format_of_page_tools() {
     for (name, args) in [
         ("snapshot", json!({})),
@@ -8593,13 +8667,13 @@ fn control_rows_only_change_the_response_format_of_page_tools() {
         ),
         ("scroll", json!({"y":280})),
     ] {
-        let (ordinary, rows) = browser_call(name, args.as_object().cloned()).unwrap();
-        assert!(!rows);
+        let (ordinary, format) = browser_call(name, args.as_object().cloned()).unwrap();
+        assert!(!format.rows);
         for enabled in [true, false] {
             let mut input = args.clone();
             input["rows"] = json!(enabled);
-            let (request, rows) = browser_call(name, input.as_object().cloned()).unwrap();
-            assert_eq!(rows, enabled);
+            let (request, format) = browser_call(name, input.as_object().cloned()).unwrap();
+            assert_eq!(format.rows, enabled);
             assert_eq!(request.method, ordinary.method);
             assert_eq!(request.path, ordinary.path);
             assert_eq!(request.body, ordinary.body, "{name}");
@@ -8646,12 +8720,13 @@ async fn control_rows_round_trip_every_field_and_keep_activity_and_stop_signals(
         ]
     });
     let server = SharedBrowserMcpServer::new();
-    let (read, rows) = browser_call("snapshot", json!({"rows":true}).as_object().cloned()).unwrap();
+    let (read, format) =
+        browser_call("snapshot", json!({"rows":true}).as_object().cloned()).unwrap();
     let result = server
         .execute_with_failure_latch(&read, || async { Ok(original.clone()) })
         .await
         .unwrap();
-    let view = model_view(successful_tool_result("snapshot", result, rows)).await;
+    let view = model_view(successful_tool_result("snapshot", result, format.rows)).await;
     let mut page: JsonValue = serde_json::from_str(&view.direct).unwrap();
     assert_eq!(page["controlRows"][0], json!([0, "Map", "button"]));
     assert_eq!(page["controlRows"][2][3]["expanded"], false);
@@ -8662,13 +8737,13 @@ async fn control_rows_round_trip_every_field_and_keep_activity_and_stop_signals(
     assert!(page.get("interactiveElements").is_none());
     assert_eq!(server.latest_snapshot().as_deref(), Some(SNAPSHOT_ID));
     let target = json!({"index":page["controlRows"][2][0], "snapshotId":page["snapshotId"]});
-    let (click, rows) = browser_call("click", target.as_object().cloned()).unwrap();
+    let (click, format) = browser_call("click", target.as_object().cloned()).unwrap();
     assert_eq!(click.body.as_ref().unwrap()["index"], 9);
     let next = server
         .execute_with_failure_latch(&click, || async { Ok(original.clone()) })
         .await
         .unwrap();
-    let default_view = model_view(successful_tool_result("click", next, rows)).await;
+    let default_view = model_view(successful_tool_result("click", next, format.rows)).await;
     assert_eq!(default_view.direct, original.to_string());
     assert_eq!(view.structured, Some(page.to_string()));
     assert!(view.direct.len() < original.to_string().len());
@@ -16367,7 +16442,7 @@ async fn mcp_wire_offers_the_bounded_operations_and_refuses_any_other_call() {
             "protocolVersion": "2025-06-18",
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "rmcp", "version": "3.6.0" },
-            "instructions": "Use only this tab's latest reading if it lists the target. A normal action can return it. Take a snapshot if missing, stale or timed out. With rows=true, controlRows lists [index, label, tag, optional extra fields object] instead of interactiveElements.",
+            "instructions": "Use only this tab's latest reading if it lists the target. A normal action can return it. Take a snapshot if missing, stale or timed out. With rows=true, controlRows lists [index, label, tag, optional extra fields object] instead of interactiveElements. Only pass rowsSince with a complete prior rowSet. Replace changedRows by index or use the new full list.",
         }),
         "{}",
         wire.initialized

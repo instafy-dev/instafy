@@ -33,7 +33,7 @@
     },
     {
       "name": "status",
-      "description": "Check browser readiness, page identity and loading state.",
+      "description": "Check readiness, page identity and loading.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -42,7 +42,7 @@
     },
     {
       "name": "snapshot",
-      "description": "Read the visible title, URL, text and indexed controls. With tabId, switch to that tab and read it in one step. A normal action result listing the target is already a snapshot. omittedControls counts hidden controls and those beyond 200. A cookie notice's accept is never listed and counts there too: it is never pressed. leftOut breaks down hiddenByPage (try opening menus) and listFull (try scrolling), with listFullNames naming fields first. expanded marks open/closed toggles, area the page region. Selects show chosen and options count. checked, selected and disabled appear only when true. Same-site links are paths. With rows=true, controlRows gives [index,label,tag,optional extra fields object] instead of interactiveElements.",
+      "description": "Read title, URL, text and indexed controls. tabId switches tabs first. Normal action results already include a reading. omittedControls counts hidden controls and those past 200. A cookie notice's accept is never listed and counts there too: it is never pressed. leftOut shows hiddenByPage (open menus) and listFull (scroll), listFullNames fields first. expanded marks toggles, area the page region. Selects show chosen and options count. checked, selected and disabled appear only when true. Same-site links are paths. rows=true gives controlRows [index,label,tag,extras?].",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -50,7 +50,6 @@
             "type": "boolean"
           },
           "tabId": {
-            "description": "A tab id from list_tabs.",
             "maxLength": 256,
             "minLength": 1,
             "pattern": "^[A-Za-z0-9_-]+$",
@@ -62,7 +61,7 @@
     },
     {
       "name": "navigate",
-      "description": "Open a credential-free HTTP(S) URL or a same-site path. With tabId, switch to that tab and navigate.",
+      "description": "Open a credential-free HTTP(S) URL or same-site path. tabId switches tabs first.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -70,7 +69,6 @@
             "type": "boolean"
           },
           "tabId": {
-            "description": "A tab id from list_tabs.",
             "maxLength": 256,
             "minLength": 1,
             "pattern": "^[A-Za-z0-9_-]+$",
@@ -90,7 +88,7 @@
     },
     {
       "name": "click",
-      "description": "Click a listed control using the same reading’s index and snapshotId. Shows the AI cursor and ticker.",
+      "description": "Click a listed index with its snapshotId, showing the AI cursor and ticker.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -101,6 +99,9 @@
           },
           "rows": {
             "type": "boolean"
+          },
+          "rowsSince": {
+            "type": "string"
           },
           "snapshotId": {
             "maxLength": 64,
@@ -129,6 +130,9 @@
           },
           "rows": {
             "type": "boolean"
+          },
+          "rowsSince": {
+            "type": "string"
           },
           "snapshotId": {
             "maxLength": 64,
@@ -170,6 +174,9 @@
           },
           "rows": {
             "type": "boolean"
+          },
+          "rowsSince": {
+            "type": "string"
           },
           "snapshotId": {
             "maxLength": 64,
@@ -220,6 +227,9 @@
           "rows": {
             "type": "boolean"
           },
+          "rowsSince": {
+            "type": "string"
+          },
           "snapshotId": {
             "maxLength": 64,
             "minLength": 64,
@@ -244,6 +254,9 @@
           "rows": {
             "type": "boolean"
           },
+          "rowsSince": {
+            "type": "string"
+          },
           "x": {
             "maximum": 10000.0,
             "minimum": -10000.0,
@@ -260,7 +273,7 @@
     },
     {
       "name": "list_tabs",
-      "description": "List the chosen tab and Octo’s tabs, marking the active one. Address and title require site approval in that tab. Refer to Octo’s tabs by their stable label, as in prompts.",
+      "description": "List available tabIds, active tab and stable labels. Name Octo’s tabs by label. Site approval in that tab reveals address and title.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -269,7 +282,7 @@
     },
     {
       "name": "open_tab",
-      "description": "Open and select a visible tab for a full credential-free HTTP(S) URL. Approval is per tab. Octo can have three tabs, closed at turn end unless the person keeps them.",
+      "description": "Open and select a visible tab for a full credential-free HTTP(S) URL. Approval is per tab. Limit three. They close at turn end unless kept.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -290,12 +303,11 @@
     },
     {
       "name": "select_tab",
-      "description": "Switch to a tab from list_tabs without reading it. To switch and read, use snapshot with tabId instead.",
+      "description": "Switch without reading. Use snapshot with tabId to read too.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "tabId": {
-            "description": "A tab id from list_tabs.",
             "maxLength": 256,
             "minLength": 1,
             "pattern": "^[A-Za-z0-9_-]+$",
@@ -315,7 +327,6 @@
         "additionalProperties": false,
         "properties": {
           "tabId": {
-            "description": "A tab id from list_tabs.",
             "maxLength": 256,
             "minLength": 1,
             "pattern": "^[A-Za-z0-9_-]+$",
