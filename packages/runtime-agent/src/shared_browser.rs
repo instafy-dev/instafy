@@ -4665,7 +4665,7 @@ pub(crate) fn shared_browser_mcp_tools() -> Vec<Tool> {
         Tool::new(
             Cow::Borrowed("choose"),
             Cow::Borrowed(
-                "Choose a select option by its displayed label instead of clicking the list. This does not submit the form, but the site may submit on change. A missing label error lists the options.",
+                "Set a select by the option's label. Use it instead of clicking the list. Some sites submit on change. Otherwise the form's own button sends it. Missing labels list options.",
             ),
             schema(json!({
                 "type": "object",
