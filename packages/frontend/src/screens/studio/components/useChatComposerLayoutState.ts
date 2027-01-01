@@ -559,10 +559,12 @@ export function useChatComposerLayoutState({
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver((entries) => {
       const resize = entries.find(entry => entry.target === row);
       if (resize && !overlay.hasAttribute("data-expanded")) rememberComposerRow(resize.contentRect);
-      // While typing, the editor can reflow again as its controls wrap.
-      // Let those resize notifications settle together.
-      if (entries.some(entry => entry.target === overlay) && !isChatInputFocused()) syncOverlap(true);
-      else scheduleSync();
+      // The dock can grow after blur while the keyboard is resizing the
+      // scroller. A synchronous padding update would resize it again here.
+      if (entries.some(entry => entry.target === overlay) && !isChatInputFocused() &&
+        !overlay.closest('[data-keyboard-moving="closing"]')) {
+        syncOverlap(true);
+      } else scheduleSync();
     });
     if (row) observer?.observe(row);
     observer?.observe(overlay);
