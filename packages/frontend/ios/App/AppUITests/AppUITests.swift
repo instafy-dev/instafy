@@ -1741,6 +1741,21 @@ final class AppUITests: XCTestCase {
     }
   }
 
+  // Start in a saved chat with no draft and the software keyboard enabled.
+  func testTapEmptyChatComposer() {
+    let app = launchApp()
+    waitForStudio(app)
+    let input = chatInputElement(app)
+    XCTAssertTrue(input.waitForExistence(timeout: 10))
+    XCTAssertFalse(chatSendControlElement(app).exists)
+    XCTAssertFalse(app.keyboards.firstMatch.exists)
+    input.tap()
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+    app.typeText("x")
+    XCTAssertTrue(chatSendControlElement(app).waitForExistence(timeout: 3))
+    app.typeText(XCUIKeyboardKey.delete.rawValue)
+  }
+
   func testCaptureMobileLayoutSurfaces() throws {
     let device = XCUIDevice.shared
     device.orientation = .portrait
@@ -1795,14 +1810,6 @@ final class AppUITests: XCTestCase {
     assertMinimumTouchTarget(initialNewChat, label: "New chat")
     addScreenshotAttachment(app, name: "Portrait onboarding layout")
     addTreeAttachment(app, name: "Portrait onboarding accessibility tree")
-
-    // A starter focuses programmatically. First exercise a tap on the empty field.
-    let emptyInput = chatInputElement(app)
-    emptyInput.tap()
-    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-    emptyInput.typeText("x")
-    XCTAssertTrue(chatSendControlElement(app).waitForExistence(timeout: 3))
-    emptyInput.typeText(XCUIKeyboardKey.delete.rawValue)
 
     XCTAssertTrue(tapElement(onboardingEntry), "Expected Need ideas to reveal the optional starters.")
     guard let codingStarter = waitForAnyElement(
