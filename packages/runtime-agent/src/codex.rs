@@ -4972,6 +4972,7 @@ fn local_browser_mcp_server_config(transport: McpServerTransportConfig) -> McpSe
         tool_input_schema_max_bytes: None,
         omit_tools_from: None,
         disabled_reason: None,
+        upstream_url: None,
         startup_timeout_sec: Some(Duration::from_secs(10)),
         tool_timeout_sec: Some(Duration::from_secs(90)),
         default_tools_approval_mode: None,
@@ -5003,6 +5004,7 @@ fn browser_mcp_server_config(transport: McpServerTransportConfig) -> McpServerCo
             codex_protocol::config_types::ToolExposureSurface::Deferred,
         ]),
         disabled_reason: None,
+        upstream_url: None,
         startup_timeout_sec: Some(Duration::from_secs(10)),
         tool_timeout_sec: Some(Duration::from_secs(40)),
         default_tools_approval_mode: None,
@@ -16497,6 +16499,7 @@ required = true
                     memory_citation: None,
                     delivery: None,
                     questions: None,
+                    file_environment: None,
                 }),
                 completed_at_ms: 0,
                 started_at_ms: None,
@@ -16567,6 +16570,7 @@ required = true
                     memory_citation: None,
                     delivery: None,
                     questions: None,
+                    file_environment: None,
                 }),
                 completed_at_ms: 0,
                 started_at_ms: None,
@@ -16590,6 +16594,7 @@ required = true
                     memory_citation: None,
                     delivery: None,
                     questions: None,
+                    file_environment: None,
                 },
             )),
             None
@@ -16609,6 +16614,7 @@ required = true
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                file_environment: None,
             }),
         });
 
@@ -16624,6 +16630,7 @@ required = true
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                file_environment: None,
             }),
             None
         );
@@ -16642,6 +16649,7 @@ required = true
                 memory_citation: None,
                 delivery: Some(AgentMessageDelivery::Async),
                 questions: None,
+                file_environment: None,
             };
             assert_eq!(agent_message_event_text(&event), None);
             let mut adapter = CodexEventStreamAdapter::default();
@@ -16663,6 +16671,7 @@ required = true
                 memory_citation: None,
                 delivery: Some(AgentMessageDelivery::Async),
                 questions: None,
+                file_environment: None,
             };
             assert_eq!(
                 final_agent_message_text_from_turn_item(&TurnItem::AgentMessage(item.clone())),
@@ -16693,6 +16702,7 @@ required = true
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                file_environment: None,
             })
             .as_deref(),
             Some("Done.")
@@ -17404,6 +17414,7 @@ mod reply_draft_phase_tests {
                         memory_citation: None,
                         delivery,
                         questions: None,
+                        file_environment: None,
                     }),
                 }),
             });

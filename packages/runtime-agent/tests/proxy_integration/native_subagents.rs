@@ -23,11 +23,9 @@ enum Case {
     Complete,
     Cancel,
     ReturnEarly,
-    #[cfg(feature = "code-mode-host")]
     CompleteV2,
-    #[cfg(feature = "code-mode-host")]
+    AstraMaxV2,
     CancelV2,
-    #[cfg(feature = "code-mode-host")]
     ReturnEarlyV2,
 }
 
@@ -42,34 +40,33 @@ impl Case {
                 "native_subagents::parent_cancellation_stops_native_children_and_their_tools"
             }
             Self::ReturnEarly => "native_subagents::parent_return_stops_unfinished_native_children",
-            #[cfg(feature = "code-mode-host")]
             Self::CompleteV2 => {
                 "native_subagents::code_mode_children_overlap_under_one_scoped_job_and_honor_capacity"
             }
-            #[cfg(feature = "code-mode-host")]
+            Self::AstraMaxV2 => {
+                "native_subagents::astra_max_is_preserved_in_native_code_mode_children"
+            }
             Self::CancelV2 => {
                 "native_subagents::code_mode_parent_cancellation_stops_native_children"
             }
-            #[cfg(feature = "code-mode-host")]
             Self::ReturnEarlyV2 => {
                 "native_subagents::code_mode_parent_return_stops_unfinished_native_children"
             }
         }
     }
 
+    // CI builds the host separately, then stages it beside the default-feature test binary.
     fn code_mode(self) -> bool {
-        #[cfg(feature = "code-mode-host")]
-        if matches!(
+        matches!(
             self,
-            Self::CompleteV2 | Self::CancelV2 | Self::ReturnEarlyV2
-        ) {
-            return true;
-        }
-        false
+            Self::CompleteV2 | Self::AstraMaxV2 | Self::CancelV2 | Self::ReturnEarlyV2
+        )
     }
 
     fn model(self) -> &'static str {
-        if self.code_mode() {
+        if self == Self::AstraMaxV2 {
+            "gpt-6.3-astra"
+        } else if self.code_mode() {
             "gpt-5.6-sol"
         } else {
             "gpt-5.5"
@@ -77,29 +74,11 @@ impl Case {
     }
 
     fn completes(self) -> bool {
-        self == Self::Complete || {
-            #[cfg(feature = "code-mode-host")]
-            {
-                self == Self::CompleteV2
-            }
-            #[cfg(not(feature = "code-mode-host"))]
-            {
-                false
-            }
-        }
+        matches!(self, Self::Complete | Self::CompleteV2 | Self::AstraMaxV2)
     }
 
     fn cancels(self) -> bool {
-        self == Self::Cancel || {
-            #[cfg(feature = "code-mode-host")]
-            {
-                self == Self::CancelV2
-            }
-            #[cfg(not(feature = "code-mode-host"))]
-            {
-                false
-            }
-        }
+        matches!(self, Self::Cancel | Self::CancelV2)
     }
 }
 
@@ -116,17 +95,21 @@ fn parent_return_stops_unfinished_native_children() -> Result<()> {
     run(Case::ReturnEarly)
 }
 
-#[cfg(feature = "code-mode-host")]
 #[test]
 fn code_mode_children_overlap_under_one_scoped_job_and_honor_capacity() -> Result<()> {
     run(Case::CompleteV2)
 }
-#[cfg(feature = "code-mode-host")]
+
+#[test]
+fn astra_max_is_preserved_in_native_code_mode_children() -> Result<()> {
+    run(Case::AstraMaxV2)
+}
+
 #[test]
 fn code_mode_parent_cancellation_stops_native_children() -> Result<()> {
     run(Case::CancelV2)
 }
-#[cfg(feature = "code-mode-host")]
+
 #[test]
 fn code_mode_parent_return_stops_unfinished_native_children() -> Result<()> {
     run(Case::ReturnEarlyV2)
@@ -415,6 +398,19 @@ async fn provider_request(
         );
     }
     state.capacity_rejected.store(true, Ordering::SeqCst);
+    // Always exercise wait, even if both children finish before the next provider request.
+    // V2 reports mailbox activity or timeout, not a per-child result map.
+    if state.case == Case::AstraMaxV2 && output(&body, "astra_wait").is_none() {
+        return response(
+            &state,
+            vec![agent_call(
+                surface,
+                "wait_agent",
+                "astra_wait",
+                json!({"timeout_ms":10000}),
+            )],
+        );
+    }
     if !state.case.completes() && !state.case.cancels() {
         let ready = tokio::time::timeout(Duration::from_secs(20), async {
             while !(0..2).all(|n| state.workspace.join(format!("started-{n}")).is_file()) {
@@ -435,6 +431,7 @@ async fn provider_request(
     let finished = (0..2).all(|n| {
         state.workspace.join(format!("poem-{n}.txt")).is_file()
             && state.child_finals[n].load(Ordering::SeqCst)
+            && (state.case != Case::AstraMaxV2 || text.contains(&format!("child {n} completed")))
     });
     if finished {
         return response(&state, vec![final_item("native children completed")]);
@@ -572,10 +569,46 @@ fn verify_proxy(state: &Provider, ingress: &Ingress, ctl: &ControllerStub) -> Re
         "native delegation attempted controller job operations: {requests:?}"
     );
     let calls = state.calls.lock().unwrap();
+    let ingress_calls = ingress.calls.lock().unwrap();
     anyhow::ensure!(
-        ingress.calls.lock().unwrap().len() == calls.iter().map(Vec::len).sum::<usize>(),
+        ingress_calls.len() == calls.iter().map(Vec::len).sum::<usize>(),
         "every native root/child provider request must traverse the scoped Instafy proxy"
     );
+    if state.case == Case::AstraMaxV2 {
+        for (boundary, body) in ingress_calls
+            .iter()
+            .map(|body| ("ingress", body))
+            .chain(calls.iter().flatten().map(|body| ("provider", body)))
+        {
+            anyhow::ensure!(
+                body["model"] == state.case.model() && body["reasoning"]["effort"] == "max",
+                "expected Astra/max on parent and child requests at {boundary}, got {}/{}",
+                body["model"],
+                body["reasoning"]["effort"]
+            );
+        }
+        let wait = calls[0]
+            .iter()
+            .find_map(|body| output(body, "astra_wait"))
+            .context("parent must observe the explicit native V2 wait result")?;
+        let wait: Value = serde_json::from_str(&wait).context("native V2 wait result JSON")?;
+        anyhow::ensure!(
+            wait["timed_out"].is_boolean()
+                && matches!(
+                    wait["message"].as_str(),
+                    Some("Wait completed." | "Wait timed out.")
+                ),
+            "native V2 wait must return its documented result, not a tool error"
+        );
+        for n in 0..2 {
+            anyhow::ensure!(
+                calls[0]
+                    .iter()
+                    .any(|body| input_text(body).contains(&format!("child {n} completed"))),
+                "parent must receive native child {n}'s final result"
+            );
+        }
+    }
     anyhow::ensure!(
         state.errors.lock().unwrap().is_empty(),
         "provider rejected fixture requests"
@@ -594,7 +627,10 @@ async fn exercise(case: Case) -> Result<()> {
     fs::create_dir(&runtime_home)?;
     fs::write(
         runtime_home.join("config.toml"),
-        if case.code_mode() {
+        if case == Case::AstraMaxV2 {
+            // The catalog selects Astra's code-mode/V2 tools; only bound native capacity here.
+            "[features.multi_agent_v2]\nmax_concurrent_threads_per_session = 3\n"
+        } else if case.code_mode() {
             "[features.multi_agent_v2]\nenabled = true\nmax_concurrent_threads_per_session = 3\n"
         } else {
             "[agents]\nmax_concurrent_threads_per_session = 2\n"
@@ -640,7 +676,14 @@ async fn exercise(case: Case) -> Result<()> {
         ("CODEX_DISABLED", "false"),
         ("CODEX_PERSIST_STRUCTURED_CONVERSATION_THREAD", "true"),
         ("CODEX_ENABLE_WEB_SEARCH", "false"),
-        ("CODEX_RUNTIME_REASONING_EFFORT", "low"),
+        (
+            "CODEX_RUNTIME_REASONING_EFFORT",
+            if case == Case::AstraMaxV2 {
+                "max"
+            } else {
+                "low"
+            },
+        ),
         ("CODEX_RUN_TIMEOUT_SECONDS", "45"),
         ("CODEX_MAX_RUN_RETRIES", "0"),
         ("RUNTIME_ACCESS_TOKEN", "inert-parent-runtime-private"),
@@ -832,6 +875,12 @@ async fn exercise(case: Case) -> Result<()> {
         );
         // A native child reads its parent run's instructions once, as the parent's thread does.
         for child in &calls[1..] {
+            if case == Case::AstraMaxV2 {
+                anyhow::ensure!(
+                    !input_text(&child[0]).contains(PARENT),
+                    "fork_turns=none must not copy the parent prompt into the child"
+                );
+            }
             let blocks = run_instruction_blocks(&child[0]);
             anyhow::ensure!(
                 blocks.len() == 1

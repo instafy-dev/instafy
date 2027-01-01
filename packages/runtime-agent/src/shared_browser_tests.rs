@@ -4147,7 +4147,9 @@ async fn a_failed_step_with_facts_still_tells_the_model_what_failed() {
         let result: codex_protocol::mcp::CallToolResult =
             serde_json::from_value(wire.clone()).expect("a tool result");
         let read = result
-            .as_function_call_output_payload()
+            .as_function_call_output_payload(
+                codex_protocol::models::McpOutputMode::PreferStructured,
+            )
             .body
             .to_text()
             .unwrap_or_default();
@@ -8564,7 +8566,9 @@ async fn model_view(result: CallToolResult) -> ModelView {
         cell: serde_json::to_string(&read).expect("the cell's result"),
         structured: read.structured_content.as_ref().map(JsonValue::to_string),
         direct: read
-            .as_function_call_output_payload()
+            .as_function_call_output_payload(
+                codex_protocol::models::McpOutputMode::PreferStructured,
+            )
             .body
             .to_text()
             .expect("the call's text"),
@@ -16232,7 +16236,7 @@ async fn mcp_wire_offers_the_bounded_operations_and_refuses_any_other_call() {
         json!({
             "protocolVersion": "2025-06-18",
             "capabilities": { "tools": {} },
-            "serverInfo": { "name": "rmcp", "version": "3.6.0" },
+            "serverInfo": { "name": "rmcp", "version": "3.14.0" },
             "instructions": "Control the visible Instafy Shared Browser through bounded, instrumented actions. Take a fresh snapshot before using element indices.",
         }),
         "{}",

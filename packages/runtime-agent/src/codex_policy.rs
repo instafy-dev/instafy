@@ -343,6 +343,11 @@ fn apply_model_catalog_policy(catalog: &mut ModelsResponse, bounded: bool, persi
             // to every model whose entry names a patch tool: since rust-v0.166 its environment
             // tools stay advertised without one. The entry is the only switch for this tool.
             model.apply_patch_tool_type = None;
+            // Since rust-v0.180 the catalog, not DeferEnvironmentContext, controls the
+            // environment-info tool. Pathless host skills likewise override their feature
+            // flag and install host filesystem reads even without a selected environment.
+            model.defer_environment_context = false;
+            model.pathless_host_skills = Some(false);
         }
         for window in [&mut model.context_window, &mut model.max_context_window] {
             if let Some(window) = window.as_mut() {
@@ -443,12 +448,18 @@ fn feature_pin(feature: Feature) -> FeaturePin {
         // a run's servers, with their grants and browser authority, across threads.
         Feature::McpConnectionSharing => Off,
         // A runtime job uses its own proxy credentials and immutable controller settings.
-        Feature::RuntimeAgentInstances | Feature::StatsigGates | Feature::ConfigTools => Off,
+        Feature::RuntimeAgentInstances
+        | Feature::StatsigGates
+        | Feature::ConfigTools
+        | Feature::ChatgptAccountSwitching => Off,
         // The runtime resumes by rollout path. Migrating or compressing those files breaks
         // the next run's legacy history lookup.
         Feature::BackgroundPaginatedRolloutMigration
         | Feature::LocalThreadStoreCompression
         | Feature::RealtimeFramesLocal => Off,
+        // Keep image payloads inline until path-based resume and export/replay readers are
+        // validated with the new external blob format.
+        Feature::RolloutImageBlobs => Off,
         // Model traffic uses only the configured provider route.
         Feature::RespectSystemProxy | Feature::SystemProxyFallback => Off,
         // Both the session and executor can snapshot exported variables, including job
@@ -470,8 +481,20 @@ fn feature_pin(feature: Feature) -> FeaturePin {
         // Do not force the experimental standalone path for other models.
         Feature::StandaloneWebSearch
         | Feature::WebSearchCached
-        | Feature::WebSearchIndexedDefault => Off,
+        | Feature::WebSearchIndexedDefault
+        | Feature::PreferSearchMcp => Off,
         Feature::WebSearchRequest => NativeSearch,
+
+        // rust-v0.180 enables granular exec catalog updates by default: later tool changes
+        // travel as developer text instead of full `additional_tools` declarations. Keep
+        // the existing declaration format until the proxy's tool controls and resumed
+        // histories are validated against that representation. Ordinary incremental tool
+        // declarations remain at their upstream setting.
+        Feature::IncrementalExecTools => Off,
+
+        // Only changes how the same authorized MCP result is represented (content plus
+        // structured JSON); it adds no tool or host access. Default remains off upstream.
+        Feature::McpDirectCallMixedOutput => Upstream,
 
         // Upstream removed the in-process V8 runtime, so code-mode-only models (the catalog's
         // `code_mode_only` entries, GPT-6 Luna and the own-AI default among them) run every
@@ -493,10 +516,10 @@ fn feature_pin(feature: Feature) -> FeaturePin {
         | Feature::ApplyPatchStreamingEvents
         | Feature::ViewImage
         | Feature::MultiEnvCopyFile
-        | Feature::DeferEnvironmentContext
         | Feature::CommandSessionsWorldState
         | Feature::MultiEnvironmentMcp
         | Feature::McpLazyStdioStartup
+        | Feature::ReuseExecutorConfigForMcp
         | Feature::CodeModeToolSearch
         | Feature::SpawnCsv
         | Feature::MultiAgentV2
@@ -519,6 +542,8 @@ fn feature_pin(feature: Feature) -> FeaturePin {
         | Feature::Chronicle
         | Feature::CodexHooks
         | Feature::SkillMcpDependencyInstall
+        | Feature::HostSkillsRead
+        | Feature::PathlessHostSkills
         | Feature::ExecutorCapabilityDiscovery
         | Feature::ExecutorCapabilityDiscoveryV2
         | Feature::EnableMcpApps
@@ -539,8 +564,7 @@ fn feature_pin(feature: Feature) -> FeaturePin {
         // Upstream behavior. UnifiedExec is listed here because Codex forces it
         // on; a bounded browser turn has no shell tool because ShellTool is off
         // and the turn selects no execution environment.
-        Feature::AnalyticsPlanHistory
-        | Feature::ApiKeyModelDiscovery
+        Feature::ApiKeyModelDiscovery
         | Feature::ApiKeyCyberAccessPrograms
         | Feature::SecretAuthStorage
         | Feature::DaemonAutoStart
@@ -598,8 +622,6 @@ fn feature_pin(feature: Feature) -> FeaturePin {
         | Feature::DeferredToolWorldState
         | Feature::IncrementalTools
         | Feature::IncrementalToolsLegacy
-        | Feature::IncrementalToolsLegacyGcp
-        | Feature::IncrementalExecTools
         | Feature::OmitToolNamespaceDescriptions
         | Feature::SuppressModelChangeAnnouncements
         | Feature::PredictionPreserveParentTools
@@ -671,7 +693,9 @@ fn feature_pin(feature: Feature) -> FeaturePin {
         Feature::SubagentDefaultContextLimits => Upstream,
 
         // Retired upstream: Codex keeps these keys only so old configs parse.
-        Feature::CodeModeBufferedExec
+        Feature::AnalyticsPlanHistory
+        | Feature::DeferEnvironmentContext
+        | Feature::CodeModeBufferedExec
         | Feature::CodeModeHostGrpc
         | Feature::PluginDiscoveryPrefetch
         | Feature::SkillSearch
@@ -786,7 +810,7 @@ mod tests {
         "gpt-5.5",
     ];
 
-    /// The top-level sections of each policy model's upstream prompt at rust-v0.177.3, then of
+    /// The top-level sections of each policy model's upstream prompt at rust-v0.180.0, then of
     /// the prompt its catalog lanes send. Fails closed: a bump that renames, drops or adds a
     /// section (a removed one included) fails here, so what to remove and keep is decided again
     /// instead of an exact-heading removal silently turning into a no-op.
@@ -1606,6 +1630,93 @@ expose_spawn_agent_service_tier = true
     }
 
     #[tokio::test]
+    async fn bounded_turns_block_host_reads_and_environment_discovery_from_config_or_catalog() {
+        let config_toml = r#"
+[features]
+host_skills_read = true
+pathless_host_skills = true
+reuse_executor_config_for_mcp = true
+"#;
+        for bounded in [false, true] {
+            let (_home, mut config) = load_config("gpt-6-luna", None, config_toml).await;
+            let mut catalog = codex_models_manager::bundled_models_response().expect("catalog");
+            for model in &mut catalog.models {
+                // Both metadata fields can expose capabilities independently of feature pins.
+                model.pathless_host_skills = Some(true);
+                model.defer_environment_context = true;
+            }
+            config.model_catalog = Some(catalog);
+            apply_runtime_codex_policy(&mut config, bounded, false).expect("policy");
+            for feature in [
+                Feature::HostSkillsRead,
+                Feature::PathlessHostSkills,
+                Feature::ReuseExecutorConfigForMcp,
+            ] {
+                assert_eq!(config.features.enabled(feature), !bounded, "{feature:?}");
+            }
+            for slug in POLICY_MODELS {
+                let resolved = construct_model_info_offline(slug, &config);
+                assert_eq!(resolved.pathless_host_skills, Some(!bounded), "{slug}");
+                assert_eq!(resolved.defer_environment_context, !bounded, "{slug}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn runtime_keeps_full_exec_declarations_when_upstream_enables_granular_updates() {
+        assert!(Feature::IncrementalExecTools.default_enabled());
+        for bounded in [false, true] {
+            let (_home, mut config) = load_config(
+                "gpt-6-luna",
+                None,
+                "[features]\nincremental_tools = true\nincremental_exec_tools = true\n",
+            )
+            .await;
+            assert!(config.features.enabled(Feature::IncrementalExecTools));
+            apply_runtime_codex_policy(&mut config, bounded, false).expect("policy");
+            assert!(!config.features.enabled(Feature::IncrementalExecTools));
+            assert!(config.features.enabled(Feature::IncrementalTools));
+            assert_eq!(
+                construct_model_info_offline("gpt-6-luna", &config).tool_mode,
+                Some(ToolMode::CodeModeOnly)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn astra_uses_the_runtime_catalog_and_preserves_explicit_max() {
+        for slug in ["gpt-6-astra", "gpt-6.3-astra"] {
+            let (_home, mut config) = load_config(slug, None, "").await;
+            config.model_reasoning_effort = Some(ReasoningEffort::Max);
+            apply_runtime_codex_policy(&mut config, false, false).expect("policy");
+            let model = codex_models_manager::test_support::construct_model_info_offline_for_tests(
+                slug,
+                &config.to_models_manager_config(),
+            );
+            assert_eq!(
+                model.origin,
+                codex_models_manager::ModelOrigin::ExplicitConfig
+            );
+            assert_eq!(model.slug, slug);
+            assert_eq!(model.tool_mode, Some(ToolMode::CodeModeOnly));
+            assert!(
+                model
+                    .multi_agent_version
+                    .is_some_and(|v| v.uses_v2_runtime())
+            );
+            let effort = config.model_reasoning_effort.expect("explicit effort");
+            assert_eq!(effort, ReasoningEffort::Max);
+            assert!(
+                model
+                    .supported_reasoning_levels
+                    .iter()
+                    .any(|entry| entry.effort == effort)
+            );
+            assert_eq!(model.resolve_reasoning_effort(effort), ReasoningEffort::Max);
+        }
+    }
+
+    #[tokio::test]
     async fn upstream_multi_agent_version_and_code_mode_stay_as_shipped() {
         // Owner decision (Sep 30): take upstream's multi-agent v2 for GPT-6 Luna.
         let (_home, mut config) = load_config("gpt-6-luna", None, "").await;
@@ -1640,8 +1751,10 @@ wake_on_agent_messages = true
 mcp_connection_sharing = true
 runtime_agent_instances = true
 config_tools = true
+chatgpt_account_switching = true
 background_paginated_rollout_migration = true
 local_thread_store_compression = true
+rollout_image_blobs = true
 realtime_frames_local = true
 [features.send_message_to_user_async]
 root_agent = true
@@ -1657,8 +1770,10 @@ direct_only = false
                 Feature::SendMessageToUserAsync,
                 Feature::ConfigTools,
                 Feature::RuntimeAgentInstances,
+                Feature::ChatgptAccountSwitching,
                 Feature::BackgroundPaginatedRolloutMigration,
                 Feature::LocalThreadStoreCompression,
+                Feature::RolloutImageBlobs,
                 Feature::RealtimeFramesLocal,
                 Feature::ShellSnapshotV2,
             ] {
@@ -1742,6 +1857,7 @@ direct_only = false
             "web_search = \"indexed\"\n[features]\nweb_search_indexed_default = true\n",
             "web_search = \"disabled\"\n",
             "[features]\nweb_search_request = true\nweb_search_cached = true\nstandalone_web_search = true\n",
+            "[features]\nprefer_search_mcp = true\n",
             "web_search = \"live\"\n[shell_environment_policy.set]\nINSTAFY_TURN_AI_WEB_SEARCH = \"1\"\n",
         ] {
             for native_search in [false, true] {
@@ -1779,6 +1895,7 @@ direct_only = false
                     assert!(!config.features.enabled(Feature::WebSearchCached));
                     assert!(!config.features.enabled(Feature::WebSearchIndexedDefault));
                     assert!(!config.features.enabled(Feature::StandaloneWebSearch));
+                    assert!(!config.features.enabled(Feature::PreferSearchMcp));
                     if bounded {
                         assert!(!config.agents_enabled);
                     }

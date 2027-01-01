@@ -1076,6 +1076,11 @@ async fn run_chains() -> Result<()> {
         .arg("--version")
         .output()?;
     ensure!(warmed.status.success(), "runtime-agent --version failed");
+    // The test executable handles Shared Browser MCP, but a command hook must run
+    // the real runtime-agent. Otherwise its flag starts another copy of this fixture.
+    runtime_agent::codex::use_claude_guard_program(PathBuf::from(env!(
+        "CARGO_BIN_EXE_runtime-agent"
+    )));
     let workspace_root = TempDir::new()?;
     let runtime_home = TempDir::new()?;
     let browser_dir = TempDir::new()?;

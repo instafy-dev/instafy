@@ -246,9 +246,15 @@ async fn confirm_groups_gone(
         bail!("refusing to kill runtime-agent's own process group {group}");
     }
     for group in groups {
-        system
-            .kill(*group)
-            .with_context(|| format!("failed to kill MCP broker process group {group}"))?;
+        if let Err(error) = system.kill(*group) {
+            // On macOS, killpg can return EPERM when the broker has already exited
+            // and only an unreaped child remains. Keep the same bounded reap and
+            // probe below. Only ESRCH proves the group is gone, never EPERM.
+            if error.kind() != std::io::ErrorKind::PermissionDenied {
+                return Err(error)
+                    .with_context(|| format!("failed to kill MCP broker process group {group}"));
+            }
+        }
     }
     let deadline = tokio::time::Instant::now() + timeout;
     let mut remaining = groups.to_vec();
@@ -268,7 +274,7 @@ async fn confirm_groups_gone(
         }
         if tokio::time::Instant::now() >= deadline {
             bail!(
-                "MCP broker process groups {alive:?} survived SIGKILL for {} ms",
+                "MCP broker process groups {alive:?} still present after {} ms",
                 timeout.as_millis()
             );
         }
@@ -441,6 +447,40 @@ mod tests {
             .expect_err("own group")
             .to_string();
         assert!(error.contains("own process group"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_denied_signal_still_requires_proof_that_the_group_disappeared() {
+        struct Denied {
+            reaped: Mutex<Vec<i32>>,
+        }
+
+        impl ProcessGroups for Denied {
+            fn own_group(&self) -> i32 {
+                1
+            }
+            fn kill(&self, _group: i32) -> std::io::Result<()> {
+                Err(std::io::Error::from_raw_os_error(libc::EPERM))
+            }
+            fn reap(&self, group: i32) {
+                self.reaped.lock().unwrap().push(group);
+            }
+            fn exists(&self, group: i32) -> std::io::Result<bool> {
+                // 4321 was an exited broker. 4322 still holds the capability.
+                Ok(group == 4322 || !self.reaped.lock().unwrap().contains(&group))
+            }
+        }
+
+        let denied = Denied {
+            reaped: Mutex::new(Vec::new()),
+        };
+        confirm_groups_gone(&denied, &[4321], Duration::ZERO)
+            .await
+            .expect("the group disappeared after reaping");
+        let error = confirm_groups_gone(&denied, &[4321, 4322], Duration::ZERO)
+            .await
+            .expect_err("a live group must still prevent hand-back");
+        assert!(error.to_string().contains("[4322]"), "{error}");
     }
 
     /// A group that never disappears, as with a process stuck in uninterruptible sleep.

@@ -503,7 +503,7 @@ test("the canonical policy approves all 74 reviewed binary assets", () => {
   assert.equal(policy.approvedEnvironmentTemplates.size, 16);
   assert.deepEqual(
     [...policy.approvedGitlinks],
-    [["codex", "cd51ea5c296507e7363db6789fc83e9293b128de"]],
+    [["codex", "449352b0eb561b16c78ffb85b39c13aa049c7264"]],
   );
   assert.equal(policy.binaryAssetCount, 74);
   assert.equal(policy.binarySha256.size, 74);

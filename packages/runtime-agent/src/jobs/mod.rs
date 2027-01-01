@@ -51147,6 +51147,7 @@ pub(crate) mod tests {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                file_environment: None,
             }),
         ]);
         assert!(
@@ -51302,6 +51303,7 @@ pub(crate) mod tests {
             memory_citation: None,
             delivery: None,
             questions: None,
+            file_environment: None,
         }));
 
         let mut adapter = CodexEventStreamAdapter::default();
