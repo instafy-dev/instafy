@@ -461,7 +461,6 @@ interface Window {
     resetLocationPermission?: () => Promise<{ state: InstafyDesktopLocationPermissionState }>;
     desktopUpdaterStatus?: () => Promise<InstafyDesktopUpdaterStatus>;
     desktopUpdaterSetAutomatic?: (enabled: boolean) => Promise<InstafyDesktopUpdaterStatus>;
-    desktopUpdaterOfferAutomatic?: () => Promise<void>;
     desktopUpdaterSetRestartBlocked?: (blocked: boolean) => Promise<void>;
     desktopUpdaterResumeRuntime?: (controllerUrl: string) => Promise<void>;
     desktopUpdaterCheck?: () => Promise<InstafyDesktopUpdaterStatus>;

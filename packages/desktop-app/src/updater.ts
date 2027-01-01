@@ -56,7 +56,7 @@ type DownloadProgressWindow = {
 };
 
 let saveAutomaticUpdates: StartDesktopUpdaterOptions["saveAutomaticUpdates"];
-let preferenceChosen = false;
+let automaticUpdatesRevision = 0;
 let showDownloadProgress: StartDesktopUpdaterOptions["showDownloadProgress"];
 let progressWindow: DownloadProgressWindow | undefined;
 const AUTOMATIC_RESTART_POLL_MS = 60_000;
@@ -119,7 +119,7 @@ export function setAutomaticDesktopUpdates(enabled: boolean) {
     throw new Error("Automatic updates are unavailable.");
   }
   saveAutomaticUpdates(enabled);
-  preferenceChosen = true;
+  automaticUpdatesRevision++;
   desktopUpdaterStatus.automaticUpdates = enabled;
   if (enabled && desktopUpdaterStatus.phase === "update_available" && !promptInFlight) {
     void downloadDesktopUpdateNow();
@@ -133,29 +133,6 @@ function finishUpdaterPrompt() {
   pendingDownloadedPromptVersion = null;
   if (pendingVersion && !desktopUpdaterStatus.automaticUpdates) {
     void showDownloadedDesktopUpdatePrompt(pendingVersion);
-  }
-}
-
-// Only ask on a version change, and remember either answer on this computer.
-export async function offerAutomaticDesktopUpdates() {
-  if (!app.isPackaged || preferenceChosen || promptInFlight || !saveAutomaticUpdates) return;
-  promptInFlight = true;
-  try {
-    const result = await showUpdaterMessageBox({
-      type: "question",
-      buttons: ["Turn on automatic updates", "Keep asking"],
-      defaultId: 1,
-      cancelId: 1,
-      title: "Instafy updated",
-      message: "Install future updates automatically?",
-      detail: "Instafy will download updates in the background and restart after 5 minutes without input, once local jobs finish. You can change this in App updates.",
-    });
-    if (!preferenceChosen) setAutomaticDesktopUpdates(result.response === 0);
-  } finally {
-    finishUpdaterPrompt();
-    if (desktopUpdaterStatus.automaticUpdates && desktopUpdaterStatus.phase === "update_available") {
-      void downloadDesktopUpdateNow();
-    }
   }
 }
 
@@ -447,7 +424,6 @@ export function startDesktopUpdater(options: StartDesktopUpdaterOptions = {}) {
   desktopUpdaterStatus.isEnabled = app.isPackaged;
   installRequestHandler = options.requestInstall ?? null;
   saveAutomaticUpdates = options.saveAutomaticUpdates;
-  preferenceChosen = typeof options.automaticUpdates === "boolean";
   desktopUpdaterStatus.automaticUpdates = app.isPackaged && options.automaticUpdates === true;
   showDownloadProgress = options.showDownloadProgress;
   if (!app.isPackaged) {
@@ -521,6 +497,8 @@ export function startDesktopUpdater(options: StartDesktopUpdaterOptions = {}) {
       return;
     }
     promptInFlight = true;
+    // A settings change in another Studio window takes precedence over this dialog.
+    const revision = automaticUpdatesRevision;
     let shouldDownload = false;
     try {
       const result = await showUpdaterMessageBox({
@@ -530,16 +508,18 @@ export function startDesktopUpdater(options: StartDesktopUpdaterOptions = {}) {
         cancelId: 1,
         title: "Update available",
         message: `Instafy ${info.version} is available.`,
-        detail: "Download it now, then choose when to restart and install it.",
-        ...(!preferenceChosen && saveAutomaticUpdates ? {
-          checkboxLabel: "Update automatically and restart after 5 minutes idle, once local jobs finish",
+        ...(saveAutomaticUpdates ? {
+          detail: "With automatic updates on, Instafy downloads updates in the background and restarts when your computer has been idle for 5 minutes and local jobs have finished.",
+          checkboxLabel: "Turn on automatic updates",
           checkboxChecked: false,
-        } : {}),
+        } : {
+          detail: "Download it now, then choose when to restart and install it.",
+        }),
       });
       shouldDownload = result.response === 0;
       declinedVersion = nextDeclinedVersion(info.version, shouldDownload, declinedVersion);
-      if (shouldDownload && !preferenceChosen && saveAutomaticUpdates) {
-        setAutomaticDesktopUpdates(result.checkboxChecked === true);
+      if (shouldDownload && result.checkboxChecked && saveAutomaticUpdates && revision === automaticUpdatesRevision) {
+        setAutomaticDesktopUpdates(true);
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
