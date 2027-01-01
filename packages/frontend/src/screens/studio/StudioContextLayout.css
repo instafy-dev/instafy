@@ -30,6 +30,11 @@
   }
 }
 
+@keyframes studio-restore-dock {
+  from { height: 0; }
+  to { height: 3rem; }
+}
+
 /* Keep the transcript and draft together as the keyboard covers or
    reveals the home indicator. Rotation has its own sizing animation. */
 @media (prefers-reduced-motion: no-preference) {
@@ -38,12 +43,19 @@
     --keyboard-timing: 300ms cubic-bezier(.15, .64, .25, 1) -10ms;
     @media (orientation: portrait) {
       &[data-keyboard-moving="opening"]:has([data-keyboard-tap]) {
-        --keyboard-timing: 310ms cubic-bezier(.15, .64, .25, 1) -23ms;
+        /* The first resize must cover both the tap lift and the disappearing dock. */
+        --keyboard-timing: 310ms cubic-bezier(.15, .64, .25, 1) -33ms;
       }
     }
     /* Give UIKit time to expand the web view past the old keyboard edge. */
     &[data-keyboard-moving="closing"] {
-      --keyboard-timing: 260ms cubic-bezier(.32, .04, .18, 1);
+      --keyboard-timing: 230ms cubic-bezier(.44, .22, .46, 1);
+      & .chat-composer-form .mobile-chat-dock {
+        overflow: clip;
+        /* The row can mount late. Finish before the viewport settles. */
+        animation: studio-restore-dock var(--keyboard-timing);
+        animation-duration: 150ms;
+      }
     }
     &, & [data-testid="chat-panel-root"] {
       transition: height var(--keyboard-timing), min-height var(--keyboard-timing);

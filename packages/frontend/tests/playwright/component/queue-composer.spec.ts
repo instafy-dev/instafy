@@ -224,10 +224,23 @@ test("the iPhone chat dock stays out of the draft during a keyboard turn", async
     await layout.evaluate((node, value) => { node.dataset.rotating = value; }, turn);
     await expect(dock).toBeHidden();
   }
-  await layout.evaluate(node => {
-    delete node.dataset.rotating;
-    delete node.dataset.keyboardOpen;
+  // The returning row must start collapsed and grow with the viewport.
+  const heights = await dock.evaluate(node => {
+    const shell = document.getElementById("root")!;
+    delete shell.dataset.rotating;
+    delete shell.dataset.keyboardOpen;
+    shell.dataset.keyboardMoving = "closing";
+    const animation = node.getAnimations()[0];
+    animation.pause();
+    return [0, 75, 170, 230].map(ms => {
+      animation.currentTime = ms;
+      return node.getBoundingClientRect().height;
+    });
   });
+  expect(heights[0]).toBe(0);
+  expect(heights[1]).toBeGreaterThan(0);
+  expect(heights[1]).toBeLessThan(heights[2]);
+  expect(heights.slice(2)).toEqual([48, 48]);
   await expect(dock).toBeVisible();
   expect(errors).toEqual([]);
 });
@@ -248,14 +261,16 @@ test("the iPhone keyboard uncovers the dark chat background", async ({ page }) =
 });
 
 test("the iPhone draft gets a head start only before the software keyboard moves", async ({ page }) => {
-  const { errors } = await openFixture(page, { width: 402, reopen: "studio", draft: "Will it rain?" });
+  const { errors } = await openFixture(page, { width: 402, reopen: "studio", dock: true, draft: "Will it rain?" });
   await openSavedChat(page).click();
   const input = editor(page);
   await input.evaluate(node => {
     const shell = document.getElementById("root")!;
     shell.className = "studio-context-layout";
     shell.dataset.nativeIos = "true";
-    node.closest("form")!.parentElement!.dataset.testid = "chat-panel-root";
+    const panel = node.closest("form")!.parentElement!;
+    panel.dataset.testid = "chat-panel-root";
+    panel.style.animationPlayState = "paused";
   });
   const panel = page.getByTestId("chat-panel-root");
   await input.click();
@@ -267,7 +282,19 @@ test("the iPhone draft gets a head start only before the software keyboard moves
   await input.blur();
   await input.click();
   await expect(panel).toHaveCSS("animation-name", "studio-keyboard-start");
-  await page.locator("#root").evaluate(node => { node.dataset.keyboardMoving = "opening"; });
+  const [lift, firstFrame] = await panel.evaluate(node => {
+    node.getAnimations()[0].currentTime = 85;
+    const lift = -new DOMMatrix(getComputedStyle(node).transform).m42;
+    const shell = document.getElementById("root")!;
+    // An 874px screen becomes 539px high and loses the navigation row.
+    shell.style.height = "874px";
+    const bottom = shell.offsetHeight - shell.querySelector<HTMLElement>(".mobile-chat-dock")!.offsetHeight;
+    shell.dataset.keyboardMoving = "opening";
+    shell.style.height = "539px";
+    return [lift, bottom - shell.getBoundingClientRect().height];
+  });
+  expect(lift).toBeCloseTo(80);
+  expect(firstFrame).toBeGreaterThanOrEqual(lift);
   await expect(panel).toHaveCSS("animation-name", "none");
   await page.locator("#root").evaluate(node => {
     node.dataset.keyboardOpen = "true";
