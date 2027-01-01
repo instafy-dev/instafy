@@ -8584,7 +8584,7 @@ fn rows_since_never_changes_controller_arguments_or_applies_to_a_fresh_read() {
             )
         );
     }
-    let key = "0123456789abcdef";
+    let key = "aaaaaaaaaaaaaaaa";
     for (name, args) in [
         ("click", json!({"index":0,"snapshotId":SNAPSHOT_ID})),
         (
