@@ -27,12 +27,13 @@ const other: RecentChat = {
 describe("Studio recent chats", () => {
   let host: HTMLDivElement;
   let root: Root;
+  let activeSpace: React.ComponentProps<typeof StudioRecentChats>["activeSpace"];
   const rows = () => [...host.querySelectorAll<HTMLButtonElement>('[data-testid="sidebar-recent-chat"]')];
   const click = async (index: number) => { await act(async () => { rows()[index].click(); }); };
   const render = async (picker = false, unavailable = false, loading = false, visit = 1, visibleId = "chat") => {
     await act(async () => root.render(<MemoryRouter><StudioRecentChats key={visit}
       userId="a" feed={{ ...fixture, loading, unavailable }} onOpen={fixture.onOpen} mobile={picker}
-      activeProjectId="project" visibleConversationId={visibleId}
+      activeProjectId="project" visibleConversationId={visibleId} activeSpace={activeSpace}
       picker={picker ? { activeId: "active", onSelect: fixture.onSelect, tabs: [
         { id: "active", projectId: "project", controllerId: "chat", conversationId: "local", orgKey: "org",
           title: here.title, spaceName: here.projectName, preview: false },
@@ -45,6 +46,7 @@ describe("Studio recent chats", () => {
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     vi.resetAllMocks();
+    activeSpace = undefined;
     fixture.chats = [here, other];
     fixture.revalidate.mockResolvedValue(true);
     fixture.switchAccount.mockImplementation((_account, _path, guard) => {
@@ -76,6 +78,26 @@ describe("Studio recent chats", () => {
     expect(fixture.onOpen).toHaveBeenCalledWith({ kind: "conversation", projectId: "project", conversationControllerId: "chat" });
     expect(fixture.revalidate).not.toHaveBeenCalled();
     expect(fixture.switchAccount).not.toHaveBeenCalled();
+  });
+
+  it("shows desktop chat status only for this login and space without changing how Recent opens a chat", async () => {
+    fixture.chats = [here, other, { ...here, projectId: "another", at: 0 }, { ...here, conversationId: "other", at: -1 }];
+    activeSpace = {
+      conversations: [{ controllerId: "chat", visibility: "private" }],
+      tabs: [{ id: "open", projectId: "project", controllerId: "chat", conversationId: "local", orgKey: "org",
+        title: "Older title", spaceName: here.projectName, preview: false, dirty: true, running: true }],
+    };
+    await render();
+    const [active, second, another, sibling] = rows();
+    expect(active.getAttribute("aria-label")).toBe("Next steps, Studio, Private, Unsent draft, Reply in progress");
+    expect(sibling.getAttribute("aria-label")).toBe("Next steps, Studio");
+    expect(second.getAttribute("aria-label")).toBe("Next steps, Studio, other@example.test, Unread");
+    expect(another.getAttribute("aria-label")).toBe("Next steps, Studio");
+    await click(0);
+    expect(fixture.onOpen).toHaveBeenCalledWith({ kind: "conversation", projectId: "project", conversationControllerId: "chat" });
+    activeSpace = { ...activeSpace, tabs: [] };
+    await render();
+    expect(active.getAttribute("aria-label")).toBe("Next steps, Studio, Private");
   });
 
   it("shows the account once without repeating Home as a space label", async () => {
