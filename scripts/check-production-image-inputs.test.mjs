@@ -502,12 +502,12 @@ test("runtime downloads verify architecture-bound checksums before extraction", 
   );
   assert.equal(
     argumentDefaults(source).get("BRACE_EXPANSION_VERSION"),
-    "5.0.12",
+    "5.1.6",
   );
   assertPinnedChecksumArgument(
     source,
     "BRACE_EXPANSION_SHA256",
-    "ef8448ec78f20b692f04fa6d01f39b5ab34c66404bea3429f5a39c6c9e0be8b4",
+    "b48af9ac230f8fc465a12e6d71dc825fad1816d006e8bddbb324d96b80ec85d5",
     relativePath,
   );
   assert.equal(argumentDefaults(source).get("IP_ADDRESS_VERSION"), "10.3.1");
