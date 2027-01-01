@@ -55,7 +55,6 @@ import {
   isDesktopUpdaterReadyToInstall,
   performDesktopUpdaterInstallAfterQuitApproved,
   checkForDesktopUpdatesInteractively,
-  offerAutomaticDesktopUpdates,
   setAutomaticDesktopUpdates,
   startDesktopUpdater,
   triggerDesktopUpdaterCheck,
@@ -3398,12 +3397,6 @@ app.whenReady().then(() => {
     assertStudioRendererGenerationCurrent(captureStudioRendererGeneration(event));
     if (typeof enabled !== "boolean") throw new Error("Expected an automatic update preference.");
     return setAutomaticDesktopUpdates(enabled);
-  });
-
-  ipcMain.handle("instafy:desktopUpdaterOfferAutomatic", (event) => {
-    assertAllowedCaller(event);
-    assertStudioRendererGenerationCurrent(captureStudioRendererGeneration(event));
-    return offerAutomaticDesktopUpdates();
   });
 
   ipcMain.handle("instafy:desktopUpdaterSetRestartBlocked", (event, blocked: unknown) => {

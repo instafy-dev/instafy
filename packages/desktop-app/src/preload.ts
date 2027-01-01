@@ -444,9 +444,6 @@ contextBridge.exposeInMainWorld("instafyDesktop", {
   desktopUpdaterSetAutomatic: async (enabled: boolean): Promise<DesktopUpdaterStatus> => {
     return await ipcRenderer.invoke("instafy:desktopUpdaterSetAutomatic", enabled);
   },
-  desktopUpdaterOfferAutomatic: async (): Promise<void> => {
-    await ipcRenderer.invoke("instafy:desktopUpdaterOfferAutomatic");
-  },
   desktopUpdaterSetRestartBlocked: async (blocked: boolean): Promise<void> => {
     await ipcRenderer.invoke("instafy:desktopUpdaterSetRestartBlocked", blocked);
   },
