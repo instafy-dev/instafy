@@ -404,6 +404,31 @@ describe("Studio viewport and software-keyboard state", () => {
     expect(state.keyboardMotion).toBeUndefined();
   });
 
+  it("starts iPhone dismissal when the draft hands focus to the transcript", async () => {
+    capacitor.platform = "ios";
+    container.className = "chat-composer-form";
+    await render(); await focus(); await keyboardWillShow(336); await resize(464, 464);
+    await act(async () => { window.dispatchEvent(new Event("keyboardDidShow")); });
+    const transcript = container.appendChild(document.createElement("div"));
+    transcript.className = "chat-transcript-scroll";
+    transcript.tabIndex = -1;
+    await act(async () => {
+      transcript.focus();
+      expect(state.keyboardMotion).toBe("closing");
+      expect(state.viewportHeightPx).toBe(800);
+    });
+    // A full-width resize can carry WebKit's old scale for one frame.
+    viewport.scale = 800 / 476;
+    await resize(476, 476);
+    expect(state.viewportHeightPx).toBe(800);
+    viewport.scale = 1;
+    // A queued native hide can arrive after the resize but before a stale echo.
+    await resize(800, 800); await keyboardWillHide(); await resize(470, 470);
+    expect(state.viewportHeightPx).toBe(800);
+    expect(document.activeElement).toBe(transcript);
+    expect(state.keyboardOpen).toBe(false);
+  });
+
   it("reverses an opening before the web view shrinks and ignores late completion", async () => {
     capacitor.platform = "ios";
     container.className = "chat-composer-form";

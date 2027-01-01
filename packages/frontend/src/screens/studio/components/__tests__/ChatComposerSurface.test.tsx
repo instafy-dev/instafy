@@ -1244,7 +1244,8 @@ describe("ChatComposerSurface", () => {
     const onOpenHome = vi.fn();
     const onOpenChatNavigation = vi.fn();
     const onSubmit = vi.fn();
-    const renderDock = (chatDockMode: "visible" | "typing" | "reading", nativeKeyboardOpen = false) => renderLayout({
+    const renderDock = (chatDockMode: "visible" | "typing" | "reading", nativeKeyboardOpen = false, panelOwnsSafeArea = false) => renderLayout({
+      panelOwnsSafeArea,
       showComposerNavigationButton: true, composerNavigationDestination: "sheet",
       touchLikeInput: true, compactBrowserViewport: true, chatDockMode, nativeKeyboardOpen,
       chatInputProps: { value: "Keep this draft" } as never,
@@ -1267,6 +1268,8 @@ describe("ChatComposerSurface", () => {
     expect(onOpenChatNavigation.mock.calls).toEqual([["recent"], ["space"]]);
     await act(async () => renderDock("reading"));
     expect(dock.closest(".invisible")).not.toBeNull();
+    await act(async () => renderDock("typing", true, true));
+    expect(container.querySelector('[data-testid="mobile-chat-dock"]')).toBe(dock);
     await act(async () => renderDock("typing"));
     expect(layoutNodes().navigation).toBeNull();
     await act(async () => renderDock("typing", true));

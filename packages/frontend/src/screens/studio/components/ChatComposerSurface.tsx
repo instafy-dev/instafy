@@ -417,7 +417,9 @@ export function ChatComposerSurface({
   }, [composerOverlayRef, draftExpanded]);
   const gutter = Math.max(0, scrollbarInset);
   const composerHidden = composerAutoHidden && !draftExpanded && !viewNavigation;
-  const dock = !draftExpanded && !nativeKeyboardOpen && chatDockMode !== "typing" && mobileChatDock;
+  // On iPhone the viewport already hides the dock. Keep it mounted so
+  // its return starts with the viewport, before the next resize callback.
+  const dock = !draftExpanded && (panelOwnsSafeArea || (!nativeKeyboardOpen && chatDockMode !== "typing")) && mobileChatDock;
   const dockRetracted = dock && chatDockMode === "reading";
   const latestAction = typeof aboveComposer === "function" ? aboveComposer(() => setDraftExpanded(false)) : aboveComposer;
   const showLatestBar = latestAction && !draftExpanded;

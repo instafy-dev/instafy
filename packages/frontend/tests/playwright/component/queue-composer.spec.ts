@@ -262,7 +262,7 @@ test("a late iPhone home inset cannot pull the draft back up after dismissal", a
     const resize = shell.getAnimations()[0];
     const inset = panel.getAnimations()[0];
     // WebKit can restore the inset a few frames after the viewport starts growing.
-    return [190, 220, 230, 270].map(ms => {
+    return [190, 230, 260, 310].map(ms => {
       resize.currentTime = ms;
       inset.currentTime = ms - 40;
       return panel.getBoundingClientRect().bottom;

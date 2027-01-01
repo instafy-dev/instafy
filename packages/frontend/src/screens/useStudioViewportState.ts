@@ -112,7 +112,7 @@ export function useStudioViewportState({
         const valid = Number.isFinite(height) && height > 0 && Number.isFinite(window.innerHeight) && window.innerHeight > 0;
         // WebKit can leave the old scale after dismissal. Trust a new iOS
         // announcement only at full size, never a zoomed-in visible rectangle.
-        const announcedAtFullSize = leadTimer !== null && keyboard && "keyboardHeight" in keyboard &&
+        const announcedAtFullSize = leadTimer !== null && keyboard && ("keyboardHeight" in keyboard || chatKeyboard) &&
           viewport?.width === innerWidth && height === innerHeight && offsetTop === 0 && viewport.offsetLeft === 0;
         if (!valid || !Number.isFinite(scale) || (Math.abs(scale - 1) > 0.01 && !announcedAtFullSize)) keyboardOpen = false;
         else {
@@ -316,20 +316,31 @@ export function useStudioViewportState({
       hidePending = false;
     };
     const onKeyboardWillHide = () => {
-      hidePending = true;
       const key = viewportKey();
+      // The queued native event can follow both the tap and the full resize.
+      if (hidePending && keyboard?.key === key && "closingAtHeight" in keyboard) return;
+      hidePending = true;
       announce(keyboard?.key === key && window.innerHeight < keyboard.fullHeight - 1
         ? { key, fullHeight: keyboard.fullHeight, closingAtHeight: window.innerHeight }
         : null, "closing");
     };
     const followsAnnouncedKeyboard = trackKeyboard && runsInIosApp();
+    const onFocusOut = (event: FocusEvent) => {
+      // A tap on chat dismisses the iPhone keyboard. Start before WebKit
+      // processes focus on the entire transcript and delivers will-hide.
+      if (followsAnnouncedKeyboard && chatKeyboard && keyboardOpen && turnFromWidth === null &&
+        event.target instanceof Element && event.target.closest(".chat-composer-form") &&
+        event.relatedTarget instanceof Element && event.relatedTarget.matches(".chat-transcript-scroll")) {
+        onKeyboardWillHide();
+      } else schedule();
+    };
     schedule();
     window.addEventListener("resize", schedule);
     window.addEventListener("orientationchange", schedule);
     // Entering another browsing context can blur the parent without focusin.
     if (trackPreviewKeyboard) window.addEventListener("blur", schedule);
     window.addEventListener("focusin", schedule);
-    window.addEventListener("focusout", schedule);
+    window.addEventListener("focusout", onFocusOut);
     window.addEventListener("scroll", schedule, { passive: true });
     viewport?.addEventListener("resize", schedule);
     viewport?.addEventListener("scroll", schedule);
@@ -345,7 +356,7 @@ export function useStudioViewportState({
       window.removeEventListener("orientationchange", schedule);
       window.removeEventListener("blur", schedule);
       window.removeEventListener("focusin", schedule);
-      window.removeEventListener("focusout", schedule);
+      window.removeEventListener("focusout", onFocusOut);
       window.removeEventListener("scroll", schedule);
       viewport?.removeEventListener("resize", schedule);
       viewport?.removeEventListener("scroll", schedule);
