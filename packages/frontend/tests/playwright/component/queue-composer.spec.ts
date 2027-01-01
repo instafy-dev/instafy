@@ -18,7 +18,7 @@ const settledBoxShadow = (locator: Locator) => locator.evaluate(async node => {
 async function openFixture(page: Page, options: {
   width: number; theme?: string; count?: number; draft?: string; readonly?: boolean; stash?: boolean;
   utilities?: boolean; attachments?: number; sending?: boolean; messages?: boolean; webPage?: boolean;
-  reopen?: "studio" | "workspace"; transcriptQueue?: boolean; steerQueue?: boolean;
+  reopen?: "studio" | "workspace"; dock?: boolean; transcriptQueue?: boolean; steerQueue?: boolean;
 }) {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -41,6 +41,7 @@ async function openFixture(page: Page, options: {
   if (options.utilities) params.set("utilities", "1");
   if (options.attachments !== undefined) params.set("attachments", String(options.attachments));
   if (options.sending) params.set("sending", "1");
+  if (options.dock) params.set("dock", "1");
   if (options.reopen) params.set("reopen", options.reopen);
   if (options.messages) params.set("messages", "1");
   if (options.webPage) params.set("webpage", "1");
@@ -207,6 +208,29 @@ for (const theme of ["light", "dark"]) {
     expect(errors).toEqual([]);
   });
 }
+
+test("the iPhone chat dock stays out of the draft during a keyboard turn", async ({ page }) => {
+  const { errors } = await openFixture(page, { width: 402, reopen: "studio", count: 0, dock: true });
+  await openSavedChat(page).click();
+  const dock = page.getByTestId("mobile-chat-dock");
+  await expect(dock).toBeVisible();
+  const layout = page.locator("#root");
+  await layout.evaluate(node => {
+    node.className = "studio-context-layout";
+    node.dataset.nativeIos = "true";
+    node.dataset.keyboardOpen = "true";
+  });
+  for (const turn of ["keyboard", "return"]) {
+    await layout.evaluate((node, value) => { node.dataset.rotating = value; }, turn);
+    await expect(dock).toBeHidden();
+  }
+  await layout.evaluate(node => {
+    delete node.dataset.rotating;
+    delete node.dataset.keyboardOpen;
+  });
+  await expect(dock).toBeVisible();
+  expect(errors).toEqual([]);
+});
 
 test("the iPhone keyboard uncovers the dark chat background", async ({ page }) => {
   const { errors } = await openFixture(page, { width: 402, theme: "dark", reopen: "studio" });
