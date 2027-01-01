@@ -555,6 +555,31 @@ describe("Studio viewport and software-keyboard state", () => {
     expect(state).toMatchObject({ viewportHeightPx: 200, keyboardOpen: true });
   });
 
+  it("keeps the dock hidden when turning back before the landscape web view shrinks", async () => {
+    await openIosKeyboard();
+    vi.stubGlobal("screen", { width: 400, height: 800, orientation: { type: "portrait-primary", angle: 0 } });
+    act(() => {
+      window.dispatchEvent(Object.assign(new Event("instafyKeyboardRotation"), { width: 800, height: 192 }));
+      window.dispatchEvent(new Event("keyboardDidHide"));
+    });
+    await keyboardWillHide();
+    vi.stubGlobal("innerWidth", 800);
+    viewport.width = 800;
+    vi.stubGlobal("screen", { width: 800, height: 400, orientation: { type: "landscape-primary", angle: 90 } });
+    await resize(400, 400);
+    await keyboardWillShow(208);
+    act(() => { window.dispatchEvent(new Event("keyboardDidShow")); });
+    expect(state.viewportHeightPx).toBe(192);
+    // UIKit reverses direction before the delayed 192 px resize.
+    act(() => { window.dispatchEvent(new Event("keyboardDidHide")); });
+    await keyboardWillHide();
+    expect(state).toMatchObject({ keyboardOpen: true, viewportHeightPx: 192 });
+    vi.stubGlobal("innerWidth", 400);
+    viewport.width = 400;
+    await resize(800, 800);
+    expect(state).toMatchObject({ keyboardOpen: true, viewportHeightPx: 464, rotationStartPx: 192 });
+  });
+
   it.each([[646, false], [800, false], [646, true], [800, true]] as const)("keeps the composer in view on return (%i px, width first %s)", async (height, widthFirst) => {
     await openIosKeyboard();
     const turn = async (width: number, height: number) => {
