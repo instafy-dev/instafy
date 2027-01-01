@@ -1781,7 +1781,9 @@ final class AppUITests: XCTestCase {
       XCTAssertTrue(keyboard.exists)
       let send = chatSendControlElement(app)
       XCTAssertTrue(send.isHittable)
-      XCTAssertLessThanOrEqual(send.frame.maxY, keyboard.frame.minY)
+      let frame = send.frame
+      XCTAssertTrue(app.frame.contains(frame), "Send outside the app after \(marker): \(frame)")
+      XCTAssertLessThanOrEqual(frame.maxY, keyboard.frame.minY)
     }
     app.webViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
     XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))

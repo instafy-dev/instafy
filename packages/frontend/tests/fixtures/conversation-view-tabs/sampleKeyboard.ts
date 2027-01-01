@@ -34,8 +34,11 @@ export function sampleKeyboard() {
     if (innerWidth > portraitWidth) wide = true;
     if ((send || wide || returns) && !closing.length) {
       if (dock > 0) failure ||= `navigation flashed (${dock}px, ${returns} completed turns)`;
-      if (!send?.height || send.left < 0 || send.right > innerWidth) {
-        failure ||= `Send clipped on rotation (${send?.left}–${send?.right} of ${innerWidth})`;
+      // WebKit can report portrait innerWidth while laying out the wide panel.
+      // Compare both rectangles in that layout. XCTest checks the screen after each turn.
+      const panel = find("chat-panel-root")?.getBoundingClientRect();
+      if (!send?.height || !panel || send.left < panel.left || send.right > panel.right) {
+        failure ||= `Send clipped on rotation (${send?.left}–${send?.right} in ${panel?.left}–${panel?.right})`;
       }
       // The first turn can return before the wide web view shrinks.
       // For the second, require a resized keyboard in both orientations.
